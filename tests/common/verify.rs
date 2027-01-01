@@ -520,11 +520,7 @@ fn parse(argv: &[String], envs: &[(&str, &str)], cwd: Option<&Path>) -> Option<C
                 }
             }
             resolve_placeholders(&mut e, &date);
-            if verb == "run" {
-                per_table(&e)
-            } else {
-                vec![e]
-            }
+            per_table(&e)
         })
         .collect();
     let forks = argv.iter().any(|a| a == "--parallel-export-processes")
@@ -916,7 +912,8 @@ impl Case {
                 "ranges": self.replay,
                 "plan_applied": if nothing_new && !cumulative { self.plan_delivery(e, &now) } else { Vec::new() },
                 "range_column": e.get("chunk_by_days").is_none().then(|| s(e, "chunk_column")).flatten(),
-                "settle": e.get("settle").is_some(),
+                "settle": settle_of(e)?,
+                "since": self.began,
                 "consumed": ([e.get("load"), self.cfg.get("load")]
                     .into_iter()
                     .flatten()
@@ -951,12 +948,6 @@ impl Case {
         envs: &[(&str, &str)],
         opts: &Opts<'_>,
     ) -> Result<(serde_json::Value, &'static str), String> {
-        if e.get("tables").is_some() {
-            return Err(
-                "load: a multi-table capture loads one table per source table, not graded yet"
-                    .into(),
-            );
-        }
         let load = self
             .cfg
             .get("load")
@@ -1016,6 +1007,18 @@ impl Case {
         seen
     }
 
+    /// The value of the source variable: this invocation's, else the one an earlier graded invocation of the stream was given (a load may run without it).
+    fn source_env(&self, e: &Value, given: Option<String>) -> Option<String> {
+        let kept = with_ext(&self.image(e, "source-url"), "txt");
+        match given {
+            Some(url) => {
+                std::fs::write(&kept, &url).expect("keep the source variable of the stream");
+                Some(url)
+            }
+            None => std::fs::read_to_string(&kept).ok(),
+        }
+    }
+
     /// The source facts every oracle verb needs: engine, URL, relation, key, overrides, cursor, state DB.
     fn facts(
         &self,
@@ -1026,12 +1029,14 @@ impl Case {
         let src = self.cfg.get("source").ok_or("no `source:` block")?;
         let raw = match (s(src, "url"), s(src, "url_env"), s(src, "url_file")) {
             (Some(u), _, _) => u.to_string(),
-            (_, Some(k), _) => env_of(envs, k).ok_or(format!("source.url_env `{k}` is not set"))?,
+            (_, Some(k), _) => self
+                .source_env(e, env_of(envs, k))
+                .ok_or(format!("source.url_env `{k}` is not set"))?,
             (_, _, Some(f)) => std::fs::read_to_string(self.config_dir.join(f))
                 .map_err(|err| format!("source.url_file `{f}`: {err}"))?
                 .trim()
                 .to_string(),
-            _ => return Err("structured source (host/user/database): not graded yet".into()),
+            _ => url_of_fields(src, envs)?,
         };
         let url = source_url(&raw);
         let db = self.config_dir.join(".rivet_state.db");
@@ -1071,6 +1076,7 @@ impl Case {
             "engine": s(src, "type"),
             "columns_from": s(src, "columns_from"),
             "export": s(e, "name"),
+            "owner_url": owner_url(e, &url),
             "url": url,
             "database": url.rsplit('/').next().and_then(|d| d.split('?').next()).unwrap_or(""),
             "table": s(e, "table"),
@@ -2020,6 +2026,34 @@ fn unproxied(url: &str) -> String {
         })
 }
 
+/// The URL of a source written as `host:`, `port:`, `user:`, `password:` (or `password_env:`) and `database:`.
+fn url_of_fields(src: &Value, envs: &[(&str, &str)]) -> Result<String, String> {
+    let field =
+        |k: &str| s(src, k).ok_or(format!("a source written by its fields, without `{k}:`"));
+    let port = src.get("port").and_then(Value::as_u64);
+    let port = port.ok_or("a source written by its fields, without `port:`")?;
+    let password = match s(src, "password_env") {
+        Some(k) => env_of(envs, k).ok_or(format!("source.password_env `{k}` is not set"))?,
+        None => field("password")?.to_string(),
+    };
+    let scheme = match field("type")? {
+        "postgres" => "postgresql",
+        "mssql" => "sqlserver",
+        "mongo" => "mongodb",
+        other => other,
+    };
+    let bare = format!(
+        "{scheme}://{}:{port}/{}",
+        field("host")?,
+        field("database")?
+    );
+    let mut url = reqwest::Url::parse(&bare).map_err(|err| format!("{bare}: {err}"))?;
+    url.set_username(field("user")?)
+        .and_then(|()| url.set_password(Some(&password)))
+        .map_err(|()| format!("{bare} takes no login"))?;
+    Ok(url.to_string())
+}
+
 /// The source URL the oracle reads through: a toxiproxy, pgBouncer or `TcpForward` front replaced by its upstream (a toxic left active cannot skew the read-back, nor the reader's own connections exhaust the forwarder; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
 fn source_url(url: &str) -> String {
     let url = forward::behind(url);
@@ -2027,6 +2061,29 @@ fn source_url(url: &str) -> String {
         return env::ORACLE_URL.to_string();
     }
     unproxied(&url).replace(":6432/", ":5432/")
+}
+
+/// The stand's own login for a SQL Server capture read as a narrower one: it still names a table whose definition that login may not see.
+fn owner_url(e: &Value, url: &str) -> Option<String> {
+    e.get("cdc").and_then(|c| s(c, "capture_instance"))?;
+    let host = |u: &str| u.rsplit('@').next().map(str::to_string);
+    let owner = env::mssql_cdc_url();
+    (owner != url && host(owner) == host(url)).then(|| owner.to_string())
+}
+
+/// `settle:` as the oracle checks it: the column that ages (`null` for the cursor) and the window in seconds.
+fn settle_of(e: &Value) -> Result<Option<serde_json::Value>, String> {
+    if e.get("settle").is_none() {
+        return Ok(None);
+    }
+    let parsed = as_export_config(e).map_err(|err| format!("settle: {err}"))?;
+    let settle = parsed.settle.ok_or("`settle:` was not read")?;
+    let after = settle
+        .after_secs()
+        .map_err(|err| format!("settle: {err}"))?;
+    Ok(Some(
+        serde_json::json!({"column": settle.column, "after_secs": after}),
+    ))
 }
 
 #[test]

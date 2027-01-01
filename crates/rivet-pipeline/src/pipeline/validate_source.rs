@@ -258,7 +258,13 @@ pub(crate) fn grade_export(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{ExportMode, FormatType, MetaColumns, RowHash, SourceType};
+    use crate::pipeline::validate_source::{
+        COUNTS_PER_STATEMENT, Counts, compare, count_sql, not_applicable, parse_counts,
+        query_columns, source_counts,
+    };
+    use crate::sql::dialect::SqlEngine;
+    use std::collections::BTreeMap;
 
     fn counts(rows: u64, cols: &[(&str, u64)]) -> Counts {
         Counts {

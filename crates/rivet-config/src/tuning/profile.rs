@@ -257,7 +257,9 @@ pub fn retry_backoff_ms(base_ms: u64, attempt: u32, extra_ms: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::tuning::memory::DEFAULT_BATCH_TARGET_MB;
+    use crate::tuning::profile::{OlderProfile, SourceTuning, TuningConfig, merge_tuning_config};
+    use arrow::datatypes::SchemaRef;
 
     /// A tuning that names one setting.
     fn only(set: impl FnOnce(&mut TuningConfig)) -> TuningConfig {

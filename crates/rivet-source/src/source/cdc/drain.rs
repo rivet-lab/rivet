@@ -228,10 +228,15 @@ impl<'s> Drain<'s> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::SourceType;
-    use crate::source::cdc::{ChangeOp, ReadableColumns, Waiting};
+    use crate::error::Result;
+    use crate::source::cdc::drain::{Drain, DrainEnd, Read, Silence};
+    use crate::source::cdc::{
+        ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, RowImage, Waiting,
+    };
     use std::collections::VecDeque;
+    use std::path::Path;
+    use std::time::Instant;
 
     /// A stream that hands out its script, `None` being a pause, and remembers what it was told.
     struct Scripted {

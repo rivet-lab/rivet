@@ -321,10 +321,7 @@ pub fn family_of(rel: &str) -> Option<Family> {
             "crates/rivet-pipeline/src/pipeline/chunked/",
             Family::Chunked,
         ),
-        (
-            "crates/rivet-pipeline/src/pipeline/keyset.rs",
-            Family::Keyset,
-        ),
+        ("crates/rivet-pipeline/src/pipeline/keyset", Family::Keyset),
         ("crates/rivet-pipeline/src/pipeline/cdc/", Family::Cdc),
         (
             "crates/rivet-pipeline/src/pipeline/manifest_writer.rs",

@@ -699,8 +699,19 @@ pub(crate) mod tests {
     use crate::plan::test_support::test_plan;
     use crate::state::FilePart;
 
-    use super::*;
+    use crate::destination::Destination;
+    use crate::error::Result;
+    use crate::manifest::{MANIFEST_FILENAME, QUARANTINE_PREFIX, RunManifest};
+    use crate::pipeline::chunked::resume_m8::{
+        Listed, M8Stats, apply_m8_resume_decisions, committed_part_gone, is_surviving_attempt,
+        listing_basenames, prune_superseded_attempts, quarantine_move, rehydrate_and_reset,
+        rehydrate_manifest_parts_from_file_log, rehydrate_manifest_parts_probed,
+        surviving_attempts,
+    };
+    use crate::pipeline::commit;
+    use crate::pipeline::validate_manifest::read_capped;
     use crate::state::ChunkTaskInfo;
+    use std::collections::HashMap;
 
     #[test]
     fn only_the_attempt_that_completed_a_chunk_survives() {

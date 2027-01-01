@@ -51,6 +51,7 @@ STAGE_HALF: dict[str, str] = {
     "upgrade from a field state cloud": DEVBOX,
     "flat rss": HOSTED,
     "memory within budget": HOSTED,
+    "perf reference": HOSTED,
     "operator walk": HOSTED,
     "same-content parts": HOSTED,
     "state backend parity": HOSTED,
@@ -89,7 +90,7 @@ OWN_RUNNERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "coverage": ("offline", ("live-only coverage",)),
     "upgrades": ("lean", ("upgrade continuity", "upgrade from a field state")),
     "walk": ("lean", ("operator walk", "no_secret_in_output")),
-    "memory": ("lean", ("flat rss", "memory within budget", "fix cells")),
+    "memory": ("lean", ("flat rss", "memory within budget", "fix cells", "perf reference")),
 }
 
 #: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server, the modern PostgreSQL).

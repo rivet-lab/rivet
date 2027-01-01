@@ -58,7 +58,7 @@ pub(crate) fn rows_are_gone(base_and_buffer: bool, held: Held, earlier: &[Delive
 }
 
 /// How an export loaded in `mode` delivers its whole table again.
-fn remedy(mode: LoadMode, export: &str) -> String {
+pub(crate) fn remedy(mode: LoadMode, export: &str) -> String {
     match mode {
         LoadMode::Full | LoadMode::Incremental => format!(
             "run `rivet state reset -c <config> --export {export}`, then `rivet run`, then \
@@ -228,7 +228,13 @@ pub fn refuse_missing_table(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::load::ObjectKind;
+    use crate::load::missing_tables::first_load_misses_earlier_rows;
+    use crate::load::missing_tables::{
+        Held, emptied_table_note, missing_table_refusal, rows_are_gone,
+    };
+    use crate::load::plan::LoadMode;
+    use crate::state::DeliveredRun;
     use ObjectKind::{Absent, Other, Table, View};
 
     fn run(export_leg: bool, carried_rows: bool) -> DeliveredRun {

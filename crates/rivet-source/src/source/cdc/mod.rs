@@ -14,6 +14,7 @@ pub(crate) mod sink {
     pub(crate) use crate::source::cdc::identity::table_matches;
 }
 pub(crate) mod row_log;
+pub(crate) mod sorted_log;
 pub(crate) mod spill;
 pub(crate) mod tx_buffer;
 pub(crate) mod value;
@@ -677,6 +678,8 @@ pub struct CdcOpts {
     pub declared_text: DeclaredText,
     /// The `-c` and `-e` that name this stream's export to a printed rivet command; `None` for `rivet cdc`, which has no config.
     pub export_args: Option<String>,
+    /// Where a PostgreSQL stream keeps the position it confirmed on its slot; `None` for `rivet cdc`, which has no state.
+    pub position: Option<crate::source::engine_interface::KeptSlotPosition>,
 }
 
 impl CdcOpts {
@@ -694,12 +697,22 @@ impl CdcOpts {
             resolved_grants: None,
             declared_text: DeclaredText::default(),
             export_args: None,
+            position: None,
         }
     }
 
     /// These options for the export that `args` name to a rivet command.
     pub fn of_export(mut self, args: String) -> Self {
         self.export_args = Some(args);
+        self
+    }
+
+    /// These options with the slot's confirmed position kept in `position`.
+    pub fn keeping(
+        mut self,
+        position: Option<crate::source::engine_interface::KeptSlotPosition>,
+    ) -> Self {
+        self.position = position;
         self
     }
 }
@@ -893,7 +906,7 @@ pub fn log_unreadable(engine: &str, said: &str, hint: &str) -> anyhow::Error {
 }
 
 /// The directory `RIVET_CDC_SPILL_DIR` names, or `None` when it is unset, empty or off.
-pub fn spill_dir_for(
+fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
@@ -1482,7 +1495,16 @@ pub fn resolve_checkpoint(raw: &str, config_dir: &std::path::Path) -> PathBuf {
 
 #[cfg(test)]
 mod mod_decisions {
-    use super::*;
+    use crate::config::SourceType;
+    use crate::config::capability::EngineCapabilities;
+    use crate::error::Result;
+    use crate::source::catalog::{CapturedFacts, CapturedTable};
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::{
+        CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream, DEFAULT_MAX_TX_BYTES,
+        DEFAULT_MAX_TX_ROWS, DrainMode, Position, ReadableColumns, RowImage, TxnSeq,
+        native_type_for, plan_cdc_delivery, retype_for_stream, tx_cap_from_env,
+    };
 
     /// An omitted `cdc:` block resolves to a bounded drain, never the streaming daemon.
     #[test]
@@ -2462,7 +2484,11 @@ mod tests {
     /// `--max-events` must not be able to WEDGE a checkpointed NDJSON run, and must still CAP.
     #[test]
     fn max_events_stops_at_the_first_boundary_past_the_cap_and_checkpoints_there() {
-        use super::*;
+        use crate::config::SourceType;
+        use crate::error::Result;
+        use crate::source::cdc::{
+            ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, RowImage, run,
+        };
         use std::collections::VecDeque;
 
         struct Fake(VecDeque<ChangeEvent>);
@@ -2667,7 +2693,14 @@ mod tests {
         );
     }
 
-    use super::*;
+    use crate::config::SourceType;
+    use crate::error::Result;
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::cdc::{
+        ChangeEvent, ChangeOp, PeekBound, Position, PriorRun, ReadableColumns, ResidentBytes,
+        RowImage, TxnSeq, checkpoint_identity, ensure_checkpoint_anchor, resumes_from,
+        spill_dir_for, spill_dir_unless_off,
+    };
 
     /// A peek asks for at least one row and at most what a 32-bit argument holds.
     #[test]
@@ -3890,7 +3923,8 @@ mod override_table_tests {
 
 #[cfg(test)]
 mod partial_image_refusal_tests {
-    use super::*;
+    use crate::config::SourceType;
+    use crate::source::cdc::{RowImage, refuse_a_partial_image};
 
     /// Only a partial image is refused, with the engine's label, the cause and the coded prerequisite class.
     #[test]

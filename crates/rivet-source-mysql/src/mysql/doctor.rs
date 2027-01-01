@@ -231,7 +231,11 @@ fn mysql_checks(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig};
+    use crate::mysql::doctor::{
+        MysqlCkpt, binlog_disabled, mysql_binlog_config_verdict, mysql_checks, mysql_ckpt_verdict,
+    };
+    use std::path::Path;
 
     fn vars(format: &str, image: &str) -> Vec<(String, String)> {
         vec![

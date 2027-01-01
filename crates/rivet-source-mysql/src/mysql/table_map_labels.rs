@@ -277,12 +277,21 @@ pub(super) fn column_names(tme: &TableMapEvent<'_>) -> Option<Arc<[String]>> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::*;
+    use crate::mysql::column_charset::{BINARY_COLLATION, Charset};
+    use crate::mysql::table_map_labels::{
+        EnumSetColumn, column_names, foreign_label_collations, of, readable_columns,
+        turns_into_a_timestamp, types, wire_type_name,
+    };
+    use crate::source::cdc::value::WireLabels;
+    use mysql::binlog::events::TableMapEvent;
+    use mysql::consts::ColumnType;
     use mysql_common::binlog::BinlogCtx;
     use mysql_common::binlog::consts::{BinlogVersion, EventType};
     use mysql_common::binlog::events::FormatDescriptionEvent;
     use mysql_common::io::ParseBuf;
     use mysql_common::proto::MyDeserialize;
+    use std::collections::HashMap;
+    use std::sync::Arc;
 
     const GRIN: &str = "\u{1F600}";
 

@@ -516,12 +516,16 @@ fn reject_unrecoverable_inline_url(artifact: &PlanArtifact) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::config::{CompressionType, DestinationConfig, DestinationType, SourceConfig};
+    use crate::pipeline::apply_cmd::{
+        admitted_config, already_applied_entry, already_applied_report, apply_document, is_config,
+        record_applied_plan, reject_unrecoverable_inline_url, run_apply_command,
+    };
     use crate::plan::test_support::test_plan;
     use crate::plan::{
         ComputedPlanData, ExtractionStrategy, PlanArtifact, PlanDiagnostics, ResolvedRunPlan,
     };
+    use crate::state::{ExportMetric, StateStore};
     use chrono::{Duration, Utc};
 
     /// A config is told from a plan artifact by its extension, in any case.

@@ -177,12 +177,16 @@ pub fn head_positions(store: &GcsStore, key: &str, meta: &ParquetMetaData) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::destination::gcs::GcsStore;
+    use crate::load::part_pos::{Chunk, head_positions};
     use crate::load::partition_budget;
-    use arrow::array::RecordBatch;
-    use arrow::datatypes::{Field, Schema};
+    use arrow::array::{Array, RecordBatch, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use bytes::Bytes;
     use parquet::arrow::ArrowWriter;
     use parquet::file::properties::WriterProperties;
+    use parquet::file::reader::{ChunkReader, Length};
+    use std::sync::Arc;
 
     fn part(rows: &[Option<&str>], with_pos: bool) -> Vec<u8> {
         let ids = arrow::array::Int64Array::from_iter_values(0..i64::try_from(rows.len()).unwrap());

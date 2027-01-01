@@ -175,8 +175,13 @@ fn make_child(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::{DestinationConfig, DestinationType, PartitionGranularity};
+    use crate::config::{DestinationConfig, DestinationType, ExportConfig, PartitionGranularity};
+    use crate::pipeline::partition_expand::{
+        any_partitioned, build_partition_children, child_named, expand_partitioned_exports,
+        make_child,
+    };
+    use crate::plan::partition::HIVE_NULL_PARTITION;
+    use std::path::Path;
 
     fn part_export(token_in_path: bool) -> ExportConfig {
         let mut e = ExportConfig {

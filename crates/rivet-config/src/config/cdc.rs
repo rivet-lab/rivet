@@ -93,7 +93,9 @@ pub struct CdcExportConfig {
     #[serde(default)]
     pub initial: Option<CdcInitialMode>,
     /// Persist/resume the source log position to this file. Omit to tail from the
-    /// current position without checkpointing.
+    /// current position without checkpointing. PostgreSQL resumes from its slot
+    /// either way; without the file the state DB holds the last position rivet
+    /// confirmed, and a slot another reader moved past it is refused.
     pub checkpoint: Option<String>,
     /// Catch up to the source's current end and exit (a bounded run), instead of
     /// streaming indefinitely — ideal for a scheduler. For MySQL this is a
@@ -903,8 +905,13 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::cdc::{
+        AutoWord, CdcBackfill, CdcExportConfig, CdcInitialMode, any_declares_columns,
+        backfill_recipe_for, backfill_recipe_names, baseline_checkpoint_refusal,
+        batch_plan_skip_reason, effective_columns, resolve_backfill, without_backfill_recipes,
+    };
     use crate::config::export::sample_export;
+    use crate::config::{ExportConfig, ExportMode};
 
     /// A one-export `mode: cdc` config on `source_type` with the given `until_current`.
     fn cdc_yaml(source: &str, url: &str, until_current: bool) -> String {

@@ -36,6 +36,7 @@ mod run_shape;
 mod run_status_store;
 mod schema;
 mod shape;
+mod slot_position_store;
 mod write_turn;
 
 pub use cdc_snapshot_store::BaselineLog;
@@ -69,7 +70,7 @@ pub use progression::{Boundary, ExportProgression};
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::{RunShape, source_table_field};
 pub use run_status_store::Runs;
-pub use run_status_store::{FinishOutcome, RunScope};
+pub use run_status_store::{FinishOutcome, RunScope, RunsAt};
 pub use run_status_store::{OnLeaseLoss, RecordedRun};
 pub use schema::Schemas;
 #[allow(unused_imports)]
@@ -77,6 +78,7 @@ pub use schema::{
     CatalogMark, PendingBaselines, SchemaChange, SchemaColumn, arrow_schema_to_columns,
     schema_change_between, schema_fingerprint,
 };
+pub use slot_position_store::{SlotPositions, SlotStream};
 
 const STATE_DB_NAME: &str = ".rivet_state.db";
 
@@ -622,6 +624,11 @@ impl StateStore {
         BaselineLog { store: self }
     }
 
+    /// What the store knows of the replication slots its change streams read.
+    pub fn slot_positions(&self) -> SlotPositions<'_> {
+        SlotPositions { store: self }
+    }
+
     /// The runs of chunked exports.
     pub fn chunk_runs(&self) -> ChunkRuns<'_> {
         ChunkRuns { store: self }
@@ -788,7 +795,7 @@ mod plaintext_remote_warning {
 
 #[cfg(test)]
 mod state_url_guard {
-    use super::*;
+    use crate::state::postgres_state_url;
 
     #[test]
     fn a_postgres_url_in_either_spelling_is_the_postgres_backend_and_an_empty_one_is_sqlite() {
@@ -841,7 +848,7 @@ mod state_url_guard {
 
 #[cfg(test)]
 mod empty_state_path_guard {
-    use super::*;
+    use crate::state::{StateStore, connect_pg};
 
     /// An empty config path must FAIL the open, not resolve to the CWD.
     #[test]
@@ -891,6 +898,7 @@ mod empty_state_path_guard {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::{make_private, open_connection};
     /// A new state file is its owner's alone, one that is there keeps its rights, and the in-memory name makes no file.
     #[cfg(unix)]
     #[test]
@@ -956,7 +964,7 @@ mod tests {
         assert!(!err.contains("wait for it to finish"), "{err}");
     }
 
-    use super::*;
+    use crate::state::{StateRef, StateStore, pg_detail, pg_sql, state_connect_failed};
 
     /// A state host that does not resolve exits as the source host does, by the verdict the connect seam gave.
     #[test]
@@ -1275,7 +1283,10 @@ mod names_a_server_tests {
 
 #[cfg(test)]
 mod sqlite_state_url_tests {
-    use super::*;
+    use crate::state::{
+        StateStore, holds_state, postgres_state_url, refuse_a_state_left_behind, sqlite_state_path,
+        state_file_rows,
+    };
 
     #[test]
     fn a_sqlite_url_names_its_file_and_a_relative_one_is_anchored_to_the_config() {
@@ -1351,7 +1362,7 @@ mod sqlite_state_url_tests {
     fn a_state_file_another_program_holds_is_not_read_as_empty() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("held.db");
-        let holder = Connection::open(&db).unwrap();
+        let holder = rusqlite::Connection::open(&db).unwrap();
         holder
             .execute_batch(
                 "CREATE TABLE export_state (n); CREATE TABLE run_status (n); \

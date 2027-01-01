@@ -304,9 +304,19 @@ pub(super) fn resolve_tables(
     let mut out = Vec::new();
     for cfg in configured {
         let cols = match owner_and_table(&captured_relation(cfg)) {
-            Some((owner, table)) => rows_about(conn, &columns_sql, owner.as_deref(), &table)?,
+            Some((owner, table)) => {
+                let owner = seeded!(
+                    "cdc-table-name-read-as-written",
+                    cfg.rsplit_once('.').map(|(o, _)| o.to_string()),
+                    owner
+                );
+                rows_about(conn, &columns_sql, owner.as_deref(), &table)?
+            }
             None => Vec::new(),
         };
+        if seeded!("cdc-table-not-checked-at-open", cols.is_empty(), false) {
+            continue;
+        }
         let (o, t, catalog) = catalog_of(cfg, &cols, major)?;
         let columns: Vec<(String, ColKind)> = under_grants(
             catalog

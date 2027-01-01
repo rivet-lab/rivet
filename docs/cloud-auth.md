@@ -286,10 +286,9 @@ are accepted: with credentials (`account_name: devstoreaccount1` +
 `account_key_env` holding the well-known dev key — the shape the live
 Azurite test in CI uses), or with `allow_anonymous: true` and no
 credentials at all (Path B below).
-Sovereign clouds (US-Gov, China-Mooncake) and custom DNS fronts are not
-currently reachable: a non-loopback Azure endpoint with credentials is
-rejected at config load, and `allow_anonymous: true` cannot be combined
-with credentials.
+Sovereign clouds (US-Gov, China-Mooncake) and custom DNS fronts need
+`allow_remote_endpoint: true` beside their `endpoint:`; they have not been
+tested.
 
 ### Path B — Azurite emulator / public-read containers
 
@@ -367,14 +366,11 @@ destination:
   secret_key_env: MINIO_SECRET_KEY
 ```
 
-Cloudflare R2, Wasabi, Backblaze B2 etc. are **not supported**: they require
-a non-loopback `endpoint:`, which Rivet rejects at config load (a committed
-custom endpoint redirects every upload — an exfiltration guard). Only the
-loopback MinIO shape above is a validated custom-endpoint path. Rivet has
-never been tested against R2 / Wasabi / B2; `allow_anonymous: true`
-technically waives the endpoint guard (static keys still sign), but the flag
-targets anonymous emulators and the combination is unvalidated — use it at
-your own risk, and verify the upload end-to-end if you do.
+A store on another host (your own MinIO or Ceph at a DNS name) needs
+`allow_remote_endpoint: true` beside `endpoint:`; see
+[destinations/s3.md](destinations/s3.md), "Your own S3-compatible store at a
+DNS name", also for `ca_file:` and plain `http://`. Ceph, Cloudflare R2,
+Wasabi and Backblaze B2 have not been tested.
 
 ---
 

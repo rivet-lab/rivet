@@ -210,7 +210,11 @@ fn estimate_from_windows(min: i64, max: i64, counts: &[i64], w: i64) -> (i64, f6
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::init::density::{
+        COUNTED_BELOW, Counts, DensityProbe, EstimateMethod, NoAnswer, PROBE_K, PROBE_W,
+        SmallClaim, TRIAGE_ROWS, catalog_claim_trusted, estimate, estimate_from_windows, key_span,
+        probe_trustworthy, span_agrees_with_claim, stratified_offsets, window_end,
+    };
 
     #[test]
     fn only_a_small_claim_with_an_agreeing_span_is_trusted() {

@@ -30,7 +30,11 @@ pub(super) fn oracle_absent(code: usize) -> Option<AbsentObject> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::AbsentObject;
+    use crate::error::retry::{PERMANENT, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, transient};
+    use crate::source::oracle::errors::{
+        oracle_absent, oracle_number_class, oracle_refuses_a_value,
+    };
 
     /// Only ORA-00942 names an absent object.
     #[test]

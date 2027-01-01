@@ -55,7 +55,7 @@ impl FillValue {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::fill::FillValue;
     use arrow::array::*;
 
     /// Text without a session's formats, bytes as hex of any width, a list item by item, and NULL.

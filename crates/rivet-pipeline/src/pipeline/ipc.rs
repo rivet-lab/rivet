@@ -129,7 +129,7 @@ pub(crate) fn emit_event(event: &ChildEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::ipc::{ChildEvent, ipc_events_enabled, ipc_events_enabled_from};
 
     /// A child sees events enabled exactly while `RIVET_IPC_EVENTS` holds a value.
     #[test]

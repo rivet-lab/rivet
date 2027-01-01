@@ -999,7 +999,14 @@ mod tests {
         );
         assert_eq!(oracle_catalog_preds(TableName::written("o'x")).1, "'O''X'");
     }
-    use super::*;
+    use crate::sql::dialect::{SqlEngine, row_estimate_sql};
+    use crate::sql::{
+        FoundRelation, NamePart, TableName, aggregate_sql, answers_of, bare_column_source,
+        bounded_count_sql, comment_len, count_expr, find_from_keyword, first_relation,
+        null_key_probe_sql, oracle_catalog_preds, outer_from_relation, outer_keyword,
+        relations_read, row_set, select_over, single_relation, skip_blank, split_select_list,
+        strip_prefix_ascii_ci, strip_select_star_from, strip_simple_projection_from,
+    };
 
     #[test]
     fn strip_select_star_from_accepts_simple_table_forms() {

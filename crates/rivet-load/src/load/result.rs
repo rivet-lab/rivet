@@ -326,7 +326,10 @@ pub(crate) fn exit_of(tables: Result<()>, document: Result<()>) -> Result<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
+    use crate::load::result::{
+        Address, CommandResult, DmlCounts, JobJournal, Report, TableDone, UP_TO_DATE, WarehouseJob,
+        Work, exit_of, table_result,
+    };
 
     #[test]
     fn the_human_lines_leave_stdout_only_when_stdout_carries_the_document() {

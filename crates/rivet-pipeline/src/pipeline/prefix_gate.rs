@@ -9,11 +9,11 @@ use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCES
 use crate::pipeline::commit;
 use crate::pipeline::finalize;
 use crate::pipeline::validate_manifest;
-use crate::state::{RunScope, StateStore};
+use crate::state::{RunScope, RunsAt, StateStore};
 
 use crate::pipeline::prefix_verdict::{
     Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict, Read,
-    Refusal, ResumeAction, StateView, inspect, resume_action,
+    ReadStep, Refusal, ResumeAction, StateView, inspect, inspect_without_manifest, resume_action,
 };
 
 /// The verdict of one export's prefix and what `--resume` does about it.
@@ -242,6 +242,47 @@ fn state_view(
     (view, last_success, error)
 }
 
+/// The verdict of a prefix read to hold no manifest and no `_SUCCESS`, by the newest run of the export, or an unfinished `--split` unit of it, that `state` records at exactly that destination.
+pub(crate) fn unmanifested_verdict(
+    dest: &DestinationConfig,
+    state: &StateStore,
+    scope: RunScope<'_>,
+) -> Result<PrefixVerdict> {
+    let uri = finalize::destination_uri_for_manifest(dest);
+    let here = RunsAt::new(state, scope, &uri);
+    let newest = here.newest()?;
+    let ended = |wanted: &[&str]| {
+        newest
+            .as_ref()
+            .filter(|(_, status)| wanted.contains(&status.as_str()))
+            .map(|(run, _)| run.clone())
+    };
+    let open = ended(&["running", "interrupted"]);
+    let view = StateView {
+        unfinished_run: match open {
+            Some(run) => Some(run),
+            None => here.unfinished_unit()?,
+        },
+        last_run_failed: ended(&["failed"]).is_some(),
+        last_run_id: ended(&["failed"]),
+        recorded_success: state.runs().has_recorded_success(scope, &uri)?,
+    };
+    let listed = crate::destination::create_destination(dest).and_then(|d| d.list_prefix(""));
+    Ok(match listed {
+        Ok(listing) => inspect_without_manifest(&view, false, &listing),
+        Err(e) => PrefixVerdict::Unreadable {
+            step: ReadStep::Listing,
+            cause: format!("{e:#}"),
+        },
+    })
+}
+
+/// Whether nothing at all lies at `dest`.
+pub(crate) fn holds_nothing(dest: &DestinationConfig) -> Result<bool> {
+    let listing = crate::destination::create_destination(dest)?.list_prefix("")?;
+    Ok(listing.is_empty())
+}
+
 /// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
 fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
     let pages = state
@@ -393,10 +434,17 @@ fn or_open(b: &Option<String>) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::manifest::{ManifestStatus, run_unique_manifest_name};
-    use crate::pipeline::prefix_verdict::{ReadStep, VerdictKind};
-    use crate::state::FilePart;
+    use crate::config::{Config, ExportConfig};
+    use crate::error::retry::RetryClass;
+    use crate::manifest::{
+        MANIFEST_FILENAME, ManifestStatus, RunManifest, SUCCESS_FILENAME, run_unique_manifest_name,
+    };
+    use crate::pipeline::prefix_gate::{chunk_part_ranges, refusal_error, resume_verdict};
+    use crate::pipeline::prefix_verdict::{
+        PartRange, PrefixVerdict, ReadStep, Refusal, VerdictKind,
+    };
+    use crate::state::{FilePart, RunScope, StateStore};
+    use std::collections::BTreeMap;
 
     /// An unreadable prefix keeps its cause's typed verdict: a transient read exits 2, a permanent one 1.
     #[test]

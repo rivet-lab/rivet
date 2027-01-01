@@ -305,9 +305,13 @@ mod tests {
     use arrow::array::{Int64Array, RecordBatch};
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 
-    use super::*;
+    use crate::pipeline::value_readback::{
+        AlteredPart, ReadbackFault, latest_split_generation, part_row_count_mismatch, read_part,
+        split_unit_manifests, validate_manifest_checksums, validate_one_manifest_checksums,
+        validate_recorded_checksums,
+    };
     use crate::source::value_checksum::samples::schema3;
-    use crate::source::value_checksum::{arrow_batch_checksums, arrow_batch_checksums_keyed};
+    use crate::source::value_checksum::{Fold, arrow_batch_checksums, arrow_batch_checksums_keyed};
 
     fn csv_manifest(parts: Vec<crate::manifest::ManifestPart>) -> crate::manifest::RunManifest {
         use crate::manifest::*;
@@ -702,13 +706,13 @@ mod tests {
     #[test]
     fn a_part_whose_bytes_changed_is_not_handed_to_a_reader() {
         use crate::manifest::PartStatus::Committed;
-        use crate::pipeline::manifest_writer::compute_part_checksums;
+        use crate::pipeline::part_file::file_checksums;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.csv");
         let dest = local_prefix(dir.path());
         std::fs::write(&file, b"id\n1\n").unwrap();
         let mut part = csv_part("a.csv", 1, Committed);
-        let written = compute_part_checksums(&file).unwrap().0;
+        let written = file_checksums(&file).0;
         part.content_fingerprint = written.clone();
         assert_eq!(
             read_part(&dest, "", &part).unwrap(),
@@ -720,7 +724,7 @@ mod tests {
             part_id: 0,
             path: "a.csv".into(),
             expected: written,
-            actual: compute_part_checksums(&file).unwrap().0,
+            actual: file_checksums(&file).0,
         };
         assert_eq!(read_part(&dest, "", &part).unwrap(), Err(altered.clone()));
         let manifest = csv_manifest(vec![part.clone()]);
@@ -743,14 +747,14 @@ mod tests {
     #[test]
     fn parts_without_a_recorded_fingerprint_are_counted() {
         use crate::manifest::PartStatus::{Committed, Superseded};
-        use crate::pipeline::manifest_writer::compute_part_checksums;
+        use crate::pipeline::part_file::file_checksums;
         let dir = tempfile::tempdir().unwrap();
         let part = |name: &str, status, known: bool| {
             let file = dir.path().join(name);
             std::fs::write(&file, b"id\n1\n").unwrap();
             let mut part = csv_part(name, 1, status);
             if known {
-                part.content_fingerprint = compute_part_checksums(&file).unwrap().0;
+                part.content_fingerprint = file_checksums(&file).0;
             }
             part
         };
@@ -815,8 +819,8 @@ mod tests {
 mod error_code_tests {
     use std::sync::Arc;
 
-    use super::*;
-    use crate::source::value_checksum::verify;
+    use crate::pipeline::value_readback::validate_recorded_checksums;
+    use crate::source::value_checksum::{Fold, verify};
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 
     /// A converter mismatch is internal (exit 6).

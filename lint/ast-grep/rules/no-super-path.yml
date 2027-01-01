@@ -1,7 +1,7 @@
 id: no-super-path
 language: rust
 severity: error
-message: "a `super::` path: name it from `crate::`; only `use super::*` in a test module stays"
+message: "a `super::` path: name it from `crate::`"
 files:
   - "src/**"
   - "crates/**"

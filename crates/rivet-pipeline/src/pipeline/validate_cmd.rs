@@ -9,6 +9,7 @@ use chrono::NaiveDate;
 use crate::config::{Config, ExportConfig};
 use crate::destination::placeholder::PlaceholderContext;
 use crate::error::Result;
+use crate::pipeline::prefix_verdict::PrefixVerdict;
 use crate::pipeline::run_set::RunSet;
 use crate::pipeline::validate_manifest::ManifestVerification;
 use crate::pipeline::validate_manifest::{ValidateDepth, verify_at_destination};
@@ -93,6 +94,7 @@ fn verify_export(
                 verify_cdc_table(
                     crate::pipeline::cdc_job::dest_for_table(&expanded_dest, table),
                     format!("{}/{}", export.name, table),
+                    table,
                     export,
                     target,
                     has_snapshot,
@@ -105,6 +107,7 @@ fn verify_export(
             verify_cdc_table(
                 expanded_dest,
                 export.name.clone(),
+                export.table.as_deref().unwrap_or_default(),
                 export,
                 target,
                 has_snapshot,
@@ -116,6 +119,7 @@ fn verify_export(
             verify_one_prefix(
                 expanded_dest,
                 export.name.clone(),
+                Some(export.name.clone()),
                 export,
                 target,
                 false,
@@ -350,7 +354,12 @@ pub fn grade_against_source(
     }
 }
 
-/// Turn each bare absent-manifest verdict of a batch export into a lost delivery when the state records a successful run of the export at that destination.
+/// Whether the state may hold what the prefix cannot say: no manifest at all, or a passing manifest without the `_SUCCESS` that ends every run.
+fn state_may_settle(v: &ManifestVerification) -> bool {
+    v.is_bare_legacy() || (v.passed && !v.success_marker_consistent)
+}
+
+/// Turn each bare absent-manifest verdict of a batch export into a lost delivery when the state records a successful run of the export at that destination, and into an unfinished one when the newest run it records there did not end; a passing manifest without `_SUCCESS` is unfinished too when a `--split` unit of the export did not end. A CDC baseline is graded as the leg it runs as, and only for an unfinished run: its consumer may remove a delivered one.
 fn settle_recorded_deliveries(
     config_path: &str,
     source: &crate::config::SourceConfig,
@@ -358,7 +367,7 @@ fn settle_recorded_deliveries(
 ) -> Result<()> {
     if !results
         .iter()
-        .any(|r| r.recorded_as.is_some() && r.verification.is_bare_legacy())
+        .any(|r| r.recorded_as.is_some() && state_may_settle(&r.verification))
     {
         return Ok(());
     }
@@ -370,18 +379,41 @@ fn settle_recorded_deliveries(
         let ExportVerdict {
             resolved_prefix,
             verification,
-            recorded_as: Some((export, uri)),
+            recorded_as: Some((export, dest)),
             ..
         } = r
         else {
             continue;
         };
-        if verification.is_bare_legacy()
-            && state
-                .runs()
-                .has_recorded_success(crate::state::RunScope::new(export, &source), uri)?
-        {
-            verification.require_recorded_delivery(resolved_prefix, export);
+        if !state_may_settle(verification) {
+            continue;
+        }
+        let scope = crate::state::RunScope::new(export, &source);
+        let declared = crate::manifest::snapshot_family(export);
+        if verification.manifest_found {
+            if let Some(run) =
+                crate::state::RunsAt::new(&state, scope, &dest.uri()).unfinished_unit()?
+            {
+                verification.refuse_unfinished(resolved_prefix, declared, &run);
+            }
+            continue;
+        }
+        match crate::pipeline::prefix_gate::unmanifested_verdict(dest, &state, scope)? {
+            PrefixVerdict::Lost if declared == export => {
+                verification.require_recorded_delivery(resolved_prefix, export);
+            }
+            PrefixVerdict::Partial { run_id: Some(run) } => {
+                verification.refuse_unfinished(resolved_prefix, declared, &run);
+            }
+            PrefixVerdict::Unreadable { cause, .. } => verification.report_unlisted(cause),
+            PrefixVerdict::Lost
+            | PrefixVerdict::Partial { run_id: None }
+            | PrefixVerdict::Absent
+            | PrefixVerdict::Untracked
+            | PrefixVerdict::Complete
+            | PrefixVerdict::CompleteGone { .. }
+            | PrefixVerdict::Foreign(_)
+            | PrefixVerdict::NotInspectable => {}
         }
     }
     Ok(())
@@ -397,7 +429,7 @@ pub struct ExportVerdict {
     pub name: String,
     pub resolved_prefix: String,
     pub verification: ManifestVerification,
-    pub recorded_as: Option<(String, String)>,
+    pub recorded_as: Option<(String, crate::config::DestinationConfig)>,
 }
 
 /// Render the destination's resolved prefix for human/JSON output.
@@ -413,6 +445,7 @@ fn resolved_prefix_for_display(dest: &crate::config::DestinationConfig) -> Strin
 fn verify_cdc_table(
     table_dest: crate::config::DestinationConfig,
     display_name: String,
+    table: &str,
     export: &crate::config::ExportConfig,
     target: &ValidateTarget,
     has_snapshot: bool,
@@ -424,6 +457,7 @@ fn verify_cdc_table(
         verify_one_prefix(
             snap,
             format!("{display_name}/snapshot"),
+            Some(crate::manifest::snapshot_leg_name(&export.name, table)),
             export,
             target,
             false,
@@ -435,6 +469,7 @@ fn verify_cdc_table(
     verify_one_prefix(
         table_dest,
         display_name,
+        None,
         export,
         target,
         true,
@@ -536,11 +571,12 @@ fn grade_part_values(
     }
 }
 
-/// Verify ONE resolved prefix (an export's whole destination, or one table's sub-prefix of a `tables:` CDC stream) and append its verdict / failures.
+/// Verify ONE resolved prefix (an export's whole destination, or one table's sub-prefix of a `tables:` CDC stream) and append its verdict / failures; `ran_as` is the export name a run into it is recorded under, `None` for a change log.
 #[allow(clippy::too_many_arguments)]
 fn verify_one_prefix(
     expanded_dest: crate::config::DestinationConfig,
     display_name: String,
+    ran_as: Option<String>,
     export: &crate::config::ExportConfig,
     target: &ValidateTarget,
     run_cdc_pos_check: bool,
@@ -549,9 +585,9 @@ fn verify_one_prefix(
     hard_failures: &mut Vec<String>,
 ) {
     let resolved_prefix = resolved_prefix_for_display(&expanded_dest);
-    let recorded_as = (export.mode != crate::config::ExportMode::Cdc
-        && target.prefix_override.is_none())
-    .then(|| (export.name.clone(), expanded_dest.uri()));
+    let recorded_as = ran_as
+        .filter(|_| target.prefix_override.is_none())
+        .map(|name| (name, expanded_dest.clone()));
     let dest = match crate::destination::create_destination(&expanded_dest) {
         Ok(d) => d,
         Err(e) => {
@@ -775,12 +811,15 @@ fn render_json(
 #[cfg(any(test, feature = "testkit"))]
 /// Fixtures the validate tests share with the tests that grade a source read-back over the real engines.
 pub mod test_support {
-    use super::*;
     use crate::error::Result;
     use crate::manifest::{
         MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
         RunManifest,
     };
+    use crate::pipeline::validate_cmd::ExportVerdict;
+    use crate::pipeline::validate_manifest::ManifestVerification;
+    use anyhow::OrCode as _;
+    use std::path::Path;
 
     pub fn success_manifest(parts: Vec<ManifestPart>) -> Result<RunManifest> {
         let row_count: i64 = parts.iter().map(|p| p.rows).sum();
@@ -839,15 +878,30 @@ pub mod test_support {
             name: export.into(),
             resolved_prefix: "out".into(),
             verification: ManifestVerification::legacy(),
-            recorded_as: recorded.then(|| (export.to_string(), uri.to_string())),
+            recorded_as: recorded.then(|| {
+                let dest = crate::config::DestinationConfig {
+                    path: Some(uri.trim_start_matches("file://").to_string()),
+                    ..Default::default()
+                };
+                (export.to_string(), dest)
+            }),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig};
     use crate::pipeline::validate_cmd::test_support::*;
+    use crate::pipeline::validate_cmd::{
+        ExportVerdict, ValidateOutputFormat, ValidateTarget, grade_against_source,
+        nothing_to_validate, render_pretty, report_unexpanded_partitions,
+        resolved_prefix_for_display, run_validate_command, settle_recorded_deliveries,
+        verdict_fails_exit, verify_export,
+    };
+    use crate::pipeline::validate_manifest::{ManifestVerification, ValidateDepth};
+    use chrono::NaiveDate;
+    use std::path::Path;
 
     #[test]
     fn target_default_uses_today() {
@@ -1843,12 +1897,99 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = write_cfg(dir.path(), &dir.path().join("out"));
         record_run(&cfg, "orders", "r1", "file:///data/out", "failed");
+        record_run(&cfg, "orders", "r0", "file:///data/other", "interrupted");
         record_run(&cfg, "users", "r2", "file:///data/out", "success");
         record_run(&cfg, "orders", "r3", "file:///data/elsewhere", "success");
         let mut results = vec![bare_verdict("orders", "file:///data/out", true)];
         settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
         let v = &results[0].verification;
         assert!(v.is_bare_legacy() && !verdict_fails_exit(v));
+    }
+
+    /// A bare verdict whose newest recorded run there did not end becomes a fatal failure naming that run, also when the prefix holds nothing; a failed run needs an object at the prefix.
+    #[test]
+    fn a_bare_verdict_of_an_unfinished_run_becomes_a_fatal_failure() {
+        for (status, part, refused) in [
+            ("running", false, true),
+            ("interrupted", true, true),
+            ("failed", true, true),
+            ("failed", false, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out");
+            let cfg = write_cfg(dir.path(), &out);
+            if part {
+                std::fs::create_dir_all(&out).unwrap();
+                std::fs::write(out.join("part-1.parquet"), "x").unwrap();
+            }
+            let uri = format!("file://{}", out.display());
+            record_run(&cfg, "orders", "r1", &uri, status);
+            let mut results = vec![bare_verdict("orders", &uri, true)];
+            settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results)
+                .unwrap();
+            let v = &results[0].verification;
+            assert_eq!(verdict_fails_exit(v), refused, "{status} {part}");
+            assert_eq!(v.is_bare_legacy(), !refused, "{status} {part}");
+            if refused {
+                assert!(v.has_verified_wrong_failure());
+                assert_eq!(
+                    v.failures[0].to_string(),
+                    "the run 'r1' of `orders` began at out and did not finish, so the files there \
+                     are not a complete export. If that run is still going, wait for it; otherwise \
+                     finish the export with `rivet run --export orders`, then validate"
+                );
+            }
+        }
+    }
+
+    /// A passing manifest beside an open split unit is unfinished until `_SUCCESS` says the export ended.
+    #[test]
+    fn a_passing_manifest_beside_an_open_split_unit_is_refused_only_without_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        record_run(&cfg, "orders#1", "u1", "file:///data/out", "interrupted");
+        for ended in [false, true] {
+            let verification = ManifestVerification {
+                manifest_found: true,
+                legacy_run: false,
+                passed: true,
+                success_marker_consistent: ended,
+                ..ManifestVerification::legacy()
+            };
+            let mut results = vec![ExportVerdict {
+                verification,
+                ..bare_verdict("orders", "file:///data/out", true)
+            }];
+            settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results)
+                .unwrap();
+            let v = &results[0].verification;
+            assert_eq!(verdict_fails_exit(v), !ended, "_SUCCESS there: {ended}");
+        }
+    }
+
+    /// A delivered CDC baseline that its consumer removed is not a lost delivery.
+    #[test]
+    fn a_removed_cdc_baseline_is_not_a_lost_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        let leg = crate::manifest::snapshot_leg_name("orders", "t");
+        record_run(&cfg, &leg, "b1", "file:///data/out", "success");
+        let mut results = vec![bare_verdict(&leg, "file:///data/out", true)];
+        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
+        assert!(results[0].verification.is_bare_legacy());
+    }
+
+    /// A prefix a failed run wrote to that cannot be listed is could-not-verify, not a legacy pass.
+    #[test]
+    fn a_prefix_that_cannot_be_listed_is_not_a_legacy_pass() {
+        let mut v = ManifestVerification::legacy();
+        v.report_unlisted("denied for postgresql://u:hunter2@h/db".into());
+        assert!(!v.is_bare_legacy() && verdict_fails_exit(&v) && !v.has_verified_wrong_failure());
+        let said = v.failures[0].to_string();
+        assert!(
+            said.contains("denied") && !said.contains("hunter2"),
+            "{said}"
+        );
     }
 
     /// With no state file the settle step opens nothing, creates nothing and changes no verdict.
@@ -1897,7 +2038,7 @@ mod tests {
 
     /// The recorded identity `verify_one_prefix` hands to the settle step.
     #[test]
-    fn only_a_batch_export_without_a_pinned_prefix_carries_a_recorded_identity() {
+    fn a_batch_export_and_a_cdc_baseline_carry_a_recorded_identity_unless_a_prefix_is_pinned() {
         let dir = tempfile::tempdir().unwrap();
         let batch = write_cfg(dir.path(), &dir.path().join("out"));
         let cdc = write_single_cdc_cfg(dir.path(), &dir.path().join("cdc-out"));
@@ -1911,22 +2052,28 @@ mod tests {
                 ..ValidateTarget::default()
             };
             let (mut results, mut hard) = (Vec::new(), Vec::new());
-            verify_one_prefix(
-                export.destination.clone(),
-                export.name.clone(),
-                &export,
-                &target,
-                false,
-                false,
-                &mut results,
-                &mut hard,
-            );
-            assert_eq!(results.len(), 1, "{hard:?}");
-            results.remove(0).recorded_as
+            verify_export(&export, &target, &mut results, &mut hard);
+            assert!(hard.is_empty(), "{hard:?}");
+            results
+                .into_iter()
+                .map(|r| r.recorded_as)
+                .collect::<Vec<_>>()
         };
-        let (name, uri) = recorded(&batch, None).expect("a batch export is settled");
+        let (name, dest) = recorded(&batch, None)
+            .remove(0)
+            .expect("a batch export is settled");
+        let uri = dest.uri();
         assert!(name == "orders" && uri.starts_with("file://") && uri.ends_with("/out"));
-        assert!(recorded(&batch, Some("/elsewhere")).is_none());
-        assert!(recorded(&cdc, None).is_none());
+        assert_eq!(recorded(&batch, Some("/elsewhere")).len(), 1);
+        assert!(recorded(&batch, Some("/elsewhere"))[0].is_none());
+        let cdc = recorded(&cdc, None);
+        let legs: Vec<_> = cdc
+            .iter()
+            .map(|r| r.as_ref().map(|(name, dest)| (name.as_str(), dest.uri())))
+            .collect();
+        assert!(
+            matches!(&legs[..], [Some(("cdc__snapshot_t", at)), None] if at.ends_with("/snapshot")),
+            "the baseline is settled, the change log is not: {legs:?}"
+        );
     }
 }

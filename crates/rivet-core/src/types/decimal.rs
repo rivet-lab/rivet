@@ -508,7 +508,10 @@ mod tests {
         assert_eq!(decimal_str_to_scaled_i128("123.00", 0), Some(123));
         assert_eq!(decimal_str_to_scaled_i128("7.0", 0), Some(7));
     }
-    use super::*;
+    use crate::types::decimal::{
+        F32_EXACT_INT_MAX, F64_EXACT_INT_MAX, decimal_str_to_scaled_i256, exact_f32_of_int,
+        exact_f64_of_int, pow10_i256, scale_int_to_i256, scaled_i128_to_decimal_str,
+    };
 
     #[test]
     fn scaled_to_str_roundtrip_financial() {
@@ -690,7 +693,9 @@ mod tests {
 
 #[cfg(test)]
 mod fuzz {
-    use super::*;
+    use crate::types::decimal::{
+        decimal_str_to_scaled_i128, decimal_str_to_scaled_i256, scale_int_to_i256,
+    };
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig {
@@ -749,7 +754,9 @@ mod fuzz {
 #[cfg(test)]
 mod mutant_kills {
     //! Tests of the negative-scale arms and of the CSV decimal renderer's digits.
-    use super::*;
+    use crate::types::decimal::{
+        decimal_str_to_scaled_i128, decimal_str_to_scaled_i256, scaled_i128_to_decimal_str,
+    };
 
     #[test]
     fn negative_scale_parse_keeps_the_sign_and_scales_down() {

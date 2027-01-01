@@ -192,8 +192,10 @@ pub fn refuse_fatal(violations: &[PolicyViolation], subject: &str) -> crate::err
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::types::{SourceColumn, TypeMapping};
+    use crate::types::policy::{
+        PolicyAction, PolicyViolation, TypePolicy, plan_columns, refuse_fatal, warnings,
+    };
+    use crate::types::{RivetType, SourceColumn, TypeFidelity, TypeMapping};
 
     fn unsupported_mapping(name: &str, native: &str) -> TypeMapping {
         let col = SourceColumn::simple(name, native, true);

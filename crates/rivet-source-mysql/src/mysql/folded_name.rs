@@ -222,7 +222,11 @@ pub(super) fn mentions_name(fold: bool, name: &str, raw: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::folded_name::{
+        FOLDED_TO_ASCII, GB18030_SPELLINGS, LATIN5_SPELLINGS, Spelling, UJIS_SPELLINGS,
+        UTF8_SPELLINGS, bytes_of, folded, folded_from_non_ascii, folds_inside, is_trail,
+        lossless_text, mentions_name,
+    };
 
     const KELVIN: &str = "\u{212a}";
 

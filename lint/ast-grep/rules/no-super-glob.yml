@@ -1,0 +1,12 @@
+id: no-super-glob
+language: rust
+severity: error
+message: "`use super::*`: name each item, from `crate::` where the file has one crate"
+files:
+  - "src/**"
+  - "crates/**"
+  - "tests/**"
+rule:
+  kind: super
+  inside:
+    kind: use_wildcard

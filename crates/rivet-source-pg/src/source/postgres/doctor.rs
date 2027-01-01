@@ -174,7 +174,14 @@ fn pg_checks(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig};
+    use crate::source::postgres::doctor::{
+        PgSlot, pg_checks, pg_foreign_slots_verdict, pg_slot_verdict,
+    };
+    use crate::source::postgres::slot_retention::{
+        PG_RETAINED_WAL_FAIL_BYTES, pg_foreign_slots_warning,
+    };
+    use std::path::Path;
 
     #[test]
     fn pg_absent_slot_with_no_checkpoint_is_healthy_created_on_first_run() {
@@ -364,7 +371,9 @@ mod tests {
 
 #[cfg(test)]
 mod slot_retention_warning_tests {
-    use super::*;
+    use crate::source::postgres::slot_retention::{
+        PG_RETAINED_WAL_FAIL_BYTES, pg_foreign_slots_warning, pg_retained_wal_warning,
+    };
 
     /// The threshold has ONE definition, and both callers must sit on the same side of it.
     #[test]

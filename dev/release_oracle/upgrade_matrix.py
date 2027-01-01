@@ -111,8 +111,8 @@ def settle_unit(step: Callable[[], Proc], cfg_path: Path, expected: dict[str, st
 
 
 def partition_refusal_owed(engine: str, target: str, version: tuple[int, ...]) -> bool:
-    """Whether the release `version` refuses the BigQuery partition its own init wrote on a bare SQL Server DATETIME2."""
-    return engine == "mssql" and target == "bigquery" and version <= PARTITION_BY_TYPE_NAME_UNTIL
+    """Whether the release `version` refuses the BigQuery partition its own init wrote on a bare SQL Server DATETIME2: it lands the column as INT64 nanoseconds, where an older one lands a DATETIME and partitions it."""
+    return engine == "mssql" and target == "bigquery" and UNIT_SINCE <= version <= PARTITION_BY_TYPE_NAME_UNTIL
 
 
 def drop_partition(cfg_path: Path) -> bool:
@@ -476,6 +476,7 @@ def _self_test() -> None:
     assert not any(unit_refusal_owed("mssql", t, "Incremental", UNIT_SINCE) for t in TARGETS), "a state that already records nanoseconds owes no refusal"
     assert [(e, t) for e in ENGINES for t in TARGETS if partition_refusal_owed(e, t, (0, 34, 0))] == [("mssql", "bigquery")]
     assert not partition_refusal_owed("mssql", "bigquery", (0, 34, 1)), "a later release writes a partition its own load takes"
+    assert not any(partition_refusal_owed("mssql", "bigquery", (0, v, 0)) for v in range(27, 34)), "a release before the nanosecond unit partitions its own DATETIME column"
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / "c.yaml"
         by_day = {"column": "updated_at", "granularity": "day"}

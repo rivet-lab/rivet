@@ -69,6 +69,7 @@ const LAYERS: &[(&str, &str)] = &[
     ("sql", "dialect SQL text sent to a source"),
     ("tuning", "source tuning profiles and adaptive sizing"),
     ("types", "the internal type system and delivered text forms"),
+    ("ca_file", "the PEM file of a private CA a config names"),
     (
         "http",
         "the one HTTP client setup and the certificate roots it trusts",

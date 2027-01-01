@@ -99,7 +99,7 @@ pub(super) fn refuse_beside_a_live_run(db: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::copied::{Marked, refuse_a_copied_state, refuse_beside_a_live_run};
 
     /// A copy that fails takes its mark back, one that is kept refuses the file by code, and the mark deleted opens it again.
     #[test]

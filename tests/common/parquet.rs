@@ -291,7 +291,8 @@ pub fn delivered_cells(
         |a: &arrow::array::ArrayRef, i| arrow::util::display::array_value_to_string(a, i).unwrap();
     let mut got = Vec::new();
     for b in parts {
-        let id = b.column_by_name("id").expect("the id column");
+        let id = b.column_by_name("id").or_else(|| b.column_by_name("ID"));
+        let id = id.expect("the id column");
         if let Some(cells) = b.column_by_name(column) {
             let held = (0..b.num_rows()).filter(|&i| arrow::array::Array::is_valid(cells, i));
             got.extend(held.map(|i| (shown(id, i), shown(cells, i))));
@@ -467,6 +468,19 @@ pub fn parquet_column_type(dir: &Path, col: &str) -> arrow::datatypes::DataType 
         .unwrap_or_else(|e| panic!("column {col} in {}: {e}", part.display()))
         .data_type()
         .clone()
+}
+
+/// The codec of the first column of every row group in the `.parquet` parts under `dir`.
+pub fn parquet_codecs(dir: &Path) -> Vec<String> {
+    let codecs = |part: &std::path::PathBuf| {
+        let f = std::fs::File::open(part).expect("open part");
+        let b = ParquetRecordBatchReaderBuilder::try_new(f).expect("parquet part");
+        let groups = b.metadata().row_groups().iter();
+        let codec = groups.map(|g| format!("{:?}", g.column(0).compression()));
+        codec.collect::<Vec<_>>()
+    };
+    let parts = files_with_extension(dir, "parquet");
+    parts.iter().flat_map(codecs).collect()
 }
 
 /// The uncompressed bytes of every row group in the `.parquet` parts under `dir`.

@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 const BUCKET: &str = "rivet-qa-load-tables";
 const REBASELINE: Refused<'_> = Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5);
+const CONFLICT: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
 const MISSING: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
 const NOT_RIVETS: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
 /// Rows each round finds new at the source.
@@ -155,6 +156,18 @@ impl Served {
 
     /// Add one round of rows at the source and export them; the first round of a paged export is one row, so the table's first key is also where that run ends.
     pub(crate) fn export_a_round(&mut self) {
+        self.add_a_round();
+        match self.feed {
+            Feed::Batch(..) | Feed::Resume(..) => {
+                let stops = std::mem::take(&mut self.stops_once);
+                run_beside(&self.files, self.export_rig(), stops);
+            }
+            Feed::Stream(_) => self.export_rig().run_ok(),
+        }
+    }
+
+    /// Add one round of rows at the source.
+    fn add_a_round(&mut self) {
         let rows = match self.paged && self.last == 0 {
             true => 1,
             false => ROUND,
@@ -168,13 +181,6 @@ impl Served {
                 ids.for_each(|id| scn.insert(id));
                 scn.settle();
             }
-        }
-        match self.feed {
-            Feed::Batch(..) | Feed::Resume(..) => {
-                let stops = std::mem::take(&mut self.stops_once);
-                run_beside(&self.files, self.export_rig(), stops);
-            }
-            Feed::Stream(_) => self.export_rig().run_ok(),
         }
     }
 
@@ -229,6 +235,41 @@ impl Served {
             .collect()
     }
 
+    /// The `(id, v)` pairs of a change stream's source, sorted.
+    fn source_pairs(&mut self) -> Vec<(i64, i64)> {
+        match &mut self.feed {
+            Feed::Stream(scn) => scn.id_v_pairs(),
+            Feed::Batch(..) | Feed::Resume(..) => panic!("a change stream"),
+        }
+    }
+
+    /// The live `(id, v)` pairs the database `db` serves from a change stream, sorted, a pair served twice standing twice.
+    fn pairs_served_by(&self, db: &str) -> Vec<(i64, i64)> {
+        let Feed::Stream(scn) = &self.feed else {
+            panic!("a change stream");
+        };
+        let sql = format!(
+            "SELECT toInt64({}) AS id, toInt64({}) AS v FROM {db}.{} WHERE NOT __is_deleted ORDER BY id, v",
+            scn.pk(),
+            scn.value(),
+            scn.landed()
+        );
+        let int = |r: &serde_json::Value, c: &str| {
+            let text = r[c].to_string();
+            text.trim_matches('"').parse().expect("a number")
+        };
+        let rows = clickhouse_run_sql_json(&sql);
+        rows.iter().map(|r| (int(r, "id"), int(r, "v"))).collect()
+    }
+
+    /// A load of a change stream graded by the key the source declares, after which `db` serves the source; the runs stay folded by `id`.
+    fn load_under_the_source_key(&mut self, db: &str, id: &str) {
+        self.export_rig_mut().rebuilt(Rig::keyed_by_the_source);
+        self.w.load(self.export_rig());
+        assert_eq!(self.pairs_served_by(db), self.source_pairs());
+        self.export_rig_mut().rebuilt(|r| r.census_key(id));
+    }
+
     /// Two rounds loaded into the cell's own database, each load removing the files it read.
     pub(crate) fn two_rounds_loaded(&mut self) {
         match self.last {
@@ -249,6 +290,12 @@ impl Served {
     fn load_into(&mut self, w: &Warehouse) {
         let key = self.key_column();
         aim(self.export_rig_mut(), w, key);
+    }
+
+    /// Point the export's `load:` at the cell's own database with the staged files kept.
+    pub(crate) fn keep_staged_files(&mut self) {
+        let line = (self.w).clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), self.key_column());
+        self.export_rig_mut().replace_top_line("load:", &line);
     }
 
     /// Point the export's `load:` back at the cell's own database.
@@ -379,6 +426,13 @@ pub(crate) fn key_of(e: SqlEngine) -> &'static str {
         true => "ID",
         false => "id",
     }
+}
+
+/// Every object of the ClickHouse database `db` with its identity and rows.
+fn objects_of(db: &str) -> Vec<serde_json::Value> {
+    clickhouse_run_sql_json(&format!(
+        "SELECT name, toString(uuid) AS id, total_rows FROM system.tables WHERE database = '{db}' ORDER BY name"
+    ))
 }
 
 /// Every table and view of the ClickHouse database `db`.
@@ -546,6 +600,73 @@ fn a_second_baseline_waits_for_an_emptied_log(kind: SourceType) {
     s.export_a_round();
     s.w.load(s.export_rig());
     assert_eq!(s.served_by(&db), s.source_keys(), "the round after it");
+}
+
+/// The PRIMARY KEY of the source table changes after an UPDATE, first between runs that wait for one load, then after a load: refused with the warehouse as it was, until the tables are dropped and a new baseline is loaded, and the source is served then and after the next round. SQL Server and MongoDB let no captured table change its key. The oracle folds the files by the column both keys hold, because an event written before the change does not follow the new key, and grades each load by the key the source declares. Fix cell of #2106 (mysql, oracle, postgres).
+fn a_changed_source_key_stops_a_stream_load(kind: SourceType) {
+    let Some(mut s) = Served::stream_export::<()>(kind) else {
+        return;
+    };
+    let Feed::Stream(scn) = &s.feed else {
+        panic!("a change stream");
+    };
+    let id = scn.pk();
+    let (db, envs) = (s.w.database().to_string(), s.w.load_envs());
+    let line = s.w.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), "id");
+    let line = line.replace("pk: [id]", "pk: auto");
+    s.export_rig_mut().replace_top_line("load:", &line);
+    s.export_rig_mut().rebuilt(|r| r.census_key(id));
+    s.export_rig().run_ok();
+    for (updated, key) in [(1, "id, v"), (2, "id")] {
+        let Feed::Stream(scn) = &mut s.feed else {
+            panic!("a change stream");
+        };
+        scn.update(updated);
+        scn.settle();
+        s.export_rig().run_ok();
+        let loaded = updated > 1;
+        if loaded {
+            s.load_under_the_source_key(&db, id);
+        }
+        let Feed::Stream(scn) = &mut s.feed else {
+            panic!("a change stream");
+        };
+        if !scn.rekey(key) {
+            return;
+        }
+        s.export_a_round();
+        let tables = tables_of(&db);
+        let rows = objects_of(&db);
+        assert_eq!(tables.is_empty(), !loaded, "{tables:?}");
+        s.export_rig_mut().refuses_twice_and_walks_out(
+            &["load"],
+            &envs,
+            CONFLICT,
+            vec![
+                Remedy::wrong("runs the export again", Then::Refuses(CONFLICT), |r| {
+                    r.run_ok()
+                }),
+                Remedy::new(
+                    "deliver the whole table again: set a new `destination.prefix` for this export",
+                    Then::DeliversTheSource,
+                    |r| {
+                        assert_eq!(objects_of(&db), rows, "no refused load writes");
+                        for verb in ["DROP", "CREATE"] {
+                            clickhouse_run_sql_json(&format!("{verb} DATABASE {db}"));
+                        }
+                        into_a_new_prefix(r);
+                        r.run_ok();
+                        r.rebuilt(Rig::keyed_by_the_source);
+                    },
+                )
+                .in_place(),
+            ],
+        );
+        assert_eq!(s.pairs_served_by(&db), s.source_pairs(), "the new baseline");
+        s.export_rig_mut().rebuilt(|r| r.census_key(id));
+        s.export_a_round();
+        s.load_under_the_source_key(&db, id);
+    }
 }
 
 /// An incremental export whose table was dropped.
@@ -969,6 +1090,42 @@ fn a_second_baseline_waits_for_an_emptied_log_oracle() {
 fn a_second_baseline_waits_for_an_emptied_log_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_second_baseline_waits_for_an_emptied_log(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_source_key_stops_a_stream_load_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_changed_source_key_stops_a_stream_load(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_source_key_stops_a_stream_load_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_changed_source_key_stops_a_stream_load(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_source_key_stops_a_stream_load_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_changed_source_key_stops_a_stream_load(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_source_key_stops_a_stream_load_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_changed_source_key_stops_a_stream_load(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_changed_source_key_stops_a_stream_load_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_changed_source_key_stops_a_stream_load(SourceType::Mongo)
 }
 
 // @generated end

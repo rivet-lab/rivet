@@ -23,14 +23,13 @@ inside Rivet so it's wiped from heap on drop.
 
 Rivet auto-derives the endpoint from `account_name` as
 `https://<account_name>.blob.core.windows.net`.  Set `endpoint:`
-explicitly only for a loopback emulator (Azurite, e.g.
-`http://127.0.0.1:10000/devstoreaccount1`) or, with
-`allow_anonymous: true`, an anonymous emulator.  Rivet rejects any
-non-loopback custom endpoint at config load as an exfiltration guard
-unless `allow_anonymous: true` is set (the anonymous-emulator escape),
-and `allow_anonymous` cannot be combined with credentials — so
-authenticated sovereign-cloud (US-Gov, China-Mooncake) or custom-DNS
-endpoints are not currently supported.
+explicitly for a loopback emulator (Azurite, e.g.
+`http://127.0.0.1:10000/devstoreaccount1`), or for another host together
+with `allow_remote_endpoint: true` (a sovereign cloud, a private DNS name).
+An `http://` address on another host also needs `allow_plaintext: true`, and a
+certificate of a private CA needs `ca_file:`.  Without these settings Rivet
+refuses a non-loopback endpoint, because it redirects every upload.
+Sovereign clouds (US-Gov, China-Mooncake) have not been tested.
 
 ## Credentials
 

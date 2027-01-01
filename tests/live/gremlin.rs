@@ -168,7 +168,7 @@ fn gremlin_unique_max_entries_cap_emits_warn_and_export_succeeds() {
     );
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
-        stderr.contains("capped") || stderr.contains("uniqueness") || stderr.contains("unique"),
+        stderr.contains("incomplete (set unique_max_entries higher"),
         "cap-hit warning must appear in stderr; got:\n{stderr}"
     );
     // File must still have been produced.

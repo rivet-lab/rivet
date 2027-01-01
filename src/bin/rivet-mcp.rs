@@ -90,7 +90,8 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::Args;
+    use rivet_env::facade::host_env;
 
     /// Every variable a clap argument reads is an `EnvVar`, so the documented table lists it.
     #[test]

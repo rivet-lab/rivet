@@ -1252,6 +1252,8 @@ pub(crate) fn kind_of_resource(meta: Option<&Value>) -> Result<crate::load::Obje
 
 #[cfg(test)]
 mod tests {
+    use crate::bq_rest::mint_token_via;
+    use crate::error::codes;
     /// The API endpoint is Google's by default; a remote `http://` override that would carry the bearer token is refused by code, https and loopback are taken.
     #[test]
     fn a_remote_plaintext_api_endpoint_is_refused() {
@@ -1355,9 +1357,21 @@ mod tests {
         );
     }
 
-    use super::*;
     use crate::bq_rest::stand::StandApi as _;
+    use crate::bq_rest::{
+        Auth, BigQueryApi, DEFAULT_ENDPOINT, GCLOUD_TOKEN_ARGV, InsertOutcome, JOB_POLL_DEADLINE,
+        JobOutcome, JobRef, RowPolicies, RowPolicy, TokenChoice, api_error_detail,
+        choose_token_source, copy_append_job_body, insert_outcome, is_table, job_failed,
+        job_outcome, location_query, new_job_id, parse_dataset_location, parse_first_row,
+        parse_job_reference, parse_scalar_u64, query_job_body, stand, transient_reply,
+    };
+    use crate::error::retry::{MAX_TRANSIENT_RETRIES, is_transient_status, should_back_off};
+    use crate::gcp_auth;
+    use crate::secret::Secret;
     use anyhow::Result;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::time::Duration;
 
     /// The compaction probe reads one row of mixed cells.
     #[test]

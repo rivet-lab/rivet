@@ -705,6 +705,22 @@ fn a_reached_capture_instance() -> rig::MssqlCdcTable {
     held
 }
 
+/// Stop the capture job, wait until it has stopped (`sp_cdc_stop_job` only asks it to), and keep the Agent from restarting it.
+pub fn stop_capture_job() {
+    let asked = std::time::Instant::now();
+    mssql_cdc_try_exec(
+        "EXEC msdb.dbo.sp_update_job @job_name = N'cdc.rivet_capture', @enabled = 0",
+    );
+    while mssql_cdc_query_i64(CAPTURE_JOB_RUNNING) > 0 {
+        mssql_cdc_try_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(60),
+            "fixture: the capture job did not stop within 60s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 /// Stop the capture job of the server the cell holds alone and keep the Agent from restarting it.
 pub fn stall_capture_job(_alone: &Sole<need::MssqlCdc>) -> CaptureJobStalled {
     let oldest = a_reached_capture_instance();
@@ -712,17 +728,7 @@ pub fn stall_capture_job(_alone: &Sole<need::MssqlCdc>) -> CaptureJobStalled {
         since: std::time::Instant::now(),
         _oldest: oldest,
     };
-    mssql_cdc_try_exec(
-        "EXEC msdb.dbo.sp_update_job @job_name = N'cdc.rivet_capture', @enabled = 0",
-    );
-    while mssql_cdc_query_i64(CAPTURE_JOB_RUNNING) > 0 {
-        mssql_cdc_try_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
-        assert!(
-            stalled.since.elapsed() < std::time::Duration::from_secs(60),
-            "fixture: the capture job did not stop within 60s"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
+    stop_capture_job();
     stalled
 }
 

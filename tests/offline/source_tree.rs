@@ -250,7 +250,8 @@ pub(crate) fn product_sources(dir: &str) -> Vec<(PathBuf, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source_tree::{product_code, test_only_paths};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn comments_and_literals_are_blanked_and_test_items_are_dropped() {
