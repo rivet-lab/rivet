@@ -53,3 +53,17 @@ impl PartialEq<String> for Statement {
         self.0 == *text
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::sql::statement::Statement;
+
+    #[test]
+    fn a_statement_equals_its_own_text_only() {
+        let asked = Statement::in_test("SELECT 1");
+        assert_eq!(asked, "SELECT 1");
+        assert_eq!(asked, "SELECT 1".to_string());
+        assert_ne!(asked, "SELECT 2");
+        assert_ne!(asked, "SELECT 2".to_string());
+    }
+}
