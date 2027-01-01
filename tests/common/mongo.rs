@@ -629,6 +629,33 @@ impl MongoTest {
     }
 }
 
+/// Writes a no-op into the log of the replica set every 100 ms until dropped: a server others use, over which a stream need not wait for the server's own no-op.
+pub struct BusyServer(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl BusyServer {
+    /// Start writing on the server at `port`.
+    pub fn start(port: u16) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            let m = MongoTest::connect(port, "admin");
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                let note = doc! { "appendOplogNote": 1, "data": { "rivet": "busy" } };
+                m.run_command_on("admin", note).expect("a no-op in the log");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        Self(stop)
+    }
+}
+
+impl Drop for BusyServer {
+    /// Stop writing.
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Moves chunks of `db.coll` back and forth between the shards on its own connection until stopped.
 pub struct ChunkMover {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,

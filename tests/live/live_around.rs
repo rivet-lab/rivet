@@ -27,13 +27,25 @@ struct Cycle {
     last: i64,
     /// Whether the MongoDB `_id` is text: ClickHouse cannot order a cursor of a number that lands as text, and a load refuses it.
     text_ids: bool,
+    /// What a run that meets a row at each of its messages reads the source through.
+    front: Option<TcpForward>,
 }
 
 impl Cycle {
     /// The export of `kind` and `class` that `change` will meet, or `None` when the stand has no ClickHouse.
     fn of(kind: SourceType, class: Class, change: Change) -> Option<Self> {
         let mut w = Warehouse::of(WarehouseKind::ClickHouse, "around")?;
-        let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
+        let front = std::cell::Cell::new(None);
+        let fronted = change.at(class).contains(&Moment::AtEachMessage);
+        let shape = |rig: Rig, pk: &str| {
+            let rig = w.shape(rig.cdc("initial: snapshot"), pk);
+            if !fronted {
+                return rig;
+            }
+            let (rig, forward) = rig.behind_a_forward();
+            front.set(Some(forward));
+            rig
+        };
         let text_ids = kind == SourceType::Mongo && class == Class::Cursor;
         let seeded = if text_ids { 0 } else { 10 };
         let mut scn = CdcScenario::seeded(kind, "around", seeded, &shape);
@@ -52,6 +64,7 @@ impl Cycle {
             scn,
             last: 10,
             text_ids,
+            front: front.take(),
         };
         cycle.holds_the_source("the first load");
         (0..2).for_each(|_| cycle.add_a_row());
@@ -146,6 +159,40 @@ impl Cycle {
         met.answered_while_alive().0
     }
 
+    /// Runs over one waiting row each, until the change was made before every message a run sends the source; each is followed by a run over a silent source.
+    fn runs_met_at_each_message(&mut self) {
+        let _busy = (self.kind == SourceType::Mongo).then(|| BusyServer::start(mongo_rs_port()));
+        let mut place = 0;
+        loop {
+            self.add_a_row();
+            self.scn.settle();
+            let (rig, runs) = (self.met(), self.met());
+            let front = self.front.take().expect("a front of the source");
+            front.hold_the_request_after(place);
+            let ran = std::thread::scope(|threads| {
+                let run = threads.spawn(move || runs.cli(&["run"]));
+                while !front.holds_the_request() && !run.is_finished() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let met = front.holds_the_request();
+                if met {
+                    self.make();
+                }
+                front.let_the_request_through();
+                (met, run.join().expect("the run"))
+            });
+            self.front = Some(front);
+            let (met, out) = ran;
+            let what = format!("a row before message {place}");
+            self.goes_on(&what, out, || self.run(&rig));
+            self.goes_on("a silent source", self.run(&rig), || self.run(&rig));
+            if !met {
+                break eprintln!("around: {:?} {place} messages", self.kind);
+            }
+            place += 1;
+        }
+    }
+
     /// The next load, with the change made while it is held after its first part.
     fn load_held(&mut self) -> Output {
         let rig = self.met();
@@ -211,6 +258,10 @@ impl Cycle {
         let ran = match moment {
             Moment::DuringRun(point) => self.run_held_at(point),
             Moment::BeforeRunEnds => self.run_held_by_the_store(),
+            Moment::AtEachMessage => {
+                self.runs_met_at_each_message();
+                self.run(&rig)
+            }
             Moment::BeforeRun | Moment::BeforeLoad | Moment::DuringLoad => self.run(&rig),
         };
         let held = matches!(moment, Moment::DuringRun(_) | Moment::BeforeRunEnds);
@@ -224,6 +275,7 @@ impl Cycle {
             Moment::DuringLoad => self.load_held(),
             Moment::BeforeRun
             | Moment::DuringRun(_)
+            | Moment::AtEachMessage
             | Moment::BeforeRunEnds
             | Moment::BeforeLoad => self.load(&rig),
         };

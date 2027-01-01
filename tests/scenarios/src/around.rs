@@ -32,6 +32,8 @@ pub enum Moment {
     BeforeRun,
     /// With the run held at this pause point.
     DuringRun(&'static str),
+    /// Right before each message a run sends its source, one run for each.
+    AtEachMessage,
     /// With the run's manifest and `_SUCCESS` in the store and its end not in the state yet: the store keeps its answer back.
     BeforeRunEnds,
     /// Between the run and its load.
@@ -88,9 +90,11 @@ impl Change {
                     Moment::BeforeLoad,
                     Moment::DuringLoad,
                 ];
+                let asked = matches!(class, ModeClass::Cdc).then_some(Moment::AtEachMessage);
                 [Moment::BeforeRun]
                     .into_iter()
                     .chain(during)
+                    .chain(asked)
                     .chain(ends)
                     .collect()
             }
@@ -131,7 +135,7 @@ impl Change {
         let (change, moments) = match self {
             Change::RowWritten => (
                 "one row added at the source and nothing after it",
-                "before a run, at each phase of it, between its manifest and its end, before its load and during it",
+                "before a run, at each phase of it, before each message a stream's run sends its source, between its manifest and its end, before its load and during it",
             ),
             Change::PartGone => ("a part deleted", "between a run and its load and during it"),
             Change::PartCut => (
