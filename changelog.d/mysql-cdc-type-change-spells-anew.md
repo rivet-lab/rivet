@@ -1,4 +1,3 @@
-
 - **MySQL CDC kept old values in the warehouse after some type changes.** A `SET` whose members were
   put in another order, a `FLOAT` or `DOUBLE` given digits (`DOUBLE(5,1)`) by a table copy as gh-ost
   and pt-online-schema-change make, and one made `UNSIGNED` without strict mode were taken for
