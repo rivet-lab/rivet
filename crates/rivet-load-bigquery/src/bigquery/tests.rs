@@ -722,7 +722,7 @@ fn query_refused(words: &str) -> anyhow::Error {
 
 /// A missing name is told by BigQuery's reason, whatever the name holds; the words of any other error are not the quota.
 #[test]
-fn a_refusal_is_read_from_the_answer_of_bigquery() {
+fn a_refusal_is_read_from_the_answer_of_the_warehouse() {
     use crate::bq_rest::Refusal;
     let of = Refusal::of;
     let missing = "Not found: Table p:d.partition_quota__changes";

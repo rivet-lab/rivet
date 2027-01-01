@@ -38,7 +38,7 @@ fn refuse_annotate_scoped_to_export(annotate_waves: bool, has_export: bool) -> b
 }
 
 /// What a plan says of a verdict below efficient that no warning explains: the suggestion, else a pointer to `rivet check`.
-fn unexplained_verdict(verdict: &HealthVerdict, suggestion: Option<&str>) -> Option<String> {
+fn unexplained_verdict(verdict: HealthVerdict, suggestion: Option<&str>) -> Option<String> {
     if matches!(verdict, HealthVerdict::Efficient) {
         return None;
     }
@@ -464,7 +464,7 @@ fn build_plan_artifact(
             warnings.extend(validate_warnings);
             if warnings.is_empty() {
                 warnings.extend(unexplained_verdict(
-                    &diag.verdict,
+                    diag.verdict,
                     diag.suggestion.as_deref(),
                 ));
             }
@@ -1105,7 +1105,7 @@ mod tests {
     #[test]
     fn a_verdict_no_warning_explains_is_explained_unless_it_is_efficient() {
         use crate::plan::diagnostic::HealthVerdict;
-        let said = |v, s| plan_cmd::unexplained_verdict(&v, s);
+        let said = |v, s| plan_cmd::unexplained_verdict(v, s);
         assert_eq!(said(HealthVerdict::Efficient, Some("add an index")), None);
         assert_eq!(
             said(HealthVerdict::Degraded, Some("add an index")).as_deref(),

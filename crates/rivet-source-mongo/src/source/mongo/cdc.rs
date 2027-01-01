@@ -592,9 +592,10 @@ const UNAUTHORIZED: i32 = 13;
 
 /// The number the server refused a command with.
 fn server_code(e: &mongodb::error::Error) -> Option<i32> {
-    match e.kind.as_ref() {
-        mongodb::error::ErrorKind::Command(c) => Some(c.code),
-        _ => None,
+    if let mongodb::error::ErrorKind::Command(refused) = e.kind.as_ref() {
+        Some(refused.code)
+    } else {
+        None
     }
 }
 

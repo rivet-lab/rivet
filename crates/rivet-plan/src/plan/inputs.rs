@@ -32,7 +32,7 @@ pub fn build_prioritization_inputs(
 ) -> PrioritizationInputs {
     let sparse_range_risk = hints.sparse_range;
 
-    let cursor_quality = infer_cursor_quality(plan, &hints);
+    let cursor_quality = infer_cursor_quality(plan, hints);
 
     let estimated_rows = computed.row_estimate.map(count_u64);
 
@@ -63,7 +63,7 @@ pub fn build_prioritization_inputs(
     }
 }
 
-fn infer_cursor_quality(plan: &ResolvedRunPlan, hints: &PrioritizationHints) -> CursorQuality {
+fn infer_cursor_quality(plan: &ResolvedRunPlan, hints: PrioritizationHints) -> CursorQuality {
     match &plan.strategy {
         ExtractionStrategy::Incremental(p) => match p.mode {
             IncrementalCursorMode::Coalesce => {

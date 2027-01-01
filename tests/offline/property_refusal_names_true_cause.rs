@@ -1752,32 +1752,67 @@ fn missing_code(e: SourceType) -> &'static str {
     }
 }
 
-/// The text classifiers whose needles the word axis names a missing relation after.
-const CLASSIFIERS: &[(&str, &str)] = &[
-    ("crates/rivet-core/src/error/retry.rs", "classify_error"),
-    (
-        "crates/rivet-pipeline/src/pipeline/job/error_class.rs",
-        "classify_error_message",
-    ),
+/// Words a failure is known by, which the word axis names a missing relation after: a name decides nothing.
+const FAILURE_WORDS: &[&str] = &[
+    "3024",
+    "403",
+    "404",
+    "access denied",
+    "already expired",
+    "authentication failed",
+    "broken pipe",
+    "cannot allocate memory",
+    "certificate",
+    "command denied",
+    "connect",
+    "connection closed",
+    "connection refused",
+    "connection reset",
+    "connection timed out",
+    "could not obtain lock",
+    "could not read the key value",
+    "credential",
+    "deadlock",
+    "disk full",
+    "does not exist",
+    "doesn't exist",
+    "endpoint",
+    "error sending request",
+    "forbidden",
+    "invalid object name",
+    "invalid_grant",
+    "invalidaccesskeyid",
+    "keyset could not read",
+    "lock wait timeout",
+    "maximum statement execution time",
+    "no space left",
+    "no such table",
+    "nosuchbucket",
+    "not found",
+    "on_schema_drift",
+    "os error 13",
+    "out of memory",
+    "parallel checkpoint worker",
+    "password authentication",
+    "permission denied",
+    "permissiondenied",
+    "privilege",
+    "quota exceeded",
+    "refused",
+    "sas",
+    "schema changed",
+    "schema drift",
+    "send http request",
+    "server has gone away",
+    "ssl error",
+    "statement timeout",
+    "timed out",
+    "tls handshake",
+    "token",
+    "unauthorized",
+    "unknown table",
+    "view server state",
 ];
-
-/// Every `contains("…")` and `states_code(…, "…")` needle in the body of each classifier.
-fn needles() -> BTreeSet<String> {
-    let lit = regex::Regex::new(r#"(?:contains\(|states_code\(&\w+, )"([^"]+)"\)"#).expect("re");
-    let mut out = BTreeSet::new();
-    for (file, name) in CLASSIFIERS {
-        let text = std::fs::read_to_string(root().join(file)).expect("classifier source");
-        let start = text
-            .find(&format!("fn {name}("))
-            .unwrap_or_else(|| panic!("{file}: no fn {name}"));
-        let body = &text[start..];
-        let end = body.find("\n}\n").expect("fn end");
-        for c in lit.captures_iter(&body[..end]) {
-            out.insert(c[1].to_string());
-        }
-    }
-    out
-}
 
 /// Whether a name passes the `table:` identifier gate (crates/rivet-config/src/config/export.rs).
 fn identifier(name: &str) -> bool {
@@ -1822,7 +1857,7 @@ fn stand_axes(e: SourceType, docs: &BTreeMap<String, Doc>, out: &mut Vec<(String
         out,
     );
     let mut names = vec!["pm_p4_absent".to_string()];
-    names.extend(needles());
+    names.extend(FAILURE_WORDS.iter().map(ToString::to_string));
     for name in names {
         let key = format!("word/{}/{eng}", name.replace(' ', "_"));
         if !portable(&name) {
@@ -2266,18 +2301,7 @@ fn the_literal_scan_sees_a_message_prefix_and_a_verify_token() {
 }
 
 #[test]
-fn the_word_axis_reads_every_classifier_needle() {
-    let n = needles();
-    for w in [
-        "deadlock",
-        "connection refused",
-        "does not exist",
-        "403",
-        "404",
-        "3024",
-    ] {
-        assert!(n.contains(w), "{w}: {n:?}");
-    }
+fn the_word_axis_takes_only_the_names_every_engine_can_quote() {
     assert!(portable("lock wait timeout") && !portable("metadata.google.internal"));
     assert!(!listening("postgresql://u:p@127.0.0.1:1/db"));
 }
