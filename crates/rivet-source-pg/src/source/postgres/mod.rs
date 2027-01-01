@@ -339,10 +339,10 @@ impl PostgresSource {
             client.query(&probe, &[])
         })
         .map_err(|e| {
-            timed_out(
+            crate::source::StatementDurationTimeout::of_a_question(timed_out(
                 anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e),
                 statement_timeout_s,
-            )
+            ))
         })?;
         let Some(row) = rows.first() else {
             return Ok(None);

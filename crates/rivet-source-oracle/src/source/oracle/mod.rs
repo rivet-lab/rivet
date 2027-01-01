@@ -1423,7 +1423,8 @@ impl Source for OracleSource {
         let started = std::time::Instant::now();
         let read = self.scalar_read(sql).map_err(|e| {
             if budget_spent(started.elapsed(), budget) {
-                crate::source::StatementDurationTimeout::oracle(statement_timeout_s).into()
+                let stop = crate::source::StatementDurationTimeout::oracle(statement_timeout_s);
+                crate::source::StatementDurationTimeout::of_a_question(stop.into())
             } else {
                 e
             }

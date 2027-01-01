@@ -528,7 +528,7 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
             &format!("{command}: the bounds of a chunk key no index answers"),
         );
     }
-    let Some(_held) = locked_against_readers(e, &table) else {
+    let Some(held) = locked_against_readers(e, &table) else {
         return;
     };
     let waits = "tuning: {lock_timeout_s: 1, max_retries: 0}";
@@ -538,6 +538,29 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
     ] {
         stops(e.staged(e.rig(&table), mode, &lines), 2, None, mode);
     }
+    outwaits_a_lock_no_limit_is_written_for(e, &table, held);
+}
+
+/// The days of a `partition_by` wait for the lock `held` past the default limit of 30 s, and the run delivers.
+fn outwaits_a_lock_no_limit_is_written_for(
+    e: SqlEngine,
+    table: &str,
+    held: Box<dyn std::any::Any>,
+) {
+    let out = tempfile::tempdir().expect("a folder for the partitions");
+    let dated = format!("SELECT id, CAST('2026-01-01' AS DATE) AS d FROM {table}");
+    let lines = ["partition_by: d", "tuning: {max_retries: 0}"];
+    let rig = e.staged(e.rig(table).query(&dated), "full", &lines);
+    let rig = rig.dest_path(out.path().join("{partition}"));
+    let run = rig.spawn_mid_run(&[], |_| true);
+    std::thread::sleep(std::time::Duration::from_secs(33));
+    drop(held);
+    let out = run.wait_with_output().expect("the run ends");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "a config without a limit waits:\n{said}"
+    );
 }
 
 /// The operator-contract row `unknown_function_named_for_a_resolver_is_not_retried` on the source `kind`.

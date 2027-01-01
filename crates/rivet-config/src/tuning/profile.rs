@@ -17,6 +17,9 @@ pub struct SourceTuning {
     /// The `statement_timeout_s` the config writes, 0 where it writes none: it alone stops a question asked before the read.
     #[serde(default)]
     pub question_timeout_s: u64,
+    /// The `lock_timeout_s` the config writes, 0 where it writes none.
+    #[serde(default)]
+    pub question_lock_timeout_s: u64,
     pub max_retries: u32,
     pub lock_timeout_s: u64,
     /// Sample DB pressure every [`super::ADAPTIVE_SAMPLE_INTERVAL`] batches and adapt the fetch size; default false.
@@ -160,6 +163,15 @@ impl SourceTuning {
         self.limits()
     }
 
+    /// The limits of a connection asked about the source before the read: only those the config writes.
+    pub fn question_limits(&self) -> StatementLimits {
+        let limits = self.probe_limits().for_questions();
+        StatementLimits {
+            lock_timeout_s: limits.lock_timeout_s.min(self.question_lock_timeout_s),
+            ..limits
+        }
+    }
+
     /// The per-value byte ceiling: `max_value_mb` in bytes, where `Some(0)` / `None` mean "disabled".
     pub fn max_value_bytes(&self) -> Option<usize> {
         self.max_value_mb
@@ -181,6 +193,7 @@ impl SourceTuning {
             throttle_ms: set.throttle_ms.unwrap_or(0),
             statement_timeout_s: set.statement_timeout_s.unwrap_or(300),
             question_timeout_s: set.statement_timeout_s.unwrap_or(0),
+            question_lock_timeout_s: set.lock_timeout_s.unwrap_or(0),
             max_retries: set.max_retries.unwrap_or(3),
             lock_timeout_s: set.lock_timeout_s.unwrap_or(30),
             adaptive: set.adaptive.unwrap_or(false),
@@ -430,6 +443,21 @@ mod tests {
         assert_eq!(limits(None), (300, 0));
         let written = only(|c| c.statement_timeout_s = Some(7));
         assert_eq!(limits(Some(&written)), (7, 7));
+    }
+
+    /// A connection asked before the read carries no default limit, of a lock either.
+    #[test]
+    fn a_connection_for_questions_carries_only_written_limits() {
+        let limits = |cfg: Option<&TuningConfig>| {
+            let limits = SourceTuning::from_config(cfg).question_limits();
+            assert_eq!(limits.statement_timeout_s, limits.question_timeout_s);
+            (limits.statement_timeout_s, limits.lock_timeout_s)
+        };
+        assert_eq!(limits(None), (0, 0));
+        let written = only(|c| c.statement_timeout_s = Some(7));
+        assert_eq!(limits(Some(&written)), (7, 0));
+        let written = only(|c| c.lock_timeout_s = Some(3));
+        assert_eq!(limits(Some(&written)), (0, 3));
     }
 
     #[test]

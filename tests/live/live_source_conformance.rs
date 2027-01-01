@@ -434,6 +434,9 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
         if matches!(engine, SqlEngine::Mssql) {
             let set = s.query_scalar("SELECT @@LOCK_TIMEOUT").unwrap();
             assert_eq!(set.as_deref(), Some("1000"), "the session's limit");
+            s.limit_statements(Default::default()).unwrap();
+            let set = s.query_scalar("SELECT @@LOCK_TIMEOUT").unwrap();
+            assert_eq!(set.as_deref(), Some("-1"), "no limit of the export before");
         } else {
             assert!(waited >= 500, "waited {waited} ms");
         }

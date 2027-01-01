@@ -408,12 +408,13 @@ impl MssqlSource {
         self.snapshot_applied = false;
     }
 
-    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 leaves it as it is.
+    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 takes back the one it was given.
     fn apply_lock_timeout(&mut self, seconds: u64) -> Result<()> {
-        if seconds == 0 {
-            return Ok(());
-        }
-        let set = format!("SET LOCK_TIMEOUT {}", seconds * 1000);
+        let set = match (seconds, self.lock_timeout_applied) {
+            (0, false) => return Ok(()),
+            (0, true) => "SET LOCK_TIMEOUT -1".to_string(),
+            _ => format!("SET LOCK_TIMEOUT {}", seconds * 1000),
+        };
         let (rt, client) = self.session()?;
         rt.block_on(session_set(client, &set)).map_err(|e| {
             crate::error::coded_driver(
@@ -423,7 +424,7 @@ impl MssqlSource {
                 e,
             )
         })?;
-        self.lock_timeout_applied = true;
+        self.lock_timeout_applied = seconds > 0;
         Ok(())
     }
 
@@ -1109,6 +1110,7 @@ impl Source for MssqlSource {
         self.answer_within(statement_timeout_s, async |client| {
             scalar_on(client, sql).await
         })
+        .map_err(crate::source::StatementDurationTimeout::of_a_question)
     }
 
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {

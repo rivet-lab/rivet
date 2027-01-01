@@ -86,8 +86,8 @@ pub(crate) fn run_with_reconnect(
             0 => meta.lend_to_read(),
             _ => engines.create_source(&plan.source),
         };
-        let mut src = match opened {
-            Ok(s) => bound_to(plan, s)?,
+        let mut src = match opened.and_then(|src| bound_to(plan, src)) {
+            Ok(s) => s,
             Err(e) => {
                 if should_fail_fast_on_connect(attempt, &e) {
                     return Err(cannot_reach(e, config_path));
@@ -270,7 +270,7 @@ fn fresh_source(
 
 /// `src` under the limits of `plan`, reading its collection under the UUID the plan is bound to.
 fn bound_to(plan: &ResolvedRunPlan, mut src: Box<dyn Source>) -> Result<Box<dyn Source>> {
-    src.limit_statements(plan.tuning.probe_limits())?;
+    src.limit_statements(plan.tuning.question_limits())?;
     if let Some((collection, incarnation)) = pinned_by(plan) {
         src.pin_incarnation(collection, incarnation);
     }
@@ -588,6 +588,32 @@ mod tests {
             &mut summary,
         );
         (result, summary)
+    }
+
+    /// A connection lost as it is given the limits of the read is opened again, like one that could not connect.
+    #[test]
+    fn a_connection_lost_before_the_read_is_retried() {
+        let mut plan = minimal_plan();
+        plan.tuning.max_retries = 1;
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let progress = state.progress().claim(plan.progress_key()).unwrap();
+        let mut lost = empty_source();
+        lost.limited = Box::new(|| {
+            let cut = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+            Err(anyhow::Error::uncoded(cut))
+        });
+        let mut summary = RunSummary::new(&plan);
+        single::run_with_reconnect(
+            &mut crate::pipeline::job::meta_conn::MetaConn::holding(&plan.source, lost),
+            (&state, TypesFrom::Question),
+            &progress,
+            &plan,
+            &mut summary,
+            "c.yaml",
+            crate::pipeline::chunked::ChunkSource::Detect,
+        )
+        .expect_err("the test engine opens no second connection");
+        assert_eq!(summary.retries, 1);
     }
 
     /// 0 rows: the runner succeeds and leaves the status to the dispatcher.

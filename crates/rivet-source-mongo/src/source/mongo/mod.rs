@@ -599,7 +599,8 @@ impl MongoSource {
         let n = self
             .session
             .block_on(async { count.await })
-            .within(limit_s)?;
+            .within(limit_s)
+            .map_err(crate::error::StatementDurationTimeout::of_a_question)?;
         Ok(Some(n.to_string()))
     }
 

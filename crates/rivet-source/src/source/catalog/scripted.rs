@@ -345,6 +345,8 @@ pub struct ScriptedSource {
     pub seen_timeouts: Vec<Option<u64>>,
     /// The limits the source was given last.
     pub seen_limits: Option<crate::tuning::StatementLimits>,
+    /// Answers every [`Source::limit_statements`].
+    pub limited: Box<dyn FnMut() -> Result<()> + Send>,
     expire_at: Option<usize>,
 }
 
@@ -368,6 +370,7 @@ impl Default for ScriptedSource {
             seen_sql: Vec::new(),
             seen_timeouts: Vec::new(),
             seen_limits: None,
+            limited: Box::new(|| Ok(())),
             expire_at: None,
             renew: Box::new(|_| true),
         }
@@ -464,7 +467,7 @@ impl ScriptedSource {
 impl Source for ScriptedSource {
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
         self.seen_limits = Some(limits);
-        Ok(())
+        (self.limited)()
     }
 
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}

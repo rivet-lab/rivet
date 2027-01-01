@@ -206,7 +206,7 @@ impl ResolvedRunPlan {
         engines: crate::source::engine_interface::Engines,
     ) -> crate::error::Result<Box<dyn crate::source::Source>> {
         let mut src = engines.create_source(&self.source)?;
-        src.limit_statements(self.tuning.probe_limits())?;
+        src.limit_statements(self.tuning.question_limits())?;
         Ok(src)
     }
 

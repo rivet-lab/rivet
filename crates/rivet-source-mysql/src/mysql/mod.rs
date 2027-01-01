@@ -216,10 +216,10 @@ impl MysqlSource {
         let row: Option<mysql::Row> = self.ask(|conn| {
             let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits)?;
             guard.conn().query_first(sql).map_err(|e| {
-                timed_out(
+                crate::StatementDurationTimeout::of_a_question(timed_out(
                     anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
                     statement_timeout_s,
-                )
+                ))
             })
         })?;
         match row {

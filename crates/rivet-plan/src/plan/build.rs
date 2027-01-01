@@ -180,7 +180,7 @@ fn batch_tuning(
 
 /// The limits of every question asked of `source` for `export` outside the read of its rows.
 pub fn question_limits(source: &SourceConfig, export: &ExportConfig) -> StatementLimits {
-    batch_tuning(source, source.tuning_of(export).as_ref()).probe_limits()
+    batch_tuning(source, source.tuning_of(export).as_ref()).question_limits()
 }
 
 /// The refusal of a `mode` that needs a setting the export does not have.
@@ -260,7 +260,7 @@ pub fn build_plan_on(
     refuse_cdc_plan(export)?;
     let tuning = batch_tuning(&config.source, config.source.tuning_of(export).as_ref());
     if let Some(src) = probe.as_deref_mut() {
-        src.limit_statements(tuning.probe_limits())?;
+        src.limit_statements(tuning.question_limits())?;
     }
     let projected = project_table_read(probe.as_deref_mut(), engines, &config.source, export)?;
     let export = projected.as_ref().unwrap_or(export);
@@ -273,6 +273,10 @@ pub fn build_plan_on(
     let catalog_query =
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
     let base_query = bounded(resolved)?;
+
+    if let Some(src) = probe.as_deref_mut() {
+        src.limit_statements(tuning.probe_limits())?;
+    }
 
     let mut single_pass_of = None;
     let strategy = match export.mode {
