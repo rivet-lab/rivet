@@ -591,8 +591,10 @@ fn a_split_continued_over_a_changed_column(kind: SourceType) {
                 );
             } else {
                 whole(&rig, continued);
-                let out = rig.load_args_env(&["--export", rig.export_name()], &w.load_envs());
-                assert!(out.status.success(), "{at}: {out:?}");
+                for _ in 0..2 {
+                    let out = rig.load_args_env(&["--export", rig.export_name()], &w.load_envs());
+                    assert!(out.status.success(), "{at}: {out:?}");
+                }
             }
             let c2 = if e.folds_upper() { "C2" } else { "c2" };
             let keys = (1..=2000).chain(5001..=5100);

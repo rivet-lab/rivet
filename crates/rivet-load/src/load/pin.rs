@@ -34,7 +34,7 @@ fn specs_loaded_with_the_pin<'a>(
         );
         Some((run, spec.ok()??))
     };
-    runs_loaded_with_the_pin(op, plan.mode, newest_first, pinned, loaded)
+    runs_loaded_with_the_pin(op, newest_first, pinned, loaded)
         .into_iter()
         .filter_map(spec_of)
         .collect()
@@ -81,15 +81,6 @@ pub fn keep_columns_of_older_runs(
     }
 }
 
-/// The former name of each column one of `runs` states renamed.
-fn renamed_by(runs: &[(String, crate::manifest::RunManifest)]) -> Vec<String> {
-    runs.iter()
-        .filter_map(|(_, m)| m.renamed_columns.as_deref())
-        .flatten()
-        .map(|r| r.from.clone())
-        .collect()
-}
-
 /// `plan` retyped from the spec of the NEWEST loadable run under its own prefix.
 pub fn pin_plan_to_its_run(
     plan: &load::plan::LoadPlan,
@@ -121,7 +112,10 @@ pub fn pin_plan_to_its_run(
         Ok(runs) => runs,
         Err(e) => return unpinned(&format!("could not list its runs ({e:#})")),
     };
-    let renamed = renamed_by(&runs);
+    let renames = runs
+        .iter()
+        .filter_map(|(_, m)| m.renamed_columns.as_deref());
+    let renamed: Vec<String> = renames.flatten().map(|r| r.from.clone()).collect();
     let mut newest_first: Vec<(String, String)> = runs
         .into_iter()
         .map(|(_, m)| (m.finished_at.clone(), m.run_id))
@@ -174,6 +168,10 @@ pub fn pin_plan_to_its_run(
                  column-respelling check cannot run"
             ));
         }
+    };
+    let loaded = match plan.mode {
+        load::plan::LoadMode::Full => Default::default(),
+        load::plan::LoadMode::Incremental | load::plan::LoadMode::Cdc => loaded,
     };
     let older = specs_loaded_with_the_pin(plan, s, op, &run_id, (&newest_first, &loaded));
     refuse_respelled_columns(&plan.table, (&run_id, &spec), &older)?;
@@ -262,10 +260,9 @@ pub fn runs_older_than<'a>(
         .unwrap_or_default()
 }
 
-/// The older runs this load will read alongside the pinned one: those not loaded before, or the other parts of the split a full load reads whole.
+/// The older runs this load will read alongside the pinned one: those `loaded` does not hold.
 pub fn runs_loaded_with_the_pin<'a>(
     op: &str,
-    mode: load::plan::LoadMode,
     newest_first: &'a [(String, String)],
     pinned: &str,
     loaded: &std::collections::HashSet<String>,
@@ -276,7 +273,7 @@ pub fn runs_loaded_with_the_pin<'a>(
     runs_older_than(newest_first, pinned)
         .iter()
         .map(|(_, id)| id.as_str())
-        .filter(|id| mode == load::plan::LoadMode::Full || !loaded.contains(*id))
+        .filter(|id| !loaded.contains(*id))
         .collect()
 }
 

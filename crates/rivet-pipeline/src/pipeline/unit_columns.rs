@@ -1,6 +1,6 @@
 //! The columns the units of one run read: every page and chunk tells its own, and the run records what they hold together.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Result, coded, codes};
 use crate::pipeline::{RunSummary, manifest_writer, schema_drift};
@@ -13,7 +13,7 @@ use crate::types::policy::TypePolicy;
 use anyhow::OrCode as _;
 
 /// A column two units of one run read as types whose values do not read equal.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 struct Retyped {
     column: String,
     types: [String; 2],
@@ -23,10 +23,10 @@ struct Retyped {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UnitColumns {
     read: Vec<TypeMapping>,
-    finer: Vec<String>,
+    finer: BTreeSet<String>,
     /// The columns some unit read and another did not have.
-    partial: Vec<String>,
-    retyped: Vec<Retyped>,
+    partial: BTreeSet<String>,
+    retyped: BTreeSet<Retyped>,
 }
 
 /// [`UnitColumns`] as a run keeps them in the state for a process that continues it.
@@ -34,17 +34,8 @@ pub(crate) struct UnitColumns {
 struct Kept {
     columns: Vec<LoadSpecColumn>,
     refusals: BTreeMap<String, String>,
-    partial: Vec<String>,
-    retyped: Vec<Retyped>,
-}
-
-/// Add `name` to `names` once; whether it was new.
-fn note_once<T: PartialEq>(names: &mut Vec<T>, name: T) -> bool {
-    let new = !names.contains(&name);
-    if new {
-        names.push(name);
-    }
-    new
+    partial: BTreeSet<String>,
+    retyped: BTreeSet<Retyped>,
 }
 
 /// The type of `m` with the source type behind it.
@@ -57,7 +48,7 @@ impl UnitColumns {
     pub(super) fn of(described: &Described<'_>, plan: &ResolvedRunPlan) -> Result<Self> {
         Ok(Self {
             read: unit_mappings(described, &plan.column_overrides)?,
-            finer: described.finer.as_ref().map_or_else(Vec::new, |f| f.all()),
+            finer: described.finer.iter().flat_map(|f| f.all()).collect(),
             ..Self::default()
         })
     }
@@ -65,22 +56,19 @@ impl UnitColumns {
     /// Take in the columns another unit read: a new one is added, and one of two types keeps the type that reads the values of both, or is noted as retyped. Whether that told anything new.
     pub(super) fn merge(&mut self, other: UnitColumns) -> bool {
         let mut grew = false;
-        if !self.read.is_empty() && !other.read.is_empty() {
-            for name in names_apart(&self.read, &other.read) {
-                grew |= note_once(&mut self.partial, name);
-            }
+        let both = !self.read.is_empty() && !other.read.is_empty();
+        let apart = both.then(|| names_apart(&self.read, &other.read));
+        for name in apart.into_iter().flatten().chain(other.partial) {
+            grew |= self.partial.insert(name);
         }
         for new in other.read {
             grew |= self.take(new);
         }
         for name in other.finer {
-            grew |= note_once(&mut self.finer, name);
-        }
-        for name in other.partial {
-            grew |= note_once(&mut self.partial, name);
+            grew |= self.finer.insert(name);
         }
         for clash in other.retyped {
-            grew |= note_once(&mut self.retyped, clash);
+            grew |= self.retyped.insert(clash);
         }
         grew
     }
@@ -106,12 +94,13 @@ impl UnitColumns {
         let mut types = [spelled(held), spelled(&new)];
         types.sort();
         let column = new.column_name;
-        note_once(&mut self.retyped, Retyped { column, types })
+        self.retyped.insert(Retyped { column, types })
     }
 
     /// The form the state keeps.
     fn to_json(&self) -> Result<String> {
-        let column = |m| LoadSpecColumn::from_mapping(m).marked_finer(&self.finer);
+        let finer: Vec<String> = self.finer.iter().cloned().collect();
+        let column = |m| LoadSpecColumn::from_mapping(m).marked_finer(&finer);
         let refusal = |m: &TypeMapping| Some((m.column_name.clone(), m.refusal.clone()?));
         let kept = Kept {
             columns: self.read.iter().map(column).collect(),
@@ -255,15 +244,11 @@ impl UnitColumns {
         let lost = |name: &&String| {
             let missed = !self.read.is_empty() && !holds(&self.read, name);
             match holds(open, name) {
-                true => missed || self.partial.contains(name),
+                true => missed || self.partial.contains(*name),
                 false => !holds(&self.read, name),
             }
         };
-        let mut gone = Vec::new();
-        for name in names.filter(lost) {
-            note_once(&mut gone, name.clone());
-        }
-        gone
+        names.filter(lost).cloned().collect()
     }
 
     /// The columns the record `open` of the run does not hold as its units read them; one that some unit or the record lacks is NULL in the rows read without it.
@@ -611,7 +596,7 @@ mod tests {
             ..bare.clone()
         };
         let partial = UnitColumns {
-            partial: vec!["n".into()],
+            partial: ["n".into()].into(),
             ..bare.clone()
         };
         for (what, held, unit) in [

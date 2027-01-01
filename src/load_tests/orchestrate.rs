@@ -4570,29 +4570,22 @@ mod live_only_decisions {
 
     #[test]
     fn only_unloaded_runs_of_an_append_load_are_compared_with_the_pin() {
-        use load::plan::LoadMode;
         let runs: Vec<(String, String)> = ["r3", "r2", "r1"]
             .iter()
             .map(|r| (String::new(), r.to_string()))
             .collect();
         let loaded: std::collections::HashSet<String> = ["r1".to_string()].into();
         assert_eq!(
-            runs_loaded_with_the_pin("load", LoadMode::Incremental, &runs, "r3", &loaded),
+            runs_loaded_with_the_pin("load", &runs, "r3", &loaded),
             ["r2"],
             "r1 already landed: its spelling cannot load NULL any more"
         );
         assert_eq!(
-            runs_loaded_with_the_pin("load", LoadMode::Cdc, &runs, "r3", &Default::default()),
+            runs_loaded_with_the_pin("load", &runs, "r3", &Default::default()),
             ["r2", "r1"]
         );
-        assert_eq!(
-            runs_loaded_with_the_pin("load", LoadMode::Full, &runs, "r3", &loaded),
-            ["r2", "r1"],
-            "a full load reads every part of its split again"
-        );
         assert!(
-            runs_loaded_with_the_pin("compact", LoadMode::Cdc, &runs, "r3", &Default::default())
-                .is_empty(),
+            runs_loaded_with_the_pin("compact", &runs, "r3", &Default::default()).is_empty(),
             "compact merges the landed buffer and reads no pending run"
         );
     }
