@@ -31,7 +31,7 @@ use crate::mysql::cdc::routing::Scope;
 use crate::mysql::cdc::rows_event::{
     TableMaps, compressed_payload_refusal, first_captured, images_into_utf8, kept_of,
     nameless_rows_refusal, refuse_partial_images, rows_operation, undecodable_rows_event_refusal,
-    unreadable_json_poison,
+    unread_cells, unreadable_json_poison,
 };
 use crate::mysql::cdc::session::{Dial, binlog_read_error, connect_conn};
 use crate::mysql::cdc_names::refuse_absent_tables_on;
@@ -624,11 +624,7 @@ impl MysqlChangeStream {
                 }
                 boundary_marker(op, &position)
             } else {
-                let undecodable: Vec<usize> = before
-                    .iter()
-                    .chain(after.iter())
-                    .flat_map(|(_, bad)| bad.iter().copied())
-                    .collect();
+                let undecodable = unread_cells([&before, &after], names.len());
                 ChangeEvent {
                     op,
                     schema: schema.clone(),

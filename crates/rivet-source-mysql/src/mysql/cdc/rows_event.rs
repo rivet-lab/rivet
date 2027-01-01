@@ -187,6 +187,13 @@ pub(super) fn first_captured(
 /// One rendered row image: its values and the positions no decoder read.
 pub(super) type RenderedImage = Option<(Vec<RivetValue>, Vec<usize>)>;
 
+/// The positions no decoder read in the images that hold all `arity` columns; an image that lacks columns is refused as such where its table is captured.
+pub(super) fn unread_cells(images: [&RenderedImage; 2], arity: usize) -> Vec<usize> {
+    let whole = images.into_iter().flatten();
+    let whole = whole.filter(|(values, _)| values.len() == arity);
+    whole.flat_map(|(_, unread)| unread.clone()).collect()
+}
+
 /// Refuses a row image that lacks columns of its table.
 pub(super) fn refuse_partial_images(
     images: &[RenderedImage; 2],
@@ -382,7 +389,7 @@ mod tests {
     use crate::mysql::cdc::rows_event::{
         UndecodableRows, compressed_payload_refusal, first_captured, images_into_utf8, kept_of,
         nameless_rows_refusal, project_names, refuse_partial_images,
-        undecodable_rows_refusal_message, unreadable_json_poison,
+        undecodable_rows_refusal_message, unread_cells, unreadable_json_poison,
     };
     use crate::mysql::column_charset::{Charset, ColumnCharsets};
     use crate::source::cdc::value::RivetValue;
@@ -396,6 +403,10 @@ mod tests {
         assert!(!refused([None, image(2)]));
         assert!(refused([image(1), image(2)]));
         assert!(refused([None, image(1)]));
+        let unread = Some((vec![RivetValue::Null, RivetValue::Null], vec![1]));
+        assert_eq!(unread_cells([&image(2), &unread], 2), [1]);
+        assert_eq!(unread_cells([&unread, &None], 2), [1]);
+        assert!(unread_cells([&unread, &unread], 3).is_empty());
     }
 
     /// A whole image reads by its columns' character sets and a bad value is refused by its column; an image that lacks columns is left as it is.

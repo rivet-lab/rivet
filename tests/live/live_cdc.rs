@@ -5411,6 +5411,18 @@ fn mysql_cdc_delivers_a_partial_json_update_as_the_whole_document() {
     got.retain(|row| !row.starts_with("0|"));
     assert_eq!(want.len(), changes.len());
     assert_eq!(got, want);
+    let mut other = CdcScenario::mysql("cdc_pj_other", cols);
+    other.insert(1);
+    let other_t = other.table.clone();
+    other.sql(&format!("UPDATE {other_t} SET side = '[1, 2, 3, 4, 5]'"));
+    scn.sql("SET SESSION binlog_row_image = 'MINIMAL'");
+    let change = "SET side = JSON_SET(side, '$[0]', 2)";
+    scn.sql(&format!("UPDATE {other_t} {change}"));
+    scn.rig.run_ok();
+    scn.sql(&format!("UPDATE {t} {change}"));
+    let said = scn.rig.run_expect_fail();
+    assert!(said.contains("RIVET_SOURCE_CDC_PREREQUISITE"), "{said}");
+    assert!(said.contains("binlog_row_image"), "{said}");
 }
 
 /// The delivered rows, each as the texts of `columns` with a bar between them.
