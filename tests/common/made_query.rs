@@ -41,6 +41,8 @@ pub enum Ending {
     Not,
     Filtered,
     UnionOfNull,
+    /// Oracle's `MODEL`, whose rule adds a row.
+    Model,
 }
 }
 
@@ -199,6 +201,16 @@ impl MadeQuery {
                 Grouping::Not => format!("{select} WHERE a.id > 0"),
                 Grouping::By | Grouping::Rollup => return None,
             },
+            Ending::Model => {
+                let alone = self.from == From::Alone && self.cursor == Cursor::Own;
+                if !engine.folds_upper() || !alone || self.grouping != Grouping::Not {
+                    return None;
+                }
+                format!(
+                    "SELECT id, c, d FROM {t} WHERE id > 0 MODEL DIMENSION BY (id) MEASURES (c, d) \
+                     RULES UPSERT ALL (c[999] = NULL, d[999] = d[1])"
+                )
+            }
             Ending::UnionOfNull => {
                 let null = match engine.folds_upper() {
                     true => "CAST(NULL AS TIMESTAMP(6))",

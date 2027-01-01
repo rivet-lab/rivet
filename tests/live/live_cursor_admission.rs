@@ -293,6 +293,53 @@ fn coalesce_over_a_nullable_cursor_delivers(engine: SqlEngine) {
     assert_doctor_passes(&rig);
     rig.run_ok();
     assert_eq!(delivered_ids(&rig.out_dir()), vec![1, 2, 3]);
+    coalesce_stops_while_both_columns_are_null(engine);
+}
+
+/// Under `coalesce` with a nullable fallback a run stops while a row holds NULL in both columns, and delivers once the query leaves such rows out.
+fn coalesce_stops_while_both_columns_are_null(engine: SqlEngine) {
+    let ts = timestamp(engine);
+    let (table, _guard) = engine.create(
+        "cur_both",
+        &format!("id INT NOT NULL PRIMARY KEY, c {ts}, d {ts}"),
+    );
+    let (c, d) = names(engine);
+    let at = |i| ts_literal(engine, Some(i));
+    engine.insert_rows(&table, "id, c, d", 1..=2, |id| {
+        format!("({id}, {}, NULL)", at(id))
+    });
+    engine.insert_rows(&table, "id, c, d", 3..=3, |id| {
+        format!("({id}, NULL, {})", at(id))
+    });
+    let lines = [
+        format!("cursor_column: {c}"),
+        format!("cursor_fallback_column: {d}"),
+        "incremental_cursor_mode: coalesce".to_string(),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let rig = incremental(engine, &table, &lines);
+    rig.run_ok();
+    assert_eq!(delivered_ids(&rig.out_dir()), [1, 2, 3]);
+    engine.insert_rows(&table, "id, c, d", 4..=4, |id| {
+        format!("({id}, NULL, NULL)")
+    });
+    refused_on_every_command(&rig, NULLABLE, &format!("{c} and {d} NULL in {table}"));
+    let query = format!("SELECT * FROM {table}");
+    rows_without_a_cursor_are_left_out(rig, &query, &format!("COALESCE({c}, {d})"));
+}
+
+/// The refusal's way to leave rows with no cursor out goes on from where the last run stopped.
+fn rows_without_a_cursor_are_left_out(rig: Rig, query: &str, cursor: &str) {
+    let before = files_with_extension(&rig.out_dir(), "parquet").len();
+    let kept = format!("SELECT * FROM ({query}) q WHERE {cursor} IS NOT NULL");
+    let rig = rig.query(&kept);
+    let export = rig.export_name().to_string();
+    let accepted = rig.cli(&["state", "accept", "--export", &export]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    rig.run_ok();
+    assert_eq!(delivered_ids(&rig.out_dir()), [1, 2, 3]);
+    let after = files_with_extension(&rig.out_dir(), "parquet").len();
+    assert_eq!(after, before, "a row was delivered again");
 }
 
 /// A cursor column of a type the cursor cannot render is refused by code on every command.
@@ -502,7 +549,11 @@ fn a_null_the_query_makes_is_refused(engine: SqlEngine) {
         for (rig, _) in &rigs {
             refused_on_every_command(rig, NULLABLE, &format!("{whole:?} over {table}"));
         }
+        let [(ran, _), _] = rigs;
         if whole.from == QueryFrom::Left {
+            if !at_once.contains(&whole) {
+                rows_without_a_cursor_are_left_out(ran, &query, c);
+            }
             refusal_walks_out(
                 rig(&query),
                 NULLABLE,

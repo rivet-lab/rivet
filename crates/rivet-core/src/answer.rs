@@ -2,11 +2,11 @@
 
 /// The answer to one question about an object; `P` is what a yes hands on and `C` the causes of a no, an enum of the question's own. What it says is read only through [`Answer::settle`].
 #[must_use = "an answer nobody settles refuses nothing"]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Answer<P, C>(Said<P, C>);
 
 /// The three things an answer can say.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 enum Said<P, C> {
     Proven(Proven<P>),
     Refuted(C),
@@ -116,17 +116,20 @@ mod tests {
     #[test]
     fn a_second_question_is_put_only_when_the_first_does_not_say() {
         let never = |_| -> Result<Told, String> { panic!("asked again") };
+        let read = |told: Result<Told, String>| told.map(|told| told.settle(|no| no));
         let yes = Told::proven(1, Evidence::Catalog);
-        assert_eq!(yes.clone().or_ask(never), Ok(yes));
-        assert_eq!(Told::refuted("no").or_ask(never), Ok(Told::refuted("no")));
+        let kept = read(yes.or_ask(never)).unwrap().unwrap();
+        assert_eq!((kept.evidence(), kept.into_value()), (Evidence::Catalog, 1));
+        let no = read(Told::refuted("no").or_ask(never));
+        assert_eq!(no, Ok(Err(No::Cause("no"))));
 
-        let rows = Told::proven(2, Evidence::Rows);
-        let told = Told::unknown(Why::NotSaid).or_ask(|why| {
+        let told = read(Told::unknown(Why::NotSaid).or_ask(|why| {
             assert_eq!(why, Why::NotSaid);
-            Ok::<_, String>(rows.clone())
-        });
-        assert_eq!(told, Ok(rows));
-        let lost = Told::unknown(Why::NotSaid).or_ask(|_| Err("gone"));
-        assert_eq!(lost, Err("gone"));
+            Ok(Told::proven(2, Evidence::Rows))
+        }));
+        let rows = told.unwrap().unwrap();
+        assert_eq!((rows.evidence(), rows.into_value()), (Evidence::Rows, 2));
+        let lost = read(Told::unknown(Why::NotSaid).or_ask(|_| Err("gone".to_string())));
+        assert_eq!(lost, Err("gone".to_string()));
     }
 }

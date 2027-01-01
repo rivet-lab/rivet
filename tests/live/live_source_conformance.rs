@@ -644,7 +644,8 @@ fn tells_nullable_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
         ("no_such_column", None),
     ] {
         let said = s.catalog().column_nullable(&probe, &column(engine, name));
-        assert_eq!(said.unwrap(), nullability(want), "{name}");
+        let (said, want) = (said.unwrap(), nullability(want));
+        assert_eq!(said.settle(|no| no), want.settle(|no| no), "{name}");
     }
 }
 
@@ -1236,10 +1237,8 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             );
         }
         SourceMethod::ColumnNullable => {
-            assert_eq!(
-                s.catalog().column_nullable("t", "_id").unwrap(),
-                nullability(None)
-            );
+            let said = s.catalog().column_nullable("t", "_id").unwrap();
+            assert_eq!(said.settle(|no| no), nullability(None).settle(|no| no));
         }
         SourceMethod::FinerThanMicrosecondColumns => assert_eq!(
             s.catalog()
