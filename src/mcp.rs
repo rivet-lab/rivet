@@ -32,7 +32,17 @@ pub fn run_stdio(pg_url: Option<&str>, mysql_url: Option<&str>) -> anyhow::Resul
         }
         let msg: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(e) => {
+                reply(
+                    &mut stdout,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": { "code": -32_700, "message": format!("the line is not JSON: {e}") }
+                    }),
+                )?;
+                continue;
+            }
         };
 
         // Notifications have no `id` and require no response.
@@ -53,15 +63,20 @@ pub fn run_stdio(pg_url: Option<&str>, mysql_url: Option<&str>) -> anyhow::Resul
             }),
         };
 
-        writeln!(
-            stdout,
-            "{}",
-            serde_json::to_string(&envelope).or_code(&codes::INTERNAL_RUN_INVARIANT)?
-        )
-        .or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
-        stdout.flush().or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
+        reply(&mut stdout, &envelope)?;
     }
     Ok(())
+}
+
+/// Write one message as one line and flush it.
+fn reply(out: &mut impl Write, message: &Value) -> anyhow::Result<()> {
+    writeln!(
+        out,
+        "{}",
+        serde_json::to_string(message).or_code(&codes::INTERNAL_RUN_INVARIANT)?
+    )
+    .or_code(&codes::CLI_OUTPUT_UNWRITABLE)?;
+    out.flush().or_code(&codes::CLI_OUTPUT_UNWRITABLE)
 }
 
 // ─── Dispatcher ────────────────────────────────────────────────────────────
@@ -82,6 +97,8 @@ fn dispatch(
             }
         })),
 
+        "ping" => Ok(json!({})),
+
         "tools/list" => Ok(json!({ "tools": tools_list() })),
 
         "tools/call" => {
@@ -96,14 +113,23 @@ fn dispatch(
             })?;
             let args = params.get("arguments").unwrap_or(&Value::Null);
             // Per MCP spec, tool execution errors are text content, not JSON-RPC errors.
-            Ok(match call_tool(name, args, pg_url, mysql_url) {
-                Ok(v) => v,
-                // Redact before the error reaches the (prompt-injectable) client.
-                Err(e) => json!({
-                    "content": [{ "type": "text", "text": format!("error: {}", crate::redact::redact_error(&e)) }],
-                    "isError": true
-                }),
-            })
+            Ok(
+                match call_tool(
+                    name,
+                    args,
+                    Servers {
+                        pg: pg_url,
+                        mysql: mysql_url,
+                    },
+                ) {
+                    Ok(v) => v,
+                    // Redact before the error reaches the (prompt-injectable) client.
+                    Err(e) => json!({
+                        "content": [{ "type": "text", "text": format!("error: {}", crate::redact::redact_error(&e)) }],
+                        "isError": true
+                    }),
+                },
+            )
         }
 
         _ => Err(crate::error::coded(
@@ -115,109 +141,145 @@ fn dispatch(
 
 // ─── Tool registry ─────────────────────────────────────────────────────────
 
+/// The servers the process was started for.
+#[derive(Clone, Copy)]
+struct Servers<'a> {
+    pg: Option<&'a str>,
+    mysql: Option<&'a str>,
+}
+
+/// One tool: what `tools/list` says of it and how it is answered.
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+    /// What the optional `schema` argument restricts, for a tool that takes it.
+    schema: Option<&'static str>,
+    answer: fn(Servers<'_>, Option<&str>) -> anyhow::Result<String>,
+}
+
+const TOOLS: &[Tool] = &[
+    Tool {
+        name: "pg_active_sessions",
+        description: "PostgreSQL client sessions that are not idle, the longest transaction first: pid, state, query_s (seconds the running query has taken), transaction_s (seconds its transaction has been open), blocked_by (pids that hold the lock it waits for), wait event, query snippet, user, application. Use it for long-running, blocked and blocking sessions.",
+        schema: None,
+        answer: |on, _| pg_active_sessions(require_pg(on.pg)?),
+    },
+    Tool {
+        name: "pg_checkpoint_pressure",
+        description: "PostgreSQL checkpoint counters, cumulative since counted_since (UTC): checkpoints_timed (by schedule), checkpoints_req (requested, rising under write pressure), write and sync milliseconds, buffers written. One reading shows no rate: call it twice and compare.",
+        schema: None,
+        answer: |on, _| pg_checkpoint_pressure(require_pg(on.pg)?),
+    },
+    Tool {
+        name: "pg_table_stats",
+        description: "The 20 PostgreSQL tables with most live rows; a smaller table is not listed. n_live_tup and n_dead_tup are estimates, not a count; dead_pct; last_vacuum and last_analyze are the later of the manual and the automatic run, '-' for never; times are UTC.",
+        schema: Some("Restrict to a specific schema (default: all user schemas)"),
+        answer: |on, schema| pg_table_stats(require_pg(on.pg)?, schema),
+    },
+    Tool {
+        name: "pg_locks",
+        description: "Relation-level PostgreSQL locks of every other session: pid, database, relation, mode, granted; waiting ones (granted = false) first. Who blocks whom is in pg_active_sessions, column blocked_by.",
+        schema: None,
+        answer: |on, _| pg_locks(require_pg(on.pg)?),
+    },
+    Tool {
+        name: "pg_top_queries_by_io",
+        description: "The 10 PostgreSQL statements with most total I/O time since the statistics were reset, from the pg_stat_statements extension; says so when the extension is missing or the server does not time I/O.",
+        schema: None,
+        answer: |on, _| pg_top_queries_by_io(require_pg(on.pg)?),
+    },
+    Tool {
+        name: "mysql_processlist",
+        description: "MySQL sessions from SHOW PROCESSLIST, without the one that asks: id, user, db, command, time (seconds in the present state), state, query snippet. A login without the PROCESS privilege sees only its own sessions; the answer then says how many are hidden.",
+        schema: None,
+        answer: |on, _| mysql_processlist(require_mysql(on.mysql)?),
+    },
+    Tool {
+        name: "mysql_key_metrics",
+        description: "MySQL global status. Now: Threads_running (the session that asks is one of them), Threads_connected. Cumulative since the server started: Queries, Slow_queries, Connections, Aborted_connects, Innodb_log_waits, Innodb_row_lock_waits; Innodb_row_lock_time_avg is milliseconds. A cumulative counter does not show whether anything waits at this moment.",
+        schema: None,
+        answer: |on, _| mysql_key_metrics(require_mysql(on.mysql)?),
+    },
+    Tool {
+        name: "mysql_table_stats",
+        description: "The 20 MySQL tables with most rows from information_schema.TABLES, of the tables this login may read. table_rows is an estimate for InnoDB, not a count, and MySQL 8 may keep it for a day; data and index length are bytes.",
+        schema: Some("Restrict to a specific schema/database (default: all non-system schemas)"),
+        answer: |on, schema| mysql_table_stats(require_mysql(on.mysql)?, schema),
+    },
+    Tool {
+        name: "pgbouncer_pools",
+        description: "pgBouncer pools (SHOW POOLS): clients active and waiting (cl_waiting), server connections, maxwait (seconds the oldest client has waited). Requires PGBOUNCER_ADMIN_URL env var (e.g. postgresql://pgbouncer@127.0.0.1:6432/pgbouncer).",
+        schema: None,
+        answer: |_, _| pgbouncer(pg_stats::pgbouncer_pools),
+    },
+    Tool {
+        name: "pgbouncer_stats",
+        description: "pgBouncer statistics per database (SHOW STATS): total_* since it started, avg_* over its last stats period. Requires PGBOUNCER_ADMIN_URL env var.",
+        schema: None,
+        answer: |_, _| pgbouncer(pg_stats::pgbouncer_stats),
+    },
+];
+
+/// The registry as `tools/list` answers it.
 fn tools_list() -> Value {
-    json!([
-        {
-            "name": "pg_active_sessions",
-            "description": "Show non-idle Postgres sessions: pid, state, wait event, query snippet, user, application. Useful to spot blocked or long-running queries during an export.",
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-        },
-        {
-            "name": "pg_checkpoint_pressure",
-            "description": "Show pg_stat_bgwriter counters: checkpoints_timed, checkpoints_req (write-pressure indicator), write/sync times, and buffer stats. Rivet adaptive mode reacts to checkpoints_req delta.",
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-        },
-        {
-            "name": "pg_table_stats",
-            "description": "Top 20 Postgres tables by live row count: n_live_tup, n_dead_tup, dead ratio, last vacuum/analyze timestamps.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "schema": {
-                        "type": "string",
-                        "description": "Restrict to a specific schema (default: all user schemas)"
-                    }
-                },
-                "required": []
-            }
-        },
-        {
-            "name": "pg_locks",
-            "description": "Show relation-level Postgres locks: pid, relation, mode, granted. Useful to diagnose lock contention during an export.",
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-        },
-        {
-            "name": "pg_top_queries_by_io",
-            "description": "Top 10 queries by total I/O wait time from pg_stat_statements. Requires the pg_stat_statements extension; returns a clear error if unavailable.",
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-        },
-        {
-            "name": "mysql_processlist",
-            "description": "Show MySQL SHOW PROCESSLIST: id, user, db, command, time, state, query snippet.",
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-        },
-        {
-            "name": "mysql_key_metrics",
-            "description": "Key MySQL global status counters: Innodb_log_waits, Threads_running, Queries, Slow_queries, Innodb_row_lock_waits, Connections.",
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-        },
-        {
-            "name": "mysql_table_stats",
-            "description": "Top 20 MySQL InnoDB tables by row count from information_schema.TABLES.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "schema": {
-                        "type": "string",
-                        "description": "Restrict to a specific schema/database (default: all non-system schemas)"
-                    }
-                },
-                "required": []
-            }
-        },
-        {
-            "name": "pgbouncer_pools",
-            "description": "Show pgBouncer pool stats (SHOW POOLS) via the pgBouncer admin interface. Requires PGBOUNCER_ADMIN_URL env var (e.g. postgresql://pgbouncer@127.0.0.1:6432/pgbouncer).",
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-        },
-        {
-            "name": "pgbouncer_stats",
-            "description": "Show pgBouncer per-database stats (SHOW STATS). Requires PGBOUNCER_ADMIN_URL env var.",
-            "inputSchema": { "type": "object", "properties": {}, "required": [] }
-        }
-    ])
+    TOOLS
+        .iter()
+        .map(|tool| {
+            let properties = match tool.schema {
+                Some(about) => json!({ "schema": { "type": "string", "description": about } }),
+                None => json!({}),
+            };
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": [],
+                    "additionalProperties": false
+                }
+            })
+        })
+        .collect()
 }
 
 // ─── Tool dispatch ──────────────────────────────────────────────────────────
 
-fn call_tool(
-    name: &str,
-    args: &Value,
-    pg_url: Option<&str>,
-    mysql_url: Option<&str>,
-) -> anyhow::Result<Value> {
-    match name {
-        "pg_active_sessions" => text(pg_active_sessions(require_pg(pg_url)?)),
-        "pg_checkpoint_pressure" => text(pg_checkpoint_pressure(require_pg(pg_url)?)),
-        "pg_table_stats" => {
-            let schema = args.get("schema").and_then(|v| v.as_str());
-            text(pg_table_stats(require_pg(pg_url)?, schema))
-        }
-        "pg_locks" => text(pg_locks(require_pg(pg_url)?)),
-        "pg_top_queries_by_io" => text(pg_top_queries_by_io(require_pg(pg_url)?)),
-        "mysql_processlist" => text(mysql_processlist(require_mysql(mysql_url)?)),
-        "mysql_key_metrics" => text(mysql_key_metrics(require_mysql(mysql_url)?)),
-        "mysql_table_stats" => {
-            let schema = args.get("schema").and_then(|v| v.as_str());
-            text(mysql_table_stats(require_mysql(mysql_url)?, schema))
-        }
-        "pgbouncer_pools" => text(pgbouncer(pg_stats::pgbouncer_pools)),
-        "pgbouncer_stats" => text(pgbouncer(pg_stats::pgbouncer_stats)),
-        other => Err(crate::error::coded(
-            crate::error::codes::MCP_REQUEST_INVALID,
-            format!("unknown tool: {other}"),
-        )),
+/// Answer the tool `name`; an `Err` is what the client gets with `isError`.
+fn call_tool(name: &str, args: &Value, on: Servers<'_>) -> anyhow::Result<Value> {
+    let tool = TOOLS
+        .iter()
+        .find(|tool| tool.name == name)
+        .ok_or_else(|| refused(format!("unknown tool: {name}")))?;
+    let schema = schema_argument(tool, args)?;
+    let body = crate::redact::redact_secrets(&(tool.answer)(on, schema)?);
+    Ok(json!({ "content": [{ "type": "text", "text": body }] }))
+}
+
+/// A request the client has to correct.
+fn refused(why: String) -> anyhow::Error {
+    crate::error::coded(crate::error::codes::MCP_REQUEST_INVALID, why)
+}
+
+/// The `schema` argument of a call; an argument the tool does not take is refused, not ignored.
+fn schema_argument<'a>(tool: &Tool, args: &'a Value) -> anyhow::Result<Option<&'a str>> {
+    if args.is_null() {
+        return Ok(None);
     }
+    let given = args
+        .as_object()
+        .ok_or_else(|| refused("arguments must be an object".into()))?;
+    let mut schema = None;
+    for (key, value) in given {
+        if key != "schema" || tool.schema.is_none() {
+            return Err(refused(format!("{} takes no argument `{key}`", tool.name)));
+        }
+        schema = value.as_str();
+        if schema.is_none() && !value.is_null() {
+            return Err(refused(format!("`schema` must be a string, got {value}")));
+        }
+    }
+    Ok(schema)
 }
 
 fn require_pg(url: Option<&str>) -> anyhow::Result<&str> {
@@ -238,23 +300,40 @@ fn require_mysql(url: Option<&str>) -> anyhow::Result<&str> {
     })
 }
 
-fn text(result: anyhow::Result<String>) -> anyhow::Result<Value> {
-    // On the error branch the body is a stringified driver/connect error that
-    // may embed a `scheme://user:password@host` URL; redact before it reaches
-    // the prompt-injectable client (CWE-209). The Ok branch is tool output
-    // (already-formatted DB rows), which carries no credential material.
-    let body = result.unwrap_or_else(|e| format!("error: {}", crate::redact::redact_error(&e)));
-    Ok(json!({ "content": [{ "type": "text", "text": body }] }))
-}
-
 // ─── Postgres tools ────────────────────────────────────────────────────────
 
-/// The rows of `found` as a table, "(no rows)" without one.
+/// The most rows one answer carries.
+const SHOWN_ROWS: usize = 200;
+
+/// The first [`SHOWN_ROWS`] rows of `found` as a table, "(no rows)" without one, then what they do not show.
 fn table(found: &ServerRows) -> String {
-    if found.rows.is_empty() {
-        return "(no rows)".into();
+    let shown: Vec<Vec<String>> = found
+        .rows
+        .iter()
+        .take(SHOWN_ROWS)
+        .map(|row| row.iter().map(|cell| one_line(cell)).collect())
+        .collect();
+    let mut out = if shown.is_empty() {
+        "(no rows)".into()
+    } else {
+        ascii_table(&found.headers, &shown)
+    };
+    if found.rows.len() > shown.len() {
+        out.push_str(&format!(
+            "\n\nNote: the first {} of {} rows are shown.",
+            shown.len(),
+            found.rows.len()
+        ));
     }
-    ascii_table(&found.headers, &found.rows)
+    if let Some(note) = &found.note {
+        out.push_str(&format!("\n\nNote: {note}."));
+    }
+    out
+}
+
+/// `cell` with each run of white space as one space, so a statement of several lines stays in its row.
+fn one_line(cell: &str) -> String {
+    cell.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn pg_active_sessions(url: &str) -> anyhow::Result<String> {
@@ -268,7 +347,7 @@ fn pg_active_sessions(url: &str) -> anyhow::Result<String> {
 
 fn pg_checkpoint_pressure(url: &str) -> anyhow::Result<String> {
     let found = pg_stats::checkpoint_pressure(url)?;
-    Ok(format!("pg_stat_bgwriter\n\n{}", table(&found)))
+    Ok(format!("Checkpoint counters\n\n{}", table(&found)))
 }
 
 fn pg_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
@@ -279,7 +358,7 @@ fn pg_table_stats(url: &str, schema: Option<&str>) -> anyhow::Result<String> {
 fn pg_locks(url: &str) -> anyhow::Result<String> {
     let found = pg_stats::relation_locks(url)?;
     if found.rows.is_empty() {
-        return Ok("No relation-level locks held.".into());
+        return Ok("No other session holds a relation-level lock.".into());
     }
     Ok(format!(
         "Relation locks ({})\n\n{}",
@@ -382,7 +461,7 @@ fn ascii_table(headers: &[impl AsRef<str>], rows: &[Vec<String>]) -> String {
 mod tests {
     use crate::mcp::{
         ascii_table, pg_active_sessions, pg_checkpoint_pressure, pg_locks, pg_table_stats,
-        pg_top_queries_by_io, require_mysql, require_pg, text,
+        pg_top_queries_by_io, require_mysql, require_pg, table,
     };
 
     #[test]
@@ -426,26 +505,21 @@ mod tests {
 
     // ── V11: MCP error emission must pass through the redaction chokepoint ─────
 
+    /// A statement another session runs may hold a password, and may span lines.
     #[test]
-    fn sec_mcp_error_is_redacted() {
-        // A connect error commonly stringifies the URL it failed to reach,
-        // including `user:password@host`. The MCP client is an LLM (prompt-
-        // injectable), so the tool-output `text()` path must redact before the
-        // password reaches it.
-        let err = test_anyhow!(
-            "could not connect to postgresql://rivet:s3cret@db.prod:5432/orders: timeout"
-        );
-        let value = text(Err(err)).expect("text() always returns Ok envelope");
-        let body = value["content"][0]["text"]
-            .as_str()
-            .expect("text content present");
+    fn a_cell_stays_on_its_row_and_a_long_answer_says_what_it_leaves_out() {
+        use crate::source::ServerRows;
+        let found = ServerRows {
+            headers: vec!["q".into()],
+            rows: vec![vec!["a\n  b".into()]; 201],
+            note: Some("more is hidden".into()),
+        };
+        let out = table(&found);
+        assert!(out.starts_with("q  \n---\na b\n"), "{out}");
+        assert_eq!(out.matches("a b").count(), 200);
         assert!(
-            !body.contains("s3cret"),
-            "password must be redacted in MCP error output: {body}"
-        );
-        assert!(
-            body.contains("postgresql://REDACTED@db.prod:5432/orders"),
-            "host/path retained, userinfo redacted: {body}"
+            out.ends_with("Note: the first 200 of 201 rows are shown.\n\nNote: more is hidden."),
+            "{out}"
         );
     }
 
@@ -484,6 +558,26 @@ mod tests {
     }
 
     #[test]
+    fn the_checkpoint_counters_are_titled() {
+        use rivet_source_pg::facade::connect::postgres::wire_recorder::{
+            Answer, Script, answering_server,
+        };
+        let script = |statement, column, cell: &[u8]| Script {
+            statement,
+            params: Vec::new(),
+            columns: vec![column],
+            rows: vec![vec![Some(cell.to_vec())]],
+        };
+        let (url, _queries) = answering_server(Answer::Scripted(vec![
+            script("to_regclass", 16, &[1]),
+            script("FROM pg_stat_checkpointer", 25, b"7"),
+        ]));
+        let out = pg_checkpoint_pressure(&url).unwrap();
+        assert!(out.starts_with("Checkpoint counters\n\n"), "{out}");
+        assert!(out.ends_with("\n7"), "{out}");
+    }
+
+    #[test]
     fn each_postgres_tool_titles_its_rows_and_says_when_there_are_none() {
         assert_eq!(
             shown(pg_active_sessions, &["a", "b"]),
@@ -493,14 +587,13 @@ mod tests {
             shown(pg_active_sessions, &[]),
             "Active sessions (0)\n\n(no rows)"
         );
-        assert_eq!(
-            shown(pg_checkpoint_pressure, &["7"]),
-            "pg_stat_bgwriter\n\nc0\n--\n7 "
-        );
         assert_eq!(shown(pg_locks, &["t"]), "Relation locks (1)\n\nc0\n--\nt ");
-        assert_eq!(shown(pg_locks, &[]), "No relation-level locks held.");
+        assert_eq!(
+            shown(pg_locks, &[]),
+            "No other session holds a relation-level lock."
+        );
         assert!(
-            shown(pg_top_queries_by_io, &["not a boolean"])
+            shown(pg_top_queries_by_io, &[])
                 .starts_with("pg_stat_statements extension is not installed.")
         );
     }
@@ -515,7 +608,48 @@ mod error_code_tests {
         let err =
             crate::mcp::dispatch("tools/call", &serde_json::json!({}), None, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
-        let err = crate::mcp::call_tool("nope", &serde_json::Value::Null, None, None).unwrap_err();
+        let err = crate::mcp::call_tool("nope", &serde_json::Value::Null, NONE).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
+    }
+
+    const NONE: crate::mcp::Servers<'static> = crate::mcp::Servers {
+        pg: None,
+        mysql: None,
+    };
+
+    /// An argument a tool does not take, or of another type, is refused by every tool before it dials.
+    #[test]
+    fn every_tool_refuses_an_argument_it_would_ignore() {
+        use serde_json::json;
+        for tool in crate::mcp::TOOLS {
+            for args in [json!({"shema": "x"}), json!({"schema": 7}), json!([1])] {
+                let err = crate::mcp::call_tool(tool.name, &args, NONE).unwrap_err();
+                crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
+            }
+        }
+    }
+
+    /// The reference page names every tool.
+    #[test]
+    fn the_reference_page_lists_every_tool() {
+        let page = include_str!("../docs/reference/mcp.md");
+        for tool in crate::mcp::TOOLS {
+            assert!(
+                page.contains(&format!("| `{}` |", tool.name)),
+                "{}",
+                tool.name
+            );
+        }
+    }
+
+    /// A failure reaches the client as a failure, with no password in it.
+    #[test]
+    fn a_failed_tool_sets_is_error_and_masks_the_password() {
+        let call = serde_json::json!({"params": {"name": "pg_locks"}});
+        let url = "postgresql://rivet:s3cret@127.0.0.1:1/orders";
+        let answer = crate::mcp::dispatch("tools/call", &call, Some(url), None).unwrap();
+        assert_eq!(answer["isError"], true, "{answer}");
+        assert!(!answer.to_string().contains("s3cret"), "{answer}");
+        assert!(crate::mcp::dispatch("ping", &call, None, None).is_ok());
     }
 }

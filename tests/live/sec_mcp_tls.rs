@@ -60,9 +60,10 @@
 //! they cannot be made reliably-RED until the production seam above exists; the
 //! fix wave converts them into true assertions on the shared TLS-aware builder.
 
-use crate::common::need::{Mysql, PgBouncer, Postgres, needs};
+use crate::common::need::{Mysql, Mysql57, PgBouncer, Postgres, Postgres12, PostgresCdc, needs};
 use crate::common::*;
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -286,5 +287,280 @@ fn mcp_pgbouncer_tools_answer_with_the_consoles_rows() {
             answer.contains(column) && answer.contains("pgbouncer"),
             "{answer}"
         );
+    }
+}
+
+/// Ask `holds` until it is true, ten seconds at most.
+fn wait_until(what: &str, mut holds: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !holds() {
+        assert!(start.elapsed().as_secs() < 10, "never: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The tools the server lists.
+fn listed(proc: &mut McpProc) -> Vec<String> {
+    proc.send(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}));
+    let tools = proc.recv()["result"]["tools"].clone();
+    let tools = tools.as_array().expect("a tool list");
+    tools
+        .iter()
+        .map(|t| t["name"].as_str().expect("a name").to_string())
+        .collect()
+}
+
+/// The table rows `tool` answers, each as column name to cell; a failed call fails the test.
+fn rows_of(proc: &mut McpProc, tool: &str, args: &Value) -> (Vec<HashMap<String, String>>, String) {
+    proc.send(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":tool,"arguments":args}}));
+    let result = proc.recv()["result"].clone();
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert_ne!(result["isError"], true, "{tool}: {text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let cells =
+        |line: &str| -> Vec<String> { line.split(" | ").map(|c| c.trim().to_string()).collect() };
+    let Some(rule) = lines.iter().position(|l| l.contains("-+-")) else {
+        return (Vec::new(), text.to_string());
+    };
+    let names = cells(lines[rule - 1]);
+    let rows = lines[rule + 1..]
+        .iter()
+        .take_while(|l| !l.is_empty())
+        .map(|l| names.iter().cloned().zip(cells(l)).collect())
+        .collect();
+    (rows, text.to_string())
+}
+
+/// The row whose `column` is `value`.
+fn row<'a>(
+    rows: &'a [HashMap<String, String>],
+    column: &str,
+    value: &str,
+) -> &'a HashMap<String, String> {
+    rows.iter()
+        .find(|r| r[column] == value)
+        .unwrap_or_else(|| panic!("no {column} = {value} in {rows:?}"))
+}
+
+/// One PostgreSQL tool against the same server read by the `postgres` client; a tool without an arm fails.
+fn postgres_tool_agrees(tool: &str, url: &str) {
+    let connect = || postgres::Client::connect(url, postgres::NoTls).expect("connect");
+    let mut c = connect();
+    let mut proc = McpProc::start(&["--pg-url", url]);
+    let mut ask = |args: Value| rows_of(&mut proc, tool, &args);
+    let pid = |c: &mut postgres::Client| -> String {
+        let pid: i32 = c.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
+        pid.to_string()
+    };
+    let count =
+        |c: &mut postgres::Client, sql: &str| -> i64 { c.query_one(sql, &[]).unwrap().get(0) };
+    match tool {
+        "pg_active_sessions" | "pg_locks" => {
+            let lock = "LOCK TABLE public.users IN SHARE UPDATE EXCLUSIVE MODE";
+            let (mut holder, mut waiter) = (connect(), connect());
+            let (held, waits) = (pid(&mut holder), pid(&mut waiter));
+            holder.batch_execute(&format!("BEGIN; {lock}")).unwrap();
+            let sql = format!("BEGIN; {lock}\n/* password=hunter2 */; ROLLBACK");
+            let waiting = std::thread::spawn(move || waiter.batch_execute(&sql).unwrap());
+            wait_until("the second session waits for the lock", || {
+                let sql =
+                    format!("SELECT count(*) FROM pg_locks WHERE NOT granted AND pid = {waits}");
+                count(&mut c, &sql) > 0
+            });
+            let (rows, text) = ask(json!({}));
+            holder.batch_execute("ROLLBACK").unwrap();
+            waiting.join().unwrap();
+            let (holds, waits) = (row(&rows, "pid", &held), row(&rows, "pid", &waits));
+            if tool == "pg_locks" {
+                let told =
+                    |r: &HashMap<String, String>| (r["relation"].clone(), r["granted"].clone());
+                assert_eq!(told(holds), ("users".into(), "true".into()));
+                assert_eq!(told(waits), ("users".into(), "false".into()));
+            } else {
+                assert_eq!(holds["state"], "idle in transaction");
+                assert_eq!(waits["blocked_by"], held, "{text}");
+                assert!(
+                    text.contains("password=") && !text.contains("hunter2"),
+                    "{text}"
+                );
+            }
+        }
+        "pg_checkpoint_pressure" => {
+            let new: bool = c
+                .query_one(
+                    "SELECT to_regclass('pg_stat_checkpointer') IS NOT NULL",
+                    &[],
+                )
+                .unwrap()
+                .get(0);
+            let sql = match new {
+                true => "SELECT num_requested FROM pg_stat_checkpointer",
+                false => "SELECT checkpoints_req FROM pg_stat_bgwriter",
+            };
+            let before = count(&mut c, sql);
+            let said: i64 = ask(json!({})).0[0]["checkpoints_req"].parse().unwrap();
+            let after = count(&mut connect(), sql);
+            assert!(
+                (before..=after).contains(&said),
+                "{before} <= {said} <= {after}"
+            );
+        }
+        "pg_table_stats" => {
+            let sql = "SELECT n_live_tup FROM pg_stat_user_tables
+                       WHERE schemaname = 'public' AND relname = 'users'";
+            let (rows, _) = ask(json!({"schema": "public"}));
+            assert!(rows.iter().all(|r| r["schemaname"] == "public"), "{rows:?}");
+            let said = &row(&rows, "tablename", "users")["n_live_tup"];
+            assert_eq!(*said, count(&mut c, sql).to_string());
+        }
+        "pg_top_queries_by_io" => {
+            let loaded = count(
+                &mut c,
+                "SELECT count(*) FROM pg_settings WHERE name = 'pg_stat_statements.max'",
+            ) > 0;
+            if !loaded {
+                assert!(ask(json!({})).1.contains("extension is not installed"));
+                return;
+            }
+            c.batch_execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+                .unwrap();
+            let (rows, text) = ask(json!({}));
+            assert!(!rows.is_empty(), "{text}");
+            for said in rows {
+                let calls: i64 = said["calls"].parse().unwrap();
+                let io: f64 = said["io_ms"].parse().unwrap();
+                assert!(calls > 0 && io >= 0.0, "{text}");
+            }
+        }
+        other => panic!("{other} has no second source: add its arm here"),
+    }
+    proc.close();
+}
+
+/// One MySQL tool against the same server read by the `mysql` client; a tool without an arm fails.
+fn mysql_tool_agrees(tool: &str, url: &str) {
+    use mysql::prelude::Queryable;
+    let connect = || mysql::Conn::new(url).expect("connect");
+    let mut c = connect();
+    let mut proc = McpProc::start(&["--mysql-url", url]);
+    match tool {
+        "mysql_processlist" => {
+            let mut other = connect();
+            let id = other.connection_id().to_string();
+            let asleep = std::thread::spawn(move || other.query_drop("SELECT SLEEP(3)").unwrap());
+            wait_until("the other session runs", || {
+                let n: Option<u8> = c
+                    .query_first(format!("SELECT 1 FROM information_schema.processlist WHERE id = {id} AND command = 'Query'"))
+                    .unwrap();
+                n.is_some()
+            });
+            let (rows, _) = rows_of(&mut proc, tool, &json!({}));
+            asleep.join().unwrap();
+            assert_eq!(row(&rows, "Id", &id)["Info"], "SELECT SLEEP(3)");
+        }
+        "mysql_key_metrics" => {
+            let read = |c: &mut mysql::Conn| -> u64 {
+                let (_, n): (String, u64) = c
+                    .query_first("SHOW GLOBAL STATUS LIKE 'Connections'")
+                    .unwrap()
+                    .unwrap();
+                n
+            };
+            let before = read(&mut c);
+            let (rows, _) = rows_of(&mut proc, tool, &json!({}));
+            let said: u64 = row(&rows, "metric", "Connections")["value"]
+                .parse()
+                .unwrap();
+            let after = read(&mut c);
+            assert!(
+                (before..=after).contains(&said),
+                "{before} <= {said} <= {after}"
+            );
+        }
+        "mysql_table_stats" => {
+            let sql = "SELECT table_rows FROM information_schema.tables
+                       WHERE table_schema = 'rivet' AND table_name = 'users'";
+            let truth: u64 = c.query_first(sql).unwrap().unwrap();
+            let (rows, _) = rows_of(&mut proc, tool, &json!({"schema": "rivet"}));
+            let rows: Vec<HashMap<String, String>> = rows
+                .into_iter()
+                .map(|r| r.into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect())
+                .collect();
+            assert!(
+                rows.iter().all(|r| r["table_schema"] == "rivet"),
+                "{rows:?}"
+            );
+            assert_eq!(
+                row(&rows, "table_name", "users")["table_rows"],
+                truth.to_string()
+            );
+        }
+        other => panic!("{other} has no second source: add its arm here"),
+    }
+    proc.close();
+}
+
+/// One pgBouncer tool against the rows the admin console gives the `postgres` client.
+fn pgbouncer_tool_agrees(tool: &str, console: &str) {
+    let sql = match tool {
+        "pgbouncer_pools" => "SHOW POOLS",
+        "pgbouncer_stats" => "SHOW STATS",
+        other => panic!("{other} has no second source: add its arm here"),
+    };
+    let mut proc = McpProc::start_with(&[], &[("PGBOUNCER_ADMIN_URL", console)]);
+    let (rows, text) = rows_of(&mut proc, tool, &json!({}));
+    proc.close();
+    let mut c = postgres::Client::connect(console, postgres::NoTls).expect("connect");
+    let answer = c.simple_query(sql).unwrap();
+    let truth = answer.iter().find_map(|m| {
+        let postgres::SimpleQueryMessage::Row(row) = m else {
+            return None;
+        };
+        (row.get("database") == Some("pgbouncer")).then_some(row)
+    });
+    let truth = truth.expect("the console's own row");
+    let said = row(&rows, "database", "pgbouncer");
+    let columns: Vec<&str> = truth.columns().iter().map(|c| c.name()).collect();
+    assert!(columns.iter().all(|c| said.contains_key(*c)), "{text}");
+    assert_eq!(said.len(), columns.len(), "{text}");
+}
+
+/// Every PostgreSQL tool the server lists, on the version the CDC stand runs (the nightly scout runs 13 and 17).
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mcp_postgres_tools_agree_with_the_server() {
+    let url = needs::<PostgresCdc>().url();
+    let mut proc = McpProc::start(&[]);
+    let tools = listed(&mut proc);
+    proc.close();
+    for tool in tools.iter().filter(|t| t.starts_with("pg_")) {
+        postgres_tool_agrees(tool, &url);
+    }
+}
+
+/// Every tool the server lists, on the oldest and the default server of its kind.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn every_listed_mcp_tool_agrees_with_the_server_it_asks() {
+    let ((old, new), (my, my57), pool) =
+        needs::<((Postgres12, Postgres), (Mysql, Mysql57), PgBouncer)>();
+    let root = |url: String| url.replace("rivet:rivet@", "root:rivet@");
+    let console = format!("{}pgbouncer", pool.url().trim_end_matches("rivet"));
+    let mut proc = McpProc::start(&[]);
+    let tools = listed(&mut proc);
+    proc.close();
+    assert!(!tools.is_empty());
+    for tool in &tools {
+        match tool.split('_').next() {
+            Some("pg") => [old.url(), new.url()]
+                .iter()
+                .for_each(|url| postgres_tool_agrees(tool, url)),
+            Some("mysql") => [my.url(), my57.url()]
+                .into_iter()
+                .for_each(|url| mysql_tool_agrees(tool, &root(url))),
+            Some("pgbouncer") => pgbouncer_tool_agrees(tool, &console),
+            _ => panic!("{tool} has no second source: add its server here"),
+        }
     }
 }

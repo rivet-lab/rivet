@@ -25,9 +25,9 @@ fn server_rows<P: Protocol>(mut result: mysql::QueryResult<'_, '_, '_, P>) -> Re
         .iter()
         .ok_or_else(|| crate::error::coded(codes::INTERNAL_SOURCE_INVARIANT, "no result set"))?;
     let rows = row_set
-        .filter_map(|r| r.ok())
         .map(|row| {
-            (0..headers.len())
+            let row = row.my()?;
+            Ok((0..headers.len())
                 .map(|i| match row.as_ref(i) {
                     Some(mysql::Value::Bytes(b)) => String::from_utf8_lossy(b).into_owned(),
                     Some(mysql::Value::Int(n)) => n.to_string(),
@@ -35,17 +35,40 @@ fn server_rows<P: Protocol>(mut result: mysql::QueryResult<'_, '_, '_, P>) -> Re
                     Some(mysql::Value::NULL) | None => "NULL".into(),
                     _ => "?".into(),
                 })
-                .collect()
+                .collect())
         })
-        .collect();
-    Ok(ServerRows { headers, rows })
+        .collect::<Result<_>>()?;
+    Ok(ServerRows {
+        headers,
+        rows,
+        note: None,
+    })
 }
 
-/// The rows of `SHOW PROCESSLIST`.
+/// What `SHOW PROCESSLIST` hides from a login that sees `shown` of `connected` client sessions.
+fn hidden_sessions(shown: usize, connected: Option<&str>) -> Option<String> {
+    let connected = connected.and_then(|n| n.parse::<usize>().ok())?;
+    (shown < connected).then(|| {
+        format!(
+            "this login sees {shown} of {connected} connected sessions; \
+             the PROCESS privilege shows the others"
+        )
+    })
+}
+
+/// The rows of `SHOW PROCESSLIST` but the one of this question, and how many sessions the login may not see.
 pub fn processlist(url: &str) -> Result<ServerRows> {
     let mut conn = connect(url)?;
-    let result = conn.exec_iter("SHOW PROCESSLIST", ()).my()?;
-    server_rows(result)
+    let own = conn.connection_id().to_string();
+    let mut found = server_rows(conn.exec_iter("SHOW PROCESSLIST", ()).my()?)?;
+    let status: Option<(String, String)> = conn
+        .query_first("SHOW GLOBAL STATUS LIKE 'Threads_connected'")
+        .my()?;
+    found.note = hidden_sessions(found.rows.len(), status.as_ref().map(|(_, n)| n.as_str()));
+    found
+        .rows
+        .retain(|row| row.first().is_none_or(|id| *id != own));
+    Ok(found)
 }
 
 /// The global status counters that show pressure on the server.
@@ -72,6 +95,7 @@ pub fn key_metrics(url: &str) -> Result<ServerRows> {
     Ok(ServerRows {
         headers: vec!["metric".to_string(), "value".to_string()],
         rows: rows.into_iter().map(|(k, v)| vec![k, v]).collect(),
+        note: None,
     })
 }
 
@@ -112,7 +136,20 @@ pub fn table_stats(url: &str, schema: Option<&str>) -> Result<ServerRows> {
 
 #[cfg(test)]
 mod tests {
-    use crate::mysql::server_stats::{connect, table_stats_sql};
+    use crate::mysql::server_stats::{connect, hidden_sessions, table_stats_sql};
+
+    /// Sessions are called hidden only when fewer are shown than the server counts.
+    #[test]
+    fn a_login_that_sees_fewer_sessions_than_are_connected_is_told() {
+        let note = hidden_sessions(1, Some("5")).unwrap();
+        assert!(
+            note.contains("1 of 5") && note.contains("PROCESS"),
+            "{note}"
+        );
+        assert_eq!(hidden_sessions(5, Some("5")), None);
+        assert_eq!(hidden_sessions(6, Some("5")), None);
+        assert_eq!(hidden_sessions(1, None), None);
+    }
 
     /// A `schema` an MCP client could supply that stays inside one SELECT.
     const HOSTILE_MYSQL: &str =

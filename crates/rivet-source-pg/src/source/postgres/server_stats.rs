@@ -54,39 +54,80 @@ fn server_rows(rows: &[Row]) -> ServerRows {
         .iter()
         .map(|row| (0..headers.len()).map(|i| pg_val(row, i)).collect())
         .collect();
-    ServerRows { headers, rows }
+    ServerRows {
+        headers,
+        rows,
+        note: None,
+    }
 }
 
-/// Every session that is not idle.
+/// Every client session that is not idle but this one, the longest running first, with its age and who blocks it.
 pub fn active_sessions(url: &str) -> Result<ServerRows> {
     let rows = connect(url)?
         .query(
-            "SELECT pid::pg_catalog.text, state, COALESCE(wait_event_type,'') AS wait_type,
+            "SELECT pid::pg_catalog.text, state,
+                CASE WHEN state = 'active'
+                     THEN EXTRACT(EPOCH FROM clock_timestamp() - query_start)::bigint END AS query_s,
+                EXTRACT(EPOCH FROM clock_timestamp() - xact_start)::bigint AS transaction_s,
+                CASE WHEN wait_event_type = 'Lock'
+                     THEN array_to_string(pg_blocking_pids(pid), ',') ELSE '' END AS blocked_by,
+                COALESCE(wait_event_type,'') AS wait_type,
                 COALESCE(wait_event,'') AS wait_event,
                 LEFT(COALESCE(query,''),100) AS query_snippet,
-                usename, application_name
+                usename::pg_catalog.text, application_name
          FROM pg_stat_activity
-         WHERE state IS DISTINCT FROM 'idle'
-         ORDER BY state, pid",
+         WHERE pid <> pg_backend_pid()
+           AND (state <> 'idle' OR (state IS NULL AND query = '<insufficient privilege>'))
+         ORDER BY state IS NULL, xact_start, pid",
             &[],
         )
         .pg()?;
-    Ok(server_rows(&rows))
+    let hidden = rows
+        .iter()
+        .filter(|row| matches!(row.try_get::<_, Option<String>>(1), Ok(None)))
+        .count();
+    let note = (hidden > 0).then(|| {
+        format!(
+            "{hidden} of these sessions are hidden from this login (state NULL), idle ones and \
+             server processes among them; membership in pg_read_all_stats shows them"
+        )
+    });
+    Ok(ServerRows {
+        note,
+        ..server_rows(&rows)
+    })
 }
 
-/// The counters of `pg_stat_bgwriter`.
-pub fn checkpoint_pressure(url: &str) -> Result<ServerRows> {
-    let rows = connect(url)?
-        .query(
-            "SELECT checkpoints_timed, checkpoints_req,
+/// The checkpoint statement; since PostgreSQL 17 the counters live in `pg_stat_checkpointer`.
+fn checkpoint_sql(has_checkpointer: bool) -> &'static str {
+    if has_checkpointer {
+        "SELECT c.num_timed AS checkpoints_timed, c.num_requested AS checkpoints_req,
+                ROUND(c.write_time) AS write_ms, ROUND(c.sync_time) AS sync_ms,
+                c.buffers_written AS buffers_checkpoint, b.buffers_clean, b.maxwritten_clean,
+                c.stats_reset AS counted_since
+         FROM pg_stat_checkpointer c CROSS JOIN pg_stat_bgwriter b"
+    } else {
+        "SELECT checkpoints_timed, checkpoints_req,
                 ROUND(checkpoint_write_time) AS write_ms,
                 ROUND(checkpoint_sync_time) AS sync_ms,
                 buffers_checkpoint, buffers_clean, buffers_backend,
-                maxwritten_clean
-         FROM pg_stat_bgwriter",
+                maxwritten_clean, stats_reset AS counted_since
+         FROM pg_stat_bgwriter"
+    }
+}
+
+/// The checkpoint counters since the statistics were last reset.
+pub fn checkpoint_pressure(url: &str) -> Result<ServerRows> {
+    let mut client = connect(url)?;
+    let has_checkpointer: bool = client
+        .query_one(
+            "SELECT to_regclass('pg_catalog.pg_stat_checkpointer') IS NOT NULL",
             &[],
         )
+        .pg()?
+        .try_get(0)
         .pg()?;
+    let rows = client.query(checkpoint_sql(has_checkpointer), &[]).pg()?;
     Ok(server_rows(&rows))
 }
 
@@ -96,8 +137,8 @@ fn table_stats_sql(schema: Option<&str>) -> &'static str {
         Some(_) => {
             "SELECT schemaname, relname AS tablename, n_live_tup, n_dead_tup,
                     (n_dead_tup * 100 / NULLIF(n_live_tup + n_dead_tup, 0)) AS dead_pct,
-                    COALESCE(to_char(last_vacuum, 'YYYY-MM-DD HH24:MI'), '-') AS last_vacuum,
-                    COALESCE(to_char(last_analyze, 'YYYY-MM-DD HH24:MI'), '-') AS last_analyze
+                    COALESCE(to_char(GREATEST(last_vacuum, last_autovacuum), 'YYYY-MM-DD HH24:MI'), '-') AS last_vacuum,
+                    COALESCE(to_char(GREATEST(last_analyze, last_autoanalyze), 'YYYY-MM-DD HH24:MI'), '-') AS last_analyze
              FROM pg_stat_user_tables
              WHERE schemaname = $1::pg_catalog.text
              ORDER BY n_live_tup DESC
@@ -106,8 +147,8 @@ fn table_stats_sql(schema: Option<&str>) -> &'static str {
         None => {
             "SELECT schemaname, relname AS tablename, n_live_tup, n_dead_tup,
                     (n_dead_tup * 100 / NULLIF(n_live_tup + n_dead_tup, 0)) AS dead_pct,
-                    COALESCE(to_char(last_vacuum, 'YYYY-MM-DD HH24:MI'), '-') AS last_vacuum,
-                    COALESCE(to_char(last_analyze, 'YYYY-MM-DD HH24:MI'), '-') AS last_analyze
+                    COALESCE(to_char(GREATEST(last_vacuum, last_autovacuum), 'YYYY-MM-DD HH24:MI'), '-') AS last_vacuum,
+                    COALESCE(to_char(GREATEST(last_analyze, last_autoanalyze), 'YYYY-MM-DD HH24:MI'), '-') AS last_analyze
              FROM pg_stat_user_tables
              WHERE schemaname NOT IN ('pg_catalog','information_schema','pg_toast')
              ORDER BY n_live_tup DESC
@@ -128,47 +169,80 @@ pub fn table_stats(url: &str, schema: Option<&str>) -> Result<ServerRows> {
     Ok(server_rows(&rows))
 }
 
-/// The relation-level locks held or waited for.
+/// The relation-level locks other sessions hold or wait for, the waiting ones first.
 pub fn relation_locks(url: &str) -> Result<ServerRows> {
     let rows = connect(url)?
         .query(
-            "SELECT l.pid::pg_catalog.text, c.relname AS relation, l.mode, l.granted::pg_catalog.text
+            "SELECT l.pid::pg_catalog.text,
+                COALESCE(d.datname::pg_catalog.text, '(shared)') AS database,
+                CASE WHEN l.database IN (0, own.oid) THEN c.relname::pg_catalog.text
+                     ELSE 'oid ' || l.relation::pg_catalog.text END AS relation,
+                l.mode, l.granted::pg_catalog.text
          FROM pg_locks l
+         JOIN pg_database own ON own.datname = current_database()
+         LEFT JOIN pg_database d ON d.oid = l.database
          LEFT JOIN pg_class c ON c.oid = l.relation
-         WHERE l.relation IS NOT NULL
-         ORDER BY l.granted, l.pid",
+         WHERE l.relation IS NOT NULL AND l.pid IS DISTINCT FROM pg_backend_pid()
+         ORDER BY l.granted, l.pid, l.relation",
             &[],
         )
         .pg()?;
     Ok(server_rows(&rows))
 }
 
+/// The `pg_stat_statements` statement for an extension whose view has `columns`; its names changed in 1.8 and 1.11.
+fn top_queries_sql(columns: &[String]) -> String {
+    let has = |name: &str| columns.iter().any(|c| c == name);
+    let (read, write) = if has("shared_blk_read_time") {
+        ("shared_blk_read_time", "shared_blk_write_time")
+    } else {
+        ("blk_read_time", "blk_write_time")
+    };
+    let exec = if has("total_exec_time") {
+        "total_exec_time"
+    } else {
+        "total_time"
+    };
+    format!(
+        "SELECT LEFT(query, 80) AS query, calls,
+                ROUND({read} + {write}) AS io_ms,
+                ROUND({exec}) AS total_exec_ms
+         FROM pg_stat_statements
+         ORDER BY {read} + {write} DESC, {exec} DESC
+         LIMIT 10"
+    )
+}
+
 /// The ten statements with most I/O time, or `None` where `pg_stat_statements` is not installed.
 pub fn top_queries_by_io(url: &str) -> Result<Option<ServerRows>> {
     let mut client = connect(url)?;
-    let available: bool = client
-        .query_one(
-            "SELECT COUNT(*) > 0 FROM pg_extension WHERE extname = 'pg_stat_statements'",
+    let columns: Vec<String> = client
+        .query(
+            "SELECT attname::pg_catalog.text FROM pg_attribute
+             WHERE attrelid = to_regclass('pg_stat_statements') AND attnum > 0",
             &[],
         )
-        .ok()
-        .and_then(|r| r.try_get::<_, bool>(0).ok())
-        .unwrap_or(false);
-    if !available {
+        .pg()?
+        .iter()
+        .map(|row| row.try_get(0).pg())
+        .collect::<Result<_>>()?;
+    if columns.is_empty() {
         return Ok(None);
     }
-    let rows = client
-        .query(
-            "SELECT LEFT(query, 80) AS query, calls,
-                ROUND(blk_read_time + blk_write_time) AS io_ms,
-                ROUND(total_exec_time) AS total_exec_ms
-         FROM pg_stat_statements
-         ORDER BY blk_read_time + blk_write_time DESC
-         LIMIT 10",
-            &[],
-        )
+    let rows = client.query(top_queries_sql(&columns).as_str(), &[]).pg()?;
+    let timed: String = client
+        .query_one("SELECT current_setting('track_io_timing')", &[])
+        .pg()?
+        .try_get(0)
         .pg()?;
-    Ok(Some(server_rows(&rows)))
+    let note = (timed == "off").then(|| {
+        "track_io_timing is off, so the server measures no I/O time: io_ms is 0 and the order is by total_exec_ms"
+            .to_string()
+    });
+    Ok(Some(ServerRows {
+        note,
+        ..server_rows(&rows)
+    }))
 }
 
 /// The pools of the pgBouncer whose admin console answers at `url`.
@@ -206,13 +280,19 @@ fn console_rows(url: &str, sql: &str) -> Result<ServerRows> {
                 .collect()
         })
         .collect();
-    Ok(ServerRows { headers, rows })
+    Ok(ServerRows {
+        headers,
+        rows,
+        note: None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use crate::source::ServerRows;
-    use crate::source::postgres::server_stats::{table_stats, table_stats_sql, top_queries_by_io};
+    use crate::source::postgres::server_stats::{
+        checkpoint_sql, table_stats, table_stats_sql, top_queries_by_io, top_queries_sql,
+    };
 
     /// A `schema` an MCP client could supply that stays inside one SELECT.
     const HOSTILE_PG: &str = "x' UNION SELECT usename, passwd, 0, 0, 0, '-', '-' FROM pg_shadow --";
@@ -229,6 +309,21 @@ mod tests {
             "client input must never land in the SQL text, got: {sql}"
         );
         assert_eq!(sql, table_stats_sql(Some("public")));
+    }
+
+    /// A table only the server itself vacuums has been vacuumed.
+    #[test]
+    fn the_last_vacuum_counts_the_automatic_one() {
+        for sql in [table_stats_sql(None), table_stats_sql(Some("public"))] {
+            assert!(
+                sql.contains("GREATEST(last_vacuum, last_autovacuum)"),
+                "{sql}"
+            );
+            assert!(
+                sql.contains("GREATEST(last_analyze, last_autoanalyze)"),
+                "{sql}"
+            );
+        }
     }
 
     #[test]
@@ -250,6 +345,7 @@ mod tests {
             ServerRows {
                 headers: ["c0", "c1", "c2"].map(String::from).to_vec(),
                 rows: vec![cells.map(String::from).to_vec()],
+                note: None,
             }
         );
         assert_eq!(
@@ -258,34 +354,62 @@ mod tests {
         );
     }
 
-    /// The top queries are read only where the server says the extension is installed.
+    /// The top queries are read only where the extension has its view, and say when no I/O time is measured.
     #[test]
     fn the_top_queries_are_read_only_with_the_extension() {
         use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
-        let answer = |installed: u8| {
+        let text = |statement: &'static str, rows: &[&str]| Script {
+            statement,
+            params: Vec::new(),
+            columns: vec![25],
+            rows: rows
+                .iter()
+                .map(|cell| vec![Some(cell.as_bytes().to_vec())])
+                .collect(),
+        };
+        let answer = |columns: &[&str], timing: &str| {
             let (url, _queries) = answering_server(Answer::Scripted(vec![
-                Script {
-                    statement: "FROM pg_extension",
-                    params: Vec::new(),
-                    columns: vec![16],
-                    rows: vec![vec![Some(vec![installed])]],
-                },
-                Script {
-                    statement: "FROM pg_stat_statements",
-                    params: Vec::new(),
-                    columns: vec![25],
-                    rows: vec![vec![Some(b"SELECT 1".to_vec())]],
-                },
+                text("FROM pg_attribute", columns),
+                text("FROM pg_stat_statements", &["SELECT 1"]),
+                text("track_io_timing", &[timing]),
             ]));
             top_queries_by_io(&url).unwrap()
         };
-        assert_eq!(answer(0), None);
-        assert_eq!(
-            answer(1),
-            Some(ServerRows {
-                headers: vec!["c".into()],
-                rows: vec![vec!["SELECT 1".into()]],
-            })
+        assert_eq!(answer(&[], "on"), None);
+        let found = answer(&["query"], "on").unwrap();
+        assert_eq!(found.rows, [["SELECT 1"]]);
+        assert_eq!(found.note, None);
+        let untimed = answer(&["query"], "off").unwrap().note.unwrap();
+        assert!(untimed.contains("track_io_timing is off"), "{untimed}");
+    }
+
+    /// Every version of the extension is asked for the columns it has.
+    #[test]
+    fn the_top_queries_name_the_columns_of_the_installed_version() {
+        let sql = |columns: &[&str]| {
+            top_queries_sql(&columns.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+        };
+        let old = sql(&["total_time", "blk_read_time"]);
+        assert!(
+            old.contains("ROUND(total_time)") && old.contains("ROUND(blk_read_time"),
+            "{old}"
         );
+        let middle = sql(&["total_exec_time", "blk_read_time"]);
+        assert!(
+            middle.contains("ROUND(total_exec_time)") && middle.contains("ROUND(blk_read_time"),
+            "{middle}"
+        );
+        let new = sql(&["total_exec_time", "shared_blk_read_time"]);
+        assert!(
+            new.contains("ROUND(shared_blk_read_time + shared_blk_write_time)"),
+            "{new}"
+        );
+    }
+
+    /// The checkpoint counters are read where the server keeps them.
+    #[test]
+    fn the_checkpoint_counters_follow_the_view_that_holds_them() {
+        assert!(checkpoint_sql(true).contains("FROM pg_stat_checkpointer"));
+        assert!(!checkpoint_sql(false).contains("pg_stat_checkpointer"));
     }
 }
