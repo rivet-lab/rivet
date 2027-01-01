@@ -21,7 +21,7 @@ pub(crate) struct ViewAccount {
 }
 
 impl ViewAccount {
-    fn admin_url(db: &str) -> String {
+    pub(crate) fn admin_url(db: &str) -> String {
         mongo_auth_rs_url(ROOT.0, ROOT.1, db)
     }
 
@@ -157,7 +157,7 @@ fn said_by(out: &std::process::Output) -> String {
     )
 }
 
-fn seed_people(account: &ViewAccount) {
+pub(crate) fn seed_people(account: &ViewAccount) {
     account.admin.insert_many(
         &account.base,
         vec![
@@ -586,33 +586,4 @@ pub(crate) fn a_stream_waits_for_each_right(judge: RightJudge<'_>) {
         let whole = account.privilege("", &["listCollections", "find", "changeStream"]);
         account.on_admin(doc! { "updateRole": &account.role, "privileges": [whole] });
     });
-}
-
-/// `rivet doctor` tells a login without `serverStatus` what its runs lose, and says nothing to one that holds it.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn doctor_notes_the_right_that_harm_metrics_need() {
-    let db = unique_name("harmnote");
-    let account = ViewAccount::new(&db, "people");
-    seed_people(&account);
-    account.grant(vec![
-        account.privilege("people", &["find"]),
-        account.privilege("", &["listCollections"]),
-    ]);
-    for (url, noted) in [(account.url(), true), (ViewAccount::admin_url(&db), false)] {
-        let out = tempfile::tempdir().unwrap();
-        let rig = Rig::mongo_batch("people")
-            .source_url(&url)
-            .dest_path(out.path().to_path_buf());
-        let said = rig
-            .run_after(&["doctor"], &[], Pairing::GreenOnly)
-            .preflight;
-        let stdout = String::from_utf8_lossy(&said.stdout);
-        assert!(said.status.success(), "{stdout}");
-        assert_eq!(
-            stdout.contains("may not run serverStatus"),
-            noted,
-            "{stdout}"
-        );
-    }
 }
