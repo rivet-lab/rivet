@@ -216,6 +216,72 @@ fn a_document_is_text_under_every_type(kind: SourceType) {
     assert_eq!(s.served_by(&db), s.source_keys(), "a document and its text");
 }
 
+/// UUIDs and bytes one load wrote into `kind`, text in the next run: the load is refused with the table as it was, whether or not the warehouse would append text to them, and the whole table delivered again reads as the source's text.
+fn a_loaded_column_turned_text_stops_the_load(kind: WarehouseKind) {
+    const ID: &str = "12345678-1234-1234-1234-123456789012";
+    let e = SqlEngine::Pg;
+    kind.needs_source::<()>(SourceType::Postgres);
+    let Some(mut w) = Warehouse::of(kind, "retyped_wh") else {
+        return;
+    };
+    let (table, _guard) = e.table("retyped_wh");
+    w.adopt(&table);
+    e.exec(&format!(
+        "ALTER TABLE {table} ADD u uuid DEFAULT '{ID}', ADD b bytea DEFAULT '\\x4142ff'"
+    ));
+    e.insert(&table, 1..=3, 10, Some(1));
+    let mut rig = w.shape(
+        e.rig(&table).restage("incremental", &["cursor_column: id"]),
+        "id",
+    );
+    let envs = w.load_envs();
+    rig.run_ok();
+    w.load(&rig);
+    for column in ["u", "b"] {
+        e.exec(&format!("ALTER TABLE {table} ALTER {column} DROP DEFAULT"));
+        e.retype(&table, column, &format!("text USING {column}::text"));
+    }
+    e.insert(&table, 4..=5, 10, Some(2));
+    e.exec(&format!(
+        "UPDATE {table} SET u = '{ID}', b = '\\x4142ff' WHERE id > 3"
+    ));
+    rig.rebuilt(|r| r.retyped(&["u", "b"]));
+    rig.run_ok();
+    let held = w.fingerprint(&rig, &table);
+    let said = rig.refuses_twice_then(&["load"], &envs, CHANGED, vec![]);
+    for told in [
+        "column `u` loaded as uuid (uuid), now it is string (text)",
+        "column `b` loaded as binary (bytea), now it is string (text)",
+    ] {
+        assert!(said.contains(told), "{told}: {}", &*said);
+    }
+    assert_eq!(w.fingerprint(&rig, &table), held, "no refused load writes");
+
+    w.drop_table(&table);
+    w.restage(&mut rig);
+    rig.rebuilt(|r| r.retyped(&[]));
+    let reset = rig.cli(&["state", "reset", "--export", &table]);
+    assert!(reset.status.success());
+    rig.run_ok();
+    w.load(&rig);
+    for (column, text) in [("u", ID), ("b", "\\x4142ff")] {
+        let want: Vec<_> = (1..=5).map(|id| (id, Some(text.to_string()))).collect();
+        assert_eq!(w.texts(&table, "id", column), want, "{column} in {kind:?}");
+    }
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn uuids_and_bytes_loaded_into_clickhouse_stop_a_load_of_their_text() {
+    a_loaded_column_turned_text_stops_the_load(WarehouseKind::ClickHouse);
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand + BigQuery creds"]
+fn uuids_and_bytes_loaded_into_bigquery_stop_a_load_of_their_text() {
+    a_loaded_column_turned_text_stops_the_load(WarehouseKind::BigQuery);
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
