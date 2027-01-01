@@ -89,7 +89,8 @@ const CREATE_TABLE_PIN: usize = 945; // ratchet-pin: statement-create-table (rev
 // 1442 -> 1383 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 1383 -> 1378 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
 // 1378 -> 1376 (2026-12-31): ADR-0043 H9, the two live files on a `json` override make their tables through the harness.
-const INSERT_PIN: usize = 1376; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1376 -> 1375 (2027-01-01): ADR-0043 H15, the old chain tests that repeated an operator journey are gone.
+const INSERT_PIN: usize = 1375; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.

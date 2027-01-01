@@ -721,6 +721,9 @@ impl Walker {
             Leaf::Doctor | Leaf::Check => {
                 reads_only();
                 config_kept();
+                if cmd.parsed.leaf == Leaf::Doctor {
+                    self.vouches(&out.stdout, given("json"));
+                }
                 if given("type_report") {
                     self.reports(&said);
                 }
@@ -747,7 +750,13 @@ impl Walker {
             }
             Leaf::Metrics | Leaf::Journal => {
                 reads_only();
-                self.says(&said, &[self.state().latest_run_id(&export)]);
+                let state = self.state();
+                let mut facts = vec![state.latest_run_id(&export)];
+                facts.extend(state.run_statuses(&export).pop());
+                if cmd.parsed.leaf == Leaf::Journal {
+                    facts.extend(self.delivered_files());
+                }
+                self.says(&said, &facts);
             }
             Leaf::StateReset => {
                 self.require(cursor.is_some(), || "no cursor to reset".to_string());
@@ -782,7 +791,7 @@ impl Walker {
                 reads_only();
                 let state = self.state();
                 let run = state.chunk_run_id(&export).expect("a chunk run");
-                self.says(&said, &[run]);
+                self.says(&said, &[run, "completed".to_string()]);
                 self.says(&said, &self.delivered_files());
             }
             Leaf::StateProgression => {
@@ -1096,10 +1105,25 @@ impl Walker {
         }
     }
 
-    /// Every column of the source must open a line of the printed report.
+    /// `doctor` must call every check it lists good, in its text or its JSON.
+    fn vouches(&self, stdout: &[u8], json: bool) {
+        let said = String::from_utf8_lossy(stdout);
+        let good = if json {
+            let report: serde_json::Value = serde_json::from_slice(stdout).expect("JSON");
+            let checks = report["checks"].as_array().expect("checks");
+            report["all_ok"] == true && !checks.is_empty() && checks.iter().all(|c| c["ok"] == true)
+        } else {
+            said.contains("[OK]") && !said.contains("[FAIL]")
+        };
+        self.require(good, || format!("doctor exits 0 and says:\n{said}"));
+    }
+
+    /// Every column of the source must open a line of the printed report that calls its type kept.
     fn reports(&self, said: &str) {
+        let kept = ["exact", "compatible", "logical_string"];
         let named: Vec<&str> = said
             .lines()
+            .filter(|line| line.split_whitespace().any(|word| kept.contains(&word)))
             .filter_map(|line| line.split_whitespace().next())
             .collect();
         for column in self.feed.columns() {
@@ -1139,15 +1163,23 @@ impl Walker {
         });
     }
 
-    /// The plan file must name the export and the config it was made from.
+    /// The plan file must name the export, its mode and the config it was made from.
     fn sealed(&self, export: &str) {
         let text = std::fs::read_to_string(&self.plan).expect("the plan file");
         let plan: serde_json::Value = serde_json::from_str(&text).expect("a plan is JSON");
         let from = plan["config_path"].as_str().map(Path::new);
         let config = std::fs::canonicalize(&self.config).expect("the config file");
+        let text = self.config_text();
+        let paged = text.contains("chunk_by_key:");
+        let want = if paged { "keyset" } else { "full" };
         self.require(
-            plan["export_name"] == export && from == Some(config.as_path()),
-            || format!("the plan is of {} from {from:?}", plan["export_name"]),
+            plan["export_name"] == export
+                && plan["strategy"] == want
+                && from == Some(config.as_path()),
+            || {
+                let [name, how] = ["export_name", "strategy"].map(|k| &plan[k]);
+                format!("the plan is of {name}, {how}, from {from:?}")
+            },
         );
     }
 
