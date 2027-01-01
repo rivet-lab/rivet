@@ -8017,14 +8017,49 @@ fn resume_delivers_a_gone_part_of_an_earlier_day(rig: Rig, grow: impl FnOnce()) 
     }
 }
 
-/// A run that began the day before and died before its first page is finished today under `{date}`: its parts are today's, so `--resume` misses none and reads nothing again, also where the record still names the first day's folder.
-fn resume_leaves_a_run_finished_a_day_later(rig: Rig) {
+/// Where [`resume_leaves_a_run_finished_a_day_later`] delivers: the destination of a day's folder, and the files with their rows under it.
+type DayStore<'a> = (
+    &'a dyn Fn(Rig, &str) -> Rig,
+    &'a dyn Fn(&str) -> (usize, usize),
+);
+
+/// A run that began the day before and died before its first page is finished today under `{date}`, in a local folder and in GCS, where the first day keeps its `running` manifest: its parts are today's, so `--resume` misses none and reads nothing again, also where the record still names the first day's folder.
+fn resume_leaves_a_run_finished_a_day_later(fresh: impl Fn() -> Rig) {
     let root = tempfile::tempdir().expect("a destination root");
+    resume_leaves_a_later_day_in(
+        fresh(),
+        (&|r, day| r.dest_path(root.path().join(day)), &|day| {
+            let parts = files_with_extension(&root.path().join(day), "parquet");
+            (parts.len(), total_parquet_rows(&root.path().join(day)))
+        }),
+    );
+    ensure_gcs_bucket(UNREAD_BUCKET);
+    let prefix = unique_name("oc_vnextday");
+    resume_leaves_a_later_day_in(
+        fresh(),
+        (
+            &|r, day| r.dest_gcs(UNREAD_BUCKET, &format!("{prefix}/{day}"), FAKE_GCS_ENDPOINT),
+            &|day| {
+                let under = format!("{prefix}/{day}/");
+                let names = fake_gcs_names(UNREAD_BUCKET, &under);
+                let parts = names.iter().filter(|n| n.ends_with(".parquet")).count();
+                let rows = match parts {
+                    0 => 0,
+                    _ => fake_gcs_parquet_total_rows(UNREAD_BUCKET, &under),
+                };
+                (parts, rows)
+            },
+        ),
+    );
+}
+
+/// [`resume_leaves_a_run_finished_a_day_later`] in one store.
+fn resume_leaves_a_later_day_in(rig: Rig, (dest, held): DayStore<'_>) {
     let day = |ago: u64| {
         let day = chrono::Utc::now() - std::time::Duration::from_secs(ago * 86_400);
-        root.path().join(day.format("%Y-%m-%d").to_string())
+        day.format("%Y-%m-%d").to_string()
     };
-    let mut rig = rig.dest_path(day(1));
+    let mut rig = dest(rig, &day(1));
     let point = "keyset_after_open_before_first_page";
     let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
     assert!(
@@ -8032,9 +8067,9 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig) {
         "fixture: the run dies before its first page: {}",
         text(&killed)
     );
-    rig.rebuilt(|r| r.dest_path(root.path().join("{date}")));
+    rig.rebuilt(|r| dest(r, "{date}"));
     rig.run_ok();
-    let held = total_parquet_rows(&day(0));
+    let delivered = held(&day(0));
     let state = rig.config_path().with_file_name(".rivet_state.db");
     let recorded = rusqlite::Connection::open(state)
         .and_then(|state| {
@@ -8042,10 +8077,7 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig) {
                 "UPDATE run_status SET prefix = replace(prefix, ?1, ?2), \
                  started_at = replace(started_at, ?1, ?2) \
                  WHERE run_id IN (SELECT run_id FROM file_log)",
-                [0, 1].map(|ago| {
-                    let day = day(ago);
-                    day.file_name().unwrap().to_string_lossy().into_owned()
-                }),
+                [day(0), day(1)],
             )
         })
         .expect("record the first day's folder, as 0.35.0 left it");
@@ -8057,15 +8089,9 @@ fn resume_leaves_a_run_finished_a_day_later(rig: Rig) {
         "no file is missing: {}",
         text(&out)
     );
-    let twice = std::fs::read_dir(day(1))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|f| f.path().extension().is_some_and(|e| e == "parquet"))
-        .count();
     assert_eq!(
-        (twice, total_parquet_rows(&day(0))),
-        (0, held),
+        (held(&day(1)).0, held(&day(0)).1),
+        (0, delivered.1),
         "the rows are read once"
     );
 }
@@ -8086,9 +8112,12 @@ fn resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig: Rig, grow: im
 }
 
 fn resume_killed_sql(engine: SqlEngine) {
+    let _gcs = needs_source::<FakeGcs>(engine.source_type());
     let (table, _guard) = range_table(engine, "oc_vnextday", ROWS);
-    let [_, keyset] = cursor_rigs(engine, &table);
-    resume_leaves_a_run_finished_a_day_later(keyset);
+    resume_leaves_a_run_finished_a_day_later(|| {
+        let [_, keyset] = cursor_rigs(engine, &table);
+        keyset
+    });
     let (table, _guard) = range_table(engine, "oc_vkilledend", ROWS);
     let rig = engine
         .rig(&table)
@@ -8126,13 +8155,14 @@ fn resume_killed_sql(engine: SqlEngine) {
 }
 
 fn resume_killed_mongo() {
+    let _gcs = needs_source::<FakeGcs>(SourceType::Mongo);
     let (url, m, _guard) = mongo_db("oc_vnextday", 1);
     m.seed_objectid("t", ROWS);
-    resume_leaves_a_run_finished_a_day_later(
+    resume_leaves_a_run_finished_a_day_later(|| {
         Rig::mongo_batch("t")
             .source_url(&url)
-            .mongo("page_size: 10, resume: true"),
-    );
+            .mongo("page_size: 10, resume: true")
+    });
     let (url, m, _guard) = mongo_db("oc_vkilledend", 1);
     m.seed_objectid("t", ROWS);
     let rig = Rig::mongo_batch("t")
