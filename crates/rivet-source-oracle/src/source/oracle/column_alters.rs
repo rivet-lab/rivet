@@ -300,7 +300,7 @@ mod tests {
         cells.split('|').map(cell).collect()
     }
 
-    /// The marks read where the table answers each of `stamps` in turn, with what was asked in order: `o`bject, `c`olumns, `w`ait.
+    /// The marks read where the table answers each of `stamps` in turn, with what was asked in order: `o` the object, `c` the columns, `w` a wait.
     fn marked(stamps: &[&str], columns: &[&str]) -> (Vec<String>, String) {
         let asked = RefCell::new(String::new());
         let mut stamps = stamps.iter();
