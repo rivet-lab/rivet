@@ -40,7 +40,8 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         ensure_chunk_checkpoint_plan(state, plan, cp, summary, &chunks, config_path, progress)?;
 
     if plan.resume {
-        let stats = chunked::apply_m8_resume_decisions(state, &run_id, plan, summary)?;
+        let stats =
+            chunked::apply_m8_resume_decisions(meta.warehouses(), state, &run_id, plan, summary)?;
         crate::pipeline::finalize::record_where_it_goes_on(state, plan, &run_id)?;
         summary.resumed = stats.adopted_prior_work();
     }

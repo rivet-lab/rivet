@@ -52,8 +52,15 @@ pub(crate) fn bound_to_schemas(
     let found_tables = tables.iter().zip(schemas).filter_map(|(name, found)| {
         let ((table, written), found) = (name.split_last()?, found?);
         let written = written.last().map(|part| part.name.as_str());
-        let FoundRelation { schema, number } = found;
-        Some(FoundTable::new(&schema, written, &table.name, number))
+        let FoundRelation {
+            schema,
+            number,
+            database,
+        } = found;
+        Some(FoundTable {
+            database,
+            ..FoundTable::new(&schema, written, &table.name, number)
+        })
     });
     Ok(Some(ResolvedRunPlan {
         found_tables: found_tables.collect(),

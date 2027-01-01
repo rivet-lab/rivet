@@ -69,6 +69,9 @@ pub struct FoundTable {
     pub written: bool,
     /// The number the source's catalog gives the table, when it has one.
     pub number: Option<String>,
+    /// The database the server found it in, as the server spells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
 }
 
 impl FoundTable {
@@ -79,6 +82,7 @@ impl FoundTable {
             table: table.to_string(),
             written: written.is_some_and(|w| w.eq_ignore_ascii_case(schema)),
             number,
+            database: None,
         }
     }
 
@@ -122,8 +126,11 @@ struct Recreated {
 }
 
 impl Recreated {
-    /// The first table of `now` that `was` lists with another number.
+    /// The first table of `now` that `was` lists with another number in the same database.
     fn between(was: &[FoundTable], now: &[FoundTable]) -> Option<Self> {
+        if databases_moved(was, now).is_some() {
+            return None;
+        }
         now.iter().find_map(|table| {
             let number = table.number.as_ref()?;
             let then = was
@@ -180,10 +187,28 @@ fn schemas_moved(was: &[FoundTable], now: &[FoundTable]) -> Option<(String, Stri
     (!then.is_empty()).then(|| (then.join(", "), since.join(", ")))
 }
 
+/// The databases two lists were found in, when both tell one and they differ.
+fn databases_moved<'a>(was: &'a [FoundTable], now: &'a [FoundTable]) -> Option<(&'a str, &'a str)> {
+    let told = |found: &'a [FoundTable]| found.iter().find_map(|t| t.database.as_deref());
+    told(was).zip(told(now)).filter(|(was, now)| {
+        was != now && seeded!("database-of-progress-not-compared", false, true)
+    })
+}
+
+/// The places the tables two lists both name were found in then and are found in now, when those differ: the databases, else the schemas.
+fn moved(was: &[FoundTable], now: &[FoundTable]) -> Option<(String, String)> {
+    let named =
+        |kind: &str, was: &str, now: &str| (format!("{kind} {was}"), format!("{kind} {now}"));
+    match databases_moved(was, now) {
+        Some((was, now)) => Some(named("database", was, now)),
+        None => schemas_moved(was, now).map(|(was, now)| named("schema", &was, &now)),
+    }
+}
+
 /// Whether two incarnations are of one source: the same collection, or tables none of which moved.
 fn one_incarnation(a: &str, b: &str) -> bool {
     match (tables_of(a), tables_of(b)) {
-        (Some(a), Some(b)) => schemas_moved(&a, &b).is_none(),
+        (Some(a), Some(b)) => moved(&a, &b).is_none(),
         _ => a == b,
     }
 }
@@ -202,7 +227,7 @@ fn tables_in(population: &str) -> Vec<FoundTable> {
     incarnation.and_then(tables_of).unwrap_or_default()
 }
 
-/// Whether `stored` names the rows of `now` and no incarnation or no table's number, and `now` names one.
+/// Whether `stored` names the rows of `now` and no incarnation, no table's number or no database, and `now` names one.
 fn lacks_the_incarnation(stored: &str, now: &str) -> bool {
     let incarnation = |p| {
         rows_and_incarnation(p)
@@ -210,7 +235,10 @@ fn lacks_the_incarnation(stored: &str, now: &str) -> bool {
             .is_some_and(|i| tables_of(i) != Some(Vec::new()))
     };
     let numbers = |p| tables_in(p).iter().any(|t| t.number.is_some());
-    let lacks = (!incarnation(stored) && incarnation(now)) || (!numbers(stored) && numbers(now));
+    let databases = |p| tables_in(p).iter().any(|t| t.database.is_some());
+    let lacks = (!incarnation(stored) && incarnation(now))
+        || (!numbers(stored) && numbers(now))
+        || (!databases(stored) && databases(now));
     lacks && same_rows(stored, now)
 }
 
@@ -356,11 +384,11 @@ impl StoredStream {
             }
         }
         let rows = |population: &str| format!("{now} ({})", quoted(population));
-        let moved = |was: &str| {
+        let moved_from = |was: &str| {
             let (was, then) = rows_and_incarnation(was);
             let (now, since) = rows_and_incarnation(&key.population);
             let (then, since) = (tables_of(then?)?, tables_of(since?)?);
-            schemas_moved(&then, &since).filter(|_| same_rows(was, now))
+            moved(&then, &since).filter(|_| same_rows(was, now))
         };
         self.population
             .as_ref()
@@ -371,7 +399,7 @@ impl StoredStream {
                     !key.population.is_empty()
                 ) && !same_rows(was, &key.population)
             })
-            .map(|was| match moved(was) {
+            .map(|was| match moved_from(was) {
                 Some((was, now)) => (key.found_in(&was), key.found_in(&now)),
                 None => (rows(was), rows(&key.population)),
             })
@@ -528,11 +556,11 @@ pub struct ProgressKey {
 }
 
 impl ProgressKey {
-    /// This key's relation as a message names it when the server finds it in `schema`.
-    fn found_in(&self, schema: &str) -> String {
+    /// This key's relation as a message names it when the server finds it in `place`.
+    fn found_in(&self, place: &str) -> String {
         match self.stream.as_str() {
-            "" => format!("its query in schema {schema}"),
-            stream => format!("{stream} in schema {schema}"),
+            "" => format!("its query in {place}"),
+            stream => format!("{stream} in {place}"),
         }
     }
 
@@ -851,7 +879,9 @@ impl Cursors<'_> {
                 key.population.as_str().into(),
             ],
         )?;
-        self.store.progress().record_run_shape(run_id, &key.shape)?;
+        self.store
+            .progress()
+            .record_run_shape(run_id, &key.shape.opened())?;
         Ok(())
     }
 
@@ -4198,6 +4228,47 @@ mod tests {
         s.progress().claim(found_in(&["mtb.t"])).expect("accepted");
         refusal(
             s.progress().claim(found_in(&["mta.t"])),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
+    }
+
+    /// Another spelling of the database is another stream, told by the databases and never as a table created again, until accepted; progress that names no database takes the first it meets, and a run that names none continues.
+    #[test]
+    fn another_spelling_of_the_database_is_another_population() {
+        let of = |database: Option<&str>, number: &str| {
+            let found = [FoundTable {
+                database: database.map(str::to_string),
+                ..table(&format!("dbo.t#{number}"))
+            }];
+            let rows = incarnation_of_tables(&found);
+            reading("orders", "", &population_of("q".into(), rows.as_deref()))
+        };
+        let s = store();
+        s.cursors()
+            .update_with_column(&of(None, "7"), "10")
+            .unwrap();
+        let upper = of(Some("Shop"), "7");
+        s.progress().claim(upper.clone()).expect("adopted once");
+        s.progress().claim(of(None, "7")).expect("none named");
+        assert!(bound(&s)[0].contains("Shop"), "{:?}", bound(&s));
+        for lower in [of(Some("shop"), "7"), of(Some("shop"), "8")] {
+            let said = refusal(
+                s.progress().claim(lower),
+                "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+            );
+            for part in [
+                "was written reading `orders in database Shop`",
+                "this export reads `orders in database shop`",
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+        }
+        let lower = of(Some("shop"), "8");
+        let accepted = s.progress().accept(&lower).unwrap();
+        assert!(matches!(accepted, Accepted::Rebound { .. }));
+        s.progress().claim(lower).expect("accepted");
+        refusal(
+            s.progress().claim(upper),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
     }

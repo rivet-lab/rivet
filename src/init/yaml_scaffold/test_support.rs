@@ -161,8 +161,10 @@ pub(super) fn keyed_table(schema: &str, table: &str, rows: i64) -> TableInfo {
 /// A BigQuery load target, so the scaffold carries a top-level `load:` block.
 pub(super) fn warehouse() -> InitYamlDestination {
     InitYamlDestination {
-        bigquery_project: Some("p".into()),
-        bigquery_dataset: Some("d".into()),
+        load: crate::targets::tests::drafted(&[
+            ("--bigquery-project", "p"),
+            ("--bigquery-dataset", "d"),
+        ]),
         ..Default::default()
     }
 }

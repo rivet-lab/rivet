@@ -10,7 +10,7 @@ use crate::manifest::census::ManifestCensus;
 use crate::manifest::{ManifestPart, PartStatus, RunManifest, join_key, run_unique_manifest_name};
 use crate::pipeline::commit;
 use crate::pipeline::finalize::stands_on_a_later_day;
-use crate::pipeline::manifest_reconcile::{PartPresence, listed_by_key, presence_of};
+use crate::pipeline::manifest_reconcile::{PartPresence, outside_quarantine, presence_of};
 use crate::pipeline::prefix_gate::mode_class;
 use crate::pipeline::prefix_verdict::ModeClass;
 use crate::pipeline::validate_manifest::{Failure, GoneRuns};
@@ -298,7 +298,7 @@ pub(crate) fn add_due_parts(
 ) -> Option<Failure> {
     let mut seen: BTreeSet<String> = target.parts.iter().map(|p| p.path.clone()).collect();
     let mut gone: Vec<&DueRun> = Vec::new();
-    let listed = listed_by_key(listing, manifest_dir);
+    let listed = outside_quarantine(listing, manifest_dir);
     let copies: BTreeMap<&str, &RunManifest> = census
         .succeeded()
         .into_iter()
@@ -349,7 +349,7 @@ mod tests {
     use crate::manifest::census::ManifestCensus;
     use crate::manifest::{PartStatus, RunManifest};
     use crate::pipeline::due_delivery::{DueLedger, WayBack, add_due_parts, stands_as_logged};
-    use crate::pipeline::manifest_reconcile::listed_by_key;
+    use crate::pipeline::manifest_reconcile::outside_quarantine;
     use crate::pipeline::validate_manifest::{Failure, GoneRuns};
     use crate::state::{DueRun, FilePart, FileRecord, StateStore};
 
@@ -651,7 +651,7 @@ mod tests {
             stands_as_logged(
                 copy,
                 &run,
-                &listed_by_key(&[object("p", size, md5)], ""),
+                &outside_quarantine(&[object("p", size, md5)], ""),
                 "",
             )
         };
@@ -664,7 +664,7 @@ mod tests {
                 changed_at: at(told),
                 ..object("d/p", 1, None)
             };
-            stands_as_logged(&copy(1), &run, &listed_by_key(&[listed], "d"), "d")
+            stands_as_logged(&copy(1), &run, &outside_quarantine(&[listed], "d"), "d")
         };
         let (noon, one) = ("2026-11-01T12:00:00Z", "2026-11-01T13:00:00Z");
         assert!(changed(noon, noon, ""));

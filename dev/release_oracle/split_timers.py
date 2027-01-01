@@ -59,18 +59,20 @@ def _lane_self_test() -> None:
 
 def _perf_and_rss_self_test() -> None:
     """One split per perf section and per flat-RSS engine, batch and CDC."""
-    from . import guarantees, perf, perf_conns, upgrade
+    from . import guarantees, perf, perf_conns, perf_load, upgrade
 
-    sections = ("_aa", "_batch", "_off_happy_path", "_cdc", "_conns", "_batch_conns", "_load", "_ch_load", "_cdc20")
+    sections = ("_aa", "_batch", "_off_happy_path", "_cdc", "_conns", "_batch_conns", "_load")
     led = Ledger(colour=False)
     led._buf = []
     with ExitStack() as st:
         st.enter_context(mock.patch.object(perf, "_require_prev_binary", lambda *a, **k: Path("prev")))
         for name in sections:
             st.enter_context(mock.patch.object(perf, name, lambda *a, **k: None))
-        st.enter_context(mock.patch.object(perf_conns, "verify", lambda *a, **k: None))
+        for module in (perf_conns, perf_load):
+            st.enter_context(mock.patch.object(module, "verify", lambda *a, **k: None))
+        st.enter_context(mock.patch.object(perf, "releases", lambda led, prev: {"prev": prev}))
         perf.verify_perf_regression(led)
-    assert len(_names(led, "perf ")) == len(sections) + 1 and "perf aa" in _names(led), led._splits
+    assert len(_names(led, "perf ")) == len(sections) + 2 and "perf aa" in _names(led), led._splits
 
     led = Ledger(colour=False)
     led._buf = []

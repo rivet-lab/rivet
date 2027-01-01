@@ -1959,6 +1959,50 @@ fn columns_move_on(kind: SourceType, db: &Db, slot: fn(CdcScenario) -> CdcScenar
     }
 }
 
+/// An interval column added with a default is loaded for the rows older than it, and a wider precision stops nothing.
+#[cfg(feature = "oracle")]
+fn an_interval_reaches_the_earlier_rows_and_widens(mut scn: CdcScenario, db: &Db) {
+    let t = scn.table.clone();
+    let mut loading = MINIO_ENV.to_vec();
+    loading.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()));
+    let mut delivered = |id: i64, change: &str| {
+        if !change.is_empty() {
+            ora_exec(&format!("ALTER TABLE {t} {change}"));
+        }
+        scn.insert(id);
+        let run = scn.rig.run_args_env(&[], &MINIO_ENV);
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{change}: {said}");
+        scn.rig.load_ok(&[], &loading);
+    };
+    let held = |want: &[&str]| {
+        let rows = ch(&format!(
+            "SELECT concat_ws(' ', toString(ID), Y, S) FROM {}.RIVET_{t} ORDER BY ID FORMAT TSVRaw",
+            db.0
+        ));
+        assert_eq!(rows.lines().collect::<Vec<_>>(), want);
+    };
+    delivered(1, "");
+    let (y, s) = (
+        "INTERVAL '-12-3' YEAR TO MONTH",
+        "INTERVAL '-5 04:03:02.5' DAY TO SECOND",
+    );
+    delivered(
+        2,
+        &format!(
+            "ADD (y INTERVAL YEAR TO MONTH DEFAULT {y}, s INTERVAL DAY TO SECOND DEFAULT {s})"
+        ),
+    );
+    let filled = "P-12Y-3M P-5DT-4H-3M-2.500000S";
+    let [one, two, three] = [1, 2, 3].map(|id| format!("{id} {filled}"));
+    held(&[&one, &two]);
+    delivered(
+        3,
+        "MODIFY (y INTERVAL YEAR(4) TO MONTH, s INTERVAL DAY(4) TO SECOND(9))",
+    );
+    held(&[&one, &two, &three]);
+}
+
 /// The CDC row `cdc_added_column_the_server_fills` on the source `kind`. Fix cell of #1951 (postgres, mysql, mssql).
 fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
     const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
@@ -2093,6 +2137,8 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 threads.spawn(|| columns_move_on(kind, &db, |s| s));
                 let scn = CdcScenario::oracle_with("add_dflt_or", loaded);
                 a_default_reaches_the_earlier_rows(scn, &db, &ora_exec, &add, &source);
+                let scn = CdcScenario::oracle_with("add_ivl_or", loaded);
+                an_interval_reaches_the_earlier_rows_and_widens(scn, &db);
                 let scn = CdcScenario::oracle_with("add_rows_or", baselined);
                 stops_at_two_added_columns(scn, &ora_exec, &|t, name| {
                     format!("ALTER TABLE {t} ADD ({name} RAW(16) DEFAULT SYS_GUID())")

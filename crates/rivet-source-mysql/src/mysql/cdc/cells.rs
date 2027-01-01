@@ -1,6 +1,9 @@
 //! A binlog value as rivet delivers it, spelled as the batch export spells it.
 
+use crate::mysql::cdc::json_text::{json_text, updated_json_text};
+use crate::mysql::cdc::rows_event::RenderedImage;
 use crate::source::cdc::value::RivetValue;
+use mysql::binlog::row::BinlogRow;
 use mysql::binlog::value::BinlogValue;
 
 /// What a MySQL change stream does to a captured cell: the wire fixes, and a date in a text column printed as the batch prints it.
@@ -48,111 +51,58 @@ fn batch_text(v: crate::source::cdc::value::RivetValue) -> crate::source::cdc::v
     }
 }
 
-/// Decode a binlog row's cells to typed [`RivetValue`]s (structural — no string reparse of temporals).
-pub(super) fn render_row(r: mysql::binlog::row::BinlogRow) -> (Vec<RivetValue>, Vec<usize>) {
+/// The two images of a changed row as typed [`RivetValue`]s, each with the positions no decoder read; a partial JSON update is read over the image before it.
+pub(super) fn render_images(
+    before: Option<BinlogRow>,
+    after: Option<BinlogRow>,
+) -> [RenderedImage; 2] {
+    let [before, after] = [before, after].map(|row| row.map(BinlogRow::unwrap));
+    let arity = after.as_ref().map(Vec::len);
+    let after = after.map(|cells| {
+        let whole = before.as_deref().filter(|b| Some(b.len()) == arity);
+        render(cells.into_iter().enumerate().map(|(i, cell)| match cell {
+            BinlogValue::JsonDiff(diffs) => match whole.and_then(|b| b.get(i)) {
+                Some(BinlogValue::Jsonb(document)) => {
+                    updated_json_text(document, &diffs).map(RivetValue::Bytes)
+                }
+                Some(BinlogValue::Value(_) | BinlogValue::JsonDiff(_)) | None => None,
+            },
+            cell @ (BinlogValue::Value(_) | BinlogValue::Jsonb(_)) => binlog_value_to_rivet(cell),
+        }))
+    });
+    [
+        before.map(|cells| render(cells.into_iter().map(binlog_value_to_rivet))),
+        after,
+    ]
+}
+
+/// The values of an image, NULL at each position that has none, and those positions.
+fn render(cells: impl Iterator<Item = Option<RivetValue>>) -> (Vec<RivetValue>, Vec<usize>) {
     let mut undecodable = Vec::new();
-    let vals = r
-        .unwrap()
-        .into_iter()
+    let values = cells
         .enumerate()
-        .map(|(i, bv)| match binlog_value_to_rivet(bv) {
-            Some(v) => v,
-            None => {
+        .map(|(i, cell)| {
+            cell.unwrap_or_else(|| {
                 undecodable.push(i);
                 RivetValue::Null
-            }
+            })
         })
         .collect();
-    (vals, undecodable)
+    (values, undecodable)
 }
 
 /// `None` ⇒ this cell has no faithful representation.
 pub(in crate::mysql) fn binlog_value_to_rivet(bv: BinlogValue<'_>) -> Option<RivetValue> {
     match bv {
         BinlogValue::Value(v) => Some(crate::mysql::cell_fix::cell_of(v)),
-        BinlogValue::Jsonb(j) => match serde_json::Value::try_from(j) {
-            Ok(json) => Some(RivetValue::Bytes(mysql_style_json(&json).into_bytes())),
-            Err(_) => None,
-        },
-        diff @ BinlogValue::JsonDiff(_) => {
-            Some(RivetValue::Bytes(format!("{diff:?}").into_bytes()))
-        }
+        BinlogValue::Jsonb(document) => json_text(document).map(RivetValue::Bytes),
+        BinlogValue::JsonDiff(_) => None,
     }
-}
-
-/// A JSON double as MySQL prints it: plain digits up to 15 places either side of the point, else an exponent with no plus sign.
-fn mysql_json_double(v: f64) -> String {
-    let scientific = format!("{v:e}");
-    let point = scientific
-        .split_once('e')
-        .and_then(|(_, exp)| exp.parse::<i32>().ok())
-        .map_or(1, |exp| exp + 1);
-    if !(-14..=15).contains(&point) {
-        return scientific;
-    }
-    let plain = v.to_string();
-    if plain.contains('.') {
-        plain
-    } else {
-        format!("{plain}.0")
-    }
-}
-
-/// Serialise with MySQL's own JSON text: its spacing and its doubles.
-fn mysql_style_json(v: &serde_json::Value) -> String {
-    struct MySqlFmt;
-    impl serde_json::ser::Formatter for MySqlFmt {
-        fn begin_array_value<W: ?Sized + std::io::Write>(
-            &mut self,
-            w: &mut W,
-            first: bool,
-        ) -> std::io::Result<()> {
-            if !first {
-                w.write_all(b", ")?;
-            }
-            Ok(())
-        }
-        fn begin_object_key<W: ?Sized + std::io::Write>(
-            &mut self,
-            w: &mut W,
-            first: bool,
-        ) -> std::io::Result<()> {
-            if !first {
-                w.write_all(b", ")?;
-            }
-            Ok(())
-        }
-        fn begin_object_value<W: ?Sized + std::io::Write>(
-            &mut self,
-            w: &mut W,
-        ) -> std::io::Result<()> {
-            w.write_all(b": ")
-        }
-        fn write_f64<W: ?Sized + std::io::Write>(
-            &mut self,
-            w: &mut W,
-            value: f64,
-        ) -> std::io::Result<()> {
-            let text = seeded!(
-                "mysql-cdc-json-double-respelled",
-                serde_json::Value::from(value).to_string(),
-                mysql_json_double(value)
-            );
-            w.write_all(text.as_bytes())
-        }
-    }
-    let mut out = Vec::new();
-    let mut ser = serde_json::Serializer::with_formatter(&mut out, MySqlFmt);
-    use serde::Serialize as _;
-    if v.serialize(&mut ser).is_err() {
-        return v.to_string();
-    }
-    String::from_utf8(out).unwrap_or_else(|_| v.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::mysql::cdc::cells::{is_date_type, mysql_style_json};
+    use crate::mysql::cdc::cells::is_date_type;
 
     /// Only a DATE or a DATETIME of any precision is a date type.
     #[test]
@@ -165,28 +115,6 @@ mod tests {
             ("time", false),
         ] {
             assert_eq!(is_date_type(native), want, "{native}");
-        }
-    }
-
-    /// A JSON double prints as MySQL prints it in a query, so the stream and the batch export hold one text.
-    #[test]
-    fn a_json_double_prints_as_mysql_prints_it() {
-        for (value, want) in [
-            (1.5, "1.5"),
-            (1.0, "1.0"),
-            (0.0, "0.0"),
-            (-2.0, "-2.0"),
-            (1e14, "100000000000000.0"),
-            (1e15, "1e15"),
-            (1e-7, "0.0000001"),
-            (1e-15, "0.000000000000001"),
-            (1e-16, "1e-16"),
-            (18446744073709551616.0, "1.8446744073709552e19"),
-        ] {
-            assert_eq!(
-                mysql_style_json(&serde_json::json!([value])),
-                format!("[{want}]")
-            );
         }
     }
 }

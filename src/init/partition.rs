@@ -2,11 +2,9 @@
 
 use crate::config::load::{Granularity, LoadTargetKind, PartitionForm, PartitionSpec};
 use crate::init::{ColumnInfo, TableInfo, TableStrategy as _};
+use crate::load::target::Warehouses;
 use crate::types::RivetType;
-use crate::types::target::{ExportTarget, TargetType};
-
-/// Whether the load of a warehouse partitions by `spec` a column that lands there as the given type; the target assembly answers it.
-pub(crate) type Partitions = fn(LoadTargetKind, &PartitionSpec, &TargetType) -> bool;
+use crate::types::target::ExportTarget;
 
 /// The warehouse a scaffold names, the granularity init guesses for it and the reason.
 #[derive(Debug, Clone, Copy)]
@@ -25,14 +23,14 @@ pub(crate) struct PartitionPick<'a> {
 
 impl PartitionGuess {
     /// Mark each column of `infos` the load does not partition by as it is delivered.
-    pub(crate) fn mark(self, infos: &mut [TableInfo], partitions: Partitions) {
+    pub(crate) fn mark(self, infos: &mut [TableInfo], warehouses: Warehouses) {
         for c in infos.iter_mut().flat_map(|i| &mut i.columns) {
-            c.not_partition = !self.admits(c, partitions);
+            c.not_partition = !self.admits(c, warehouses);
         }
     }
 
     /// Whether the load partitions by `c` as it is delivered; a column the type probe did not read is taken at its catalog type.
-    fn admits(self, c: &ColumnInfo, partitions: Partitions) -> bool {
+    fn admits(self, c: &ColumnInfo, warehouses: Warehouses) -> bool {
         let landed = c
             .delivered
             .as_ref()
@@ -49,7 +47,7 @@ impl PartitionGuess {
         seeded!(
             "init-partition-by-type-name",
             true,
-            landed.is_none_or(|t| partitions(self.target, &spec, &t))
+            landed.is_none_or(|t| warehouses.partitions(self.target, &spec, &t))
         )
     }
 }
@@ -132,7 +130,7 @@ mod tests {
             cdc_unmineable: None,
             hidden: false,
         };
-        guess.mark(std::slice::from_mut(&mut info), crate::targets::partitions);
+        guess.mark(std::slice::from_mut(&mut info), crate::targets::WAREHOUSES);
         info
     }
 

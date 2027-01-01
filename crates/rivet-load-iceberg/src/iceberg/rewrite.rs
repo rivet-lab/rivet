@@ -256,7 +256,7 @@ pub(crate) fn compact(place: Place<'_>, held: &Held) -> Result<Rewritten> {
         schema: Arc::new(written_as(schema)?),
         stem: format!(
             "{}{now}-{}",
-            crate::load::COMPACTED_PREFIX,
+            crate::iceberg::warehouse::COMPACTED_PREFIX,
             uuid::Uuid::new_v4()
         ),
         open: None,
