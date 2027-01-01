@@ -73,6 +73,12 @@ def not_graded_here(root: Path, sha: str, shards: int) -> int:
     return total
 
 
+def caught_by(root: Path, sha: str, shards: int) -> dict[str, dict[str, str]]:
+    """Each caught row of the shards' records with its catching cells and their panic lines."""
+    lines = [shard_line(shard_dir(root, i, shards), sha)[0] for i in range(shards)]
+    return {row: cells for rec in lines if rec for row, cells in (rec.get("catches") or {}).items()}
+
+
 def verdict(root: Path, sha: str, shards: int, expected: Collection[str], ceiling: int, record: Path, dealt: Sequence[dict] = ()) -> list[str]:
     """Judge the shards under `root`, append the verdict line to `record`, return the problems."""
     problems, ran = judge(root, sha, shards, sorted(expected), dealt)
@@ -80,7 +86,8 @@ def verdict(root: Path, sha: str, shards: int, expected: Collection[str], ceilin
     if here > ceiling:
         problems.append(f"{here} row(s) NOT-GRADED-HERE across the shards, over the gate matrix's ceiling of {ceiling}")
     run_record.append_run(record, sha=sha, complete=False, green=not problems, dirty=False,
-                          seeds=ran if not problems else sorted(expected), not_graded_here=here)
+                          seeds=ran if not problems else sorted(expected), not_graded_here=here,
+                          catches=caught_by(root, sha, shards))
     return problems
 
 
@@ -114,6 +121,7 @@ def self_test() -> int:
         ({"drop": True, "expected": ["s1", "s2", "s3", "s4", "s5"]}, "seed s5 is in no shard"),
         ({"line1": {"seeds": ["s3", "s4", "s1"]}}, "seed s1 is in 2 shards"),
         ({"line1": {"seeds": ["s3", "s4", "s9"]}}, "seed s9 is in a shard but the ledger does not place it"),
+        ({"line0": {"catches": {"s1 × mysql": {"t1": "6 of 10"}}}, "line1": {"catches": {"s3 × mysql": {"t3": "7 of 10"}}}}, None),
         ({"line0": {"not_graded_here": 4}, "line1": {"not_graded_here": 4}}, "NOT-GRADED-HERE across the shards"),
     ]
     dealt = [{"index": 0, "seeds": "s1,s2"}, {"index": 1, "seeds": "s3,s4"}]
@@ -128,6 +136,7 @@ def self_test() -> int:
                 i, "a not-green shard's dealt seeds are one line, not one per seed", got)
             line = json.loads(record.read_text().splitlines()[-1])
             assert line["green"] is (want is None) and line["sha"] == sha and line["seeds"] == exp, (i, line)
+            assert line["catches"] == {k: v for side in ("line0", "line1") for k, v in kw.get(side, {}).get("catches", {}).items()}, (i, line)
             ok = run_record.refusal(sha, record, exp)
             assert (ok is None) if want is None else (ok is not None), (i, "the tag rule must read the verdict", ok)
     with tempfile.TemporaryDirectory() as td:
