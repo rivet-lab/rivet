@@ -30,6 +30,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE` | usage | 1 | key the keyset on another unique column, or use `mode: full` for this table |
 | `RIVET_CONFIG_CURSOR_COLUMN_CASE` | usage | 1 | spell `cursor_column` exactly as the result set names the column |
 | `RIVET_CONFIG_COLUMN_OVERRIDE_CASE` | usage | 1 | spell the `columns:` key exactly as the result set names the column |
+| `RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN` | usage | 1 | correct the `columns:` key to a column the message lists, or remove it when the column is gone |
 | `RIVET_CONFIG_FILE_UNREADABLE` | environment | 1 | check the config path and its read permission, or run `rivet init` to generate one |
 | `RIVET_CONFIG_YAML_INVALID` | usage | 1 | fix the YAML syntax or the key the message names, moving it to where the message shows |
 | `RIVET_CONFIG_SOURCE_CONNECTION_INVALID` | usage | 1 | give `source:` exactly one connection method (`url_env`, `url`, `url_file`, `url_secret` or complete host/user/database fields) and one password setting |

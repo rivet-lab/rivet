@@ -73,7 +73,7 @@ nor a `BINARY_FLOAT`/`BINARY_DOUBLE` or zoned `TIMESTAMP` keyset key.
 `columns:` override keys match the result's column names exactly; a key that
 matches one only when case is ignored (`created_at` for `CREATED_AT`) is refused
 (`RIVET_CONFIG_COLUMN_OVERRIDE_CASE`) by `rivet check`, `doctor`, `plan` and the run, rather than
-silently skipped.
+silently skipped, and so is a key that matches none (`RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN`).
 
 ### Column overrides
 
