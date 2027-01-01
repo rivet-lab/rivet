@@ -80,6 +80,11 @@ def changes(engine: str, name: str, lo: int, hi: int) -> list[str]:
     return [s.format(t=name, lo=lo, hi=hi) for s in spec()["engines"][engine]["changes"]]
 
 
+def fresh(engine: str, name: str) -> list[str]:
+    """The statements that take from the server what an earlier reader of the same changes of table `name` left it."""
+    return [s.format(t=name) for s in spec()["engines"][engine].get("fresh", ())]
+
+
 def released(engine: str, name: str) -> list[str]:
     """The statements that end the capture of table `name` before it is dropped."""
     return [s.format(t=name) for s in spec()["engines"][engine].get("release", ())]
@@ -92,7 +97,7 @@ def create(engine: str, name: str, rows: int, captured: bool = False) -> list[st
         return [drop(engine, name)[:-1], *([f"db.createCollection('{name}')"] if captured else []), *filled]
     columns = ", ".join(f"{c} {t}{' PRIMARY KEY' if c == 'id' else '' if c in spec()['nulls'] else ' NOT NULL'}" for c, (t, _) in _columns(engine, captured).items())
     capture = [s.format(t=name) for s in e.get("capture", ())] if captured else []
-    return [drop(engine, name)[:-1], f"CREATE TABLE {name} ({columns})", *capture, *filled, e["after"].format(t=name, T=name.upper())]
+    return [drop(engine, name)[:-1], f"CREATE TABLE {name} ({columns})", *filled, e["after"].format(t=name, T=name.upper()), *capture]
 
 
 def run(engine: str, url: str, statements: list[str]) -> str:

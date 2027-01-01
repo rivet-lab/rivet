@@ -18,7 +18,7 @@ release's MEDIAN run did not reach its floor, and is not a regression.
   rss    peak resident bytes      ≤ prev × RIVET_PERF_RSS_TOL (1.3) + 16 MiB
   harm   the engine's graded      ≤ prev × RIVET_HARM_TOL (1.25) + RIVET_HARM_SLACK (200)
          source counters
-  loss   a worked harm metric      ≥ prev / RIVET_LOSS_RATIO (4; 10 on a LOSS_RATIO_CELL cell), else the counter is read as having lost the run
+  loss   a worked harm metric      ≥ prev / RIVET_LOSS_RATIO (4), else the counter is read as having lost the run
 
 `batch-conns-full` / `batch-conns-keyset` do the same for one batch run on the previous
 release's init config.
@@ -30,13 +30,15 @@ at most CONN_CEILING[engine], and never more than the previous release.
 `cdc-conns-tables` counts them over one table and over four, each with a binary column: a
 further table opens no more connections than it did in the previous release.
 
-`cdc-snapshot`: a first CDC run with `initial: snapshot` over a pre-populated table, each
-repetition on a fresh stream; complete when it holds the source's own row count. On MySQL and
-Oracle the table is over a second old first (FRESH_TABLE_WAIT): since #1966 a run waits out the
-second of a table's last ALTER or CREATE, which an operator's table is long past.
+`cdc-snapshot`: a first CDC run with `initial: snapshot` over a captured table of as many rows as
+`rivet_perf`, each repetition on a fresh stream; complete when it holds every id.
 
 `load` / `load-delta` / `compact`: BigQuery, the previous init's incremental config, both
 binaries; the compacted base must hold every source id.
+
+`load-clickhouse`, `-delta`, `-cdc` (perf_load.py): `rivet load` from MinIO into ClickHouse, per
+source engine. A load is mostly waiting, so the requests to the store and to ClickHouse are
+counted too, and may not exceed those of an earlier release.
 
 `parallel-exports-8`: the previous release's init over eight tables, run with
 `--parallel-exports` — the concurrency a generated config offers (init never writes
@@ -44,9 +46,14 @@ binaries; the compacted base must hold every source id.
 
 Paths: batch `full`, keyset (`chunked`), an incremental delta of a quarter of the table and a
 crash→resume over `rivet_perf` (perf_table.py) per source engine whose `init` writes the mode;
-per CDC engine a drain of a large change set (one big transaction plus many small),
-the same drain with the transaction buffer capped so it spills, and a resume after a crash
-between flush and ack. Configs for batch come from the previous release's `rivet init`.
+per source engine a CDC drain of 100,000 changed rows of the same shape (perf_stream.py), the
+same drain with the transaction buffer capped so it spills, a resume after a crash between flush
+and ack, and the same changes spread over twenty tables. Configs for batch come from the oldest
+compared release's `rivet init`.
+
+Every path but the connection counts and BigQuery is also compared, with the same tolerances, with
+one PINNED release (RIVET_PERF_PINNED_BIN): a cost that grows a little in each release stays within
+the previous one's tolerance for ever, and turns red against the pinned one.
 """
 
 from __future__ import annotations
@@ -64,7 +71,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from ..pytools import registry
-from .core import Ledger, SkipCause, port_of, rivet_bin, run, wait_until
+from .core import Ledger, SkipCause, port_of, rivet_bin, run
 from .live_owners import SOURCE_ENGINES
 from .regression import (
     C_LOCALE,
@@ -123,18 +130,13 @@ def _cpu(text: str) -> float | None:
     return float(u.group(1)) + float(s.group(1)) if u and s else None
 
 
-#: A change stream's server process outlives the client and adds its reads when it ends.
-WALSENDERS = "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'walsender' AND datname = current_database();"
-
-
 def _pg_counters(url: str) -> dict[str, int] | None:
-    """The source database's own harm counters, read by the harness — never rivet's report."""
+    """The source's own harm counters, read by the harness, never rivet's report; the tuples are summed over its tables without pg_description, which the stand's own healthcheck scans every few seconds."""
     from .cdc import _psql
 
-    wait_until(lambda: "0" in _psql(url, sql=WALSENDERS).stdout.split(), tries=40, delay=0.25)
-    time.sleep(1.1)  # a backend's statistics reach pg_stat_database up to a second after it idles
-    p = _psql(url, sql="SELECT tup_returned, tup_fetched, temp_files FROM pg_stat_database "
-                       "WHERE datname = current_database();")
+    time.sleep(1.1)  # a backend's statistics are published up to a second after it idles
+    p = _psql(url, sql="SELECT (SELECT sum(seq_tup_read) FROM pg_stat_all_tables WHERE relname <> 'pg_description') + (SELECT sum(idx_tup_read) FROM pg_stat_all_indexes), "
+                       "(SELECT sum(idx_tup_fetch) FROM pg_stat_all_tables), temp_files FROM pg_stat_database WHERE datname = current_database();")
     vals = [v for v in (p.stdout or "").replace("|", " ").split() if v.lstrip("-").isdigit()]
     if not p.ok or len(vals) < 3:
         return None
@@ -169,12 +171,12 @@ def _mongo_counters(url: str) -> dict[str, int] | None:
 
 
 def _mssql_reads(url: str, own: str) -> dict[str, int] | None:
-    """Logical reads of each cached statement whose text names `own`, keyed by plan and offset; None when the DMV did not answer."""
+    """Logical reads of each cached statement whose text names `own`, keyed by plan, offset and compilation (a plan compiled again starts from zero); None when the DMV did not answer."""
     from .cdc import _sqlcmd
 
     p = _sqlcmd(url, q=(
         "SET NOCOUNT ON; SELECT CONCAT('~', CONVERT(varchar(130), qs.plan_handle, 1), '/', "
-        "qs.statement_start_offset, '~', qs.total_logical_reads) FROM sys.dm_exec_query_stats qs "
+        "qs.statement_start_offset, '/', CONVERT(varchar(30), qs.creation_time, 126), '~', qs.total_logical_reads) FROM sys.dm_exec_query_stats qs "
         f"CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t WHERE t.text LIKE '%{own}%' "
         "AND t.text NOT LIKE '%dm_exec_query_stats%'"))
     if not p.ok:
@@ -247,10 +249,6 @@ def _login(url: str) -> str:
     return unquote(urlparse(url).username or "").upper()
 
 
-LOSS_RATIO_CELL: dict[tuple[str, str], tuple[float, str]] = {
-    ("mssql", "cdc-snapshot"): (10.0, "2026-12-05: its plan-cache reads span 34 to 320 on one binary (10 live runs, 9.4x), 5 of 100 pairings "
-                                      "fall under 1/4; closes when the snapshot read has a counter that holds within 4x"),
-}
 COUNTERS: dict[str, Counter] = {}
 COUNTERS["postgres"] = Counter(lambda url: upstream_url(url), lambda url, own, user: _pg_counters(url),
                         lambda before, after, reported: {k: after[k] - before[k] for k in after},
@@ -407,10 +405,9 @@ def _grade(led: Ledger, engine: str, path: str, prev: Sample | None, cur: Sample
         led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: a run failed ({', '.join(why)})",
                    ", ".join(why))
         return
-    floor = LOSS_RATIO_CELL.get((engine, path), (0.0, ""))[0]
     worse = [f"{'' if name == 'prev' else f'against {name}: '}{w}" for name, old in olds.items() for w in (
         *(w for w in perf_verdict(engine, old, cur) if wall or not w.startswith("wall")),
-        *(unmeasured(engine, old, cur, floor if name == "prev" else float("inf")) if source else ()))]
+        *(unmeasured(engine, old, cur, 0.0 if name == "prev" else float("inf")) if source else ()))]
     shown = "; ".join(f"{'' if name == 'prev' else f'{name}: '}{_shown(engine, old, cur)}" for name, old in olds.items())
     if worse:
         led.failed(engine, "-", SCEN, path, f"perf[{engine}/{path}]: {'; '.join(worse)}", shown)
@@ -953,6 +950,7 @@ def _drains(engine: str, url: str, stage: str, sides: dict[str, Path]) -> dict[s
                     reader = readers[name]
                     if stage == "cdc-resume":
                         reader.crash(sides[name], "cdc_after_flush_before_ack")
+                    s.fresh()
                     sample = _timed(sides[name], reader.work, {**reader.env, **more}, "run", "-c", "c.yaml", probe=harness_read(engine, url), own=s.own)
                     taken[name] += [sample] if turn or not sample.ok else []
             want = (REPS + 1) * each

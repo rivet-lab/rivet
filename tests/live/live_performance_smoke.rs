@@ -162,10 +162,18 @@ fn task_9_2_chunked_parallelism_exports_all_rows_without_duplicates() {
     );
     assert!(elapsed < BUDGET);
 
-    // Every id across all parts, read by DuckDB — must equal exactly 1..=ROWS.
-    let mut ids = duckdb_dir_parquet_ids(out.path());
+    let mut ids = dir_parquet_ids(out.path());
     ids.sort_unstable();
-    let expected: Vec<i64> = (1..=ROWS).collect();
+    let expected: Vec<i64> = pg_connect()
+        .query(
+            &format!("SELECT id FROM {TABLE} WHERE id <= {ROWS} ORDER BY id"),
+            &[],
+        )
+        .expect("the source's own ids")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(expected.len() as i64, ROWS, "the source holds the ids read");
     assert_eq!(
         ids, expected,
         "parallel chunked must export each id exactly once"

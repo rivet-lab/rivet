@@ -110,6 +110,7 @@ def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
             reader.run(binary)
             for i in range(REPS + 1):
                 s.change(1 + i * each, each)
+                s.fresh()
                 runs.append(_counted(proxy, lambda: _timed(binary, reader.work, reader.env, "run", "-c", "c.yaml", probe=harness_read(engine, url), own=s.own)))
             if (held := reader.delivered()) != (REPS + 1) * each:
                 raise RuntimeError(f"cdc delivered {held} of {(REPS + 1) * each} inserted rows")

@@ -126,6 +126,10 @@ class Stream:
             if not _wait_mssql_captured(self.url, f"dbo_{t}", "delete", b - b % 17):
                 raise RuntimeError(f"{t}: the capture job never took the changes up to id {b}")
 
+    def fresh(self) -> None:
+        """Make the next reader the first one of the changes, as far as the server's caches go."""
+        must(self.engine, self.owner, [s for t in self.tables for s in perf_table.fresh(self.engine, t)])
+
 
 @contextlib.contextmanager
 def stream(engine: str, url: str, tables: int = 1, rows: int = 0) -> Iterator[Stream]:

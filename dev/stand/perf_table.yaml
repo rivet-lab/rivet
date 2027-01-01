@@ -55,6 +55,8 @@ engines:
     capture:
       - "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 EXEC sys.sp_cdc_enable_db"
       - "EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"
+    # A run over new changes compiles its reads anew and its sort spills; the next reader of the same changes would get the corrected plan and read a third less.
+    fresh: ["EXEC sp_recompile 'cdc.dbo_{t}_CT'"]
     release: ["EXEC sys.sp_cdc_disable_table @source_schema='dbo', @source_name='{t}', @capture_instance='dbo_{t}'"]
     columns:
       id: ["BIGINT", "i"]
