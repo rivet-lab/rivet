@@ -7,7 +7,9 @@ pub(crate) mod cursor;
 pub(crate) mod destination;
 pub(crate) mod destination_credential;
 pub(crate) mod dial;
+mod document_vars;
 mod export;
+mod export_name;
 mod format;
 mod gcp_secret;
 mod lints;
@@ -29,10 +31,12 @@ pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
 pub use destination_credential::DestinationCredential;
+pub use document_vars::{resolve_document, unset_vars};
 pub use export::*;
+pub use export_name::export_name_for;
 pub use format::*;
 pub use notifications::*;
-pub use resolve::{literal_parts, resolve_vars, unset_vars};
+pub use resolve::{literal_parts, resolve_vars};
 #[allow(unused_imports)]
 pub(crate) use resolve::{parse_file_size, resolve_env_vars};
 pub use rule::ConfigRule;
@@ -275,8 +279,9 @@ impl Config {
                 )
             }
         })?;
-        resolve::warn_unused_params(&contents, params);
-        let resolved = resolve_vars(&contents, params)?;
+        document_vars::warn_unused_params(&contents, params);
+        let resolved = resolve_document(&contents, params)
+            .map_err(|e| e.context(format!("config file '{}'", path)))?;
         let mut config =
             Self::from_yaml(&resolved).map_err(|e| e.context(format!("config file '{}'", path)))?;
         config.record_queries_as_written(&contents);
@@ -740,12 +745,12 @@ impl Config {
 
     /// Export and table names are safe path segments; a declared row-hash set fits one table.
     fn validate_export_names(export: &ExportConfig) -> crate::error::Result<()> {
-        if !is_filename_safe_name(&export.name) {
+        if !export_name::is_export_name(&export.name) {
             crate::config_bail!(
                 crate::error::codes::CONFIG_PATH_UNSAFE,
                 "export name '{}' is not filename-safe: it must not be absolute, contain \
-                 '/', '\\', '..', a NUL, be longer than 200 bytes, or start with '.' (the name is used in output paths \
-                 and state keys). Use a plain identifier like `orders` or `daily_events`.",
+                 '/', '\\', '..' or a control character, be longer than 200 bytes, start with '.', or start or end \
+                 with a space (the name is used in output paths and state keys). Use a plain identifier like `orders` or `daily_events`.",
                 export.name.escape_default(),
             );
         }

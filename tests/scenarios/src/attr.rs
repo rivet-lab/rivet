@@ -4308,7 +4308,7 @@ define_scenarios! {
     CdcMysqlAPartitionRemovedFromACapturedTableStopsTheStream => {
         matrix: Cdc,
         id: "cdc_mysql_a_partition_removed_from_a_captured_table_stops_the_stream",
-        what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table are refused with RIVET_SOURCE_CDC_TRUNCATED.",
+        what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table, and a tablespace imported into one, are refused with RIVET_SOURCE_CDC_TRUNCATED.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mysql_statement_seam.rs",
@@ -7058,8 +7058,8 @@ define_scenarios! {
     ContractOverrideKeyCaseIsOneVerdict => {
         matrix: OperatorContract,
         id: "override_key_case_is_one_verdict",
-        what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written",
-        codes: &[codes::CONFIG_COLUMN_OVERRIDE_CASE],
+        what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written; a key that names no column at all is refused the same way",
+        codes: &[codes::CONFIG_COLUMN_OVERRIDE_CASE, codes::CONFIG_COLUMN_OVERRIDE_UNKNOWN],
         needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",

@@ -341,6 +341,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
                 key: None,
                 row_hash: crate::config::RowHash::All(false),
             }],
+            overrides: crate::types::ColumnOverrides::new(),
             format,
             max_events: a.max_events,
             rollover,
