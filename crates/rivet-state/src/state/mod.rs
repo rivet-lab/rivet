@@ -40,7 +40,7 @@ mod schema;
 mod shape;
 mod write_turn;
 
-pub use cdc_position_store::{CdcPositionRow, CdcPositions, CdcReader, CdcStream};
+pub use cdc_position_store::{CdcPositionRow, CdcPositions, CdcReader, CdcStream, WentOnFrom};
 pub use cdc_snapshot_store::BaselineLog;
 pub use checkpoint::ChunkRuns;
 pub use checkpoint::ChunkTasks;

@@ -825,9 +825,9 @@ fn run_cdc_inner(
     strict: bool,
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
-    let config_dir = dir_of(config_path);
-    let place = admitted.stream().position(Some(state));
-    let kept = cdc_position::kept_by_a_stream(admitted.stream(), state);
+    let (config_dir, stream) = (dir_of(config_path), admitted.stream());
+    let place = stream.position(Some(state));
+    let kept = cdc_position::kept_by_a_stream(stream, state);
     let opened = || Ok((config.source.resolve_url()?, kept?, place.load()?));
     let (url, position, start) = match opened() {
         Ok(kept) => kept,
@@ -839,8 +839,8 @@ fn run_cdc_inner(
         Err(e) => return (Vec::new(), Err(e)),
     };
     let columns = crate::config::effective_columns(export, &config.exports);
-    let all_overrides = match crate::plan::build::parse_column_overrides_pub(&columns, &export.name)
-    {
+    let all_overrides = crate::plan::build::parse_column_overrides_pub(&columns, &export.name);
+    let all_overrides = match all_overrides {
         Ok(v) => v,
         Err(e) => return (Vec::new(), Err(e)),
     };
@@ -850,9 +850,7 @@ fn run_cdc_inner(
     if cdc.runs_until_stopped() {
         warn_of_the_continuous_model(config);
     }
-
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
-    let stream = admitted.stream();
     let schema_gate = |table: &str,
                        relation: &str,
                        cols: &[crate::types::TypeMapping],
@@ -919,10 +917,8 @@ fn run_cdc_inner(
         read_bytes,
     );
     if captured.1.is_ok() {
-        pending
-            .into_inner()
-            .unwrap_or_else(|p| p.into_inner())
-            .commit(state);
+        let mut held = pending.into_inner().unwrap_or_else(|p| p.into_inner());
+        held.commit(state);
         captured.1 = place.keep_the_start(start.as_ref());
     }
     captured

@@ -166,13 +166,7 @@ impl BigQueryApi {
                         Dataset::Missing,
                         Dataset::Denied(api_error_detail(403, &body))
                     )),
-                    false => Err(crate::load::warehouse_http_error(
-                        403,
-                        format!(
-                            "BigQuery datasets.get failed: {}",
-                            api_error_detail(403, &body)
-                        ),
-                    )),
+                    false => Err(api_refusal(403, &body, "datasets.get")),
                 }
             }
             _ => Self::read_json(resp, "datasets.get").map(Dataset::Found),
@@ -530,13 +524,7 @@ impl BigQueryApi {
         let status = resp.status().as_u16();
         let body = resp.text().unwrap_or_default();
         if !(200..300).contains(&status) {
-            return Err(crate::load::warehouse_http_error(
-                status,
-                format!(
-                    "BigQuery {what} failed: {}",
-                    api_error_detail(status, &body)
-                ),
-            ));
+            return Err(api_refusal(status, &body, what));
         }
         serde_json::from_str(&body)
             .or_code(&codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE)
@@ -657,10 +645,19 @@ fn denied(resp: reqwest::blocking::Response, what: &str) -> Result<RowPolicies> 
     let detail = api_error_detail(403, &body);
     match api_error_reasons(&body).iter().any(|r| r == "accessDenied") {
         true => Ok(RowPolicies::Denied(format!("{what}: {detail}"))),
-        false => Err(crate::load::warehouse_http_error(
-            403,
-            format!("BigQuery {what} failed: {detail}"),
-        )),
+        false => Err(api_refusal(403, &body, what)),
+    }
+}
+
+/// The error of a non-2xx answer to `what`, coded by its status, or as a busy service when BigQuery documents the reason in `body` as retryable: a rate limit comes as HTTP 403.
+fn api_refusal(status: u16, body: &str, what: &str) -> anyhow::Error {
+    let said = format!("BigQuery {what} failed: {}", api_error_detail(status, body));
+    let busy = api_error_reasons(body)
+        .iter()
+        .any(|r| TRANSIENT_JOB_REASONS.contains(&r.as_str()));
+    match busy {
+        true => crate::error::coded(codes::LOAD_WAREHOUSE_UNAVAILABLE, said),
+        false => crate::load::warehouse_http_error(status, said),
     }
 }
 
@@ -2152,6 +2149,7 @@ mod tests {
                     refused("accessDenied")
                 }
                 "quota/rowAccessPolicies" => refused("quotaExceeded"),
+                "busy/rowAccessPolicies" => refused("rateLimitExceeded"),
                 _ => json(200, "{}"),
             }
         });
@@ -2181,6 +2179,13 @@ mod tests {
         for (table, why) in [("quota", "quotaExceeded"), ("bare", "without its name")] {
             let said = format!("{:#}", api.row_policies().read("d", table).unwrap_err());
             assert!(said.contains(why) || said.contains("HTTP 403"), "{said}");
+        }
+        for (table, want) in [
+            ("quota", (Some("RIVET_LOAD_WAREHOUSE_ACCESS_DENIED"), 1)),
+            ("busy", (Some("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"), 2)),
+        ] {
+            let e = api.row_policies().read("d", table).unwrap_err();
+            assert_eq!(code_and_exit(&e), want, "{table}: {e:#}");
         }
     }
 

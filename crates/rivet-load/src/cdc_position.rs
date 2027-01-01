@@ -11,7 +11,7 @@ use crate::source::cdc::checkpoint_identity::{
     CheckpointOwner, RECOVER, checkpoint_invalid, drop_owner, log_gap, refuse_a_shared_checkpoint,
 };
 use crate::source::cdc::{CheckpointFile, Position, PositionStore, never_back, resolve_checkpoint};
-use crate::state::{CdcPositionRow, CdcReader, CdcStream, StateStore};
+use crate::state::{CdcPositionRow, CdcReader, CdcStream, StateStore, WentOnFrom};
 use rivet_core::facade::change_order::stands_before;
 
 /// What a checkpoint file is renamed to once the state keeps its position.
@@ -172,8 +172,10 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         };
         let mut rows = Vec::new();
         let mut left = Vec::new();
+        let written = state.of_config(self.me.config())?;
+        let mut ended = self.of_no_reader(written.clone());
         if let Some(own) = own {
-            rows = Self::made_from(&own, state.of_config(self.me.config())?);
+            rows = Self::made_from(&own, written.clone());
             rows.retain(|row| self.edited(row));
             rows = self.of_no_reader(rows);
             left.clone_from(&own.left);
@@ -190,14 +192,15 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             before = self.of_no_reader(before);
             if self.changes_only {
                 before.extend(left);
-                before.extend(self.left_by_another_export(state.of_config(self.me.config())?));
+                before.extend(self.left_by_another_export(written));
             }
             before.retain(|row| gained.iter().any(|table| reads(row, table)));
             before.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
             rows.extend(before);
         }
-        let last_of = |table: &String| self.last_of(table, &rows);
-        let mut of_tables: Vec<usize> = self.reader.tables.iter().filter_map(last_of).collect();
+        ended.extend(rows.iter().cloned());
+        let of_table = |table: &String| self.of_table(table, &rows, &ended);
+        let mut of_tables: Vec<usize> = self.reader.tables.iter().flat_map(of_table).collect();
         of_tables.sort_unstable();
         of_tables.dedup();
         let mut from: Vec<CdcPositionRow> = Vec::new();
@@ -243,22 +246,50 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             .collect()
     }
 
-    /// The last written of `rows`, the latest first, that read `table`; of a stream with a variable the last that took its values and that no edit made another of, where there is one.
-    fn last_of(&self, table: &str, rows: &[CdcPositionRow]) -> Option<usize> {
-        let edited_away = |row: &CdcPositionRow| {
-            let by = row.reader.as_ref();
-            rows.iter().any(|later| {
-                later.came_from.contains(&row.stream)
-                    && by.is_some_and(|by| later.is_an_edit_of(&row.stream, by))
-            })
+    /// The rows of `rows`, the latest first, the stream may be one of for `table`: of those none of `ended`, the streams no config reads any more, is known to have been later, the ones of its variables and values, else the ones that take some of them more or less, else all. The first of them in the log is gone on from, so whichever it was, no change is skipped.
+    fn of_table(
+        &self,
+        table: &str,
+        rows: &[CdcPositionRow],
+        ended: &[CdcPositionRow],
+    ) -> Vec<usize> {
+        let gone_on = |row: &CdcPositionRow| {
+            let to = |later: &CdcPositionRow| reads(later, table) && later.went_on_from(row);
+            ended.iter().any(to)
         };
-        let takes_ours = |row: &CdcPositionRow| {
+        let ours = &self.reader.spelling.variables;
+        let taken = |row: &CdcPositionRow| {
             let by = row.reader.as_ref();
-            by.is_some_and(|by| self.reader.spelling.takes_the_values_of(&by.spelling))
+            by.map(|by| by.spelling.variables.clone())
+                .unwrap_or_default()
         };
-        let ours = |row: &CdcPositionRow| reads(row, table) && takes_ours(row) && !edited_away(row);
-        let ours = rows.iter().position(ours);
-        ours.or_else(|| rows.iter().position(|row| reads(row, table)))
+        let part_of_ours = |row: &CdcPositionRow| {
+            let (theirs, in_both) = (taken(row), |(name, value)| ours.get(name) == Some(value));
+            let shared = theirs.iter().filter(|of| in_both(*of)).count();
+            shared > 0 && shared == ours.len().min(theirs.len())
+        };
+        let of = |is_one: &dyn Fn(&CdcPositionRow) -> bool| -> Vec<usize> {
+            let read = rows.iter().enumerate().filter(|(_, row)| reads(row, table));
+            read.filter(|(_, row)| is_one(row))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let may_be = [
+            of(&|row| !gone_on(row) && taken(row) == *ours),
+            of(&|row| !gone_on(row) && part_of_ours(row)),
+            of(&|row| !gone_on(row)),
+            of(&|_| true),
+        ];
+        let found = may_be.into_iter().find(|rows| !rows.is_empty());
+        let mut found = found.unwrap_or_default();
+        if seeded!(
+            "cdc-variables-edited-goes-on-from-the-last-row",
+            true,
+            false
+        ) {
+            found.truncate(1);
+        }
+        found
     }
 
     /// Refuse to go on from `rows` of several streams where the server holds the log for its reader and one of them read another slot: this one's does not hold all that one left.
@@ -298,7 +329,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             let of_these = |row: &CdcPositionRow, made: &[CdcPositionRow]| {
                 let edit_of = |was: &CdcPositionRow| {
                     let by = was.reader.as_ref();
-                    row.came_from.contains(&was.stream)
+                    row.was_once(&was.stream)
                         && by.is_some_and(|by| row.is_an_edit_of(&was.stream, by))
                 };
                 edit_of(own) || made.iter().any(edit_of)
@@ -391,7 +422,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         })
     }
 
-    /// Keep `position` on the stream's row, `None` to start over, and with it the streams an edit of this config made this one from.
+    /// Keep `position` on the stream's row, `None` to start over, and with it the rows it goes on from; only those known to be its.
     fn keep(&self, position: Option<&str>) -> Result<()> {
         let own = self.own_row()?;
         let left = own
@@ -402,14 +433,13 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             .as_ref()
             .map(|own| own.came_from.clone())
             .unwrap_or_default();
-        for CdcPositionRow { stream: was, .. } in self
-            .goes_on_from(own)?
-            .into_iter()
-            .filter(|row| self.edited(row))
-        {
-            if was != self.stream && !from.contains(&was) {
-                from.push(was);
-            }
+        let gone_on = self.goes_on_from(own)?;
+        for was in gone_on.iter().filter(|row| self.is_known_from(row)) {
+            from.retain(|before| before.stream != was.stream);
+            from.push(WentOnFrom {
+                stream: was.stream.clone(),
+                written: was.updated_at.clone(),
+            });
         }
         let rows = self.keeper()?.cdc_positions();
         rows.record(&self.stream, &self.reader, position, &from, &left)
@@ -430,6 +460,13 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         });
         left.extend(before.cloned());
         left
+    }
+
+    /// Whether the stream `row` is known to be this one now, so no other is to go on from it.
+    fn is_known_from(&self, row: &CdcPositionRow) -> bool {
+        let by = row.reader.as_ref();
+        row.stream != self.stream
+            && by.is_some_and(|by| self.reader.spelling.takes_all_of(&by.spelling))
     }
 
     /// Refuse a stream another config reads too, over other tables: each would skip the changes the other read; writes nothing.
@@ -613,6 +650,7 @@ mod tests {
     use crate::config::{Config, ExportConfig};
     use crate::source::cdc::{Position, PositionStore as _};
     use crate::state::StateStore;
+    use rivet_core::facade::change_order::stands_before;
 
     const PINNED: &str = "postgres";
 
@@ -1254,6 +1292,202 @@ mod tests {
             assert_eq!(beside, None, "a value with a slot of its own");
             let edited = stream(of("v", "other"), "a").load().unwrap();
             assert_eq!(edited, Some(at(1)), "another slot of the same value");
+        });
+    }
+
+    /// Name, place and address are edited one after another and taken back one after another: every stream goes on from the one before it and repeats nothing.
+    #[test]
+    fn edits_taken_back_one_by_one_repeat_nothing() {
+        each_backend(|state, dir| {
+            for engine in UNPINNED {
+                let mut given = None;
+                for (n, (export, out, host)) in (1..).zip([
+                    ("o", "first", "h"),
+                    ("renamed", "first", "h"),
+                    ("renamed", "second", "h"),
+                    ("renamed", "second", "h2"),
+                    ("renamed", "first", "h2"),
+                    ("renamed", "first", "h"),
+                    ("o", "first", "h"),
+                ]) {
+                    let dir = dir.join(engine);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let of = Of {
+                        engine,
+                        host,
+                        export,
+                        out,
+                        ..O
+                    };
+                    let stream = position(&dir, of, state);
+                    assert_eq!(
+                        stream.load().unwrap(),
+                        given,
+                        "{engine}, {n}: {export} {out} {host}"
+                    );
+                    given = Some(at(n));
+                    stream.save(&at(n)).unwrap();
+                }
+            }
+        });
+    }
+
+    /// An edit changes which variables the destination takes: each value goes on from its own row, whichever runs first; where the edit does not say whose a new place is, from the row that stands first in the log, and of values read one after another from the last.
+    #[test]
+    fn an_edit_of_the_variables_skips_no_change_of_either_value() {
+        each_backend(|state, dir| {
+            for engine in UNPINNED {
+                let position = |case: &str, out: &str, vars: &[(&str, &str)]| {
+                    let dir = dir.join(format!("{engine}_{case}"));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let path = dir.join("c.yaml").display().to_string();
+                    std::fs::write(
+                        &path,
+                        yaml_of(&dir, Of { engine, out, ..O })
+                            .replace(", checkpoint: ./o.ckpt", ""),
+                    )
+                    .unwrap();
+                    let params = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+                    let params = params.collect();
+                    let config = Config::load_with_params(&path, Some(&params)).unwrap();
+                    StreamPosition::of(&config, &config.exports[0], &path, Some(state))
+                };
+                let stands = |case: &str, out: &str, vars: &[(&str, &str)], want: i64| {
+                    let found = position(case, out, vars).load().unwrap();
+                    assert_eq!(found, Some(at(want)), "{engine}, {case}, {out}, {vars:?}");
+                };
+                let save = |case: &str, out: &str, vars: &[(&str, &str)], n: i64| {
+                    position(case, out, vars).save(&at(n)).unwrap();
+                };
+                let (a, b) = (("D", "a"), ("D", "b"));
+                let eu = ("R", "eu");
+                for (case, first, then) in [("ab", a, b), ("ba", b, a)] {
+                    save(case, "${D}", &[a], 1);
+                    save(case, "${D}", &[b], 2);
+                    save(case, "${D}", &[a], 5);
+                    save(case, "${D}", &[b], 9);
+                    let own = |of: (&str, &str)| if of == a { 5 } else { 9 };
+                    for of in [first, then] {
+                        stands(case, "${R}/${D}", &[of, eu], own(of));
+                        save(case, "${R}/${D}", &[of, eu], own(of) + 10);
+                    }
+                    stands(case, "new/${R}/${D}", &[a, eu], 15);
+                    stands(case, "new/${R}/${D}", &[b, eu], 19);
+                    for of in ["b", "a"] {
+                        stands(case, "${T}/x", &[("T", of)], 5);
+                    }
+                    stands(case, "plain", &[], 5);
+                    save(case, "plain", &[], 16);
+                    save(case, "plain", &[], 21);
+                    stands(case, "plain2", &[], 21);
+                }
+                for (day, n) in [("2027-01-01", 1), ("2027-01-02", 2), ("2027-01-03", 3)] {
+                    save("days", "${D}", &[("D", day)], n);
+                }
+                stands("days", "plain", &[], 3);
+                stands("days", "${R}/${D}", &[("D", "2027-01-04"), eu], 3);
+                for (value, n) in [("a", 1), ("b", 9)] {
+                    save("late", "${D}", &[("D", value)], n);
+                }
+                stands("late", "${D}", &[("D", "a2")], 1);
+            }
+        });
+    }
+
+    /// Random edits of one config read into two places by a variable, in any order with the runs of both: no run goes on past what its place was given.
+    #[test]
+    fn no_walk_of_edits_skips_a_change() {
+        each_backend(|state, dir| {
+            for seed in 0..8_usize {
+                let mut roll = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+                let mut pick = |n: usize| {
+                    roll ^= roll << 13;
+                    roll ^= roll >> 7;
+                    roll ^= roll << 17;
+                    roll % n
+                };
+                let engine = UNPINNED[pick(4)];
+                let dir = dir.join(format!("walk{seed}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let path = dir.join("c.yaml").display().to_string();
+                let of = |(name, out, said): &(String, String, u64), place: &str| {
+                    let of = Of {
+                        engine,
+                        export: name,
+                        out,
+                        ..O
+                    };
+                    let yaml = format!(
+                        "# {said}\n{}",
+                        yaml_of(&dir, of).replace(", checkpoint: ./o.ckpt", "")
+                    );
+                    std::fs::write(&path, yaml).unwrap();
+                    let params = [("D", place), ("T", place), ("R", "eu")];
+                    let params = params.map(|(k, v)| (k.to_string(), v.to_string()));
+                    let params = params.into_iter().collect();
+                    let config = Config::load_with_params(&path, Some(&params)).unwrap();
+                    StreamPosition::of(&config, &config.exports[0], &path, Some(state))
+                };
+                let mut now = ("o".to_string(), "${D}".to_string(), 0);
+                let mut was = vec![now.clone()];
+                let mut given: [Option<(i64, crate::state::CdcStream)>; 2] = [None, None];
+                let mut names = ["a", "b"].map(String::from);
+                let mut walked = vec![format!("{engine}, seed {seed}")];
+                for step in 1..40_i64 {
+                    let turn = pick(6);
+                    if step > 2 && turn > 3 {
+                        let mut called = names.clone();
+                        let mut next = now.clone();
+                        match pick(7) {
+                            0 => next.2 += 1,
+                            1 => next.0 = format!("o{step}"),
+                            2 => next.0 = format!("o{step}_${{D}}"),
+                            3 => next.1 = format!("{step}/${{D}}"),
+                            4 => {
+                                let more = ["${R}/${D}", "${T}", "all", "${T}_${R}"];
+                                next.1 = format!("{step}/{}", more[pick(4)]);
+                            }
+                            5 => called[pick(2)] = format!("v{step}"),
+                            _ => next = was[pick(was.len())].clone(),
+                        }
+                        let known = called.iter().zip(&given).all(|(place, given)| {
+                            let to = of(&next, place).stream;
+                            given.as_ref().is_none_or(|(_, was)| {
+                                was.export == to.export || was.destination == to.destination
+                            })
+                        });
+                        if known {
+                            walked.push(format!("{step}: edit {next:?} {called:?}"));
+                            was.push(next.clone());
+                            (now, names) = (next, called);
+                        }
+                        continue;
+                    }
+                    let i = match step {
+                        1 => 0,
+                        2 => 1,
+                        _ => turn % 2,
+                    };
+                    let place = of(&now, &names[i]);
+                    let found = place.load().unwrap();
+                    walked.push(format!("{step}: run {i} from {found:?}"));
+                    let one = of(&now, &names[0]).stream == of(&now, &names[1]).stream;
+                    for (j, given) in given.iter_mut().enumerate() {
+                        if i != j && !one {
+                            continue;
+                        }
+                        if let Some((to, _)) = given {
+                            let from = found.as_ref().is_some_and(|at| {
+                                *at == self::at(*to)
+                                    || stands_before(at.json(), self::at(*to).json())
+                            });
+                            assert!(from, "place {j} was given up to {to}: {walked:#?}");
+                        }
+                        *given = Some((step, place.stream.clone()));
+                    }
+                    place.save(&at(step)).unwrap();
+                }
+            }
         });
     }
 

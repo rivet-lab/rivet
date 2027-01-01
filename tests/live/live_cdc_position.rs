@@ -164,7 +164,7 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
     });
 }
 
-/// One config read into two places by a variable is two streams, each with a slot of its own where the server holds the log: an edit elsewhere in the file moves neither onto the position of the other.
+/// One config read into two places by a variable is two streams, each with a slot of its own where the server holds the log: an edit elsewhere in the file, or one that adds a variable to the place, moves neither onto the position of the other.
 fn two_values_of_a_variable_are_two_streams(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
@@ -178,13 +178,14 @@ fn two_values_of_a_variable_are_two_streams(kind: SourceType) {
             let rig = rig.dest_path(out.join("${D}"));
             lines
                 .iter()
+                .filter(|line| !line.starts_with("checkpoint") && *line != "__CKPT__")
                 .fold(rig, |rig, line| match line.starts_with("slot: ") {
                     true => rig.cdc_line("slot: \"${D}\""),
                     false => rig.cdc_line(line),
                 })
         });
         let run = |scn: &CdcScenario, place: &str| {
-            let ran = scn.rig.cli_env(&["run"], &[("D", place)]);
+            let ran = scn.rig.cli_env(&["run"], &[("D", place), ("R", "eu")]);
             assert!(ran.status.success(), "{kind:?}, {place}: {ran:?}");
         };
         let edit = |scn: &mut CdcScenario, said: &str| {
@@ -203,6 +204,19 @@ fn two_values_of_a_variable_are_two_streams(kind: SourceType) {
             run(&scn, place);
             let ids = delivered(kind, &out.join(place));
             assert_eq!(ids, [1, 2, 3, 4, 5], "{kind:?}, {place}");
+        }
+        scn.insert(6);
+        scn.settle();
+        run(&scn, b);
+        scn.rig
+            .rebuilt(|rig| rig.dest_path(out.join("${R}").join("${D}")));
+        scn.insert(7);
+        scn.settle();
+        for place in [a, b] {
+            run(&scn, place);
+            let edited = delivered(kind, &out.join("eu").join(place));
+            let ids = [delivered(kind, &out.join(place)), edited].concat();
+            assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7], "{kind:?}, {place}, edited");
         }
     });
 }

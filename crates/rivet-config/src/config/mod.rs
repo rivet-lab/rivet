@@ -362,7 +362,8 @@ impl Config {
                 doc.get("source"),
                 written.get("destination"),
             ];
-            export.spelling = Spelling::of(parts, params);
+            let checkpoint = written.get("cdc").and_then(|cdc| cdc.get("checkpoint"));
+            export.spelling = Spelling::of(parts, checkpoint, params);
         }
     }
 
