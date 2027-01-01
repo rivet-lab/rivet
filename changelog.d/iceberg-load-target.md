@@ -5,7 +5,8 @@
   26.12, Trino 484, BigQuery and Spark 3.5 to 4.1 read it; Spark refuses a table with a `time` or a
   nanosecond column, ClickHouse 25.8 and 26.3 refuse deletion vectors. `rivet compact` writes a file
   again when over 10% of its rows are hidden and joins small ones, and with `cleanup_source: true` deletes the versions replaced over
-  5 days ago with the files only they need. There is no catalog yet, and Azure is refused.
+  5 days ago with the files only they need. Every version carries the table's totals, so Spark's
+  `register_table` takes it. There is no catalog yet, and Azure is refused.
   **What to do:** nothing unless you want such a table; see `docs/recipes/iceberg-table.md`.
 - **Changed: `rivet check` refuses a column the load target has no type for.** With a `load:` block, a column
   such as `numeric(60,10)` for BigQuery, Snowflake or Iceberg passed `rivet check` and `rivet run`, and only
