@@ -813,7 +813,13 @@ pub(crate) fn drop_ours(client: &mut Client, slot: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::postgres::pgoutput_stream::SlotRef;
+    use crate::source::postgres::publication::{
+        Carried, Mark, OURS, ObservedPublication, Pending, PubTable, Shortfall, add_statement,
+        create_statement, refuse_shortfall, server_version_num, shortfall, unsent_columns,
+        why_not_published,
+    };
+    use postgres::error::SqlState;
 
     fn t(schema: &str, table: &str) -> PubTable {
         PubTable {

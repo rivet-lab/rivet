@@ -330,21 +330,15 @@ fn never_a_duplicate() -> [(&'static str, String); 2] {
 
 /// The HTTP client, trusting `ca_file`'s certificates beside the built-in roots.
 fn http_client(ca_file: Option<&str>) -> Result<reqwest::blocking::Client> {
-    let mut extra = Vec::new();
-    if let Some(path) = ca_file {
-        let pem = std::fs::read(path)
-            .or_code(&codes::LOAD_TLS_CA_INVALID)
-            .with_context(|| format!("ClickHouse load: cannot read `load.ca_file` {path}"))?;
-        extra = reqwest::Certificate::from_pem_bundle(&pem)
-            .or_code(&codes::LOAD_TLS_CA_INVALID)
-            .with_context(|| format!("ClickHouse load: `load.ca_file` {path} is not PEM"))?;
-        if extra.is_empty() {
-            crate::rivet_bail!(
-                crate::error::codes::LOAD_TLS_CA_INVALID,
-                "ClickHouse load: `load.ca_file` {path} holds no PEM certificate"
-            );
-        }
-    }
+    let extra = match ca_file {
+        Some(path) => crate::http::ca_certificates(
+            "ClickHouse load",
+            "load.ca_file",
+            path,
+            &codes::LOAD_TLS_CA_INVALID,
+        )?,
+        None => Vec::new(),
+    };
     crate::http::blocking_client(extra)
         .or_code(&codes::INTERNAL_LOAD_INVARIANT)?
         .timeout(HTTP_TIMEOUT)

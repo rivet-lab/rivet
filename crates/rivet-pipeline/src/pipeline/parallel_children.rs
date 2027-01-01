@@ -908,7 +908,8 @@ mod forwarded_tests {
 mod foreign_counter_tests {
     use crate::pipeline::parent_ui;
 
-    use super::*;
+    use crate::pipeline::ipc::ChildEvent;
+    use crate::pipeline::parallel_children::adopt_child_event;
 
     /// The process boundary MUST still fold the child's retry counter.
     #[test]
@@ -1103,7 +1104,11 @@ fn has_siblings(exports: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::parallel_children::{
+        ChildFlags, child_flags, has_siblings, render_child_stderr,
+    };
+    use crate::pipeline::parent_ui::sanitize_terminal;
+    use std::collections::BTreeMap;
 
     /// One export runs alone; two or more run as siblings.
     #[test]

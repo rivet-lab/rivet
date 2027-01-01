@@ -272,10 +272,15 @@ pub(in crate::pipeline) fn run_chunked_parallel(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::journal::RunEvent;
+    use crate::pipeline::RunSummary;
+    use crate::pipeline::chunked::exec::{
+        count_done, run_chunked_parallel, run_chunked_sequential,
+    };
     use crate::plan::test_support::test_plan;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
     use crate::state::StateStore;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::pipeline::chunked::ChunkSource;
     use crate::source::catalog::scripted::ScriptedSource;

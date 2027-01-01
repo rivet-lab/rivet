@@ -72,7 +72,8 @@ fn written_source(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::cli::params::parse_params;
+    use crate::cli::params::resolve_init_source;
 
     /// The scheme of `--source` is passed on as the drivers read it.
     #[test]

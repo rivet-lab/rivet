@@ -971,9 +971,11 @@ fn oracle_class_census_is_pinned() {
 // 141 -> 142 (2026-12-26): the MongoDB cell of a transaction cut by a crash reads the delivered ids with DuckDB.
 // 142 -> 143 (2026-12-27): the Oracle cell of an update of an invisible column reads the delivered rows with DuckDB.
 // 143 -> 145 (2026-12-29): the PostgreSQL cells of memory against the transaction's size (`row_census`) and of a peek longer than a portion (DuckDB).
+// 145 -> 147 (2026-12-30): the PostgreSQL cells of a shared slot without a checkpoint ask the server where the slot stands around a refusal.
 // 145 -> 208 (2026-12-31): a generated cell counts by the body it calls, and the bodies of the per-engine CDC cells read the parts with DuckDB.
 // 208 -> 209 (2026-12-31): the SQL Server cell of a capture job that has not scanned yet reads the parts with DuckDB.
-const PIN_INDEPENDENT: usize = 209; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 209 -> 211 (2027-01-01): main and the 0.36 branch together, the two cells of main above beside the generated ones.
+const PIN_INDEPENDENT: usize = 211; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
@@ -1021,8 +1023,11 @@ const PIN_INDEPENDENT: usize = 209; // ratchet-pin: cdc-census-independent (revi
 // 162 -> 161 (2026-12-25): the PG CDC declared-numeric cell runs its capture through a helper shared by text and decimal, which the census does not see.
 // 161 -> 159 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body; the PG crash before the ack also reads its parts with DuckDB.
 // 159 -> 162 (2026-12-27): the MongoDB cell of cursors left open and the Oracle cells of a garbled number and of the key statement read the delivered changes with arrow; the rig oracle grades each run.
+// 162 -> 164 (2026-12-30): the Oracle cells of a change printed over several rows and in an unknown shape read the delivered changes with arrow; the rig oracle grades the values of each run.
+// 164 -> 167 (2026-12-30): the Oracle cells of a transaction past the memory cap, of a crash in its spilled tail and of memory against its size read the delivered parts with arrow against the rows the test wrote; the rig oracle grades the runs it can.
 // 162 -> 133 (2026-12-31): the per-engine CDC cells are generated and run through shared bodies.
-const PIN_SHARED_CODEC: usize = 133; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
+// 133 -> 138 (2027-01-01): main and the 0.36 branch together, the five Oracle cells of main above beside the generated ones.
+const PIN_SHARED_CODEC: usize = 138; // ratchet-pin: cdc-census-shared-codec (review 2027-02-01)
 const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (review 2027-02-01)
 // 2026-09-28: +1 presence — the SQL Server undecodable-cell refusal, whose oracle is the refusal.
 // 2026-09-29: +2 presence — the PG CDC LMT-timezone and DOMAIN parity cells compare CDC to batch output.

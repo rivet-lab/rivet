@@ -38,8 +38,9 @@ pub fn server_said(absent: Option<AbsentObject>, retry: RetryClass, words: &str)
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::retry::{classify_error, transient};
+    use crate::error::AbsentObject;
+    use crate::error::retry::{RetryClass, classify_error, transient};
+    use crate::error::server_said::server_said;
 
     /// The words, the missing object and the retry advice given to a server's error are read back from it.
     #[test]

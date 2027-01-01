@@ -999,6 +999,7 @@ impl Cursors<'_> {
         let sql = [
             "export_state",
             "export_progression",
+            "cdc_slot_position",
             "chunk_run",
             "export_metrics",
             "run_status",
@@ -1043,6 +1044,13 @@ impl Cursors<'_> {
                     &format!(
                         "DELETE FROM export_progression WHERE export_name IN ({marks}) \
                          AND source IN (?1, '')"
+                    ),
+                    &params,
+                )?;
+                self.store.db.execute(
+                    &format!(
+                        "DELETE FROM cdc_slot_position \
+                         WHERE source = ?1 AND export_name IN ({marks})"
                     ),
                     &params,
                 )?;
@@ -1868,7 +1876,14 @@ impl<'a> Progress<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::error::Result;
+    use crate::state::cursor::{
+        Accepted, CHUNKED, FoundTable, Landing, ProgressClaim, ProgressKey,
+        descriptor_cursor_column, identity_matches, incarnation_of_tables, lacks_the_incarnation,
+        one_incarnation, population_of, resolved, same_place, same_rows, schemas_moved,
+        shown_source, streams_differ,
+    };
+    use crate::state::{RunShape, StateStore};
 
     fn store() -> StateStore {
         StateStore::open_in_memory().expect("in-memory store")

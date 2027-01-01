@@ -505,7 +505,9 @@ mod tests {
             .expect("a terminal row must not be blocked by the running-row index");
     }
 
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::metrics::MetricRow;
+    use crate::state::run_status_store::RunScope;
 
     fn store() -> StateStore {
         StateStore::open_in_memory().expect("in-memory store")

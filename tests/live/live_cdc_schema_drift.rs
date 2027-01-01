@@ -285,7 +285,7 @@ fn mssql_cdc_a_refused_run_leaves_the_stored_baseline_as_it_found_it() {
 }
 
 /// Accept one HTTP POST on a loopback port; its body arrives on the channel.
-fn one_shot_webhook() -> (String, std::sync::mpsc::Receiver<String>) {
+pub(crate) fn one_shot_webhook() -> (String, std::sync::mpsc::Receiver<String>) {
     use std::io::{Read as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/hook", listener.local_addr().unwrap());
@@ -1287,14 +1287,14 @@ struct StoppedCapture;
 
 impl StoppedCapture {
     fn now() -> Self {
-        mssql_cdc_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
+        stop_capture_job();
         StoppedCapture
     }
 }
 
 impl Drop for StoppedCapture {
     fn drop(&mut self) {
-        mssql_cdc_try_exec("EXEC sys.sp_cdc_start_job @job_type = N'capture'");
+        resume_capture_job();
     }
 }
 
@@ -1356,18 +1356,20 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
             };
             let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
             for slot in over {
+                let pinned = |label: &str, cols: &str| {
+                    let scn = slot(CdcScenario::pg_with(label, cols, |rig, _| rig));
+                    scn.rig.run_ok();
+                    scn
+                };
                 written_before_the_retype(
-                    |cols| slot(CdcScenario::pg("pre_type_pg", cols)),
+                    |cols| pinned("pre_type_pg", cols),
                     &exec,
                     ALTER,
                     &PG_RETYPED,
                     &accepts_what_no_log_tells,
                 );
                 refused_until_altered_back(
-                    slot(CdcScenario::pg(
-                        "back_type_pg",
-                        "id BIGINT PRIMARY KEY, v VARCHAR(16)",
-                    )),
+                    pinned("back_type_pg", "id BIGINT PRIMARY KEY, v VARCHAR(16)"),
                     &exec,
                     ALTER,
                     &accepts_what_no_log_tells,
@@ -1989,7 +1991,10 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 rows.iter().map(|r| r.get(0)).collect()
             };
             let per_row = |t: &str, name: &str| {
-                format!("ALTER TABLE {t} ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()")
+                format!(
+                    "BEGIN; UPDATE {t} SET v = v + 1 WHERE id = 1; COMMIT; \
+                     ALTER TABLE {t} ADD COLUMN {name} DOUBLE PRECISION DEFAULT random()"
+                )
             };
             let over: [fn(CdcScenario) -> CdcScenario; 2] = [|s| s, CdcScenario::on_text_slot];
             let on = |slot: fn(CdcScenario) -> CdcScenario| {
@@ -2161,6 +2166,82 @@ fn a_label_the_enum_lacks_is_refused_by_name_and_passes_as_an_old_value() {
     }
 }
 
+/// Row 2 is written after `after` was run on a table `made` by its own statements; the stream reads on and both rows hold the default of the column nobody altered.
+fn the_neighbour_reads_on(mut scn: CdcScenario, exec: &dyn Fn(&str), made: &[&str], after: &str) {
+    let t = scn.table.clone();
+    scn.insert(1);
+    for q in made {
+        exec(&q.replace("{t}", &t));
+    }
+    scn.settle();
+    scn.rig.run_ok();
+    exec(&after.replace("{t}", &t));
+    scn.insert(2);
+    scn.settle();
+    scn.rig.run_ok();
+    let mut parts = read_all_parts(&scn.rig.out_dir().join("snapshot"));
+    parts.extend(read_all_parts(&scn.rig.out_dir()));
+    let d = if t == t.to_uppercase() { "D" } else { "d" };
+    let mut cells = delivered_cells(&parts, d);
+    cells.sort();
+    cells.dedup();
+    let want = ["1", "2"].map(|id| (id.to_string(), "7".to_string()));
+    assert_eq!(cells, want, "after `{after}`");
+}
+
+/// The CDC row `cdc_neighbour_of_a_retyped_column` on the source `kind`. Fix cell of #2151 (postgres).
+fn a_neighbour_of_a_retyped_column_reads_on(kind: SourceType) {
+    const COLS: &str = "id BIGINT PRIMARY KEY, v INT";
+    needs_stream::<()>(kind);
+    let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            let over: [fn(CdcScenario) -> CdcScenario; 2] = [CdcScenario::on_text_slot, |s| s];
+            for slot in over {
+                for after in [
+                    "ALTER TABLE {t} ALTER COLUMN v TYPE BIGINT",
+                    "VACUUM FULL {t}",
+                ] {
+                    the_neighbour_reads_on(
+                        slot(CdcScenario::pg_with("near_type_pg", COLS, baselined)),
+                        &pg_exec,
+                        &["ALTER TABLE {t} ADD COLUMN d INT DEFAULT 7"],
+                        after,
+                    );
+                }
+            }
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => the_neighbour_reads_on(
+            CdcScenario::mysql_with("near_type_my", COLS, baselined),
+            &|q| cdc_conn().query_drop(q).expect(q),
+            &["ALTER TABLE {t} ADD COLUMN d INT DEFAULT 7"],
+            "ALTER TABLE {t} MODIFY COLUMN v BIGINT",
+        ),
+        LiveSource::Sql(SqlEngine::Mssql) => the_neighbour_reads_on(
+            CdcScenario::mssql_with(
+                "near_type_ms",
+                &format!("{COLS}, d INT DEFAULT 7"),
+                baselined,
+            ),
+            &|q| mssql_cdc_exec(q),
+            &[],
+            "ALTER TABLE dbo.{t} ALTER COLUMN v BIGINT",
+        ),
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => the_neighbour_reads_on(
+            CdcScenario::oracle_cols_with(
+                "near_type_or",
+                "id NUMBER(18) PRIMARY KEY, v NUMBER(9)",
+                baselined,
+            ),
+            &|q| ora_exec(q),
+            &["ALTER TABLE {t} ADD (d NUMBER(9) DEFAULT 7)"],
+            "ALTER TABLE {t} MODIFY (v NUMBER(18))",
+        ),
+        LiveSource::Mongo => mongo_carries_each_value_as_written("near_type_mo"),
+    }
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -2269,6 +2350,42 @@ fn a_value_written_before_a_type_change_lands_as_written_oracle() {
 fn a_value_written_before_a_type_change_lands_as_written_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_value_written_before_a_type_change_lands_as_written(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_neighbour_of_a_retyped_column_reads_on_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_neighbour_of_a_retyped_column_reads_on(SourceType::Mongo)
 }
 
 // @generated end

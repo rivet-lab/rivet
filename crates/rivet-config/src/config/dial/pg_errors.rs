@@ -123,8 +123,10 @@ fn refuses_a_value(pg: &postgres::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::retry::classify_error;
+    use crate::config::dial::pg_errors::{POSTGRES, classify_pg_sqlstate};
+    use crate::error::retry::{
+        PERMANENT, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_error, transient,
+    };
 
     /// A PostgreSQL driver error is told by the server's SQLSTATE, and one without it by its closed connection.
     #[test]

@@ -486,7 +486,12 @@ mod tests {
         );
     }
 
-    use super::*;
+    use crate::source::init;
+    use crate::source::init::ColumnInfo;
+    use crate::source::oracle::init::{
+        UNANALYZED_COUNT_CAP, asked_for_cdc, capped_count_sql, catalog_type, column_info,
+        explicit_owner, lit, promote_unique_key, unanalyzed_estimate,
+    };
 
     fn col(name: &str, nullable: bool, pk: bool) -> ColumnInfo {
         ColumnInfo {

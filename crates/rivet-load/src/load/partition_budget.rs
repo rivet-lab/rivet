@@ -523,14 +523,24 @@ pub(crate) fn partition_label(plan: &load::plan::LoadPlan) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::destination::gcs::GcsStore;
     use crate::load::partition_budget;
+    use crate::load::partition_budget::{
+        ColumnStats, Span, Unit, buckets_between, budgeted, check_partition_budget, column_span,
+        metadata_in, plan_load_batches, read_footer, read_footer_guessing, stored_unit,
+        temporal_outside, to_seconds,
+    };
+    use crate::load::plan::{Granularity, PartitionKey, TablePartition};
+    use crate::types::target::{TemporalKind, ValueRange};
+    use anyhow::Result;
     use arrow::array::{
         ArrayRef, Date32Array, Int16Array, Int32Array, Int64Array, TimestampMicrosecondArray,
     };
     use arrow::datatypes::{DataType, Field, Schema, TimeUnit as ArrowUnit};
     use arrow::record_batch::RecordBatch;
     use parquet::arrow::ArrowWriter;
+    use parquet::basic::{LogicalType, TimeUnit, TimestampType, Type as PhysicalType};
+    use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
     use parquet::file::properties::{EnabledStatistics, WriterProperties};
     use std::sync::Arc;
 

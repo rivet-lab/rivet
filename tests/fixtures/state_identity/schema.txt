@@ -1,3 +1,11 @@
+table cdc_slot_position
+  column export_name TEXT notnull=1 default=None pk=1
+  column source TEXT notnull=1 default=None pk=2
+  column destination TEXT notnull=1 default=None pk=3
+  column slot TEXT notnull=1 default=None pk=0
+  column lsn TEXT notnull=1 default=None pk=0
+  sql CREATE TABLE cdc_slot_position ( export_name TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, slot TEXT NOT NULL, lsn TEXT NOT NULL, PRIMARY KEY (export_name, source, destination) )
+  index <auto pk> unique=1 partial=0 on (export_name,source,destination) sql -
 table cdc_snapshot
   column export_name TEXT notnull=1 default=None pk=1
   column table_name TEXT notnull=1 default=None pk=2
@@ -285,4 +293,4 @@ table strategy_snapshot
   column probe_w INTEGER notnull=0 default=None pk=0
   sql CREATE TABLE strategy_snapshot ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, source_schema TEXT, source_table TEXT NOT NULL, row_estimate BIGINT, total_bytes BIGINT, avg_row_bytes BIGINT, chosen_mode TEXT NOT NULL, strategy_kind TEXT, key_column TEXT, chunk_size BIGINT, rivet_version TEXT NOT NULL, captured_at TEXT NOT NULL , catalog_rows INTEGER, density REAL, estimate_method TEXT, probe_k INTEGER, probe_w INTEGER)
   index idx_strategy_snapshot_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_strategy_snapshot_export ON strategy_snapshot(export_name, id DESC)
-schema_version 43
+schema_version 44

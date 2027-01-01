@@ -160,7 +160,9 @@ impl ReconcileSummary {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::plan::reconcile::{
+        PartitionKind, PartitionResult, PartitionStatus, ReconcileReport,
+    };
 
     fn chunk(id: &str, s: Option<i64>, e: Option<i64>) -> PartitionResult {
         PartitionResult::classify(PartitionKind::Chunk, id.into(), s, e)

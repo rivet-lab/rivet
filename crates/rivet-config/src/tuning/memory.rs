@@ -60,8 +60,10 @@ pub fn estimate_peak_rss_mb(parallel: usize, avg_row_bytes: i64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use arrow::datatypes::{Field, Schema};
+    use crate::tuning::memory::{
+        compute_batch_size_from_memory, estimate_peak_rss_mb, estimate_row_bytes, per_worker_rss_mb,
+    };
+    use arrow::datatypes::{DataType, Field, Schema};
     use std::sync::Arc;
 
     /// A worker costs 18 MB plus the width share, 128 MB at most; the process adds 16 MB.

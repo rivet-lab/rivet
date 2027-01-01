@@ -1,25 +1,25 @@
 {
-  "_comment": "Surface digests captured when the GIFs were last rendered. A digest that no longer matches means the recording and the binary have diverged \u2014 re-render that tape, then re-bless it BY NAME (blessing everything would stamp un-rendered GIFs as current).",
+  "_comment": "Surface digests captured when the GIFs were last rendered. A digest that no longer matches means the recording and the binary have diverged: re-render that tape, then re-bless it BY NAME.",
   "surfaces": {
-    "basic": "71663eca3d27bb02",
-    "cdc": "00f7e39ca1132c7b",
-    "cdc-parallel": "9a0503e5f8efd69d",
+    "basic": "aee720d41a298b2d",
+    "cdc": "0b057a1decfb4019",
+    "cdc-parallel": "78bdc83ea7d873fa",
     "check-verdict": "25f9222e13918eff",
-    "chunked-progress": "9a0503e5f8efd69d",
-    "coalesce-cursor": "60b9bda034bb50eb",
+    "chunked-progress": "78bdc83ea7d873fa",
+    "coalesce-cursor": "3d674cb4a2198648",
     "discover-artifact": "184223a2c9356a68",
-    "doctor-gcs": "dd5fa726cfd38ea6",
-    "error-cdc-access": "17ae7e7e6b2d5e29",
+    "doctor-gcs": "6968887630fd4f27",
+    "error-cdc-access": "46f0d2be92b38e8f",
     "error-config-typo": "25f9222e13918eff",
     "error-connection": "6746a6c2de6cdaf3",
     "error-missing-table": "25f9222e13918eff",
-    "incremental-cursor": "60b9bda034bb50eb",
+    "incremental-cursor": "3d674cb4a2198648",
     "init-scaffold": "184223a2c9356a68",
     "inspect": "5c297b3b13c5607c",
-    "parallel-cards": "9a0503e5f8efd69d",
-    "plan-apply": "426cae1cf2303565",
+    "parallel-cards": "78bdc83ea7d873fa",
+    "plan-apply": "bfac313198f9183d",
     "plan-campaign": "86d94fbec4c5e48a",
-    "pool-detect": "9a0503e5f8efd69d",
-    "reconcile-repair": "37d92b283d3e58bc"
+    "pool-detect": "78bdc83ea7d873fa",
+    "reconcile-repair": "3130a6784b9e37c8"
   }
 }

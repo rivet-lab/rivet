@@ -95,7 +95,8 @@ fn refuse_an_absent_container(e: anyhow::Error) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::pipeline::frame::{RunnerFrame, refuse_an_absent_container};
+    use crate::plan::ResolvedRunPlan;
     use crate::plan::test_support::test_plan;
 
     fn local_plan(dir: &std::path::Path) -> ResolvedRunPlan {

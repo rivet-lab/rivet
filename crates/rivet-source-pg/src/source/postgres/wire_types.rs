@@ -436,7 +436,13 @@ fn render_statement(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::cdc::value::RivetValue;
+    use crate::source::postgres::wire_types::{
+        CatalogType, CellRead, VECTORS, WireType, WireTypes, built_in, classify, declared_text_oid,
+        read_any_bytes, render_statement,
+    };
+    use postgres::types::Type;
+    use std::collections::HashMap;
 
     /// The fuzz entry reads its bytes as every type: eight bytes are a value of more types than none are.
     #[test]

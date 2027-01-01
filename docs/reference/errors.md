@@ -38,9 +38,9 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_EXPORT_SOURCE_INVALID` | usage | 1 | give the export exactly one of `query`, `query_file` (a relative path inside the config directory), `table` (`<name>` or `<schema>.<name>`) or `tables` |
 | `RIVET_CONFIG_MODE_SETTING_INVALID` | usage | 1 | add the setting the export's mode requires, or remove the setting the mode does not take, as the message names |
 | `RIVET_CONFIG_DESTINATION_AUTH_INVALID` | usage | 1 | configure one complete auth mode for the destination (keys, a credentials file, or `allow_anonymous`) and drop the others |
-| `RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE` | usage | 1 | drop `endpoint:` to use the provider default, or point it at a loopback emulator with `allow_anonymous: true` |
+| `RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE` | usage | 1 | if the host is your own object store, write its full `https://` address and add `destination.allow_remote_endpoint: true`; otherwise drop `endpoint:` to use the provider default |
 | `RIVET_CONFIG_SOURCE_TLS_REQUIRED` | usage | 1 | add `source.tls: { mode: verify-full }` (with `ca_file:` for a private CA), or `source.tls: { mode: disable }` on a network path that is already trusted |
-| `RIVET_CONFIG_REMOTE_PLAINTEXT` | usage | 1 | use an `https://` URL, or point it at a loopback host; a ClickHouse `load.url` on a trusted network may opt in with `load.allow_plaintext: true` |
+| `RIVET_CONFIG_REMOTE_PLAINTEXT` | usage | 1 | use an `https://` URL, or point it at a loopback host; on a trusted network a ClickHouse `load.url` may opt in with `load.allow_plaintext: true`, a destination `endpoint` with `destination.allow_plaintext: true` |
 | `RIVET_CONFIG_VALUE_OUT_OF_RANGE` | usage | 1 | set the value in the range or form the message names, and set only one of two mutually exclusive sizing knobs |
 | `RIVET_CONFIG_CDC_SHAPE_INVALID` | usage | 1 | list each captured table once, in a shape this source and destination take, with at most one baseline per table |
 | `RIVET_CONFIG_CSV_COMPRESSION_UNSUPPORTED` | usage | 1 | use `format: parquet` for compression, or set `compression: none` / `compression_profile: none` |
@@ -229,7 +229,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CLI_PREFLIGHT_FAILED` | usage | 1 | fix each check the output above names, then run the command again |
 | `RIVET_CLI_PREFLIGHT_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run `rivet doctor` again once the source or destination the output names answers |
 | `RIVET_CONFIG_TARGET_UNKNOWN` | usage | 1 | set `target:` (or `--target`) to one of the names the message lists |
-| `RIVET_CONFIG_TLS_CA_INVALID` | usage | 1 | point `tls.ca_file` at a readable PEM file holding the CA certificate |
+| `RIVET_CONFIG_TLS_CA_INVALID` | usage | 1 | point `tls.ca_file` (or `destination.ca_file`) at a readable PEM file holding the CA certificate |
 | `RIVET_CONFIG_FORMAT_COLUMN_UNSUPPORTED` | usage | 1 | change `format:`, or cast or drop the column in the export's query |
 | `RIVET_CONFIG_META_COLUMN_COLLISION` | usage | 1 | alias the source column in a `query:`, or turn the colliding meta column off |
 | `RIVET_CONFIG_CANON_TYPE_UNSUPPORTED` | usage | 1 | leave the column out of the gate the message names, or cast it in the query |
@@ -290,6 +290,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_VERIFY_MANIFEST_REQUIRED` | run the export, or drop `--prefix` to validate the destination the config names |
 | `RIVET_VERIFY_PARTITION_NOT_DELIVERED` | run the export: the source holds rows for this partition |
 | `RIVET_VERIFY_DELIVERY_ABSENT` | the files of a recorded run are gone: restore them, or run the export again |
+| `RIVET_VERIFY_DELIVERY_UNFINISHED` | the run that began at the prefix did not finish and left no manifest: run the export again, then validate |
 | `RIVET_VERIFY_MANIFEST_MISSING` | `manifest.json` is gone while `_SUCCESS` stands: restore it, or run the export again |
 | `RIVET_VERIFY_RUN_NOT_SUCCESSFUL` | the run that wrote the prefix did not finish: run the export again, then validate |
 | `RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE` | a warning: the values of this format are not compared; use `format: parquet` to have them checked |

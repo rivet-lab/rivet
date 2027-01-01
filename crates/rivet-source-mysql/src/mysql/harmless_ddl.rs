@@ -313,7 +313,8 @@ fn maintains_tables(toks: &[Tok<'_>]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::harmless_ddl::is_harmless;
+    use crate::mysql::statement::SqlMode;
 
     fn read(sql: &str) -> bool {
         is_harmless(sql.as_bytes(), SqlMode::default())

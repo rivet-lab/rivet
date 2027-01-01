@@ -189,7 +189,7 @@ pub(super) fn executable_text(sql: &str, mode: SqlMode) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mysql::statement::{SqlMode, Tok, executable_text, tokens};
 
     const NO_BACKSLASH: SqlMode = SqlMode {
         no_backslash_escapes: true,

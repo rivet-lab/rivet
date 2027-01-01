@@ -123,7 +123,8 @@ pub const fn same(a: &str, b: &str) -> bool {
 macro_rules! cells {
     (fn $body:ident) => {
         pub mod $body {
-            use super::*;
+            use $crate::common::cells;
+            use super::$body;
 
             cells!(@backends $body; sqlite: Sqlite; postgres: Postgres;);
         }
@@ -185,7 +186,9 @@ macro_rules! cells {
     ([$body:ident $runners:tt] $($(#[doc = $doc:literal])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
         $(
             pub mod $hook {
-                use super::*;
+                use $crate::common::cells;
+                use super::$body;
+
                 cells!(@runners $body $variant $runners);
             }
         )+
@@ -216,12 +219,12 @@ macro_rules! cells {
     (@tests $body:ident $variant:ident, $kind:ident, $why:literal [$($test:ident: $row:ident),+]) => {
         $(
             const _: () = assert!(
-                $crate::common::same(stringify!($test), $row.name),
+                $crate::common::same(stringify!($test), super::$row.name),
                 "a cell's test name is its runner's ledger key"
             );
 
             cells!(@leaf $test, $why, {
-                $body(&$row, ::rivet_scenarios::UnitPhase::$variant, ::rivet::config::SourceType::$kind)
+                $body(&super::$row, ::rivet_scenarios::UnitPhase::$variant, ::rivet::config::SourceType::$kind)
             });
         )+
     };

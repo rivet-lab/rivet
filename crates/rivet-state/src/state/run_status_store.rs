@@ -72,6 +72,12 @@ fn dead_run_rows() -> String {
     format!("{} AND status = 'running'", own_runs())
 }
 
+/// Whether the recorded destination `prefix` is `uri`, a trailing slash or a relative spelling aside.
+fn is_at(prefix: &str, uri: &str) -> bool {
+    let (prefix, want) = (prefix.trim_end_matches('/'), uri.trim_end_matches('/'));
+    prefix == want || crate::config::destination::anchors(prefix, want)
+}
+
 /// The `export_metrics` rows of `?1` whose run is among the `run_status` rows `runs` selects, has no run, or is a run the ledger lost: the one place a metric history is scoped.
 fn scoped_metrics(runs: &str) -> String {
     format!(
@@ -126,6 +132,63 @@ impl<'a> RunScope<'a> {
 /// The status of the runs.
 pub struct Runs<'a> {
     pub(super) store: &'a StateStore,
+}
+
+/// The runs of one export that the state records at one destination.
+pub struct RunsAt<'a> {
+    store: &'a StateStore,
+    scope: RunScope<'a>,
+    uri: &'a str,
+}
+
+impl<'a> RunsAt<'a> {
+    /// The runs of `scope` at the destination `uri`.
+    pub fn new(store: &'a StateStore, scope: RunScope<'a>, uri: &'a str) -> Self {
+        Self { store, scope, uri }
+    }
+
+    /// The newest run and its status, whatever that status is.
+    pub fn newest(&self) -> Result<Option<(String, String)>> {
+        self.newest_where("")
+    }
+
+    /// The newest run that also meets the SQL condition `extra`, and its status.
+    fn newest_where(&self, extra: &str) -> Result<Option<(String, String)>> {
+        let recorded = self.store.db.query(
+            &format!(
+                "SELECT run_id, status, prefix FROM run_status WHERE {} {extra} ORDER BY started_at DESC",
+                own_runs()
+            ),
+            &[self.scope.export.into(), self.scope.source.into()],
+            |r| ((r.text(0), r.text(1)), r.text(2)),
+        )?;
+        Ok(recorded
+            .into_iter()
+            .find_map(|(run, prefix)| is_at(&prefix, self.uri).then_some(run)))
+    }
+
+    /// The newest run of a `--split` unit (`{export}#{i}`) of the export that did not end in success.
+    pub fn unfinished_unit(&self) -> Result<Option<String>> {
+        let recorded = self.store.db.query(
+            "SELECT run_id, export_name, prefix, source FROM run_status \
+             WHERE export_name LIKE ?1 || '#%' AND status <> 'success' ORDER BY started_at DESC",
+            &[self.scope.export.into()],
+            |r| (r.text(0), r.text(1), r.text(2), r.opt_text(3)),
+        )?;
+        let is_unit = |name: &str| {
+            name.strip_prefix(self.scope.export)
+                .and_then(|rest| rest.strip_prefix('#'))
+                .is_some_and(|ordinal| ordinal.parse::<usize>().is_ok())
+        };
+        Ok(recorded
+            .into_iter()
+            .find(|(_, name, prefix, source)| {
+                is_unit(name)
+                    && is_at(prefix, self.uri)
+                    && is_of_scope(self.scope, source.as_deref())
+            })
+            .map(|(run, ..)| run))
+    }
 }
 
 impl Runs<'_> {
@@ -267,23 +330,10 @@ impl Runs<'_> {
         uri: &str,
         extra: &str,
     ) -> Result<Option<String>> {
-        let recorded = self.store.db.query(
-            &format!(
-                "SELECT run_id, prefix FROM run_status WHERE {} \
-                 AND status = 'success' {extra} ORDER BY started_at DESC",
-                own_runs()
-            ),
-            &[scope.export.into(), scope.source.into()],
-            |r| (r.text(0), r.text(1)),
-        )?;
-        let want = uri.trim_end_matches('/');
-        let newest = recorded.into_iter().find_map(|(run, p)| {
-            let p = p.trim_end_matches('/');
-            (p == want || crate::config::destination::anchors(p, want)).then_some(run)
-        });
-        match newest {
-            Some(run) if self.was_loaded(&run)? => Ok(None),
-            other => Ok(other),
+        let here = RunsAt::new(self.store, scope, uri);
+        match here.newest_where(&format!("AND status = 'success' {extra}"))? {
+            Some((run, _)) if self.was_loaded(&run)? => Ok(None),
+            newest => Ok(newest.map(|(run, _)| run)),
         }
     }
 
@@ -349,14 +399,9 @@ impl Runs<'_> {
             &[scope.export.into()],
             |r| (r.text(0), r.opt_text(1)),
         )?;
-        let want = uri.trim_end_matches('/');
         Ok(recorded
             .iter()
-            .filter(|(_, stored)| is_of_scope(scope, stored.as_deref()))
-            .any(|(p, _)| {
-                let p = p.trim_end_matches('/');
-                p == want || crate::config::destination::anchors(p, want)
-            }))
+            .any(|(p, stored)| is_at(p, uri) && is_of_scope(scope, stored.as_deref())))
     }
 
     /// The destination prefix one run recorded at its start, or `None` when the ledger never saw it.
@@ -557,7 +602,7 @@ impl Runs<'_> {
         )
     }
 
-    /// Stamp `interrupted` on every `running` row of `export_name` reading `source` or recorded before sources were (run status, and the metrics of those runs or of runs with no status row).
+    /// Stamp `interrupted` on every `running` row of `export_name` reading `source` or recorded before sources were, in the run status and in the metrics, a run whose status row did get closed included.
     pub(crate) fn interrupt_dead_runs(
         &self,
         export_name: &str,
@@ -569,7 +614,7 @@ impl Runs<'_> {
                 &format!(
                     "UPDATE export_metrics SET status = 'interrupted' \
                      WHERE status = 'running' AND {}",
-                    scoped_metrics(&dead_run_rows())
+                    scoped_metrics(own_runs())
                 ),
                 &[export_name.into(), source.into()],
             )?;
@@ -718,7 +763,11 @@ impl Runs<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::state::StateStore;
+    use crate::state::run_status_store::{
+        FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, RunsAt, live_on_prefix, prefix_overlaps,
+    };
+    use std::collections::HashSet;
 
     /// In a process of its own whose environment names a Postgres state nothing serves: it is opened, not skipped.
     #[test]
@@ -820,6 +869,49 @@ mod tests {
             5,
             "a scope of no source holds every row"
         );
+    }
+
+    /// The runs at a destination are read by its address and source, and only a numbered unit of the export is its split unit.
+    #[test]
+    fn the_runs_at_a_destination_are_the_newest_run_and_the_unfinished_split_unit() {
+        const A: &str = "postgres://a:5432/db";
+        let s = StateStore::open_in_memory().unwrap();
+        let log = |run: &str, export: &str, uri: &str, day: u32| {
+            s.runs()
+                .begin_run(run, export, uri, &format!("2026-01-0{day}T00:00:00Z"))
+                .unwrap();
+            s.runs().record_run_source(run, A).unwrap();
+        };
+        let ended = |run: &str, status: &str| {
+            s.db.execute(
+                "UPDATE run_status SET status = ?1 WHERE run_id = ?2",
+                &[status.into(), run.into()],
+            )
+            .unwrap();
+        };
+        log("old", "orders", "file:///a", 1);
+        log("new", "orders", "file:///a", 2);
+        ended("old", "success");
+        log("unit", "orders#3", "file:///s", 3);
+        log("named", "orders#late", "file:///n", 3);
+        log("done", "orders#4", "file:///d", 3);
+        ended("done", "success");
+        let at = |source, uri| {
+            let here = RunsAt::new(&s, RunScope::new("orders", source), uri);
+            (here.newest().unwrap(), here.unfinished_unit().unwrap())
+        };
+        let running = Some(("new".to_string(), "running".to_string()));
+        assert_eq!(at(A, "file:///a"), (running, None));
+        assert_eq!(at(A, "file:///s"), (None, Some("unit".into())));
+        for (source, uri) in [
+            (A, "file:///n"),
+            (A, "file:///d"),
+            (A, "file:///other"),
+            ("postgres://b:5432/db", "file:///a"),
+            ("postgres://b:5432/db", "file:///s"),
+        ] {
+            assert_eq!(at(source, uri), (None, None), "{source} at {uri}");
+        }
     }
 
     /// A delivery and a checkpoint another source left under the export's name are not this source's.
@@ -948,7 +1040,7 @@ mod tests {
         );
     }
 
-    /// A lease holder on one source closes its export's dead `running` rows of that source and of no recorded source, in both tables, and leaves finished rows, another source's live run and other exports alone.
+    /// A lease holder on one source closes its export's dead `running` rows of that source and of no recorded source, in both tables, closes the metrics row a finished run (`o3`) left `running`, and leaves finished rows, another source's live run and other exports alone.
     #[test]
     fn the_dead_runs_of_an_export_on_its_source_are_stamped_interrupted_and_nothing_else() {
         let s = StateStore::open_in_memory().unwrap();
@@ -965,11 +1057,9 @@ mod tests {
             if let Some(source) = source {
                 s.runs().record_run_source(run, source).unwrap();
             }
-            if run != "o3" {
-                s.metrics()
-                    .project_running_aggregate(run, export, "full", "parquet")
-                    .unwrap();
-            }
+            s.metrics()
+                .project_running_aggregate(run, export, "full", "parquet")
+                .unwrap();
         }
         s.runs()
             .finish_run("o3", "success", "2026-01-01T00:01:00Z")
@@ -1003,6 +1093,7 @@ mod tests {
             [
                 "o1=interrupted",
                 "o2=interrupted",
+                "o3=interrupted",
                 "o4=running",
                 "u1=running"
             ]

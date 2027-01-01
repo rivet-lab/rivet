@@ -84,8 +84,10 @@ fn classify_mongo_error(err: &mongodb::error::Error) -> Option<RetryClass> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::retry::classify_error;
+    use crate::error::retry::{
+        PERMANENT, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_error,
+    };
+    use crate::source::mongo::errors::MONGO;
 
     /// A MongoDB lock wait that timed out keeps the connection; another command number is final.
     #[test]

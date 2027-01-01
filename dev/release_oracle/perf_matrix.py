@@ -38,33 +38,25 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "batch-conns": ("batch-conns",),
     "cdc": ("cdc", "cdc-spill", "cdc-resume", "cdc-snapshot"),
     "cdc-conns": ("cdc-conns",),
+    "cdc-conns-tables": ("cdc-conns-tables",),
     "harm": ("harm",),
+    "reference": ("reference", "cdc-reference"),
 }
 KEYS: dict[str, tuple[str, str]] = {"harm": ("harm_regression", "local")}
 
-_BATCH_ORACLE = Gap("the batch cells grow their table through perf._grow_sql, which has no Oracle arm",
-                    "_grow_sql gains the Oracle arm and the cells run (0.34.1)")
-_BATCH_MONGO = Gap("Mongo is graded in the off-happy-path full pair only; keyset, incremental and resume have no Mongo cell",
-                   "a Mongo batch cell set is added (0.34.1)")
-_CONNS_BATCH = Gap("the batch connection cells seed through upgrade._seed, which has no Mongo arm and no Oracle int-key chunk cell",
-                   "the batch connection cell seeds and inits both engines (0.34.1)")
-_HARM_ORACLE = Gap("the harm fixture (harm_probe) has no Oracle seed, so one export cannot be graded against the previous release",
-                   "_harm_seed gains the Oracle arm and the cell runs (0.34.1)")
 _NO_BUFFER = NotApplicable("the engine has no transaction buffer to spill: it refuses at the transaction cap")
 
 #: The cells the gate does not measure; every other (stage, source engine) pair runs.
 UNMEASURED: dict[tuple[str, str], Gap | NotApplicable] = {
-    ("batch", "oracle"): _BATCH_ORACLE,
-    ("batch", "mongo"): _BATCH_MONGO,
-    ("batch-conns", "oracle"): _CONNS_BATCH,
-    ("batch-conns", "mongo"): _CONNS_BATCH,
     ("cdc-spill", "oracle"): _NO_BUFFER,
     ("cdc-spill", "mongo"): _NO_BUFFER,
-    ("harm", "oracle"): _HARM_ORACLE,
 }
 PERF_MATRIX: dict[str, dict[str, Cell]] = {
     stage: {e: UNMEASURED.get((stage, e)) for e in SOURCE_ENGINES} for group in GROUPS.values() for stage in group
 }
+
+_FULL_ONLY = "rivet reads a MongoDB collection in `mode: full` only"
+MODES_NA: dict[tuple[str, str], str] = {("mongo", "chunked"): _FULL_ONLY, ("mongo", "incremental"): _FULL_ONLY}
 
 CDC_URL_VARS = {"oracle": "RIVET_UPG_ORACLE_CDC_URL"}
 
@@ -93,7 +85,7 @@ def problems(matrix: dict[str, dict[str, Cell]] = PERF_MATRIX, engines: tuple[st
     return out
 
 
-def excuses() -> list[tuple[str, str, str, str]]:
+def excuses(matrix: dict[str, dict[str, Cell]] | None = None) -> list[tuple[str, str, str, str]]:
     """(scenario, engine, store, text) of every gap: what `skip_allow` excuses."""
     return [(key(stage)[0], e, key(stage)[1], cell.text())
-            for stage, row in PERF_MATRIX.items() for e, cell in row.items() if isinstance(cell, Gap)]
+            for stage, row in (PERF_MATRIX if matrix is None else matrix).items() for e, cell in row.items() if isinstance(cell, Gap)]

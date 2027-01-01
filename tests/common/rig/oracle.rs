@@ -302,6 +302,12 @@ impl Rig {
         self
     }
 
+    /// Undo [`Rig::census_key`]: the key is the one the source table declares.
+    pub fn keyed_by_the_source(mut self) -> Self {
+        self.census_key = None;
+        self
+    }
+
     /// Which DuckDB reader reaches this rig's source. Derived, never passed in — a
     /// hand-named engine is one more thing a copied test body can get wrong, and the
     /// wrong one reads zero rows, which looks exactly like an empty source.
