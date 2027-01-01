@@ -201,7 +201,6 @@ mod tls_gate_tests {
     use crate::config::dial::{require_readable_ca, require_tls_or_loopback};
     use crate::config::{TlsConfig, TlsMode};
 
-    /// The marker is found on the chain by downcast and its own text names the policy.
     /// PEM and DER pass; a missing file and one that holds neither are refused, and a mode without TLS reads nothing.
     #[test]
     fn a_ca_file_is_readable_and_holds_a_certificate() {
@@ -231,6 +230,7 @@ mod tls_gate_tests {
         }
     }
 
+    /// The marker is found on the chain by downcast and its own text names the policy.
     #[test]
     fn tls_required_error_is_downcastable_and_self_describing() {
         let err = require_tls_or_loopback("mysql://u:p@203.0.113.9/db", None)

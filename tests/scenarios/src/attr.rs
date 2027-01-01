@@ -7245,6 +7245,28 @@ define_scenarios! {
             test: "a_dashed_collection_is_exported_through_a_view",
         }),
     };
+    ContractWayOutMongoRename => {
+        matrix: OperatorContract,
+        id: "way_out_mongo_rename",
+        what: "MongoDB stream: RIVET_CONFIG_EXPORT_SOURCE_INVALID for a collection whose name `table:` cannot spell names a rename, after which the stream delivers the baseline and a change",
+        codes: &[codes::CONFIG_EXPORT_SOURCE_INVALID],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_dashed_collection_is_streamed_after_a_rename",
+        }),
+    };
+    ContractWayOutMongoStreamOverView => {
+        matrix: OperatorContract,
+        id: "way_out_mongo_stream_over_view",
+        what: "MongoDB stream over a view, a time series collection or a `system.` collection, which no change event names: `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_TABLE_UNRESOLVED (exit 1) where 0.35.0 delivered no change at exit 0; the collection under the view streams, and `mode: full` delivers the view",
+        codes: &[codes::SOURCE_CDC_TABLE_UNRESOLVED],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_stream_over_a_view_is_refused_before_it_stays_empty",
+        }),
+    };
     ContractWayOutCdcOffMssql => {
         matrix: OperatorContract,
         id: "way_out_cdc_off_mssql",

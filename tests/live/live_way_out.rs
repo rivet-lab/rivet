@@ -427,19 +427,101 @@ fn a_dashed_collection_is_exported_through_a_view() {
         &[],
         Refused::by_code("RIVET_CONFIG_EXPORT_SOURCE_INVALID", 1),
         vec![Remedy::new(
-            "export a view of the collection under a plain name",
+            "a batch export reads a view of the collection under a plain name",
             Then::DeliversTheSource,
             |rig| {
-                let view =
-                    mongodb::bson::doc! { "create": "t_eu", "viewOn": "t-eu", "pipeline": [] };
-                mongo
-                    .run_command_on(&guard.db, view)
-                    .expect("create the view");
+                mongo.create_view("t_eu", "t-eu");
                 rig.rebuilt(|r| r.repoint("t_eu"));
             },
         )],
     );
     assert_eq!(keys(&rig, "_id"), (1..=FIRST).collect::<Vec<_>>());
+}
+
+/// A MongoDB stream with a baseline over `table` of a fresh database, the database, and its drop guard.
+fn mongo_stream(label: &str, table: &str) -> (Rig, MongoTest, MongoDbGuard) {
+    let (db, port) = (unique_name(label), mongo_rs_port());
+    let guard = MongoDbGuard {
+        port,
+        db: db.clone(),
+    };
+    let rig = Rig::mongo_cdc(table)
+        .source_url(&MongoTest::url(port, &db))
+        .cdc_line("initial: snapshot");
+    (rig, MongoTest::connect(port, &db), guard)
+}
+
+/// Run the stream `rig` again: its baseline holds the first rows and its own folder the later ones, each once.
+fn the_change_follows_the_baseline(rig: &Rig) {
+    rig.run_ok();
+    let baseline = keys_in(&rig.out_dir().join("snapshot"), "_id");
+    assert_eq!(baseline, (1..=FIRST).collect::<Vec<_>>());
+    let later = FIRST + 1..=FIRST + LATER;
+    assert_eq!(keys(rig, "_id"), later.collect::<Vec<_>>());
+}
+
+/// A MongoDB stream over a collection whose name `table:` cannot spell delivers once the collection is renamed, as the refusal says: the baseline, then a change.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_dashed_collection_is_streamed_after_a_rename() {
+    needs::<(MongoRs, DuckDb)>();
+    let (mut rig, mongo, _db) = mongo_stream("waydash", "t-eu");
+    mongo.seed_int_id("t-eu", FIRST);
+    rig.refuses_twice_then(
+        &["run"],
+        &[],
+        Refused::by_code("RIVET_CONFIG_EXPORT_SOURCE_INVALID", 1),
+        vec![Remedy::new(
+            "for `mode: cdc` rename the collection",
+            Then::DeliversTheSource,
+            |rig| {
+                mongo.rename_collection("t-eu", "t_eu");
+                rig.rebuilt(|r| r.repoint("t_eu"));
+            },
+        )],
+    );
+    mongo.append_int_id("t_eu", FIRST + 1, LATER);
+    the_change_follows_the_baseline(&rig);
+}
+
+/// A MongoDB stream over a view, a time series collection or a collection of the server, which no change event names, is refused by `run`, `check` and `doctor`; the collection under the view delivers its baseline and a change, and `mode: full` delivers the one named.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_over_a_view_is_refused_before_it_stays_empty() {
+    needs::<(MongoRs, DuckDb)>();
+    let (mut rig, mongo, _db) = mongo_stream("wayviewcdc", "seen");
+    mongo.seed_int_id("base", FIRST);
+    mongo.create_view("seen", "base");
+    mongo.create_time_series("metered", "at");
+    for name in ["seen", "metered", "system.views"] {
+        rig.rebuilt(|r| r.repoint(name));
+        for command in ["check", "doctor"] {
+            let out = rig.cli(&[command]);
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success() && said.contains("RIVET_SOURCE_CDC_TABLE_UNRESOLVED"),
+                "rivet {command} over {name}: {said}"
+            );
+        }
+    }
+    rig.rebuilt(|r| r.repoint("seen"));
+    rig.refuses_twice_then(
+        &["run"],
+        &[],
+        Refused::by_code("RIVET_SOURCE_CDC_TABLE_UNRESOLVED", 1),
+        vec![
+            Remedy::new(
+                "export it with `mode: full`",
+                Then::DeliversTheSource,
+                |rig| rig.rebuilt(Rig::into_full_batch),
+            ),
+            Remedy::new("Set `table:` to `base`", Then::DeliversTheSource, |rig| {
+                rig.rebuilt(|r| r.repoint("base"))
+            }),
+        ],
+    );
+    mongo.append_int_id("base", FIRST + 1, LATER);
+    the_change_follows_the_baseline(&rig);
 }
 
 /// CDC off for the whole SQL Server database: `run`, `check` and `doctor` name `sp_cdc_enable_db` and no missing grant, and the two named procedures make the stream deliver.

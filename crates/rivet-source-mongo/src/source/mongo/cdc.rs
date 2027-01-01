@@ -6,6 +6,7 @@ use crate::source::mongo::column_grants;
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use crate::source::mongo::id_types;
 use anyhow::OrCode as _;
+use futures_util::TryStreamExt as _;
 use mongodb::action::Action;
 use mongodb::bson::{Document, doc};
 use mongodb::change_stream::ChangeStream as DriverStream;
@@ -952,17 +953,71 @@ fn absent_collections<'a>(
         .collect()
 }
 
-/// The collections the database lists, in order; `None` for a login that may not list them.
-fn listed_collections(session: &MongoSession) -> Result<Option<Vec<String>>> {
+/// Why no change event ever names the object of a `listCollections` row, as what it is and what to do instead; `None` for a collection.
+fn never_named(listed: &Document) -> Option<(String, String)> {
+    const BATCH: &str = "export it with `mode: full`";
+    let kind = listed.get_str("type").unwrap_or_default();
+    if kind == "view" {
+        let under = listed
+            .get_document("options")
+            .and_then(|o| o.get_str("viewOn"))
+            .unwrap_or_default();
+        return Some((
+            format!("a view: a change is logged under the collection, `{under}`, never the view"),
+            format!("Set `table:` to `{under}`, or {BATCH}"),
+        ));
+    }
+    if kind == "timeseries" {
+        return Some((
+            "a time series collection: MongoDB has no change stream for one".to_string(),
+            format!("Take it out of this export and {BATCH}"),
+        ));
+    }
+    name_of(listed).starts_with("system.").then(|| {
+        (
+            "a collection of the server itself: a change stream leaves it out".to_string(),
+            "Set `table:` to a collection of your own".to_string(),
+        )
+    })
+}
+
+/// The name of a `listCollections` row.
+fn name_of(listed: &Document) -> &str {
+    listed.get_str("name").unwrap_or_default()
+}
+
+/// The collections the database lists; `None` for a login that may not list them.
+fn listed_collections(session: &MongoSession) -> Result<Option<Vec<Document>>> {
     let db = session.client().database(session.db());
-    match session.block_on(async { db.list_collection_names().await }) {
-        Ok(mut names) => {
-            names.sort();
-            Ok(Some(names))
+    let rows = session.block_on(async {
+        let listed = db.list_collections().await?.with_type::<Document>();
+        listed.try_collect::<Vec<_>>().await
+    });
+    match rows {
+        Ok(mut rows) => {
+            rows.sort_by(|a, b| name_of(a).cmp(name_of(b)));
+            Ok(Some(rows))
         }
         Err(e) if is_unauthorized(&e) => Ok(None),
-        failed => failed.map(Some).mongo(),
+        Err(e) => Err(e).mongo(),
     }
+}
+
+/// Refuse a configured name whose changes no event carries: the stream would stay empty and succeed.
+fn refuse_unnamed_captures(configured: &[String], listed: &[Document], db: &str) -> Result<()> {
+    let engine = crate::config::SourceType::Mongo;
+    for table in configured {
+        let why = listed
+            .iter()
+            .find(|row| crate::source::cdc::sink::table_matches(engine, table, db, name_of(row)))
+            .and_then(never_named);
+        if let Some((what, instead)) = seeded!("mongo-cdc-over-a-view-stays-empty", None, why) {
+            return Err(crate::source::cdc::never_followed(
+                "mongodb", table, &what, &instead,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a captured collection the database does not hold, unless the log after `resumed` tells it was removed: then the drain refuses it by that.
@@ -975,10 +1030,12 @@ fn refuse_absent_collections(
     if configured.is_empty() {
         return Ok(());
     }
-    let Some(present) = listed_collections(session)? else {
+    let Some(listed) = listed_collections(session)? else {
         return Ok(());
     };
     let db = session.db();
+    refuse_unnamed_captures(configured, &listed, db)?;
+    let present: Vec<String> = listed.iter().map(|row| name_of(row).to_string()).collect();
     let absent = absent_collections(configured, &present, db);
     let told = |from: &Position| refuse_a_removed_capture(url, tls, from, configured).is_err();
     if absent.is_empty() || resumed.is_some_and(told) {
@@ -2294,9 +2351,10 @@ mod stream_answer_tests {
     use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
     use crate::source::mongo::DocumentText;
     use crate::source::mongo::cdc::{
-        MongoChangeStream, OpenBound, Reading, read_to, refuse_absent_captures,
+        MongoChangeStream, OpenBound, Reading, never_named, read_to, refuse_absent_captures,
     };
     use crate::source::mongo::fake_server::FakeMongo;
+    use mongodb::bson::doc;
 
     /// A Mongo stream reads whole rows, answers no retention warning, resolved identity or readable columns, and hands out a frontier only once it drained.
     #[test]
@@ -2368,7 +2426,7 @@ mod stream_answer_tests {
         assert_eq!(read_to(&opened.stream).as_deref(), Some("00"));
     }
 
-    /// A stream over a collection the server does not list is refused by the open and before it; a login that may not list is served.
+    /// A stream over a collection the server does not list is refused by the open and before it, and so is one over a view; a login that may not list is served.
     #[test]
     fn a_stream_over_a_collection_the_server_does_not_list_is_refused() {
         let fake = FakeMongo::serving(&[1; 16], Vec::new());
@@ -2389,6 +2447,16 @@ mod stream_answer_tests {
             [opened.map(drop), before]
         };
         assert!(asked().iter().all(Result::is_ok));
+        fake.shelf.lock().unwrap().view = true;
+        for refused in asked() {
+            let said = refused.unwrap_err();
+            crate::error::assert_coded(&said, "RIVET_SOURCE_CDC_TABLE_UNRESOLVED", 1);
+            assert!(
+                said.to_string().contains("Set `table:` to `base`"),
+                "{said}"
+            );
+        }
+        fake.shelf.lock().unwrap().view = false;
         fake.shelf.lock().unwrap().uuid = None;
         for refused in asked() {
             let said = refused.unwrap_err();
@@ -2400,6 +2468,19 @@ mod stream_answer_tests {
         }
         fake.shelf.lock().unwrap().listing_denied = true;
         assert!(asked().iter().all(Result::is_ok));
+    }
+
+    /// Each kind of listed object no event names says what to do instead; an own collection is followed.
+    #[test]
+    fn what_no_event_names_says_what_to_do_instead() {
+        let row = |name: &str, kind: &str| doc! { "name": name, "type": kind };
+        let said = |row| never_named(&row).map(|(_, instead)| instead);
+        assert_eq!(said(row("t", "collection")), None);
+        assert_eq!(said(doc! { "name": "t" }), None);
+        for server in ["system.views", "system.buckets.m"] {
+            assert!(said(row(server, "collection")).is_some(), "{server}");
+        }
+        assert!(said(row("m", "timeseries")).unwrap().contains("mode: full"));
     }
 
     /// A stream that reads on pauses before each event but the first, ends where it is told to, and ends with its cursor.

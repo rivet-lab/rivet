@@ -171,6 +171,27 @@ impl MongoTest {
         });
     }
 
+    /// Create the view `name` that reads the whole collection `base`.
+    pub fn create_view(&self, name: &str, base: &str) {
+        let view = doc! { "create": name, "viewOn": base, "pipeline": [] };
+        self.run_command_on(&self.db, view)
+            .expect("mongo: create the view");
+    }
+
+    /// Create the time series collection `name` over the time field `field`.
+    pub fn create_time_series(&self, name: &str, field: &str) {
+        let series = doc! { "create": name, "timeseries": { "timeField": field } };
+        self.run_command_on(&self.db, series)
+            .expect("mongo: create the time series collection");
+    }
+
+    /// Rename the collection `from` to `to`.
+    pub fn rename_collection(&self, from: &str, to: &str) {
+        let (from, to) = (format!("{}.{from}", self.db), format!("{}.{to}", self.db));
+        self.run_command_on("admin", doc! { "renameCollection": from, "to": to })
+            .expect("mongo: rename the collection");
+    }
+
     /// Drop the whole test database this helper is connected to.
     pub fn drop_database(&self) {
         self.rt.block_on(async {

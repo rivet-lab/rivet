@@ -658,7 +658,7 @@ pub(crate) fn check_query_file_path(export_name: &str, file: &str) -> crate::err
 }
 
 /// How a table whose name `table:` cannot spell is exported.
-const QUOTED_NAME: &str = "quote such a name in `query:`; MongoDB takes no `query:`, so export a view of the collection under a plain name";
+const QUOTED_NAME: &str = "quote such a name in `query:`; MongoDB takes no `query:`: a batch export reads a view of the collection under a plain name; a change stream reads no view, so for `mode: cdc` rename the collection";
 
 /// Validate the value of the `table:` YAML shortcut.
 pub(crate) fn validate_table_shortcut_ident(

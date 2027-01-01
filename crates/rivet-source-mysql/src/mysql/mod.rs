@@ -522,7 +522,7 @@ fn mysql_keyset_columns(rows: Vec<(String, String, String)>) -> Vec<(String, boo
 
 fn build_mysql_ssl_opts(cfg: &TlsConfig) -> SslOpts {
     let mut ssl = SslOpts::default();
-    if let Some(path) = &cfg.ca_file {
+    if let Some(path) = cfg.ca_file.as_ref().filter(|_| cfg.checks_certificate()) {
         ssl = ssl.with_root_cert_path(Some(std::path::PathBuf::from(path)));
     }
     match cfg.mode {
@@ -1599,6 +1599,14 @@ mod tests {
                 ..mode(TlsMode::VerifyFull)
             }),
             (false, false, Some("/etc/ca.pem".to_string()))
+        );
+        assert_eq!(
+            opts(TlsConfig {
+                ca_file: Some("/etc/ca.pem".into()),
+                ..mode(TlsMode::Require)
+            }),
+            (true, true, None),
+            "a file nothing is checked against is not read"
         );
         assert_eq!(
             opts(TlsConfig {

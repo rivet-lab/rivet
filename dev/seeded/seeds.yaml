@@ -14354,6 +14354,23 @@ seeds:
       mongo:
         cells: [validate_says_how_a_stream_delivers_lost_rows_again_mongo]
 
+  - name: mongo-cdc-over-a-view-stays-empty
+    class: "a change stream is pointed at a name whose changes the log carries under another one, a view or a time series collection: the baseline arrives, no change ever does, and every command exits 0"
+    history: "2027-01-01 - found by the independent check of the hint that named a view: an insert, an update and a delete after the baseline were never delivered, on 0.35.0 too"
+    scope: source
+    switch: mongo-cdc-over-a-view-stays-empty
+    engines:
+      postgres:
+        na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED"
+      mysql:
+        na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED"
+      mssql:
+        na: "a stream reads a capture instance, which the server makes of a table only"
+      oracle:
+        na: "a view has no supplemental logging, which the open requires"
+      mongo:
+        cells: [a_stream_over_a_view_is_refused_before_it_stays_empty]
+
   - name: source-ca-file-unread-before-the-dial
     class: "a `source.tls.ca_file` that is missing or holds no certificate is met only at the dial, and told as a server that cannot be reached, on MySQL with the exit that a scheduler retries"
     history: "2027-01-01 - the walk of every printed hint on 0.35.0: RIVET_SOURCE_CONNECT_FAILED on MySQL (exit 2), SQL Server and MongoDB (exit 1)"

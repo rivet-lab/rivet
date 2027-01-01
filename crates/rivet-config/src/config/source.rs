@@ -224,6 +224,17 @@ pub struct TlsConfig {
     pub accept_invalid_hostnames: bool,
 }
 
+impl TlsConfig {
+    /// Whether the server's certificate is checked at all, so that `ca_file` has a use.
+    pub fn checks_certificate(&self) -> bool {
+        !self.accept_invalid_certs
+            && match self.mode {
+                TlsMode::Disable | TlsMode::Require => false,
+                TlsMode::VerifyCa | TlsMode::VerifyFull => true,
+            }
+    }
+}
+
 /// TLS enforcement mode, mirroring libpq's `sslmode` semantics where possible.
 #[derive(
     Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum,
