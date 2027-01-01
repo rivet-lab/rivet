@@ -2344,13 +2344,13 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         let p = resolve(serde_json::json!({ "column": "ts", "granularity": "month" }))
             .unwrap()
             .unwrap();
-        assert_eq!(p.expr, "DATE_TRUNC('MONTH', ts)");
+        assert_eq!(p.expr, "DATE_TRUNC('MONTH', \"TS\")");
         assert_eq!(
             resolve(serde_json::json!({ "column": "d" }))
                 .unwrap()
                 .unwrap()
                 .expr,
-            "DATE_TRUNC('DAY', d)"
+            "DATE_TRUNC('DAY', \"D\")"
         );
         let err = |block| resolve(block).unwrap_err().to_string();
         let e = err(serde_json::json!({ "column": "ts", "expiration_days": 30 }));
