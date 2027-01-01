@@ -10,7 +10,6 @@ use crate::pipeline::cdc_admission;
 use crate::pipeline::cdc_position;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
-use crate::pipeline::job::error_class::connect_class;
 use crate::pipeline::job::harm::{HarmBracket, run_diagnosis};
 use crate::pipeline::job::ledger::ledger_begin_run;
 use crate::pipeline::job::metrics::peak_rss_mb;
@@ -146,7 +145,7 @@ fn failed_to_begin(
         elapsed_ms(started),
         Some(crate::redact::coded_line(e)),
     );
-    summary.connect_class = connect_class(e);
+    summary.failure = crate::error::failure_group(e);
     summary
 }
 
@@ -236,7 +235,7 @@ pub(super) fn run_cdc_export(
             false => crate::redact::coded_line(e),
         }),
     );
-    summary.connect_class = outcome.as_ref().err().and_then(connect_class);
+    summary.failure = outcome.as_ref().err().and_then(crate::error::failure_group);
     summary.peak_rss_mb = peak_rss_mb;
     summary.server_context_json = server_context;
     let harm_deltas = harm.close_on(meta.as_deref_mut(), state, &mut summary);
@@ -317,7 +316,7 @@ pub(super) fn refused_run(
     }
     let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
-    summary.connect_class = connect_class(stopped);
+    summary.failure = crate::error::failure_group(stopped);
     if let Err(e) = publish_run(config_path, config, export, state, &mut summary, Ok(())) {
         log::warn!("{e:#}");
     }
@@ -1644,7 +1643,7 @@ mod tests {
     #[test]
     fn cdc_metric_row_classifies_a_failure_the_way_the_batch_path_does() {
         let export = crate::config::sample_export("t");
-        let failed = cdc_job::cdc_summary(
+        let mut failed = cdc_job::cdc_summary(
             "r1",
             &export,
             "failed",
@@ -1655,6 +1654,7 @@ mod tests {
             50,
             Some("Deadlock found when trying to get lock".to_string()),
         );
+        failed.failure = Some(crate::error::FailureGroup::Deadlock);
         let row = cdc_job::cdc_metric_row(&failed, Some("mysql".into()), Some("local".into()));
         assert_eq!(
             row.error_class.as_deref(),

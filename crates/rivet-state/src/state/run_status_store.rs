@@ -191,6 +191,42 @@ impl<'a> RunsAt<'a> {
     }
 }
 
+/// The run an attempt goes on with in place of one of its own.
+pub struct ContinuedRun<'a> {
+    store: &'a StateStore,
+    run_id: &'a str,
+    opened_as: &'a str,
+}
+
+impl<'a> ContinuedRun<'a> {
+    /// The run `run_id`, continued by the attempt opened as `opened_as`.
+    pub fn new(store: &'a StateStore, run_id: &'a str, opened_as: &'a str) -> Self {
+        Self {
+            store,
+            run_id,
+            opened_as,
+        }
+    }
+
+    /// Close the run as [`Runs::finish_run`] does: the attempt's start moves to its row and the attempt's own row goes, so one delivery is one run.
+    pub fn finish(&self, status: &str, finished_at: &str) -> Result<()> {
+        let (runs, db) = (self.store.runs(), &self.store.db);
+        db.transaction(|| {
+            runs.finish_run(self.run_id, status, finished_at)?;
+            db.execute(
+                "UPDATE run_status SET started_at = (SELECT a.started_at FROM run_status a WHERE a.run_id = ?2) \
+                 WHERE run_id = ?1 AND EXISTS (SELECT 1 FROM run_status a WHERE a.run_id = ?2)",
+                &[self.run_id.into(), self.opened_as.into()],
+            )?;
+            db.execute(
+                "DELETE FROM run_status WHERE run_id = ?2 AND EXISTS (SELECT 1 FROM run_status r WHERE r.run_id = ?1)",
+                &[self.run_id.into(), self.opened_as.into()],
+            )?;
+            runs.finish_run(self.opened_as, status, finished_at)
+        })
+    }
+}
+
 impl Runs<'_> {
     /// Record an export run as `running` at its START.
     pub fn begin_run(

@@ -6051,13 +6051,37 @@ define_scenarios! {
     ContractFailedAfterAPart => {
         matrix: OperatorContract,
         id: "failed_after_a_part",
-        what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay",
+        what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay, and the journal names the unit that failed",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
             body: "a_run_that_failed_after_a_part_withdraws_the_marker",
             stem: "a_run_that_failed_after_a_part_withdraws_the_marker",
+        }),
+    };
+    ContractSourceLostAfterAFile => {
+        matrix: OperatorContract,
+        id: "source_lost_after_a_file",
+        what: "a checkpointed run whose source is lost for good after its first file ends by the lost connection (RIVET_SOURCE_CONNECT_FAILED, exit 2), not as a retry that would duplicate; `--resume` then delivers every row once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_lost_its_source_after_a_file_keeps_the_cause",
+            stem: "a_run_that_lost_its_source_after_a_file_keeps_the_cause",
+        }),
+    };
+    ContractTempFilesOfAKilledRun => {
+        matrix: OperatorContract,
+        id: "temp_files_of_a_killed_run",
+        what: "the temp files a run killed while it read left in `TMPDIR` are removed by the next run",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_temp_files_of_a_killed_run_go_with_the_next_run",
+            stem: "the_temp_files_of_a_killed_run_go_with_the_next_run",
         }),
     };
     ContractResumeFailedBeforeFirstWrite => {
@@ -6136,7 +6160,7 @@ define_scenarios! {
         matrix: OperatorContract,
         also: &[Matrix::Sabotage],
         id: "resume_force_remedy",
-        what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal",
+        what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, `state reset-chunks` leaves the refusal, and `apply --resume` skips the finished export while `apply --resume --force` runs it",
         codes: &[codes::DEST_ALREADY_COMPLETE],
         needs: &[],
         body: Body::LiveSource(LiveBody {

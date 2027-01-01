@@ -109,8 +109,8 @@ pub struct RunSummary {
     /// The columns the source declares finer than a microsecond, read at OPEN with the mappings.
     pub open_finer_than_microsecond: Vec<String>,
     pub error_message: Option<String>,
-    /// The `error_class` of the failed connect that stopped the run, by its cause; `None` for any other stop.
-    pub connect_class: Option<&'static str>,
+    /// The cause the history files the failure of the run under, when one is known.
+    pub failure: Option<crate::error::FailureGroup>,
     /// v18 failure forensics.
     pub offending_value: Option<String>,
     pub server_context_json: Option<String>,
@@ -213,11 +213,15 @@ pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
 }
 
 impl RunSummary {
-    /// The class the history groups this failure under: the cause of a failed connect, else what the message says.
+    /// The `error_class` of the history row.
     pub(crate) fn error_class(&self) -> Option<&'static str> {
-        let said = self.error_message.as_deref();
-        self.connect_class
-            .or_else(|| said.and_then(crate::pipeline::job::error_class::classify_error_message))
+        self.failure.map(crate::error::FailureGroup::label)
+    }
+
+    /// Record `e` as the reason of the run: its line, with the credentials masked, and the cause the history files it under.
+    pub(crate) fn stopped_by(&mut self, e: &anyhow::Error) {
+        self.error_message = Some(crate::redact::coded_line(e));
+        self.failure = crate::error::failure_group(e);
     }
 
     /// Record the key a keyset run starts after, and whether that is the table's first page.
@@ -270,7 +274,7 @@ impl RunSummary {
             schema_changed: None,
             quality_passed: None,
             error_message: None,
-            connect_class: None,
+            failure: None,
             offending_value: None,
             server_context_json: None,
             key_native_type: None,
@@ -342,7 +346,7 @@ impl RunSummary {
             schema_changed: None,
             quality_passed: None,
             error_message: None,
-            connect_class: None,
+            failure: None,
             offending_value: None,
             server_context_json: None,
             key_native_type: None,

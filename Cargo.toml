@@ -68,7 +68,6 @@ clap_complete = "4"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-tempfile = "3"
 tikv-jemallocator = { version = "0.7", optional = true }
 bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
@@ -206,6 +205,7 @@ bson = ["mongodb"]
 rivet-oracledb = ["rivet-cli", "rivet-cli-source-oracle"]
 
 [dev-dependencies]
+tempfile = "3"
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 uuid = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }

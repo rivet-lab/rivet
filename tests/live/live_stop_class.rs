@@ -55,6 +55,16 @@ fn absent_name(word: &str) -> String {
     unique_name(word)
 }
 
+/// The history files the last run of `rig` under a missing relation, whatever words its name holds.
+fn filed_as_a_missing_relation(rig: &Rig) {
+    let ran = recorded_run_outcome(&rig.config_path(), rig.export_name()).expect("a metrics row");
+    assert_eq!(
+        ran.error_class.as_deref(),
+        Some("relation_not_found"),
+        "{ran:?}"
+    );
+}
+
 /// Every name of `names` that no table holds is refused by `code` with exit 1, whatever words it holds.
 fn missing_relation_exits_by_its_code(engine: SqlEngine, names: &[&str]) {
     engine.alive();
@@ -62,8 +72,10 @@ fn missing_relation_exits_by_its_code(engine: SqlEngine, names: &[&str]) {
     for word in names {
         let name = absent_name(word);
         probe(&mut gaps, word, || {
-            let out = engine.rig(&name).run();
+            let rig = engine.rig(&name);
+            let out = rig.run();
             assert_refused(&out, Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1));
+            filed_as_a_missing_relation(&rig);
         });
     }
     no_gaps(gaps, names.len(), "absent relation names");
@@ -103,13 +115,13 @@ fn missing_collection_exits_by_its_code(names: &[&str]) {
     let mut gaps = Vec::new();
     for word in names {
         probe(&mut gaps, word, || {
-            let out = Rig::mongo_batch(word)
-                .source_url(&MongoTest::url(MONGO_PORT, &db))
-                .run();
+            let rig = Rig::mongo_batch(word).source_url(&MongoTest::url(MONGO_PORT, &db));
+            let out = rig.run();
             assert_refused(
                 &out,
                 Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1),
             );
+            filed_as_a_missing_relation(&rig);
         });
     }
     no_gaps(gaps, names.len(), "absent collection names");

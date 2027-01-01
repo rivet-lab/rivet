@@ -4,7 +4,7 @@ use crate::error::codes;
 use crate::error::retry::{
     RetryClass, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_io_kind, final_number,
 };
-use crate::error::{AbsentObject, Code, Driver, Result};
+use crate::error::{AbsentObject, Code, Driver, FailureGroup, Result};
 
 /// The reader of the errors of the `tiberius` driver.
 pub(crate) static MSSQL: Driver = Driver {
@@ -12,6 +12,7 @@ pub(crate) static MSSQL: Driver = Driver {
     socket: |e| e.downcast_ref().and_then(socket_kind),
     absent: |e| number(e).and_then(mssql_absent),
     refuses_value: |e| number(e).is_some_and(mssql_refuses_a_value),
+    group: |e| number(e).and_then(mssql_group),
 };
 
 /// The number the server gave the driver's error `e`.
@@ -70,6 +71,22 @@ fn socket_kind(err: &tiberius::error::Error) -> Option<std::io::ErrorKind> {
 /// Whether a SQL Server number refuses a value: 8114 (data type), 245 (value), 241 (date or time), 8115 (overflow).
 fn mssql_refuses_a_value(code: u32) -> bool {
     matches!(code, 241 | 245 | 8114 | 8115)
+}
+
+/// The cause a SQL Server error number names (<https://learn.microsoft.com/sql/relational-databases/errors-events/database-engine-events-and-errors>).
+fn mssql_group(code: u32) -> Option<FailureGroup> {
+    FailureGroup::filed(
+        &code,
+        &[
+            (&[1205], FailureGroup::Deadlock),
+            (&[1222], FailureGroup::LockTimeout),
+            (&[229, 230, 262, 297, 300, 916], FailureGroup::Privilege),
+            (&[18456], FailureGroup::SourceAuth),
+            (&[4060], FailureGroup::DatabaseNotFound),
+            (&[1101, 1105, 9002], FailureGroup::DiskFull),
+            (&[701, 802, 8645], FailureGroup::OutOfMemory),
+        ],
+    )
 }
 
 /// The object a SQL Server error number names as absent: "Invalid object name".
@@ -152,6 +169,27 @@ mod tests {
             0, 1, 102, 156, 206, 207, 208, 229, 230, 231, 1204, 1223, 4060, 18456,
         ] {
             assert_eq!(mssql_number_class(code), Some(PERMANENT), "{code}");
+        }
+    }
+
+    /// The history files a failure under the cause its number names, and a neighbour of it under none.
+    #[test]
+    fn a_number_names_the_group_of_a_failure() {
+        use crate::error::FailureGroup as G;
+        use crate::mssql::errors::mssql_group;
+        for (group, codes) in [
+            (Some(G::Deadlock), &[1205][..]),
+            (Some(G::LockTimeout), &[1222]),
+            (Some(G::Privilege), &[229, 230, 262, 297, 300, 916]),
+            (Some(G::SourceAuth), &[18456]),
+            (Some(G::DatabaseNotFound), &[4060]),
+            (Some(G::DiskFull), &[1101, 1105, 9002]),
+            (Some(G::OutOfMemory), &[701, 802, 8645]),
+            (None, &[0, 102, 207, 228, 1204, 1223]),
+        ] {
+            for code in codes {
+                assert_eq!(mssql_group(*code), group, "{code}");
+            }
         }
     }
 }

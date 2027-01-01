@@ -299,6 +299,11 @@ impl ExtractionStrategy {
             || matches!(self, ExtractionStrategy::Keyset(kp) if kp.checkpoint)
     }
 
+    /// True when the read is cut into chunks or pages, each of which can be read again alone.
+    pub fn reads_in_units(&self) -> bool {
+        self.chunk_key().is_some()
+    }
+
     /// The key column that drives chunking: the range/dense `chunk_column`, or the keyset `chunk_by_key`.
     pub fn chunk_key(&self) -> Option<&str> {
         match self {

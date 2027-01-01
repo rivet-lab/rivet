@@ -676,6 +676,7 @@ mod tests {
             },
             absent: |e| e.is::<std::fmt::Error>().then_some(AbsentObject::Database),
             refuses_value: |e| e.is::<std::fmt::Error>(),
+            ..anyhow::NO_DRIVER
         };
         let raised = || anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &LOUD, std::fmt::Error);
         let stop = recoded(&raised(), codes::RUN_UNITS_FAILED, "page 3");

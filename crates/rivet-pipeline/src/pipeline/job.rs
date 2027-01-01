@@ -1,6 +1,5 @@
 //! One export of a run: its plan, its read as a batch or a change stream, and the baseline legs of the latter.
 
-pub(crate) mod error_class;
 pub(crate) mod execute;
 pub(crate) mod gates;
 pub(crate) mod harm;

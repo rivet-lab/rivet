@@ -1543,6 +1543,18 @@ fn failed_after_a_part(kind: SourceType) {
         "the failed manifest names the parts the run wrote: {}",
         manifest["part_count"]
     );
+    let mut wide = Checkpointed::new(kind, "oc_journal");
+    if wide.collection.is_none() {
+        wide.rig = wide.rig.export_line("parallel: 2");
+    }
+    wide.cut_after_a_part(&[]);
+    for rig in [&c.rig, &wide.rig] {
+        let journal = rig.state_db(&[]).latest_journal_json(rig.export_name());
+        assert!(
+            journal.contains("ChunkFailed"),
+            "the journal of the failed run names no failed unit: {journal}"
+        );
+    }
     assert!(
         complete
             .iter()
@@ -1550,6 +1562,56 @@ fn failed_after_a_part(kind: SourceType) {
         "the failed run rewrote a file of the complete export: {:?}",
         changed(&complete, &after)
     );
+}
+
+/// A source lost for good after the first file of a checkpointed run ends it by the lost connection (exit 2), not as a retry that would duplicate; `--resume` then delivers every row.
+fn source_lost_after_a_file(kind: SourceType) {
+    let mut c = Checkpointed::new(kind, "oc_lost");
+    c.rig = c
+        .rig
+        .export_line("tuning: {max_retries: 1}")
+        .a_failed_run_may_leave(
+            &[
+                Leftover::OrphanPart,
+                Leftover::ChunkCheckpoint,
+                Leftover::FileLog,
+                Leftover::ObservedSchema,
+            ],
+            "a checkpointed run that lost its source keeps what it read for `--resume`",
+        );
+    if c.collection.is_some() {
+        c.rig.replace_export_line("parallel", "parallel: 1");
+    } else {
+        c.rig.replace_export_line("chunk_size", "chunk_size: 20");
+    }
+    let (rig, front) = c.rig.behind_a_forward();
+    let (envs, is_held) = rig.held_at("after_file_write", 2000);
+    let envs = envs.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let live = rig.spawn_mid_run(&envs, is_held);
+    front.cut_replies_after(0);
+    let cut = live.wait_with_output().expect("reap the run");
+    assert_refused(&cut, Refused::by_code("RIVET_SOURCE_CONNECT_FAILED", 2));
+    front.heal();
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+    assert_eq!(
+        parquet_rows(&rig.out_dir()),
+        usize::try_from(ROWS).unwrap(),
+        "every row once after the resume"
+    );
+}
+
+/// The temp files of a run killed while it read are in `TMPDIR` until the next run, which removes them.
+fn temp_files_of_a_killed_run(kind: SourceType) {
+    let c = Checkpointed::new(kind, "oc_spool");
+    let spool = tempfile::tempdir().expect("a spool directory");
+    let env = [("TMPDIR", spool.path().to_str().expect("utf-8"))];
+    let left = || std::fs::read_dir(spool.path()).expect("list").count();
+    c.rig.killed_at_env(&["run"], "after_source_read", &env);
+    assert!(left() > 0, "fixture: the killed run held no temp file");
+    let next = c.rig.run_args_env(&["--resume"], &env);
+    assert!(next.status.success(), "{}", text(&next));
+    assert_eq!(left(), 0, "temp files of the killed run after the next one");
 }
 
 /// A resume that never connected leaves the prefix of the run that failed after its first chunk as it was: the parts, and the failed manifest that names them.
@@ -1777,6 +1839,23 @@ fn resume_force_on(mut rig: Rig) {
                 },
             ),
         ],
+    );
+    let newest = || rig.state_db(&[]).latest_run_id(rig.export_name());
+    let apply = |args: &[&str]| {
+        let out = rig.apply_env(&rig.config_path(), args, &[]);
+        assert!(out.status.success(), "{}", text(&out));
+        newest()
+    };
+    let finished = newest();
+    assert_eq!(
+        apply(&["--resume"]),
+        finished,
+        "a finished export is skipped"
+    );
+    assert_ne!(
+        apply(&["--resume", "--force"]),
+        finished,
+        "`apply --resume --force` skipped a finished export"
     );
 }
 
@@ -5775,6 +5854,16 @@ fn a_forced_resume_keeps_the_marker_until_it_writes(kind: SourceType) {
 /// The operator-contract row `failed_after_a_part` on the source `kind`.
 fn a_run_that_failed_after_a_part_withdraws_the_marker(kind: SourceType) {
     failed_after_a_part(kind);
+}
+
+/// The operator-contract row `source_lost_after_a_file` on the source `kind`.
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause(kind: SourceType) {
+    source_lost_after_a_file(kind);
+}
+
+/// The operator-contract row `temp_files_of_a_killed_run` on the source `kind`.
+fn the_temp_files_of_a_killed_run_go_with_the_next_run(kind: SourceType) {
+    temp_files_of_a_killed_run(kind);
 }
 
 /// The operator-contract row `resume_failed_before_first_write` on the source `kind`.
@@ -10037,6 +10126,78 @@ fn a_run_that_failed_after_a_part_withdraws_the_marker_oracle() {
 fn a_run_that_failed_after_a_part_withdraws_the_marker_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_run_that_failed_after_a_part_withdraws_the_marker(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Mongo)
 }
 
 #[test]
