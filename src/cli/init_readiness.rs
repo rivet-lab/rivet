@@ -36,12 +36,8 @@ fn refused_streams(
     asked
         .iter()
         .filter_map(|export| {
-            let stream = Stream {
-                kept: &sessions,
-                url: Some(source_url),
-                ..Stream::alone(engines, config, export, config_path)
-            };
-            let refused = refuse_a_first_open(stream).err()?;
+            let stream = Stream::alone(engines, config, export, config_path);
+            let refused = refuse_a_first_open(stream.over(&sessions).at(source_url)).err()?;
             Some((export.name.clone(), refused))
         })
         .collect()
@@ -95,6 +91,7 @@ mod tests {
             let head = format!("source: {{ type: {engine}, url_env: U }}\nexports:\n");
             let config = Config::from_yaml(&(head + &exports.concat())).expect("a config");
             let asked = questions(&config.exports);
+            assert!(asked.iter().all(|e| e.table.is_none()));
             asked.into_iter().filter_map(|e| e.tables).collect()
         };
         let batch = export("c", "mode: full");
@@ -145,6 +142,7 @@ mod tests {
         assert!(told.contains("Also refused: b_cdc."), "{told}");
         assert!(told.contains("rivet check -c x/rivet.yaml"), "{told}");
         assert!(!told.contains("sesame"), "{told}");
+        assert!(told.contains("127.0.0.1:1"), "{told}");
         let batch = format!(
             "source: {{ type: mysql, url_env: U }}\nexports:\n  - {{ name: a, table: a, mode: full, \
              format: parquet, {sink} }}\n"

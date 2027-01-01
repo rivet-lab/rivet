@@ -560,7 +560,7 @@ pub(crate) fn init(
     if let Some(notice) = cursor_notice(&decisions, mode_override, scope.table.is_none()) {
         eprintln!("{notice}");
     }
-    let runnable = decisions.needs_cursor.is_empty();
+    let runnable = runs_as_written(format, &decisions);
     eprint!("{}", marked_exports_warning(&decisions));
 
     match output {
@@ -578,7 +578,7 @@ pub(crate) fn init(
             if let Some(notice) = decimal_notice(&decisions) {
                 eprintln!("{notice}");
             }
-            if matches!(format, InitFormat::Yaml) && runnable {
+            if runnable {
                 eprint!(
                     "{}{}",
                     next_steps_block(path, provenance, mode_override, &decisions),
@@ -588,7 +588,7 @@ pub(crate) fn init(
         }
         None => {
             print!("{text}");
-            if matches!(format, InitFormat::Yaml) && runnable {
+            if runnable {
                 eprint!(
                     "{}{}",
                     next_steps_block("rivet.yaml", provenance, mode_override, &decisions),
@@ -598,7 +598,15 @@ pub(crate) fn init(
         }
     }
 
-    Ok((matches!(format, InitFormat::Yaml) && runnable).then_some(text))
+    Ok(runnable.then_some(text))
+}
+
+/// Whether what init wrote is a config with no choice left to the operator, so `rivet run` takes it.
+fn runs_as_written(
+    format: InitFormat,
+    decisions: &yaml_scaffold::decisions::ScaffoldDecisions,
+) -> bool {
+    matches!(format, InitFormat::Yaml) && decisions.needs_cursor.is_empty()
 }
 
 /// Refuse a scaffold that left out every table it found, naming each table with its reason.
@@ -1918,6 +1926,20 @@ mod tests {
             !no_load.contains("rivet load"),
             "no load block, no load step:\n{no_load}"
         );
+    }
+
+    /// A config runs as written unless a cursor is still to be chosen; the discovery artifact is no config.
+    #[test]
+    fn only_a_config_with_no_choice_left_runs_as_written() {
+        let open = ScaffoldDecisions {
+            needs_cursor: vec!["orders".into()],
+            ..Default::default()
+        };
+        let settled = ScaffoldDecisions::default();
+        let asked = |format, decisions| crate::init::runs_as_written(format, decisions);
+        assert!(asked(crate::init::InitFormat::Yaml, &settled));
+        assert!(!asked(crate::init::InitFormat::Yaml, &open));
+        assert!(!asked(crate::init::InitFormat::DiscoveryJson, &settled));
     }
 
     #[test]

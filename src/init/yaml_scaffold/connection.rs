@@ -29,13 +29,15 @@ pub(super) fn config_header_lines(
     ]);
     match posture {
         DialPosture::Declared(tls) => lines.push(tls_line(tls)),
-        DialPosture::LoopbackOnly if seeded!("init-loopback-scaffold-says-no-tls", false, true) => {
-            lines.push(format!(
+        DialPosture::LoopbackOnly => lines.extend(seeded!(
+            "init-loopback-scaffold-says-no-tls",
+            None,
+            Some(format!(
                 "  # no `tls:` here: init reached the source over loopback. A run whose URL names any \
                  other host is refused until this config has {REMOTE_TLS}"
-            ));
-        }
-        DialPosture::LoopbackOnly | DialPosture::Undeclared => {}
+            ))
+        )),
+        DialPosture::Undeclared => {}
     }
     lines.push(String::new());
     lines

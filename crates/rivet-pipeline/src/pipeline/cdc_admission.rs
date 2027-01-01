@@ -50,6 +50,18 @@ impl<'a> Stream<'a> {
         }
     }
 
+    /// This stream, asked about over `kept`.
+    pub fn over(mut self, kept: &'a dyn KeptConnections) -> Self {
+        self.kept = kept;
+        self
+    }
+
+    /// This stream, asked about at `url` in place of the one its config names.
+    pub fn at(mut self, url: &'a str) -> Self {
+        self.url = Some(url);
+        self
+    }
+
     /// The URL its questions are asked at.
     pub(super) fn source_url(&self) -> Result<crate::secret::Secret> {
         match self.url {
