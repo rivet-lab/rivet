@@ -415,7 +415,7 @@ impl MongoStats {
             .rows
             .extend(sized.into_iter().map(|(_, row)| row).take(20));
         answer.notes.push(format!(
-            "the collections of the database {db}; the argument schema names another one"
+            "the collections of the database {db}; pass `schema` to ask about another database"
         ));
         if names.len() > MEASURED_COLLECTIONS {
             answer.notes.push(format!(

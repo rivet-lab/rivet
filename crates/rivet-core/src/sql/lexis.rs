@@ -310,6 +310,60 @@ mod tests {
         assert_eq!([parts[0].name.as_str(), parts[1].name.as_str()], ["s", "t"]);
     }
 
+    /// A secret is hidden wherever a statement spells it, whole or cut at any byte.
+    #[test]
+    fn no_cut_of_a_statement_shows_its_secret() {
+        for (engine, query) in [
+            (
+                Postgres,
+                "ALTER ROLE r WITH LOGIN PASSWORD 'secret' VALID UNTIL 'x'",
+            ),
+            (
+                Postgres,
+                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (password 'secret', user 'u')",
+            ),
+            (
+                Postgres,
+                "COPY t FROM PROGRAM 'curl -u u:secret -H \"Authorization: Bearer secret\" https://h'",
+            ),
+            (
+                Postgres,
+                "SELECT dblink('host=h password=secret', $q$SELECT 'secret'$q$) /* secret */ -- secret",
+            ),
+            (
+                Postgres,
+                "INSERT INTO keys (aws_secret_access_key) VALUES (E'\\'secret')",
+            ),
+            (Mysql, "SET PASSWORD FOR 'u'@'%' = 'secret'"),
+            (
+                Mysql,
+                "ALTER USER u IDENTIFIED WITH caching_sha2_password BY \"secret\" # secret",
+            ),
+            (
+                Mssql,
+                "CREATE LOGIN l WITH PASSWORD = N'secret', CHECK_POLICY = OFF",
+            ),
+            (
+                Mssql,
+                "EXEC sp_addlinkedsrvlogin @rmtpassword = \"secret\" -- secret",
+            ),
+            (
+                Oracle,
+                "ALTER USER u IDENTIFIED BY \"secret\" REPLACE secret",
+            ),
+            (
+                Oracle,
+                "CREATE DATABASE LINK l CONNECT TO u IDENTIFIED BY secret USING q'{secret}'",
+            ),
+        ] {
+            let query = query.replace("secret_access", "s_access");
+            for (cut, _) in query.char_indices().chain([(query.len(), ' ')]) {
+                let shown = without_values(engine, &query[..cut]);
+                assert!(!shown.contains("secr"), "{engine:?} at {cut}: {shown}");
+            }
+        }
+    }
+
     /// No value of a statement is shown, whatever its engine writes a string like, and its names stay.
     #[test]
     fn a_statement_shown_without_values_keeps_its_names() {

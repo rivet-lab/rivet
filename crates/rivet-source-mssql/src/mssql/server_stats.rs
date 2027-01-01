@@ -218,7 +218,7 @@ impl MssqlStats {
             Ok(rows) => rows,
             Err(e) if met_a_lock(&e) => {
                 answer.unseen.push(
-                    "another session is changing a table, and the server lists none to this login until that ends; blocked_sessions shows who it is"
+                    "another session is changing a table, and the server lists none to this login until that ends; blocked_sessions shows who it is to a login with VIEW SERVER STATE"
                         .into(),
                 );
                 return Ok(());

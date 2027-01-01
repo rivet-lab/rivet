@@ -201,7 +201,7 @@ fn tool_of(question: ServerQuestion) -> Tool {
         ),
         ServerQuestion::ActiveSessions => (
             "active_sessions",
-            "Who works on the server now: every session that runs a statement or holds a transaction open, the oldest transaction first. running_s is the time of the running statement, transaction_s how long its transaction has been open, waits_for what it waits for, blocked_by the sessions it waits for. A session 'idle in transaction' runs nothing and still holds its locks; its statement is the last one it ran.",
+            "Who works on the server now: every session that runs a statement or holds a transaction open, the oldest transaction first. running_s is the time of the running statement, transaction_s how long its transaction has been open, waits_for what the server says it is doing or waiting on (a lock, the disk, a timer), blocked_by the sessions it waits for. A session 'idle in transaction' runs nothing and still holds its locks; its statement is the last one it ran.",
         ),
         ServerQuestion::BlockedSessions => (
             "blocked_sessions",
