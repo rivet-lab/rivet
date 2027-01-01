@@ -1135,6 +1135,7 @@ load:
             rivet_type: &crate::types::RivetType::Json,
             arrow_type: None,
             fidelity: TypeFidelity::Exact,
+            declared_json: false,
         });
         assert_ne!(
             resolved.autoload_type, resolved.target_type,
@@ -1173,6 +1174,7 @@ load:
             rivet_type: &crate::types::RivetType::Int64,
             arrow_type: None,
             fidelity: TypeFidelity::Exact,
+            declared_json: false,
         });
         assert_eq!(plain.autoload_type, plain.target_type, "fixture premise");
         let plans =

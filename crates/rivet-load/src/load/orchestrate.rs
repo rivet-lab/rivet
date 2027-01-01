@@ -1337,6 +1337,9 @@ fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
             )
         })
         .and_then(|()| {
+            load::held_types::refuse_held_clash(loader, job.plan, &inputs.specs, &inputs.renames)
+        })
+        .and_then(|()| {
             load::before_write(parts_fit_target(
                 &job.store,
                 job.plan,

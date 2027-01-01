@@ -1266,6 +1266,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
                     rivet_type: &ty,
                     arrow_type: None,
                     fidelity: crate::types::TypeFidelity::Exact,
+                    declared_json: false,
                 },
             )
         })
@@ -2318,4 +2319,54 @@ fn a_column_is_renamed_unless_the_table_is_laid_out_by_it() {
     let sent = statements(&stand);
     assert_eq!(sent, ["ALTER TABLE `p.d.t` RENAME COLUMN `w` TO `x`;"]);
     assert!(control.same_column("Name", "name") && !control.same_column("a", "b"));
+}
+
+/// The columns of the tables that exist, an array by its element, come typed from metadata without a query.
+#[test]
+fn the_type_of_each_held_column_is_read_from_the_metadata() {
+    const VIEW: &str = r#"{"type":"VIEW","schema":{"fields":[{"name":"doc","type":"JSON"}]}}"#;
+    let plain = [
+        ("BOOLEAN", "BOOL"),
+        ("INTEGER", "INT64"),
+        ("FLOAT", "FLOAT64"),
+        ("NUMERIC", "NUMERIC"),
+        ("BIGNUMERIC", "BIGNUMERIC"),
+        ("DATE", "DATE"),
+        ("TIME", "TIME"),
+        ("DATETIME", "DATETIME"),
+        ("TIMESTAMP", "TIMESTAMP"),
+        ("STRING", "STRING"),
+        ("BYTES", "BYTES"),
+        ("JSON", "JSON"),
+    ];
+    let array = |item: &str| {
+        serde_json::json!({"name": format!("{item}s"), "type": "RECORD", "mode": "REPEATED",
+                           "fields": [{"name": "item", "type": item}]})
+    };
+    let mut fields: Vec<_> = plain
+        .iter()
+        .map(|(said, _)| serde_json::json!({"name": said, "type": said}))
+        .collect();
+    fields.extend(["JSON", "STRING"].map(array));
+    fields.push(serde_json::json!({"name": "place", "type": "GEOGRAPHY"}));
+    let table = serde_json::json!({"type": "TABLE", "schema": {"fields": fields}}).to_string();
+    let tables = [("t__changes", &*table.leak()), ("t", VIEW)]
+        .to_vec()
+        .leak();
+    let stand = world(tables, |_| Job::Scalar(0));
+    let names = ["t__changes", "gone", "t"].map(String::from);
+    let held = on(&stand).held_types(&names).unwrap();
+    assert!(held.iter().all(|h| h.table == "t__changes"), "{held:?}");
+    let held: Vec<_> = held
+        .into_iter()
+        .map(|h| (h.column, h.held.to_string()))
+        .collect();
+    let mut want: Vec<_> = plain
+        .map(|(said, ty)| (said.to_string(), ty.to_string()))
+        .into();
+    for item in ["JSON", "STRING"] {
+        want.push((format!("{item}s"), format!("ARRAY<STRUCT<item {item}>>")));
+    }
+    assert_eq!(held, want);
+    assert!(statements(&stand).is_empty());
 }

@@ -301,6 +301,20 @@ pub fn effective_columns(
     merged
 }
 
+/// The types `columns:` declares for one unit of `export`, the recipes of a stream included.
+pub fn declared_types(
+    export: &ExportConfig,
+    all: &[ExportConfig],
+    unit: Option<&str>,
+) -> crate::error::Result<crate::types::ColumnOverrides> {
+    let parsed =
+        crate::types::parse_column_overrides(&effective_columns(export, all), &export.name)?;
+    Ok(crate::types::overrides_for_unit(
+        &parsed,
+        unit.or(export.table.as_deref()),
+    ))
+}
+
 /// Every export some `mode: cdc` export claims as a baseline recipe.
 pub(crate) fn backfill_recipe_names(exports: &[ExportConfig]) -> std::collections::HashSet<String> {
     exports

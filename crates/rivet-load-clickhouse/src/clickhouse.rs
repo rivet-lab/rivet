@@ -564,6 +564,10 @@ impl TargetLoader for ClickhouseLoader {
         })
     }
 
+    fn held_types(&self, _names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        Ok(Vec::new())
+    }
+
     fn row_count(&self, table: &str) -> Result<u64> {
         self.server
             .number(&format!("SELECT count() FROM {}", self.quoted(table)))

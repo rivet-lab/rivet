@@ -94,9 +94,25 @@ impl ExportTarget {
 
     /// Resolve a whole table's worth of columns, one spec per column in order.
     pub fn resolve_table(self, mappings: &[TypeMapping]) -> Vec<TargetColumnSpec> {
+        self.resolve_declared(mappings, &crate::types::ColumnOverrides::new())
+    }
+
+    /// [`Self::resolve_table`] where a column `declared` under `columns:` may ask for the warehouse's own type.
+    pub fn resolve_declared(
+        self,
+        mappings: &[TypeMapping],
+        declared: &crate::types::ColumnOverrides,
+    ) -> Vec<TargetColumnSpec> {
         mappings
             .iter()
-            .map(|m| self.resolve_column(TargetInput::from(m)))
+            .map(|m| {
+                let input = TargetInput::from(m);
+                self.resolve_column(TargetInput {
+                    declared_json: *input.rivet_type == RivetType::Json
+                        && declared.get(&m.column_name) == Some(&RivetType::Json),
+                    ..input
+                })
+            })
             .collect()
     }
 
@@ -138,6 +154,8 @@ pub struct TargetInput<'a> {
     /// The Arrow type, retained for callers; the resolver reads precision from `RivetType::Decimal`.
     pub arrow_type: Option<&'a DataType>,
     pub fidelity: TypeFidelity,
+    /// A JSON column that `columns:` declares `json`: it takes the warehouse's own JSON type, which rounds long numbers, instead of text.
+    pub declared_json: bool,
 }
 
 static TEXT_DELIVERED: RivetType = RivetType::String;
@@ -154,6 +172,7 @@ impl<'a> From<&'a TypeMapping> for TargetInput<'a> {
             rivet_type,
             arrow_type: m.arrow_type.as_ref(),
             fidelity: m.fidelity,
+            declared_json: false,
         }
     }
 }
@@ -234,6 +253,8 @@ pub enum SfType {
     TimestampTz,
     TimestampNtz,
     Text,
+    /// `VARCHAR(134217728)`, the longest text: a bare `TEXT` stops at 16777216 characters.
+    LongText,
     Varchar,
     Integer,
     Binary,
@@ -339,6 +360,58 @@ impl BqType {
     }
 }
 
+/// How a column a table holds differs from the one a load writes, where one column cannot take both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeClash {
+    /// Text on its way into a column of the warehouse's own JSON type.
+    TextIntoJson,
+    /// The warehouse's own JSON type on its way into a text column.
+    JsonIntoText,
+}
+
+impl TargetType {
+    /// A column of repeated values, which `columns:` has no name for.
+    pub fn is_array(&self) -> bool {
+        matches!(
+            self,
+            Self::BigQuery(BqType::Array(_))
+                | Self::Snowflake(SfType::Array)
+                | Self::ClickHouse(ChType::Array(_))
+                | Self::DuckDb(DuckType::List(_))
+                | Self::Iceberg(IceType::List(_))
+        )
+    }
+
+    /// Why a table whose column is of type `held` cannot take rows of this type, or `None` when rivet knows no reason.
+    pub fn clash(&self, held: &TargetType) -> Option<TypeClash> {
+        match (self, held) {
+            (Self::BigQuery(BqType::Array(new)), Self::BigQuery(BqType::Array(old))) => {
+                Self::BigQuery((**new).clone()).clash(&Self::BigQuery((**old).clone()))
+            }
+            (new, old) if new.is_text() && old.is_own_json() => Some(TypeClash::TextIntoJson),
+            (new, old) if new.is_own_json() && old.is_text() => Some(TypeClash::JsonIntoText),
+            _ => None,
+        }
+    }
+
+    /// The warehouse's own JSON type, which may round a long number.
+    fn is_own_json(&self) -> bool {
+        matches!(
+            self,
+            Self::BigQuery(BqType::Json) | Self::Snowflake(SfType::Variant)
+        )
+    }
+
+    /// A text column of a warehouse that also has a JSON type rivet loads.
+    fn is_text(&self) -> bool {
+        matches!(
+            self,
+            Self::BigQuery(BqType::String)
+                | Self::Snowflake(SfType::Text | SfType::LongText | SfType::Varchar)
+        )
+    }
+}
+
 impl From<BqType> for TargetType {
     fn from(t: BqType) -> Self {
         Self::BigQuery(t)
@@ -415,6 +488,7 @@ impl std::fmt::Display for SfType {
             Self::TimestampTz => "TIMESTAMP_TZ",
             Self::TimestampNtz => "TIMESTAMP_NTZ",
             Self::Text => "TEXT",
+            Self::LongText => "VARCHAR(134217728)",
             Self::Varchar => "VARCHAR",
             Self::Integer => "INTEGER",
             Self::Binary => "BINARY",
@@ -661,7 +735,23 @@ mod bigquery {
     const BIGNUMERIC_MAX_INT_DIGITS: i16 = 38;
 
     pub(super) fn resolve(input: &TargetInput<'_>) -> TargetColumnSpec {
+        if input.declared_json {
+            return declared_json().into_spec(input);
+        }
         native(input.rivet_type).into_spec(input)
+    }
+
+    /// The type of a column declared `json` under `columns:`.
+    fn declared_json() -> Resolved<BqType> {
+        Resolved::diverge(
+            BqType::Json,
+            BqType::Bytes,
+            "declared `json`: BigQuery JSON rounds a whole number above 64 bits and a long decimal, \
+             without an error; without the declaration the column lands as STRING, every digit \
+             kept. A plain load reads it as BYTES; PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(col)) \
+             recovers JSON",
+            Some("PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING({col}))"),
+        )
     }
 
     fn native(t: &RivetType) -> Resolved<BqType> {
@@ -724,12 +814,18 @@ mod bigquery {
             ),
             RivetType::String | RivetType::Text | RivetType::Enum => Resolved::ok(BqType::String),
             RivetType::Binary => Resolved::ok(BqType::Bytes),
-            RivetType::Json => Resolved::diverge(
-                BqType::Json,
-                BqType::Bytes,
-                "Parquet JSON logical type autoloads as BYTES in BigQuery; recover native JSON \
-                 with PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(col)) after load",
-                Some("PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING({col}))"),
+            RivetType::Json => seeded!(
+                "bq-json-column-rounds-numbers",
+                declared_json(),
+                Resolved::diverge(
+                    BqType::String,
+                    BqType::Bytes,
+                    "JSON lands as STRING holding the document's text, every digit kept; read a \
+                     field with JSON_VALUE(col, '$.field'), or declare the column `json` under \
+                     `columns:` for a JSON column, which rounds long numbers. A plain load reads it \
+                     as BYTES; SAFE_CONVERT_BYTES_TO_STRING(col) recovers the text",
+                    Some("SAFE_CONVERT_BYTES_TO_STRING({col})"),
+                )
             ),
             RivetType::Uuid => Resolved::warn(
                 BqType::Bytes,
@@ -927,7 +1023,22 @@ mod snowflake {
     const NUMBER_MAX_S: i8 = 37;
 
     pub(super) fn resolve(input: &TargetInput<'_>) -> TargetColumnSpec {
+        if input.declared_json {
+            return declared_json().into_spec(input);
+        }
         native(input.rivet_type).into_spec(input)
+    }
+
+    /// The type of a column declared `json` under `columns:`.
+    fn declared_json() -> Resolved<SfType> {
+        Resolved::diverge(
+            SfType::Variant,
+            SfType::Text,
+            "declared `json`: Snowflake VARIANT rounds a number past 38 digits or in scientific \
+             notation, without an error; without the declaration the column lands as text, every \
+             digit kept. A plain load reads it as TEXT; PARSE_JSON recovers VARIANT",
+            Some(r#"PARSE_JSON("{col}")"#),
+        )
     }
 
     /// The NUMBER a decimal lands in, or why none holds it.
@@ -1019,11 +1130,10 @@ mod snowflake {
                 SfType::Binary,
                 "set BINARY_AS_TEXT=FALSE in the Parquet FILE FORMAT or non-UTF8 bytes fail to load",
             ),
-            RivetType::Json => Resolved::diverge(
-                SfType::Variant,
-                SfType::Text,
-                "JSON autoloads as TEXT; recover native VARIANT with PARSE_JSON after load",
-                Some(r#"PARSE_JSON("{col}")"#),
+            RivetType::Json => seeded!(
+                "snowflake-json-column-rounds-numbers",
+                declared_json(),
+                Resolved::ok(SfType::LongText)
             ),
             RivetType::Uuid => Resolved::diverge(
                 SfType::Text,
@@ -1392,6 +1502,7 @@ mod tests {
             rivet_type: rt,
             arrow_type: None,
             fidelity: TypeFidelity::Exact,
+            declared_json: false,
         }
     }
 
@@ -1628,12 +1739,125 @@ mod tests {
     }
 
     #[test]
-    fn bq_json_native_is_json_autoload_is_bytes() {
-        let s = bq(&RivetType::Json);
-        assert_eq!(s.target_type, "JSON");
-        assert_eq!(s.autoload_type, "BYTES");
-        assert_eq!(s.status, TargetStatus::Warn);
-        assert!(s.cast_sql.unwrap().starts_with("PARSE_JSON"));
+    fn json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared() {
+        use crate::types::{ColumnOverrides, SourceColumn};
+        let json =
+            TypeMapping::from_source(&SourceColumn::simple("doc", "jsonb", true), RivetType::Json);
+        let list = TypeMapping::from_source(
+            &SourceColumn::simple("docs", "_jsonb", true),
+            RivetType::List {
+                inner: Box::new(RivetType::Json),
+            },
+        );
+        let text =
+            TypeMapping::from_source(&SourceColumn::simple("note", "text", true), RivetType::Text);
+        let mappings = [json, list, text];
+        let declares = |column: &str| ColumnOverrides::from([(column.into(), RivetType::Json)]);
+        let landed = |target: ExportTarget, declared: &ColumnOverrides| {
+            let specs = target.resolve_declared(&mappings, declared);
+            specs.iter().map(|s| s.target_type.to_string()).collect()
+        };
+        let (none, doc) = (ColumnOverrides::new(), declares("doc"));
+        let (bytes, item) = ("ARRAY<STRUCT<item STRING>>", "STRING");
+        let long = "VARCHAR(134217728)";
+        for (target, declared, want) in [
+            (ExportTarget::BigQuery, &none, [item, bytes, item]),
+            (ExportTarget::BigQuery, &doc, ["JSON", bytes, item]),
+            (
+                ExportTarget::BigQuery,
+                &declares("other"),
+                [item, bytes, item],
+            ),
+            (
+                ExportTarget::BigQuery,
+                &declares("note"),
+                [item, bytes, item],
+            ),
+            (ExportTarget::Snowflake, &none, [long, "ARRAY", "TEXT"]),
+            (ExportTarget::Snowflake, &doc, ["VARIANT", "ARRAY", "TEXT"]),
+            (
+                ExportTarget::ClickHouse,
+                &none,
+                ["JSON", "Array(Nullable(JSON))", "String"],
+            ),
+            (
+                ExportTarget::ClickHouse,
+                &doc,
+                ["JSON", "Array(Nullable(JSON))", "String"],
+            ),
+            (
+                ExportTarget::Iceberg,
+                &doc,
+                ["string", "list<string>", "string"],
+            ),
+        ] {
+            let got: Vec<String> = landed(target, declared);
+            assert_eq!(got, want, "{target:?} {declared:?}");
+        }
+        for (target, text) in [
+            (ExportTarget::BigQuery, item),
+            (ExportTarget::Snowflake, long),
+        ] {
+            let specs = target.resolve_table(&mappings);
+            assert_eq!(specs[0].target_type, text);
+            let native = target.resolve_declared(&mappings, &doc).remove(0);
+            assert_eq!(native.status, TargetStatus::Warn);
+            assert!(native.note.unwrap().contains("rounds"));
+            assert!(native.cast_sql.unwrap().starts_with("PARSE_JSON("));
+        }
+        let sent = bq(&RivetType::Json);
+        assert_eq!(sent.autoload_type, "BYTES");
+        assert_eq!(
+            sent.cast_sql.as_deref(),
+            Some("SAFE_CONVERT_BYTES_TO_STRING(c)")
+        );
+        let kept = sf(&RivetType::Json);
+        assert_eq!((kept.status, kept.cast_sql), (TargetStatus::Ok, None));
+    }
+
+    /// Text and the warehouse's own JSON clash in both directions, inside an array too, and nothing else does.
+    #[test]
+    fn a_target_type_clashes_with_a_held_column_of_the_other_json_form() {
+        use crate::types::target::IceType;
+        use crate::types::target::TypeClash::{JsonIntoText, TextIntoJson};
+        let array = |t: BqType| BqType::Array(Box::new(t));
+        let bq = |new: BqType, old: BqType| TargetType::from(new).clash(&old.into());
+        let sf = |new: SfType, old: SfType| TargetType::from(new).clash(&old.into());
+        assert_eq!(bq(BqType::String, BqType::Json), Some(TextIntoJson));
+        assert_eq!(bq(BqType::Json, BqType::String), Some(JsonIntoText));
+        let (texts, docs) = (array(BqType::String), array(BqType::Json));
+        assert_eq!(bq(texts.clone(), docs.clone()), Some(TextIntoJson));
+        assert_eq!(bq(docs.clone(), texts.clone()), Some(JsonIntoText));
+        for (new, old) in [
+            (BqType::String, BqType::String),
+            (BqType::Json, BqType::Json),
+            (texts.clone(), texts),
+            (docs.clone(), docs),
+            (BqType::Int64, BqType::Json),
+            (BqType::String, BqType::Int64),
+        ] {
+            assert_eq!(bq(new, old), None);
+        }
+        for text in [SfType::Text, SfType::LongText, SfType::Varchar] {
+            assert_eq!(sf(text.clone(), SfType::Variant), Some(TextIntoJson));
+            assert_eq!(sf(SfType::Variant, text), Some(JsonIntoText));
+        }
+        assert_eq!(sf(SfType::LongText, SfType::Text), None);
+        assert_eq!(sf(SfType::Array, SfType::Variant), None);
+        let json: TargetType = ChType::Json.into();
+        assert_eq!(json.clash(&ChType::String.into()), None);
+        for (ty, is_array) in [
+            (TargetType::from(array(BqType::Json)), true),
+            (SfType::Array.into(), true),
+            (ChType::Array(Box::new(ChType::String)).into(), true),
+            (DuckType::List(Box::new(DuckType::Json)).into(), true),
+            (IceType::List(Box::new(IceType::String)).into(), true),
+            (BqType::Json.into(), false),
+            (SfType::Variant.into(), false),
+            (TargetType::Unmapped, false),
+        ] {
+            assert_eq!(ty.is_array(), is_array, "{ty}");
+        }
     }
 
     #[test]
@@ -1809,7 +2033,7 @@ mod tests {
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].column_name, "a");
         assert_eq!(specs[1].column_name, "b");
-        assert_eq!(specs[1].target_type, "JSON");
+        assert_eq!(specs[1].target_type, "STRING");
     }
 
     #[test]
@@ -1832,7 +2056,7 @@ mod tests {
             bq(&RivetType::Json)
                 .cast_sql
                 .unwrap()
-                .contains("PARSE_JSON")
+                .contains("SAFE_CONVERT_BYTES_TO_STRING")
         );
         let naive = RivetType::Timestamp {
             unit: crate::types::TimeUnit::Microsecond,
@@ -2351,7 +2575,7 @@ mod tests {
         let sql = ExportTarget::BigQuery
             .recovery_sql(&specs, "payments")
             .expect("BigQuery has a recovery SQL");
-        assert!(sql.contains("PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(attrs)) AS attrs"));
+        assert!(sql.contains("  SAFE_CONVERT_BYTES_TO_STRING(attrs) AS attrs"));
         assert!(
             !sql.contains("AS uid"),
             "uuid lands as the BYTES it autoloads as: no cast"
@@ -2425,7 +2649,7 @@ mod tests {
         }
         assert!(body.contains("  id,") && !body.contains("AS id"));
         assert!(body.contains("  amount,") && !body.contains("AS amount"));
-        assert!(body.contains("PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(attrs)) AS attrs"));
+        assert!(body.contains("  SAFE_CONVERT_BYTES_TO_STRING(attrs) AS attrs"));
         assert!(
             !body.contains("AS uid"),
             "uuid is BYTES on both sides: passthrough"
@@ -2475,10 +2699,6 @@ mod tests {
 
     #[test]
     fn snowflake_autoload_degradations_and_native_casts() {
-        let j = sf(&RivetType::Json);
-        assert_eq!(j.target_type, "VARIANT");
-        assert_eq!(j.autoload_type, "TEXT");
-        assert!(j.cast_sql.unwrap().starts_with("PARSE_JSON"));
         let u = sf(&RivetType::Uuid);
         assert_eq!(u.target_type, "TEXT");
         assert_eq!(u.autoload_type, "BINARY");
@@ -2532,7 +2752,7 @@ mod tests {
         let specs = ExportTarget::Snowflake.resolve_table(&mappings);
         let sql = ExportTarget::Snowflake.recovery_sql(&specs, "t").unwrap();
         assert!(sql.contains("\"id\" AS id"));
-        assert!(sql.contains("PARSE_JSON(\"attrs\") AS attrs"));
+        assert!(sql.contains("\"attrs\" AS attrs"));
         assert!(sql.contains("HEX_ENCODE(\"uid\")"));
         assert!(sql.contains("TO_TIMESTAMP_NTZ(\"created_at\", 6) AS created_at"));
         assert!(sql.contains("BINARY_AS_TEXT=FALSE"));

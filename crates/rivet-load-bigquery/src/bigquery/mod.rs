@@ -31,8 +31,8 @@ use row_policies::{any_policy, build_hold_sql};
 use shape::{
     TableProps, TableShape, changelog_options_sql, changelog_partition, check_cluster_columns,
     classify_drift, clustering_patch, creation_options, keeps_own_clustering, options_drift,
-    parse_columns, parse_table_props, parse_table_shape, rebuild_policy_refusal, shape_conflict,
-    staging_options, table_clustering, table_props_options, unwanted_expiry,
+    parse_columns, parse_held_types, parse_table_props, parse_table_shape, rebuild_policy_refusal,
+    shape_conflict, staging_options, table_clustering, table_props_options, unwanted_expiry,
 };
 
 /// Maximum clustering columns BigQuery allows.
@@ -324,6 +324,15 @@ impl TargetLoader for BigQueryLoader {
             api.run_query_scalar(&total, &labels)?,
             api.run_query_scalar(&matched, &labels)?,
         ))
+    }
+
+    fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        let mut held = Vec::new();
+        for name in names {
+            let meta = self.api()?.table_metadata(&self.dataset, name)?;
+            held.extend(meta.iter().flat_map(|m| parse_held_types(name, m)));
+        }
+        Ok(held)
     }
 
     fn row_count(&self, table: &str) -> Result<u64> {

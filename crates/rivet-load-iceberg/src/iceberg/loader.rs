@@ -348,6 +348,10 @@ impl TargetLoader for IcebergLoader {
         no_sql("compare its columns")
     }
 
+    fn held_types(&self, _names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        Ok(Vec::new())
+    }
+
     fn row_count(&self, _table: &str) -> Result<u64> {
         let Some(held) = self.place()?.open()? else {
             return Ok(0);
