@@ -5774,6 +5774,143 @@ fn mixed_id_stream_delivers_every_document(pk_clause: &str) {
     );
 }
 
+/// A collection that holds both end keys of the BSON order holds every type between them: each document keeps its row, and a delete of one leaves the other.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_keyed_mongo_cdc_stream_between_the_end_keys_delivers_every_document() {
+    use mongodb::bson::Bson;
+    require_mongo_cdc_into_clickhouse();
+    let mdb = unique_name("chmcdc_idends");
+    let m = MongoTest::connect(mongo_rs_port(), &mdb);
+    m.drop_collection("t");
+    m.append_one("t", Bson::MinKey, "first");
+    m.append_one("t", 7i32, "int-7");
+    m.append_one("t", "7", "str-7");
+    m.append_one("t", Bson::MaxKey, "last");
+    let db = Db::new("rivet_chtest");
+    let rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, PK_DEFAULT).cdc("initial: snapshot");
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+    m.delete_bson_id("t", Bson::Int32(7));
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(clickhouse_live_values(&db), ["first", "last", "str-7"]);
+    for id in [Bson::MinKey, Bson::MaxKey, Bson::String("7".into())] {
+        m.delete_bson_id("t", id);
+    }
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(clickhouse_live_values(&db), Vec::<String>::new());
+}
+
+/// A document replaced with its `_id` written another way, int 1 as double 1.0, is one document: the old text leaves the view, and a later update and delete reach the row.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_mongo_id_written_another_way_leaves_no_second_row() {
+    use mongodb::bson::{Bson, doc};
+    require_mongo_cdc_into_clickhouse();
+    for mixed in [false, true] {
+        let mdb = unique_name("chmcdc_idspell");
+        let m = MongoTest::connect(mongo_rs_port(), &mdb);
+        m.drop_collection("t");
+        m.append_one("t", 1i32, "int-1");
+        m.append_one("t", 2i32, "int-2");
+        if mixed {
+            m.append_one("t", "1", "str-1");
+        }
+        let db = Db::new("rivet_chtest");
+        let rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, PK_DEFAULT).cdc("initial: snapshot");
+        let same = |step: &str| {
+            rig.run_ok();
+            load(&rig);
+            let (seen, want) = (clickhouse_live_values(&db), m.string_values("t", "v"));
+            assert_eq!(seen, want, "{step}, mixed: {mixed}");
+        };
+        same("baseline");
+        m.replace_bson_id("t", Bson::Int32(1), doc! { "_id": 1.0, "v": "double-1" });
+        same("replaced");
+        m.upsert_set("t", 1, "v", "double-1-set");
+        m.replace_bson_id("t", Bson::Int32(2), doc! { "_id": 2.0, "v": "double-2" });
+        m.upsert_set("t", 2, "v", "double-2-set");
+        same("updated");
+        m.delete_bson_id("t", Bson::Int32(1));
+        same("deleted");
+    }
+}
+
+/// A collection that loses one `_id` type, then every document, and is filled again loads each time under one recorded `_id` type.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_mixed_mongo_collection_that_narrows_keeps_its_id_label_and_loads() {
+    use mongodb::bson::Bson;
+    require_mongo_cdc_into_clickhouse();
+    let mdb = unique_name("chmcdc_idnarrow");
+    let m = MongoTest::connect(mongo_rs_port(), &mdb);
+    m.drop_collection("t");
+    m.append_one("t", 1i32, "int-1");
+    m.append_one("t", "1", "str-1");
+    let db = Db::new("rivet_chtest");
+    let rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, PK_DEFAULT).cdc("initial: snapshot");
+    let recorded = || {
+        rig.state_count("SELECT COUNT(DISTINCT columns_json) FROM load_spec_version WHERE export_name = '{export}'")
+    };
+    let same = |step: &str| {
+        rig.run_ok();
+        load(&rig);
+        let (seen, want) = (clickhouse_live_values(&db), m.string_values("t", "v"));
+        assert_eq!(seen, want, "{step}");
+        assert_eq!(recorded(), 1, "{step}: the recorded columns changed");
+    };
+    same("baseline");
+    m.delete_bson_id("t", Bson::String("1".into()));
+    same("one type left");
+    m.delete_bson_id("t", Bson::Int32(1));
+    same("empty");
+    m.append_one("t", 1i32, "int-1-again");
+    same("filled again");
+}
+
+/// Runs made under `pk: none` delivered an int and a string `_id` untold, the string gone since: a load keyed on `_id` over them is refused, and so is the next run, until the stream is re-baselined.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_mongo_stream_keyed_after_unkeyed_runs_is_refused_and_walked_out() {
+    use mongodb::bson::Bson;
+    require_mongo_cdc_into_clickhouse();
+    let mdb = unique_name("chmcdc_idlate");
+    let m = MongoTest::connect(mongo_rs_port(), &mdb);
+    m.drop_collection("t");
+    m.append_one("t", 1i32, "int-1");
+    let db = Db::new("rivet_chtest");
+    let mut rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, ", pk: none").cdc("initial: snapshot");
+    rig.run_ok();
+    m.append_one("t", "9", "str-9");
+    m.delete_bson_id("t", Bson::String("9".into()));
+    rig.run_ok();
+    let keyed = load_line(CLICKHOUSE_HTTP_URL.get(), &db, "").replace("pk: [id]", "pk: [_id]");
+    rig.replace_top_line("load:", &keyed);
+    for _ in 0..2 {
+        let out = load_raw(&rig);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(5), "{said}");
+        assert!(
+            said.contains("RIVET_LOAD_TARGET_OBJECT_CONFLICT")
+                && said.contains("keeps one row per `_id`"),
+            "{said}"
+        );
+        assert_refused(&rig.run(), MIXED_IDS);
+    }
+    clickhouse_drop(&format!("{}.t", db.0));
+    clickhouse_drop(&format!("{}.t__changes", db.0));
+    let _ = std::fs::remove_file(rig.checkpoint());
+    let emptied = unique_name("chmcdc");
+    rig.rebuilt(|rig| rig.dest_gcs(BUCKET, &emptied, FAKE_GCS_ENDPOINT));
+    m.append_one("t", "1", "str-1");
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+}
+
 /// A stream whose baseline held one `_id` type is refused once the collection holds two, also with its tables dropped; `mode: full` delivers it, and a fresh baseline over both types makes the view serve the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]

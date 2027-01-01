@@ -643,11 +643,11 @@ def mongo_id_type(v: object) -> str:
     """The BSON type of one `_id` as rivet's `_id_type` column names it: MongoDB's `$type` alias, one name for every number."""
     import uuid
 
-    from bson import Binary, Decimal128, ObjectId, Regex, Timestamp
+    from bson import Binary, Decimal128, MaxKey, MinKey, ObjectId, Regex, Timestamp
     from bson.datetime_ms import DatetimeMS
 
     named = ((bool, "bool"), ((int, float, Decimal128), "number"), (str, "string"), (dict, "object"), ((bytes, Binary, uuid.UUID), "binData"),
-             (ObjectId, "objectId"), ((dt.datetime, DatetimeMS), "date"), (Timestamp, "timestamp"), (Regex, "regex"), (type(None), "null"))
+             (ObjectId, "objectId"), ((dt.datetime, DatetimeMS), "date"), (Timestamp, "timestamp"), (Regex, "regex"), (type(None), "null"), (MinKey, "minKey"), (MaxKey, "maxKey"))
     return next((name for kind, name in named if isinstance(v, kind)), "other")
 
 

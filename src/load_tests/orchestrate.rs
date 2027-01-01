@@ -1784,12 +1784,26 @@ mod load_ledger_tests {
         assert_eq!(wrong, Vec::<String>::new());
     }
 
-    /// Record `key` as the source key run `run` of `plan` read under.
+    /// A text column `name` of the source type `native` as a run records it.
+    fn recorded(name: &str, native: &str) -> crate::state::LoadSpecColumn {
+        crate::state::LoadSpecColumn {
+            finer_than_microsecond: false,
+            name: name.into(),
+            source_type: native.into(),
+            rivet_type: crate::types::RivetType::String,
+            fidelity: crate::types::TypeFidelity::Exact,
+            nullable: false,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// Record `key` as the source key run `run` of `plan` read under, of a table with the columns `id`, `code` and `tag`.
     fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
         let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());
+        let columns = ["id", "code", "tag"].map(|name| recorded(name, "text"));
         state
             .load_specs()
-            .record_load_spec(&plan.export_name, None, "", &[], key.as_deref(), run)
+            .record_load_spec(&plan.export_name, None, "", &columns, key.as_deref(), run)
             .unwrap();
     }
 
@@ -2041,16 +2055,11 @@ mod load_ledger_tests {
     /// A key written in the config changes too once the rows carry the type of one of its columns: the load and the merge stop.
     #[test]
     fn a_written_key_that_gains_the_type_of_its_column_is_a_changed_key() {
-        let column = |name: &str, native: &str| crate::state::LoadSpecColumn {
-            finer_than_microsecond: false,
-            name: name.into(),
-            source_type: native.into(),
-            rivet_type: crate::types::RivetType::String,
-            fidelity: crate::types::TypeFidelity::Exact,
-            nullable: false,
-            warnings: Vec::new(),
-        };
-        let (id, id_type) = (column("_id", "mixed"), column("_id_type", "type of _id"));
+        let id = recorded("_id", "number");
+        let typed = [
+            recorded("_id", "mixed"),
+            recorded("_id_type", "type of _id"),
+        ];
         let dir = tempfile::tempdir().unwrap();
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = plan_of(
@@ -2078,7 +2087,7 @@ mod load_ledger_tests {
         ran("r-0", std::slice::from_ref(&id));
         assert_eq!(merge(&plan), None);
         stage_ended(&dir, "r-1", "cdc", 1, None);
-        ran("r-1", &[id, id_type]);
+        ran("r-1", &typed);
         plan.pk = vec!["_id".into(), "_id_type".into()];
         let merged = merge(&plan).expect("another key");
         assert!(
@@ -2095,6 +2104,83 @@ mod load_ledger_tests {
             said.contains("changed from (_id) to (_id, _id_type)"),
             "{said}"
         );
+    }
+
+    /// A new baseline cannot flag the rows of a base that has no column of the new key: the load stops before it writes, and again on the next cycle.
+    #[test]
+    fn a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = load::plan::LoadPlan {
+            deleted_flag: true,
+            ..rekeyed(load::plan::CdcLayout::BaseAndBuffer)(&dir)
+        };
+        let ran = |run: &str, key: &[&str]| {
+            let columns: Vec<_> = key.iter().map(|name| recorded(name, "text")).collect();
+            let key: Vec<_> = key.iter().map(ToString::to_string).collect();
+            let (export, specs) = (&plan.export_name, state.load_specs());
+            specs
+                .record_load_spec(export, None, "", &columns, Some(&key), run)
+                .unwrap();
+        };
+        delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
+        ran("r-0", &["id"]);
+        stage_ended(&dir, "r-1", "full", 1, None);
+        ran("r-1", &["id", "code"]);
+        for load_id in ["L1", "L2"] {
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("rekeyed", load::ObjectKind::Table)
+                .with_kind("rekeyed__changes", load::ObjectKind::Table)
+                .holding("rekeyed", 3);
+            let seen = cdc_base_cycle(&dir, &state, &plan, load_id, fake);
+            let coded = Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")));
+            assert_eq!(seen.exit, coded, "{load_id}: {seen:?}");
+            assert!(seen.writes.is_empty(), "{load_id}: {seen:?}");
+        }
+    }
+
+    /// Rows delivered while no load was keyed hold `_id` values of many types untold: a load keyed on it stops for waiting and for loaded ones, and goes on under `pk: none`, over empty tables and beside the column that tells them apart.
+    #[test]
+    fn a_load_keyed_on_a_column_of_many_types_is_stopped() {
+        use load::plan::KeyColumns::{self, Auto, Columns};
+        let (many, one) = (recorded("_id", "mixed"), recorded("_id", "string"));
+        let typed = vec![many.clone(), recorded("_id_type", "type of _id")];
+        let stopped = |pk: KeyColumns, loaded: &[_], waiting: &[_], rows: u64| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut plan = rekeyed(load::plan::CdcLayout::LogAndView)(&dir);
+            plan.load.pk = pk;
+            let ran = |run: &str, columns: &[crate::state::LoadSpecColumn]| {
+                let key = Some(&["_id".to_string()][..]);
+                let (export, specs) = (&plan.export_name, state.load_specs());
+                specs
+                    .record_load_spec(export, None, "", columns, key, run)
+                    .unwrap();
+            };
+            delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
+            ran("r-0", loaded);
+            stage_ended(&dir, "r-1", "cdc", 1, None);
+            ran("r-1", waiting);
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("rekeyed", load::ObjectKind::View)
+                .with_kind("rekeyed__changes", load::ObjectKind::Table)
+                .holding("rekeyed__changes", rows);
+            let seen = cycle(&dir, &state, &plan, "L1", fake);
+            let said =
+                "keeps one row per `_id`, and the rows to merge were delivered while no load";
+            let told = seen.refusal.is_some_and(|r| r.contains(said));
+            assert!(!told || seen.writes.is_empty() && seen.exit.is_some_and(|e| e.0 == 5));
+            told
+        };
+        let (many, one) = (vec![many], vec![one]);
+        let written = || Columns(vec!["_id".into()]);
+        assert!(stopped(written(), &one, &many, 3), "waiting");
+        assert!(stopped(Auto, &one, &many, 3), "waiting, a recorded key");
+        assert!(stopped(written(), &many, &one, 3), "loaded");
+        assert!(!stopped(written(), &many, &one, 0), "loaded and emptied");
+        assert!(!stopped(KeyColumns::None, &many, &many, 3), "no key");
+        assert!(!stopped(written(), &typed, &typed, 3), "told apart");
+        assert!(!stopped(written(), &one, &one, 3), "one type");
     }
 
     /// The first pass or baseline that delivers the table again, a table that is there, and earlier runs still staged beside the new one are all loaded.

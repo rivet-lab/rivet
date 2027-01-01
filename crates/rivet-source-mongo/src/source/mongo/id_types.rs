@@ -8,23 +8,45 @@ use mongodb::bson::{Bson, Document, doc};
 use crate::error::Result;
 use crate::source::cdc::Position;
 use crate::source::mongo::{MongoSession, id_bracket};
-use crate::types::TypeFidelity;
+use crate::types::{RivetType, TypeFidelity, TypeMapping};
 
 /// The checkpoint key holding the seen `_id` brackets per collection.
 pub(crate) const CHECKPOINT_KEY: &str = "idt";
 
-/// The bracket recorded for an `_id` type no keyset bracket covers.
-const UNPLACED: u8 = u8::MAX;
+/// The checkpoint key holding the `_id` brackets a stream delivered of collections no load merged by `_id`.
+const UNKEYED_KEY: &str = "idu";
 
-/// The `_id` brackets seen per collection; numeric types share one bracket.
+/// The brackets of the two values every other `_id` sorts between, and of a type that has no other bracket.
+const MIN_KEY: u8 = 11;
+const MAX_KEY: u8 = 12;
+const UNPLACED: u8 = 13;
+
+/// What an older rivet recorded for an `_id` without a keyset bracket, `minKey` and `maxKey` alike: it names no type.
+const UNNAMED: u8 = u8::MAX;
+
+/// The `_id` brackets of each collection; numeric types share one bracket.
+type Brackets = BTreeMap<String, BTreeSet<u8>>;
+
+/// The `_id` brackets a stream delivered per collection: of those a load merges by `_id`, and of the others.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct IdTypes(BTreeMap<String, BTreeSet<u8>>);
+pub struct IdTypes {
+    keyed: Brackets,
+    unkeyed: Brackets,
+}
+
+/// The place of one `_id` value in the order of BSON types.
+fn place_of(id: &Bson) -> u8 {
+    #[expect(clippy::wildcard_enum_match_arm)]
+    match id {
+        Bson::MinKey => MIN_KEY,
+        Bson::MaxKey => seeded!("mongo-id-ends-read-as-one-type", MIN_KEY, MAX_KEY),
+        other => id_bracket(other).unwrap_or(UNPLACED),
+    }
+}
 
 /// The bracket of one `_id` value.
 fn bracket_of(id: &Bson) -> u8 {
-    id_bracket(id)
-        .map(|b| seeded!("mongo-id-types-mixed-under-a-keyed-view", 0, b))
-        .unwrap_or(UNPLACED)
+    seeded!("mongo-id-types-mixed-under-a-keyed-view", 0, place_of(id))
 }
 
 /// The `rivet.native_type` and fidelity of the flat `_id` column of a collection whose lowest and highest `_id` are `lo` and `hi`.
@@ -32,15 +54,21 @@ pub(super) fn flat_id_label(lo: &Bson, hi: &Bson) -> (&'static str, TypeFidelity
     if seeded!("mongo-flat-id-label-fixed-objectid", true, false) {
         return ("objectid", TypeFidelity::Exact);
     }
-    match (id_bracket(lo), id_bracket(hi)) {
-        (Some(6), Some(6)) => ("objectid", TypeFidelity::Exact),
-        (a, b) if a == b => (
-            bracket_name(a.unwrap_or(UNPLACED)),
-            TypeFidelity::LogicalString,
-        ),
-        _ => ("mixed", TypeFidelity::LogicalString),
+    label_of(&BTreeSet::from([lo, hi].map(place_of)))
+}
+
+/// The `rivet.native_type` and fidelity of a flat `_id` column over values of the types `brackets` names.
+fn label_of(brackets: &BTreeSet<u8>) -> (&'static str, TypeFidelity) {
+    match brackets.first() {
+        Some(6) if brackets.len() == 1 => ("objectid", TypeFidelity::Exact),
+        Some(one) if brackets.len() == 1 => (bracket_name(*one), TypeFidelity::LogicalString),
+        Some(_) | None => MIXED_LABEL,
     }
 }
+
+/// The label of a flat `_id` column over values of more than one type.
+pub(super) const MIXED_LABEL: (&str, TypeFidelity) =
+    (crate::types::KEY_OF_MANY_TYPES, TypeFidelity::LogicalString);
 
 /// The column that carries the BSON type of each `_id` of a collection that holds more than one.
 pub(super) const ID_TYPE: &str = "_id_type";
@@ -80,7 +108,7 @@ fn typed_select(collection: &str) -> String {
 
 /// The value of [`ID_TYPE`] for `id`: the `$type` alias of its BSON type, numbers under one.
 pub(super) fn type_alias(id: Option<&Bson>) -> &'static str {
-    match id.and_then(id_bracket).unwrap_or(UNPLACED) {
+    match id.map_or(UNPLACED, place_of) {
         0 => "number",
         3 => "object",
         other => bracket_name(other),
@@ -101,6 +129,8 @@ fn bracket_name(bracket: u8) -> &'static str {
         8 => "date",
         9 => "timestamp",
         10 => "regex",
+        MIN_KEY => "minKey",
+        MAX_KEY => "maxKey",
         _ => "other",
     }
 }
@@ -108,47 +138,27 @@ fn bracket_name(bracket: u8) -> &'static str {
 impl IdTypes {
     /// The set a checkpoint holds; a checkpoint without the key (or an unreadable one) holds none.
     pub fn from_checkpoint(v: &serde_json::Value) -> Self {
-        let Some(map) = v.get(CHECKPOINT_KEY).and_then(serde_json::Value::as_object) else {
-            return Self::default();
-        };
-        Self(
-            map.iter()
-                .map(|(coll, list)| {
-                    let brackets = list
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(serde_json::Value::as_u64)
-                        .filter_map(|b| u8::try_from(b).ok())
-                        .collect();
-                    (coll.clone(), brackets)
-                })
-                .collect(),
-        )
+        Self {
+            keyed: recorded_under(v, CHECKPOINT_KEY),
+            unkeyed: recorded_under(v, UNKEYED_KEY),
+        }
     }
 
-    /// `v` with this set under the checkpoint key; an empty set leaves `v` byte-identical.
+    /// `v` with this set under its checkpoint keys; an empty set leaves `v` byte-identical.
     pub(crate) fn stamp_checkpoint(&self, mut v: serde_json::Value) -> serde_json::Value {
-        if self.0.is_empty() {
-            return v;
-        }
-        if let Some(obj) = v.as_object_mut() {
-            obj.insert(
-                CHECKPOINT_KEY.to_string(),
-                serde_json::json!(
-                    self.0
-                        .iter()
-                        .map(|(coll, set)| (coll.clone(), set.iter().collect::<Vec<_>>()))
-                        .collect::<BTreeMap<_, _>>()
-                ),
-            );
+        for (key, brackets) in [(CHECKPOINT_KEY, &self.keyed), (UNKEYED_KEY, &self.unkeyed)] {
+            if !brackets.is_empty()
+                && let Some(obj) = v.as_object_mut()
+            {
+                obj.insert(key.to_string(), serde_json::json!(brackets));
+            }
         }
         v
     }
 
     /// Whether the rows of `collection` carry the type of each `_id`: a stream records more than one type only for such a collection.
     pub fn is_typed(&self, collection: &str) -> bool {
-        self.0.get(collection).is_some_and(|set| set.len() > 1)
+        self.keyed.get(collection).is_some_and(|set| set.len() > 1)
     }
 
     /// The `SELECT` that reads a typed `table` as `select` does and with the type of each `_id`; `None` for one that is not typed.
@@ -158,6 +168,36 @@ impl IdTypes {
             .map(|read| typed_select(read.collection))
     }
 
+    /// Name the flat `_id` of `mappings`, the columns of `collection`, by every type the stream delivered of it so far.
+    pub(super) fn label(&self, collection: &str, mappings: &mut [TypeMapping]) {
+        let recorded = [&self.keyed, &self.unkeyed].map(|of| of.get(collection));
+        let seen: BTreeSet<u8> = recorded.into_iter().flatten().flatten().copied().collect();
+        let flat = mappings
+            .iter_mut()
+            .find(|m| m.column_name == "_id" && m.rivet_type == RivetType::String);
+        if let Some(id) = flat.filter(|_| !seen.is_empty())
+            && seeded!("mongo-id-labelled-by-what-is-left", false, true)
+        {
+            let (native, fidelity) = label_of(&seen);
+            id.source_native_type = native.to_string();
+            id.fidelity = fidelity;
+        }
+    }
+
+    /// Record the brackets of `ids` of a `collection` no load merges by `_id`; they join a typed one's.
+    fn note(&mut self, collection: &str, ids: &[&Bson]) {
+        let of = match self.is_typed(collection) {
+            true => &mut self.keyed,
+            false => &mut self.unkeyed,
+        };
+        if !ids.is_empty() {
+            let brackets = ids.iter().map(|id| bracket_of(id));
+            of.entry(collection.to_string())
+                .or_default()
+                .extend(brackets);
+        }
+    }
+
     /// Add `id`'s bracket to `collection` unless that mixes a collection whose rows carry no type, which refuses.
     pub fn admit(&mut self, collection: &str, id: &Bson) -> Result<()> {
         self.take(collection, &[id], false)
@@ -165,23 +205,47 @@ impl IdTypes {
 
     /// Add the brackets of `ids` to `collection`; a second one is refused unless the collection is typed or read `anew`.
     fn take(&mut self, collection: &str, ids: &[&Bson], anew: bool) -> Result<()> {
-        let mut set = self.0.get(collection).cloned().unwrap_or_default();
+        let mut set = self.keyed.get(collection).cloned().unwrap_or_default();
+        if !anew {
+            set.extend(self.unkeyed.get(collection).into_iter().flatten());
+        }
         set.extend(ids.iter().map(|id| bracket_of(id)));
         if set.len() > 1 && !anew && !self.is_typed(collection) {
             return Err(mixed_refusal(collection, &set));
         }
-        self.0.insert(collection.to_string(), set);
+        self.unkeyed.remove(collection);
+        self.keyed.insert(collection.to_string(), set);
         Ok(())
     }
 
     /// The brackets seen for `collection`, for tests.
     #[cfg(test)]
     pub fn brackets(&self, collection: &str) -> Vec<u8> {
-        self.0
+        self.keyed
             .get(collection)
             .map(|s| s.iter().copied().collect())
             .unwrap_or_default()
     }
+}
+
+/// The brackets the checkpoint `v` records under `key`.
+fn recorded_under(v: &serde_json::Value, key: &str) -> Brackets {
+    let recorded = v.get(key).and_then(serde_json::Value::as_object);
+    recorded
+        .into_iter()
+        .flatten()
+        .map(|(collection, list)| {
+            let brackets = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_u64)
+                .filter_map(|b| u8::try_from(b).ok())
+                .filter(|b| *b != UNNAMED)
+                .collect();
+            (collection.clone(), brackets)
+        })
+        .collect()
 }
 
 /// The refusal of a second `_id` type in a keyed collection whose rows carry no type.
@@ -213,6 +277,7 @@ pub(crate) fn without_types(checkpoint: &serde_json::Value) -> serde_json::Value
     let mut bare = checkpoint.clone();
     if let Some(fields) = bare.as_object_mut() {
         fields.remove(CHECKPOINT_KEY);
+        fields.remove(UNKEYED_KEY);
     }
     bare
 }
@@ -277,7 +342,7 @@ pub fn persisted(checkpoint: Option<&std::path::Path>) -> Result<IdTypes> {
     })
 }
 
-/// Admit one change's `_id` into `types` when its collection is keyed; other collections and keyless events pass.
+/// Admit one change's `_id` into `types`: one of a keyed collection may be refused, one of another is recorded.
 pub(crate) fn admit_change(
     types: &mut IdTypes,
     keyed: &[String],
@@ -286,6 +351,10 @@ pub(crate) fn admit_change(
 ) -> Result<()> {
     match (collection, document_key.and_then(|k| k.get("_id"))) {
         (Some(coll), Some(id)) if keyed.iter().any(|k| k == coll) => types.admit(coll, id),
+        (Some(coll), Some(id)) => {
+            types.note(coll, &[id]);
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -322,6 +391,25 @@ pub(crate) fn guard_keyed(
     Ok(known)
 }
 
+/// `known` with the types each of `tables` outside the `keyed` ones holds, read through `span_of`; one that cannot be read adds none.
+pub(crate) fn note_unkeyed(
+    mut known: IdTypes,
+    tables: &[String],
+    keyed: &[String],
+    mut span_of: impl FnMut(&str) -> Result<Option<(Document, Document)>>,
+) -> IdTypes {
+    for collection in tables.iter().filter(|t| !keyed.contains(t)) {
+        match span_of(collection) {
+            Ok(span) => known.note(collection, &ends(span.as_ref())),
+            Err(e) => log::warn!(target: "rivet::source::mongo::id_types",
+                "mongodb cdc: could not read the `_id` range of `{collection}` to record its \
+                 `_id` types ({e:#}); those of its changes are still recorded"
+            ),
+        }
+    }
+    known
+}
+
 /// Record in the `checkpoint` file the types each of the `owed` collections, whose baseline is taken next, holds now.
 pub(super) fn record_owed(
     url: &str,
@@ -343,7 +431,7 @@ mod tests {
     use crate::error::Result;
     use crate::source::mongo::id_types::{
         CHECKPOINT_KEY, CollectionRead, IdTypes, admit_change, bracket_name, bracket_of,
-        flat_id_label, guard_keyed, keyed_tables, type_alias, without_types,
+        flat_id_label, guard_keyed, keyed_tables, note_unkeyed, type_alias, without_types,
     };
     use crate::types::TypeFidelity;
     use mongodb::bson::oid::ObjectId;
@@ -476,6 +564,83 @@ mod tests {
         assert_eq!(down.unwrap_err().to_string(), "down");
     }
 
+    /// The two end keys are two types, so a collection that holds both is typed; what an older rivet recorded for either names none.
+    #[test]
+    fn a_collection_between_the_end_keys_holds_more_than_one_type() {
+        let keyed = vec!["c".to_string()];
+        let ends = |_: &str| span(Bson::MinKey, Bson::MaxKey);
+        let typed = guard_keyed(IdTypes::default(), &keyed, true, ends).unwrap();
+        assert!(typed.is_typed("c"));
+        let old = IdTypes::from_checkpoint(&json!({"idt": {"c": [255]}}));
+        assert!(old.brackets("c").is_empty());
+        let one = guard_keyed(old.clone(), &keyed, false, |_| {
+            span(Bson::MinKey, Bson::MinKey)
+        });
+        assert_eq!(one.unwrap().brackets("c"), vec![11]);
+        let err = guard_keyed(old, &keyed, false, ends).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
+    }
+
+    /// The types of a collection no load merges are recorded apart and refuse nothing; a load keyed on it later is refused, a stream that starts over is not.
+    #[test]
+    fn the_types_of_an_unkeyed_collection_are_kept_for_a_load_keyed_later() {
+        let tables = vec!["c".to_string()];
+        let text = || span(Bson::String("a".into()), Bson::String("b".into()));
+        let mut free = note_unkeyed(IdTypes::default(), &tables, &[], |_| text());
+        let key = doc! { "_id": 1_i32 };
+        admit_change(&mut free, &[], Some("c"), Some(&key)).unwrap();
+        let ckpt = free.stamp_checkpoint(json!({"_data": "82"}));
+        assert_eq!(ckpt, json!({"_data": "82", "idu": {"c": [0, 2]}}));
+        assert_eq!(without_types(&ckpt), json!({"_data": "82"}));
+        let free = IdTypes::from_checkpoint(&ckpt);
+        assert!(!free.is_typed("c"));
+        let err = guard_keyed(free.clone(), &tables, false, |_| text()).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
+        let anew = guard_keyed(free.clone(), &tables, true, |_| text()).unwrap();
+        assert_eq!(anew.brackets("c"), vec![2]);
+        let same = note_unkeyed(free.clone(), &tables, &[], |_| Err(test_anyhow!("down")));
+        assert_eq!(same, free);
+        assert_eq!(
+            note_unkeyed(free.clone(), &tables, &tables, |_| text()),
+            free
+        );
+    }
+
+    /// The `_id` is named by every type the stream delivered, not by what the collection holds now; an overridden one and a collection not recorded keep their name.
+    #[test]
+    fn the_flat_id_is_named_by_what_was_delivered() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let named = |types: &IdTypes, collection: &str, of: RivetType| {
+            let column = SourceColumn::simple("_id", "objectid", false);
+            let mut mappings = [TypeMapping::from_source(&column, of)];
+            types.label(collection, &mut mappings);
+            let [id] = mappings;
+            (id.source_native_type, id.fidelity)
+        };
+        let of = |ids: &[i32], texts: &[&str]| {
+            let mut t = IdTypes::default();
+            for id in ids {
+                t.note("c", &[&Bson::Int32(*id)]);
+            }
+            for id in texts {
+                t.note("c", &[&Bson::String((*id).into())]);
+            }
+            t
+        };
+        let ls = TypeFidelity::LogicalString;
+        let number = "number (int, long, double or decimal)";
+        let string = || RivetType::String;
+        assert_eq!(
+            named(&of(&[1], &["1"]), "c", string()),
+            ("mixed".into(), ls)
+        );
+        assert_eq!(named(&of(&[1, 2], &[]), "c", string()), (number.into(), ls));
+        let kept = named(&IdTypes::default(), "c", string());
+        assert_eq!(named(&of(&[1], &[]), "other", string()), kept);
+        assert_eq!(kept.0, "objectid");
+        assert_eq!(named(&of(&[1], &[]), "c", RivetType::Json).0, "objectid");
+    }
+
     /// A typed collection is read with the type of each `_id` from where its own read goes, and any other as it is.
     #[test]
     fn a_read_names_its_collection_and_whether_it_carries_the_type() {
@@ -508,7 +673,8 @@ mod tests {
             (Some(Bson::Document(doc! {"k": 1})), "object"),
             (Some(Bson::ObjectId(ObjectId::new())), "objectId"),
             (Some(Bson::Null), "null"),
-            (Some(Bson::MinKey), "other"),
+            (Some(Bson::MinKey), "minKey"),
+            (Some(Bson::MaxKey), "maxKey"),
             (None, "other"),
         ] {
             assert_eq!(type_alias(id.as_ref()), alias, "{id:?}");
@@ -516,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_is_admitted_only_for_a_keyed_collection() {
+    fn a_change_is_refused_only_for_a_keyed_collection() {
         let keyed = vec!["c".to_string()];
         let mut t = IdTypes::default();
         let key = |id: Bson| doc! { "_id": id };
@@ -621,7 +787,9 @@ mod tests {
                 }),
                 "regex",
             ),
-            (Bson::MinKey, "other"),
+            (Bson::MinKey, "minKey"),
+            (Bson::MaxKey, "maxKey"),
+            (Bson::Undefined, "other"),
         ];
         for (id, name) in cases {
             assert_eq!(bracket_name(bracket_of(&id)), name, "{id:?}");
@@ -641,7 +809,8 @@ mod tests {
             (&s("a"), &s("z"), ("string", ls)),
             (&Bson::Int32(1), &s("1"), ("mixed", ls)),
             (&s("1"), &oid, ("mixed", ls)),
-            (&Bson::MinKey, &Bson::MinKey, ("other", ls)),
+            (&Bson::MinKey, &Bson::MinKey, ("minKey", ls)),
+            (&Bson::MinKey, &Bson::MaxKey, ("mixed", ls)),
         ];
         for (lo, hi, want) in cases {
             assert_eq!(flat_id_label(lo, hi), want, "{lo:?} .. {hi:?}");

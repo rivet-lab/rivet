@@ -326,6 +326,15 @@ impl MongoTest {
         });
     }
 
+    /// Replace the one document `id` equals with `doc`, whose `_id` may be the same value of another BSON type.
+    pub fn replace_bson_id(&self, name: &str, id: Bson, doc: Document) {
+        self.rt.block_on(async {
+            let done = self.coll(name).replace_one(doc! { "_id": id }, doc).await;
+            let done = done.expect("mongo: replace_one");
+            assert_eq!(done.matched_count, 1, "one document is replaced");
+        });
+    }
+
     /// Apply `(id, field, value)` ops inside ONE transaction — the same `_id`
     /// touched twice is exactly the intra-transaction CDC-ordering case.
     pub fn txn_updates(&self, name: &str, ops: &[(i64, &str, &str)]) {

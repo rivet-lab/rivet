@@ -13,9 +13,9 @@ use crate::source::cdc::{
 };
 use crate::source::init::InitEngine;
 use crate::source::preflight::{ExportProbe, ProbedSource};
-use crate::types::EngineTypes;
 #[cfg(any(test, feature = "testkit"))]
 use crate::types::UnreadTypes;
+use crate::types::{EngineTypes, TypeMapping};
 
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
@@ -264,6 +264,9 @@ pub trait RecordedKeyTypes {
     /// What reads `table` as `select` does and with the type of each key; `None` for a table whose rows do not carry it.
     fn typed_read(&self, table: &str, select: &str) -> Option<String>;
 
+    /// Name the key columns among `columns`, those of `table`, by every type the stream delivered so far, whatever the table holds now.
+    fn label_keys(&self, table: &str, columns: &mut [TypeMapping]);
+
     /// The position the baseline rows of a stream anchored at `checkpoint` carry, without the key types recorded beside it.
     fn row_position(&self, checkpoint: &Position) -> String;
 }
@@ -287,6 +290,8 @@ impl RecordedKeyTypes for NoKeyTypes {
     fn typed_read(&self, _table: &str, _select: &str) -> Option<String> {
         None
     }
+
+    fn label_keys(&self, _table: &str, _columns: &mut [TypeMapping]) {}
 
     fn row_position(&self, checkpoint: &Position) -> String {
         checkpoint.json().to_string()
@@ -638,6 +643,16 @@ impl RecordedKeyTypes for NamedKeyTypes {
     fn typed_read(&self, table: &str, select: &str) -> Option<String> {
         let typed = self.held.contains(&format!("{table:?}"));
         typed.then(|| format!("{select} WITH THE TYPE OF ITS KEY"))
+    }
+
+    /// A table whose name stands in quotes after `of many:` in `held` delivered its first column in many types.
+    fn label_keys(&self, table: &str, columns: &mut [TypeMapping]) {
+        let many = self.held.split_once("of many:").map(|(_, of)| of);
+        if many.is_some_and(|of| of.contains(&format!("{table:?}")))
+            && let Some(key) = columns.first_mut()
+        {
+            key.source_native_type = crate::types::KEY_OF_MANY_TYPES.to_string();
+        }
     }
 
     fn row_position(&self, checkpoint: &Position) -> String {

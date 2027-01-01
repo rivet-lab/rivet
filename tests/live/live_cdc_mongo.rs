@@ -319,6 +319,37 @@ fn roast_until_current_terminates_under_sustained_writes_and_keeps_backlog() {
     }
 }
 
+/// Under writes to other collections every first baseline still starts from a position, so the changes made while it is read are in the stream.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_mongo_baseline_taken_under_writes_starts_from_a_position() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    let db = unique_name("cdc_busy");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    let _others: Vec<BgWriter> = (0..6)
+        .map(|k| {
+            let w = MongoTest::connect(mongo_rs_port(), &db);
+            BgWriter::spawn(move |stop| {
+                let mut i = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    i += 1;
+                    w.append_one(&format!("other{k}"), i, "x");
+                }
+            })
+        })
+        .collect();
+    for round in 0..10 {
+        let coll = format!("t{round}");
+        m.seed_int_id(&coll, 5);
+        let rig = cdc(&db, &coll).cdc("initial: snapshot");
+        rig.run_ok();
+        assert!(
+            dir_parquet_has_column(&rig.out_dir().join("snapshot"), "__pos"),
+            "round {round}: the baseline rows carry no position"
+        );
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_uncaptured_collection_drop_does_not_wedge_capture() {

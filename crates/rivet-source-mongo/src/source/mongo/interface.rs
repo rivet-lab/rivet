@@ -266,6 +266,10 @@ impl RecordedKeyTypes for KnownIdTypes {
         self.known.typed_read(table, select)
     }
 
+    fn label_keys(&self, table: &str, columns: &mut [crate::types::TypeMapping]) {
+        self.known.label(table, columns);
+    }
+
     fn row_position(&self, checkpoint: &Position) -> String {
         id_types::without_types(checkpoint.json()).to_string()
     }

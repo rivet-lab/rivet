@@ -724,6 +724,36 @@ pub fn decode_resume_token(
     ))
 }
 
+/// The resume token of this moment: a stream that matches no event opens on an empty batch, the only one the driver gives a token for.
+fn token_now(
+    session: &MongoSession,
+    db: &str,
+) -> Result<mongodb::change_stream::event::ResumeToken> {
+    let nothing = doc! { "$match": { "operationType": { "$in": [] } } };
+    session
+        .block_on(async {
+            session
+                .client()
+                .database(db)
+                .watch()
+                .pipeline([nothing])
+                .await
+        })
+        .map_err(diagnose_stream_error)?
+        .resume_token()
+        .ok_or_else(no_token_now)
+}
+
+/// The refusal of a server that opens a change stream without a resume token: a baseline over it would lose every change made while it is read.
+fn no_token_now() -> anyhow::Error {
+    anyhow::Error::new(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_CDC_PREREQUISITE,
+        "mongodb cdc: the server opened a change stream without a resume token, so the first \
+         run has no position to start from; upgrade the server (support floor is MongoDB 4.4)"
+            .to_string(),
+    ))
+}
+
 impl MongoChangeStream {
     /// Open a database-wide change stream, resuming from `checkpoint` when one exists (else starting at the current oplog position).
     #[allow(clippy::too_many_arguments)]
@@ -744,6 +774,15 @@ impl MongoChangeStream {
             Some(p) => Position::load(p)?,
             None => None,
         };
+        let is_fresh = loaded.is_none();
+        let from = match &loaded {
+            Some(pos) => Some(decode_resume_token(&pos.0)?),
+            None => seeded!(
+                "mongo-cdc-first-run-without-an-anchor",
+                None,
+                Some(token_now(&session, &db_name)?)
+            ),
+        };
         let clock = loaded
             .as_ref()
             .map(|pos| {
@@ -762,11 +801,9 @@ impl MongoChangeStream {
         let id_types = id_types::guard_keyed(known, keyed_tables, anew, |c| {
             id_types::id_span_on(&session, c)
         })?;
-        let resume = loaded
-            .as_ref()
-            .map(|pos| decode_resume_token(&pos.0))
-            .transpose()?;
-        let is_fresh = resume.is_none();
+        let id_types = id_types::note_unkeyed(id_types, configured_tables, keyed_tables, |c| {
+            id_types::id_span_on(&session, c)
+        });
         let cap = probe_capability_on(&session);
         cap.log_tier();
         let stream = session
@@ -781,7 +818,7 @@ impl MongoChangeStream {
                     })
                     .optional(column_grants::stream_pipeline(grants), |w, p| w.pipeline(p))
                     .max_await_time(std::time::Duration::from_millis(500))
-                    .resume_after(resume)
+                    .resume_after(from.clone())
                     .await
                     .map(DriverStream::with_type)
             })
@@ -816,8 +853,9 @@ impl MongoChangeStream {
         };
         if is_fresh
             && let Some(ckpt) = checkpoint
-            && let Some(pos) = this.anchor_position()
+            && let Some(token) = this.stream.resume_token().or(from)
         {
+            let pos = encode_resume_token(&token, (0, 0))?;
             this.checkpoint_of(&pos).save(ckpt)?;
             log::warn!(target: "rivet::source::mongo::cdc",
                 "mongodb cdc: no checkpoint at `{}` — anchoring the resume token at the \
@@ -832,11 +870,6 @@ impl MongoChangeStream {
             );
         }
         Ok(this)
-    }
-
-    /// The resume token to open from right now — used to pin a client-side anchor before any change arrives (the MySQL model.
-    pub(crate) fn anchor_position(&self) -> Option<Position> {
-        self.position_at((0, 0))
     }
 
     /// The stream's current resume token as a position stamped `at`.
@@ -1121,6 +1154,21 @@ pub(crate) fn probe_capability(url: &str, tls: Option<&TlsConfig>) -> Result<Mon
     Ok(probe_capability_on(&session))
 }
 
+/// The `_id` the document of an update holds where it is written otherwise than in the `key` of the change: `1` replaced by `1.0` is one `_id` to MongoDB and two texts.
+fn respelled_id(
+    key: Option<&mongodb::bson::Bson>,
+    document: Option<&mongodb::bson::RawDocumentBuf>,
+) -> Result<Option<mongodb::bson::Bson>> {
+    let Some(held) = document.map(mongo::stored_id).transpose()?.flatten() else {
+        return Ok(None);
+    };
+    Ok(seeded!(
+        "mongo-respelled-id-leaves-its-row",
+        None,
+        (id_to_string(Some(&held)) != id_to_string(key)).then_some(held)
+    ))
+}
+
 /// Map one driver change event to the canonical [`ChangeEvent`] (JSON-blob image, with the type of the `_id` when `typed`).
 fn to_change_event(
     cse: StoredEvent,
@@ -1146,11 +1194,19 @@ fn to_change_event(
         .and_then(|n| n.coll.clone())
         .unwrap_or_default();
 
-    let id = cse.document_key.as_ref().and_then(|dk| dk.get("_id"));
-    let mut image = vec![RivetValue::Bytes(id_to_string(id).into_bytes())];
-    if typed {
-        image.push(RivetValue::Bytes(id_types::type_alias(id).into()));
-    }
+    let key = cse.document_key.as_ref().and_then(|dk| dk.get("_id"));
+    let respelled = match op {
+        ChangeOp::Update => respelled_id(key, cse.full_document.as_ref())?,
+        ChangeOp::Insert | ChangeOp::Delete => None,
+    };
+    let key_cells = |id: Option<&mongodb::bson::Bson>| {
+        let mut cells = vec![RivetValue::Bytes(id_to_string(id).into_bytes())];
+        if typed {
+            cells.push(RivetValue::Bytes(id_types::type_alias(id).into()));
+        }
+        cells
+    };
+    let mut image = key_cells(respelled.as_ref().or(key));
 
     let doc_source = if op.values_live_in_before()
         && seeded!("mongo-cdc-delete-without-its-pre-image", false, true)
@@ -1171,7 +1227,12 @@ fn to_change_event(
     let (before, after) = if op.values_live_in_before() {
         (Some(image), None)
     } else {
-        (None, Some(image))
+        let left = respelled.as_ref().map(|_| {
+            let mut row = key_cells(key);
+            row.push(RivetValue::Null);
+            row
+        });
+        (left, Some(image))
     };
 
     let mut ev = ChangeEvent {
@@ -2151,6 +2212,39 @@ mod vanished_document_tests {
                 panic!("{op} with a post-image carries it");
             };
             assert!(String::from_utf8(b).unwrap().contains("\"v\""), "{op}");
+        }
+    }
+
+    /// A replacement that writes the `_id` another way, one value to MongoDB, retracts the row of the old text; every other change retracts none.
+    #[test]
+    fn a_respelled_id_retracts_the_row_it_was_written_under() {
+        use mongodb::bson::{Bson, doc};
+        let bytes = |cells: &[&str]| -> Vec<RivetValue> {
+            let text = |cell: &&str| RivetValue::Bytes(cell.as_bytes().to_vec());
+            cells.iter().map(text).collect()
+        };
+        for (typed, key, left) in [
+            (false, &["7.0"][..], &["7"][..]),
+            (true, &["7.0", "number"][..], &["7", "number"][..]),
+        ] {
+            let to = |op: &str, document| {
+                let cse = change(op, document);
+                to_change_event(cse, DocumentText::default(), "shop", (1, 0), typed).unwrap()
+            };
+            for op in ["replace", "update"] {
+                let ev = to(op, Some(doc! { "_id": 7.0, "v": "x" }));
+                let mut before = bytes(left);
+                before.push(RivetValue::Null);
+                assert_eq!(ev.before, Some(before), "{op}");
+                let after = ev.after.unwrap();
+                assert_eq!(after[..key.len()], bytes(key), "{op}");
+            }
+            for id in [Bson::Int32(7), Bson::Int64(7)] {
+                let ev = to("replace", Some(doc! { "_id": id, "v": "x" }));
+                assert_eq!(ev.before, None);
+            }
+            assert_eq!(to("update", None).before, None);
+            assert_eq!(to("update", Some(doc! { "v": "x" })).before, None);
         }
     }
 

@@ -13214,6 +13214,117 @@ seeds:
           - an_incremental_load_over_a_dropped_table_oracle
           - a_stream_load_into_another_database_oracle
 
+  - name: mongo-id-ends-read-as-one-type
+    class: "a MongoDB collection whose lowest `_id` is `minKey` and whose highest is `maxKey` is taken for a collection of one `_id` type, so a keyed load merges int 7 and string `7` between them, exit 0"
+    history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
+    scope: source
+    switch: mongo-id-ends-read-as-one-type
+    engines:
+      postgres:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mysql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mssql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      oracle:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mongo:
+        cells:
+          - a_keyed_mongo_cdc_stream_between_the_end_keys_delivers_every_document
+          - "lib:a_collection_between_the_end_keys_holds_more_than_one_type"
+
+  - name: mongo-cdc-first-run-without-an-anchor
+    class: "the first MongoDB CDC run opens its stream while other collections are written, the driver names no resume token for a batch that is not empty, and the baseline is read with no position: every change made while it is read is lost, exit 0"
+    history: "issue #926 (2027-01-01) - a random walk of PR 2198; on 0.35.0 4 first runs of 15 under writes lost 113 documents"
+    scope: source
+    switch: mongo-cdc-first-run-without-an-anchor
+    engines:
+      postgres:
+        na: "the slot names its position when it is created, whatever is written beside it"
+      mysql:
+        na: "the server names the binlog position on request, whatever is written beside it"
+      mssql:
+        na: "the server names the max LSN on request, whatever is written beside it"
+      oracle:
+        na: "the server names the current SCN on request, whatever is written beside it"
+      mongo:
+        cells:
+          - a_mongo_baseline_taken_under_writes_starts_from_a_position
+
+  - name: mongo-respelled-id-leaves-its-row
+    class: "a MongoDB document replaced with its `_id` written another way (int 1 as double 1.0) is delivered under the new text only, so the row of the old text stays for good, exit 0"
+    history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
+    scope: source
+    switch: mongo-respelled-id-leaves-its-row
+    engines:
+      postgres:
+        na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert"
+      mysql:
+        na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert"
+      mssql:
+        na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert"
+      oracle:
+        na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert"
+      mongo:
+        cells:
+          - a_mongo_id_written_another_way_leaves_no_second_row
+          - "lib:a_respelled_id_retracts_the_row_it_was_written_under"
+
+  - name: load-merges-by-a-key-of-many-types
+    class: "runs of a MongoDB stream made under `pk: none` deliver `_id` values of several BSON types untold, and a load keyed on `_id` afterwards merges int 1 and string `1`, exit 0"
+    history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
+    scope: source
+    switch: load-merges-by-a-key-of-many-types
+    engines:
+      postgres:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mysql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mssql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      oracle:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mongo:
+        cells:
+          - a_mongo_stream_keyed_after_unkeyed_runs_is_refused_and_walked_out
+          - "lib:a_load_keyed_on_a_column_of_many_types_is_stopped"
+
+  - name: mongo-id-labelled-by-what-is-left
+    class: "the load spec names the `_id` of a MongoDB stream by the types the collection holds after the run, not by the types delivered, so a type that came and went is not told to the load"
+    history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
+    scope: source
+    switch: mongo-id-labelled-by-what-is-left
+    engines:
+      postgres:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mysql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mssql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      oracle:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mongo:
+        cells:
+          - a_mongo_stream_keyed_after_unkeyed_runs_is_refused_and_walked_out
+          - "lib:the_flat_id_is_named_by_what_was_delivered"
+
+  - name: load-flags-a-base-without-the-new-key-column
+    class: "under `layout: base_buffer` with the delete flag a new baseline whose key gained a column is appended to the buffer and then compared with the base by that column, which the base lacks: the warehouse rejects the statement, exit 1, with rows already in the buffer"
+    history: "2027-01-01 - the first BigQuery run of PR 2198: `Name _id_type not found inside __rivet_t`"
+    scope: source
+    switch: load-flags-a-base-without-the-new-key-column
+    engines:
+      postgres:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
+      mysql:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
+      mssql:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
+      oracle:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
+      mongo:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
+
   - name: load-over-a-changed-key
     class: "`rivet load` of a change stream builds one table from runs read under two PRIMARY KEYs of the source table, so an old version of a row stays beside the new one, exit 0"
     history: "2026-12-31 - a check before 0.35.0: an UPDATE of a column, then a key change that takes the column in, then run and load; both versions served by BigQuery and Snowflake, and by ClickHouse in 0.34.0 when all the runs wait for one load"

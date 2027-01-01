@@ -524,12 +524,18 @@ carries a third column:
 
 | column | type | contents |
 | ------ | ---- | -------- |
-| `_id_type` | `Utf8` | the BSON type of this row's `_id`, as MongoDB's `$type` names it: `objectId`, `string`, `object`, `binData`, `bool`, `date`, `timestamp`, `null`; every number is `number`, since `1` and `1.0` are one `_id`; `other` for a type MongoDB rarely keys by (`minKey`, `maxKey`, code) |
+| `_id_type` | `Utf8` | the BSON type of this row's `_id`, as MongoDB's `$type` names it: `objectId`, `string`, `object`, `binData`, `bool`, `date`, `timestamp`, `null`, `minKey`, `maxKey`; every number is `number`, since `1` and `1.0` are one `_id`; `other` for the rest (code) |
 
 and the load keys its table or view on `(_id, _id_type)`, also when the config says
 `pk: [_id]`. Int `1` and string `"1"` are two rows, and a delete of one leaves the
 other. The text in `_id` does not change. A type the collection gets later needs
 nothing. A collection with one `_id` type keeps its two columns and its key.
+
+**One `_id` written two ways is one row.** To MongoDB `1`, `1.0` and
+`NumberDecimal("1")` are the same `_id`, and a document can be replaced with its `_id`
+written another way. The text in `_id` follows the document, so the stream delivers
+such a change as a delete of the old text and an insert of the new one. A rivet before
+0.36 left the old row in the table; a new baseline removes it.
 
 **A stream that began with one type stops at the second.** Its tables hold no
 `_id_type`, so a run is refused with `RIVET_SOURCE_ID_TYPES_MIXED` (exit 5) when the
@@ -543,7 +549,13 @@ The checkpoint records the `_id` types delivered per collection (key `idt`); a
 checkpoint without it reads as none and gains it with its next save. A checkpoint that
 records more than one type belongs to a stream that delivers `_id_type`, which an
 older rivet refuses to run. An export with no `load:` block, or with `pk: none`,
-is unchanged.
+delivers what it did before, and its checkpoint records the types too (key `idu`).
+
+**A key set after unkeyed runs.** Rows delivered with no `load:` block or under
+`pk: none` carry no `_id_type`. If they hold more than one `_id` type and the config
+then gets a key, `rivet load` is refused with `RIVET_LOAD_TARGET_OBJECT_CONFLICT` and
+`rivet run` with `RIVET_SOURCE_ID_TYPES_MIXED` (both exit 5). Drop
+the two tables where they exist and re-baseline the stream.
 
 The typed value is always in `document._id`. On BigQuery, `JSON_QUERY` preserves
 the type (`1001` and `"1001"` render as *different* JSON text — `1001` vs

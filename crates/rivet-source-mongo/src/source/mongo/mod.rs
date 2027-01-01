@@ -511,7 +511,7 @@ impl MongoSource {
         Ok(())
     }
 
-    /// The blob mappings of `read`, the flat `_id` labelled by the BSON types its collection holds when the `_id` is not overridden, and the span that takes: the `known` one or one asked now.
+    /// The blob mappings of `read`, the flat `_id` labelled as of many types beside its type, else by the BSON types its collection holds, when the `_id` is not overridden, and the span that takes: the `known` one or one asked now.
     fn flat_mappings(
         &self,
         read: Option<CollectionRead<'_>>,
@@ -524,6 +524,12 @@ impl MongoSource {
             && let Some(id) = mappings.first_mut()
             && id.rivet_type == RivetType::String
         {
+            if read.is_some_and(|read| read.typed) {
+                let (native, fidelity) = id_types::MIXED_LABEL;
+                id.source_native_type = native.to_string();
+                id.fidelity = fidelity;
+                return Ok((mappings, told));
+            }
             let span = match told.take() {
                 Some(span) => span,
                 None => self.id_span(c)?,
@@ -706,6 +712,12 @@ fn blob_schema(mappings: &[TypeMapping]) -> Result<SchemaRef> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(Arc::new(Schema::new(fields)))
+}
+
+/// The `_id` the stored document `raw` holds.
+fn stored_id(raw: &RawDocumentBuf) -> Result<Option<Bson>> {
+    let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
+    id.map(document_text::bson_of).transpose()
 }
 
 /// Stringify a document `_id` for the `_id` column.
@@ -1173,8 +1185,7 @@ impl Source for MongoSource {
             };
             let mut max_id: Option<Bson> = None;
             while let Some(raw) = cursor.try_next().await.mongo()? {
-                let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
-                let id = id.map(document_text::bson_of).transpose()?;
+                let id = stored_id(&raw)?;
                 let row = Row {
                     id: id_to_string(id.as_ref()),
                     id_type: read.typed.then(|| id_types::type_alias(id.as_ref())),
