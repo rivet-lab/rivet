@@ -104,6 +104,10 @@ class Stream(PerEngine):
         """The `cdc:` keys that hold one unit's position."""
         return {"checkpoint": str(work / "cdc.ckpt")}
 
+    def cdc_keys(self, work: Path, table: str, slot: str, server_id: int) -> dict[str, object]:
+        """The `cdc:` keys of one unit."""
+        return {"initial": "snapshot", "until_current": True, **self.position(work, table, slot, server_id)}
+
     def exported(self, table: str) -> str:
         """The table as the export names it."""
         return table
@@ -367,7 +371,7 @@ def unit_config(engine: str, t: str, u: Unit, d: Path, slot: str, sid: int) -> s
     """A CDC export of the whole round table, with one override when the unit has a target."""
     fold, stream = Engine.of(engine).stored, Stream.of(engine)
     exp = {"name": "nsn", "table": stream.exported(t), "mode": "cdc", "format": u.fmt,
-           "cdc": {"initial": "snapshot", "until_current": True, **stream.position(d, t, slot, sid)}, "destination": {"type": "local", "path": str(d / "out")}}
+           "cdc": stream.cdc_keys(d, t, slot, sid), "destination": {"type": "local", "path": str(d / "out")}}
     if u.target != "none":
         exp["columns"] = {fold(u.col.name): u.target}
     return yaml.safe_dump({"source": {"type": engine, "url_env": "RIVET_NSN_URL"}, "exports": [exp]}, sort_keys=False)
