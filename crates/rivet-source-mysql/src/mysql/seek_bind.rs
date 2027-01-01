@@ -5,15 +5,15 @@ use mysql::{Column, Value};
 
 use crate::source::cursor_plan::IncrementalCursorPlan;
 
-/// What `statement` binds: the cursor at every marker, or nothing for a run that has none.
+/// What a statement of `markers` markers over `columns` binds: the cursor at every marker, or nothing for a run that has none.
 pub(super) fn seek_binds(
-    statement: &mysql::Statement,
+    columns: &[Column],
+    markers: u16,
     plan: Option<&IncrementalCursorPlan>,
     cursor: Option<&str>,
 ) -> Vec<Value> {
     cursor.map_or_else(Vec::new, |text| {
-        let value = seek_value(&statement.columns(), plan, text);
-        vec![value; usize::from(statement.num_params())]
+        vec![seek_value(columns, plan, text); usize::from(markers)]
     })
 }
 
@@ -72,7 +72,7 @@ fn time_of_day(text: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use crate::config::IncrementalCursorMode;
-    use crate::mysql::seek_bind::seek_value;
+    use crate::mysql::seek_bind::{seek_binds, seek_value};
     use crate::source::cursor_plan::IncrementalCursorPlan;
     use mysql::consts::{ColumnFlags, ColumnType};
     use mysql::{Column, Value};
@@ -155,6 +155,20 @@ mod tests {
         ] {
             assert_eq!(bound(ty, flags, given), want, "{ty:?} {given}");
         }
+    }
+
+    /// The cursor fills every marker of the statement, and a first run binds nothing.
+    #[test]
+    fn a_cursor_fills_every_marker() {
+        let columns = [column(
+            "k",
+            ColumnType::MYSQL_TYPE_LONGLONG,
+            ColumnFlags::empty(),
+        )];
+        let single = plan(IncrementalCursorMode::SingleColumn);
+        let binds = |cursor| seek_binds(&columns, 2, Some(&single), cursor);
+        assert_eq!(binds(Some("7")), [Value::Int(7), Value::Int(7)]);
+        assert!(binds(None).is_empty());
     }
 
     /// A coalesced cursor is typed by the column `COALESCE` answers in, and a read with no plan binds the text.

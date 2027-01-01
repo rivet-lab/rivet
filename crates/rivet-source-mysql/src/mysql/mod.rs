@@ -1012,7 +1012,8 @@ fn mysql_run_export(
         &|declared| mappings_of(&statement.columns(), declared),
         Some(crate::source::Finer::default()),
     )?;
-    let binds = seek_bind::seek_binds(&statement, request.incremental, cursor_param);
+    let (of, markers) = (statement.columns(), statement.num_params());
+    let binds = seek_bind::seek_binds(&of, markers, request.incremental, cursor_param);
     let mut result = conn.exec_iter(&statement, binds).map_err(wrap_timeout)?;
     let columns = result.columns().as_ref().to_vec();
 

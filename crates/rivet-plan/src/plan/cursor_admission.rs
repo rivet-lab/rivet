@@ -836,4 +836,45 @@ mod tests {
             }
         }
     }
+
+    /// A sealed cursor is judged by its own column and by the way its plan reads it: a boolean declared text is refused under `COALESCE` alone.
+    #[test]
+    fn a_sealed_cursor_is_judged_as_its_plan_reads_it() {
+        use crate::plan::ExtractionStrategy;
+        use crate::source::cursor_plan::IncrementalCursorPlan;
+        let (single, coalesce) = (
+            IncrementalCursorMode::SingleColumn,
+            IncrementalCursorMode::Coalesce,
+        );
+        for (own, declared, mode, refused) in [
+            (RivetType::Binary, None, single, true),
+            (RivetType::Bool, Some(RivetType::Text), coalesce, true),
+            (RivetType::Bool, Some(RivetType::Text), single, false),
+        ] {
+            let case = format!("{own:?} {mode:?}");
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.strategy = ExtractionStrategy::Incremental(IncrementalCursorPlan {
+                primary_column: "k".into(),
+                fallback_column: (mode == coalesce).then(|| "f".to_string()),
+                mode,
+                settle: None,
+            });
+            plan.column_overrides = declared.map(|d| ("k".to_string(), d)).into_iter().collect();
+            let mut src = ScriptedSource::over(
+                ScriptedCatalog::default()
+                    .mapping_with(move |_, declared| {
+                        let column = |name: &str, own: &RivetType| {
+                            crate::types::TypeMapping::from_source(
+                                &crate::types::SourceColumn::simple(name, "native", false),
+                                declared.get(name).unwrap_or(own).clone(),
+                            )
+                        };
+                        Ok(vec![column("f", &RivetType::Int64), column("k", &own)])
+                    })
+                    .nullable(false),
+            );
+            let got = readmit_sealed_seek(&mut src, &plan, "0.35.0");
+            assert_eq!(got.is_err(), refused, "{case}");
+        }
+    }
 }
