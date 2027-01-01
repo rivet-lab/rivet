@@ -74,13 +74,6 @@ BY_DESIGN_SKIPS = (
 )
 
 STAND_SKIPS = (
-    ("no_secret_in_output/success-path", Scope.NONE, "the stand holds no provisioned canary users, so the right-password success path of the source engines is not graded",
-     "the seed provisions a canary user per source engine"),
-    ("no_secret_in_output/state-tls-success", Scope.NONE, "the stand postgres and the cdc primary run ssl=off (`show ssl`), so state over TLS success is not graded; the sslmode=require error path is",
-     "the stand postgres serves TLS"),
-    ("no_secret_in_output/oracle-cdc-events", Scope.NONE, "the stage has no cell that drives Oracle CDC with events although the stand runs Oracle, so it is not graded; "
-     "re-read 2026-11-26 on main 9dfb85d9: the stage still records this skip with no cell behind it",
-     "a cell drives an Oracle CDC run with events"),
     *((f"no_secret_in_output/slot-reach/{sl}", Scope.NONE, f"no command connects to the {sl} credential slot on the stand, so its cells are clean but ungraded",
        f"a stub or cloud account answers the {sl} slot") for sl in ("ambient", "snowflake")),
     *(("memory", e, f"the island sets no RIVET_SCALE_{e.value.upper()}_URL, so the scale-memory pair of tables is not measured on {e.value}; flat_rss grades peak RSS over 10 thousand, 1 million and 5 million seeded rows",

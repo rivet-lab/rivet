@@ -27,6 +27,7 @@ import select
 import shutil
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,7 @@ except ImportError:  # pragma: no cover
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from dev.pytools import registry  # noqa: E402
 from dev.pytools.e2e import s3_make_bucket  # noqa: E402
+from dev.release_oracle.canary_logins import Live, Logins, canary_login  # noqa: E402
 from dev.pytools.engine_keys import source_keys  # noqa: E402
 
 __all__ = ["verify_credential_never_reaches_a_sink"]
@@ -66,7 +68,8 @@ DIRECT_ENV = {"RIVET_STATE_URL", "GOOGLE_APPLICATION_CREDENTIALS"}
 CONNECT_SHAPED = re.compile(r"refused|connect|reset|unreachable|timed? ?out|eof|broken pipe|handshake|closed|resolve", re.I)
 PANIC = re.compile(r"panicked at")
 STAGED_PATHS = ("staged", "staged-hostile")
-LIVE_PATHS = ("wrong-password", "live-state", "live-source", *STAGED_PATHS)
+LOGIN_PATHS = ("live-login", "live-stream")
+LIVE_PATHS = ("wrong-password", "live-state", "live-state-tls", "live-source", "table-in-store", *STAGED_PATHS, *LOGIN_PATHS)
 BQ_STATIC_TOKEN = "RIVET_BQ_ACCESS_TOKEN"
 STAGED_BQ_SPELLING = "access-token-env"
 GCLOUD_SPELLING = "gcloud"
@@ -362,7 +365,7 @@ OWN_STUB = {"source": "source", "state": "state", "load": "load", "load password
 
 
 class Stub:
-    """A loopback listener that counts connections: it resets them (`rst`), refuses a PostgreSQL login (`pg`), answers HTTP 500 (`http`), answers 401 reflecting the request (`echo`) or relays to a real server (`fwd`)."""
+    """A loopback listener that counts connections: it resets them (`rst`), refuses a PostgreSQL login (`pg`), answers HTTP 500 (`http`), answers 401 reflecting the request (`echo`) relays to a real server (`fwd`), or ends a PostgreSQL client's TLS and relays what was inside (`tls`)."""
 
     def __init__(self, kind: str, upstream: int = 0, body: bytes = b"", host: str = "127.0.0.1") -> None:
         self.kind, self.count, self.password, self.wire, self.upstream, self.body = kind, 0, None, bytearray(), upstream, body
@@ -430,12 +433,25 @@ class Stub:
 
     def _fwd(self, conn: socket.socket) -> None:
         """Relay the connection to the real server so the cell counts its reaches."""
+        self._relay(conn)
+
+    def _tls(self, conn: socket.socket) -> None:
+        """Accept the client's SSLRequest, finish the handshake and relay the decrypted session; a client that asks for no TLS is dropped."""
+        if self._take(conn, 8)[4:] != (80877103).to_bytes(4, "big"):
+            return
+        conn.sendall(b"S")
+        with tls_context().wrap_socket(conn, server_side=True) as inner:
+            self._relay(inner)
+
+    def _relay(self, conn: socket.socket) -> None:
+        """Carry bytes both ways until one side ends, keeping what the client sent."""
         up = socket.create_connection(("127.0.0.1", self.upstream), timeout=5)
         conn.settimeout(None)
         up.settimeout(None)
         try:
             while True:
-                ready, _, _ = select.select([conn, up], [], [], 30)
+                held = isinstance(conn, ssl.SSLSocket) and conn.pending() > 0
+                ready = [conn] if held else select.select([conn, up], [], [], 30)[0]
                 if not ready:
                     return
                 for sock in ready:
@@ -511,6 +527,18 @@ class Stub:
         return buf
 
 
+@functools.cache
+def tls_context() -> ssl.SSLContext:
+    """A server context over a self-signed certificate for the loopback, made once per process."""
+    with tempfile.TemporaryDirectory(prefix="ss-tls-") as d:
+        key, cert = Path(d) / "k.pem", Path(d) / "c.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1",
+                        "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True, timeout=60)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+    return ctx
+
+
 @dataclasses.dataclass
 class Scene:
     """One prepared run: the working directory, the arguments, the environment and what the run is graded for."""
@@ -570,7 +598,7 @@ STATE_SPELLINGS = ("userinfo", "query-password", "query-PASSWORD", "query-PaSsWo
 LOAD_SPELLINGS = ("url-userinfo", "url-query-password", "password-env")
 USER = {"mssql": "sa"}
 DB = {"oracle": "rivet"}
-MODE_FIELDS = {"full": {}, "incremental": {"cursor_column": "id"}, "chunked": {"chunk_column": "id", "chunk_size": 100},
+MODE_FIELDS = {"full": {}, "incremental": {"cursor_column": "id"}, "chunked": {"chunk_column": "id", "chunk_size": 100, "chunk_checkpoint": True},
                "time_window": {"time_column": "created_at", "days_window": 7}, "cdc": {"cdc": {}}}
 FILL = {"CONFIG": "cfg", "EXPORT": EXPORT, "RUN_ID": "canary-run", "SHELL": "bash", "PLAN_FILE": "plan", "ENV_VAR": "env",
         "SOURCE": "url", "PATH": "file", "OUTPUT": "out", "DIR": "dir", "SERVER": "server"}
@@ -578,28 +606,28 @@ SA_KEY: list[str] = []
 SHOW = False
 
 
-def host_url(engine: str, user: str, port: int, password: str | None = None, query: str = "", raw: bool = False) -> str:
+def host_url(engine: str, user: str, port: int, password: str | None = None, query: str = "", login: Live | None = None) -> str:
     """A source URL for `engine` on loopback, with `password` already spelled for its place."""
-    auth = user + (f":{password}" if password is not None else "")
-    db = DB.get(engine, "rivet")
+    auth = urllib.parse.quote(user, safe="") + (f":{password}" if password is not None else "")
+    db = login.database if login else DB.get(engine, "rivet")
     if engine == "mongo":
-        query += ("&" if "?" in query else "?") + "serverSelectionTimeoutMS=300&connectTimeoutMS=300"
+        query += ("&" if "?" in query else "?") + "serverSelectionTimeoutMS=300&connectTimeoutMS=300" + (login.login.query if login else "")
     return f"{SCHEME[engine]}://{auth}@127.0.0.1:{port}/{db}{query}"
 
 
-def source_scene(engine: str, spelling: str, c: Canary, port: int, root: Path, env: dict[str, str]) -> dict:
+def source_scene(engine: str, spelling: str, c: Canary, port: int, root: Path, env: dict[str, str], login: Live | None = None) -> dict:
     """The `source:` block (and env/files) that puts `c` into one credential spelling for `engine`."""
-    user = USER.get(engine, "rivet")
-    db = DB.get(engine, "rivet")
+    user = login.user if login else USER.get(engine, "rivet")
+    db = login.database if login else DB.get(engine, "rivet")
     typ = {"type": engine}
     if spelling == "userinfo":
-        return {**typ, "url": host_url(engine, user, port, c.quoted)}
+        return {**typ, "url": host_url(engine, user, port, c.quoted, login=login)}
     if spelling == "userinfo-raw":
-        return {**typ, "url": host_url(engine, user, port, c.plain)}
+        return {**typ, "url": host_url(engine, user, port, c.plain, login=login)}
     if spelling in QUERY_KEYS:
-        return {**typ, "url": host_url(engine, user, port, None, f"?{QUERY_KEYS[spelling]}={c.quoted}")}
+        return {**typ, "url": host_url(engine, user, port, None, f"?{QUERY_KEYS[spelling]}={c.quoted}", login=login)}
     if spelling == "query-pct-value":
-        return {**typ, "url": host_url(engine, user, port, None, f"?password={c.pct_all}")}
+        return {**typ, "url": host_url(engine, user, port, None, f"?password={c.pct_all}", login=login)}
     if spelling == "fields":
         return {**typ, "host": "127.0.0.1", "port": port, "user": user, "password": c.plain, "database": db}
     if spelling == "password-env":
@@ -610,15 +638,15 @@ def source_scene(engine: str, spelling: str, c: Canary, port: int, root: Path, e
               if engine == "mssql" else f"host=127.0.0.1 port={port} user={user} password={c.plain} dbname={db}")
         return {**typ, "url": kw}
     if spelling == "url-env":
-        env["CANARY_SRC_URL"] = host_url(engine, user, port, c.quoted)
+        env["CANARY_SRC_URL"] = host_url(engine, user, port, c.quoted, login=login)
         return {**typ, "url_env": "CANARY_SRC_URL"}
     if spelling == "url-file":
         f = root / "src.url"
-        f.write_text(host_url(engine, user, port, c.quoted) + "\n")
+        f.write_text(host_url(engine, user, port, c.quoted, login=login) + "\n")
         return {**typ, "url_file": "src.url"}
     if spelling == "ambient-env":
         env.update({k: c.plain for k in AMBIENT_ECOSYSTEM})
-        return {**typ, "url": host_url(engine, user, port)}
+        return {**typ, "url": host_url(engine, user, port, login=login)}
     raise ValueError(f"no source recipe for spelling {spelling}")
 
 
@@ -782,24 +810,28 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
     stubs["source"] = Stub(src_kind)
     target = target if spec.path in LIVE_PATHS else None
     src_target = target if spec.path == "wrong-password" else None
+    login: Live | None = target["login"] if target and spec.path in LOGIN_PATHS else None
+    if login:
+        stubs.pop("source").close()
+        stubs["source"] = Stub("fwd", login.port)
     src_port = src_target["port"] if src_target else stubs["source"].port
     if src_target:
         stubs["source"].close()
         del stubs["source"]
-    secret = canary(tag)
+    secret = target["secret"] if login and target else canary(tag)
     cfg: dict = {"exports": [], "source": {}}
     dest: dict = {"type": "local", "path": "out"}
     argv_extra: list[str] = []
     pw_for_source = secret if spec.slot in ("source", "ambient") else canary(tag + "|source")
     cfg["source"] = source_scene(spec.engine, spec.spelling if spec.slot in ("source", "ambient") else "userinfo", pw_for_source,
-                                 src_port, root, env)
+                                 src_port, root, env, login)
     roles["source"] = pw_for_source
-    if spec.path == "live-source" or spec.staged:
+    if spec.path in ("live-source", "table-in-store") or spec.staged:
         assert target is not None
         del roles["source"]
         cfg["source"] = {"type": "postgres", "url": f"postgresql://rivet:rivet@127.0.0.1:{target['port']}/rivet"}
     if spec.staged:
-        dest = {"type": "gcs", "bucket": STAGE_BUCKET, "prefix": f"{root.name}/", "endpoint": stage_endpoint(), "allow_anonymous": True}
+        dest = stage_dest(root)
     if spec.slot == "gcp-secret":
         token = token_canary(tag + "token")
         body = json.dumps({"access_token": token.plain, "token_type": "Bearer", "expires_in": 3600}).encode() if spec.path == "fetch-token" else b""
@@ -820,10 +852,10 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
             env["CANARY_SECRET_NAME"] = name
             cfg["source"] = {"type": "postgres", "url_secret": "${CANARY_SECRET_NAME}"}
     if spec.slot == "state":
-        if spec.path == "live-state":
+        if spec.path in ("live-state", "live-state-tls"):
             assert target is not None
             secret = target["secret"]
-            stubs["state"] = Stub("fwd", target["port"])
+            stubs["state"] = Stub("tls" if spec.path == "live-state-tls" else "fwd", target["port"])
             env["RIVET_STATE_URL"] = state_url(spec.spelling, secret, stubs["state"].port, target["user"], target["dbs"][spec.spelling])
         else:
             stubs["state"] = Stub("rst")
@@ -917,10 +949,17 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
     if spec.slot in AMBIENT_SLOTS and spec.spelling != GCLOUD_SPELLING:
         ambient_decoys(tag, root, env, stubs, forbidden)
     exp = {"name": EXPORT, "mode": spec.mode, "format": "parquet", "destination": dest, **MODE_FIELDS[spec.mode]}
+    if login and "chunk_column" in exp:
+        exp["chunk_column"] = login.key
     if spec.engine == "mongo" or spec.mode == "cdc":
         exp["table"] = "canary_orders" if spec.engine == "mongo" else "public.canary_orders"
     else:
         exp["query"] = "SELECT 1 AS id" + (" FROM dual" if spec.engine == "oracle" else "")
+    if login and spec.engine == "mongo":
+        exp["table"] = login.table
+    if login and spec.path == "live-stream":
+        exp.pop("query", None)
+        exp.update(table=login.table, format="csv", cdc=login.cdc())
     cfg["exports"].append(exp)
     cfgp = root / "rivet.yaml"
     cfgp.write_text(json.dumps(cfg, indent=1))
@@ -938,11 +977,22 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
         argv += [flag, str(root / "artifacts" / flag.strip("-"))]
     (root / "artifacts").mkdir(exist_ok=True)
     if "--format" in cmd.options:
-        argv += ["--format", "json"]
+        argv += ["--format", "csv" if cmd.name == "cdc" else "json"]
+    if cmd.name == "cdc":
+        argv += stream_args(spec.engine, login)
+    if login and "--schema" in cmd.options and "." in login.table:
+        argv += ["--schema", login.table.partition(".")[0]]
     argv += variant[2] if all(v in cmd.options for v in variant[2]) else ()
     if spec.command.name == "state copy":
         seed_state(binary, root, env)
     return Scene(root, argv + argv_extra, env, roles, stubs, forbidden=forbidden)
+
+
+def stream_args(engine: str, login: Live | None) -> list[str]:
+    """The table and engine arguments of `rivet cdc`, beside the checkpoint every writer flag gets; without a login, of a table no server is asked about."""
+    table, keys = (login.table, login.cdc()) if login else (EXPORT, getattr(Logins, engine).cdc_keys(EXPORT, EXPORT, 4271))
+    flags = {k: v for k, v in keys.items() if k not in ("initial", "until_current", "checkpoint")}
+    return ["--table", table, *(a for k, v in flags.items() for a in (f"--{k.replace('_', '-')}", str(v)))]
 
 
 DEST_CREDENTIAL_FIELD = re.compile(r"_env$|(?<!^ca)_file$|_profile$|^allow_anonymous$")
@@ -1124,9 +1174,7 @@ def fill(arg: Arg, spec: Spec, cfg: dict, env: dict[str, str], root: Path) -> st
     if v == "PATH" and arg.flag == "--source-file":
         return str(root / "src.url")
     if v == "PLAN_FILE":
-        p = root / "plan.json"
-        p.write_text("{}")
-        return str(p)
+        return str(root / ("plan.json" if spec.path == "live-login" else "rivet.yaml" if spec.slot == "source" else "none.json"))
     if v == "SERVER":
         return "http://moved.invalid" if arg.flag == "--from" else cfg.get("load", {}).get("url") or "http://now.invalid"
     if v in FILL:
@@ -1161,10 +1209,14 @@ def refused_login(rc: int, text: str) -> bool:
     return rc != 0 and "RIVET_CONFIG_" not in text and bool(AUTH_SHAPED.search(text))
 
 
-def opened_to_others(root: Path, held: dict[Path, str]) -> list[str]:
+OPERATORS_OUTPUT = {"cdc", "init"}
+
+
+def opened_to_others(root: Path, held: dict[Path, str], command: str = "") -> list[str]:
     """The files rivet created for itself since `held` that another account may read: the exported data and the scaffolded config are the operator's."""
     return [f"{p.relative_to(root)} {p.stat().st_mode & 0o777:04o}" for p in _snapshot(root)
-            if p not in held and p.stat().st_mode & 0o077 and p.relative_to(root).parts[0] != "out"]
+            if p not in held and p.stat().st_mode & 0o077 and p.relative_to(root).parts[0] != "out"
+            and not (command in OPERATORS_OUTPUT and p.relative_to(root).parts[:2] == ("artifacts", "output"))]
 
 
 def _snapshot(root: Path) -> dict[Path, str]:
@@ -1222,6 +1274,24 @@ def stage_drop(prefix: str) -> None:
                 pass
 
 
+def stage_dest(root: Path) -> dict:
+    """The emulator prefix of one scene, which takes no credential."""
+    return {"type": "gcs", "bucket": STAGE_BUCKET, "prefix": f"{root.name}/", "endpoint": stage_endpoint(), "allow_anonymous": True}
+
+
+def stage_elsewhere(binary: Path, scene: Scene, spec: Spec) -> dict[str, bytes]:
+    """`stage_export` into the emulator, then the scene's own destination back in the config: an Iceberg load then logs in to that store for a table the state knows."""
+    path = scene.root / "rivet.yaml"
+    own = path.read_text()
+    cfg = json.loads(own)
+    cfg["exports"][0]["destination"] = stage_dest(scene.root)
+    path.write_text(json.dumps(cfg))
+    try:
+        return stage_export(binary, scene, spec)
+    finally:
+        path.write_text(own)
+
+
 def stage_export(binary: Path, scene: Scene, spec: Spec) -> dict[str, bytes]:
     """Run what the graded command needs before it (an export, for `compact` a table too) against a working store, then turn the store into the cell's stub; the output as sinks."""
     sinks: dict[str, bytes] = {}
@@ -1242,7 +1312,15 @@ def run_variant(binary: Path, spec: Spec, variant: tuple[str, dict[str, str], tu
     root = Path(tempfile.mkdtemp(prefix="ss-"))
     scene = build_scene(spec, root, variant, binary, target)
     held = _snapshot(root)
-    staged = stage_export(binary, scene, spec) if spec.staged else {}
+    staged: dict[str, bytes] = {}
+    if spec.staged:
+        staged = stage_export(binary, scene, spec)
+    elif spec.path == "table-in-store":
+        staged = stage_elsewhere(binary, scene, spec)
+    elif target and spec.path == "live-stream":
+        staged = stream_change(binary, scene, target["login"])
+    elif target and spec.path == "live-login":
+        staged = run_before(binary, scene, EARLIER.get(spec.command.name, ()))
     before = _snapshot(root)
     timed_out = False
     p = subprocess.Popen([str(binary), *scene.argv], cwd=root, env=scene.env, stdin=subprocess.DEVNULL,
@@ -1268,7 +1346,34 @@ def run_variant(binary: Path, spec: Spec, variant: tuple[str, dict[str, str], tu
         if stub.wire:
             sinks[f"{variant[0]}/request:{name}"] = bytes(stub.wire)
     return scene, sinks, p.returncode if p.returncode is not None else -1, timed_out, \
-        opened_to_others(root, held)
+        opened_to_others(root, held, spec.command.name)
+
+
+def stream_change(binary: Path, scene: Scene, login: Live) -> dict[str, bytes]:
+    """Anchor the scene's stream with a first run, then write one row whose marker is the directory's name; that run's sinks. A spelling the product refuses starts none."""
+    p = subprocess.run([str(binary), *scene.argv], cwd=scene.root, env=scene.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT_S, umask=0o022)
+    if p.returncode == 0:
+        login.feed(scene.root.name)
+    return {"first-run/stdout": p.stdout, "first-run/stderr": p.stderr}
+
+
+EARLIER = {"reconcile": ("run", "-c", "rivet.yaml"), "repair": ("run", "-c", "rivet.yaml"),
+           "apply": ("plan", "-c", "rivet.yaml", "--format", "json", "--output", "plan.json")}
+
+
+def run_before(binary: Path, scene: Scene, argv: tuple[str, ...]) -> dict[str, bytes]:
+    """The run or the plan a command reads before it asks the source anything; its sinks. What it sent proves nothing about the command, so the wire starts empty again."""
+    if not argv:
+        return {}
+    p = subprocess.run([str(binary), *argv], cwd=scene.root, env=scene.env, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT_S, umask=0o022)
+    for stub in scene.stubs.values():
+        stub.wire.clear()
+    return {f"{argv[0]}-before/stdout": p.stdout, f"{argv[0]}-before/stderr": p.stderr}
+
+
+def streamed(root: Path, sinks: dict[str, bytes]) -> bool:
+    """Whether a CSV part this run wrote holds the row written after the stream started."""
+    return any(root.name.encode() in body for name, body in sinks.items() if ("/file:out/" in name or "/file:artifacts/" in name) and name.endswith(".csv"))
 
 
 def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int = TIMEOUT_S) -> Outcome:
@@ -1291,7 +1396,7 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
             if scene is not None:
                 for s in scene.stubs.values():
                     s.close()
-                if spec.staged:
+                if spec.staged or spec.path == "table-in-store":
                     stage_drop(scene.root.name + "/")
         rcs.append(rc)
         shared += [f for f in opened if f not in shared]
@@ -1309,8 +1414,12 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
         slot_stub = scene.stubs.get({"source": "source", "ambient": "source", "state": "state", "load": "load",
                                      "bigquery": "load", "snowflake": "load", "dest": "dest", "iceberg": "dest", "notify": "notify",
                                      "gcp-secret": "token"}.get(spec.slot, "source"))
-        if slot_stub is not None:
-            reached |= slot_stub.count > 0 and not (slot_stub.kind == "fwd" and AUTH_FAILED.search(text))
+        if spec.path == "live-stream":
+            reached |= streamed(scene.root, sinks)
+        elif spec.path == "live-login" and slot_stub is not None:
+            reached |= bool(slot_stub.wire) and "RIVET_SOURCE_CONNECT_FAILED" not in text
+        elif slot_stub is not None:
+            reached |= (bool(slot_stub.wire) if slot_stub.kind == "tls" else slot_stub.count > 0) and not (slot_stub.kind in ("fwd", "tls") and AUTH_FAILED.search(text))
             if slot_stub.kind == "pg" and slot_stub.password is not None and "source" in scene.roles:
                 wire_ok = (wire_ok is not False) and slot_stub.password == scene.roles["source"].plain
         elif target:
@@ -1320,7 +1429,8 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
 
 
 def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: list[str], loads: list[str],
-                live: set[str], live_state: bool = False, live_source: bool = False, staged: bool = False) -> tuple[list[Spec], list[str]]:
+                live: set[str], live_state: bool = False, live_source: bool = False, staged: bool = False,
+                logins: frozenset[str] = frozenset(), streams: frozenset[str] = frozenset()) -> tuple[list[Spec], list[str]]:
     """Every cell the product's own axes imply, and a guard line for each axis value or argument no recipe covers."""
     guards: list[str] = []
     guards += [f"source engine `{e}` has no URL scheme recipe" for e in engines if e not in SCHEME]
@@ -1330,7 +1440,7 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
     endpoint_cells, endpoint_guards = endpoint_spellings(dest_recipes)
     guards += endpoint_guards
     guards += [f"destination type `{d}` has no credential recipe" for d in dests if d not in dest_recipes and d not in NO_CREDENTIAL]
-    guards += [f"load target `{t}` has no credential recipe" for t in loads if t not in LOAD_RECIPES and t not in NO_CREDENTIAL]
+    guards += [f"load target `{t}` has no credential recipe" for t in loads if t not in LOAD_RECIPES]
     for d in dests:
         try:
             signer_module(d)
@@ -1367,11 +1477,16 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
                     specs.append(Spec(c, e, "source", sp))
                     if e == "postgres" or e in live:
                         specs.append(Spec(c, e, "source", sp, "wrong-password"))
+                    if e in logins:
+                        specs.append(Spec(c, e, "source", sp, "live-login", "chunked" if c.name in ("reconcile", "repair") else "full"))
+                    if e in streams and c.name == "run":
+                        specs.append(Spec(c, e, "source", sp, "live-stream", "cdc"))
                 for m in modes:
                     if m in MODE_FIELDS and m != "full":
                         specs.append(Spec(c, e, "source", "userinfo", "dead-host", m))
             specs += [Spec(c, "postgres", "state", sp, "dead-state", m) for sp in STATE_SPELLINGS for m in modes if m in MODE_FIELDS]
             specs += [Spec(c, "postgres", "state", sp, "live-state") for sp in STATE_SPELLINGS if live_state]
+            specs += [Spec(c, "postgres", "state", "query-password-tls", "live-state-tls")] if live_state else []
             specs += [Spec(c, "postgres", "load", sp) for sp in LOAD_SPELLINGS if "clickhouse" in loads]
             specs += [Spec(c, "postgres", sl, sp) for sl, sp in endpoint_cells if lan_ip()]
             specs += [Spec(c, "postgres", "dest", f"gcs:credentials_file@{k}") for k in key_cells if "gcs" in dests]
@@ -1384,11 +1499,12 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             if staged and c.name == "load":
                 specs += [Spec(c, "postgres", "load", sp, pa) for sp in LOAD_SPELLINGS for pa in STAGED_PATHS if "clickhouse" in loads]
                 specs += [Spec(c, "postgres", "bigquery", STAGED_BQ_SPELLING, pa) for pa in STAGED_PATHS if "bigquery" in loads]
+                specs += [Spec(c, "postgres", "bigquery", sp, "staged") for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells))
+                          if "bigquery" in loads]
                 specs += [Spec(c, "postgres", "dest", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "s3" in dests]
             if staged and c.name in ("load", "compact"):
                 specs += [Spec(c, "postgres", "iceberg", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "iceberg" in loads]
-                specs += [Spec(c, "postgres", "bigquery", sp, "staged") for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells))
-                          if "bigquery" in loads]
+                specs += [Spec(c, "postgres", "iceberg", sp, "table-in-store") for d in dests for sp in dest_recipes.get(d, ()) if "iceberg" in loads]
             if live_source:
                 specs += [Spec(c, "postgres", "dest", dest_recipes[d][0], "live-source") for d in dests if d in dest_recipes]
                 specs += [Spec(c, "postgres", "notify", sp, "live-source") for sp in ("webhook-url", "webhook-url-env")]
@@ -1396,8 +1512,15 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             for e in engines:
                 for sp in URL_SPELLINGS + ("url-env", "url-file"):
                     specs.append(Spec(c, e, "source", sp))
+                    if e in streams and c.name == "cdc":
+                        specs.append(Spec(c, e, "source", sp, "live-stream", "cdc"))
+                    elif e in logins and c.name != "cdc":
+                        specs.append(Spec(c, e, "source", sp, "live-login"))
         else:
             specs.append(Spec(c, "postgres", "ambient", "ambient-env"))
+            if any(a.value == "PLAN_FILE" for g in c.required for a in g):
+                specs += [Spec(c, e, "source", sp, pa) for e in engines for sp in SRC_SPELLINGS
+                          for pa in ("dead-host", *(("live-login",) if e in logins else ()))]
     return specs, guards
 
 
@@ -1456,11 +1579,14 @@ def grade(led: Ledger, outs: list[Outcome]) -> tuple[dict[str, int], set[int]]:
             wire = {True: " wire-password==canary", False: " WIRE-PASSWORD-DIFFERS", None: ""}[o.wire_ok]
             led.add(s.engine, "-", s.scenario, s.store, Status.PASS, f"clean; slot reached;{wire} {det}")
             counts["PASS"] += 1
+        elif s.path == "live-stream" and not turned_away:
+            led.skipped(s.engine, "-", s.scenario, s.store, f"{label}: NOT GRADED, no part holds the row written after the stream started {det}", cause=SkipCause.ENV)
+            counts["SKIP"] += 1
         elif s.staged and not (s.key_endpoint and turned_away):
             led.skipped(s.engine, "-", s.scenario, s.store,
                         f"{label}: NOT GRADED, the staged load never reached the {s.slot} warehouse stub {det}", cause=SkipCause.ENV)
             counts["SKIP"] += 1
-        elif not s.key_endpoint and base_key(s) not in by_base or (dest_login(s) not in logins and not turned_away and not s.key_endpoint):
+        elif (base_key(s) not in by_base and not (s.key_endpoint and turned_away)) or (dest_login(s) not in logins and not turned_away and not s.key_endpoint):
             counts["N/A"] += 1
             row = (*base_key(s), dest_login(s) if base_key(s) in by_base else "")
             if row in na_seen:
@@ -1502,9 +1628,11 @@ def stand_target(engine: str) -> dict | None:
 
 def target_for(s: Spec, live: dict[str, dict]) -> dict | None:
     """The real server a cell points at: the stand state database, or a stand source for a wrong password."""
-    if s.path == "live-state":
+    if s.path in ("live-state", "live-state-tls"):
         return live.get("state")
-    if s.path == "live-source" or s.staged:
+    if s.path in LOGIN_PATHS:
+        return live.get(f"{s.path}:{s.engine}")
+    if s.path in ("live-source", "table-in-store") or s.staged:
         return live.get("postgres")
     if s.path == "wrong-password" and s.engine != "postgres":
         return live.get(s.engine)
@@ -1513,8 +1641,8 @@ def target_for(s: Spec, live: dict[str, dict]) -> dict | None:
 
 def execute(binary: Path, specs: list[Spec], live: dict[str, dict], jobs: int) -> list[Outcome]:
     """Run every cell, `jobs` at a time; cells on the shared state databases run one at a time."""
-    shared = [s for s in specs if s.path == "live-state"]
-    rest = [s for s in specs if s.path != "live-state"]
+    shared = [s for s in specs if s.path.startswith("live-state")]
+    rest = [s for s in specs if not s.path.startswith("live-state")]
     with cf.ThreadPoolExecutor(jobs) as ex:
         outs = [f.result() for f in [ex.submit(run_cell, binary, s, target_for(s, live)) for s in rest]]
     return outs + [run_cell(binary, s, target_for(s, live)) for s in shared]
@@ -1550,6 +1678,24 @@ def state_role(port: int):
             sql(f"DROP ROLE IF EXISTS {role}")
 
 
+@contextlib.contextmanager
+def source_logins(engines: list[str]):
+    """A canary login per engine on its stand server, and one on its CDC server with a captured table, keyed `<path>:<engine>`; an engine whose login cannot be made is keyed `why:<path>:<engine>`."""
+    got: dict[str, dict] = {}
+    streams = registry.cdc_services()
+    with contextlib.ExitStack() as made:
+        for e in engines:
+            for path, service in (("live-login", e), ("live-stream", streams.get(e, e))):
+                held: dict[str, Canary] = {}
+                make = lambda user: held.setdefault("c", canary(f"{path}|{user}")).plain  # noqa: B023, E731
+                try:
+                    login = made.enter_context(canary_login(e, service, make, path == "live-stream"))
+                    got[f"{path}:{e}"] = {"port": login.port, "secret": held["c"], "login": login}
+                except Exception as x:  # noqa: BLE001
+                    got[f"why:{path}:{e}"] = {"why": f"{type(x).__name__}: {x}"[:300]}
+        yield got
+
+
 def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = None, jobs: int = 8, only: str = "", live_tier: bool = True) -> None:
     """No credential canary in any credential slot reaches any sink of any command, engine, mode or path."""
     led.phase("No secret in output (credential canaries over every command, engine and mode)")
@@ -1566,8 +1712,8 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
         state_why = "the stand postgres does not answer"
         if "postgres" in live:
             state_cm = state_role(live["postgres"]["port"])
-    with state_cm as state_target_:
-        _verify(led, binary, cmds, engines, modes, dests, loads, live, state_target_ if isinstance(state_target_, dict) else None,
+    with state_cm as state_target_, source_logins(engines if live_tier else []) as logins:
+        _verify(led, binary, cmds, engines, modes, dests, loads, {**live, **logins}, state_target_ if isinstance(state_target_, dict) else None,
                 state_why, jobs, only, live_tier)
 
 
@@ -1576,7 +1722,7 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
     """Build the matrix, run it and record the verdicts."""
     stage_why = stage_ready() if "postgres" in live else ("the stand postgres does not answer" if live_tier else "live tier off")
     specs, guards = cell_matrix(cmds, engines, modes, dests, loads, set(live) - {"postgres"}, state_target_ is not None, "postgres" in live,
-                                not stage_why)
+                                not stage_why, *(frozenset(k.partition(":")[2] for k in live if k.startswith(f"{p}:")) for p in LOGIN_PATHS))
     if stage_why:
         led.skipped("-", "-", "no_secret_in_output/warehouse-load-success-path", "-",
                     f"the warehouse load error path after staging (clickhouse, BigQuery) is NOT GRADED: {stage_why}", cause=SkipCause.ENV)
@@ -1595,9 +1741,7 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
                         f"wrong-password against a real {e} server is NOT GRADED: " + ("no stand answers for it" if live_tier else "live tier off"), cause=SkipCause.ENV)
     for scenario, why in (
             ("warehouse-load-snowflake", "the Snowflake load error path after staging is NOT GRADED: the API endpoint is built from the account name with no override and the cloud quota is never touched"),
-            ("gcp-secret-resolved", "the resolved Secret Manager value reaching a sink is NOT GRADED: the endpoint is a const https URL (crates/rivet-config/src/config/gcp_secret.rs:14) with no mock seam and the stand holds no Google project; the fetch-fail and token paths are graded"),
-            ("state-tls-success", "state over TLS success is NOT GRADED: the stand postgres runs ssl=off; the sslmode=require error path is graded"),
-            ("oracle-cdc-events", "Oracle CDC with events is NOT GRADED: this stage has no cell that drives it")):
+            ("gcp-secret-resolved", "the resolved Secret Manager value reaching a sink is NOT GRADED: the endpoint is a const https URL (crates/rivet-config/src/config/gcp_secret.rs:14) with no mock seam and the stand holds no Google project; the fetch-fail and token paths are graded")):
         led.skipped("-", "-", f"no_secret_in_output/{scenario}", "-", why, cause=SkipCause.ENV)
     if lan_ip() is None:
         led.skipped("-", "-", "no_secret_in_output/endpoint-remote", "-",
@@ -1614,13 +1758,16 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
                         f"a fall-back to the metadata server {u} is NOT GRADED: reqsign reads that fixed link-local URL and no "
                         f"{METADATA_OVERRIDE[module]}, and no stub can stand on it without root",
                         cause=SkipCause.ENV)
-    led.skipped("-", "-", "no_secret_in_output/success-path", "-",
-                "right-password success path of the source engines is NOT GRADED: no provisioned canary users on the stand", cause=SkipCause.ENV)
     outs = execute(binary, specs, live, jobs)
     counts, used = grade(led, outs)
     if not only and not stage_why:
         for reason in stale_known(used):
             led.failed("-", "-", "no_secret_in_output/known-leak", "-", f"known-leak entry matched no cell, it is fixed: remove it ({reason})")
+    for path in LOGIN_PATHS if live_tier and not only else ():
+        for e in engines:
+            if not any(o.spec.path == path and o.spec.engine == e and o.spec.command.name == "run" and o.reached and not any(o.rcs) for o in outs):
+                led.skipped(e, "-", f"no_secret_in_output/{path}", "-", f"no `rivet run` on {e} ended well with the right password over {path}, so its success path is NOT GRADED: "
+                            f"{live.get(f'why:{path}:{e}', {}).get('why', 'see its cells')}", cause=SkipCause.ENV)
     never = sorted({o.spec.command.name for o in outs if o.spec.slot == "source" and not any(
         p.reached for p in outs if p.spec.command.name == o.spec.command.name and p.spec.slot == "source")})
     for eng in engines:
@@ -1676,7 +1823,23 @@ def _self_test() -> None:
     r.sendall(b"GET / HTTP/1.1\r\n\r\n")
     assert r.recv(64).startswith(b"HTTP/1.1 500"), "the relay did not carry the upstream answer back"
     assert relay.count == 1
-    for st in (rst, http, pg, relay):
+    tls = Stub("tls", http.port)
+    for asks in (True, False):
+        t = socket.create_connection(("127.0.0.1", tls.port), timeout=2)
+        t.sendall((8).to_bytes(4, "big") + (80877103 if asks else 196608).to_bytes(4, "big"))
+        if not asks:
+            assert t.recv(1) == b"", "a client that asks for no TLS is relayed"
+            continue
+        assert t.recv(1) == b"S" and not tls.wire
+        loose = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        loose.check_hostname, loose.verify_mode = False, ssl.CERT_NONE
+        with loose.wrap_socket(t) as inner:
+            inner.sendall(b"GET /inside HTTP/1.1\r\n\r\n")
+            assert inner.recv(64).startswith(b"HTTP/1.1 500") and b"/inside" in bytes(tls.wire), "the TLS relay did not carry the decrypted session"
+    row = {"plain/file:out/a.csv": b"1,ss-row\n"}
+    assert streamed(Path("/tmp/ss-row"), row) and not streamed(Path("/tmp/ss-other"), row) and not streamed(Path("/tmp/ss-row"), {"plain/stderr": b"ss-row", "first-run/stdout": b"ss-row"}), \
+        "only a part this run wrote proves the row after the stream started was read"
+    for st in (rst, http, pg, relay, tls):
         st.close()
     assert find_hits({"r": c}, {"s": json.dumps({"p": c.plain}).encode()}), "a JSON-escaped canary is not found"
     assert find_hits({"r": c}, {"s": json.dumps({"p": c.plain}, ensure_ascii=False).encode()}), "a raw-UTF-8 JSON canary is not found"
@@ -1739,6 +1902,13 @@ def _self_test() -> None:
             f.write_text("x")
             f.chmod(mode)
         assert opened_to_others(Path(tmp), held) == ["own 0640"]
+        named = Path(tmp) / "artifacts" / "output"
+        named.parent.mkdir()
+        named.write_text("x")
+        named.chmod(0o644)
+        assert sorted(opened_to_others(Path(tmp), held, "plan")) == ["artifacts/output 0644", "own 0640"]
+        assert opened_to_others(Path(tmp), held, "cdc") == ["own 0640"], "the part files `rivet cdc --output` writes are the operator's data"
+        named.unlink()
         own.chmod(0o600)
         assert opened_to_others(Path(tmp), held) == []
     assert grade(Ledger(), [reached])[0]["PASS"] == 1
@@ -1755,6 +1925,25 @@ def _self_test() -> None:
             stub.close()
         shutil.rmtree(root, ignore_errors=True)
         assert sc.env["CANARY_CH_PW"] in {c.plain for c in sc.roles.values()}, f"load:{spelling} sends a password no role watches"
+    cdc = Cmd(("cdc",), (), frozenset())
+    lost = Outcome(Spec(cdc, "oracle", "source", "userinfo", "live-stream", "cdc"), [], False, None, [0], False, False, False, [])
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert grade(Ledger(), [lost])[0]["SKIP"] == 1, "a stream whose run delivered no later row must read as a skip"
+    stream, apply = (Cmd((n,), ((Arg(f, v),),), frozenset()) for n, f, v in (("cdc", "--source", "SOURCE"), ("apply", None, "PLAN_FILE")))
+    both = frozenset({"postgres"})
+    made = {(x.command.name, x.path, x.mode) for x in cell_matrix([stream, apply, Cmd(("reconcile",), (), frozenset({"--config"}))], ["postgres"], [], [], [], set(), logins=both, streams=both)[0]
+            if x.slot == "source"}
+    assert made >= {("cdc", "live-stream", "cdc"), ("apply", "live-login", "full"), ("apply", "dead-host", "full"), ("reconcile", "live-login", "chunked")}, made
+    listing = Cmd(("state runs",), (), frozenset({"--config"}))
+    keyed = lambda cmd, name, hit, rc: Outcome(Spec(cmd, "postgres", "dest", name), [], hit, None, [rc], rc != 0, False, False, [])
+    named = "gcs:credentials_file@token_uri=remote-http"
+    with contextlib.redirect_stdout(io.StringIO()):
+        idle, lost, kept = (grade(Ledger(), outs)[0] for outs in (
+            [keyed(listing, named, False, 0)], [keyed(plan, "s3:x", True, 1), keyed(plan, named, False, 0)], [keyed(listing, named, False, 1)]))
+    assert idle["N/A"] == 1 and idle["SKIP"] == 0, "a command that opens no store has no key endpoint to grade"
+    assert lost["SKIP"] == 1 and kept["PASS"] == 1, "a command that opens the store and ignores the key's endpoint without a refusal must stay a skip"
+    for e in SCHEME:
+        assert stream_args(e, None)[:2] == ["--table", EXPORT] and "--checkpoint" not in stream_args(e, None), e
     print("no_secret_in_output self-test: ok")
 
 
