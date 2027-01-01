@@ -17,6 +17,7 @@ const COLUMNS_NAMED_PLAINLY: [&str; 2] = ["amount", "region_code"];
 const FUNCTIONS_NAMED_FOR_A_RESOLVER: [&str; 3] = ["dns_log", "addns", "dnsrecords"];
 const CLICKHOUSE_REFUSED_EXIT: i32 = 2;
 const CLICKHOUSE_TLS_EXIT: i32 = 1;
+const CLICKHOUSE_BUSY_EXIT: i32 = 2;
 const UNRESOLVABLE_HOST: &str = "rivet-no-such-host.invalid";
 const RESOLVER_PHRASES_AS_NAMES: [&str; 3] = [
     "no such host",
@@ -766,6 +767,23 @@ fn a_clickhouse_load_to_an_unresolvable_host_exits_retryable() {
     assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "{said}");
 }
 
+/// The URL of a loopback server that answers every request with the HTTP status `status`.
+fn answering_http_url(status: u16) -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let _read = conn.read(&mut [0_u8; 4096]);
+            let _sent = write!(
+                conn,
+                "HTTP/1.1 {status} x\r\nConnection: close\r\nContent-Length: 2\r\n\r\nno"
+            );
+        }
+    });
+    url
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_clickhouse_load_that_reaches_no_server_keeps_its_exit() {
@@ -786,6 +804,15 @@ fn a_clickhouse_load_that_reaches_no_server_keeps_its_exit() {
     );
     assert_eq!(code, Some(CLICKHOUSE_TLS_EXIT), "tls\n{said}");
     assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "tls\n{said}");
+    for status in [429, 502, 503, 504] {
+        let (code, said) =
+            clickhouse_load_after_swapping_url("chbusy", &answering_http_url(status));
+        assert_eq!(code, Some(CLICKHOUSE_BUSY_EXIT), "{status}\n{said}");
+        assert!(
+            said.contains("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+            "{status}\n{said}"
+        );
+    }
     let (code, said) = clickhouse_load_after_swapping_url("chgood", &clickhouse.url());
     assert_eq!(code, Some(0), "good\n{said}");
 }

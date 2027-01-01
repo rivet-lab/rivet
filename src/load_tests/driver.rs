@@ -2775,8 +2775,15 @@ fn prefix_probe_and_http_failures_carry_their_codes() {
         (403, "RIVET_LOAD_WAREHOUSE_ACCESS_DENIED"),
         (404, "RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND"),
         (400, "RIVET_LOAD_WAREHOUSE_REJECTED"),
+        (500, "RIVET_LOAD_WAREHOUSE_REJECTED"),
+        (429, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+        (502, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+        (503, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+        (504, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
     ] {
         let e = warehouse_http_error(status, format!("HTTP {status}: no"));
+        let exit = if code.ends_with("UNAVAILABLE") { 2 } else { 1 };
+        assert_eq!(crate::error::classify_exit(&e), exit, "{status}");
         assert_eq!(crate::error::error_code(&e), Some(code));
         assert_eq!(e.to_string(), format!("HTTP {status}: no"));
     }

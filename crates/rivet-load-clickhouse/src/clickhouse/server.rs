@@ -50,6 +50,11 @@ enum Failure {
     Status(u16, Option<u32>),
 }
 
+/// Whether an exception code says the server is overloaded: `TOO_MANY_SIMULTANEOUS_QUERIES` (202) or `TOO_MANY_PARTS` (252), which come as HTTP 500.
+fn is_overload(exception: Option<u32>) -> bool {
+    matches!(exception, Some(202 | 252))
+}
+
 /// A statement the server answered with an error, as the loader's own calls would be coded.
 pub(super) struct ServerRefusal {
     pub(super) status: u16,
@@ -211,13 +216,15 @@ impl Server {
                 text.trim_end_matches('\n')
             )
             .to_string()),
-            false => Err((
-                Failure::Status(status.as_u16(), code),
-                crate::load::warehouse_http_error(
-                    status.as_u16(),
-                    format!("ClickHouse (HTTP {status}): {}", trim_ch_error(&text)),
-                ),
-            )),
+            false => {
+                let said = format!("ClickHouse (HTTP {status}): {}", trim_ch_error(&text));
+                let status = status.as_u16();
+                let error = match is_overload(code) {
+                    true => crate::error::coded(codes::LOAD_WAREHOUSE_UNAVAILABLE, said),
+                    false => crate::load::warehouse_http_error(status, said),
+                };
+                Err((Failure::Status(status, code), error))
+            }
         }
     }
 
@@ -294,8 +301,7 @@ fn retry_after(failure: Failure, repeat: Repeat, attempt: u32) -> bool {
         Failure::Unsent => true,
         Failure::Transport => repeat == Repeat::Safe,
         Failure::Status(status, code) => {
-            repeat == Repeat::Safe
-                && (matches!(status, 429 | 502 | 503 | 504) || matches!(code, Some(202 | 252)))
+            repeat == Repeat::Safe && (crate::load::is_busy_status(status) || is_overload(code))
         }
     };
     transient && attempt < MAX_ATTEMPTS
@@ -674,5 +680,44 @@ J10BsZgn5wxFlM4=
         let (url, _got) = breaking_server(usize::MAX, BODY);
         assert!(send(&url).is_err(), "the answer was lost");
         assert_eq!(opened.get(), 1);
+    }
+
+    /// A server that answers every request with `status` and `X-ClickHouse-Exception-Code: exception`; its URL.
+    fn refusing_server(status: u16, exception: u32) -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = crate::test_stub::bind();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let mut conn = conn.unwrap();
+                let mut buf = [0_u8; 4096];
+                assert!(conn.read(&mut buf).unwrap() > 0);
+                let head = format!(
+                    "HTTP/1.1 {status} x\r\nX-ClickHouse-Exception-Code: {exception}\r\n\
+                     Connection: close\r\nContent-Length: 2\r\n\r\nno"
+                );
+                conn.write_all(head.as_bytes()).unwrap();
+            }
+        });
+        url
+    }
+
+    /// An insert that must not run twice is sent once to a busy server and fails as one a later run gets past; a refusal stays final.
+    #[test]
+    fn an_insert_a_busy_server_turned_away_exits_retryable() {
+        for (status, exception, code, exit) in [
+            (429, 0, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE", 2),
+            (502, 0, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE", 2),
+            (503, 0, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE", 2),
+            (504, 0, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE", 2),
+            (500, 202, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE", 2),
+            (500, 252, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE", 2),
+            (500, 349, "RIVET_LOAD_WAREHOUSE_REJECTED", 1),
+        ] {
+            let server = Server::new(&refusing_server(status, exception), "u", "PATH");
+            let e = server.query_once("INSERT INTO t VALUES (1)").unwrap_err();
+            crate::error::assert_coded(&e, code, exit);
+            assert!(format!("{e:#}").contains("on attempt 1 of"), "{e:#}");
+        }
     }
 }
