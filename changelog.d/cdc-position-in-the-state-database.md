@@ -9,8 +9,8 @@
   old place. Two streams joined into one export go on from the earlier of their positions, where 0.35
   started at the current one and lost the changes between; on PostgreSQL, where each had a slot of its
   own, a changes-only stream is refused with `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) instead, as no slot
-  holds what the other left (docs/reference/state.md, "Whose position it is"). `rivet state reset`
-  clears it. A position that stands before the one kept is never written over it, on any source. `rivet cdc --checkpoint` keeps its file. **What to do:** nothing for most setups: the first
+  holds what the other left (docs/reference/state.md, "Whose position it is"). One config file run into two places by a variable
+  stays two streams. `rivet state reset` clears it. A position that stands before the one kept is never written over it, on any source. `rivet cdc --checkpoint` keeps its file. **What to do:** nothing for most setups: the first
   run moves the position out of the old file and renames it to `<file>.moved-to-state`, which is the way
   back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
   every stream ran once. **Check one thing:** the state database must outlive the run. A pod whose

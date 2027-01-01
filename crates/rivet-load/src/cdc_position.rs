@@ -88,12 +88,16 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         let dir = path.parent().unwrap_or(Path::new("."));
         let named = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref());
         let me = CheckpointOwner::export(path, &export.name);
-        let text = std::fs::read(path).unwrap_or_default();
         let tables = crate::config::cdc_captured_tables(export);
         Self {
             state,
             stream: stream_of(config, export),
-            reader: CdcReader::of(me.config(), &text, tables, cdc_slot(export)),
+            reader: CdcReader {
+                config: me.config().into(),
+                spelling: export.spelling.clone(),
+                tables,
+                slot: cdc_slot(export).into(),
+            },
             me,
             file: named.map(|raw| resolve_checkpoint(raw, dir)),
             pinned: config.source.source_type.pins_log_for_reader(),
@@ -169,7 +173,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             });
             rows.extend(before);
         }
-        let last_of = |table: &String| rows.iter().position(|row| reads(row, table));
+        let last_of = |table: &String| self.last_of(table, &rows);
         let mut of_tables: Vec<usize> = self.reader.tables.iter().filter_map(last_of).collect();
         of_tables.sort_unstable();
         of_tables.dedup();
@@ -183,6 +187,24 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             from.insert(at, row.clone());
         }
         Ok(from)
+    }
+
+    /// The last written of `rows`, the latest first, that read `table`; of a stream with a variable the last that took its values and that no edit made another of, where there is one.
+    fn last_of(&self, table: &str, rows: &[CdcPositionRow]) -> Option<usize> {
+        let edited_away = |row: &CdcPositionRow| {
+            let by = row.reader.as_ref();
+            rows.iter().any(|later| {
+                later.came_from.contains(&row.stream)
+                    && by.is_some_and(|by| later.is_an_edit_of(&row.stream, by))
+            })
+        };
+        let takes_ours = |row: &CdcPositionRow| {
+            let by = row.reader.as_ref();
+            by.is_some_and(|by| self.reader.spelling.takes_the_values_of(&by.spelling))
+        };
+        let ours = |row: &CdcPositionRow| reads(row, table) && takes_ours(row) && !edited_away(row);
+        let ours = rows.iter().position(ours);
+        ours.or_else(|| rows.iter().position(|row| reads(row, table)))
     }
 
     /// Refuse to go on from `rows` of several streams where the server holds the log for its reader and one of them read another slot: this one's does not hold all that one left.
@@ -220,10 +242,12 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         left.retain(|row| row.stream != own.stream);
         loop {
             let of_these = |row: &CdcPositionRow, made: &[CdcPositionRow]| {
-                let from = |was: &CdcStream| {
-                    *was == own.stream || made.iter().any(|m: &CdcPositionRow| m.stream == *was)
+                let edit_of = |was: &CdcPositionRow| {
+                    let by = was.reader.as_ref();
+                    row.came_from.contains(&was.stream)
+                        && by.is_some_and(|by| row.is_an_edit_of(&was.stream, by))
                 };
-                row.came_from.iter().any(from)
+                edit_of(own) || made.iter().any(edit_of)
             };
             let (more, rest): (Vec<_>, Vec<_>) =
                 left.into_iter().partition(|row| of_these(row, &made));
@@ -246,10 +270,12 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         Ok(row != first && !stands_before(first.json(), row.json()))
     }
 
-    /// Whether the stream `row` may be this one before an edit: it read a table of this one, through the same slot or by this config.
+    /// Whether the stream `row` may be this one before an edit: it read a table of this one, through the same slot or by this config; through another slot under another value of a variable it is a stream beside this one.
     fn was_read_here(&self, row: &CdcPositionRow) -> bool {
-        let same_log =
-            |was: &CdcReader| was.slot == self.reader.slot || was.config == self.reader.config;
+        let same_log = |was: &CdcReader| {
+            let here = was.config == self.reader.config;
+            was.slot == self.reader.slot || (here && !was.spelling.is_beside(&self.reader.spelling))
+        };
         seeded!(
             "cdc-position-taken-from-another-stream",
             row.reader.is_some(),
@@ -258,10 +284,9 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         )
     }
 
-    /// Whether this config said something else when it wrote `row`; the same text with another value of a variable is no edit, and both streams may be read.
+    /// Whether an edit of this config ties the stream to `row`; another value of a variable is no edit, and both streams may be read.
     fn edited(&self, row: &CdcPositionRow) -> bool {
-        let by = row.reader.as_ref();
-        by.is_some_and(|by| by.config == self.reader.config && by.mark != self.reader.mark)
+        row.is_an_edit_of(&self.stream, &self.reader)
     }
 
     /// The stream's own row, `None` for one release 0.35 wrote.
@@ -420,6 +445,15 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         drop_owner(file);
     }
 
+    /// Keep `from`, where a run that ended well went on from, when it kept nothing else, `None` for the beginning: the row it was read from, or the next one written, is another stream's, which reads on.
+    pub fn keep_the_start(&self, from: Option<&Position>) -> Result<()> {
+        if self.own_row()?.is_some() || seeded!("cdc-idle-first-run-keeps-no-position", true, false)
+        {
+            return Ok(());
+        }
+        self.keep(from.map(|at| at.json().to_string()).as_deref())
+    }
+
     /// The file an earlier run moved this stream's position out of, when the state keeps no position of it.
     pub fn moved_out_of(&self) -> Option<PathBuf> {
         self.file.as_deref().map(moved).filter(|f| f.is_file())
@@ -482,7 +516,11 @@ impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
 
     fn save(&self, position: &Position) -> Result<()> {
         let text = position.json().to_string();
-        never_back(self, position, || self.keep(Some(&text)))
+        let keep = || self.keep(Some(&text));
+        match self.own_row()?.is_none() && matches!(self.found()?, Found::Before(..)) {
+            true => keep(),
+            false => never_back(self, position, keep),
+        }
     }
 
     fn place(&self) -> String {
@@ -534,13 +572,13 @@ mod tests {
         format!("{name}.{}", of_dir.collect::<String>())
     }
 
-    /// The config `of` written into `dir`: its path, itself and its one stream.
-    fn written(dir: &std::path::Path, of: Of<'_>) -> (String, Config, ExportConfig) {
+    /// The text of the config `of` in `dir`.
+    fn yaml_of(dir: &std::path::Path, of: Of<'_>) -> String {
         let scheme = match of.engine {
             "mssql" => "sqlserver",
             other => other,
         };
-        let yaml = format!(
+        format!(
             "source:\n  type: {}\n  url: \"{scheme}://u:p@{}/app\"\nexports:\n  - name: {}\n    \
              {}\n    mode: cdc\n    format: parquet\n    \
              cdc: {{ slot: {}, capture_instance: dbo_t, checkpoint: ./o.ckpt }}\n    \
@@ -554,9 +592,13 @@ mod tests {
             },
             of.slot,
             dir.join(of.out).display()
-        );
+        )
+    }
+
+    /// The config `of` written into `dir`: its path, itself and its one stream.
+    fn written(dir: &std::path::Path, of: Of<'_>) -> (String, Config, ExportConfig) {
         let path = dir.join(of.file);
-        std::fs::write(&path, yaml).unwrap();
+        std::fs::write(&path, yaml_of(dir, of)).unwrap();
         let path = path.display().to_string();
         let config = Config::load(&path).unwrap();
         let export = config.exports[0].clone();
@@ -974,6 +1016,87 @@ mod tests {
             assert_eq!(into("a").load().unwrap(), Some(at(1)));
             into("a").save(&at(2)).unwrap();
             assert_eq!(into("b").load().unwrap(), Some(at(5)));
+        });
+    }
+
+    /// An edit elsewhere in a config that runs into several places by a variable leaves each stream where it is; an edit of the place goes on, for each value, from what that value read, and for a new value from the last stream.
+    #[test]
+    fn an_edit_does_not_tie_two_values_of_a_variable_together() {
+        each_backend(|state, dir| {
+            for engine in UNPINNED.into_iter().chain([PINNED]) {
+                let out = format!("{engine}_out_${{D}}");
+                let of = Of {
+                    engine,
+                    export: engine,
+                    out: &out,
+                    ..O
+                };
+                let stream = |said: &str, place: &str, value: &str| {
+                    let params = [("D".to_string(), value.to_string())].into();
+                    let path = dir.join(of.file);
+                    let yaml = yaml_of(dir, of).replace("_out_", &format!("_{place}_"));
+                    std::fs::write(&path, format!("# {said}\n{yaml}")).unwrap();
+                    let path = path.display().to_string();
+                    let config = Config::load_with_params(&path, Some(&params)).unwrap();
+                    StreamPosition::of(&config, &config.exports[0], &path, Some(state))
+                };
+                let stands = |said: &str, place: &str, value: &str, n: i64| {
+                    let found = stream(said, place, value).load().unwrap();
+                    assert_eq!(found, Some(at(n)), "{engine}: {said}, {place} {value}");
+                };
+                let save = |said: &str, place: &str, value: &str, n: i64| {
+                    stream(said, place, value).save(&at(n)).unwrap();
+                };
+                save("one", "out", "a", 1);
+                stands("two", "out", "b", 1);
+                let idle = stream("two", "out", "b");
+                idle.keep_the_start(idle.load().unwrap().as_ref()).unwrap();
+                save("two", "out", "a", 3);
+                stands("two", "out", "b", 1);
+                save("two", "out", "b", 5);
+                idle.keep_the_start(Some(&at(1))).unwrap();
+                stands("two", "out", "b", 5);
+                stands("three", "out", "a", 3);
+                save("three", "out", "a", 4);
+                save("three", "out", "b", 6);
+                stands("four", "out", "a", 4);
+                stands("five", "moved", "a", 4);
+                save("five", "moved", "a", 7);
+                stands("five", "moved", "b", 6);
+                stands("six", "out", "b", 6);
+                stands("six", "out", "a", 7);
+                save("five", "moved", "b", 8);
+                stands("six", "out", "b", 8);
+                stands("six", "out", "a", 7);
+                for (day, n) in [("1", 11), ("2", 12), ("3", 13)] {
+                    save("seven", "day", day, n);
+                }
+                stands("eight", "days", "4", 13);
+            }
+            let of = |export: &'static str, slot: &'static str| Of {
+                slot,
+                engine: PINNED,
+                export,
+                out: "slots_${D}",
+                ..O
+            };
+            let stream = |of: Of<'_>, value: &str| {
+                let params = [("D".to_string(), value.to_string())].into();
+                let path = dir.join(of.file);
+                std::fs::write(&path, yaml_of(dir, of)).unwrap();
+                let path = path.display().to_string();
+                let config = Config::load_with_params(&path, Some(&params)).unwrap();
+                StreamPosition::of(&config, &config.exports[0], &path, Some(state))
+            };
+            let unplaced = stream(of("none", "s"), "b");
+            unplaced.keep_the_start(None).unwrap();
+            stream(of("none", "s"), "a").save(&at(1)).unwrap();
+            assert_eq!(unplaced.load().unwrap(), None, "it starts at the beginning");
+            stream(of("v", "s_${D}"), "a").save(&at(1)).unwrap();
+            let beside = stream(of("v", "s_${D}"), "b").load().unwrap();
+            assert_eq!(beside, None, "a value with a slot of its own");
+            let edited = stream(of("v", "other"), "a").load().unwrap();
+            assert_eq!(edited, Some(at(1)), "another slot of the same value");
         });
     }
 

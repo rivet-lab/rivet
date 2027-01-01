@@ -23,6 +23,7 @@ pub(crate) mod rule;
 pub(crate) mod schema;
 pub(crate) mod snowflake_account;
 mod source;
+mod spelling;
 mod text;
 pub(crate) mod unit_name;
 pub(crate) mod url;
@@ -44,6 +45,7 @@ pub(crate) use resolve::{parse_file_size, resolve_env_vars};
 pub use rule::ConfigRule;
 pub use schema::generate_config_schema_pretty;
 pub use source::*;
+pub use spelling::Spelling;
 
 use capability::Capability;
 use quantity::Knob;
@@ -286,7 +288,7 @@ impl Config {
             .map_err(|e| e.context(format!("config file '{}'", path)))?;
         let mut config =
             Self::from_yaml(&resolved).map_err(|e| e.context(format!("config file '{}'", path)))?;
-        config.record_queries_as_written(&contents);
+        config.record_as_written(&contents, params);
         if let Ok(doc) = serde_yaml_ng::from_str(&resolved) {
             resolve::note_credential_vars(&doc, &contents);
         }
@@ -343,15 +345,24 @@ impl Config {
         Ok(())
     }
 
-    /// Record each export's inline `query:` as the file spells it, placeholders in place, where the unresolved document parses.
-    fn record_queries_as_written(&mut self, unresolved: &str) {
+    /// Record each export's inline `query:` and what its stream is named by as the file spells them, placeholders in place, where the unresolved document parses.
+    fn record_as_written(
+        &mut self,
+        unresolved: &str,
+        params: Option<&std::collections::BTreeMap<String, String>>,
+    ) {
         let doc = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&resolve::masked(unresolved));
-        let written = doc
-            .ok()
-            .and_then(|d| d.get("exports")?.as_sequence().cloned());
-        for (export, written) in self.exports.iter_mut().zip(written.iter().flatten()) {
+        let doc = doc.unwrap_or_default();
+        let written = doc.get("exports").and_then(|all| all.as_sequence());
+        for (export, written) in self.exports.iter_mut().zip(written.into_iter().flatten()) {
             let query = written.get("query").and_then(|q| q.as_str());
             export.query_as_written = query.map(resolve::unmasked);
+            let parts = [
+                written.get("name"),
+                doc.get("source"),
+                written.get("destination"),
+            ];
+            export.spelling = Spelling::of(parts, params);
         }
     }
 

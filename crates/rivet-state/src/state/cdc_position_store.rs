@@ -1,3 +1,4 @@
+use crate::config::Spelling;
 use crate::config::destination::continues_at;
 use crate::error::Result;
 use crate::state::StateStore;
@@ -33,23 +34,55 @@ fn named_in(names: &str) -> Vec<CdcStream> {
 pub struct CdcReader {
     /// The path of the config.
     pub config: String,
-    /// What tells one text of that config from another.
-    pub mark: String,
+    /// How the config spells what names the stream.
+    pub spelling: Spelling,
     /// The tables it captures, as written.
     pub tables: Vec<String>,
     /// The PostgreSQL slot it reads through, by its default where none is named.
     pub slot: String,
 }
 
-impl CdcReader {
-    /// The reader of `tables` through `slot` that the config at `config`, which says `text`, describes.
-    pub fn of(config: &str, text: &[u8], tables: Vec<String>, slot: &str) -> Self {
-        Self {
-            config: config.into(),
-            mark: format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(text)),
-            tables,
-            slot: slot.into(),
-        }
+/// `spelling` as a `config_mark` holds it.
+fn mark_of(spelling: &Spelling) -> String {
+    let [name, source, destination] = &spelling.parts;
+    let (variables, values) = (&spelling.variables, &spelling.values);
+    [name, source, destination, variables, values]
+        .map(String::as_str)
+        .join(" ")
+}
+
+/// The spelling a `config_mark` holds.
+fn spelled_in(mark: &str) -> Spelling {
+    let mut marks = mark.split(' ').map(String::from);
+    let mut next = || marks.next().unwrap_or_default();
+    Spelling {
+        parts: [next(), next(), next()],
+        variables: next(),
+        values: next(),
+    }
+}
+
+impl CdcPositionRow {
+    /// Whether an edit of one config lies between this stream and `stream` as `reader` reads it: each part that tells the two apart is spelled another way. Two values of a variable are two streams.
+    pub fn is_an_edit_of(&self, stream: &CdcStream, reader: &CdcReader) -> bool {
+        let Some(by) = self.reader.as_ref().filter(|by| by.config == reader.config) else {
+            return false;
+        };
+        let (was, is) = (&self.stream, stream);
+        let same = [
+            was.export == is.export,
+            was.source == is.source,
+            was.destination == is.destination,
+        ];
+        let mut parts = by
+            .spelling
+            .parts
+            .iter()
+            .zip(&reader.spelling.parts)
+            .zip(same);
+        seeded!("cdc-variable-taken-for-an-edit", true, false)
+            || !by.spelling.is_beside(&reader.spelling)
+                && parts.all(|((was, is), same)| same || was != is)
     }
 }
 
@@ -80,7 +113,7 @@ fn row_of(r: &crate::state::row::StateRow<'_>) -> CdcPositionRow {
         },
         reader: r.opt_text(3).map(|config| CdcReader {
             config,
-            mark: r.opt_text(4).unwrap_or_default(),
+            spelling: r.opt_text(4).as_deref().map(spelled_in).unwrap_or_default(),
             tables: r
                 .opt_text(5)
                 .and_then(|names| serde_json::from_str(&names).ok())
@@ -192,7 +225,7 @@ impl CdcPositions<'_> {
                     source,
                     destination,
                     reader.config.as_str().into(),
-                    reader.mark.as_str().into(),
+                    mark_of(&reader.spelling).into(),
                     tables.as_str().into(),
                     reader.slot.as_str().into(),
                     position.into(),
@@ -229,7 +262,12 @@ mod tests {
 
     /// The reader of `t` through the slot `s` that `config` describes.
     fn by(config: &str) -> CdcReader {
-        CdcReader::of(config, b"exports: []", vec!["t".into()], "s")
+        CdcReader {
+            config: config.into(),
+            spelling: crate::config::Spelling::default(),
+            tables: vec!["t".into()],
+            slot: "s".into(),
+        }
     }
 
     /// Both state backends this process reaches, and a name no other run uses.

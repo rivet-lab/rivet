@@ -1523,6 +1523,14 @@ scenarios:
     oracle: { test: a_table_that_joins_a_stream_brings_its_position_oracle }
     mongo: { test: a_table_that_joins_a_stream_brings_its_position_mongo }
 
+  - id: cdc_position_of_two_values_of_a_variable
+    what: "one CDC config read into two places by a variable, in turns, with an edit elsewhere in the file between: each place goes on from its own position and holds every change"
+    postgres: { test: two_values_of_a_variable_are_two_streams_postgres }
+    mysql: { test: two_values_of_a_variable_are_two_streams_mysql }
+    mssql: { test: two_values_of_a_variable_are_two_streams_mssql }
+    oracle: { test: two_values_of_a_variable_are_two_streams_oracle }
+    mongo: { test: two_values_of_a_variable_are_two_streams_mongo }
+
   - id: takeaway_state_refuses_a_cdc_position
     what: "the state refuses the position of a CDC run (a trigger on its table, SQLite and PostgreSQL) after its parts are written: the run fails, and the next one delivers every change"
     postgres: { test: a_position_that_is_not_stored_fails_the_run_and_loses_nothing_postgres }

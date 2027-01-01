@@ -201,6 +201,15 @@ impl OracleChangeStream {
         let from = match checkpoint.load()? {
             Some(pos) => resumed_from(&pos, &checkpoint, &identity)?,
             None => {
+                log::warn!(target: "rivet::source::oracle::cdc",
+                    "oracle cdc: {} holds no position yet — anchoring at the CURRENT SCN ({}), so \
+                     anything written before now is NOT captured. On a first run that is expected. \
+                     If this stream ran before, its position was lost, and the changes since it was \
+                     written are gone from this stream. {}",
+                    checkpoint.place(),
+                    frontier.commit_scn,
+                    crate::source::cdc::checkpoint_identity::RECOVER
+                );
                 checkpoint.save(&with_identity(&frontier.position(), &identity))?;
                 frontier
             }

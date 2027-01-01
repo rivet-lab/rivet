@@ -10,13 +10,12 @@ pub fn resolve_vars(
 /// Note every variable this config takes a credential from: one a `*_env` key of `doc` names, and a `${name}` of `written` whose value rivet masks.
 pub(super) fn note_credential_vars(doc: &serde_yaml_ng::Value, written: &str) {
     note_env_keys(doc);
-    replaced(written, |name| {
+    each_var(written, |name| {
         if crate::host_env::operator_var(name)
             .is_ok_and(|value| crate::redact::redact_secrets(&value) != value)
         {
             crate::host_env::note_credential(name);
         }
-        String::new()
     });
 }
 
@@ -96,6 +95,14 @@ fn replaced(input: &str, mut value_of: impl FnMut(&str) -> String) -> String {
         Ok::<_, std::convert::Infallible>(value_of(name))
     });
     text
+}
+
+/// Tell `see` the name of every `${name}` of `input`.
+pub(super) fn each_var(input: &str, mut see: impl FnMut(&str)) {
+    replaced(input, |name| {
+        see(name);
+        String::new()
+    });
 }
 
 /// The marks that stand for the `${` and the `}` of a placeholder in [`masked`] text.

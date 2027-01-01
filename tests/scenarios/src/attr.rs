@@ -9589,6 +9589,13 @@ define_scenarios! {
         needs: CDC_TABLES,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_table_that_joins_a_stream_brings_its_position", stem: "a_table_that_joins_a_stream_brings_its_position" }),
     };
+    SabotageCdcPositionOfAVariable => {
+        matrix: Sabotage,
+        id: "cdc_position_of_two_values_of_a_variable",
+        what: "one CDC config read into two places by a variable, in turns, with an edit elsewhere in the file between: each place goes on from its own position and holds every change",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "two_values_of_a_variable_are_two_streams", stem: "two_values_of_a_variable_are_two_streams" }),
+    };
     SabotageCdcPositionNotStored => {
         matrix: Sabotage,
         id: "takeaway_state_refuses_a_cdc_position",

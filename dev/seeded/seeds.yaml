@@ -4145,6 +4145,48 @@ seeds:
         switch: cdc-edit-taken-back-goes-on-from-the-old-row
         cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
 
+  - name: cdc-variable-taken-for-an-edit
+    class: "one CDC config read into two places by a variable, then any line of it edited: the stream of one value takes the position of the other for its own after an edit, so the changes only that one read are never delivered, exit 0"
+    history: "0.36 before its release: critic of PR 2209, 2027-01-01; 0.35.0 kept a file per stream"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-variable-taken-for-an-edit
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+      mysql:
+        switch: cdc-variable-taken-for-an-edit
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+      mssql:
+        switch: cdc-variable-taken-for-an-edit
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+      mongo:
+        switch: cdc-variable-taken-for-an-edit
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+      oracle:
+        switch: cdc-variable-taken-for-an-edit
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+
+  - name: cdc-idle-first-run-keeps-no-position
+    class: "a CDC stream that goes on from the row of another one and finds no change in its first run writes no row of its own, so its next run goes on from wherever the other stands by then and never delivers what that one read between, exit 0"
+    history: "0.36 before its release: found by the live cell of two values of a variable, 2027-01-01; 0.35.0 kept a file per stream"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-idle-first-run-keeps-no-position
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+      mysql:
+        switch: cdc-idle-first-run-keeps-no-position
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+      mssql:
+        switch: cdc-idle-first-run-keeps-no-position
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+      mongo:
+        switch: cdc-idle-first-run-keeps-no-position
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+      oracle:
+        switch: cdc-idle-first-run-keeps-no-position
+        cells: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"]
+
   - name: cdc-joined-table-loses-its-position
     class: "a table another CDC stream read is added to an export that keeps its own name: only that export's row is asked, so the changes of the table between the two positions are never delivered, exit 0"
     history: "0.36 before its release: found by joining two streams on a stand, 2027-01-01; 0.35.0 lost them on PostgreSQL"

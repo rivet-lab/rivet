@@ -826,8 +826,10 @@ fn run_cdc_inner(
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
     let config_dir = dir_of(config_path);
+    let place = admitted.stream().position(Some(state));
     let kept = cdc_position::kept_by_a_stream(admitted.stream(), state);
-    let (url, position) = match config.source.resolve_url().and_then(|url| Ok((url, kept?))) {
+    let opened = || Ok((config.source.resolve_url()?, kept?, place.load()?));
+    let (url, position, start) = match opened() {
         Ok(kept) => kept,
         Err(e) => return (Vec::new(), Err(e)),
     };
@@ -871,7 +873,7 @@ fn run_cdc_inner(
             .judge((state, &mut held), (export, table, &at), cols, catalog)
             .map_err(|later| crate::pipeline::cdc_added::removed_or(stream, state, later))
     };
-    let captured = run_capture(
+    let mut captured = run_capture(
         engines,
         CdcCapture {
             export_name: export.name.clone(),
@@ -921,6 +923,7 @@ fn run_cdc_inner(
             .into_inner()
             .unwrap_or_else(|p| p.into_inner())
             .commit(state);
+        captured.1 = place.keep_the_start(start.as_ref());
     }
     captured
 }

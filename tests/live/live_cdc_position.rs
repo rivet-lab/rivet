@@ -164,6 +164,49 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
     });
 }
 
+/// One config read into two places by a variable is two streams, each with a slot of its own where the server holds the log: an edit elsewhere in the file moves neither onto the position of the other.
+fn two_values_of_a_variable_are_two_streams(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut scn = naming_a_file(kind, "pos_var", url);
+        let places = ["rivet_var_a", "rivet_var_b"].map(unique_name);
+        let [a, b] = places.each_ref().map(String::as_str);
+        let _slots = (kind == SourceType::Postgres).then(|| [a, b].map(Slot::new));
+        let out = scn.rig.out_dir();
+        scn.rig.rebuilt(|mut rig| {
+            let lines = rig.take_cdc_lines();
+            let rig = rig.dest_path(out.join("${D}"));
+            lines
+                .iter()
+                .fold(rig, |rig, line| match line.starts_with("slot: ") {
+                    true => rig.cdc_line("slot: \"${D}\""),
+                    false => rig.cdc_line(line),
+                })
+        });
+        let run = |scn: &CdcScenario, place: &str| {
+            let ran = scn.rig.cli_env(&["run"], &[("D", place)]);
+            assert!(ran.status.success(), "{kind:?}, {place}: {ran:?}");
+        };
+        let edit = |scn: &mut CdcScenario, said: &str| {
+            scn.rig.rebuilt(|rig| rig.export_line(&format!("# {said}")));
+        };
+        run(&scn, a);
+        edit(&mut scn, "one");
+        run(&scn, b);
+        for (id, place) in (1..).zip([a, b, a, b, b]) {
+            scn.insert(id);
+            scn.settle();
+            run(&scn, place);
+        }
+        edit(&mut scn, "two");
+        for place in [a, b] {
+            run(&scn, place);
+            let ids = delivered(kind, &out.join(place));
+            assert_eq!(ids, [1, 2, 3, 4, 5], "{kind:?}, {place}");
+        }
+    });
+}
+
 /// A state that takes no position fails the run that has parts to account for, and the run after it delivers them.
 fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
@@ -529,6 +572,42 @@ fn a_table_that_joins_a_stream_brings_its_position_oracle() {
 fn a_table_that_joins_a_stream_brings_its_position_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_table_that_joins_a_stream_brings_its_position(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_values_of_a_variable_are_two_streams_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    two_values_of_a_variable_are_two_streams(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_values_of_a_variable_are_two_streams_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    two_values_of_a_variable_are_two_streams(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_values_of_a_variable_are_two_streams_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    two_values_of_a_variable_are_two_streams(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_values_of_a_variable_are_two_streams_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    two_values_of_a_variable_are_two_streams(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_values_of_a_variable_are_two_streams_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    two_values_of_a_variable_are_two_streams(SourceType::Mongo)
 }
 
 #[test]
