@@ -140,6 +140,11 @@ fn create_sql(name: &str, shape: &str) -> String {
     format!("CREATE TABLE {name} {shape}")
 }
 
+/// The statement that removes the table `name`.
+fn drop_table_sql(name: &str) -> String {
+    format!("DROP TABLE {name}")
+}
+
 /// The statement that adds `rows`, a VALUES list or a query, to `table`.
 fn add_rows_sql(table: &str, rows: &str) -> String {
     format!("INSERT INTO {table} {rows}")
@@ -321,6 +326,15 @@ impl SqlEngine {
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => "RIVET",
         }
+    }
+
+    /// The statement that creates the schema `name`; SQL Server takes it only as a batch of its own.
+    fn create_schema_sql(self, name: &str) -> String {
+        let create = format!("CREATE SCHEMA {name}");
+        if matches!(self, SqlEngine::Mssql) {
+            return format!("EXEC('{create}')");
+        }
+        create
     }
 
     /// The exact decimal column type of `precision` and `scale`.
@@ -1068,10 +1082,10 @@ impl Reader {
         };
         match e {
             SqlEngine::Mysql => return None,
-            SqlEngine::Pg => e.exec(&format!("CREATE SCHEMA {n} AUTHORIZATION {n}")),
+            SqlEngine::Pg => e.exec(&format!("{} AUTHORIZATION {n}", e.create_schema_sql(n))),
             SqlEngine::Mssql => e.exec(&format!(
-                "EXEC('CREATE SCHEMA {n}'); ALTER USER {n} WITH DEFAULT_SCHEMA = {n}; \
-                 GRANT SELECT ON SCHEMA::{n} TO {n}"
+                "{}; ALTER USER {n} WITH DEFAULT_SCHEMA = {n}; GRANT SELECT ON SCHEMA::{n} TO {n}",
+                e.create_schema_sql(n)
             )),
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => {
@@ -1150,7 +1164,7 @@ impl OwnSchema {
 
     /// Drop the table of this schema.
     fn drop_table(&self) {
-        self.exec(&format!("DROP TABLE {}", self.table));
+        self.exec(&drop_table_sql(&self.table));
     }
 
     /// Create the table of this schema again, empty, with integer columns of type `int`: with the keys of the stand's table, or with a repeatable `id` and a nullable `ext_id`.
@@ -1186,13 +1200,7 @@ impl Drop for OwnSchema {
         if !matches!(self.engine, SqlEngine::Mssql) {
             return;
         }
-        let drop = || {
-            self.drop_table();
-            self.exec(&format!("DROP SCHEMA {}", self.name));
-        };
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(drop)).is_err() {
-            eprintln!("could not drop the schema {}", self.name);
-        }
+        drop_schema(&|sql| self.exec(sql), &self.name, &self.table);
     }
 }
 
@@ -1286,6 +1294,103 @@ impl Drop for SecondDatabase {
         if std::panic::catch_unwind(run).is_err() {
             eprintln!("could not drop scratch database {}", self.name);
         }
+    }
+}
+
+/// A schema (on MySQL a database, on Oracle a user) holding a table of the name a source table has, with a key and columns of its own; dropped with this guard.
+pub struct Namesake {
+    engine: SqlEngine,
+    /// The server, as the URL of the source table names it.
+    url: String,
+    name: String,
+    table: String,
+    /// The user that is the schema on Oracle; dropped with all it owns.
+    _user: Option<Box<dyn std::any::Any>>,
+}
+
+impl Namesake {
+    /// Creates a table named `table` in a new schema on the server of `url` and adds the rows `ids`; the login of `url` may read it.
+    pub fn beside(
+        engine: SqlEngine,
+        url: &str,
+        table: &str,
+        ids: std::ops::RangeInclusive<i64>,
+    ) -> Self {
+        engine.drove();
+        let (name, user): (_, Option<Box<dyn std::any::Any>>) = match engine {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                let user = crate::common::OracleUser::create("namesake", table);
+                (user.name().to_string(), Some(Box::new(user)))
+            }
+            _ => (unique_name("namesake"), None),
+        };
+        let made = Self {
+            engine,
+            url: url.to_string(),
+            table: format!("{name}.{table}"),
+            name,
+            _user: user,
+        };
+        let n = &made.name;
+        made.exec(&match engine {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("ALTER USER {n} QUOTA UNLIMITED ON USERS"),
+            e => e.create_schema_sql(n),
+        });
+        let (int, there) = (engine.range_int(), &made.table);
+        let columns = format!("(id {int} NOT NULL, v {int} PRIMARY KEY, elsewhere {int} NULL)");
+        made.exec(&create_sql(there, &columns));
+        for id in ids {
+            made.exec(&add_rows_sql(there, &format!("VALUES ({id}, {id}, NULL)")));
+        }
+        match engine {
+            SqlEngine::Mysql => made.exec(&format!("GRANT SELECT ON {n}.* TO 'rivet'@'%'")),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => made.exec(&format!("GRANT SELECT ON {there} TO rivet")),
+            _ => {}
+        }
+        made
+    }
+
+    /// Run `sql` as the administrator of the server.
+    fn exec(&self, sql: &str) {
+        match self.engine {
+            SqlEngine::Pg => postgres::Client::connect(&self.url, postgres::NoTls)
+                .expect("connect to the server of the source")
+                .batch_execute(sql)
+                .expect("pg exec"),
+            SqlEngine::Mysql => {
+                let root = self.url.replace("rivet:rivet@", "root:rivet@");
+                mysql::Pool::new(root.as_str())
+                    .and_then(|pool| pool.get_conn())
+                    .and_then(|mut c| c.query_drop(sql))
+                    .expect("mysql exec as root");
+            }
+            SqlEngine::Mssql if self.url == MSSQL_URL => mssql_exec(sql),
+            SqlEngine::Mssql => crate::common::mssql_cdc_exec(sql),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => crate::common::ora_system_exec(sql),
+        }
+    }
+}
+
+impl Drop for Namesake {
+    fn drop(&mut self) {
+        if !self.engine.folds_upper() {
+            drop_schema(&|sql| self.exec(sql), &self.name, &self.table);
+        }
+    }
+}
+
+/// Drops `table` and then the schema `name` that held nothing else, by `exec`; on a failure says what is left.
+fn drop_schema(exec: &dyn Fn(&str), name: &str, table: &str) {
+    let drop = || {
+        exec(&drop_table_sql(table));
+        exec(&format!("DROP SCHEMA {name}"));
+    };
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(drop)).is_err() {
+        eprintln!("could not drop the schema {name}");
     }
 }
 

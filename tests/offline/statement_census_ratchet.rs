@@ -89,7 +89,8 @@ const CREATE_TABLE_PIN: usize = 945; // ratchet-pin: statement-create-table (rev
 // 1442 -> 1383 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 1383 -> 1378 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
 // 1378 -> 1376 (2026-12-31): ADR-0043 H9, the two live files on a `json` override make their tables through the harness.
-const INSERT_PIN: usize = 1376; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1376 -> 1375 (2027-01-01): ADR-0043 H15, the old chain tests that repeated an operator journey are gone.
+const INSERT_PIN: usize = 1375; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -118,7 +119,8 @@ const CREATE_USER_PIN: usize = 61; // ratchet-pin: statement-create-user (review
 // 69 -> 67 (2026-12-17): the rivet database is created in one place for mssql-cdc and mssql-governor; H14 step 2 seeds the rest, step 4 removes ensure_fixture_schemas.
 // 67 -> 64 (2026-12-17): ADR-0043 H14 step 2, the SQL Server seed, the AG setup and the batch stand no longer spell CREATE DATABASE.
 // 64 -> 61 (2026-12-31): ADR-0043 H14 step 4, the GIF fixtures make their schema in one place.
-const CREATE_DATABASE_PIN: usize = 61; // ratchet-pin: statement-create-database (review 2027-02-01)
+// 61 -> 60 (2027-01-01): ADR-0043 H15, a schema of a login and a schema beside a walk are created by one statement.
+const CREATE_DATABASE_PIN: usize = 60; // ratchet-pin: statement-create-database (review 2027-02-01)
 
 // 0 -> 95 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 loads seeds/mongo.js into every Mongo container and step 4 clones its collections.
 // 95 -> 92 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.

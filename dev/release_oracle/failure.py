@@ -513,7 +513,7 @@ def _transient_hook_case(led: Ledger, point: str, tok: str) -> None:
 
 
 def _reset_peer_case(led: Ledger, after_part: bool, tok: str) -> None:
-    """(b) toxiproxy reset_peer mid-stream: before a durable part it retries; after one the duplicate guard stops it."""
+    """(b) toxiproxy reset_peer mid-stream: before a durable part the whole read is repeated, after one only the lost chunk."""
     key = "b_reset_after" if after_part else "b_reset_before"
     t0 = time.perf_counter()
     table = f"trx_{'after' if after_part else 'before'}_{tok}"
@@ -567,29 +567,20 @@ def _reset_peer_case(led: Ledger, after_part: bool, tok: str) -> None:
         st = _state(cfg, table)
         if after_part:
             probs += [] if part_seen_at_inject >= 1 else ["no part was durable when the reset hit"]
-            probs += [] if rc != 0 else ["exit 0 — a retry ran over a durable part (duplicate guard off?)"]
-            probs += [] if "cannot safely retry" in transcript else [
-                f"the stop was not the duplicate guard: {_tail(transcript)}"]
-            probs += [] if not (out / "_SUCCESS").exists() else ["_SUCCESS on a guarded stop"]
-            disk = len(_parquet(out))
-            probs += [] if st["files_committed"] == disk else [
-                f"files_committed={st['files_committed']} but {disk} parquet on disk"]
-            ok = f"reset after {part_seen_at_inject} durable part(s): duplicate guard stop, exit {rc}, files_committed == disk"
-        else:
-            probs += [] if rc == 0 else [f"exit {rc}: a reset before any durable part must retry and succeed: {_tail(transcript)}"]
-            probs += [] if (st["retries"] or 0) >= 1 else [f"export_metrics.retries={st['retries']}, expected >= 1"]
-            probs += _exact_once(out, table)
-            disk = len(_parquet(out))
-            declared = len(_manifest_declared_parts(out))
-            probs += [] if disk == declared else [f"{disk} parquet on disk, {declared} declared — an attempt left a part behind"]
-            ok = f"reset before any part: retried {st['retries']}x, succeeded, exactly once per row"
+        probs += [] if rc == 0 else [f"exit {rc}: a reset must be retried and the run succeed: {_tail(transcript)}"]
+        probs += [] if (st["retries"] or 0) >= 1 else [f"export_metrics.retries={st['retries']}, expected >= 1"]
+        probs += _exact_once(out, table)
+        disk = len(_parquet(out))
+        declared = len(_manifest_declared_parts(out))
+        probs += [] if disk == declared else [f"{disk} parquet on disk, {declared} declared — an attempt left a part behind"]
+        ok = f"reset after {part_seen_at_inject} durable part(s): retried {st['retries']}x, succeeded, exactly once per row"
         _finish(led, "postgres", "transient_retry_exact", key, probs, ok, t0)
     finally:
         _psql(f"DROP TABLE IF EXISTS {table}")
 
 
 def verify_transient_retry_exact(led: Ledger) -> None:
-    """C7: a transient fault retries to an exact result; after a durable part it stops instead."""
+    """C7: a transient fault retries to an exact result, before and after a durable part."""
     led.phase("Transient retry — one-shot transients and a toxiproxy reset_peer, exactly once")
     if _pg_unavailable(led, "transient_retry_exact"):
         return

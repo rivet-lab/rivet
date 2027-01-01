@@ -8,7 +8,9 @@ use rivet::cli_for_tests::Leaf;
 use rivet::config::SourceType;
 
 use crate::doc_commands_guard::{parsed_commands_of, user_pages};
-use crate::journey_registry::{Exit, Journey, Parsed, REGISTRY, Start, Step, Unhappy, read};
+use crate::journey_registry::{
+    Exit, Journey, Mutation, Parsed, REGISTRY, Start, Step, Unhappy, read,
+};
 
 /// The text of the committed registry.
 fn committed_text() -> String {
@@ -155,7 +157,7 @@ fn runs_step(journey: &Journey, path: &Unhappy) -> bool {
     journey
         .commands()
         .iter()
-        .any(|c| c.parsed.leaf == path.step)
+        .any(|c| c.parsed.leaf == path.cmd.parsed.leaf)
 }
 
 #[test]
@@ -255,15 +257,19 @@ fn every_walk_and_every_unhappy_path_is_listed_once() {
         }
         let mut paths = BTreeSet::new();
         for path in &journey.unhappy {
-            let (id, step) = (&journey.id, path.step.path());
+            let (id, step) = (&journey.id, path.cmd.parsed.leaf.path());
+            let code = match path.mutation {
+                Mutation::Refuse(code) => code.id,
+                Mutation::Kill => "killed",
+            };
             assert!(
                 runs_step(journey, path),
                 "{id}: an unhappy path at `{step}`, which the journey does not run"
             );
             assert!(
-                paths.insert((step, path.mutation)),
-                "{id}: {:?} at `{step}` is listed twice",
-                path.mutation
+                paths.insert((step, code)),
+                "{id}: {code} at `{step}` is listed twice, again after step {}",
+                path.after
             );
         }
     }
