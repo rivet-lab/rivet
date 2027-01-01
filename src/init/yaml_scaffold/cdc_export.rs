@@ -601,8 +601,10 @@ mod tests {
     fn a_refused_partition_column_leaves_a_note_and_no_partition() {
         use crate::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
         let dest = InitYamlDestination {
-            bigquery_project: Some("proj".into()),
-            bigquery_dataset: Some("ds".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--bigquery-project", "proj"),
+                ("--bigquery-dataset", "ds"),
+            ]),
             gcs_bucket: Some("b".into()),
             ..Default::default()
         };
@@ -630,7 +632,7 @@ mod tests {
                 columns: vec![id, made],
             };
             let guess = dest.partition_guess().expect("a warehouse is named");
-            guess.mark(std::slice::from_mut(&mut info), crate::targets::partitions);
+            guess.mark(std::slice::from_mut(&mut info), crate::targets::WAREHOUSES);
             info
         };
         let fine = mk("fine", TimeUnit::Nanosecond);
@@ -684,28 +686,23 @@ mod tests {
         };
         use crate::config::load::{Granularity, PartitionForm};
         let bigquery = InitYamlDestination {
-            bigquery_project: Some("proj".into()),
-            bigquery_dataset: Some("ds".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--bigquery-project", "proj"),
+                ("--bigquery-dataset", "ds"),
+            ]),
             gcs_bucket: Some("b".into()),
             ..Default::default()
         };
         let clickhouse = InitYamlDestination {
-            clickhouse_url: Some("https://ch:8443".into()),
-            clickhouse_database: Some("raw".into()),
+            load: crate::targets::tests::drafted(&[
+                ("--clickhouse-url", "https://ch:8443"),
+                ("--clickhouse-database", "raw"),
+            ]),
             gcs_bucket: Some("b".into()),
             ..Default::default()
         };
         let snowflake = InitYamlDestination {
-            snowflake: Some(crate::init::InitSnowflakeTarget {
-                account: "a".into(),
-                user: "u".into(),
-                private_key_path: "/k.p8".into(),
-                role: None,
-                warehouse: "w".into(),
-                database: "d".into(),
-                schema: "s".into(),
-                storage_integration: "i".into(),
-            }),
+            load: crate::targets::tests::drafted(&crate::targets::tests::SNOWFLAKE_FLAGS),
             gcs_bucket: Some("b".into()),
             ..Default::default()
         };

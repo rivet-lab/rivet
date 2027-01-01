@@ -17,6 +17,8 @@ from dev.pytools.per_engine import PerEngine  # noqa: E402
 from dev.pytools.shell import loopback_publish  # noqa: E402
 
 NET = "rivet_default"
+#: The scenario whose second change is committed while a rivet run is open.
+MID_RUN = "mid-run"
 MYSQL_IMAGE = "mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b"
 DEBEZIUM_IMAGE = "quay.io/debezium/server:3.0.0.Final@sha256:11a759a438270574ff3a5f1aea3c781e8a5e11bf944765e2853df2273679ac6c"
 DEBEZIUM_ORACLE_IMAGE = "quay.io/debezium/server:3.7.0.Final@sha256:f66869737e4dad136f75c5a5ada2211491e9c8296af98a3d56b79a6d56c386d7"
@@ -158,6 +160,8 @@ class Server(PerEngine):
             self.run(insert(t, "(1,'a')", "(2,'b')"))
             self.run(f"UPDATE {t} SET v='B' WHERE id=2")
             self.run(f"DELETE FROM {t} WHERE id=1")
+        elif name == MID_RUN:
+            self.run(insert(t, "(1,'owed')"))
         elif name == "key-update":
             self.run(insert(t, "(1,'a')"))
             self.run(f"UPDATE {t} SET id=9 WHERE id=1")
@@ -171,6 +175,10 @@ class Server(PerEngine):
             self.run(f"UPDATE {t} SET v='B' WHERE id=2")
         else:
             raise SystemExit(f"unknown scenario {name}")
+
+    def late_change(self, t: str) -> None:
+        """The one change committed while the run is held, the last thing the source does."""
+        self.run(insert(t, "(2,'late')"))
 
     def captured(self, t: str) -> None:
         """Wait until the source has made the changes readable."""
@@ -430,6 +438,10 @@ debezium.transforms.unwrap.add.headers=op
 debezium.transforms.unwrap.add.fields=op,id,collection
 debezium.transforms.unwrap.delete.tombstone.handling.mode=rewrite"""
 
+    def document(self, t: str, key: int, v: str) -> str:
+        """The statement that adds one document."""
+        return f"db.{t}.insertOne({{_id:{key},v:'{v}'}})"
+
     def fixture(self, names: Names) -> None:
         """The collection, which must exist to be watched by name."""
         self.run(f"db.createCollection('{names.table}')")
@@ -462,12 +474,14 @@ debezium.transforms.unwrap.delete.tombstone.handling.mode=rewrite"""
             self.run(f"db.{t}.insertMany([{{_id:1,v:'a'}},{{_id:2,v:'b'}}]); "
                      f"db.{t}.updateOne({{_id:2}},{{$set:{{v:'B'}}}}); "
                      f"db.{t}.deleteOne({{_id:1}})")
+        elif name == MID_RUN:
+            self.run(self.document(t, 1, "owed"))
         elif name == "wide-txn":
             docs = ", ".join(f"{{_id:{i},v:'v{i}'}}" for i in range(1, 51))
             self.run(f"db.{t}.insertMany([{docs}]); "
                      f"db.{t}.updateMany({{_id:{{$lte:25}}}},{{$set:{{v:'x'}}}})")
         elif name == "mid-stream-table":
-            self.run(f"db.{t}_late.insertOne({{_id:1,v:'late'}}); "
+            self.run(f"{self.document(f'{t}_late', 1, 'late')}; "
                      f"db.{t}.insertMany([{{_id:1,v:'a'}},{{_id:2,v:'b'}}]); "
                      f"db.{t}.updateOne({{_id:2}},{{$set:{{v:'B'}}}})")
         elif name == "key-update":
@@ -475,6 +489,10 @@ debezium.transforms.unwrap.delete.tombstone.handling.mode=rewrite"""
                              "scenario cannot be expressed")
         else:
             raise SystemExit(f"unknown scenario {name}")
+
+    def late_change(self, t: str) -> None:
+        """The same as a document."""
+        self.run(self.document(t, 2, "late"))
 
 
 class Oracle(Server):

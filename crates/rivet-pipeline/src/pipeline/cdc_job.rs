@@ -160,7 +160,7 @@ pub(super) fn run_cdc_export(
     admitted: &cdc_admission::AdmittedStream<'_>,
     meta: Option<Box<dyn crate::source::Source>>,
 ) -> (Result<()>, RunSummary) {
-    let (engines, strict) = (opts.engines, opts.strict);
+    let strict = opts.strict;
     warn_of_ignored_settings(export);
     let started = std::time::Instant::now();
     let run_id = summary::fresh_run_id(&export.name);
@@ -193,7 +193,7 @@ pub(super) fn run_cdc_export(
     let server_context = meta.as_mut().and_then(|s| s.server_context());
     let harm = HarmBracket::open_on(meta.as_deref_mut());
     let result = run_cdc_inner(
-        engines,
+        opts.assembly(),
         config,
         export,
         &run_id,
@@ -811,7 +811,10 @@ fn warn_of_the_continuous_model(config: &Config) {
 
 #[allow(clippy::too_many_arguments)]
 fn run_cdc_inner(
-    engines: crate::source::engine_interface::Engines,
+    crate::pipeline::Assembly {
+        engines,
+        warehouses,
+    }: crate::pipeline::Assembly,
     config: &Config,
     export: &ExportConfig,
     run_id: &str,
@@ -861,6 +864,7 @@ fn run_cdc_inner(
             overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
             alters: &|| crate::pipeline::cdc_added::logged_alters(stream, state, relation),
             types: (engines.of)(config.source.source_type).types(),
+            warehouse: warehouses.of_config(config),
             marks,
         };
         asked
@@ -1177,7 +1181,7 @@ mod tests {
         let run = Asker::Run { validated: false };
         let asked = |export: &crate::config::ExportConfig, asker| {
             let stream = crate::pipeline::cdc_admission::Stream::alone(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config,
                 export,
                 &path,
@@ -1216,11 +1220,12 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            warehouses: crate::pipeline::TEST_ASSEMBLY.warehouses,
             split_quality: None,
             sessions: None,
         };
         let stream = crate::pipeline::cdc_admission::Stream::alone(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &config,
             &export,
             &path,
@@ -1243,7 +1248,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let stopped = crate::error::coded(crate::error::codes::SOURCE_CDC_LOG_GAP, "gone");
         let stream =
-            cdc_admission::Stream::alone(crate::pipeline::TEST_ENGINES, &config, &export, &path);
+            cdc_admission::Stream::alone(crate::pipeline::TEST_ASSEMBLY, &config, &export, &path);
         let summary = cdc_job::refused_run(stream, &state, &stopped);
         assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));
         let recorded = state
@@ -2027,7 +2032,7 @@ mod tests {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, false);
             let stream = crate::pipeline::cdc_admission::Stream::alone(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config,
                 &export,
                 "r.yaml",
@@ -2043,7 +2048,7 @@ mod tests {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, true);
             let stream = crate::pipeline::cdc_admission::Stream::alone(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config,
                 &export,
                 "r.yaml",

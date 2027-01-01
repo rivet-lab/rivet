@@ -152,7 +152,7 @@ pub(super) fn record_the_anchor(stream: Stream<'_>, state: &StateStore, outcome:
 #[cfg(test)]
 mod tests {
     use crate::config::{CdcInitialMode, Config, ExportConfig};
-    use crate::pipeline::TEST_ENGINES as ENGINES;
+    use crate::pipeline::TEST_ASSEMBLY;
     use crate::pipeline::cdc_admission::Stream;
     use crate::pipeline::cdc_position::{
         Unrecorded, kept_by_a_stream, record_the_anchor, refuse_a_lost_position,
@@ -210,7 +210,7 @@ mod tests {
         let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
         for engine in ["postgres", "mysql"] {
             let (path, config, export) = stream(dir.path(), engine, "out");
-            let stream = Stream::alone(ENGINES, &config, &export, &path);
+            let stream = Stream::alone(TEST_ASSEMBLY, &config, &export, &path);
             kept_by_a_stream(stream, &state)
                 .unwrap()
                 .save(&at(1))
@@ -234,7 +234,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let state = StateStore::open_in_memory().unwrap();
             let (path, config, export) = stream(dir.path(), engine, "out");
-            let position = Stream::alone(ENGINES, &config, &export, &path).position(Some(&state));
+            let position =
+                Stream::alone(TEST_ASSEMBLY, &config, &export, &path).position(Some(&state));
             if before {
                 position.save(&at(1)).unwrap();
             }
@@ -281,7 +282,7 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let state = StateStore::open_in_memory().unwrap();
                 let (path, config, export) = stream(dir.path(), engine, "out");
-                let stream = Stream::alone(ENGINES, &config, &export, &path);
+                let stream = Stream::alone(TEST_ASSEMBLY, &config, &export, &path);
                 refuse_a_lost_position(stream, Some(&state)).unwrap();
                 refuse_a_lost_position(stream, None).unwrap();
                 leave(dir.path(), stream, &state);
@@ -311,7 +312,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let state = StateStore::open_in_memory().unwrap();
             let (path, config, export) = stream(dir.path(), engine, "out");
-            let stream = Stream::alone(ENGINES, &config, &export, &path);
+            let stream = Stream::alone(TEST_ASSEMBLY, &config, &export, &path);
             stream.position(Some(&state)).save(&at(1)).unwrap();
             record_the_anchor(stream, &state, &Ok(()));
             state.exec_for_test("DELETE FROM cdc_position; UPDATE export_state SET stream = '{'");
@@ -338,7 +339,7 @@ mod tests {
         let asked = |engine: &str, baseline: bool| {
             let (path, config, mut export) = stream(dir.path(), engine, "out");
             export.cdc.as_mut().unwrap().initial = baseline.then_some(CdcInitialMode::Snapshot);
-            let stream = Stream::alone(ENGINES, &config, &export, &path);
+            let stream = Stream::alone(TEST_ASSEMBLY, &config, &export, &path);
             refuse_a_lost_position(stream, Some(&state)).is_err()
         };
         manifest(&dir.path().join("out"), "r1", "full", "o");
@@ -361,7 +362,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let state = StateStore::open_in_memory().unwrap();
             let (path, config, export) = stream(dir.path(), engine, "out");
-            let stream = Stream::alone(ENGINES, &config, &export, &path);
+            let stream = Stream::alone(TEST_ASSEMBLY, &config, &export, &path);
             if position {
                 stream.position(Some(&state)).save(&at(1)).unwrap();
             }

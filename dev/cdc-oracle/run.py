@@ -19,10 +19,10 @@ import argparse, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from servers import Names, Server, sh  # noqa: E402
+from servers import MID_RUN, Names, Server, sh  # noqa: E402
 
 SINK_IMAGE = "python:3.12.13-slim@sha256:423ed6ab25b1921a477529254bfeeabf5855151dc2c3141699a1bfc852199fbf"
-SCENARIOS = ("crud", "mid-stream-table", "key-update", "wide-txn")
+SCENARIOS = ("crud", "mid-stream-table", "key-update", "wide-txn", MID_RUN)
 
 
 def _write_cfg(work, server: Server, names: Names, scenario: str, ckpt, out) -> str:
@@ -48,6 +48,24 @@ def _fresh_work(path: str) -> str:
     os.makedirs(path, exist_ok=True)
     os.chmod(path, 0o777)
     return path
+
+
+def _run_over_a_late_change(server: Server, binary: str, cfg: str, table: str, work: str) -> None:
+    """One bounded run held just after it opened while a change is committed; the source is quiet from there on."""
+    marker = os.path.join(work, "run.open")
+    env = {**os.environ, "RIVET_TEST_PAUSE_AT": "cdc_after_open:10000", "RIVET_TEST_PAUSE_MARKER": marker}
+    with open(os.path.join(work, "held_run.log"), "w+") as log:
+        run = subprocess.Popen([binary, "run", "--config", cfg], env=env, stdout=log, stderr=log)
+        while not os.path.exists(marker) and run.poll() is None:
+            time.sleep(0.1)
+        if run.poll() is None:
+            server.late_change(table)
+        if run.poll() is not None:
+            raise SystemExit("the run ended before the late change was committed")
+        if run.wait() != 0:
+            log.seek(0)
+            raise SystemExit(f"rivet run failed: {log.read()[-800:]}")
+    server.captured(table)
 
 
 def main() -> int:
@@ -244,6 +262,11 @@ quarkus.log.level=WARN
         # a finding is worse than none, so the wait is on the engine's own
         # progress marker where it has one.
         server.captured(t)
+        out = os.path.join(work, "rivet_out")
+        subprocess.run(["rm", "-rf", out], check=False)
+        cfg = _write_cfg(work, server, names, a.scenario, ckpt, out)
+        if a.scenario == MID_RUN:
+            _run_over_a_late_change(server, binary, cfg, t, work)
         # Wait for the REFERENCE to stop producing, not for a clock. A fixed 8s
         # flush let Debezium deliver 30 of 100 changes on a 75-change SQL Server
         # scenario, and the 63 resulting `rivet-only` rows read as a finding
@@ -263,9 +286,6 @@ quarkus.log.level=WARN
             print(f"warning: reference never quiesced (last count {last})", file=sys.stderr)
 
         # 6. rivet over the same window
-        out = os.path.join(work, "rivet_out")
-        subprocess.run(["rm", "-rf", out], check=False)
-        cfg = _write_cfg(work, server, names, a.scenario, ckpt, out)
         r = subprocess.run([binary, "run", "--config", cfg], capture_output=True, text=True)
         if r.returncode != 0:
             print(r.stdout[-800:], r.stderr[-800:], file=sys.stderr)

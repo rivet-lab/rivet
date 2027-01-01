@@ -2,6 +2,7 @@
 
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
+use crate::load::target::Warehouses;
 use crate::pipeline::cdc_job::{
     RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, captures_changes_only,
     cdc_tables, refuse_mixed_id_types, refuse_unmet_prerequisites, rejoins_over_a_baseline,
@@ -23,6 +24,7 @@ use rivet_load::facade::cdc_position::StreamPosition;
 #[derive(Clone, Copy)]
 pub struct Stream<'a> {
     pub engines: Engines,
+    pub warehouses: Warehouses,
     pub config: &'a Config,
     pub export: &'a ExportConfig,
     pub config_path: &'a str,
@@ -33,13 +35,14 @@ pub struct Stream<'a> {
 impl<'a> Stream<'a> {
     /// The stream of `export`, asked about outside a run.
     pub fn alone(
-        engines: Engines,
+        assembly: crate::pipeline::Assembly,
         config: &'a Config,
         export: &'a ExportConfig,
         config_path: &'a str,
     ) -> Self {
         Self {
-            engines,
+            engines: assembly.engines,
+            warehouses: assembly.warehouses,
             config,
             export,
             config_path,
@@ -487,7 +490,6 @@ fn mark_an_unmarked_baseline(
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
-    use crate::pipeline::TEST_ENGINES as ENGINES;
     use crate::pipeline::cdc_admission::{AdmittedStream, Baselines, Stream};
     use crate::source::cdc::{Position, PositionStore as _, PriorRun};
     use crate::state::StateStore;
@@ -519,7 +521,12 @@ mod tests {
         }
         let path = dir.path().join("rivet.yaml").display().to_string();
         let admitted = AdmittedStream {
-            stream: Stream::alone(ENGINES, &config, &config.exports[0], &path),
+            stream: Stream::alone(
+                crate::pipeline::TEST_ASSEMBLY,
+                &config,
+                &config.exports[0],
+                &path,
+            ),
             baselines: all_taken(prior.snapshot),
             pending: Vec::new(),
             prior,
@@ -576,7 +583,7 @@ mod tests {
         let export = &config.exports[0];
         let state = StateStore::open_in_memory().unwrap();
         let path = dir.path().join("rivet.yaml").display().to_string();
-        let stream = Stream::alone(ENGINES, &config, export, &path);
+        let stream = Stream::alone(crate::pipeline::TEST_ASSEMBLY, &config, export, &path);
         stream.position(Some(&state)).save(&at("0/10")).unwrap();
         let admitted = AdmittedStream {
             stream,

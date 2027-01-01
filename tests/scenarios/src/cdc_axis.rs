@@ -18,6 +18,8 @@ pub enum CdcDrill {
     Capped,
     /// Commits past a part's memory budget.
     MemoryRoll,
+    /// A bounded run held at each of its crash points while a change is made, then a quiet source and a next run.
+    Held,
     /// The fields that name the engine's own stream.
     OwnStream,
     /// Two tables in one export.
@@ -36,6 +38,7 @@ impl CdcDrill {
             CdcDrill::Checkpoint => "checkpoint",
             CdcDrill::Capped => "capped",
             CdcDrill::MemoryRoll => "memory_roll",
+            CdcDrill::Held => "held",
             CdcDrill::OwnStream => "own_stream",
             CdcDrill::Tables => "tables",
         };
@@ -105,6 +108,7 @@ define_rows! {
         Tables => "tables": "two tables in one export: each lands under a prefix of its own with a manifest of its own, and the next run adds nothing (SQL Server: refused, a capture instance holds one table)";
         Format => "format": "`csv` writes the changes as CSV parts and no Parquet";
         Resume => "resume": "a run over an unchanged source adds nothing";
+        ChangeDuringRun => "change_during_the_run": "a change made while a bounded run stands at any of its crash points, with nothing after it, is delivered once by that run or the next";
         ManifestCopies => "manifest_copies": "the manifests of all runs together declare every change; each one's part count, row count, sizes and digests are those of its files";
         OrphanParts => "orphan_parts": "without a crash every data file is declared by a manifest";
         LedgerFiles => "ledger_covers_every_durable_file": "every data file on disk has its `file_log` row, a crashed run's too";
@@ -201,6 +205,7 @@ impl CdcPromise {
             CdcPromise::Tables => GradedBy::Drill(CdcDrill::Tables),
             CdcPromise::Format | CdcPromise::OrphanParts => GradedBy::Drill(CdcDrill::Capped),
             CdcPromise::Resume => GradedBy::Drill(CdcDrill::Initial),
+            CdcPromise::ChangeDuringRun => GradedBy::Drill(CdcDrill::Held),
             CdcPromise::ManifestCopies => GradedBy::Drill(CdcDrill::MemoryRoll),
             CdcPromise::LedgerFiles | CdcPromise::LedgerRun | CdcPromise::RunStatus => {
                 GradedBy::Crash(CdcHook::AfterAckOfParts)

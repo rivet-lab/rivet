@@ -3,7 +3,7 @@
 use crate::config::ExportMode;
 use crate::config::capability::Capability;
 use crate::config::capability::{EngineCapabilities as _, RunnerCapabilities as _};
-use crate::config::load::LoadTargetKind;
+use crate::config::load_target::{BaseSupport, LoadTargetKind};
 use crate::engine::SourceType;
 use crate::runner::BatchRunner;
 
@@ -36,28 +36,13 @@ fn mode_setting(engine: SourceType, mode: ExportMode) -> &'static str {
     }
 }
 
-/// The connection keys a `load:` block into `target` requires.
-fn connection(target: LoadTargetKind) -> &'static str {
-    match target {
-        LoadTargetKind::Bigquery => "project: p, dataset: d",
-        LoadTargetKind::Snowflake => {
-            "account: a, user: u, private_key_path: k.p8, warehouse: w, database: d, schema: s, \
-             storage_integration: i"
-        }
-        LoadTargetKind::Clickhouse => {
-            "url: \"http://localhost:8123\", database: d, user: u, password_env: CH_PASSWORD"
-        }
-        LoadTargetKind::Iceberg => "",
-    }
-}
-
 /// The export's `load:` block that lets a stream load with no key, where the target has layouts.
 fn keyless_layout(target: LoadTargetKind) -> &'static str {
-    match target {
-        LoadTargetKind::Bigquery | LoadTargetKind::Snowflake | LoadTargetKind::Clickhouse => {
+    match target.base_support() {
+        BaseSupport::Never | BaseSupport::Default | BaseSupport::Derived => {
             "    load: { layout: log_view }\n"
         }
-        LoadTargetKind::Iceberg => "",
+        BaseSupport::TheFiles => "",
     }
 }
 
@@ -85,7 +70,7 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
             &format!(
                 "load: {{ target: {}, {} }}\n",
                 target.label(),
-                connection(target)
+                target.sample_connection()
             ),
         )),
         Capability::ContinuousCdc => Some(build(

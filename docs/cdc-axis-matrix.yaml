@@ -165,6 +165,14 @@ scenarios:
     oracle: { test: cdc_axis_initial_oracle }
     mongo: { test: cdc_axis_initial_mongo }
 
+  - id: change_during_the_run
+    what: "a change made while a bounded run stands at any of its crash points, with nothing after it, is delivered once by that run or the next"
+    postgres: { test: cdc_axis_held_postgres }
+    mysql: { test: cdc_axis_held_mysql }
+    mssql: { test: cdc_axis_held_mssql }
+    oracle: { test: cdc_axis_held_oracle }
+    mongo: { test: cdc_axis_held_mongo }
+
   - id: manifest_copies
     what: "the manifests of all runs together declare every change; each one's part count, row count, sizes and digests are those of its files"
     postgres: { test: cdc_axis_memory_roll_postgres }
