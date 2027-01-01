@@ -4,18 +4,14 @@ use crate::load;
 use crate::state::{LoadStatus, StateStore, TargetTable};
 
 /// The warehouse table `table` of `loader`, as the ledger names it: in the spelling its loads are on record under, where the warehouse files both as one table.
-pub fn target_of(loader: &dyn load::TargetLoader, state: &StateStore, table: &str) -> TargetTable {
+pub fn target_of(
+    loader: &dyn load::TargetLoader,
+    state: &StateStore,
+    table: &str,
+) -> crate::error::Result<TargetTable> {
     let written = written_target(loader, table);
-    recorded_spelling(loader, state, &written)
-        .unwrap_or_else(|e| {
-            log::warn!(
-                target: "rivet::load::ledger",
-                "could not read how the ledger spells `{}` ({e:#}); reading it as written",
-                written.table
-            );
-            None
-        })
-        .unwrap_or(written)
+    let recorded = load::before_write(recorded_spelling(loader, state, &written))?;
+    Ok(recorded.unwrap_or(written))
 }
 
 /// The spelling a landed load of the table `written` names is on record under, when it is another one.

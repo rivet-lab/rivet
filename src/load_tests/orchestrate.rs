@@ -3801,8 +3801,8 @@ mod load_ledger_tests {
     }
 
     /// A state whose ledger says each run of `ids` ended.
-    fn state_of_ended(ids: &[&str]) -> StateStore {
-        let state = StateStore::open_in_memory().unwrap();
+    fn state_of_ended(dir: &tempfile::TempDir, ids: &[&str]) -> StateStore {
+        let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
         for id in ids {
             let runs = state.runs();
             runs.begin_run(id, "orders", "gs://b/p/", "2026-08-21T00:00:00Z")
@@ -3829,7 +3829,7 @@ mod load_ledger_tests {
             })
             .collect();
         let writing = writing.iter().map(|w| w.to_string()).collect();
-        let state = state_of_ended(&["r1", "r2"]);
+        let state = state_of_ended(dir, &["r1", "r2"]);
         let (cleanup, _lease) =
             cleanup_target_leased(&plan, &store, &state, &census, Some(&writing));
         load::staging::maybe_cleanup(cleanup.as_ref().map(|(s, c)| (*s, c)))
@@ -4306,7 +4306,7 @@ mod load_ledger_tests {
             "p/manifest-r1.json".to_string(),
             crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
-        let state = state_of_ended(&["r1"]);
+        let state = state_of_ended(&dir, &["r1"]);
         let (cleanup, _lease) =
             cleanup_target_leased(&plan, &store, &state, &census, Some(&Default::default()));
         std::fs::write(prefix.join("manifest.json"), b"not json").unwrap();
@@ -4349,7 +4349,7 @@ mod load_ledger_tests {
             "p/manifest.json".to_string(),
             crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
-        let state = state_of_ended(&["r1"]);
+        let state = state_of_ended(&dir, &["r1"]);
         let (cleanup, _lease) =
             cleanup_target_leased(&plan, &store, &state, &census, Some(&Default::default()));
         assert!(load::staging::maybe_cleanup(
@@ -4485,12 +4485,16 @@ mod live_only_decisions {
         let on = |server: &str| crate::load_tests::fake_loader(1).at(server);
         let folds = |server: &str| on(server).speaking(&crate::snowflake::Snowflake);
         let named = |loader: &crate::load_tests::FakeLoader, table: &str| {
-            target_of(loader, &state, table).table
+            target_of(loader, &state, table).unwrap().table
         };
         assert_eq!(named(&folds("a"), "orders"), "db.ORDERS");
         assert_eq!(named(&folds("a"), "ORDERS"), "db.ORDERS");
         assert_eq!(named(&folds("a"), "other"), "db.other", "no history");
         assert_eq!(named(&on("a"), "orders"), "db.orders", "told apart by case");
+        let lost = StateStore::open_in_memory().unwrap();
+        lost.exec_for_test("DROP TABLE load_run");
+        let unread = target_of(&folds("a"), &lost, "orders").unwrap_err();
+        assert!(unread.is::<load::Refused>(), "{unread:#}");
 
         let mut elsewhere = ctx_for(&state, "L2", "db.Parts");
         elsewhere.target = crate::state::TargetTable::new("b", "db.Parts");

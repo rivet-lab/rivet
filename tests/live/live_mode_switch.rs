@@ -39,7 +39,7 @@ impl Export {
 
     /// Edit the config so that the export is of `class`.
     fn become_class(&mut self, class: Class) {
-        become_class(&mut self.scn, self.kind, &self.stream, class);
+        become_class(&mut self.scn, self.kind, &self.stream, class, 4);
     }
 
     /// Insert the rows `ids`, each on its own.
@@ -88,16 +88,18 @@ impl Export {
     }
 }
 
-/// Edit the config of `scn` so that its export is of `class`, a stream with the `cdc:` lines `stream`.
+/// Edit the config of `scn` so that its export is of `class`, a stream with the `cdc:` lines `stream`, a paged read with `page` rows a page.
 pub(crate) fn become_class(
     scn: &mut CdcScenario,
     kind: SourceType,
     stream: &[String],
     class: Class,
+    page: i64,
 ) {
     let key = scn.pk();
     let by_key = format!("chunk_by_key: {key}");
-    let paged = [by_key.as_str(), "chunk_size: 4"];
+    let size = format!("chunk_size: {page}");
+    let paged = [by_key.as_str(), size.as_str()];
     let cursor = format!("cursor_column: {key}");
     let document = kind == SourceType::Mongo;
     scn.rig.take_cdc_lines();
@@ -107,7 +109,9 @@ pub(crate) fn become_class(
         Class::CheckpointedPaging => {
             rig.restage("chunked", &[paged[0], paged[1], "chunk_checkpoint: true"])
         }
-        Class::Cursor if document => rig.mongo("page_size: 4, resume: true").restage("full", &[]),
+        Class::Cursor if document => rig
+            .mongo(&format!("page_size: {page}, resume: true"))
+            .restage("full", &[]),
         Class::Cursor => rig.restage("incremental", &[cursor.as_str()]),
         Class::Cdc => stream
             .iter()

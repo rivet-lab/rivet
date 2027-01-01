@@ -164,6 +164,12 @@ impl Answers {
     }
 }
 
+/// What a connection carries before [`TcpForward::hold_mid_read`] keeps the rest back: more than any catalog answer, less than the rows of a megabyte.
+pub const MID_READ: usize = 256 * 1024;
+
+/// What a held connection gets when the action beside it waits for a lock of the read.
+const MORE_BYTES: usize = 64 * 1024;
+
 /// The source reads of a run, kept back from the moment it has delivered a part: the run cannot read on until the cell lets it.
 pub struct HeldReads<'a> {
     front: &'a TcpForward,
@@ -185,6 +191,8 @@ impl HeldReads<'_> {
                 while answered.recv_timeout(step) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                 {
                     self.allowed.fetch_add(1, SeqCst);
+                    let more = |bytes: usize| bytes.checked_add(MORE_BYTES);
+                    let _ = self.front.answers.pass.try_update(SeqCst, SeqCst, more);
                 }
             });
             let acted = act();
@@ -217,6 +225,16 @@ impl TcpForward {
             front: self,
             allowed,
         }
+    }
+
+    /// [`TcpForward::hold_reads_once`], and in the middle of the first part as well once a connection has carried [`MID_READ`] bytes: a run that writes one part at its end has read rows and has more to read.
+    pub fn hold_mid_read(
+        &self,
+        parts: impl Fn() -> usize + Send + Sync + 'static,
+    ) -> HeldReads<'_> {
+        let held = self.hold_reads_once(parts);
+        self.hold_answers_after(MID_READ);
+        held
     }
 
     /// Close each connection once the server has sent `bytes` on it.
