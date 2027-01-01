@@ -1,4 +1,4 @@
-//! `rivet load` into an Iceberg table, whose readers match column names in any letter case, when the source changes the case of one.
+//! `rivet load` into an Iceberg table whose column gets another name: another letter case in the source, which its readers take for the same name, or a new name in the table itself.
 
 use crate::common::*;
 use rivet::config::SourceType;
@@ -67,6 +67,85 @@ fn a_column_named_in_another_case_keeps_its_values(kind: SourceType, into: Expor
     }
 }
 
+/// A column is renamed in the Iceberg table by another writer: a compaction before the next load, the load of a source that dropped its exported rows and took the new name too, and a compaction after it keep every value, and so does the name given back. A source that then has both names as two columns is refused twice, and the whole table delivered again under a new prefix has both.
+fn a_column_renamed_in_the_table_keeps_its_values(kind: SourceType, into: ExportTarget) {
+    let into = WarehouseKind::from(into);
+    into.needs_source::<()>(kind);
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        panic!("{kind:?} has no column to rename");
+    };
+    let (key, old, new) = match e.folds_upper() {
+        true => ("ID", "T0", "NOTE"),
+        false => ("id", "t0", "note"),
+    };
+    for compacted in [false, true] {
+        let Some(mut w) = Warehouse::of(into, "tablerename") else {
+            return;
+        };
+        let (table, _guard) = e.table("tablerename");
+        w.adopt(&table);
+        e.exec(&format!("ALTER TABLE {table} ADD t0 VARCHAR(40)"));
+        let mut rig = w.shape(
+            e.staged(e.rig(&table), "incremental", &["cursor_column: id"]),
+            key,
+        );
+        let round = |id: i64, column: &str| {
+            e.insert(&table, id..=id, 10, Some(1));
+            let column = e.quoted(column);
+            e.exec(&format!(
+                "UPDATE {table} SET {column} = 'v{id}' WHERE id = {id}"
+            ));
+            rig.run_ok();
+            w.load(&rig);
+        };
+        let rename_in_source = |from: &str, to: &str| {
+            e.exec(&format!("DELETE FROM {table}"));
+            e.rename_column(&table, from, to);
+        };
+        let holds = |column: &str, n: i64, when: &str| {
+            let want: Vec<_> = (1..=n).map(|id| (id, Some(format!("v{id}")))).collect();
+            let landed = w.landed_texts(&rig, &table, key, column);
+            assert_eq!(landed, want, "{when}, compacted first: {compacted}");
+        };
+        (1..=5).for_each(|id| round(id, old));
+        Warehouse::rename_iceberg_column(&rig.out_dir(), old, new);
+        holds(new, 5, "renamed");
+        rename_in_source(old, new);
+        if compacted {
+            cli_ok(&rig, &["compact"]);
+            holds(new, 5, "compacted under the new name");
+        }
+        round(6, new);
+        holds(new, 6, "renamed in the source too");
+        cli_ok(&rig, &["compact"]);
+        holds(new, 6, "compacted");
+        Warehouse::rename_iceberg_column(&rig.out_dir(), new, old);
+        rename_in_source(new, old);
+        round(7, old);
+        holds(old, 7, "the name given back");
+
+        e.exec(&format!("ALTER TABLE {table} ADD note VARCHAR(40)"));
+        e.insert(&table, 8..=8, 10, Some(1));
+        e.exec(&format!(
+            "UPDATE {table} SET note = 'both', t0 = 'v' WHERE id = 8"
+        ));
+        rig.run_ok();
+        let held = w.fingerprint(&rig, &table);
+        let both = Refused::by_code("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH", 5);
+        rig.refuses_twice_then(&["load"], &w.load_envs(), both, vec![]);
+        assert_eq!(w.fingerprint(&rig, &table), held, "no refused load writes");
+        w.start_over(&mut rig, &table);
+        cli_ok(&rig, &["state", "reset", "--export", rig.export_name()]);
+        rig.run_ok();
+        w.load(&rig);
+        for (column, text) in [(old, [Some("v7"), Some("v")]), (new, [None, Some("both")])] {
+            let want = [7, 8].into_iter().zip(text.map(|t| t.map(str::to_string)));
+            let landed = w.landed_texts(&rig, &table, key, column);
+            assert_eq!(landed, want.collect::<Vec<_>>(), "{column} delivered again");
+        }
+    }
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -96,6 +175,35 @@ fn a_column_named_in_another_case_keeps_its_values_in_iceberg_mssql() {
 fn a_column_named_in_another_case_keeps_its_values_in_iceberg_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_column_named_in_another_case_keeps_its_values(SourceType::Oracle, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_renamed_in_the_table_keeps_its_values_in_iceberg_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_renamed_in_the_table_keeps_its_values(SourceType::Postgres, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_renamed_in_the_table_keeps_its_values(SourceType::Mysql, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_renamed_in_the_table_keeps_its_values(SourceType::Mssql, ExportTarget::Iceberg)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_renamed_in_the_table_keeps_its_values(SourceType::Oracle, ExportTarget::Iceberg)
 }
 
 // @generated end

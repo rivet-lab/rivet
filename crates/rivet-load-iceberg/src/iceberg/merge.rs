@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, OrCode as _, Result};
 use arrow::array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt64Array};
 use arrow::compute::cast;
-use arrow::datatypes::{DataType, Schema as ArrowSchema};
+use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 use arrow::row::{RowConverter, Rows, SortField};
 use parquet::arrow::arrow_reader::statistics::StatisticsConverter;
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions};
@@ -17,7 +17,7 @@ use crate::change_order::Key;
 use crate::error::codes;
 use crate::iceberg::avro::Entry;
 use crate::iceberg::commit::DataFile;
-use crate::iceberg::schema::one_name;
+use crate::iceberg::names::Names;
 use crate::iceberg::table::{Held, Place};
 use crate::iceberg::vector::Mask;
 use crate::load::GcsStore;
@@ -314,6 +314,8 @@ pub(crate) struct Sources<'a> {
     pub(crate) older: &'a [String],
     /// The vectors of `older`, by data file.
     pub(crate) vectors: &'a HashMap<String, (i64, &'a Entry)>,
+    /// The names `older` may hold a column under.
+    pub(crate) names: &'a Names,
     pub(crate) pk: &'a [String],
     pub(crate) order: &'a CompactOrder,
 }
@@ -393,7 +395,7 @@ impl Sources<'_> {
         batches(
             self.place.store,
             (&part.key, &part.meta),
-            &columns,
+            (&columns, self.names),
             |_| Ok(true),
             |start, batch| {
                 let (keys, firsts) = keys_of(batch, self.pk, path)?;
@@ -441,7 +443,7 @@ impl Sources<'_> {
         batches(
             self.place.store,
             (key, &meta),
-            &columns,
+            (&columns, self.names),
             near,
             |start, batch| {
                 let (keys, _) = keys_of(batch, self.pk, uri)?;
@@ -489,11 +491,14 @@ impl Sources<'_> {
 }
 
 /// Each of `columns` the file `meta` describes has, as the file spells it and as it is asked for.
-fn as_written<'a>(meta: &'a ArrowReaderMetadata, columns: &[&'a str]) -> Vec<(&'a str, &'a str)> {
-    let fields = meta.schema().fields().iter().map(|f| f.name().as_str());
-    let asked = |own| columns.iter().find(|c| one_name(c, own));
+fn as_written<'a>(
+    meta: &'a ArrowReaderMetadata,
+    (columns, names): (&[&'a str], &Names),
+) -> Vec<(&'a str, &'a str)> {
+    let asked = |f: &Field| columns.iter().find(|c| names.is(f, c));
+    let fields = meta.schema().fields().iter();
     fields
-        .filter_map(|own| asked(own).map(|c| (own, *c)))
+        .filter_map(|f| asked(f).map(|c| (f.name().as_str(), *c)))
         .collect()
 }
 
@@ -514,11 +519,11 @@ fn named_as_asked(batch: &RecordBatch, names: &[(&str, &str)]) -> Result<RecordB
         .or_code(&codes::LOAD_STAGING_OBJECT_UNSAFE)
 }
 
-/// `each` over the batches of `columns` of the row groups `wanted` names of the file at `key`, with the number of the batch's first row in the file.
+/// `each` over the batches of `columns`, known by the table's names, of the row groups `wanted` names of the file at `key`, with the number of the batch's first row in the file.
 pub(crate) fn batches(
     store: &GcsStore,
     (key, meta): (&str, &ArrowReaderMetadata),
-    columns: &[&str],
+    columns: (&[&str], &Names),
     wanted: impl Fn(usize) -> Result<bool>,
     mut each: impl FnMut(u64, &RecordBatch) -> Result<()>,
 ) -> Result<()> {

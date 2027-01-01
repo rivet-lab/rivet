@@ -8,6 +8,7 @@ use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use serde::{Deserialize, Serialize};
 
 use crate::error::codes;
+use crate::iceberg::names::Names;
 
 /// A column of the table, by the id readers match it on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,16 +61,6 @@ pub(crate) struct Schema {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum StructKind {
     Struct,
-}
-
-/// An entry of `schema.name-mapping.default`, which gives a file without ids the ids of its columns.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "kebab-case")]
-struct NameMapping<'a> {
-    field_id: i32,
-    names: Vec<&'a str>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    fields: Vec<NameMapping<'a>>,
 }
 
 /// Whether the readers of a table take `a` and `b` for one column: DuckDB, Spark and Trino match names in any letter case.
@@ -299,20 +290,47 @@ pub(crate) fn spelled(ty: &Type) -> String {
     }
 }
 
-/// The columns of the files, each under the id `held` gave its name, or a new one.
+/// The refusal text for new files with the columns `a` and `b`, which older files hold as one.
+fn both_names_of_one(a: &str, b: &str) -> String {
+    format!(
+        "the new files have the columns `{a}` and `{b}`, and the Iceberg table has one column that \
+         was renamed from one of these names to the other: its older files would read as the wrong \
+         one. Nothing was written. To go on, set a new `destination.prefix` for the export, run \
+         `rivet state reset` for it (a `cdc` export also needs `cdc.initial: snapshot`), then \
+         `rivet run` and `rivet load`"
+    )
+}
+
+/// The column of `held` that files name `name`: the one of that name now, or the one `names` says had it.
+fn held_as<'a>(name: &str, held: &'a [Column], names: &Names) -> Option<&'a Column> {
+    let now = held.iter().find(|c| c.name == name);
+    let now = now.or_else(|| held.iter().find(|c| one_name(&c.name, name)));
+    now.or_else(|| {
+        let id = names.id_of(name)?;
+        held.iter().find(|c| c.id == id)
+    })
+}
+
+/// The columns of the files, each under the id `held` and `names` know it by, or a new one.
 pub(crate) fn columns_of(
     files: &ArrowSchema,
     held: &[Column],
-    keep_rows: bool,
+    (names, keep_rows): (&Names, bool),
     ids: &mut Ids,
 ) -> Result<Vec<Column>> {
-    let mut out = Vec::with_capacity(files.fields().len());
+    let mut out: Vec<Column> = Vec::with_capacity(files.fields().len());
     for field in files.fields() {
-        let before = held.iter().find(|c| one_name(&c.name, field.name()));
+        let before = held_as(field.name(), held, names);
         let id = match before {
             Some(c) => c.id,
             None => ids.next()?,
         };
+        if let Some(other) = out.iter().find(|c| c.id == id) {
+            return Err(crate::load::refused(
+                codes::LOAD_ADOPTION_COLUMN_MISMATCH,
+                both_names_of_one(&other.name, field.name()),
+            ));
+        }
         let new = type_of(field, before.map(|c| &c.ty), ids)?;
         let ty = match before.filter(|_| keep_rows) {
             Some(c) => joined(field.name(), &c.ty, new)?,
@@ -326,57 +344,14 @@ pub(crate) fn columns_of(
         });
     }
     if keep_rows {
-        let names = files.fields().iter().map(|f| f.name());
-        let gone = |c: &&Column| !names.clone().any(|n| one_name(n, &c.name));
-        out.extend(held.iter().filter(gone).cloned());
+        let gone = |c: &&Column| {
+            !out.iter()
+                .any(|n| n.id == c.id || one_name(&n.name, &c.name))
+        };
+        let gone: Vec<Column> = held.iter().filter(gone).cloned().collect();
+        out.extend(gone);
     }
     Ok(out)
-}
-
-/// The columns of a change file the table does not have, under ids no column gets; DuckDB reads every column of a file as NULL when one of them has no id here.
-const NOT_IN_THE_TABLE: [(i32, &str); 3] = [
-    (2_147_483_401, "__op"),
-    (2_147_483_402, "__pos"),
-    (2_147_483_403, "__seq"),
-];
-
-/// The name of `column`, then the other spellings of it in `written`, the names files of the table hold.
-fn spellings<'a>(column: &'a Column, written: &[&'a str]) -> Vec<&'a str> {
-    let mut names = vec![column.name.as_str()];
-    for name in written {
-        if one_name(name, &column.name) && !names.contains(name) {
-            names.push(name);
-        }
-    }
-    names
-}
-
-/// The value of `schema.name-mapping.default` for `columns`, whose files name them as in `written`.
-pub(crate) fn name_mapping(columns: &[Column], written: &[&str]) -> serde_json::Result<String> {
-    let others = NOT_IN_THE_TABLE
-        .iter()
-        .map(|&(field_id, name)| NameMapping {
-            field_id,
-            names: vec![name],
-            fields: Vec::new(),
-        });
-    let entries: Vec<NameMapping<'_>> = columns
-        .iter()
-        .map(|c| NameMapping {
-            field_id: c.id,
-            names: spellings(c, written),
-            fields: match &c.ty {
-                Type::Primitive(_) => Vec::new(),
-                Type::List(l) => vec![NameMapping {
-                    field_id: l.element_id,
-                    names: vec!["element", "item"],
-                    fields: Vec::new(),
-                }],
-            },
-        })
-        .chain(others)
-        .collect();
-    serde_json::to_string(&entries)
 }
 
 #[cfg(test)]

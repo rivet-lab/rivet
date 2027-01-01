@@ -76,7 +76,8 @@ fn refusal(fqtn: &str, plan: &LoadPlan, lost: &[String]) -> String {
          delivers it. Adding it again would leave every row loaded before without its value. \
          Nothing was written. If the column was renamed in the warehouse, give it its name back. \
          To go on with NULL in the rows loaded before, add it yourself (`ALTER TABLE … ADD \
-         COLUMN`). To have the values again, {}",
+         COLUMN`). If it was removed on purpose, take it out of the export too. \
+         To have the values again, {}",
         columns.join(", "),
         whole_table_again(fqtn.trim_end_matches("__changes"), plan)
     )

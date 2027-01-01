@@ -12,8 +12,9 @@ use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 use crate::iceberg::avro::{Entry, read_manifest_list};
-use crate::iceberg::commit::KEPT;
+use crate::iceberg::commit::{KEPT, metadata_key};
 use crate::iceberg::loader::IcebergLoader;
+use crate::iceberg::names::NAME_MAPPING;
 use crate::iceberg::rewrite::{SMALL_BYTES, arranged, chosen, lineage};
 use crate::iceberg::table::{Held, Place};
 use crate::load::cdc::{CompactOrder, CursorKey};
@@ -96,6 +97,32 @@ impl Dir {
             store: &self.store,
             location: &self.at,
         }
+    }
+
+    /// Rename the column `from` of the table to `to`, as another writer does; `told` when it adds the name to the mapping.
+    pub(crate) fn rename(&self, from: &str, to: &str, told: bool) {
+        let held = self.held();
+        let mut table = held.metadata.clone();
+        let mut schema = table.current_schema().unwrap().clone();
+        schema.schema_id = i32::try_from(table.schema.schemas.len()).unwrap();
+        let column = schema.fields.iter_mut().find(|c| c.name == from).unwrap();
+        column.name = to.to_string();
+        let id = column.id;
+        table.schema.current_schema_id = schema.schema_id;
+        table.schema.schemas.push(schema);
+        if told {
+            let text = &table.properties[NAME_MAPPING];
+            let (own, both) = (
+                format!(r#"{{"field-id":{id},"names":["#),
+                format!(r#""{to}","#),
+            );
+            let text = text.replace(&own, &format!("{own}{both}"));
+            table.properties.insert(NAME_MAPPING.to_string(), text);
+        }
+        let name = metadata_key(held.version + 1);
+        let body = serde_json::to_vec(&table).unwrap();
+        let key = self.place().key(&name).unwrap();
+        self.store.put(&key, &body).unwrap();
     }
 
     /// The rows a reader sees, by key, each once.

@@ -13447,6 +13447,27 @@ seeds:
       mongo:
         na: "a collection lands as its `_id` and one document column, whose names rivet gives"
 
+  - name: iceberg-forgets-the-names-of-a-column
+    class: "another writer renames a column of the Iceberg table, and `rivet compact` or the next `rivet load` looks for it in the older files by its new name only: their rows read NULL, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by the critic of PR 2217 on its branch and on main"
+    scope: source
+    switch: iceberg-forgets-the-names-of-a-column
+    engines:
+      postgres:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_postgres
+      mysql:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mysql
+      mssql:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql
+      oracle:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle
+      mongo:
+        na: "the walk is a source column renamed beside the table's, and a collection lands as its `_id` and one document column, whose names rivet gives"
+
   - name: load-takes-two-columns-of-one-name
     class: "a source table has two columns whose names differ only in letter case, the target takes them for one, and the table `rivet load` makes reads one of them as NULL and the other under its name, exit 0"
     history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by a hand run on main"

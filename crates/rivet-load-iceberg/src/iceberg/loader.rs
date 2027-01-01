@@ -11,6 +11,7 @@ use crate::error::codes;
 use crate::iceberg::commit::{Change, DataFile, How};
 use crate::iceberg::expire::sweep;
 use crate::iceberg::merge::{Part, Sources, parts_at, rows_in, vectors_of};
+use crate::iceberg::names::Names;
 use crate::iceberg::rewrite::compact;
 use crate::iceberg::schema::one_name;
 use crate::iceberg::table::{Held, Place};
@@ -187,11 +188,14 @@ impl MergeControl for IcebergLoader {
             None => base.iter().map(|p| p.file.path.clone()).collect(),
         };
         let vectors = vectors_of(kept);
+        let names = kept.map_or_else(|| Ok(Names::default()), |h| Names::of(&h.metadata));
+        let names = crate::load::before_write(names)?;
         let (masks, hidden) = Sources {
             place,
             changes: &changes,
             older: &older,
             vectors: &vectors,
+            names: &names,
             pk: change.pk,
             order: change.order,
         }

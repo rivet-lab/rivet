@@ -7234,6 +7234,14 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveInto(LiveBody { file: "tests/live/live_load_column_case.rs", body: "a_column_named_in_another_case_keeps_its_values", stem: "a_column_named_in_another_case_keeps_its_values_in_iceberg" }, ExportTarget::Iceberg),
     };
+    ContractColumnRenamedInTheIcebergTable => {
+        matrix: OperatorContract,
+        id: "column_renamed_in_the_iceberg_table",
+        what: "2027-01-01 finding: another writer renames a column of an Iceberg table an incremental export fills: every row keeps its value under the new name after `rivet compact`, after a load of a source that took the new name too, and once the name is given back; a source that has both names as two columns is refused twice with RIVET_LOAD_ADOPTION_COLUMN_MISMATCH, exit 5, and the whole table delivered again under a new prefix has both",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_column_case.rs", body: "a_column_renamed_in_the_table_keeps_its_values", stem: "a_column_renamed_in_the_table_keeps_its_values_in_iceberg" }, ExportTarget::Iceberg),
+    };
     ContractStreamColumnTypeChangedIntoIceberg => {
         matrix: OperatorContract,
         id: "stream_column_type_changed_into_iceberg",

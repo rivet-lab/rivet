@@ -17,6 +17,7 @@ use crate::error::codes;
 use crate::iceberg::avro::Entry;
 use crate::iceberg::commit::{DataFile, Rewrite, rewrite};
 use crate::iceberg::merge::{Part, batches, parts_at, vectors_of};
+use crate::iceberg::names::Names;
 use crate::iceberg::schema::{Schema, field_of, field_with_id};
 use crate::iceberg::table::{Held, Place};
 use crate::load::merge::Rewritten;
@@ -209,8 +210,13 @@ fn arranged(
     RecordBatch::try_new(Arc::clone(schema), columns).or_code(&codes::LOAD_COLUMN_TYPE_UNSUPPORTED)
 }
 
-/// Write the rows of `part` that are not in `hidden` to `out`.
-fn copy(out: &mut Output<'_>, part: &Part, file: &Entry, hidden: &RoaringTreemap) -> Result<()> {
+/// Write the rows of `part`, whose columns are known by `names`, that are not in `hidden` to `out`.
+fn copy(
+    out: &mut Output<'_>,
+    (part, names): (&Part, &Names),
+    file: &Entry,
+    hidden: &RoaringTreemap,
+) -> Result<()> {
     let schema = Arc::clone(&out.schema);
     let columns: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
     let store = out.place.store;
@@ -218,7 +224,7 @@ fn copy(out: &mut Output<'_>, part: &Part, file: &Entry, hidden: &RoaringTreemap
     batches(
         store,
         source,
-        &columns,
+        (&columns, names),
         |_| Ok(true),
         |start, batch| {
             let whole = arranged(batch, &schema, start, file)?;
@@ -250,6 +256,7 @@ pub(crate) fn compact(place: Place<'_>, held: &Held) -> Result<Rewritten> {
             place.location
         );
     };
+    let names = before_write(Names::of(&held.metadata))?;
     let now = chrono::Utc::now().timestamp_millis();
     let mut out = Output {
         place,
@@ -276,7 +283,7 @@ pub(crate) fn compact(place: Place<'_>, held: &Held) -> Result<Rewritten> {
             continue;
         }
         for part in before_write(parts_at(place.store, std::slice::from_ref(path)))? {
-            before_write(copy(&mut out, &part, file, &hidden))?;
+            before_write(copy(&mut out, (&part, &names), file, &hidden))?;
         }
     }
     before_write(out.end())?;

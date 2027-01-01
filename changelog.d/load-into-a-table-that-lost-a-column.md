@@ -10,3 +10,8 @@
   columns whose names differ only in case is refused by a target that takes them for one (Iceberg, BigQuery,
   Snowflake) with `RIVET_LOAD_TARGET_COLLISION` (exit 1). **What to do:** rename one of them in the source, or give
   it another name in a `query:`.
+- **A column renamed in an Iceberg table by another writer (Spark's `RENAME COLUMN`) lost its values.** `rivet compact`
+  wrote the older files again without them, for good, and a `rivet load` left them unreadable by dropping the former
+  name from the table's name mapping, exit 0 both times. **Now** a column is found by its id under every name it has
+  had, and the mapping keeps those names. New files that have both the new and the former name as two columns are
+  refused with `RIVET_LOAD_ADOPTION_COLUMN_MISMATCH` (exit 5), since the older files cannot tell them apart.
