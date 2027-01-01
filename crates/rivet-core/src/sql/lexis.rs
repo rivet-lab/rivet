@@ -52,6 +52,12 @@ pub fn without_values(engine: SqlEngine, query: &str) -> String {
     let mut rest = query;
     let (mut in_word, mut named) = (false, false);
     while let Some(c) = rest.chars().next() {
+        if let Some(shown) = lexis.before_bare_values(&out, rest, in_word) {
+            let (head, values) = rest.split_at_checked(shown).unwrap_or((rest, ""));
+            out.push_str(head);
+            out.push_str(if values.trim().is_empty() { "" } else { " ?" });
+            return out;
+        }
         let (len, instead) = lexis.masked(rest, c, in_word, named);
         let (token, tail) = rest
             .split_at_checked(len.max(c.len_utf8()))
@@ -68,6 +74,51 @@ pub fn without_values(engine: SqlEngine, query: &str) -> String {
 fn starts_with_word(rest: &str, word: &str) -> bool {
     let (head, tail) = rest.split_at_checked(word.len()).unwrap_or(("", ""));
     head.eq_ignore_ascii_case(word) && !tail.starts_with(word_char)
+}
+
+/// The words after which `SET name = value` gives an account or a server a setting.
+const SETTINGS_OF: [&str; 5] = ["ROLE", "USER", "LOGIN", "DATABASE", "SYSTEM"];
+
+/// Whether the last statement of `shown` gives settings: `SET …`, or `ALTER ROLE … SET …` and its like.
+fn gives_settings(shown: &str) -> bool {
+    let statement = shown.rsplit(';').next().unwrap_or(shown);
+    let mut words = statement.split_whitespace();
+    let is = |word: Option<&str>, name: &str| word.is_some_and(|w| w.eq_ignore_ascii_case(name));
+    let first = words.next();
+    if is(first, "SET") {
+        return true;
+    }
+    let of = words.next();
+    is(first, "ALTER")
+        && SETTINGS_OF.iter().any(|name| is(of, name))
+        && words.any(|word| is(Some(word), "SET"))
+}
+
+/// Byte length of the procedure name `rest` starts with, the blanks and the `@status =` before it included.
+fn procedure(rest: &str) -> usize {
+    let blanks = |s: &str| s.len() - s.trim_start().len();
+    let name = |s: &str| {
+        let mut len = 0;
+        while let Some(c) = s.get(len..).and_then(|tail| tail.chars().next()) {
+            len += match c {
+                '[' => bracket_name(s.get(len..).unwrap_or_default()),
+                c if word_char(c) || matches!(c, '.' | '#' | '@') => c.len_utf8(),
+                _ => break,
+            };
+        }
+        len
+    };
+    let start = blanks(rest);
+    let word = rest.get(start..).unwrap_or_default();
+    let end = start + name(word);
+    let after = rest.get(end..).unwrap_or_default();
+    match after.trim_start().strip_prefix('=') {
+        Some(called) if word.starts_with('@') => {
+            let at = rest.len() - called.len();
+            at + blanks(called) + name(called.trim_start())
+        }
+        Some(_) | None => end,
+    }
 }
 
 /// Byte length of the number `rest` starts with, its exponent or hex digits included.
@@ -124,9 +175,10 @@ fn dollar_tag(rest: &str) -> Option<&str> {
     (plain && !name.starts_with(|c: char| c.is_ascii_digit())).then_some(tag)
 }
 
-/// Byte length of the `q'[…]'` string `rest` starts with, if it starts one.
+/// Byte length of the `q'[…]'` or `nq'[…]'` string `rest` starts with, if it starts one.
 fn q_string(rest: &str) -> Option<usize> {
-    let body = rest.strip_prefix(['q', 'Q'])?.strip_prefix('\'')?;
+    let string = rest.strip_prefix(['n', 'N']).unwrap_or(rest);
+    let body = string.strip_prefix(['q', 'Q'])?.strip_prefix('\'')?;
     let open = body.chars().next().filter(|c| !c.is_whitespace())?;
     let close = match open {
         '[' => ']',
@@ -135,7 +187,8 @@ fn q_string(rest: &str) -> Option<usize> {
         '<' => '>',
         other => other,
     };
-    Some(through(rest, 2 + open.len_utf8(), &format!("{close}'")))
+    let opened = rest.len() - body.len() + open.len_utf8();
+    Some(through(rest, opened, &format!("{close}'")))
 }
 
 /// What a shared reader gets instead of a comment.
@@ -145,6 +198,32 @@ const BLANK: Option<&str> = Some(" ");
 const STRING: Option<&str> = Some("''");
 
 impl Lexis {
+    /// Byte length of the part of `rest` to show when all that follows it is values that may stand without quotes: the arguments of `EXEC`, or what a setting is given; `shown` is the text before it.
+    fn before_bare_values(&self, shown: &str, rest: &str, in_word: bool) -> Option<usize> {
+        if rest.starts_with('=') {
+            return gives_settings(shown).then_some(1);
+        }
+        if in_word {
+            return None;
+        }
+        if starts_with_word(rest, "TO") {
+            return gives_settings(shown).then_some(2);
+        }
+        let word = ["EXECUTE", "EXEC"]
+            .into_iter()
+            .find(|word| self.bracket_names && starts_with_word(rest, word))?;
+        let called = rest.get(word.len()..)?;
+        let granted = starts_with_word(called.trim_start(), "ON");
+        (!granted).then(|| word.len() + procedure(called))
+    }
+
+    /// Whether a backslash in the string `rest` starts with moves its end by a setting of the session, which the text does not tell.
+    fn ends_by_a_setting(&self, rest: &str, c: char) -> bool {
+        let close = c.encode_utf8(&mut [0; 4]).to_string();
+        (self.mysql_text || self.postgres_strings)
+            && escaped_string(rest) != through(rest, 1, &close)
+    }
+
     /// Byte length of the token `rest` starts with, and what stands for it in a statement shown without its values; the digits of a parameter (`named`) are its name.
     fn masked(
         &self,
@@ -163,11 +242,25 @@ impl Lexis {
         if self.bracket_names && c == '[' {
             return (bracket_name(rest), None);
         }
+        let amount = rest
+            .strip_prefix('$')
+            .filter(|_| self.parameter_mark != "$");
+        if let Some(amount) =
+            amount.filter(|a| !in_word && a.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            return (1 + number(amount), VALUE);
+        }
+        if c == '`' && !self.mysql_text {
+            return (1, None);
+        }
         let (len, instead) = self.token(rest, c, in_word);
         let comment = instead == BLANK || rest.starts_with("--") || rest.starts_with("/*");
         let string = instead == STRING || c == '\'' || (self.quoted_strings && c == '"');
         match (comment, string) {
             (true, _) => (len, BLANK),
+            (false, true) if matches!(c, '\'' | '"') && self.ends_by_a_setting(rest, c) => {
+                (rest.len(), VALUE)
+            }
             (false, true) => (len, VALUE),
             (false, false) => (len, instead),
         }
@@ -390,9 +483,50 @@ mod tests {
             ),
             (
                 Mysql,
-                r#"SELECT 'it\'s x', "secret", `a'b` # secret"#,
+                r#"SELECT 'its x', "secret", `a'b` # secret"#,
                 "SELECT ?, ?, `a'b`  ",
             ),
+            (Mysql, r"SELECT a, 'C:\', 'secret' FROM t", "SELECT a, ?"),
+            (Mysql, r"SELECT a, 'it\'s secret', 1 FROM t", "SELECT a, ?"),
+            (Postgres, r"SELECT a, 'it\'s secret' FROM t", "SELECT a, ?"),
+            (Postgres, r"SELECT 'C:\d', a FROM t", "SELECT ?, a FROM t"),
+            (
+                Postgres,
+                "SET LOCAL app.key TO secret",
+                "SET LOCAL app.key TO ?",
+            ),
+            (Postgres, "set app.key=secret", "set app.key= ?"),
+            (
+                Postgres,
+                "ALTER ROLE r SET app.key = secret",
+                "ALTER ROLE r SET app.key = ?",
+            ),
+            (
+                Postgres,
+                "SET TRANSACTION READ ONLY",
+                "SET TRANSACTION READ ONLY",
+            ),
+            (
+                Postgres,
+                "UPDATE t SET a = b WHERE c = d",
+                "UPDATE t SET a = b WHERE c = d",
+            ),
+            (
+                Oracle,
+                "SELECT nq'[it's secret]', b FROM t",
+                "SELECT ?, b FROM t",
+            ),
+            (Mssql, "SELECT $5, a$5 FROM t", "SELECT ?, a$5 FROM t"),
+            (
+                Mssql,
+                "EXEC dbo.[my p] @a = secret, secret",
+                "EXEC dbo.[my p] ?",
+            ),
+            (Mssql, "EXECUTE @rc = dbo.p secret", "EXECUTE @rc = dbo.p ?"),
+            (Mssql, "EXEC('SELECT secret')", "EXEC ?"),
+            (Mssql, "EXEC sp_who", "EXEC sp_who"),
+            (Mssql, "GRANT EXECUTE ON p TO u", "GRANT EXECUTE ON p TO u"),
+            (Mysql, "SELECT 1", "SELECT ?"),
             (
                 Mysql,
                 "CREATE USER u identified BY 'secret'",

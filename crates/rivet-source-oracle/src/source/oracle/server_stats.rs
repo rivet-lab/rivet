@@ -13,17 +13,17 @@ const CATALOG_ROLE: &str = "the role SELECT_CATALOG_ROLE";
 
 /// The state of the instance and of the database it has open.
 const HEALTH_SQL: &str = "SELECT name, value, about FROM (
-    SELECT 1 AS place, 'version' AS name, version_full AS value, NULL AS about FROM v$instance
-    UNION ALL SELECT 2, 'started_at', TO_CHAR(startup_time, 'YYYY-MM-DD HH24:MI:SS'), 'server time' FROM v$instance
-    UNION ALL SELECT 3, 'role', LOWER(database_role), LOWER(open_mode) FROM v$database
-    UNION ALL SELECT 4, 'connections', TO_CHAR(COUNT(*)), 'sessions open now, this one included' FROM v$session WHERE type = 'USER'
-    UNION ALL SELECT 5, 'connection_limit', value, 'the parameter sessions; the sessions of the server itself count too' FROM v$parameter WHERE name = 'sessions'
-    UNION ALL SELECT 6, 'running_statements', TO_CHAR(COUNT(*)), 'now, without this one' FROM v$session
+    SELECT 1 AS place, 'version' AS name, version_full AS value, NULL AS about FROM v_$instance
+    UNION ALL SELECT 2, 'started_at', TO_CHAR(startup_time, 'YYYY-MM-DD HH24:MI:SS'), 'server time' FROM v_$instance
+    UNION ALL SELECT 3, 'role', LOWER(database_role), LOWER(open_mode) FROM v_$database
+    UNION ALL SELECT 4, 'connections', TO_CHAR(COUNT(*)), 'sessions open now, this one included' FROM v_$session WHERE type = 'USER'
+    UNION ALL SELECT 5, 'connection_limit', value, 'the parameter sessions; the sessions of the server itself count too' FROM v_$parameter WHERE name = 'sessions'
+    UNION ALL SELECT 6, 'running_statements', TO_CHAR(COUNT(*)), 'now, without this one' FROM v_$session
         WHERE type = 'USER' AND status = 'ACTIVE' AND sid <> SYS_CONTEXT('USERENV', 'SID')
-    UNION ALL SELECT 7, 'blocked_sessions', TO_CHAR(COUNT(*)), 'waiting for another session now' FROM v$session WHERE blocking_session IS NOT NULL
-    UNION ALL SELECT 8, 'longest_transaction_s', TO_CHAR(ROUND((SYSDATE - MIN(start_date)) * 86400)), 'keeps its undo and redo while it is open' FROM v$transaction
+    UNION ALL SELECT 7, 'blocked_sessions', TO_CHAR(COUNT(*)), 'waiting for another session now' FROM v_$session WHERE blocking_session IS NOT NULL
+    UNION ALL SELECT 8, 'longest_transaction_s', TO_CHAR(ROUND((SYSDATE - MIN(start_date)) * 86400)), 'keeps its undo and redo while it is open' FROM v_$transaction
     UNION ALL SELECT 9, 'redo_log_space_requests', TO_CHAR(value), 'since the start: writes that waited for a log switch, so a growing count is write pressure'
-        FROM v$sysstat WHERE name = 'redo log space requests'
+        FROM v_$sysstat WHERE name = 'redo log space requests'
  ) ORDER BY place";
 
 /// The fullest tablespace.
@@ -37,8 +37,8 @@ const ACTIVE_SQL: &str = "SELECT * FROM (
         CASE WHEN s.status = 'ACTIVE' THEN TO_CHAR(s.last_call_et) END,
         TO_CHAR(ROUND((SYSDATE - t.start_date) * 86400)),
         CASE WHEN s.status = 'ACTIVE' AND s.state = 'WAITING' THEN s.event END, TO_CHAR(s.blocking_session),
-        (SELECT q.sql_text FROM v$sql q WHERE q.sql_id = NVL(s.sql_id, s.prev_sql_id) AND ROWNUM = 1)
-    FROM v$session s LEFT JOIN v$transaction t ON t.addr = s.taddr
+        (SELECT q.sql_text FROM v_$sql q WHERE q.sql_id = NVL(s.sql_id, s.prev_sql_id) AND ROWNUM = 1)
+    FROM v_$session s LEFT JOIN v_$transaction t ON t.addr = s.taddr
     WHERE s.type = 'USER' AND s.sid <> SYS_CONTEXT('USERENV', 'SID') AND (s.status = 'ACTIVE' OR t.addr IS NOT NULL)
     ORDER BY t.start_date NULLS LAST, s.sid
  ) WHERE ROWNUM <= 200";
@@ -48,14 +48,14 @@ const BLOCKED_SQL: &str = "SELECT * FROM (
     SELECT TO_CHAR(s.sid), TO_CHAR(s.blocking_session), TO_CHAR(s.seconds_in_wait),
         (SELECT o.owner || '.' || o.object_name FROM dba_objects o
          WHERE o.object_id = CASE WHEN s.event LIKE 'enq: TM%' THEN s.p2 ELSE s.row_wait_obj# END), s.event,
-        (SELECT q.sql_text FROM v$sql q WHERE q.sql_id = s.sql_id AND ROWNUM = 1),
+        (SELECT q.sql_text FROM v_$sql q WHERE q.sql_id = s.sql_id AND ROWNUM = 1),
         b.username, b.machine || NVL2(b.program, ' ' || b.program, NULL),
         CASE WHEN b.status = 'ACTIVE' THEN 'active' WHEN b.sid IS NOT NULL THEN 'idle in transaction' END,
         TO_CHAR(ROUND((SYSDATE - t.start_date) * 86400)),
-        (SELECT q.sql_text FROM v$sql q WHERE q.sql_id = NVL(b.sql_id, b.prev_sql_id) AND ROWNUM = 1)
-    FROM v$session s
-    LEFT JOIN v$session b ON b.sid = s.blocking_session
-    LEFT JOIN v$transaction t ON t.addr = b.taddr
+        (SELECT q.sql_text FROM v_$sql q WHERE q.sql_id = NVL(b.sql_id, b.prev_sql_id) AND ROWNUM = 1)
+    FROM v_$session s
+    LEFT JOIN v_$session b ON b.sid = s.blocking_session
+    LEFT JOIN v_$transaction t ON t.addr = b.taddr
     WHERE s.blocking_session IS NOT NULL
     ORDER BY s.seconds_in_wait DESC, s.sid
  ) WHERE ROWNUM <= 200";
@@ -95,20 +95,20 @@ const TOP_SQL: &str = "SELECT * FROM (
     SELECT sql_text, TO_CHAR(executions), TO_CHAR(ROUND(elapsed_time / 1000)),
         'CPU ms ' || ROUND(cpu_time / 1000) || ', rows ' || rows_processed || ', blocks read ' || buffer_gets || ', from disk ' || disk_reads
             || ', last run ' || TO_CHAR(last_active_time, 'YYYY-MM-DD HH24:MI:SS')
-    FROM v$sqlstats ORDER BY elapsed_time DESC
+    FROM v_$sqlstats ORDER BY elapsed_time DESC
  ) WHERE ROWNUM <= 10";
 
 /// What change capture needs of the redo log, and how much of it is kept.
 const CHANGE_LOG_SQL: &str = "SELECT name, value, about FROM (
-    SELECT 1 AS place, 'log_mode' AS name, log_mode AS value, 'change capture needs ARCHIVELOG' AS about FROM v$database
-    UNION ALL SELECT 2, 'supplemental_log_min', supplemental_log_data_min, 'change capture needs YES or IMPLICIT' FROM v$database
-    UNION ALL SELECT 3, 'supplemental_log_all', supplemental_log_data_all, 'YES logs every column of a changed row; NO is enough where the captured tables have it of their own' FROM v$database
-    UNION ALL SELECT 4, 'force_logging', force_logging, 'without it a direct-path load into a NOLOGGING table is not in the log' FROM v$database
-    UNION ALL SELECT 5, 'position', TO_CHAR(current_scn), 'the current SCN' FROM v$database
-    UNION ALL SELECT 6, 'archived_logs', TO_CHAR(COUNT(*)), TO_CHAR(NVL(SUM(blocks * block_size), 0)) || ' bytes of archived log kept now' FROM v$archived_log WHERE deleted = 'NO' AND name IS NOT NULL
-    UNION ALL SELECT 7, 'oldest_archived_log', TO_CHAR(MIN(first_time), 'YYYY-MM-DD HH24:MI:SS'), 'server time; a reader that stopped before it has lost its place' FROM v$archived_log WHERE deleted = 'NO' AND name IS NOT NULL
-    UNION ALL SELECT 8, 'redo_logs', TO_CHAR(COUNT(*)), 'groups, the smallest of ' || MIN(bytes) || ' bytes' FROM v$log
-    UNION ALL SELECT 9, 'recovery_area_used_percent', TO_CHAR(ROUND(100 * (space_used - space_reclaimable) / NULLIF(space_limit, 0))), 'of ' || space_limit || ' bytes: the database stops when it is full' FROM v$recovery_file_dest
+    SELECT 1 AS place, 'log_mode' AS name, log_mode AS value, 'change capture needs ARCHIVELOG' AS about FROM v_$database
+    UNION ALL SELECT 2, 'supplemental_log_min', supplemental_log_data_min, 'change capture needs YES or IMPLICIT' FROM v_$database
+    UNION ALL SELECT 3, 'supplemental_log_all', supplemental_log_data_all, 'YES logs every column of a changed row; NO is enough where the captured tables have it of their own' FROM v_$database
+    UNION ALL SELECT 4, 'force_logging', force_logging, 'without it a direct-path load into a NOLOGGING table is not in the log' FROM v_$database
+    UNION ALL SELECT 5, 'position', TO_CHAR(current_scn), 'the current SCN' FROM v_$database
+    UNION ALL SELECT 6, 'archived_logs', TO_CHAR(COUNT(*)), TO_CHAR(NVL(SUM(blocks * block_size), 0)) || ' bytes of archived log kept now' FROM v_$archived_log WHERE deleted = 'NO' AND name IS NOT NULL
+    UNION ALL SELECT 7, 'oldest_archived_log', TO_CHAR(MIN(first_time), 'YYYY-MM-DD HH24:MI:SS'), 'server time; a reader that stopped before it has lost its place' FROM v_$archived_log WHERE deleted = 'NO' AND name IS NOT NULL
+    UNION ALL SELECT 8, 'redo_logs', TO_CHAR(COUNT(*)), 'groups, the smallest of ' || MIN(bytes) || ' bytes' FROM v_$log
+    UNION ALL SELECT 9, 'recovery_area_used_percent', TO_CHAR(ROUND(100 * (space_used - space_reclaimable) / NULLIF(space_limit, 0))), 'of ' || space_limit || ' bytes: the database stops when it is full' FROM v_$recovery_file_dest
  ) ORDER BY place";
 
 /// Whether the server refused for want of a right; a view the login may not read is one that does not exist to it.
@@ -116,13 +116,18 @@ fn refused(e: &anyhow::Error) -> bool {
     server_said(e, &[942, 1031])
 }
 
+/// An unqualified view name is the server's own (`v_$session` behind the public `v$session`), whatever another login made under it in the schema of this one.
+const ONLY_THE_SERVERS_OWN: &str = "ALTER SESSION SET CURRENT_SCHEMA = SYS";
+
 /// A session with an Oracle server that answers what an operator asks.
 pub(crate) struct OracleStats(Connection);
 
 impl OracleStats {
     /// A session with the server at `source`.
     pub(crate) fn open(source: SourceLink<'_>) -> Result<Self> {
-        Ok(Self(connect(source.url, source.tls)?))
+        let session = connect(source.url, source.tls)?;
+        session.execute(ONLY_THE_SERVERS_OWN, &[]).ora()?;
+        Ok(Self(session))
     }
 
     /// The text cells `sql` answers, cancelled on the server at `limit`.

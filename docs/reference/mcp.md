@@ -46,7 +46,7 @@ How to read an answer:
 
 - `-` is "the server says nothing here".
 - A note under the table says what the login may not see and which right shows it. When it may see nothing, the answer begins with `Cannot tell`.
-- Values in statements of other sessions are shown as `?`: strings, numbers and passwords alike. A statement is cut after 200 characters.
+- Values in statements of other sessions are shown as `?`: strings, numbers and passwords alike. Where a value may stand without quotes (the arguments of `EXEC`, the right side of `SET`) or a session setting decides where a string ends, one `?` stands for all that follows. A statement is cut after 200 characters.
 - An answer holds at most 50 rows and says when there are more.
 - The server stops a question after 10 seconds. A database that does not answer at all ends the call after 50 seconds.
 - A call that fails is marked `isError`.
@@ -63,7 +63,7 @@ Every tool answers what the login of `rivet run` may see. These rights show the 
 | Oracle | `SELECT_CATALOG_ROLE` | the same | the same |
 | MongoDB | `clusterMonitor` | `dbAdmin` on the database, and its profiler on | `clusterMonitor` |
 
-`table_sizes` lists the tables the login may read and needs no right of its own; in Oracle, other schemas need `SELECT_CATALOG_ROLE`.
+`table_sizes` needs no right of its own. PostgreSQL lists every table, also those the login may not read; the other servers list the tables the login may see, and in Oracle other schemas need `SELECT_CATALOG_ROLE`.
 
 What an engine cannot tell:
 

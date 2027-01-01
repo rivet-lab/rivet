@@ -64,7 +64,7 @@ use crate::common::need::{
     self, MongoAuth, Mysql, Mysql57, PgBouncer, Postgres, Postgres12, PostgresCdc, needs,
 };
 use crate::common::*;
-use crate::server_scene::{PlainLogin, SCENE_SECRET, ServerScene};
+use crate::server_scene::{PLANTED, PlainLogin, SCENE_SECRET, ServerScene};
 use rivet::config::SourceType;
 use rivet::config::capability::EngineCapabilities as _;
 use rivet_source::facade::source::server_stats::ServerQuestion;
@@ -513,6 +513,29 @@ fn a_login_without_rights_is_told_what_it_cannot_see() {
                 assert!(told.iter().any(|t| text.contains(t)), "{kind:?}: {text}");
             }
             assert!(!rows.is_empty() || text.len() > 40, "{kind:?}: {text}");
+        }
+        proc.close();
+    }
+}
+
+/// Code another login put where the asking one looks a name up first answers nothing, and the server's own still does.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn what_another_login_planted_does_not_answer_for_the_server() {
+    let sources: Vec<_> = SourceType::ALL.map(need::source_entry).to_vec();
+    need::needs_beside::<()>(&sources);
+    let planted = SourceType::ALL.map(|kind| PlainLogin::among_planted(kind).map(|l| (kind, l)));
+    for (kind, login) in planted.into_iter().flatten() {
+        let (mut proc, tools) = asking(login.url());
+        for (question, tool) in &tools {
+            let (rows, text) = rows_of(&mut proc, tool, &json!({}));
+            assert!(!text.contains(PLANTED), "{kind:?}: {text}");
+            if matches!(
+                question,
+                ServerQuestion::Health | ServerQuestion::TableSizes
+            ) {
+                assert!(!rows.is_empty(), "{kind:?}: {text}");
+            }
         }
         proc.close();
     }

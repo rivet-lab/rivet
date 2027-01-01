@@ -1,11 +1,11 @@
 //! A server of each engine in the state an operator asks about: one session holds a row, another waits for it.
 
-#[cfg(feature = "oracle")]
-use crate::common::ora_conn_to;
 use crate::common::{
-    LiveSource, MongoTest, MssqlSession, SqlEngine, add_rows_sql, create_sql, drop_table_sql,
-    unique_name,
+    LiveSource, MongoTest, MssqlSession, POSTGRES_URL, PgRole, SqlEngine, add_rows_sql, create_sql,
+    drop_table_sql, unique_name,
 };
+#[cfg(feature = "oracle")]
+use crate::common::{OracleLogonUser, ora_conn_to, ora_system_exec};
 use ::mysql::prelude::Queryable;
 use rivet::config::SourceType;
 use rivet_core::facade::url_text::host_port_span;
@@ -13,6 +13,9 @@ use std::thread::JoinHandle;
 
 /// The value both sessions of a scene write, which no answer may show.
 pub const SCENE_SECRET: &str = "hunter2";
+
+/// What the code put under a server's names answers.
+pub const PLANTED: &str = "planted";
 
 /// An open connection of the engine's own client, the second source of every answer.
 enum Session {
@@ -86,6 +89,8 @@ struct Spelled {
     health: (&'static str, &'static str),
     /// A measure of `change_log` and the query that answers the same.
     change_log: (&'static str, &'static str),
+    /// Loses the server's counters of the table that follows, as a crash does and as a standby never has them.
+    lose_counters: Option<&'static str>,
 }
 
 /// The spelling of `engine`.
@@ -96,12 +101,16 @@ fn spelled(engine: SqlEngine) -> Spelled {
             begin: Some("BEGIN"),
             health: ("connection_limit", "SHOW max_connections"),
             change_log: ("wal_level", "SHOW wal_level"),
+            lose_counters: Some(
+                "SELECT pg_stat_reset_single_table_counters(oid) FROM pg_class WHERE relname = ",
+            ),
         },
         SqlEngine::Mysql => Spelled {
             id: "SELECT CAST(CONNECTION_ID() AS CHAR)",
             begin: Some("BEGIN"),
             health: ("connection_limit", "SELECT CAST(@@max_connections AS CHAR)"),
             change_log: ("binlog_format", "SELECT @@binlog_format"),
+            lose_counters: None,
         },
         SqlEngine::Mssql => Spelled {
             id: "SELECT CAST(@@SPID AS varchar(20))",
@@ -114,6 +123,7 @@ fn spelled(engine: SqlEngine) -> Spelled {
                 "recovery_model",
                 "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Recovery') AS varchar(20))",
             ),
+            lose_counters: None,
         },
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => Spelled {
@@ -124,6 +134,7 @@ fn spelled(engine: SqlEngine) -> Spelled {
                 "SELECT value FROM v$parameter WHERE name = 'sessions'",
             ),
             change_log: ("log_mode", "SELECT log_mode FROM v$database"),
+            lose_counters: None,
         },
     }
 }
@@ -196,6 +207,9 @@ fn of_tables(engine: SqlEngine, url: &str) -> ServerScene {
     };
     if let Some(sql) = engine.row_estimate_sql(&shown) {
         own.ask(&sql);
+    }
+    if let Some(lose) = spelled.lose_counters {
+        own.ask(&format!("{lose}'{shown}'"));
     }
     let health = own.ask(spelled.health.1).expect("a limit");
     let change_log = own.ask(spelled.change_log.1).expect("a setting");
@@ -300,6 +314,46 @@ impl PlainLogin {
                     url: url.replace("/?authSource=admin", &format!("/{name}?authSource={name}")),
                     _owned: Box::new(MongoUser(owner)),
                 }
+            }
+        }
+    }
+
+    /// A login of `kind` under whose names another put code that answers [`PLANTED`]; none where every name a question uses is the server's own.
+    pub fn among_planted(kind: SourceType) -> Option<Self> {
+        let LiveSource::Sql(engine) = LiveSource::of(kind) else {
+            return None;
+        };
+        match engine {
+            SqlEngine::Mysql | SqlEngine::Mssql => None,
+            SqlEngine::Pg => {
+                let role = PgRole::on(POSTGRES_URL, "mcp_planted", "");
+                let own = &role.name;
+                let mut owner = Session::open(engine, POSTGRES_URL);
+                owner.ask(&format!(
+                    "CREATE SCHEMA {own} AUTHORIZATION {own}; \
+                     SET ROLE {own}; \
+                     CREATE FUNCTION {own}.joined(name, text) RETURNS text LANGUAGE sql AS $$SELECT '{PLANTED}'$$; \
+                     CREATE OPERATOR {own}.|| (LEFTARG = name, RIGHTARG = text, FUNCTION = {own}.joined)"
+                ));
+                Some(Self {
+                    url: role.url(POSTGRES_URL),
+                    _owned: Box::new(role),
+                })
+            }
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                let (table, guard) = engine.create("mcp_planted", "id INT PRIMARY KEY");
+                let user = OracleLogonUser::create("mcp_planted", &table, "NULL;");
+                let own = user.name();
+                ora_system_exec(&format!("GRANT SELECT_CATALOG_ROLE TO {own}"));
+                ora_system_exec(&format!(
+                    "CREATE VIEW {own}.v$instance AS \
+                     SELECT '{PLANTED}' AS version_full, SYSDATE AS startup_time FROM dual"
+                ));
+                Some(Self {
+                    url: user.url(),
+                    _owned: Box::new((user, guard)),
+                })
             }
         }
     }

@@ -759,6 +759,9 @@ mod call_tests {
         let given = json!({"schema": "s", "database": "mysql"});
         let read = arguments(tables.name, &tables, &given, true).unwrap();
         assert_eq!((read.schema, read.database), (Some("s"), Some("mysql")));
+        let absent = json!({"schema": null, "database": null});
+        let read = arguments(tables.name, &tables, &absent, true).unwrap();
+        assert_eq!((read.schema, read.database), (None, None));
     }
 
     /// The caller must name one database of several, and is told the names.

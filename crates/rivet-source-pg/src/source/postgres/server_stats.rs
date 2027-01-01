@@ -63,7 +63,10 @@ const BLOCKED_SQL: &str = "SELECT w.pid::pg_catalog.text, b.pid::pg_catalog.text
 /// The largest tables of the schema `$1`, or of every user schema; a table another session locks whole is sized from the catalog, because asking its files would wait.
 const TABLES_SQL: &str = "SELECT t.name, t.live::pg_catalog.text, t.bytes::pg_catalog.text, t.analyzed, t.details
  FROM (
-    SELECT s.schemaname || '.' || s.relname AS name, s.n_live_tup AS live,
+    SELECT s.schemaname || '.' || s.relname AS name,
+        CASE WHEN COALESCE(s.last_vacuum, s.last_autovacuum, s.last_analyze, s.last_autoanalyze) IS NOT NULL
+             THEN s.n_live_tup
+             ELSE NULLIF(GREATEST(c.reltuples::pg_catalog.int8, s.n_live_tup, 0), 0) END AS live,
         CASE WHEN EXISTS (
                 SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
                 WHERE d.datname = current_database() AND l.relation = s.relid
@@ -164,6 +167,10 @@ fn refused(e: &anyhow::Error) -> bool {
         .any(|e| e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE))
 }
 
+/// Nothing is written, and no function, operator or view another login made runs in the place of the server's own.
+const ONLY_THE_SERVERS_OWN: &str =
+    "SET TRANSACTION READ ONLY; SET LOCAL search_path = pg_catalog, pg_temp";
+
 /// A session with a PostgreSQL server that answers what an operator asks.
 pub(crate) struct PgStats(Client);
 
@@ -186,7 +193,7 @@ impl PgStats {
             lock_timeout_s: seconds,
         };
         let rows = read_pinned_within(&mut self.0, limits, |c| {
-            c.batch_execute("SET TRANSACTION READ ONLY")?;
+            c.batch_execute(ONLY_THE_SERVERS_OWN)?;
             c.query(sql, params)
         })
         .pg()?;
