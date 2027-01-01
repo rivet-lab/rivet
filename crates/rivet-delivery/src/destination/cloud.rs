@@ -1090,6 +1090,37 @@ mod tests {
         );
     }
 
+    /// The load store lists a part with its size and, but for S3, whose ETag is no MD5, the MD5 the store computed.
+    #[test]
+    fn a_load_store_lists_a_part_with_its_size_and_a_trusted_md5() {
+        use crate::destination::gcs::{GcsStore, lists_md5};
+        let (endpoint, _) = stub_store(404, 200);
+        let mut config = DestinationConfig {
+            destination_type: DestinationType::Gcs,
+            bucket: Some("exports".into()),
+            allow_anonymous: true,
+            endpoint: Some(endpoint),
+            ..Default::default()
+        };
+        let listed = GcsStore::new(&config).unwrap().list_objects("p").unwrap();
+        let part = crate::destination::ObjectMeta {
+            key: "p/part.parquet".into(),
+            size_bytes: 5,
+            content_md5: Some("bWQ1".into()),
+            changed_at: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_792_108_800)),
+        };
+        assert_eq!(listed, [part]);
+        for (store, trusted) in [
+            (DestinationType::Gcs, true),
+            (DestinationType::Azure, true),
+            (DestinationType::S3, false),
+            (DestinationType::Local, false),
+        ] {
+            config.destination_type = store;
+            assert_eq!(lists_md5(&config), trusted, "{store:?}");
+        }
+    }
+
     /// A listing walks the prefix recursively (no delimiter), under the configured prefix as it is, and hands back files only, keys relative to that prefix.
     #[test]
     fn a_listing_is_recursive_under_the_prefix_and_hands_back_relative_file_keys() {

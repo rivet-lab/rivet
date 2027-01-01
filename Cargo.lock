@@ -4195,6 +4195,7 @@ name = "rivet-cli-delivery"
 version = "0.35.0"
 dependencies = [
  "arrow",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "csv",

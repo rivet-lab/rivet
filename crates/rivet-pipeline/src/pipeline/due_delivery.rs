@@ -10,7 +10,7 @@ use crate::manifest::census::ManifestCensus;
 use crate::manifest::{ManifestPart, PartStatus, RunManifest, join_key, run_unique_manifest_name};
 use crate::pipeline::commit;
 use crate::pipeline::finalize::{stands_on_a_later_day, warn_of_untold_runs};
-use crate::pipeline::manifest_reconcile::{PartPresence, outside_quarantine, presence_of};
+use crate::pipeline::manifest_reconcile::{PartPresence, outside_quarantine};
 use crate::pipeline::prefix_gate::mode_class;
 use crate::pipeline::prefix_verdict::ModeClass;
 use crate::pipeline::validate_manifest::{Failure, GoneRuns};
@@ -247,7 +247,7 @@ fn stands_without_a_copy(due: &PromisedRun, listed: &Listed<'_>, manifest_dir: &
         let found = listed.get(join_key(manifest_dir, &part.path).as_str());
         part.content_fingerprint.is_empty()
             && matches!(
-                presence_of(&part, found.copied()),
+                part.presence_of(found.copied()),
                 PartPresence::Present { .. }
             )
     })
@@ -288,7 +288,7 @@ pub(crate) fn stands_as_logged(
     copied == logged
         && logged_parts(due).all(|(part, file)| {
             let found = listed.get(join_key(manifest_dir, &part.path).as_str());
-            match presence_of(&part, found.copied()) {
+            match part.presence_of(found.copied()) {
                 PartPresence::Present { md5_verified } => {
                     md5_verified || unchanged_since_written(due, file, found.copied())
                 }

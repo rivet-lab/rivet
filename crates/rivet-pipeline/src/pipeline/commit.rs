@@ -349,7 +349,7 @@ pub(crate) fn write_part_file(
     landed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (fingerprint, md5) = part.checksums();
     if let Some(stored) = &outcome.content_md5 {
-        use crate::pipeline::manifest_reconcile::md5_digest_bytes;
+        use crate::manifest::presence::md5_digest_bytes;
         if let (Some(local), Some(remote)) = (md5_digest_bytes(&md5), md5_digest_bytes(stored))
             && local != remote
         {
