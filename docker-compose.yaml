@@ -68,7 +68,7 @@ x-stand:
       stream: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
-      stacks: [lean, full, cdc-scout, smoke-postgres, engines, replica-seeds]
+      stacks: [lean, full, cdc-scout, smoke-postgres, engines, replica-seeds, lakehouse]
     pg-cdc-primary:
       role: cdc
       seed: {files: [seeds/postgres.sql], read_back: rows}
@@ -141,7 +141,7 @@ x-stand:
       dsn: "http://{addr}"
       port: 9000
       gate: minio
-      stacks: [core, lean, full, mongo, replicas, engines, offline, object-stores]
+      stacks: [core, lean, full, mongo, replicas, engines, offline, object-stores, lakehouse]
       live: {Minio: 9000}
     fake-gcs:
       role: store
@@ -198,6 +198,12 @@ x-stand:
       role: validator
       stacks: [core, lean, full, mongo, reader, smoke-postgres, smoke-mysql, smoke-mssql, smoke-oracle, smoke-mongo, replicas, engines, replica-seeds]
       live: {DuckDb: health}
+    trino:
+      role: validator
+      stacks: [lakehouse]
+    spark:
+      role: validator
+      stacks: [lakehouse]
     clickhouse:
       role: warehouse
       warehouse: clickhouse
@@ -367,6 +373,8 @@ x-images:
   proxysql: &img-proxysql proxysql/proxysql:2.5.5@sha256:37eb7e46d947abe0f7b1bb87552ba909ddd5e76f874810dffa518b63e49e2992
   toxiproxy: &img-toxiproxy ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
   python-duckdb: &img-python-duckdb python:3.12.13-slim@sha256:423ed6ab25b1921a477529254bfeeabf5855151dc2c3141699a1bfc852199fbf
+  trino: &img-trino trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1
+  spark: &img-spark apache/spark:4.1.4@sha256:847f91f8bb2f28d632064dfe632d423020f8fd60b27c7704c0e5bf5b0c6432c7
   clickhouse: &img-clickhouse clickhouse/clickhouse-server:${RIVET_CLICKHOUSE_TAG:-24.8.14.39@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b}
   clickhouse-tz: &img-clickhouse-tz clickhouse/clickhouse-server:24.8.14.39@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b
   mongo: &img-mongo mongo:${MONGO_VERSION:-7.0.37-jammy@sha256:b0c1f837c31921c93689559d5848fd14b7c421afb92d9b5a11e5a8769f98cad1}
@@ -1502,6 +1510,55 @@ services:
       mongo-shard-a: {condition: service_healthy}
       mongo-shard-b: {condition: service_healthy}
     healthcheck: *mongo-shard-seeded-health
+
+  # ---- Lakehouse readers of the Iceberg table (tests/iceberg_readers.rs), reached by `docker exec` ----
+  trino:
+    restart: unless-stopped
+    image: *img-trino
+    profiles: ["lakehouse"]
+    environment: &lakehouse-s3
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_REGION: us-east-1
+    volumes:
+      - ./dev/lakehouse:/lakehouse:ro
+      - ./dev/lakehouse/trino.properties:/etc/trino/catalog/lake.properties:ro
+      - ./dev/lakehouse/trino-jvm.config:/etc/trino/jvm.config:ro
+    healthcheck:
+      # Healthy once the server answers and holds the schema of trino-seed.sql.
+      test: ["CMD-SHELL", "/usr/lib/trino/bin/health-check && { test -f /tmp/seeded || { trino --file /lakehouse/trino-seed.sql && touch /tmp/seeded; }; }"]
+      interval: 5s
+      timeout: 20s
+      retries: 30
+
+  spark:
+    restart: unless-stopped
+    image: *img-spark
+    profiles: ["lakehouse"]
+    entrypoint:
+      - bash
+      - -euo
+      - pipefail
+      - -c
+      # The jars of spark-jars.txt come from Maven Central at start, each checked against its sum.
+      - |
+        mkdir -p /tmp/jars && cd /tmp/jars
+        while read -r sum path; do
+          curl -fsSL --retry 5 --retry-all-errors -o "$${path##*/}" "https://repo1.maven.org/maven2/$$path"
+          echo "$$sum  $${path##*/}" | sha256sum -c -
+        done < /lakehouse/spark-jars.txt
+        touch /tmp/ready
+        exec tail -f /dev/null
+    init: true
+    environment: *lakehouse-s3
+    volumes:
+      - ./dev/lakehouse:/lakehouse:ro
+      - ./dev/lakehouse/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
 
   # ---- MySQL statement-truth stand: dev/pytools/statement_truth.py (docs/statement-truth.md) ----
   mysql-stmt-80: &mysql-stmt

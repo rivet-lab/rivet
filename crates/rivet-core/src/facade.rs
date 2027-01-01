@@ -286,10 +286,9 @@ pub mod types {
     }
     pub mod override_table {
         pub use crate::types::override_table::{
-            Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, TEXTS, columns_declared_text,
-            first_declared_text, is_bit_native, is_never_json_mapping, is_opaque_text_native,
-            is_xml_native, kind_of, override_is_read, refuse_unread_stream_text, resolve_column,
-            text_remedy,
+            Kind, TEXTS, columns_declared_text, first_declared_text, is_bit_native,
+            is_never_json_mapping, is_opaque_text_native, is_xml_native, kind_of, override_is_read,
+            refuse_unread_stream_text, resolve_column, text_remedy,
         };
     }
     pub mod policy {

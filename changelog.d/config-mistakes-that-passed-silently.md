@@ -9,8 +9,9 @@
   or a quote was a YAML error. A `${...}` inside the value of a query parameter was substituted again.
   **Now** `--param` and the environment supply one value, used exactly as given. **What to do:** write keys
   and lists out in the config: `tables: ${TABLES}` with `[a, b]`, or a placeholder that stands for whole
-  lines, is refused with `RIVET_CONFIG_YAML_INVALID`. Remove YAML escapes you added to a value, such as
-  a doubled backslash for a placeholder in double quotes.
+  lines, is refused with `RIVET_CONFIG_YAML_INVALID`. Remove quotes and YAML
+  escapes you added to a value, such as a doubled backslash for a placeholder in double quotes, and spaces
+  around a number. Leave a value empty for null: `~` is now text.
 - **A `${name}` in a YAML comment was processed.** Its variable had to be set, and a `--param` named only in
   a comment counted as used. **Now** a comment is left alone, and such a `--param` gets the usual warning.
 - **`rivet init` could write a config that rivet refuses.** It used the table's name as the export name as it

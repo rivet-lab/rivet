@@ -327,7 +327,7 @@ fn exports_in_turn_open_no_connection_of_their_own(kind: SourceType) {
     );
 }
 
-/// A check of three exports with its type report asks everything over one connection, which on MongoDB is three: its client watches its server over two of its own.
+/// A check of three exports with its type report asks everything over one connection, which on MongoDB is three: its client watches its server over two of its own. Fix cell of #2076.
 fn a_check_opens_no_connection_for_each_export(kind: SourceType) {
     let source = seeded_full(kind, 5);
     let (forward, _) = respelled_source(source.rig.cdc_source_url());

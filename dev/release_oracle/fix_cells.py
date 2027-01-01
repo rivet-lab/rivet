@@ -368,6 +368,10 @@ FIX_SCOPE: dict[str, tuple[str, str]] = {
     "33c22cc9": (r"^chunked_into_bigquery_three_cycles_", "2026-12-31: #1806 moves the DROP of one compact cell behind its load, and 0.34.0 refuses that compaction too; the fix is a keyset pass that builds the base; closes when the baseline moves past 0.34.0"),
     "17184667": (r"^(?!a_first_load_whose_lease_is_taken_)", "2026-12-31: #1837 changes what the refusal says of a view, and its commit edits that text in one BigQuery cell whose leftover is a table, where the text of 0.34.0 is the same; closes when the baseline moves past 0.34.0"),
     "bf79cef9": (r"^(?!rebaseline_remedy_after_a_truncate_)", "2026-12-31: #2075 declares the slot position a failed flush leaves in one cell of the TRUNCATE remedy, which 0.34.0 holds too; closes when the baseline moves past 0.34.0"),
+    "a9f3aee7": (r"(sql|oracle)$", "2027-01-01: #2122 keeps a NUL of a text key in the PostgreSQL state; 0.35.0 stores a MongoDB key without one, and a PostgreSQL text holds none, so its cell guards the new escape; measured on 0.35.0; closes when the baseline moves past 0.35.0"),
+    "ee41f400": (r"^(?!a_silent_read_ends_only_with_its_server_mongo$)", "2027-01-01: #2135 ends the wait for a silent server; the MongoDB driver of 0.35.0 ends it already; measured on 0.35.0; closes when the baseline moves past 0.35.0"),
+    "82a3f6dc": (r"^(?!quality_gate_fails_a_short_mongo_parallel_export$)", "2027-01-01: #2150 fails a run whose end is not stored, and its commit edits the rig of one quality-gate cell, which 0.35.0 passes too; measured on 0.35.0; closes when the baseline moves past 0.35.0"),
+    "8824ccd3": (r"^(?!mssql_check_still_types_|the_axes_come_from_the_code$)", "2027-01-01: #2152 moves the fixture of one type-report cell, which 0.35.0 passes too, and edits the list of an in-process cell that never runs the baseline binary; measured on 0.35.0; closes when the baseline moves past 0.35.0"),
 }
 #: Fix commit (short sha) → (a test that sees its defect, reason) for a fix that credits no live cell. Shrink-only.
 NO_LIVE_CELL: dict[str, tuple[str, str]] = {

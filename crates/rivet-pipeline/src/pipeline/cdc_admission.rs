@@ -554,7 +554,7 @@ mod tests {
     use crate::pipeline::cdc_position::StatePosition;
     use crate::pipeline::connecting_engine::Connecting;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-    use crate::source::cdc::PriorRun;
+    use crate::source::cdc::{Position, PriorRun};
     use crate::source::engine_interface::{Engines, SlotPosition};
     use crate::state::StateStore;
     use crate::types::{RivetType, SourceColumn, TypeMapping};
@@ -617,7 +617,7 @@ mod tests {
     }
 
     /// The recorded position the engine of a PostgreSQL stream with the lines `cdc` is handed, its baseline `taken` before or not.
-    fn position_handed_over(cdc: &str, taken: bool) -> Option<String> {
+    fn position_handed_over(cdc: &str, taken: bool) -> Option<Position> {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::from_yaml(&format!(
             "source:\n  type: postgres\n  url: \"postgres://u:p@localhost/app\"\nexports:\n  - name: o\n    \
@@ -629,7 +629,7 @@ mod tests {
         let export = &config.exports[0];
         let state = StateStore::open_in_memory().unwrap();
         let kept = StatePosition::of(ENGINES, &config, export, &state, false).unwrap();
-        kept.record("0/10").unwrap();
+        kept.record(&Position::of_text("0/10")).unwrap();
         let path = dir.path().join("rivet.yaml").display().to_string();
         let admitted = AdmittedStream {
             stream: Stream::alone(ENGINES, &config, export, &path),
@@ -664,8 +664,8 @@ mod tests {
             (", initial: snapshot", false, None),
         ] {
             assert_eq!(
-                position_handed_over(cdc, taken).as_deref(),
-                want,
+                position_handed_over(cdc, taken),
+                want.map(Position::of_text),
                 "{cdc:?}, taken {taken}"
             );
         }
