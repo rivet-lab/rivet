@@ -1,6 +1,6 @@
 //! **Layer: Execution** (reads again the units whose parts are gone from the prefix, for the run that delivered them)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
@@ -14,7 +14,9 @@ use crate::pipeline::frame::RunnerFrame;
 use crate::pipeline::manifest_reconcile::PartPresence;
 use crate::pipeline::manifest_writer::{Commit, write_manifest, write_manifest_as};
 use crate::pipeline::prefix_gate::{mode_class, read_manifest};
-use crate::pipeline::prefix_verdict::{GonePart, ModeClass, PrefixInspection, PrefixVerdict};
+use crate::pipeline::prefix_verdict::{
+    GonePart, GoneRun, ModeClass, PrefixInspection, PrefixVerdict,
+};
 use crate::pipeline::repair_cmd;
 use crate::pipeline::unit_driver::{PageRead, read_window};
 use crate::pipeline::{RunSummary, single};
@@ -37,22 +39,23 @@ struct Unit {
     parts: Vec<String>,
 }
 
-/// A finished run with gone parts, each in a unit whose rows its records name.
-pub(super) struct Restore {
+/// A finished run with gone parts, each in a unit whose rows its records name; no unit where only its manifest is gone.
+struct Broken {
     run: RunManifest,
     units: Vec<Unit>,
     /// The objects at the prefix besides the parts the verdict found missing.
-    held: Vec<String>,
+    held: BTreeSet<String>,
+}
+
+/// The finished runs of an export that the prefix does not hold whole, oldest first.
+pub(super) struct Restore {
+    runs: Vec<Broken>,
     /// Whether the run then reads the source: a cursor export for its new rows, a checkpointed one for its interrupted run.
     goes_on: bool,
 }
 
-/// What a restore put back.
-struct Restored {
-    files: usize,
-    rows: i64,
-    bytes: u64,
-}
+/// The verdict over the delivery a restore is about to publish, told to the summary.
+pub(super) type Grade<'g> = &'g mut dyn FnMut(&RunManifest, &mut RunSummary) -> Result<()>;
 
 /// One keyset page a run logged: the key it starts after (`None` when no record tells), its last key and its files.
 pub(super) struct LoggedPage {
@@ -111,6 +114,9 @@ fn units_of(
     run: &RunManifest,
     gone: &[GonePart],
 ) -> Result<Option<Vec<Unit>>> {
+    if gone.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
     let committed: Vec<String> = run
         .parts
         .iter()
@@ -281,12 +287,7 @@ impl Work<'_> {
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    for part in done.iter().flat_map(|a| &a.parts) {
-                        crate::error::best_effort(
-                            "remove a part of a failed restore",
-                            self.frame.dest.remove(&part.file_name),
-                        );
-                    }
+                    self.forget(&done);
                     return Err(e);
                 }
             }
@@ -294,9 +295,22 @@ impl Work<'_> {
         Ok(done)
     }
 
+    /// Take the parts of `done` out of the prefix: their restore did not go through.
+    fn forget(&self, done: &[Again<'_>]) {
+        for part in done.iter().flat_map(|a| &a.parts) {
+            crate::error::best_effort(
+                "remove a part of a failed restore",
+                self.frame.dest.remove(&part.file_name),
+            );
+        }
+    }
+
     /// The run's manifest with the parts of `done` in place of their units' old ones.
     fn manifest(&self, done: &[Again<'_>]) -> Result<RunManifest> {
         let mut manifest = self.run.clone();
+        if done.is_empty() {
+            return Ok(manifest);
+        }
         let old: Vec<usize> = manifest
             .parts
             .iter()
@@ -384,7 +398,7 @@ impl Work<'_> {
     }
 
     /// Move out of the prefix what a reader of every file would count twice: what `held` has that outlived their unit, and what an interrupted restore of the same unit left.
-    fn set_aside(&self, done: &[Again<'_>], held: &[String]) {
+    fn set_aside(&self, done: &[Again<'_>], held: &BTreeSet<String>) {
         for Again { unit, parts } in done {
             let base = restored_base(&unit.parts, &self.frame.ext).unwrap_or_default();
             let stem = base.trim_end_matches(&format!(".{}", self.frame.ext));
@@ -412,22 +426,9 @@ impl Restore {
         state: &StateStore,
         found: &PrefixInspection,
     ) -> Result<Option<Self>> {
-        let PrefixVerdict::CompleteGone {
-            parts,
-            run,
-            unfinished,
-        } = &found.verdict
-        else {
+        let PrefixVerdict::CompleteGone { runs, unfinished } = &found.verdict else {
             return Ok(None);
         };
-        let strategy = run.source.extraction.as_ref().map(|x| x.strategy.as_str());
-        let same = run.schema_fingerprint != SCHEMA_FINGERPRINT_UNAVAILABLE
-            && strategy == Some(plan.strategy.mode_label())
-            && run.format == plan.format.label()
-            && run.compression == plan.compression.label();
-        if !same {
-            return Ok(None);
-        }
         let goes_on = match mode_class(config, export) {
             ModeClass::Cursor => true,
             ModeClass::CheckpointedPaging => *unfinished,
@@ -436,17 +437,64 @@ impl Restore {
             | ModeClass::Cdc
             | ModeClass::SplitUnit => false,
         };
+        let broken: Result<Option<Vec<Broken>>> = runs
+            .iter()
+            .map(|gone| Broken::of(plan, state, gone, &found.untracked))
+            .collect();
+        Ok(broken?.map(|runs| Self { runs, goes_on }))
+    }
+
+    /// Whether the run reads the source after the restore.
+    pub(super) fn goes_on(&self) -> bool {
+        self.goes_on
+    }
+
+    /// Restore every run before the export runs, each graded before it is published, and add what was read to `summary`.
+    pub(super) fn before_run(
+        &self,
+        engines: Engines,
+        state: &StateStore,
+        plan: &ResolvedRunPlan,
+        lease: &LoadLease<'_>,
+        summary: &mut RunSummary,
+        grade: Grade<'_>,
+    ) -> Result<()> {
+        for broken in &self.runs {
+            summary.run_id.clone_from(&broken.run.run_id);
+            broken.perform(engines, (state, lease), plan, summary, grade)?;
+        }
+        summary.status = "success".into();
+        Ok(())
+    }
+}
+
+impl Broken {
+    /// `gone` with the units to read again; `None` when the records do not tell which rows a part held, or the run was written in another format.
+    fn of(
+        plan: &ResolvedRunPlan,
+        state: &StateStore,
+        gone: &GoneRun,
+        untracked: &[String],
+    ) -> Result<Option<Self>> {
+        let GoneRun { run, parts } = gone;
+        let strategy = run.source.extraction.as_ref().map(|x| x.strategy.as_str());
+        let same = run.schema_fingerprint != SCHEMA_FINGERPRINT_UNAVAILABLE
+            && strategy == Some(plan.strategy.mode_label())
+            && run.format == plan.format.label()
+            && run.compression == plan.compression.label();
+        if !same && !parts.is_empty() {
+            return Ok(None);
+        }
         let missing = |path: &String| {
             let gone = |g: &GonePart| g.path == *path && g.presence == PartPresence::Missing;
             parts.iter().any(gone)
         };
         let named = run.parts.iter().map(|p| &p.path).filter(|p| !missing(p));
-        let held = named.chain(&found.untracked).cloned().collect();
+        let held = named.chain(untracked).cloned().collect();
         Ok(units_of(state, plan, run, parts)?.map(|units| Self {
-            run: (**run).clone(),
+            run: run.clone(),
             units,
             held,
-            goes_on,
         }))
     }
 
@@ -454,10 +502,11 @@ impl Restore {
     fn perform(
         &self,
         engines: Engines,
-        state: &StateStore,
+        (state, lease): (&StateStore, &LoadLease<'_>),
         plan: &ResolvedRunPlan,
-        lease: &LoadLease<'_>,
-    ) -> Result<Restored> {
+        summary: &mut RunSummary,
+        grade: &mut dyn FnMut(&RunManifest, &mut RunSummary) -> Result<()>,
+    ) -> Result<()> {
         let run = &self.run;
         if matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
             state
@@ -471,33 +520,32 @@ impl Restore {
             sums: UnitChecksums::default(),
         };
         let done = work.read_all(engines, &self.units)?;
-        work.set_aside(&done, &self.held);
         let manifest = work.manifest(&done)?;
+        if seeded!("restored-delivery-ungraded", false, !done.is_empty()) {
+            grade(&manifest, summary).inspect_err(|_| work.forget(&done))?;
+        }
+        work.set_aside(&done, &self.held);
         publish_under_lease(lease, state, plan, &run.run_id, || work.publish(&manifest))??;
         work.record(state, &done)?;
         self.tell(&plan.export_name, &done);
-        let parts = || done.iter().flat_map(|a| &a.parts);
-        Ok(Restored {
-            files: parts().count(),
-            rows: parts().map(|p| p.rows).sum(),
-            bytes: parts().map(|p| p.bytes).sum(),
-        })
-    }
-
-    /// Perform the restore of an export about to run: its summary when the run ends with it, `None` when it goes on.
-    pub(super) fn before_run(
-        &self,
-        engines: Engines,
-        state: &StateStore,
-        plan: &ResolvedRunPlan,
-        lease: &LoadLease<'_>,
-    ) -> Result<Option<RunSummary>> {
-        let restored = self.perform(engines, state, plan, lease)?;
-        Ok((!self.goes_on).then(|| restored.summary(plan, &self.run.run_id)))
+        for part in done.iter().flat_map(|a| &a.parts) {
+            summary.total_rows += part.rows;
+            summary.bytes_written += part.bytes;
+            summary.files_produced += 1;
+            summary.files_committed += 1;
+        }
+        Ok(())
     }
 
     /// Say which parts were read again, and that the source may no longer hold what they held.
     fn tell(&self, export: &str, done: &[Again<'_>]) {
+        if done.is_empty() {
+            log::warn!(
+                "export '{export}': no manifest at the destination named run {}, whose parts are \
+                 all there: it was written again from the state.",
+                self.run.run_id
+            );
+        }
         for Again { unit, parts } in done {
             let held: i64 = self
                 .run
@@ -533,21 +581,6 @@ impl std::fmt::Display for Window {
                 write!(f, "after {lo} up to {hi}")
             }
         }
-    }
-}
-
-impl Restored {
-    /// Print and return the finished run of an export that only needed its gone parts.
-    fn summary(&self, plan: &ResolvedRunPlan, run_id: &str) -> RunSummary {
-        let mut summary = RunSummary::new(plan);
-        summary.run_id = run_id.into();
-        summary.status = "success".into();
-        summary.total_rows = self.rows;
-        summary.bytes_written = self.bytes;
-        summary.files_produced = self.files;
-        summary.files_committed = self.files;
-        summary.print();
-        summary
     }
 }
 

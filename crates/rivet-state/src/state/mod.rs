@@ -8,6 +8,7 @@ mod cdc_snapshot_store;
 mod checkpoint;
 pub(crate) mod copy;
 mod cursor;
+mod due_runs;
 mod file_log;
 mod journal_store;
 mod keyset_range;
@@ -46,6 +47,7 @@ pub use checkpoint::ChunkTasks;
 pub use checkpoint::{ChunkTaskInfo, StrategySnapshot};
 pub use cursor::Cursors;
 pub use cursor::Progress;
+pub use due_runs::DueRun;
 pub use file_log::PartLog;
 #[allow(unused_imports)]
 pub use file_log::{DurablePart, FilePart, FileRecord};

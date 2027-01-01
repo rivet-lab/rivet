@@ -115,6 +115,19 @@ fn grade_quality(
         .inspect_err(|_| split.refuse())
 }
 
+/// Grade the `quality:` rules over `parts`, the whole delivery of a finished run.
+pub(super) fn grade_delivery(
+    plan: &ResolvedRunPlan,
+    parts: &[crate::manifest::ManifestPart],
+    summary: &mut RunSummary,
+) -> Result<()> {
+    let reopen = || crate::destination::create_destination(&plan.destination);
+    let mut measured = crate::quality::QualityTracker::default();
+    measure_parts(plan, &reopen, parts.iter(), &mut measured)?;
+    let rows = parts.iter().map(|p| p.rows).sum();
+    apply_quality_gate(plan, &plan.export_name, &measured, rows, summary)
+}
+
 /// Grade merged quality measurements over the `rows` of `export` against `plan.quality`.
 fn apply_quality_gate(
     plan: &ResolvedRunPlan,
@@ -380,6 +393,49 @@ fn run_manifest(
     builder.set_source_row_count(summary.source_count);
     builder.set_from_first_key(summary.from_first_key);
     builder.finalize(status)
+}
+
+/// The success manifest of `run` from what the state recorded of it, for a delivery no manifest at the prefix names.
+pub(super) fn told_by_state(
+    plan: &ResolvedRunPlan,
+    export_family: &str,
+    state: &StateStore,
+    run: &crate::state::DueRun,
+) -> crate::manifest::RunManifest {
+    use crate::plan::ExtractionStrategy;
+    let mut summary = RunSummary::new(plan);
+    summary.run_id.clone_from(&run.run_id);
+    summary.status = "success".into();
+    summary.schema_fingerprint = Some(
+        run.schema_fingerprint
+            .clone()
+            .unwrap_or_else(|| crate::manifest::SCHEMA_FINGERPRINT_UNAVAILABLE.to_string()),
+    );
+    summary.manifest_parts = (1u32..)
+        .zip(run.files.iter().cloned())
+        .map(|(part_id, file)| crate::pipeline::commit::logged_part(part_id, file))
+        .collect();
+    summary.cursor_low.clone_from(&run.cursor_low);
+    summary.cursor_high.clone_from(&run.cursor_high);
+    match &plan.strategy {
+        ExtractionStrategy::Incremental(cursor) => {
+            summary.cursor_column = Some(cursor.column_for_storage_extract().to_string());
+        }
+        ExtractionStrategy::Keyset(_) => summary.from_first_key = Some(run.cursor_low.is_none()),
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::TimeWindow { .. } => {}
+    }
+    let mut snapshot = crate::pipeline::summary::plan_snapshot_from(plan);
+    snapshot.strategy = run.strategy.clone().unwrap_or_default();
+    if let Some(file) = run.files.first() {
+        snapshot.format.clone_from(&file.format);
+        snapshot.compression = file.compression.clone().unwrap_or_default();
+    }
+    let mut manifest = run_manifest(plan, export_family, state, &summary, &snapshot);
+    manifest.started_at.clone_from(&run.started_at);
+    manifest.finished_at.clone_from(&run.finished_at);
+    manifest
 }
 
 fn write_run_manifest(
@@ -831,7 +887,7 @@ pub(super) fn check_success_gate_for_resume(
     if plan.is_split_unit {
         return Ok(None);
     }
-    let v = resume_verdict(config, &plan.destination, export, state, force);
+    let v = resume_verdict(config, &plan.destination, export, Some(plan), state, force);
     if let Some(e) = v.state_error {
         return Err(e.context(format!(
             "export '{}': --resume cannot tell what the state records for this export",
@@ -969,7 +1025,7 @@ pub(crate) fn needs_run(
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
     let expanded =
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
-    let v = prefix_gate::resume_verdict(config, &expanded, export, state, false);
+    let v = prefix_gate::resume_verdict(config, &expanded, export, None, state, false);
     let finished = v.state_error.is_none()
         && v.inspection.verdict.kind() == VerdictKind::Complete
         && matches!(

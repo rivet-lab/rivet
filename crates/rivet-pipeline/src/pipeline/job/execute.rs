@@ -9,7 +9,7 @@ use crate::pipeline::chunked::run_chunked_parallel_checkpoint;
 use crate::pipeline::dead_parts::{publish_under_lease, settle_run_lease};
 use crate::pipeline::finalize::{finalize_manifest, finalize_run_report};
 use crate::pipeline::job::gates::{
-    judge_reconcile, reconcile_counts, resolve_final_result, should_reconcile,
+    grade_restored, judge_reconcile, reconcile_counts, resolve_final_result, should_reconcile,
     validate_then_publish_marker, validation_gate,
 };
 use crate::pipeline::job::harm::{HarmBracket, run_diagnosis};
@@ -40,7 +40,6 @@ use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver::runner_of;
 use crate::pipeline::{BatchRunner, RunOptions, chunked, finalize, frame, incarnation, run};
 use crate::plan::ResolvedRunPlan;
-use crate::source::engine_interface::Engines;
 use crate::state::{ProgressClaim, StateStore};
 
 /// What a caller of [`execute_resolved_plan`] decides about the run around the read (ADR-0028).
@@ -149,21 +148,37 @@ fn claim_export_run<'s>(
     Ok((progress, lease, recovered))
 }
 
-/// [`claim_export_run`], then the gone parts of a finished run read again under that claim; the told summary where the run ends with them.
+/// [`claim_export_run`], then the gone parts of finished runs read again under that claim and graded; the told summary where the run ends with them.
 fn claim_and_restore<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
     tail: &TailPolicy<'_>,
-    engines: Engines,
+    meta: &mut MetaConn<'_>,
 ) -> Result<ControlFlow<Box<RunSummary>, Claim<'s>>> {
     let claim = claim_export_run(state, plan, tail)?;
-    let restored = match &tail.run.restore {
-        Some(restore) => restore.before_run(engines, state, plan, &claim.1)?,
-        None => None,
-    };
-    let Some(mut summary) = restored else {
+    let Some(restore) = &tail.run.restore else {
         return Ok(ControlFlow::Continue(claim));
     };
+    let mut summary = RunSummary::new(plan);
+    let count = should_reconcile(tail.run.allow_reconcile, plan.reconcile, restore.goes_on());
+    let engines = meta.engines();
+    restore.before_run(
+        engines,
+        state,
+        plan,
+        &claim.1,
+        &mut summary,
+        &mut |m, graded| grade_restored(plan, count, m, meta, graded),
+    )?;
+    if restore.goes_on() {
+        return Ok(ControlFlow::Continue(claim));
+    }
+    if plan.validate {
+        summary.validated = Some(true);
+        finalize::finalize_validate_manifest(plan, &mut summary, tail.kind);
+        validation_gate(&summary)?;
+    }
+    summary.print();
     finalize_run_report(tail.config_path, &summary, tail.kind);
     crate::notify::maybe_send(tail.run.notifications, &summary);
     summary.told = true;
@@ -406,7 +421,7 @@ pub(super) fn execute_resolved_plan(
         Err(e) => return refused_to_start(plan, e),
     };
     let plan = bound.plan.as_ref().unwrap_or(plan);
-    let claimed = claim_and_restore(state, plan, &tail, meta.engines());
+    let claimed = claim_and_restore(state, plan, &tail, &mut meta);
     let (progress, run_lease, recovered) = match claimed {
         Ok(ControlFlow::Continue(claim)) => claim,
         Ok(ControlFlow::Break(ended)) => return (Ok(()), *ended),

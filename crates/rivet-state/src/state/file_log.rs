@@ -2,9 +2,10 @@ use crate::error::Result;
 use crate::scalar::to_i64;
 
 use crate::state::StateStore;
+use crate::state::row::StateParam;
 
 /// One row from `file_log` (formerly `file_manifest`; renamed in schema v8).
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FileRecord {
     pub run_id: String,
     pub export_name: String,
@@ -164,6 +165,22 @@ impl PartLog<'_> {
             ),
             &[run_id.into()],
             file_record,
+        )
+    }
+
+    /// The parts of every run the query `runs` selects, in write order, each with the high-water key its keyset page recorded.
+    pub(super) fn files_of_runs(
+        &self,
+        runs: &str,
+        params: &[StateParam],
+    ) -> Result<Vec<(FileRecord, Option<String>)>> {
+        self.store.db.query(
+            &format!(
+                "SELECT {FILE_RECORD_COLUMNS}, cursor_high FROM file_log \
+                 WHERE run_id IN ({runs}) ORDER BY id ASC"
+            ),
+            params,
+            |r| (file_record(r), r.opt_text(10)),
         )
     }
 

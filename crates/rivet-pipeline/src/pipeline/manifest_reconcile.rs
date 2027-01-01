@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::destination::ObjectMeta;
 use crate::manifest::{
-    DOCTOR_PROBE_FILENAME, MANIFEST_FILENAME, PartStatus, QUARANTINE_PREFIX, RunManifest,
-    SUCCESS_FILENAME, is_run_unique_manifest_name, is_table_metadata, join_key,
+    DOCTOR_PROBE_FILENAME, MANIFEST_FILENAME, ManifestPart, PartStatus, QUARANTINE_PREFIX,
+    RunManifest, SUCCESS_FILENAME, is_run_unique_manifest_name, is_table_metadata, join_key,
 };
 
 /// Normalise a stored MD5 to its 16 raw digest bytes so encodings from different backends compare equal.
@@ -52,6 +52,31 @@ pub(crate) struct Reconciliation {
     pub untracked: Vec<ObjectMeta>,
 }
 
+/// How `part` stands at the destination, where the listing holds `found` under its key.
+pub(crate) fn presence_of(part: &ManifestPart, found: Option<&ObjectMeta>) -> PartPresence {
+    match found {
+        None => PartPresence::Missing,
+        Some(meta) if meta.size_bytes == part.size_bytes => {
+            let want = md5_digest_bytes(&part.content_md5);
+            let got = meta.content_md5.as_deref().and_then(md5_digest_bytes);
+            match (want, got) {
+                (Some(a), Some(b)) if a == b => PartPresence::Present { md5_verified: true },
+                (Some(_), Some(_)) => PartPresence::ChecksumMismatch {
+                    expected: part.content_md5.clone(),
+                    actual: meta.content_md5.clone().unwrap_or_default(),
+                },
+                _ => PartPresence::Present {
+                    md5_verified: false,
+                },
+            }
+        }
+        Some(meta) => PartPresence::SizeMismatch {
+            expected: part.size_bytes,
+            actual: meta.size_bytes,
+        },
+    }
+}
+
 /// Compare `manifest` against the destination `listing` (keys joined under `manifest_dir`).
 pub(crate) fn reconcile_manifest_against_listing(
     manifest: &RunManifest,
@@ -77,27 +102,7 @@ pub(crate) fn reconcile_manifest_against_listing(
             continue;
         }
         let key = join_key(manifest_dir, &part.path);
-        let presence = match listed.get(key.as_str()) {
-            None => PartPresence::Missing,
-            Some(meta) if meta.size_bytes == part.size_bytes => {
-                let want = md5_digest_bytes(&part.content_md5);
-                let got = meta.content_md5.as_deref().and_then(md5_digest_bytes);
-                match (want, got) {
-                    (Some(a), Some(b)) if a == b => PartPresence::Present { md5_verified: true },
-                    (Some(_), Some(_)) => PartPresence::ChecksumMismatch {
-                        expected: part.content_md5.clone(),
-                        actual: meta.content_md5.clone().unwrap_or_default(),
-                    },
-                    _ => PartPresence::Present {
-                        md5_verified: false,
-                    },
-                }
-            }
-            Some(meta) => PartPresence::SizeMismatch {
-                expected: part.size_bytes,
-                actual: meta.size_bytes,
-            },
-        };
+        let presence = presence_of(part, listed.get(key.as_str()).copied());
         claimed.push(key);
         out.per_part.push(PartCheck {
             part_id: part.part_id,
