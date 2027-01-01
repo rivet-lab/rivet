@@ -18,6 +18,8 @@ fn declared_types(engine: SqlEngine) -> Vec<Declared> {
             ("SET('c','b','a')", "'a,c'"),
             ("FLOAT(8,1)", "1.234"),
             ("DOUBLE(8,1)", "1.234"),
+            ("FLOAT(10,3)", "1.234"),
+            ("DOUBLE(10,3)", "1.234"),
         ],
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => &[("FLOAT(5)", "1.234"), ("VECTOR", "'[1,2]'")],
@@ -85,7 +87,7 @@ fn twin_of(engine: SqlEngine, from: &str) -> (String, &'static str) {
     }
 }
 
-/// Every type change said to keep the values keeps them, or the server refuses it: in place on Oracle, and on MySQL as the copy a schema-change tool makes, which rounds what an ALTER only shows rounded.
+/// Every type change said to keep the values keeps them, or the server refuses it: in place on Oracle, and on MySQL by writing the value into a column of the new type, which cuts what an ALTER only shows cut.
 pub fn kept_types_keep_values(s: &mut dyn Source, engine: SqlEngine) {
     let types = rivet::engines::of(engine.source_type()).types();
     let declared = declared_types(engine);

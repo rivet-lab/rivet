@@ -368,6 +368,8 @@ fn in_order(had: &[String], has: &[String]) -> bool {
 pub(super) fn keeps_values(from: &str, to: &str) -> bool {
     let (from, to) = (spelled(from), spelled(to));
     let wider = |at: usize| from.arg(at) <= to.arg(at);
+    let whole = |t: &Spelled<'_>| t.arg(0).checked_sub(t.arg(1));
+    let more_digits = wider(1) && whole(&from) <= whole(&to);
     if let (Some(a), Some(b)) = (from.int_bytes(), to.int_bytes()) {
         return match (from.unsigned, to.unsigned) {
             (true, false) => a < b,
@@ -379,10 +381,7 @@ pub(super) fn keeps_values(from: &str, to: &str) -> bool {
         return a <= b && text == to_text;
     }
     match (&*from.base, &*to.base) {
-        ("decimal", "decimal") => {
-            let whole = |t: &Spelled<'_>| t.arg(0).checked_sub(t.arg(1));
-            wider(1) && whole(&from) <= whole(&to) && (from.unsigned || !to.unsigned)
-        }
+        ("decimal", "decimal") => more_digits && (from.unsigned || !to.unsigned),
         ("char" | "varchar", "varchar") | ("char", "char") | ("varbinary", "varbinary") => wider(0),
         ("bit", "bit") | ("time", "time") => wider(0),
         ("datetime", "datetime") | ("timestamp", "timestamp") => wider(0),
@@ -402,7 +401,8 @@ pub(super) fn keeps_values(from: &str, to: &str) -> bool {
             }
         }
         ("float", "float") | ("double", "double") => {
-            let digits_cut = to.args.len() > 1 && from.args != to.args;
+            let digits = |t: &Spelled<'_>| t.args.len() > 1;
+            let digits_cut = digits(&to) && !(digits(&from) && more_digits);
             !digits_cut && (from.unsigned || !to.unsigned)
         }
         (a, b) => a == b && ["date", "year", "json"].contains(&a),
@@ -609,6 +609,8 @@ mod tests {
             ("set('a','c')", "set('a','b','c')"),
             ("double(5,1)", "double"),
             ("double(5,1)", "double(5,1)"),
+            ("double(10,2)", "double(12,2)"),
+            ("float(10,2)", "float(12,4)"),
             ("float unsigned", "float"),
             ("json", "json"),
             ("double", "double"),
@@ -641,6 +643,7 @@ mod tests {
             ("set('a','b')", "set('b','a')"),
             ("double", "double(5,1)"),
             ("float(10,2)", "float(5,1)"),
+            ("double(10,2)", "double(10,4)"),
             ("float", "float unsigned"),
             ("double", "float"),
             ("date", "datetime"),
