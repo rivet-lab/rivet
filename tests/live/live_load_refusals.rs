@@ -1,9 +1,9 @@
 //! The refusals of `rivet load` into ClickHouse, walked: refused twice with the warehouse as it was, one plausible wrong step still refused, and the printed remedy delivers the source, for the next round too.
 
-use crate::common::need::{ClickHouse, FakeGcs, Postgres, needs};
+use crate::common::need::{ClickHouse, DuckDb, FakeGcs, Postgres, needs};
 use crate::common::*;
 use crate::live_load_missing_part::{Pipeline, into_a_new_prefix};
-use crate::live_load_missing_table::{Served, run_beside};
+use crate::live_load_missing_table::{Served, key_of, run_beside};
 use rivet::config::SourceType;
 use std::rc::Rc;
 
@@ -389,6 +389,129 @@ fn a_load_of_two_split_generations_is_refused_and_walked_out() {
     }
 }
 
+/// A keyset export of `table` in pages of a hundred and a small one beside it, both free to run in a pool.
+fn splittable(e: SqlEngine, w: &Warehouse, table: &str, small: &str) -> Rig {
+    let lines = ["chunk_by_key: id", "chunk_size: 100", "parallel_safe: true"];
+    let rig = e
+        .staged(e.rig(table), "chunked", &lines)
+        .also_export(small, &format!("SELECT id FROM {table} WHERE id <= 10"))
+        .also_export_line("parallel_safe: true");
+    w.shape(rig, key_of(e))
+}
+
+/// `apply --pool 2 --split` of `rig`, its export recorded as sixty times the small one, which must split it and end well.
+fn split_in_two(rig: &Rig, small: &str) {
+    let config = rig.config_path();
+    let db = StateDb::next_to_config(&config);
+    for (name, ms) in [(rig.export_name(), 60_000), (small, 1_000)] {
+        let sql = format!("UPDATE export_metrics SET duration_ms = {ms} WHERE export_name = $1");
+        assert!(db.execute(&sql, &[name]) > 0, "fixture: no run of {name}");
+    }
+    let out = rig.apply_env(&config, &["--pool", "2", "--split"], &[]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the split run:\n{said}");
+    let unit = format!("{}#1", rig.export_name());
+    assert!(said.contains(&unit), "fixture: no split:\n{said}");
+}
+
+/// A load types its table from the columns the split run delivered: of an export that never ended a whole run, and of one whose source gained a column since its last whole run. Fix cell of #2194.
+fn a_split_export_loads_the_columns_it_delivered(kind: SourceType) {
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        unreachable!("the capability seam refuses chunked mode on {kind:?}")
+    };
+    let mut wrong = Vec::new();
+    for warehouse in [WarehouseKind::ClickHouse, WarehouseKind::Iceberg] {
+        warehouse.needs_source::<(FakeGcs, DuckDb)>(kind);
+        for ran_whole in [false, true] {
+            let w = Warehouse::of(warehouse, "splitcol").expect("a local warehouse");
+            let (table, _guard) = e.range_table("splitcol");
+            e.insert(&table, 1..=1000, 10, Some(1));
+            let small = unique_name("splitcol_small");
+            let mut rig = splittable(e, &w, &table, &small);
+            let dies: &[(&str, &str)] = match ran_whole {
+                true => &[],
+                false => &[("RIVET_TEST_ERROR_AT", "sink_part_write:0")],
+            };
+            let first = rig.apply_env(&rig.config_path(), &["--pool", "2"], dies);
+            let at = format!("{warehouse:?}, a whole run before: {ran_whole}");
+            if first.status.success() != ran_whole {
+                wrong.push(format!("{at}: the first run: {first:?}"));
+                continue;
+            }
+            if ran_whole {
+                w.load(&rig);
+                e.exec(&format!("ALTER TABLE {table} ADD added {} NULL", e.int64()));
+                e.exec(&format!("UPDATE {table} SET added = id + 7"));
+                match warehouse == WarehouseKind::Iceberg {
+                    true => std::fs::remove_dir_all(rig.out_dir()).expect("the staged run"),
+                    false => w.restage(&mut rig),
+                }
+            }
+            split_in_two(&rig, &small);
+            let out = rig.load_args_env(&[], &w.load_envs());
+            let (value, want): (&str, fn(i64) -> i64) = match ran_whole {
+                true => ("added", |i| i + 7),
+                false => ("ext_id", |i| i * 10),
+            };
+            let said = String::from_utf8_lossy(&out.stderr);
+            if !out.status.success() || said.contains("SILENTLY omitted") {
+                wrong.push(format!("{at}: {}\n{said}", out.status));
+                continue;
+            }
+            let value = match e.folds_upper() {
+                true => value.to_uppercase(),
+                false => value.to_string(),
+            };
+            let held = w.pairs(&rig, &table, key_of(e), &value, false, false);
+            let source: Vec<(i64, i64)> = (1..=1000).map(|i| (i, want(i))).collect();
+            if held != source {
+                wrong.push(format!("{at}: {} rows, not the source's", held.len()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A load of a split prefix whose state database is lost is refused; with the prefix emptied before the next run it delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_of_a_split_prefix_without_recorded_types_is_refused_and_walked_out() {
+    const MISSING: Refused<'_> = Refused::by_code("RIVET_LOAD_SPEC_MISSING", 5);
+    let _stand = needs::<(ClickHouse, FakeGcs, Postgres)>();
+    let w = Warehouse::of(WarehouseKind::ClickHouse, "splitlost").expect("a ClickHouse");
+    let (table, _guard) = SqlEngine::Pg.range_table("splitlost");
+    SqlEngine::Pg.insert(&table, 1..=1000, 10, Some(1));
+    let small = unique_name("splitlost_small");
+    let mut rig = splittable(SqlEngine::Pg, &w, &table, &small);
+    let first = rig.apply_env(&rig.config_path(), &["--pool", "2"], &[]);
+    assert!(first.status.success(), "fixture: {first:?}");
+    w.restage(&mut rig);
+    split_in_two(&rig, &small);
+    let state = rig.config_path().with_file_name(".rivet_state.db");
+    std::fs::remove_file(&state).expect("the state database");
+    rig.refuses_twice_and_walks_out(
+        &["load"],
+        &w.load_envs(),
+        MISSING,
+        vec![
+            Remedy::wrong("checks the export", Then::Refuses(MISSING), |r| {
+                assert!(r.cli(&["check"]).status.success(), "check")
+            }),
+            Remedy::new(
+                "empty that prefix before the run",
+                Then::DeliversTheSource,
+                |r| {
+                    assert!(r.empty_fake_gcs_destination() > 0, "the split's files");
+                    r.run_ok();
+                },
+            )
+            .in_place(),
+        ],
+    );
+    let source: Vec<(i64, i64)> = (1..=1000).map(|i| (i, i * 10)).collect();
+    assert_eq!(w.pairs(&rig, &table, "id", "ext_id", false, false), source);
+}
+
 /// `rivet load` beside a live run of its export, stopped once it staged a part: the load delivers the round before it and removes no file, and with that run ended the next load delivers the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -520,3 +643,36 @@ fn a_load_whose_warehouse_goes_away_fails_and_the_next_one_delivers() {
         }
     }
 }
+
+// @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_loads_the_columns_it_delivered_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_split_export_loads_the_columns_it_delivered(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_loads_the_columns_it_delivered_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_split_export_loads_the_columns_it_delivered(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_loads_the_columns_it_delivered_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_split_export_loads_the_columns_it_delivered(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_export_loads_the_columns_it_delivered_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_split_export_loads_the_columns_it_delivered(SourceType::Oracle)
+}
+
+// @generated end

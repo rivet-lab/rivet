@@ -1,13 +1,12 @@
 # ADR-0043: The Harness by Derived Axes, Centred on the Stand Registry
 
-- **Status:** Accepted, partly implemented. State of the steps on 2026-12-31:
-  - Done: H0, H1, H2, H3, H4, H6, H7, H8, H12.
-  - H5: the file locks and queues are in; the two gate scripts take their locks after the 0.35.0 gate has run.
+- **Status:** Accepted, partly implemented. State of the steps on 2027-01-01:
+  - Done: H0, H1, H2, H3, H4, H5, H6, H7, H8, H12.
   - H9: `tests/offline/harness_census_ratchet.rs` holds the counts and they only shrink; no hand list of engines is left (the count of 1 is `load_is_typed_from_its_own_run` of `docs/load-mode-matrix.yaml`, one BigQuery cell over two servers by design), and 5 sibling families are left; those five are no copies (the engine drivers of `tests/common`, the harm drivers of `dev/cdc/harm`, and the live files of what one engine alone has). No matrix row names a hand cell, and the registry has no variant that could.
   - H10: PR 1 is in; the typed nightly class entry and the offline check of a stale `skip_allow` are open.
-  - H11: 28 of 34 matrices are generated; attestation, cdc-evidence, guarantee, perf, release-gate and type-capability are written by hand.
+  - H11: 29 of 34 matrices are generated; attestation, guarantee, perf, release-gate and type-capability are written by hand.
   - H13: not started.
-  - H14: steps 1, 2 and 3 are done; step 4 is done for the live cells and the GIF fixtures, `dev/pytools/statement_truth_mysql.py` is left; step 5 is done for the batch, harm, release-regression, A/B and live smoke harnesses, its CDC drains and load sides are left.
+  - H14: steps 1, 2 and 3 are done; step 4 is done for the live cells and the GIF fixtures, `dev/pytools/statement_truth_mysql.py` is left; step 5 is done: batch, CDC, load, harm, release regression, A/B and live smoke read the one table or a copy of it; the BigQuery load cell keeps its own.
   - H15: the registry, its offline checks and the live walks are in, and `dev/release_oracle/operator_walk.py` is a gate stage; of decision 4 the breakages of a step (repeated, skipped, swapped, killed) are generated, every refusal a page describes (`Refuse`) is walked, and what stands around a walk is stopped, taken away, damaged and moved, and a table of the same name appears elsewhere (`Reshape`); the old hand chains that repeated a walk are gone, the others stay (owner, 2027-01-01).
 - **Date:** 2026-12-11 (owner approved the direction and decisions 1-7 on 2026-12-11)
 - **Context:** Facts at `origin/main` da28da9c, each re-measured at that commit unless marked **(reported)** (coordinator, not re-measured) or **(estimate)**. The first six counts are the H0 pins and are re-measured by the census test on every offline run.
@@ -336,6 +335,25 @@ H15 damage around a walk as built (`Stop`, `Takeaway`, `Corrupt`, `Reshape`). Wh
 - **Decision 6 ends here (owner, 2027-01-01): most old chains stay.** A static inventory of `tests/live/` found 785 test bodies that run two or more distinct commands: 407 belong to a matrix, 362 of the other 378 grade what no walk has (a warehouse, a fault, a setting, a type, a refusal code). The 16 left were run beside the walks against a rivet whose output or reset was broken: the walks missed nine breakages. The walks now check them (the status and the files in `journal`, the status in `metrics`, every check of `doctor` in text and JSON, the finished ranges in `state chunks`, the fidelity in the type report, the strategy in the plan file, `check` on the config `init` wrote), and 15 of the 16 are gone. `mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table` stays: Nightly Recall names it, and a walk meets a same-named table only on the days its sample holds one. `journey_leftovers_guard.rs` is not written, because the count it would assert is not zero.
 - **Destinations in a bucket** (J06, J07) are neither taken away nor damaged here.
 
+H15 changes around rivet (accepted by the owner 2027-01-01). The owner, 2027-01-01, on the changes MongoDB CDC lost in 0.35.0: this is a hole in the tests and in the approach by engine properties, and the approach must hold it.
+
+- **The hole.** Mode switches, crash points, lost state tables and commands beside a run come from product types, so none of them can be forgotten. What changes around rivet has no type: a change nobody wrote down is missing on every engine, and every matrix stays green. Three losses went through it: a write during a MongoDB stream's last wait, the files of a finished run gone before its load, two columns whose names were exchanged.
+- **The type.** `Change` in `tests/scenarios/src/around.rs` has three groups: in the source (rows, columns, the table itself), in the delivered files, in the warehouse table. `Moment` says when it happens: before a run, during it, between a run and its load, during the load. `Change::at` answers for every pair of the two, in a `match` without a wildcard, so a new change does not compile before it says when it can happen.
+- **What the engine says.** Two answers, each a total `match` over the engine: which changes it can have (MongoDB has no column to rename), and how its stream finds its end: at a log position read when it opens, or where the server has nothing more to send. The second answer names the moment at which a write is most easily lost.
+- **The cells.** One generated live cell per change and engine, `around_<change>_<engine>`, in `docs/sabotage-matrix.yaml`. It walks the change at every moment it can have, in every mode the engine has (a full pass, a cursor, a stream), into ClickHouse, and prints one line for each. An offline test fails when a change has no row or an engine no answer.
+- **The verdict is one.** After the change the operator goes on: load, new rows, run, load. Either a second client reads the source's rows in the warehouse, value by value, or a command stopped with a code. Exit 0 over other data is red. A change whose outcome the owner has decided otherwise (a warehouse table he empties himself, 2026-12-23) says so in its own answer, not in an exception list.
+- **The moment must be met.** A cell that writes during a run fails when no write was committed between the start and the end of the run, so a fast run is no green.
+- **The journeys.** The same `Change` becomes a breakage of the walks (`tests/live/journeys.rs`), so each step of each journey meets each change, by the nightly share the breakages already have. New journeys close most of the 38 pairs of commands no test runs together: audit and repair of a loaded table, the same through `apply`, the stream cycle with `journal` and `metrics`. MongoDB has no `reconcile` and no `repair` and gets its own. `rivet cdc` beside a batch export comes last: whether the command stays is not decided.
+- **Order.** (1) the type, the engine's answers, files gone before a load and writes during a run; (2) columns, after the owner's rule for renamed and exchanged names; (3) the warehouse table; (4) the changes as breakages of the journeys; (5) the new journeys. A change whose cell is red for a known defect joins the type in the PR that repairs the defect. No pin, ceiling or exception list is added.
+- **What the axis does not close.**
+  - Other warehouses: the cells load into ClickHouse alone. BigQuery, Snowflake and Iceberg keep their own rows and the pre-release runs.
+  - Two changes at once, and a change beside a crash or a second command: one cell makes one change. The random walker of the 2027-01-01 bug hunt did such pairs and runs in no CI.
+  - Time inside a phase: a change lands at a named pause point. A commit between two questions of one poll (the false `RIVET_SOURCE_CDC_LOG_GAP` of 0.35.0) has no such point and needs a proxy in front of the server; it follows as a `Moment` of its own.
+  - Renamed and exchanged columns, until the owner picks the rule.
+  - Rivet's own state, config and version: lost tables, edits, mode switches and upgrades have rows of their own, at fewer moments than this axis.
+  - The server itself: a failover, a replica behind its primary, a change of server version or settings under a stream.
+  - Size: the cells move tens of rows. A loss that needs long runs or many parts shows only in the nightly and pre-release runs.
+
 #### H15 operator journeys (owner 2026-12-18)
 
 - **Facts** (measured at `origin/main` 1595516c5).
@@ -616,7 +634,7 @@ H15 damage around a walk as built (`Stop`, `Takeaway`, `Corrupt`, `Reshape`). Wh
 - **Wall time.** A full live run on the devbox (3,664 cells, one run each side): 4,422 s before (30d4f0f), 4,535 s after (fa0d736), 2.6% more; 3,655 cells passed in both. The longest waits came from one place: the 745 s MySQL cell of `property_no_debris_after_stop` held its server shared, an exclusive cell waited 655 s behind it and seven readers behind that. `between_steps` was added for it; the same cells then wait at most 3.0 s beside the long one (cloud stand). The full run was not timed again after it.
 - **Family locks.** `mysql_globals_guard` and `mysql_reset` are gone, `quiet_window_guard` 21 calls to 12. `toxiproxy_guard` and `pgbouncer_alone` come before the declaration in every cell, the others after it.
 - **Python.** `dev/pytools/stand_lock.py` takes the same files for `governor_ab.py` and `render_gifs.py`; `a_cell_waits_for_the_python_tool_that_changes_its_server` holds the two to one file. `field_replay.py` already took the `.lock` file of the MySQL entry, without waiting.
-- **Left.** Two release-oracle scripts change server globals without the lock, `upgrade_cdc_load.py` and `property_no_silent_null_cdc.py`: the gate is not changed before it has run on the new release.
+- **The gate.** `upgrade_cdc_load.py` and `property_no_silent_null_cdc.py` take the lock too, since #2048 and #2151.
 
 ### H5 as implemented (PR 2: the queues and the nextest groups)
 
