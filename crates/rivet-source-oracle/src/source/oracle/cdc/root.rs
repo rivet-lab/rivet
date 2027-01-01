@@ -28,7 +28,7 @@ fn none_when_denied(read: Result<Option<String>>) -> Result<Option<String>> {
 }
 
 /// Switch a session of the pluggable database `con_name` to the root; a database without containers has none.
-fn enter_the_root(conn: &Connection, con_name: &str) -> Result<()> {
+pub(super) fn enter_the_root(conn: &Connection, con_name: &str) -> Result<()> {
     if con_name.is_empty() {
         return Ok(());
     }

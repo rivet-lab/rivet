@@ -24,6 +24,18 @@ const MAX_MINED_NAME: usize = 30;
 /// Three select-list entries per column under Oracle's 1000-entry cap.
 const MAX_COLUMNS: usize = 300;
 
+/// Where the values of a table's changes come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Values {
+    /// LogMiner prints them.
+    Log,
+    /// LogMiner prints no value of some column, so the changed rows are read from the row history.
+    History {
+        /// Whether no row can be longer than a block, which is asked of a table without a large column.
+        fits_a_block: bool,
+    },
+}
+
 /// A configured table resolved to the catalog, with the spelling its events carry.
 #[derive(Debug, Clone)]
 pub(super) struct Captured {
@@ -35,12 +47,18 @@ pub(super) struct Captured {
     pub(super) names: Arc<[String]>,
     /// Whether a row keeps its ROWID for a whole transaction: a heap table without row movement.
     pub(super) rowid_stable: bool,
-    /// Whether LogMiner prints no value of some column, so the changes are read from the row history.
-    pub(super) from_history: bool,
+    pub(super) values: Values,
     /// The tables whose truncate or partition DDL can reach this one's rows through a foreign key or a cluster: schema, and name when the account may read it.
     pub(super) parents: Vec<(String, Option<String>)>,
     /// The primary key in key order, empty for a table without one.
     pub(super) key: Vec<String>,
+}
+
+impl Captured {
+    /// Whether the changed rows are read from the row history.
+    pub(super) fn reads_history(&self) -> bool {
+        self.values != Values::Log
+    }
 }
 
 /// The key read of each table, by the name it is configured under; `captured` is in the order of `configured`.
@@ -360,6 +378,15 @@ pub(super) fn resolve_tables(
             };
             parents_step(conn, (o, t), &keys)
         })?;
+        let fits_a_block = from_history && !holds_large(&catalog) && {
+            let rows = rows_about(conn, LENGTH_SQL, Some(&o), &t)?;
+            fits_any_block(rows.first().map_or(&[], Vec::as_slice))
+        };
+        let values = if from_history {
+            Values::History { fits_a_block }
+        } else {
+            Values::Log
+        };
         out.push(Captured {
             owner: o,
             table: t,
@@ -368,12 +395,37 @@ pub(super) fn resolve_tables(
             columns,
             names,
             rowid_stable,
-            from_history,
+            values,
             parents,
             key,
         });
     }
     Ok(out)
+}
+
+/// How long a row of `:own.:tab` can be, and its columns, hidden ones included.
+const LENGTH_SQL: &str = "SELECT TO_CHAR(SUM(data_length)), TO_CHAR(COUNT(*)) FROM all_tab_cols \
+     WHERE owner = :own AND table_name = :tab";
+
+/// The longest row that fits the smallest block a database can have, 2,048 bytes, beside its header.
+const SMALLEST_ROOM: u64 = 1_700;
+
+/// The most columns one piece of a row holds.
+const PIECE_COLUMNS: u64 = 255;
+
+/// Whether a row of the table [`LENGTH_SQL`] answers `row` for fits one block of any size.
+fn fits_any_block(row: &[Option<String>]) -> bool {
+    let number = |i: usize| row.get(i)?.as_deref()?.parse::<u64>().ok();
+    let (Some(bytes), Some(columns)) = (number(0), number(1)) else {
+        return false;
+    };
+    columns < PIECE_COLUMNS && bytes + 3 * columns < SMALLEST_ROOM
+}
+
+/// Whether a column of `catalog` holds large values.
+fn holds_large(catalog: &[CatalogColumn]) -> bool {
+    let kinds = catalog.iter().filter_map(|c| ColKind::of(&c.data_type));
+    kinds.into_iter().any(ColKind::is_large)
 }
 
 /// Refuse a table read `from_history` whose ROWIDs are not `stable`: its rows are asked for by ROWID.
@@ -530,7 +582,7 @@ pub(super) fn vetted_tables(
             "oracle cdc: {why}"
         );
     }
-    for t in captured.iter().filter(|t| t.from_history) {
+    for t in captured.iter().filter(|t| t.reads_history()) {
         let asked = conn.query(&rights_sql(t), &[]).ora();
         asked.map_err(|e| history_denied(t, e))?;
     }
@@ -544,13 +596,43 @@ mod tests {
     use crate::source::oracle::cdc::cell::ColKind;
     use crate::source::oracle::cdc::tables::{
         CatalogColumn, MAX_COLUMNS, MAX_MINED_NAME, catalog_column, catalog_of, event_spelling,
-        keys_of, logging_gap, major_of, moved_table, parents_of, refuse_a_wandering_rowid,
-        refuse_unmineable, refuse_unmineable_by, refuse_unmineable_tables, row_identity,
-        under_grants, unmineable,
+        fits_any_block, holds_large, keys_of, logging_gap, major_of, moved_table, parents_of,
+        refuse_a_wandering_rowid, refuse_unmineable, refuse_unmineable_by,
+        refuse_unmineable_tables, row_identity, under_grants, unmineable,
     };
     use crate::source::oracle::cdc::test_support::captured;
     use crate::source::oracle::columns_of_kind;
     use std::collections::HashMap;
+
+    /// A row fits every block when its columns at their longest do, and it is written in one piece.
+    #[test]
+    fn a_row_fits_a_block_by_its_longest_columns() {
+        let of = |bytes: &str, columns: &str| {
+            fits_any_block(&[Some(bytes.to_string()), Some(columns.to_string())])
+        };
+        assert!(of("1693", "2") && !of("1694", "2"));
+        assert!(of("254", "254") && !of("255", "255"));
+        assert!(!fits_any_block(&[None, Some("2".into())]) && !fits_any_block(&[]));
+    }
+
+    /// Only a column whose value can lie outside its row makes the log name every row.
+    #[test]
+    fn a_large_column_is_told_from_the_catalog() {
+        for (data_type, large) in [
+            ("CLOB", true),
+            ("JSON", true),
+            ("BOOLEAN", false),
+            ("DATE", false),
+        ] {
+            let column = CatalogColumn {
+                name: "X".into(),
+                data_type: data_type.into(),
+                identity: false,
+                virtual_col: false,
+            };
+            assert_eq!(holds_large(&[column]), large, "{data_type}");
+        }
+    }
 
     fn kinds_named(names: &[&str]) -> Vec<(String, ColKind)> {
         names

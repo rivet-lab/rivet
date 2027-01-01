@@ -262,12 +262,21 @@ pub(super) fn missing_redo(info: &str) -> anyhow::Error {
     ))
 }
 
+/// The records a mining session reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Records {
+    /// Those of committed transactions, without the ones that only support them.
+    Committed,
+    /// Every one.
+    All,
+}
+
 /// Add the files covering `[from.low_water, frontier]` and start LogMiner; the online ones may be reused while they are read.
 pub(super) fn register_logs(
     conn: &Connection,
     identity: &OraIdentity,
-    from: Scns,
-    frontier: Scns,
+    (from, frontier): (Scns, Scns),
+    records: Records,
 ) -> Result<Vec<LogFile>> {
     let (archived, online) = list_logs(conn, &identity.resetlogs)?;
     let files = plan_logs(&archived, &online, from.low_water, frontier.commit_scn)?;
@@ -290,9 +299,13 @@ pub(super) fn register_logs(
     conn.execute(
         &format!(
             "BEGIN {adds}SYS.DBMS_LOGMNR.START_LOGMNR(STARTSCN => {}, ENDSCN => {}, \
-             OPTIONS => SYS.DBMS_LOGMNR.DICT_FROM_ONLINE_CATALOG \
-             + SYS.DBMS_LOGMNR.COMMITTED_DATA_ONLY); END;",
-            from.low_water, frontier.commit_scn
+             OPTIONS => SYS.DBMS_LOGMNR.DICT_FROM_ONLINE_CATALOG{}); END;",
+            from.low_water,
+            frontier.commit_scn,
+            match records {
+                Records::Committed => " + SYS.DBMS_LOGMNR.COMMITTED_DATA_ONLY",
+                Records::All => "",
+            }
         ),
         &[],
     )

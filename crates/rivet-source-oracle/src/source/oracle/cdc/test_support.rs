@@ -3,7 +3,7 @@
 use crate::source::oracle::cdc::cell::ColKind;
 use crate::source::oracle::cdc::logs::LogFile;
 use crate::source::oracle::cdc::position::OraIdentity;
-use crate::source::oracle::cdc::tables::Captured;
+use crate::source::oracle::cdc::tables::{Captured, Values};
 use std::sync::Arc;
 
 pub(super) fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {
@@ -18,7 +18,7 @@ pub(super) fn captured(owner: &str, table: &str, cols: &[&str]) -> Captured {
             .collect(),
         names: Arc::from(cols.iter().map(|c| c.to_string()).collect::<Vec<_>>()),
         rowid_stable: true,
-        from_history: false,
+        values: Values::Log,
         parents: Vec::new(),
         key: Vec::new(),
     }

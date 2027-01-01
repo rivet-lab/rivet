@@ -4,6 +4,7 @@ pub(crate) mod cell;
 pub(crate) mod ddl_log;
 mod history;
 pub(crate) mod logs;
+mod names;
 pub(crate) mod open_check;
 pub(crate) mod position;
 pub(crate) mod query;
@@ -23,8 +24,9 @@ use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, read_as_text
 use crate::source::oracle::cdc::ddl_log::committed_after;
 use crate::source::oracle::cdc::history::{History, Touch, table_at};
 use crate::source::oracle::cdc::logs::{
-    LogFile, missing_redo, prove_not_reused, read_past, register_logs, spend_remine,
+    LogFile, Records, missing_redo, prove_not_reused, read_past, register_logs, spend_remine,
 };
+use crate::source::oracle::cdc::names::{block_of, read_through};
 use crate::source::oracle::cdc::position::{
     OraIdentity, Scns, frontier_is_due, resumed_from, with_identity,
 };
@@ -33,7 +35,7 @@ use crate::source::oracle::cdc::redo_text::{UnreadText, images, locator_key};
 use crate::source::oracle::cdc::root::{end_mining, low_water_here, pin_frontier, root_identity};
 use crate::source::oracle::cdc::statement::{
     Ask, GOES_ON, LOCATOR, Side, TX_TERMS, Transactions, changes_no_value, contents_sql,
-    image_sides, joins_commit_group, key_slot, lookup_key, not_decoded, presence_slot,
+    image_sides, joins_commit_group, key_slot, lookup_key, not_decoded, place_slots, presence_slot,
     row_move_refusal_message, row_operation, value_slot,
 };
 use crate::source::oracle::cdc::tables::{
@@ -60,8 +62,8 @@ struct Mined {
 enum Change {
     /// The change with its values.
     Event(Box<ChangeEvent>),
-    /// That the row history of the table with this number holds the change.
-    Touched(usize, Touch),
+    /// That the row history of the table with this number holds the change, and the SCN its transaction began at.
+    Touched(usize, u64, Touch),
 }
 
 pub(crate) struct OracleChangeStream {
@@ -220,7 +222,9 @@ impl OracleChangeStream {
             Some(captured) => captured,
             None => vetted_tables(&conn, tables, grants.as_deref())?,
         };
-        let history = History::needed(&captured, || connect(url, tls))?;
+        let (of, by) = (url.to_string(), tls.cloned());
+        let read = read_through(identity.clone(), move || connect(&of, by.as_ref()));
+        let history = History::needed(&captured, || connect(url, tls), read)?;
         let mut stream = Self {
             conn,
             keys: keys_of(tables, &captured),
@@ -255,7 +259,7 @@ impl OracleChangeStream {
         self.miner.cursor = None;
         self.miner.carry = None;
         if let Some(history) = &mut self.miner.history {
-            history.restart();
+            history.restart(self.window.frontier.commit_scn);
         }
         let after = Scns {
             low_water: self.window.from.low_water,
@@ -372,7 +376,9 @@ impl OracleChangeStream {
         let text = |i: usize| row.get::<Option<String>>(i).ora();
         let (owner, table) = (text(4)?, text(5)?);
         Ok(self.tables.iter().position(|t| {
-            t.from_history && Some(&t.owner) == owner.as_ref() && Some(&t.table) == table.as_ref()
+            t.reads_history()
+                && Some(&t.owner) == owner.as_ref()
+                && Some(&t.table) == table.as_ref()
         }))
     }
 
@@ -390,8 +396,13 @@ impl OracleChangeStream {
                 .map(value)
                 .collect::<Result<Option<Vec<String>>>>()
         })?;
-        let touch = Touch::of(t, &text(3)?.unwrap_or_default(), text(9)?.as_deref(), key);
-        placed(row, Change::Touched(number, touch))
+        let number_at =
+            |i: usize| -> Result<u64> { Ok(text(i)?.and_then(|s| s.parse().ok()).unwrap_or(0)) };
+        let [began, segment, file, block] = place_slots(&self.tables, self.miner.ask);
+        let block = block_of(number_at(segment)?, number_at(file)?, number_at(block)?);
+        let op = text(3)?.unwrap_or_default();
+        let touch = Touch::of(&op, text(9)?.as_deref(), key, block);
+        placed(row, Change::Touched(number, number_at(began)?, touch))
     }
 
     fn mined(&self, row: &Row, printed: Option<&str>) -> Result<Mined> {
@@ -639,7 +650,7 @@ fn start_mining(
     (from, frontier): (Scns, Scns),
     ask: Ask,
 ) -> Result<(Cursor, Vec<LogFile>)> {
-    let reusable = register_logs(conn, identity, from, frontier)?;
+    let reusable = register_logs(conn, identity, (from, frontier), Records::Committed)?;
     let cursor = conn
         .statement(&contents_sql(
             tables,

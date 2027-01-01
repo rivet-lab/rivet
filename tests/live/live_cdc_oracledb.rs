@@ -1753,6 +1753,79 @@ fn oracle_cdc_a_change_the_log_names_by_a_lost_or_partial_row_is_delivered() {
     }
 }
 
+/// The times the server read the whole of `table` for its history.
+fn whole_reads_of(table: &str) -> i64 {
+    let name = table.to_uppercase();
+    let counted = ora_text_rows_on(
+        &ORACLE_URL.replace("rivet:rivet@", "system:rivet@"),
+        &format!(
+            "SELECT TO_CHAR(NVL(SUM(executions), 0)) FROM v$sql \
+             WHERE sql_text LIKE 'SELECT /*+ FULL(V) */%\"{name}\"%'"
+        ),
+    );
+    let count = counted[0][0].as_deref().expect("a count");
+    count.parse().expect("a number")
+}
+
+/// Changes the log does not name are read by the places it gives of them, never by a read of the whole table; only rows longer than a block that LogMiner does not decode cost one, and one a run.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_a_change_the_log_does_not_name_costs_no_read_of_the_whole_table() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let (keyed, keyless) = ("NUMBER(18) PRIMARY KEY", "NUMBER(18)");
+    let large = "TO_CLOB(RPAD('a', 4000, 'a')) || RPAD('b', 4000, 'b')";
+    let long = "RPAD('p', 4000, 'p')";
+    for (key, kind, value, wide, reads) in [
+        (keyed, "CLOB", large, false, 0),
+        (keyless, "CLOB", large, false, 0),
+        (keyless, "CLOB", "EMPTY_CLOB()", true, 0),
+        (keyed, "JSON", "JSON('{}')", false, 0),
+        (keyed, "BOOLEAN", "TRUE", false, 0),
+        (keyed, "BOOLEAN", "TRUE", true, 1),
+    ] {
+        let width = if wide { 4000 } else { 40 };
+        let s = graded(
+            "ora_noscan",
+            &format!("id {key}, v NUMBER(9), p VARCHAR2({width}), q VARCHAR2({width}), x {kind}"),
+        );
+        let t = s.table.clone();
+        ora_await_history(&t);
+        s.rig.run_ok();
+        let text = if wide { long } else { "'p'" };
+        let row = |id: i64| {
+            insert_into(
+                &t,
+                "id, v, p, q, x",
+                &format!("{id}, 1, {text}, {text}, {value}"),
+            )
+        };
+        let many = |hint: &str, from: i64, rows: i64| {
+            format!(
+                "INSERT {hint} INTO {t} SELECT {from} + level, 1, {text}, {text}, {value} \
+                 FROM dual CONNECT BY level <= {rows}"
+            )
+        };
+        ora_tx(&[many("", 0, 1500)]);
+        ora_tx(&[many("/*+ APPEND */", 2000, 200)]);
+        ora_tx(&[
+            row(3001),
+            "SAVEPOINT s".into(),
+            row(3002),
+            "ROLLBACK TO s".into(),
+            row(3003),
+        ]);
+        let gone = |id: i64| format!("DELETE FROM {t} WHERE id = {id}");
+        ora_tx(&[row(3004), gone(3004)]);
+        ora_exec(&format!(
+            "UPDATE {t} SET x = {value}, v = 2 WHERE id = 3001"
+        ));
+        ora_exec(&gone(3001));
+        let changes = changes_and_assert_complete(&s.rig, 1704, "each row by each transaction");
+        assert_eq!(changes.len(), 1704, "{key} {kind} {wide}");
+        assert_eq!(whole_reads_of(&t), reads, "{key} {kind} {wide}");
+    }
+}
+
 /// A transaction longer than one question to the history, which comes back to its first rows at the end.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -1869,26 +1942,38 @@ fn oracle_cdc_a_change_whose_history_is_gone_is_refused_by_code() {
     );
 }
 
-/// A large value the server has overwritten while it still keeps the undo stops the run with a code that names the column's own setting.
+/// A large value the server has overwritten while it still keeps the undo stops the run with a code that names the column's own setting, and in a column written before that setting keeps every value.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_large_value_kept_shorter_than_the_undo_is_refused_by_code() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
-    let mut s = graded("ora_histlob", UNPRINTED);
-    let t = s.table.clone();
-    ora_exec(&format!("ALTER TABLE {t} MODIFY LOB (c) (RETENTION NONE)"));
-    ora_await_history(&t);
-    s.rig.run_ok();
-    s.insert(9);
-    s.rig.run_ok();
-    ora_exec(&format!(
-        "BEGIN FOR i IN 1..400 LOOP UPDATE {t} SET c = TO_CLOB(RPAD(i, 4000, 'x')) || \
-         RPAD(i, 30000, 'y'); COMMIT; END LOOP; END;"
-    ));
-    refused_and_assert_complete(
-        &s.rig,
-        &["RIVET_SOURCE_CDC_UNDECODABLE", "(RETENTION AUTO)"],
-    );
+    for (retention, kept) in [("NONE", false), ("MIN 900", true)] {
+        let mut s = graded("ora_histlob", UNPRINTED);
+        let t = s.table.clone();
+        s.insert(9);
+        let rewrite = format!(
+            "BEGIN FOR i IN 1..400 LOOP UPDATE {t} SET c = TO_CLOB(RPAD(i, 4000, 'x')) || \
+             RPAD(i, 30000, 'y'); COMMIT; END LOOP; END;"
+        );
+        ora_exec(&rewrite);
+        ora_exec(&format!("DELETE FROM {t}"));
+        ora_exec(&format!(
+            "ALTER TABLE {t} MODIFY LOB (c) (RETENTION {retention})"
+        ));
+        ora_await_history(&t);
+        s.rig.run_ok();
+        s.insert(9);
+        s.rig.run_ok();
+        ora_exec(&rewrite);
+        if kept {
+            changes_and_assert_complete(&s.rig, 401, "the insert and each rewrite");
+        } else {
+            refused_and_assert_complete(
+                &s.rig,
+                &["RIVET_SOURCE_CDC_UNDECODABLE", "(RETENTION MIN <seconds>)"],
+            );
+        }
+    }
 }
 
 #[test]

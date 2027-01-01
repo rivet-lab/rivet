@@ -807,23 +807,31 @@ Notes:
   rows changed and at which commit, and reads the rows as each commit left them with a
   Flashback Version Query (`VERSIONS BETWEEN SCN`), one query per table for every 1,000
   log rows. It opens a second session in the pluggable database. What follows from it:
-  - LogMiner does not always name the changed row. A row with an empty or a large CLOB or
-    BLOB is then looked up by its primary key, in the table as it stands at the last of
-    those changes. rivet reads through the table once for every 1,000 log rows (a
-    transaction counts as one) when that does not find the row: the key is missing or is
-    not all numbers and text, the row was deleted or its key changed since, the row is
-    longer than a block, or a transaction was rolled back in part. It always does so for a
-    table with a BOOLEAN column but no CLOB, NCLOB, BLOB or JSON one. On a large table that
-    is the main cost of the stream: give a table with large columns a primary key.
+  - LogMiner does not always name the changed row. rivet then looks it up by its primary
+    key, in the table as it stands at the last of those changes, or by the block the log
+    names. When that does not find it, rivet mines the log of those transactions a second
+    time, in a third session, with the records LogMiner leaves out of a committed
+    transaction: they carry the ROWID.
+  - In a table with a JSON or BOOLEAN column the log does not tell where an inserted row
+    longer than a database block (8 KB by default) lies. Such a row makes rivet read the
+    table through to find it, at most once a run: 1.4 seconds and 154,000 blocks on a
+    table of 3 million rows and 1.3 GB. A row inserted and deleted by one transaction can
+    cost the same in a table with a BOOLEAN column, no CLOB, NCLOB, BLOB or JSON one, and
+    columns that can take more than about 1,700 bytes together. Tables whose only such
+    columns are CLOB, NCLOB and BLOB are not read through.
   - The values live in the server's undo. Run the export more often than the undo is
     kept (`UNDO_RETENTION`, 900 seconds by default), or raise it and give the undo
     tablespace the room. A change whose undo is gone stops the run with
     `RIVET_SOURCE_CDC_UNDECODABLE`, and the stream has to be re-baselined.
   - The old values of a large column stored outside the row are not in the undo: the column
-    keeps them by a setting of its own, and by default the server may overwrite them
-    earlier. `ALTER TABLE app.orders MODIFY LOB (note) (RETENTION AUTO)` keeps them as long
-    as the undo. Without it a large value that is rewritten often can stop the run with the
-    same refusal, which then names this statement.
+    keeps them by a `RETENTION` of its own, which by default follows `UNDO_RETENTION`.
+    `ALTER TABLE app.orders MODIFY LOB (note) (RETENTION MIN 3600)` keeps them for that many
+    seconds: give it more than the time between two runs, and the tablespace the room. It is
+    a DDL, so run the export before it. A value that is gone stops the run with the same
+    refusal, which then names this statement.
+  - In a large column that is new or was hardly written yet, the server overwrites a few of
+    the first old values under every `RETENTION`. If a run stops on that, re-baseline once;
+    after some hundred rewrites it does not come back.
   - A DDL that changes the table (`MODIFY`, `RENAME COLUMN`, `DROP COLUMN`, `MOVE`,
     `TRUNCATE`, `ADD SUPPLEMENTAL LOG DATA`) hides the history before it and for a few
     seconds after it, with the same refusal. Run the export before the DDL, and let the
