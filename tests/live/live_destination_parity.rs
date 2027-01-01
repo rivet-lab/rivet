@@ -236,7 +236,7 @@ fn a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_fi
 
 /// The same upgrade of a `partition_by` export, whose files name the partition they are of and lie a directory deeper under `{date}`. Fix cell of #NNNN.
 #[test]
-#[ignore = "live: requires docker compose postgres and RIVET_MIGRATION_CARRIER_BIN"]
+#[ignore = "live: requires docker compose stand and RIVET_MIGRATION_CARRIER_BIN"]
 fn a_relative_path_of_a_partitioned_export_moved_by_the_upgrade_is_refused_until_the_files_follow()
 {
     let by_month = [

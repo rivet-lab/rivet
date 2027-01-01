@@ -4847,20 +4847,14 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_with_a_dated_destination_goes_on_from_what_the_state_kept_of_it() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    let (tbl, slot) = (unique_name("cdc_dated"), unique_name("rivet_dated_slot"));
-    let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).expect("pg");
-    let mut sql = |q: &str| c.batch_execute(&q.replace("$T", &tbl)).expect("sql");
-    sql("CREATE TABLE $T (id BIGINT PRIMARY KEY, v BIGINT); INSERT INTO $T VALUES (1, 1)");
-    let _t = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
+    needs_stream::<()>(SourceType::Postgres);
+    let mut trio = cdc_trio(SourceType::Postgres, "cdc_dated");
+    let table = trio.names[0].clone();
     let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_cdc(&tbl, &slot)
-        .cdc_line("initial: snapshot")
-        .dest_path(out.path().join("{date}"));
-    rig.run_ok();
-    for id in 2..=3 {
-        sql(&format!("INSERT INTO $T VALUES ({id}, {id})"));
+    let dated = out.path().join("{date}");
+    let rig = trio.rig.cdc_line("initial: snapshot").dest_path(dated);
+    for id in 1..=3 {
+        (trio.exec)(&table, Churn::Insert(id));
         rig.run_ok();
     }
     let today = out
@@ -6593,15 +6587,13 @@ fn a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory() {
 
 /// A stream with a relative destination, upgraded from the pinned release before 0.32 and started in the same other directory, is refused until its files are moved beside the config; then every change is in one place. Fix cell of #NNNN.
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc and RIVET_MIGRATION_CARRIER_BIN"]
+#[ignore = "live: requires docker compose stand and RIVET_MIGRATION_CARRIER_BIN"]
 fn a_relative_destination_of_a_stream_moved_by_the_upgrade_is_refused_until_the_files_follow() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let mut c = conn();
-    let tbl = unique_name("rivet_reldest").to_lowercase();
-    c.query_drop(format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"))
-        .expect("create table");
-    let _t = MysqlCdcTable(tbl.clone());
-    let rig = Rig::mysql_cdc(&tbl)
+    needs_stream::<()>(SourceType::Mysql);
+    let mut trio = cdc_trio(SourceType::Mysql, "cdc_reldest");
+    let table = trio.names[0].clone();
+    let rig = trio
+        .rig
         .export_named(&unique_name("stream"))
         .unwritable_dest_path("./out".into());
     let beside = rig.config_path().parent().unwrap().join("out");
@@ -6611,10 +6603,7 @@ fn a_relative_destination_of_a_stream_moved_by_the_upgrade_is_refused_until_the_
     let Some(old) = rig.as_migration_carrier() else {
         return;
     };
-    let mut insert = |id: i64| {
-        c.query_drop(format!("INSERT INTO {tbl} VALUES ({id}, {id})"))
-            .expect("insert")
-    };
+    let mut insert = |id: i64| (trio.exec)(&table, Churn::Insert(id));
     let ids = |dir: &std::path::Path| -> Vec<i64> {
         read_cdc_changes(dir).iter().map(|ch| ch.id).collect()
     };
