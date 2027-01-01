@@ -10349,6 +10349,23 @@ seeds:
       mongo:
         cells: [mongo_cdc_an_event_over_16_mb_of_two_images_does_not_stop_the_stream]
 
+  - name: mongo-cdc-resume-event-filtered-out
+    class: "a MongoDB change stream filters out the event its resume token stands on, so after a collection leaves the config, or after an upgrade from a version that read every collection, the server finds no such token (error 280) and every later run stops"
+    history: "the review of PR 2189 on 2027-01-01, before its merge: 6 of 6 upgrades from 0.35.0 stopped on MongoDB 7.0, as on 6.0 and 8.0; 4.4 and 5.0 resume; RED from this seed: the run stops with error 280"
+    scope: source
+    switch: mongo-cdc-resume-event-filtered-out
+    engines:
+      postgres:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      mysql:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      mssql:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      oracle:
+        na: "a filter the server applies before it looks for the place to resume at is a MongoDB change stream's; the SQL engines resume at a log position that is no event"
+      mongo:
+        cells: [mongo_cdc_resumes_from_an_event_of_a_collection_no_longer_captured]
+
   - name: mongo-cdc-hidden-only-update-delivered
     class: "under `columns_from: grants` a MongoDB update that touches only hidden fields is delivered as a change row instead of a checkpoint-only boundary marker, so the delivered table shows a change nothing readable explains"
     history: "#715 (2026-11-16); RED from this seed: the hidden-only update lands a row with no readable field in the part"

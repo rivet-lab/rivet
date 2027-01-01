@@ -324,10 +324,12 @@ pub(crate) fn refuse_a_removed_capture(
         .mongo()?
         .get_timestamp("operationTime")
         .ok();
-    let removals = doc! { "$match": { "operationType": {
+    let place = token_data(&from.0);
+    let removals = doc! { "operationType": {
         "$in": ["drop", "rename", "dropDatabase", "invalidate"]
-    } } };
-    let saved = token_data(&from.0).as_deref().and_then(token_time);
+    } };
+    let removals = column_grants::kept_events(vec![removals], place.as_deref());
+    let saved = place.as_deref().and_then(token_time);
     let token = decode_resume_token(&from.0)?;
     let mut stream = session.held(session.block_on(async {
         let database = session.client().database(&db);
@@ -730,10 +732,7 @@ impl MongoChangeStream {
         let until_current = mode.is_bounded();
         let session = MongoSession::connect(url, tls)?;
         let db_name = session.db().to_string();
-        let loaded = match checkpoint {
-            Some(p) => Position::load(p)?,
-            None => None,
-        };
+        let loaded = checkpoint.map(Position::load).transpose()?.flatten();
         let clock = loaded
             .as_ref()
             .map(|pos| {
@@ -754,6 +753,7 @@ impl MongoChangeStream {
             .as_ref()
             .map(|pos| decode_resume_token(&pos.0))
             .transpose()?;
+        let place = loaded.as_ref().and_then(|pos| token_data(&pos.0));
         let is_fresh = resume.is_none();
         let cap = probe_capability_on(&session);
         cap.log_tier();
@@ -767,7 +767,11 @@ impl MongoChangeStream {
                     .optional(cap.before_image_request(), |w, v| {
                         w.full_document_before_change(v)
                     })
-                    .pipeline(column_grants::stream_pipeline(configured_tables, grants))
+                    .pipeline(column_grants::stream_pipeline(
+                        configured_tables,
+                        place.as_deref(),
+                        grants,
+                    ))
                     .max_await_time(std::time::Duration::from_millis(500))
                     .resume_after(resume)
                     .await

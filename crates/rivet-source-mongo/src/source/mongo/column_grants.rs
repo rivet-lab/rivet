@@ -379,13 +379,21 @@ fn readable_fields(grants: &HashMap<String, ReadableColumns>) -> Document {
     } }
 }
 
-/// The stage that keeps the events of `tables`, a rename onto one of them and the end of the database.
-fn captured_events(tables: &[String]) -> Document {
-    doc! { "$match": { "$or": [
-        { "ns.coll": { "$in": tables } },
-        { "operationType": "rename", "to.coll": { "$in": tables } },
-        { "operationType": { "$in": ["dropDatabase", "invalidate"] } },
-    ] } }
+/// The stage that keeps the events any of `kept` names and the one `resumed` stands on, which the server must find to resume and never sends again.
+pub(crate) fn kept_events(kept: Vec<Document>, resumed: Option<&str>) -> Document {
+    let place = seeded!("mongo-cdc-resume-event-filtered-out", None, resumed)
+        .map(|data| doc! { "_id._data": data });
+    let any: Vec<Document> = kept.into_iter().chain(place).collect();
+    doc! { "$match": { "$or": any } }
+}
+
+/// The events of `tables`, a rename onto one of them and the end of the database.
+fn captured_events(tables: &[String]) -> Vec<Document> {
+    vec![
+        doc! { "ns.coll": { "$in": tables } },
+        doc! { "operationType": "rename", "to.coll": { "$in": tables } },
+        doc! { "operationType": { "$in": ["dropDatabase", "invalidate"] } },
+    ]
 }
 
 /// The stage that keeps what rivet reads of an event, one image of the document at most, so a document the server can hold fits in its event.
@@ -402,12 +410,13 @@ fn read_parts(described: bool) -> Document {
     doc! { "$project": kept }
 }
 
-/// The pipeline a change stream over `tables` opens with; no table means every collection of the database.
+/// The pipeline a change stream over `tables` opens with at the event `resumed`; no table means every collection of the database.
 pub(crate) fn stream_pipeline(
     tables: &[String],
+    resumed: Option<&str>,
     grants: Option<&HashMap<String, ReadableColumns>>,
 ) -> Vec<Document> {
-    let of_tables = (!tables.is_empty()).then(|| captured_events(tables));
+    let of_tables = (!tables.is_empty()).then(|| kept_events(captured_events(tables), resumed));
     let fields = grants
         .filter(|_| !seeded!("mongo-cdc-pipeline-unprojected", true, false))
         .map(readable_fields);
@@ -551,7 +560,7 @@ mod tests {
             },
         )]);
         let stages = |tables: &[String], grants| -> Vec<String> {
-            let asked = stream_pipeline(tables, grants);
+            let asked = stream_pipeline(tables, None, grants);
             asked.iter().map(ToString::to_string).collect()
         };
         for (grants, described, count) in [(None, false, 2), (Some(&grants), true, 3)] {
@@ -579,6 +588,20 @@ mod tests {
         let whole = stages(&[], None);
         assert_eq!(whole.len(), 1, "{whole:?}");
         assert!(whole[0].starts_with(r#"{ "$project""#), "{whole:?}");
+    }
+
+    #[test]
+    fn a_resumed_stream_lets_the_event_it_stands_on_through() {
+        let orders = ["orders".to_string()];
+        let place = doc! { "_id._data": "82AB" };
+        let any = |resumed| {
+            let asked = stream_pipeline(&orders, resumed, None);
+            let kept = asked[0].get_document("$match").unwrap();
+            kept.get_array("$or").unwrap().clone()
+        };
+        let (fresh, resumed) = (any(None), any(Some("82AB")));
+        assert_eq!(resumed.len(), fresh.len() + 1, "{resumed:?}");
+        assert_eq!(resumed.last(), Some(&Bson::Document(place)));
     }
 
     fn privilege(db: &str, coll: &str, actions: &[&str]) -> Bson {

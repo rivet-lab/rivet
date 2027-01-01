@@ -429,6 +429,46 @@ fn mongo_cdc_an_event_over_16_mb_of_two_images_does_not_stop_the_stream() {
     );
 }
 
+/// A checkpoint that stands on an event of a collection the config no longer names still resumes, and each later change arrives once.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_resumes_from_an_event_of_a_collection_no_longer_captured() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    let db = unique_name("cdc_left");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    m.create_empty_collection("orders");
+    m.create_empty_collection("audit");
+    m.create_empty_collection("items");
+    let mut rig = cdc(&db, "orders")
+        .tables(&["orders", "audit"])
+        .cdc_line("max_events: 2");
+    rig.run_ok();
+
+    m.upsert_set("orders", 1, "v", "a");
+    m.upsert_set("audit", 1, "v", "log");
+    rig.run_ok();
+    let delivered = |rig: &Rig| {
+        let said = "count(*) * 10 + count(DISTINCT _id)";
+        duckdb_dir_scalar(&rig.out_dir().join("orders"), said, None)
+    };
+    assert_eq!(
+        delivered(&rig),
+        11,
+        "the capped run ends on the event of `audit`"
+    );
+
+    m.upsert_set("orders", 2, "v", "b");
+    rig = rig.tables(&["orders", "items"]);
+    rig.run_ok();
+    m.upsert_set("orders", 3, "v", "c");
+    rig.run_ok();
+    assert_eq!(
+        delivered(&rig),
+        33,
+        "DuckDB reads three changes of three orders"
+    );
+}
+
 /// A document of every BSON type is delivered by a change as a batch export has it, each text read back by `verify_json`.
 pub(crate) fn every_bson_type_streams_as_it_exports() -> (String, String) {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
@@ -675,7 +715,8 @@ fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
         "the fault hook must crash the run — a fault that did not fire leaves this \
          asserting an ordinary two-run export"
     );
-    let leg1_ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
+    let ids = |rig: &Rig| duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
+    let leg1_ids = ids(&rig);
     let leg1 = leg1_ids.len();
     assert!(
         leg1 < 6,
@@ -685,7 +726,7 @@ fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
 
     rig.resume_into_fresh_dest();
     rig.run_ok();
-    let resumed = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
+    let resumed = ids(&rig);
     assert!(
         !resumed.is_empty(),
         "the resume leg delivered NOTHING — with four changes left unread after the \
