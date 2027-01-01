@@ -274,10 +274,14 @@ pub fn declared_type(detected: &RivetType, target: &RivetType) -> RivetType {
     match (detected, target) {
         (
             RivetType::List { inner } | RivetType::PlainList { inner },
-            RivetType::PlainList { inner: declared },
-        ) => RivetType::PlainList {
-            inner: seeded!("plain-list-declaration-ignored", declared, inner).clone(),
-        },
+            RivetType::PlainList { .. },
+        ) => seeded!(
+            "plain-list-declaration-ignored",
+            target.clone(),
+            RivetType::PlainList {
+                inner: inner.clone()
+            }
+        ),
         (_, _) => target.clone(),
     }
 }
