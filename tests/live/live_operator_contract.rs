@@ -8093,6 +8093,8 @@ fn resume_leaves_a_later_day_in(rig: Rig, (dest, held): DayStore<'_>) {
         })
         .expect("record the first day's folder, as 0.35.0 left it");
     assert_eq!(recorded, 1, "fixture: one delivered run is on record");
+    let checked = rig.cli(&["validate"]);
+    assert!(checked.status.success(), "{}", text(&checked));
     let out = rig.run_args(&["--resume"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(
