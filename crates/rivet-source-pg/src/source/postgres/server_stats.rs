@@ -291,7 +291,8 @@ fn console_rows(url: &str, sql: &str) -> Result<ServerRows> {
 mod tests {
     use crate::source::ServerRows;
     use crate::source::postgres::server_stats::{
-        checkpoint_sql, table_stats, table_stats_sql, top_queries_by_io, top_queries_sql,
+        active_sessions, checkpoint_sql, table_stats, table_stats_sql, top_queries_by_io,
+        top_queries_sql,
     };
 
     /// A `schema` an MCP client could supply that stays inside one SELECT.
@@ -309,6 +310,21 @@ mod tests {
             "client input must never land in the SQL text, got: {sql}"
         );
         assert_eq!(sql, table_stats_sql(Some("public")));
+    }
+
+    /// Sessions whose state the server hides are counted, and nothing is said when all are shown.
+    #[test]
+    fn hidden_sessions_are_counted_in_the_note() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let note = |rows: Vec<Vec<Option<&'static str>>>| {
+            let (url, _queries) = answering_server(Answer::Rows(2, rows));
+            active_sessions(&url).unwrap().note
+        };
+        let (shown, hidden) = (vec![Some("1"), Some("active")], vec![Some("2"), None]);
+        assert_eq!(note(vec![shown.clone()]), None);
+        let told = note(vec![shown, hidden.clone(), hidden]).unwrap();
+        assert!(told.starts_with("2 of these sessions are hidden"), "{told}");
+        assert!(told.contains("pg_read_all_stats"), "{told}");
     }
 
     /// A table only the server itself vacuums has been vacuumed.
