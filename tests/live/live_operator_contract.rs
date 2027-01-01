@@ -4325,8 +4325,10 @@ fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
             Leftover::ObservedSchema,
         ],
     );
-    let run = rig.spawn_mid_run_args(&["--reconcile"], &[], Rig::has_a_part);
-    insert_ids(e, &table, 5..=5);
+    let (rig, front) = rig.behind_a_forward();
+    let held = front.hold_reads_once(rig.parts_counter());
+    let run = rig.spawn_mid_run_args(&["--reconcile"], &[], |_| held.reached());
+    held.during(|| insert_ids(e, &table, 5..=5));
     let failed = run.wait_with_output().expect("reap the --reconcile run");
     let recorded = || {
         let out = rig.out_dir();

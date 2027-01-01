@@ -967,12 +967,19 @@ impl Reader {
             )),
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => {
+                let of_the_stand_user = format!(
+                    "JOIN v$sql q ON q.sql_id = NVL(s.sql_id, s.prev_sql_id) \
+                     AND q.sql_text LIKE '%{}%' AND q.sql_text NOT LIKE '%v$session%' \
+                     AND q.rows_processed > 0",
+                    self.table
+                );
+                let told_apart = match self.held {
+                    Some(_) => "",
+                    None => of_the_stand_user.as_str(),
+                };
                 let sql = format!(
                     "SELECT TO_CHAR(s.sid) || ',' || TO_CHAR(s.serial#) FROM v$session s \
-                     JOIN v$sql q ON q.sql_id = NVL(s.sql_id, s.prev_sql_id) \
-                     WHERE s.username = '{n}' AND q.sql_text LIKE '%{}%' \
-                     AND q.sql_text NOT LIKE '%v$session%' AND q.rows_processed > 0 ORDER BY 1",
-                    self.table
+                     {told_apart} WHERE s.username = '{n}' ORDER BY 1"
                 );
                 match crate::common::ora_system_conn().query(&sql, &[]) {
                     Ok(rows) => rows
@@ -1003,6 +1010,13 @@ impl Reader {
                 let _ = crate::common::ora_system_conn().execute(&kill, &[]);
             }
         }
+    }
+
+    /// Whether the same sessions of this login have been there for 300 ms.
+    pub fn reads(&self) -> bool {
+        let before = self.sessions();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        !before.is_empty() && self.sessions() == before
     }
 
     /// Kill on the server every session of this login once the same ones have been there for 300 ms; panics when none appears in 60 s. Returns how many were killed.
