@@ -235,8 +235,9 @@ class Player:
 
     @staticmethod
     def default_key(method: str, path: str) -> str:
-        """The method and the path without its query."""
-        return f"{method} {path.split('?')[0]}"
+        """The method and the path without its query, an object's bytes apart from its metadata."""
+        where, _, query = path.partition("?")
+        return f"{method} {where}" + ("?alt=media" if "alt=media" in query.split("&") else "")
 
     def answer(self, method: str, path: str, body: bytes, headers: dict) -> tuple[int, bytes | str, dict]:
         text, binary = _text(body)

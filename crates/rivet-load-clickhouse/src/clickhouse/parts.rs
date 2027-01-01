@@ -3,8 +3,9 @@
 use crate::clickhouse::types::{file_column_type, uuid_depth, uuid_from_bytes};
 use crate::clickhouse::warehouse::{ClickHouse, literal};
 use crate::error::codes;
+use crate::load::partition_budget::read_footer;
 use crate::load::target::Warehouse;
-use crate::load::{GcsStore, cdc};
+use crate::load::{GcsStore, Seen, cdc};
 use crate::types::target::{FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, OrCode as _, Result};
 
@@ -182,6 +183,8 @@ pub(super) enum PartRole {
 pub(super) struct Part {
     pub(super) rows: u64,
     pub(super) columns: Vec<String>,
+    /// The object the checks read.
+    pub(super) seen: Seen,
 }
 
 /// Every part in `uris`, in order, each checked for a date or timestamp, or a NULL list, ClickHouse cannot hold and, for a change log, the head of `__pos` for a position it cannot version.
@@ -194,7 +197,7 @@ pub(super) fn checked_parts<'s>(
         return Ok(Vec::new());
     }
     let store = store()?;
-    crate::load::target_range::map_footers(store, uris, |key, uri, meta| {
+    crate::load::target_range::map_footers(store, uris, |key, uri, meta, seen| {
         refuse_unholdable_temporals(meta, uri)?;
         refuse_null_lists(store, key, meta, uri, role)?;
         if role == PartRole::CdcChangeLog {
@@ -204,7 +207,38 @@ pub(super) fn checked_parts<'s>(
         Ok(Part {
             rows: footer_rows(meta)?,
             columns: fields.map(|f| f.name().to_string()).collect(),
+            seen: seen.clone(),
         })
+    })
+}
+
+/// The part at `key` as a stream with its size, refused when it is no longer the object `part` was checked as; a store that cannot tell has its footer checked again.
+pub(super) fn open_checked(
+    store: &GcsStore,
+    key: &str,
+    uri: &str,
+    part: &Part,
+) -> Result<(impl std::io::Read + Send + use<>, u64)> {
+    let again = match part.seen.is_tagged() {
+        true => None,
+        false => {
+            let (meta, seen) = read_footer(store, key)
+                .with_context(|| format!("reading {uri} for the ClickHouse load"))?;
+            refuse_unholdable_temporals(&meta, uri)?;
+            Some(seen)
+        }
+    };
+    let opened = store
+        .stream(key, again.as_ref().unwrap_or(&part.seen))
+        .with_context(|| format!("reading {uri} for the ClickHouse load"))?;
+    opened.ok_or_else(|| {
+        crate::error::coded(
+            codes::LOAD_RUN_LANDED_DURING_LOAD,
+            format!(
+                "{uri} was written again after this load checked it, so it was not loaded. Run \
+                 `rivet load` again"
+            ),
+        )
     })
 }
 
@@ -289,7 +323,7 @@ fn footer_rows(meta: &parquet::file::metadata::ParquetMetaData) -> Result<u64> {
 mod tests {
     use crate::clickhouse::ddl::{alter_add_columns_sql, columns_ddl};
     use crate::clickhouse::parts::{
-        PartRead, PartRole, checked_parts, footer_rows, pull_source, pullable,
+        PartRead, PartRole, checked_parts, footer_rows, open_checked, pull_source, pullable,
         refuse_unholdable_temporals,
     };
     use crate::clickhouse::test_support::{part, spec};
@@ -478,6 +512,61 @@ mod tests {
             err.contains("reading the footer of gs://b/absent.parquet"),
             "{err}"
         );
+    }
+
+    /// A Parquet file of one timestamp, `secs` after the epoch.
+    fn file_of(secs: i64) -> Vec<u8> {
+        let col = arrow::array::TimestampMicrosecondArray::from(vec![secs * 1_000_000]);
+        let col = crate::test_arrow::array_ref(col.with_timezone("UTC"));
+        let batch = arrow::record_batch::RecordBatch::try_from_iter([("ts", col)]).unwrap();
+        let mut buf = Vec::new();
+        let mut w = parquet::arrow::ArrowWriter::try_new(&mut buf, batch.schema(), None).unwrap();
+        w.write(&batch).unwrap();
+        w.close().unwrap();
+        buf
+    }
+
+    /// A part is sent as the object its checks read: one written again is refused and taken by the next load, and a store that cannot tell has the footer checked again.
+    #[test]
+    fn a_part_written_again_after_its_checks_is_not_sent_unchecked() {
+        let uris = ["gs://b/p.parquet".to_string()];
+        let late = DATETIME64_MAX_SECS + 1;
+        for (tags, secs, code) in [
+            (["one", "one"], 0, None),
+            (["one", "two"], 0, Some("RIVET_LOAD_RUN_LANDED_DURING_LOAD")),
+            (["", ""], 0, None),
+            (["", ""], late, Some("RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE")),
+        ] {
+            let stand = crate::test_stub::http::Stand::bucket(true, move |nth| match nth {
+                0 => (tags[0], file_of(0)),
+                _ => (tags[1], file_of(secs)),
+            });
+            let store = GcsStore::new(&crate::config::DestinationConfig {
+                destination_type: crate::config::DestinationType::Gcs,
+                bucket: Some("b".into()),
+                allow_anonymous: true,
+                endpoint: Some(stand.endpoint().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+            let open = || {
+                let parts = checked_parts(|| Ok(&store), &uris, PartRole::Batch)?;
+                let (mut body, size) = open_checked(&store, "p.parquet", &uris[0], &parts[0])?;
+                let mut sent = Vec::new();
+                std::io::Read::read_to_end(&mut body, &mut sent).unwrap();
+                assert_eq!(u64::try_from(sent.len()).unwrap(), size);
+                Ok::<_, anyhow::Error>(sent)
+            };
+            let case = format!("{tags:?} {secs}");
+            match (open(), code) {
+                (Ok(sent), None) => assert!(sent == file_of(secs), "{case}"),
+                (Err(e), Some(code)) => {
+                    assert_eq!(crate::error::error_code(&e), Some(code), "{case}: {e:#}");
+                    assert_eq!(open().is_ok(), secs == 0, "the next load: {case}");
+                }
+                (got, _) => test_panic!("{case}: {got:?}"),
+            }
+        }
     }
 
     const LEGACY_POS: &str = r#"{"_data":"826A4E","rt":"826A4E"}"#;
