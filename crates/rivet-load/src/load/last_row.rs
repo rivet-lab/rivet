@@ -160,14 +160,14 @@ fn older_copy_note(finding: Finding, fqtn: &str, row: &LastRow, plan: &LoadPlan)
 /// The warning for a table that lost the newest row of its last load, when `runs` do not deliver the whole table again.
 pub fn older_copy(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     loader: &dyn TargetLoader,
     runs: &[Keyed],
 ) -> Result<Option<String>> {
-    let Some(state) = state.filter(|_| !delivers_the_whole_table(plan.mode, runs)) else {
+    if delivers_the_whole_table(plan.mode, runs) {
         return Ok(None);
-    };
-    let target = target_of(loader, Some(state), &plan.table);
+    }
+    let target = target_of(loader, state, &plan.table)?;
     let Some((row, loaded_at)) = state.loads().last_row(&target)? else {
         return Ok(None);
     };

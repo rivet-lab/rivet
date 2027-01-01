@@ -229,13 +229,10 @@ fn is_emptied(loader: &dyn TargetLoader, table: &str, changes: &str, held: Held)
 /// Refuse a load whose table is gone when `runs` carry only what changed since; an emptied table gets the note this returns.
 pub fn refuse_missing_table(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     loader: &dyn TargetLoader,
     runs: &[Keyed],
 ) -> Result<Option<String>> {
-    let Some(state) = state else {
-        return Ok(None);
-    };
     if delivers_the_whole_table(plan.mode, runs) {
         return Ok(None);
     }

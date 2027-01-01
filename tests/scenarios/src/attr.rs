@@ -9631,6 +9631,13 @@ define_scenarios! {
         codes: &[],
         body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
     };
+    SabotageLoadLosesItsState => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_of_a_load",
+        what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_load_that_loses_its_state_writes_nothing" }),
+    };
     SabotageStateTextWithANul => {
         matrix: Sabotage,
         id: "hostile_key_with_a_nul_in_the_state",

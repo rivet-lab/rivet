@@ -8300,7 +8300,6 @@ seeds:
         cells:
           - "lib:a_run_committed_during_the_jobs_keeps_its_canonical_markers_through_cleanup"
           - "lib:every_path_cleans_its_own_runs_and_spares_one_committed_during_the_jobs"
-          - "lib:a_stateless_cleanup_keeps_a_pair_committed_after_the_plan"
           - "lib:a_canonical_unreadable_at_delete_time_stays_with_its_marker"
 
   - name: cdc-no-policy-name-compare-ignores-the-fold
