@@ -692,7 +692,8 @@ mod tests {
 mod call_tests {
     use crate::config::SourceType;
     use crate::mcp::{
-        Database, FORMER_TOOLS, arguments, call_tool, dispatch, picked, tool_of, tools, tools_list,
+        Asks, Database, FORMER_TOOLS, Tool, arguments, call_tool, dispatch, picked, tool_of, tools,
+        tools_list,
     };
     use crate::secret::Secret;
     use crate::source::server_stats::ServerQuestion;
