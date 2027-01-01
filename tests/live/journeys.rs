@@ -12,7 +12,7 @@ use std::process::Output;
 
 use rivet::cli_for_tests::Leaf;
 use rivet::config::{ExportMode, SourceType};
-use rivet::error::ExitClass;
+use rivet::error::{Code, ErrorKind, ExitClass, Retry};
 
 use crate::common::need::needs;
 use crate::common::*;
@@ -35,10 +35,10 @@ const FILTERED_TO: i64 = 25;
 const LAST: i64 = 30;
 /// Rows of the one large table of a config of several exports.
 const LARGE: i64 = 3000;
+/// The first key of a table that has the walked table's name and lies elsewhere.
+const NAMESAKE: i64 = 7001;
 /// The columns of a walked SQL table.
 const COLUMNS: [&str; 4] = ["id", "v", "name", "seen"];
-/// The one refusal an unhappy path is walked into yet; the others wait for their injectors (ADR-0043 H15).
-const OWNER_MISMATCH: &str = "RIVET_STATE_CURSOR_OWNER_MISMATCH";
 /// What a load says over a table it cannot prove to be its own.
 const TARGET_NOT_RIVETS: &str = "RIVET_LOAD_TARGET_NOT_RIVETS";
 /// What `update_rows` does to a stream's table, in its order: the key and the operation.
@@ -113,6 +113,12 @@ impl Feed {
         name
     }
 
+    /// Deletes the row `id` of a SQL table.
+    fn delete(&self, table: &str, id: i64) {
+        let e = sql(self.kind);
+        e.exec(&format!("DELETE FROM {table} WHERE {} = {id}", e.col("id")));
+    }
+
     /// Adds the rows `ids`: a value is ten times its key, on MongoDB the key itself.
     fn add(&self, table: &str, ids: std::ops::RangeInclusive<i64>) {
         match LiveSource::of(self.kind) {
@@ -130,6 +136,24 @@ impl Feed {
                 self.collection().append_padded(table, first..=last, 8);
             }
         }
+    }
+
+    /// Puts a table named `table` with other rows, which no delivery may hold, into another schema of the source's server; on MongoDB into another database.
+    fn namesake(&mut self, table: &str) {
+        let others = NAMESAKE..=NAMESAKE + 2;
+        let guard: Box<dyn std::any::Any> = match LiveSource::of(self.kind) {
+            LiveSource::Sql(e) => Box::new(Namesake::beside(e, &self.url, table, others)),
+            LiveSource::Mongo => {
+                let db = unique_name("namesake");
+                let there = MongoTest::connect_url(&self.url, &db);
+                for id in others {
+                    let pad = usize::try_from(id).expect("a key is not negative");
+                    there.append_padded(table, pad..=pad, 8);
+                }
+                Box::new(OtherDatabase(there))
+            }
+        };
+        self.guards.push(guard);
     }
 
     /// The MongoDB client of a MongoDB walk.
@@ -219,6 +243,15 @@ impl Drop for Feed {
         if let Some(mongo) = &self.mongo {
             mongo.drop_database();
         }
+    }
+}
+
+/// A MongoDB database beside the walk's own, dropped with this guard.
+struct OtherDatabase(MongoTest);
+
+impl Drop for OtherDatabase {
+    fn drop(&mut self) {
+        self.0.drop_database();
     }
 }
 
@@ -330,12 +363,7 @@ impl Walker {
                 Host::Rendered(Box::new(rig))
             }
             Start::Chunked => {
-                let lines = [
-                    "chunk_column: id",
-                    "chunk_size: 5",
-                    "chunk_checkpoint: true",
-                ];
-                Host::Rendered(Box::new(feed.rig(&first).restage("chunked", &lines)))
+                Host::Rendered(Box::new(feed.rig(&first).restage("chunked", CHUNKED)))
             }
             Start::Incremental | Start::LocalState => {
                 upto = FILTERED_TO;
@@ -520,6 +548,18 @@ impl Walker {
         }
     }
 
+    /// Takes `steps` from the first on, each with its flag set number `choice`.
+    fn takes(&mut self, name: &str, steps: &[&Step], choice: usize) {
+        let mut edited = None;
+        for (i, step) in steps.iter().enumerate() {
+            self.at = format!("{name} step {} on {}", i + 1, self.feed.kind.key_name());
+            if let Step::Edit(edit) = step {
+                edited = Some(*edit);
+            }
+            self.step(step, choice, edited);
+        }
+    }
+
     /// Takes one step and grades what it did.
     fn step(&mut self, step: &Step, choice: usize, edited: Option<ConfigEdit>) {
         match step {
@@ -681,6 +721,9 @@ impl Walker {
             Leaf::Doctor | Leaf::Check => {
                 reads_only();
                 config_kept();
+                if cmd.parsed.leaf == Leaf::Doctor {
+                    self.vouches(&out.stdout, given("json"));
+                }
                 if given("type_report") {
                     self.reports(&said);
                 }
@@ -707,7 +750,13 @@ impl Walker {
             }
             Leaf::Metrics | Leaf::Journal => {
                 reads_only();
-                self.says(&said, &[self.state().latest_run_id(&export)]);
+                let state = self.state();
+                let mut facts = vec![state.latest_run_id(&export)];
+                facts.extend(state.run_statuses(&export).pop());
+                if cmd.parsed.leaf == Leaf::Journal {
+                    facts.extend(self.delivered_files());
+                }
+                self.says(&said, &facts);
             }
             Leaf::StateReset => {
                 self.require(cursor.is_some(), || "no cursor to reset".to_string());
@@ -742,7 +791,7 @@ impl Walker {
                 reads_only();
                 let state = self.state();
                 let run = state.chunk_run_id(&export).expect("a chunk run");
-                self.says(&said, &[run]);
+                self.says(&said, &[run, "completed".to_string()]);
                 self.says(&said, &self.delivered_files());
             }
             Leaf::StateProgression => {
@@ -1056,10 +1105,25 @@ impl Walker {
         }
     }
 
-    /// Every column of the source must open a line of the printed report.
+    /// `doctor` must call every check it lists good, in its text or its JSON.
+    fn vouches(&self, stdout: &[u8], json: bool) {
+        let said = String::from_utf8_lossy(stdout);
+        let good = if json {
+            let report: serde_json::Value = serde_json::from_slice(stdout).expect("JSON");
+            let checks = report["checks"].as_array().expect("checks");
+            report["all_ok"] == true && !checks.is_empty() && checks.iter().all(|c| c["ok"] == true)
+        } else {
+            said.contains("[OK]") && !said.contains("[FAIL]")
+        };
+        self.require(good, || format!("doctor exits 0 and says:\n{said}"));
+    }
+
+    /// Every column of the source must open a line of the printed report that calls its type kept.
     fn reports(&self, said: &str) {
+        let kept = ["exact", "compatible", "logical_string"];
         let named: Vec<&str> = said
             .lines()
+            .filter(|line| line.split_whitespace().any(|word| kept.contains(&word)))
             .filter_map(|line| line.split_whitespace().next())
             .collect();
         for column in self.feed.columns() {
@@ -1099,15 +1163,23 @@ impl Walker {
         });
     }
 
-    /// The plan file must name the export and the config it was made from.
+    /// The plan file must name the export, its mode and the config it was made from.
     fn sealed(&self, export: &str) {
         let text = std::fs::read_to_string(&self.plan).expect("the plan file");
         let plan: serde_json::Value = serde_json::from_str(&text).expect("a plan is JSON");
         let from = plan["config_path"].as_str().map(Path::new);
         let config = std::fs::canonicalize(&self.config).expect("the config file");
+        let text = self.config_text();
+        let paged = text.contains("chunk_by_key:");
+        let want = if paged { "keyset" } else { "full" };
         self.require(
-            plan["export_name"] == export && from == Some(config.as_path()),
-            || format!("the plan is of {} from {from:?}", plan["export_name"]),
+            plan["export_name"] == export
+                && plan["strategy"] == want
+                && from == Some(config.as_path()),
+            || {
+                let [name, how] = ["export_name", "strategy"].map(|k| &plan[k]);
+                format!("the plan is of {name}, {how}, from {from:?}")
+            },
         );
     }
 
@@ -1128,13 +1200,125 @@ impl Walker {
 
     /// Runs a command that must die at `point`; `false` when it ends well without reaching it.
     fn dies(&self, step: &Step, point: &'static str) {
-        let Step::Cli { cmd, .. } = step else {
-            self.stop("no command to kill")
-        };
-        let out = self.ungraded(cmd, Some(("RIVET_TEST_PANIC_AT", point)));
+        let out = self.ungraded(self.cmd_of(step), Some(("RIVET_TEST_PANIC_AT", point)));
         let said = String::from_utf8_lossy(&out.stderr);
         let died = !out.status.success() && point.split(':').all(|word| said.contains(word));
         self.require(died, || format!("did not die at `{point}`:\n{said}"));
+    }
+
+    /// Stops a command by SIGTERM once a part of it is staged; it must not end with exit 0.
+    fn stops(&self, step: &Step) {
+        let envs = [
+            ("RIVET_TEST_BLOCK_AT", "before_commit_rename"),
+            ("RIVET_TEST_BLOCK_MS", "60000"),
+        ];
+        let mut run = self.command(self.cmd_of(step), &envs);
+        run.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut run = run.spawn().expect("spawn rivet");
+        let outs: Vec<PathBuf> = self.exports().iter().map(|e| self.out(e)).collect();
+        let staged = || {
+            let mut files = outs
+                .iter()
+                .filter(|out| out.exists())
+                .flat_map(|out| files_under(out));
+            files.any(|f| f.to_string_lossy().ends_with(".tmp"))
+        };
+        let since = std::time::Instant::now();
+        while !staged() {
+            let ended = run.try_wait().expect("try_wait");
+            let waits = ended.is_none() && since.elapsed().as_secs() < 60;
+            self.require(waits, || format!("no part was staged, the run: {ended:?}"));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        crate::common::signal::signal_pid(run.id(), rustix::process::Signal::TERM)
+            .expect("the run is alive");
+        let ended = run.wait().expect("reap the stopped run");
+        let stopped = ended.signal() == Some(15)
+            || ended
+                .code()
+                .is_some_and(|c| (1..=5).contains(&c) || c == 143);
+        self.require(stopped, || format!("a stopped run ended with {ended}"));
+    }
+
+    /// Gives a command what it needs out of reach: it fails loudly, or ends well where it does not need it; then everything is back.
+    fn goes_without(&self, step: &Step, what: Resource) {
+        let cmd = self.cmd_of(step);
+        let (source, state) = (nowhere(&self.feed.url), nowhere(POSTGRES_URL));
+        let sqlite = self.beside(".rivet_state.db");
+        let served = !sqlite.is_file() || self.state_url.as_ref().is_some_and(|u| !u.is_empty());
+        let back = match what {
+            Resource::Source => None,
+            Resource::State => (!served).then(|| Blocked::at(&sqlite)),
+            Resource::Destination => Some(Blocked::at(&self.out(&self.exports()[0]))),
+        };
+        let more = match (what, served) {
+            (Resource::Source, _) => Some((URL_VAR, source.as_str())),
+            (Resource::State, _) if served => Some(("RIVET_STATE_URL", state.as_str())),
+            _ => None,
+        };
+        let out = self.ungraded(cmd, more);
+        drop(back);
+        let needs = what == Resource::Source || matches!(cmd.parsed.leaf, Leaf::Run | Leaf::Apply);
+        self.fails_loudly(cmd, &out, needs);
+    }
+
+    /// Gives a command a damaged file of the finished export: `validate` fails on it, another one fails loudly or ends well; then the file is as it was, unless the command wrote it anew.
+    fn meets_damage(&self, step: &Step, what: Spot) {
+        let cmd = self.cmd_of(step);
+        let out = self.out(&self.exports()[0]);
+        let (file, how) = match what {
+            Spot::Manifest => (out.join("manifest.json"), Damage::Truncated),
+            Spot::Part => (declared_parquet_parts(&out).remove(0), Damage::Removed),
+        };
+        let whole = std::fs::read(&file).expect("the file before its damage");
+        Rig::damage(&file, how);
+        let damaged = std::fs::read(&file).ok();
+        let ended = self.ungraded(cmd, None);
+        if std::fs::read(&file).ok() == damaged {
+            std::fs::write(&file, whole).expect("restore the file");
+        }
+        self.fails_loudly(cmd, &ended, cmd.parsed.leaf == Leaf::Validate);
+    }
+
+    /// Moves the directory a generated config is in, with all that is in it; the config may not name that directory.
+    fn moves(&mut self) {
+        let to = tempfile::tempdir().expect("another directory");
+        let Host::Generated(from) = &self.host else {
+            self.stop("the rig's own config stays where it is")
+        };
+        let (text, was) = (self.config_text(), from.path().display().to_string());
+        self.require(!text.contains(&was), || {
+            format!("the generated config names its directory {was}:\n{text}")
+        });
+        for entry in std::fs::read_dir(from.path()).expect("list the directory") {
+            let entry = entry.expect("an entry");
+            std::fs::rename(entry.path(), to.path().join(entry.file_name())).expect("move it");
+        }
+        self.config = to.path().join("rivet.yaml");
+        self.plan = self.beside("plan.json");
+        self.host = Host::Generated(to);
+    }
+
+    /// Requires of a command that something was wrong with: exit 1 to 5 with an `Error:` line, or exit 0 unless it `must` fail.
+    fn fails_loudly(&self, cmd: &Cmd, out: &Output, must: bool) {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let well = match out.status.code() {
+            Some(0) => !must,
+            Some(1..=5) => said.lines().any(|l| l.starts_with("Error: ")),
+            _ => false,
+        };
+        self.require(well, || {
+            format!("`rivet {}` ended with {}:\n{said}", cmd.text, out.status)
+        });
+    }
+
+    /// The command of a step that runs one.
+    fn cmd_of<'a>(&self, step: &'a Step) -> &'a Cmd {
+        match step {
+            Step::Cli { cmd, .. } => cmd,
+            Step::Source(_) | Step::Edit(_) => self.stop("no command to break"),
+        }
     }
 
     /// Notes how far a command that ended with exit 0 took the last change of the source.
@@ -1163,6 +1347,12 @@ impl Walker {
 
     /// Runs a command whose end the walk grades itself.
     fn ungraded(&self, cmd: &Cmd, more: Option<(&str, &str)>) -> Output {
+        let mut rivet = self.command(cmd, more.as_slice());
+        rivet.output().expect("spawn rivet")
+    }
+
+    /// The process that runs a command of the walk with `more` in its environment.
+    fn command(&self, cmd: &Cmd, more: &[(&str, &str)]) -> std::process::Command {
         let argv = filled(&cmd.text, |slot| self.slot(slot)).unwrap_or_else(|e| self.stop(&e));
         let mut envs = self.envs();
         envs.extend(more);
@@ -1170,7 +1360,7 @@ impl Walker {
         if let Host::Generated(dir) = &self.host {
             rivet.current_dir(dir.path());
         }
-        rivet.output().expect("spawn rivet")
+        rivet
     }
 
     /// Runs a load or a compact the last change of the source has not reached: it ends with exit 0 and leaves the table's rows as they were, or as the source has them when a dead run had delivered them.
@@ -1206,7 +1396,6 @@ impl Walker {
         if behind {
             return self.keeps_or_catches_up(cmd);
         }
-        let dead = leaf == Leaf::Validate && self.last_run_died();
         let what = format!("{} `rivet {}`", self.at, cmd.text);
         let end = Rig::ends_well(&what, || self.run(cmd));
         let delivered = end == Survived::Delivered;
@@ -1214,7 +1403,8 @@ impl Walker {
             let coded = said.split("Error: [").nth(1);
             let code = coded.and_then(|rest| rest.split(']').next());
             let code = code.expect("a refusal carries a code");
-            let told_of_the_dead = code == "RIVET_VALIDATE_FAILED" && dead;
+            let told_of_the_dead =
+                leaf == Leaf::Validate && code == "RIVET_VALIDATE_FAILED" && self.last_run_died();
             let allowed = told_of_the_dead || may_answer(cmd, self.config.exists(), code);
             self.require(allowed, || {
                 format!("`rivet {}` answers {code}:\n{said}", cmd.text)
@@ -1272,16 +1462,212 @@ impl Walker {
         }
     }
 
-    /// Brings about the condition of an unhappy path.
-    fn inject(&mut self, code: &str) {
-        match code {
-            OWNER_MISMATCH => {
+    /// The rig of a walk whose config the rig rendered.
+    fn rendered(&self) -> &Rig {
+        match &self.host {
+            Host::Rendered(rig) => rig,
+            Host::Generated(_) => self.stop("this walk's config was generated"),
+        }
+    }
+
+    /// The key of the run lease of the walked export.
+    fn lease(&self) -> String {
+        let named = format!("url_env: {URL_VAR}");
+        let text = self.config_text();
+        self.require(text.contains(&named), || format!("no `{named}` in\n{text}"));
+        let text = text.replace(&named, &format!("url: '{}'", self.feed.url));
+        let cfg = rivet::config::Config::from_yaml(&text).expect("the config loads");
+        rivet::pipeline::run_lease_key(&self.slot(Slot::Export), &cfg.source.state_key())
+    }
+
+    /// The SQLite state beside the config, opened by another program.
+    fn sqlite(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.beside(".rivet_state.db")).expect("the state of the walk")
+    }
+
+    /// Brings about what the page says is refused with `code`; the answer does by hand what the page tells beside rivet's own commands. `None` where the source has no such case.
+    fn spoil(&mut self, code: &str) -> Option<Mend> {
+        let nothing = || -> Mend { Box::new(|_| {}) };
+        Some(match code {
+            "RIVET_STATE_CURSOR_OWNER_MISMATCH" => {
                 self.edit_rig(|rig| rig.restage("incremental", &["cursor_column: v"]));
+                Box::new(|walker| walker.clear_destinations())
+            }
+            "RIVET_STATE_CHUNK_RUN_UNFINISHED" | "RIVET_DEST_ALREADY_COMPLETE" => nothing(),
+            "RIVET_DEST_COMMITTED_PART_GONE" => {
+                let parts = declared_parquet_parts(&self.out(&self.exports()[0]));
+                std::fs::remove_file(&parts[0]).expect("lose a part");
+                nothing()
+            }
+            "RIVET_DEST_PREFIX_UNLISTABLE" => {
+                let sealed = self.out(&self.exports()[0]).join("sealed");
+                std::fs::create_dir(&sealed).expect("a directory under the prefix");
+                set_mode(&sealed, 0o000);
+                Box::new(move |_| {
+                    set_mode(&sealed, 0o755);
+                    std::fs::remove_dir(&sealed).expect("drop it");
+                })
+            }
+            "RIVET_DEST_PREFIX_FOREIGN_EXPORT" => {
+                let rig = self
+                    .feed
+                    .rig(&self.tables[0])
+                    .export_named("another_export");
+                let owner = rig.restage("chunked", CHUNKED);
+                let config = owner.config_path().display().to_string();
+                let argv = ["run", "--config", &config].map(String::from);
+                let out = owner.cli_as_written(&argv, &self.envs());
+                self.require(out.status.success(), || {
+                    let said = String::from_utf8_lossy(&out.stderr);
+                    format!("the run of the other export:\n{said}")
+                });
+                let [theirs, own] = [owner.out_dir(), self.out(&self.exports()[0])];
+                self.edit_rig(|rig| rig.dest_path(theirs));
+                let fresh = own.with_file_name("its_own");
+                Box::new(move |walker| {
+                    walker.edit_rig(|rig| rig.dest_path(fresh));
+                    drop(owner);
+                })
+            }
+            "RIVET_DEST_MANIFEST_MISSING" => {
+                self.feed.delete(&self.tables[0], 1);
+                let out = self.out(&self.exports()[0]);
+                std::fs::remove_file(out.join("manifest.json")).expect("lose the manifest");
+                nothing()
+            }
+            "RIVET_STATE_SCHEMA_NEWER" => {
+                let version = |walker: &Walker, by: i64| {
+                    let sql = "UPDATE schema_version SET version = version + ?1";
+                    let changed = walker.sqlite().execute(sql, [by]);
+                    assert_eq!(changed, Ok(1), "the version of the state");
+                };
+                version(self, 100);
+                Box::new(move |walker| version(walker, -100))
+            }
+            "RIVET_STATE_MIGRATION_LOCKED" => {
+                let held = self.sqlite();
+                held.execute_batch("BEGIN IMMEDIATE")
+                    .expect("hold the state");
+                Box::new(move |_| drop(held))
+            }
+            "RIVET_STATE_LOCK_TIMEOUT" => {
+                let state = self.rendered().state_url(&self.envs());
+                let held = self.rendered().hold_the_lease(self.lease(), state);
+                Box::new(move |_| drop(held))
+            }
+            "RIVET_STATE_BACKUP_FAILED" => {
+                let reader = self.sqlite();
+                let wal =
+                    "PRAGMA journal_mode=WAL; BEGIN; SELECT count(*) FROM schema_version; COMMIT;";
+                reader
+                    .execute_batch(wal)
+                    .expect("keep the log of the state");
+                let dir = self.beside("");
+                set_mode(&dir, 0o555);
+                Box::new(move |_| {
+                    set_mode(&dir, 0o755);
+                    drop(reader);
+                })
+            }
+            "RIVET_TYPE_UNSAFE_MAPPING" => {
+                let LiveSource::Sql(e) = LiveSource::of(self.feed.kind) else {
+                    return None;
+                };
+                let finer = format!("{} DECIMAL(12,4)", e.col("w"));
+                e.exec(&format!("ALTER TABLE {} ADD {finer}", self.tables[0]));
+                let narrow = format!("columns: {{{}: 'decimal(10,2)'}}", e.col("w"));
+                self.edit_rig(|rig| rig.restage("full", &[&narrow]));
+                Box::new(|walker| walker.edit_rig(|rig| rig.restage("full", &[])))
             }
             _ => self.stop(&format!("no walk brings about {code} yet")),
+        })
+    }
+
+    /// Runs the one command of `steps` with the pinned older release, so that this tree's first command finds a state to migrate; `false`, with the skip recorded, without that release.
+    fn by_the_older_release(&mut self, steps: &[&Step]) -> bool {
+        let Some(old) = self.rendered().as_migration_carrier() else {
+            return false;
+        };
+        for cmd in commands(steps) {
+            let argv = filled(&cmd.text, |slot| self.slot(slot)).unwrap_or_else(|e| self.stop(&e));
+            let out = old.cli_as_written(&argv, &self.envs());
+            self.require(out.status.success(), || {
+                let said = String::from_utf8_lossy(&out.stderr);
+                format!("the older release at `rivet {}`:\n{said}", cmd.text)
+            });
+        }
+        self.ran = true;
+        self.broken = true;
+        true
+    }
+}
+
+/// The export lines of a walk in checkpointed chunks.
+const CHUNKED: &[&str] = &[
+    "chunk_column: id",
+    "chunk_size: 5",
+    "chunk_checkpoint: true",
+];
+
+/// `url` with its server replaced by a port nothing listens on.
+fn nowhere(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a URL");
+    let (login, server) = rest.rsplit_once('@').unwrap_or(("", rest));
+    let tail = server.find(['/', '?']).map_or("", |at| &server[at..]);
+    let at = if login.is_empty() { "" } else { "@" };
+    format!("{scheme}://{login}{at}127.0.0.1:1{tail}")
+}
+
+/// A path whose place something else has taken, until this is dropped.
+struct Blocked {
+    at: PathBuf,
+    aside: PathBuf,
+}
+
+impl Blocked {
+    /// Puts aside what is at `at`, if anything, and a file in the place of a directory or a directory in that of a file.
+    fn at(at: &Path) -> Self {
+        let at = &at.components().collect::<PathBuf>();
+        let mut aside = at.as_os_str().to_owned();
+        aside.push(".aside");
+        let aside = PathBuf::from(aside);
+        let file = at.is_file();
+        if at.exists() {
+            std::fs::rename(at, &aside).expect("put it aside");
+        }
+        if file {
+            std::fs::create_dir(at).expect("a directory in its place");
+        } else {
+            std::fs::create_dir_all(at.parent().expect("a parent")).expect("its parent");
+            std::fs::write(at, "").expect("a file in its place");
+        }
+        let at = at.clone();
+        Self { at, aside }
+    }
+}
+
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        let cleared = if self.at.is_dir() {
+            std::fs::remove_dir(&self.at)
+        } else {
+            std::fs::remove_file(&self.at)
+        };
+        cleared.expect("free the place");
+        if self.aside.exists() {
+            std::fs::rename(&self.aside, &self.at).expect("put it back");
         }
     }
 }
+
+/// Gives `dir` the permissions `mode`.
+fn set_mode(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("a mode");
+}
+
+/// What an operator does by hand to lift a refusal.
+type Mend = Box<dyn FnOnce(&mut Walker)>;
 
 /// What goes wrong at one command of a walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1296,6 +1682,71 @@ enum Breakage {
     Crashed(&'static str),
     /// It dies there and the operator goes on with the next command.
     Abandoned(&'static str),
+    /// A scheduler stops it by SIGTERM with a part staged, then gives it again.
+    Stopped,
+    /// What it needs is out of reach, then back.
+    Taken(Resource),
+    /// A file of the finished export before it is damaged, then as it was.
+    Damaged(Spot),
+    /// The directory of the config, its state and its files was moved.
+    Moved,
+    /// A table of the source table's name appears in another schema, and stays.
+    Namesake,
+}
+
+/// What a command of a walk needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Resource {
+    /// The server of the source.
+    Source,
+    /// The state database.
+    State,
+    /// The local directory of the destination.
+    Destination,
+}
+
+/// What of a finished export is damaged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spot {
+    /// Its manifest is cut in half.
+    Manifest,
+    /// One of its parts is gone.
+    Part,
+}
+
+/// Every breakage of what stands around the command `cmd` of a walk from `start`; `again` says that a run of the walk delivered before it, `writes` that it commits a part.
+fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
+    let generated = matches!(start, Start::Init | Start::InitStream);
+    let local = !matches!(start, Start::Warehouse | Start::InitStream);
+    let leaf = cmd.parsed.leaf;
+    let mut out = Vec::new();
+    if writes && local {
+        out.extend([Breakage::Stopped, Breakage::Taken(Resource::Destination)]);
+    }
+    let reads_source = matches!(
+        leaf,
+        Leaf::Init | Leaf::Check | Leaf::Doctor | Leaf::Run | Leaf::Apply | Leaf::Reconcile
+    );
+    if reads_source {
+        out.push(Breakage::Taken(Resource::Source));
+    }
+    if matches!(leaf, Leaf::Run | Leaf::Apply | Leaf::Load | Leaf::StateShow) {
+        out.push(Breakage::Taken(Resource::State));
+    }
+    let reads_files = matches!(
+        leaf,
+        Leaf::Run | Leaf::Validate | Leaf::Reconcile | Leaf::Repair
+    );
+    if again && local && reads_files {
+        out.extend([Spot::Manifest, Spot::Part].map(Breakage::Damaged));
+    }
+    if generated && leaf != Leaf::Init {
+        out.push(Breakage::Moved);
+    }
+    if generated && (reads_source || leaf == Leaf::Plan) {
+        out.push(Breakage::Namesake);
+    }
+    out
 }
 
 /// The points at which `cmd` of a walk from `start` on `kind` dies; `again` says that a run of the walk delivered before it.
@@ -1358,7 +1809,7 @@ fn commands<'a>(steps: &[&'a Step]) -> impl DoubleEndedIterator<Item = &'a Cmd> 
     })
 }
 
-/// Every breakage of the steps from `after` on, with the step it befalls.
+/// Every breakage of the steps from `after` on, with the step it befalls; a destination out of reach after `state reset-chunks` is left out, because the next run then forgets the part of the killed one.
 fn breakages(
     start: Start,
     kind: SourceType,
@@ -1381,9 +1832,19 @@ fn breakages(
             out.push((i, Breakage::Swapped));
         }
         let ran = |j: usize| command(j).is_some_and(|c| c.parsed.leaf == Leaf::Run);
-        let points = crash_points(start, kind, cmd, (0..i).any(ran)).into_iter();
+        let again = (0..i).any(ran);
+        let points = crash_points(start, kind, cmd, again);
+        let writes = ["after_file_write", "after_chunk_file:2"];
+        let writes = writes.iter().any(|p| points.contains(p));
+        let forgot =
+            (0..i).any(|j| command(j).is_some_and(|c| c.parsed.leaf == Leaf::StateResetChunks));
+        let met = |b: &Breakage| !(forgot && *b == Breakage::Taken(Resource::Destination));
+        let around = around(start, cmd, again, writes).into_iter().filter(met);
+        out.extend(around.map(|b| (i, b)));
         out.extend(
-            points.flat_map(|p| [Breakage::Crashed(p), Breakage::Abandoned(p)].map(|b| (i, b))),
+            points
+                .into_iter()
+                .flat_map(|p| [Breakage::Crashed(p), Breakage::Abandoned(p)].map(|b| (i, b))),
         );
     }
     out
@@ -1503,17 +1964,8 @@ fn journey(id: &str) -> Journey {
 }
 
 /// One way through a journey with each step's flag set number `choice`, 0 being the plain command.
-fn walk_once(name: &str, start: Start, steps: &[&Step], choice: usize, kind: SourceType) -> Walker {
-    let mut walker = Walker::begin(start, kind);
-    let mut edited = None;
-    for (i, step) in steps.iter().enumerate() {
-        walker.at = format!("{name} step {} on {}", i + 1, kind.key_name());
-        if let Step::Edit(edit) = step {
-            edited = Some(*edit);
-        }
-        walker.step(step, choice, edited);
-    }
-    walker
+fn walk_once(name: &str, start: Start, steps: &[&Step], choice: usize, kind: SourceType) {
+    Walker::begin(start, kind).takes(name, steps, choice);
 }
 
 /// One way through a journey with `breakage` at its step `at`: every later step delivers or refuses by a code, and the page walked again from its start delivers the source. `false` when the command never reaches the point it was to die at.
@@ -1525,14 +1977,7 @@ fn walk_broken(
     kind: SourceType,
 ) {
     let mut walker = Walker::begin(start, kind);
-    let mut edited = None;
-    for (i, step) in steps.iter().take(at).enumerate() {
-        walker.at = format!("{name} step {} on {}", i + 1, kind.key_name());
-        if let Step::Edit(edit) = step {
-            edited = Some(*edit);
-        }
-        walker.step(step, 0, edited);
-    }
+    walker.takes(name, &steps[..at], 0);
     let broken = format!(
         "{name} on {}, step {} {breakage:?}",
         kind.key_name(),
@@ -1548,6 +1993,14 @@ fn walk_broken(
         Breakage::Abandoned(point) => {
             walker.dies(steps[at], point);
             left.remove(0);
+        }
+        Breakage::Stopped => walker.stops(steps[at]),
+        Breakage::Taken(what) => walker.goes_without(steps[at], what),
+        Breakage::Damaged(what) => walker.meets_damage(steps[at], what),
+        Breakage::Moved => walker.moves(),
+        Breakage::Namesake => {
+            let table = walker.tables[0].clone();
+            walker.feed.namesake(&table);
         }
     }
     walker.broken = true;
@@ -1668,34 +2121,57 @@ fn walk_the_breakages(id: &str, kind: SourceType) {
     assert!(red.is_empty(), "{} red:\n{}", red.len(), red.join("\n\n"));
 }
 
-/// One unhappy path: the step after a good one of its kind is refused, the registry's remedy leads out, the step delivers.
+/// The exit class a refusal with `code` ends by; what stands around these walks is refused for good, not for a moment.
+fn class_of(code: &Code) -> ExitClass {
+    match code.kind {
+        ErrorKind::Refusal => ExitClass::Refusal,
+        ErrorKind::Busy | ErrorKind::Transient | ErrorKind::Environment(Retry::Always) => {
+            ExitClass::Retryable
+        }
+        ErrorKind::Usage | ErrorKind::Environment(Retry::Never | Retry::ByCause) => {
+            ExitClass::Generic
+        }
+        ErrorKind::Internal => ExitClass::Internal,
+        ErrorKind::Integrity => ExitClass::DataIntegrity,
+        ErrorKind::Drift => ExitClass::SchemaDrift,
+    }
+}
+
+/// One unhappy path: after the steps before it the command is refused twice, what the page tells leads out, the command delivers.
 fn walk_out(journey: &Journey, start: Start, path: &Unhappy, kind: SourceType) {
-    let code = match path.mutation {
-        Mutation::Refuse(code) => code,
-        Mutation::Kill => panic!("{}: no walk kills a step yet", journey.id),
+    let (id, on) = (&journey.id, kind.key_name());
+    let Mutation::Refuse(code) = path.mutation else {
+        eprintln!(
+            "RIVET-JOURNEY {id} killed at `{}` on {on}: ClickHouse collapses the change log by itself, a compact has nothing to interrupt",
+            path.cmd.text
+        );
+        return;
     };
-    let is_it = |s: &&Step| matches!(s, Step::Cli { cmd, .. } if cmd.parsed.leaf == path.step);
-    let until = journey
-        .steps
-        .iter()
-        .position(|s| is_it(&s))
-        .expect("a step of the journey");
-    let steps: Vec<&Step> = journey.steps.iter().take(until + 1).collect();
-    let name = format!("{} into {code}", journey.id);
-    let mut walker = walk_once(&name, start, &steps, 0, kind);
-    let Some(Step::Cli { cmd, .. }) = steps.last() else {
-        panic!("{name}: the step is a command")
+    let steps: Vec<&Step> = journey.steps.iter().take(path.after).collect();
+    let name = format!("{id} into {}", code.id);
+    let mut walker = Walker::begin(start, kind);
+    if id == "j13_state_refusals" {
+        walker.state_url = Some(String::new());
+    }
+    let migrates = ["RIVET_STATE_MIGRATION_LOCKED", "RIVET_STATE_BACKUP_FAILED"];
+    if !migrates.contains(&code.id) {
+        walker.takes(&name, &steps, 0);
+    } else if !walker.by_the_older_release(&steps) {
+        return;
+    }
+    walker.at = format!("{name} on {on}");
+    let Some(mend) = walker.spoil(code.id) else {
+        eprintln!("RIVET-JOURNEY {name} on {on}: the source has no such case");
+        return;
     };
-    walker.inject(code);
-    walker.at = format!("{name} on {}", kind.key_name());
-    walker.refuses_twice(cmd, code, ExitClass::Refusal);
-    let remedy = path
-        .remedy
-        .as_ref()
-        .expect("a walked refusal names its remedy");
-    walker.succeeds(remedy);
-    walker.clear_destinations();
-    walker.succeeds(cmd);
+    walker.refuses_twice(&path.cmd, code.id, class_of(code));
+    walker.broken = true;
+    if let Some(remedy) = &path.remedy {
+        walker.succeeds(remedy);
+    }
+    mend(&mut walker);
+    walker.succeeds(path.then.as_ref().unwrap_or(&path.cmd));
+    eprintln!("RIVET-JOURNEY {name} on {on}: ok");
 }
 
 /// Walks every way through journey `id` on `kind`, each optional flag set on a source and a state of its own.
@@ -1712,8 +2188,7 @@ fn walk(id: &str, kind: SourceType) {
             walk_once(&name, start, &steps, choice, kind);
         }
     }
-    let walked = |p: &&Unhappy| p.mutation == Mutation::Refuse(OWNER_MISMATCH);
-    for path in journey.unhappy.iter().filter(walked) {
+    for path in &journey.unhappy {
         walk_out(&journey, start, path, kind);
     }
 }

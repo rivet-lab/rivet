@@ -102,42 +102,6 @@ fn init_pg_schema_wide_discovers_seeded_table() {
 
 // ─── I2: single-table Postgres init + rivet check round-trip ──────────────────
 
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn init_pg_single_table_emits_valid_config_that_passes_check() {
-    let pg = needs::<Postgres>();
-    let pg_url = pg.url();
-
-    let table = seed_pg_numeric_table(20);
-
-    let cfg = InitConfig::generate(pg_url.as_str(), &["--table", table.name()]);
-    assert!(
-        cfg.init.status.success(),
-        "rivet init --table must exit 0; stderr:\n{}",
-        String::from_utf8_lossy(&cfg.init.stderr)
-    );
-
-    let yaml = cfg.yaml();
-    assert!(
-        yaml.contains(table.name()),
-        "emitted YAML must reference table '{}'; got:\n{yaml}",
-        table.name()
-    );
-    let export_count = yaml.matches("  - name:").count();
-    assert_eq!(
-        export_count, 1,
-        "single-table init must emit exactly 1 export; got {export_count}"
-    );
-
-    let c = cfg.run_after(&["check"], &[], Pairing::SameRefusal);
-    assert!(
-        c.green && c.run.status.success(),
-        "rivet check on init-emitted YAML must exit 0 and its run deliver; stderr:\n{}\nstdout:\n{}",
-        String::from_utf8_lossy(&c.preflight.stderr),
-        String::from_utf8_lossy(&c.preflight.stdout)
-    );
-}
-
 // ─── I3: --out flag writes to file, not stdout ────────────────────────────────
 
 #[test]

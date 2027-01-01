@@ -7,7 +7,7 @@ use crate::error::{Result, registered_code};
 use crate::journal::RunEvent;
 use crate::pipeline::BatchRunner;
 use crate::pipeline::RunSummary;
-use crate::pipeline::chunked;
+use crate::pipeline::chunked::{self, attempt};
 use crate::pipeline::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use crate::pipeline::finalize;
 use crate::pipeline::job::meta_conn::MetaConn;
@@ -88,10 +88,7 @@ pub(crate) fn run_with_reconnect(
         };
         let mut src = match opened {
             Ok(mut s) => {
-                if let (Some(collection), Some(incarnation)) = (
-                    crate::sql::strip_select_star_from(&plan.base_query),
-                    plan.collection_incarnation.as_deref(),
-                ) {
+                if let Some((collection, incarnation)) = pinned_by(plan) {
                     s.pin_incarnation(collection, incarnation);
                 }
                 s
@@ -120,7 +117,7 @@ pub(crate) fn run_with_reconnect(
         match run_export(
             Reader {
                 engines,
-                src: &mut *src,
+                src: &mut src,
                 types,
             },
             state,
@@ -137,7 +134,7 @@ pub(crate) fn run_with_reconnect(
             Err(e) => match decide_export_retry(
                 attempt,
                 plan.tuning.max_retries,
-                summary.files_committed_here(),
+                summary,
                 &plan.export_name,
                 &e,
             ) {
@@ -176,6 +173,11 @@ enum ExportRetry {
     BailOriginal,
 }
 
+/// Whether a unit of this attempt spent retries of its own: the whole read is not repeated on top of them.
+fn a_unit_was_retried(retries: u32, attempt: u32) -> bool {
+    retries > attempt
+}
+
 /// Should a CONNECT failure end the run immediately, before any backoff?
 pub(super) fn should_fail_fast_on_connect(attempt: u32, e: &anyhow::Error) -> bool {
     attempt == 0 && is_port_closed(e)
@@ -191,13 +193,14 @@ pub(super) fn cannot_reach(e: anyhow::Error, config_path: &str) -> anyhow::Error
 fn decide_export_retry(
     attempt: u32,
     max_retries: u32,
-    files_committed: usize,
+    summary: &RunSummary,
     export_name: &str,
     err: &anyhow::Error,
 ) -> ExportRetry {
     if attempt >= max_retries || !classify_error(err).is_transient() {
         return ExportRetry::BailOriginal;
     }
+    let files_committed = summary.files_committed_here();
     if files_committed > 0 {
         if seeded!(
             "state-failure-refused-as-duplicate",
@@ -216,14 +219,70 @@ fn decide_export_retry(
             ),
         ));
     }
+    if a_unit_was_retried(summary.retries, attempt) {
+        return ExportRetry::BailOriginal;
+    }
     ExportRetry::Retry
 }
 
 /// The run's held reader and the engine assembly that opens a fresh one.
 pub(crate) struct Reader<'a> {
     pub(crate) engines: crate::source::engine_interface::Engines,
-    pub(crate) src: &'a mut dyn Source,
+    pub(crate) src: &'a mut Box<dyn Source>,
     pub(crate) types: TypesFrom<'a>,
+}
+
+impl Reader<'_> {
+    /// Read one unit of a run that reads several one after another. Once the run has delivered a part the unit has retries of its own, over a fresh connection that stays the reader's; before that the caller repeats the whole read.
+    pub(super) fn read_unit<T>(
+        &mut self,
+        plan: &ResolvedRunPlan,
+        unit: &str,
+        summary: &mut RunSummary,
+        mut read: impl FnMut(&mut dyn Source) -> Result<T>,
+    ) -> Result<T> {
+        if summary.files_committed_here() == 0 {
+            return read(&mut **self.src);
+        }
+        let engines = self.engines;
+        let src = std::cell::RefCell::new(&mut *self.src);
+        let tally = attempt::RetryTally::default();
+        let unit = attempt::run_with_retries(
+            plan,
+            unit,
+            &tally,
+            |attempt| {
+                if !attempt::reuses_idle_connection(attempt) {
+                    **src.borrow_mut() = fresh_source(engines, plan)?;
+                }
+                Ok(())
+            },
+            |()| read(&mut ***src.borrow_mut()),
+            |()| {},
+        );
+        tally.fold_into(summary);
+        unit
+    }
+}
+
+/// A new connection to the source of `plan`, which reads its collection under the UUID the plan is bound to.
+fn fresh_source(
+    engines: crate::source::engine_interface::Engines,
+    plan: &ResolvedRunPlan,
+) -> Result<Box<dyn Source>> {
+    let mut src = engines.create_source(&plan.source)?;
+    if let Some((collection, incarnation)) = pinned_by(plan) {
+        src.pin_incarnation(collection, incarnation);
+    }
+    Ok(src)
+}
+
+/// The collection `plan` reads and the UUID it is bound to, if it is.
+fn pinned_by(plan: &ResolvedRunPlan) -> Option<(&str, &str)> {
+    Some((
+        crate::sql::strip_select_star_from(&plan.base_query)?,
+        plan.collection_incarnation.as_deref()?,
+    ))
 }
 
 /// The one query a non-chunked `plan` reads, refused for a source that has none.
@@ -274,13 +333,30 @@ pub(crate) fn run_export(
             );
         }
         BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
-            return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
+            let reader = Reader {
+                engines,
+                src,
+                types,
+            };
+            return run_chunked_sequential(reader, plan, summary, Some(state), chunk_source);
         }
         BatchRunner::KeysetParallel => {
-            return keyset::run_keyset_parallel(engines, src, plan, summary, Some(state), progress);
+            return keyset::run_keyset_parallel(
+                engines,
+                &mut **src,
+                plan,
+                summary,
+                Some(state),
+                progress,
+            );
         }
         BatchRunner::KeysetSequential => {
-            return keyset::run_keyset(src, plan, summary, Some(state), progress);
+            let reader = Reader {
+                engines,
+                src,
+                types,
+            };
+            return keyset::run_keyset(reader, plan, summary, Some(state), progress);
         }
         BatchRunner::Single => {}
     }
@@ -293,7 +369,7 @@ pub(crate) fn run_export(
     let query = single_query(plan)?;
 
     run_single_export(
-        src,
+        &mut **src,
         &query,
         cursor_state.as_ref(),
         plan,
@@ -646,16 +722,82 @@ mod tests {
         );
     }
 
+    /// A unit has retries of its own only once the run has delivered a part; before that its first error goes back to the caller.
+    #[test]
+    fn a_unit_is_read_again_only_after_a_delivered_part() {
+        let mut plan = test_plan();
+        plan.tuning.max_retries = 1;
+        let read = |delivered: usize| {
+            let mut summary = RunSummary {
+                files_committed: delivered,
+                ..RunSummary::default()
+            };
+            let mut src: Box<dyn Source> = Box::new(empty_source());
+            let mut reads = 0;
+            let reset =
+                || crate::test_stub::socket_failed(std::io::ErrorKind::ConnectionReset, "reset");
+            let out: Result<()> = Reader {
+                engines: crate::pipeline::TEST_ENGINES,
+                src: &mut src,
+                types: TypesFrom::Question,
+            }
+            .read_unit(&plan, "chunk 1", &mut summary, |_| {
+                reads += 1;
+                Err(reset())
+            });
+            assert!(out.is_err());
+            (reads, summary.retries, summary.reconnects)
+        };
+        assert_eq!(read(0), (1, 0, 0));
+        assert_eq!(read(1), (1, 1, 1), "the retry dials, which fails offline");
+    }
+
+    /// A run whose unit spent its own retries is not read again from the start, or `max_retries` would count twice.
+    #[test]
+    fn a_read_whose_unit_was_retried_is_not_repeated() {
+        assert!(!a_unit_was_retried(0, 0));
+        assert!(!a_unit_was_retried(2, 2));
+        assert!(a_unit_was_retried(3, 0));
+        assert!(a_unit_was_retried(3, 2));
+        let d = decide_export_retry(0, 3, &attempted(3, 0), "orders", &transient_err());
+        assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
+    }
+
+    /// A summary of a run in its attempt `retries` that delivered `files_committed` parts.
+    fn attempted(retries: u32, files_committed: usize) -> RunSummary {
+        RunSummary {
+            files_committed,
+            retries,
+            ..RunSummary::default()
+        }
+    }
+
+    /// Only a whole collection read under a known UUID is pinned.
+    #[test]
+    fn a_plan_pins_the_collection_it_reads_to_its_uuid() {
+        let plan = |query: &str, uuid: Option<&str>| ResolvedRunPlan {
+            base_query: query.into(),
+            collection_incarnation: uuid.map(String::from),
+            ..test_plan()
+        };
+        assert_eq!(
+            pinned_by(&plan("SELECT * FROM orders", Some("ab"))),
+            Some(("orders", "ab"))
+        );
+        assert_eq!(pinned_by(&plan("SELECT * FROM orders", None)), None);
+        assert_eq!(pinned_by(&plan("SELECT 1", Some("ab"))), None);
+    }
+
     #[test]
     fn decide_retry_transient_with_budget_and_no_files_retries() {
-        let d = decide_export_retry(0, 3, 0, "orders", &transient_err());
+        let d = decide_export_retry(0, 3, &attempted(0, 0), "orders", &transient_err());
         assert!(matches!(d, ExportRetry::Retry), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_transient_after_files_committed_is_duplicate_guard() {
         let err = transient_err();
-        let d = decide_export_retry(1, 3, 2, "orders", &err);
+        let d = decide_export_retry(1, 3, &attempted(1, 2), "orders", &err);
         match d {
             ExportRetry::BailDuplicateGuard(synth) => {
                 let s = format!("{:#}", synth);
@@ -685,16 +827,16 @@ mod tests {
         let full = std::io::Error::from(std::io::ErrorKind::TimedOut);
         let err = anyhow::Error::met(&STATE_BACKEND_FAILED, &crate::error::NO_DRIVER, full);
         assert!(crate::error::retry::classify_error(&err).is_transient());
-        let d = decide_export_retry(0, 3, 2, "orders", &err);
+        let d = decide_export_retry(0, 3, &attempted(0, 2), "orders", &err);
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
-        let d = decide_export_retry(0, 3, 0, "orders", &err);
+        let d = decide_export_retry(0, 3, &attempted(0, 0), "orders", &err);
         assert!(matches!(d, ExportRetry::Retry), "got: {d:?}");
     }
 
     #[test]
     fn duplicate_guard_is_typed_data_integrity_exit_3() {
         let err = transient_err();
-        let d = decide_export_retry(1, 3, 2, "orders", &err);
+        let d = decide_export_retry(1, 3, &attempted(1, 2), "orders", &err);
         let synth = match d {
             ExportRetry::BailDuplicateGuard(e) => e,
             other @ (ExportRetry::Retry | ExportRetry::BailOriginal) => {
@@ -713,31 +855,31 @@ mod tests {
                 &["column 'timeout_ms': 3 duplicate values"],
             ),
         );
-        let d = decide_export_retry(0, 3, 0, "session_timeouts", &err);
+        let d = decide_export_retry(0, 3, &attempted(0, 0), "session_timeouts", &err);
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_transient_after_budget_exhausted_bails_original() {
-        let d = decide_export_retry(3, 3, 0, "orders", &transient_err());
+        let d = decide_export_retry(3, 3, &attempted(3, 0), "orders", &transient_err());
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_permanent_error_bails_immediately_regardless_of_budget() {
-        let d = decide_export_retry(0, 3, 0, "orders", &permanent_err());
+        let d = decide_export_retry(0, 3, &attempted(0, 0), "orders", &permanent_err());
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_permanent_error_after_files_does_not_synthesise_duplicate_guard() {
-        let d = decide_export_retry(0, 3, 5, "orders", &permanent_err());
+        let d = decide_export_retry(0, 3, &attempted(0, 5), "orders", &permanent_err());
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_zero_max_retries_never_retries() {
-        let d = decide_export_retry(0, 0, 0, "orders", &transient_err());
+        let d = decide_export_retry(0, 0, &attempted(0, 0), "orders", &transient_err());
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 

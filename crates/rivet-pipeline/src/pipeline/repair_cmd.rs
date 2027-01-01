@@ -6,6 +6,7 @@ use crate::pipeline::commit;
 use crate::pipeline::finalize;
 use crate::pipeline::incarnation;
 use crate::pipeline::manifest_writer;
+use crate::pipeline::open_columns;
 use crate::pipeline::planning;
 use crate::scalar::to_u32;
 use anyhow::OrCode as _;
@@ -24,6 +25,7 @@ use crate::state::StateStore;
 use crate::pipeline::RunSummary;
 use crate::pipeline::chunked::{ChunkSource, run_chunked_sequential};
 use crate::pipeline::reconcile_cmd;
+use crate::pipeline::single;
 
 /// Output format for the repair plan / report.
 pub enum RepairOutputFormat {
@@ -243,7 +245,11 @@ pub fn execute_repair(
         let rows_before = summary.total_rows;
         let parts_before = summary.manifest_parts.len();
         let outcome = run_chunked_sequential(
-            &mut *src,
+            single::Reader {
+                engines,
+                src: &mut src,
+                types: open_columns::TypesFrom::Question,
+            },
             plan,
             &mut summary,
             Some(state),
