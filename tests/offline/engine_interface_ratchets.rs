@@ -53,6 +53,12 @@ const WAREHOUSE_INTERFACE_HOMES: &[&str] = &[
     "src/targets.rs",
 ];
 
+/// The column type of any warehouse, one variant per warehouse, with its defining file.
+const TARGET_TYPE: (&str, &str) = ("TargetType", "crates/rivet-core/src/types/target.rs");
+
+/// Where each warehouse's own crate begins.
+const WAREHOUSE_CRATES: &str = "crates/rivet-load-";
+
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
 
@@ -1448,6 +1454,55 @@ fn no_code_outside_the_homes_branches_on_a_warehouse() {
         .flat_map(|(f, ast)| read_evasions(f, ast, &enums))
         .collect();
     assert_eq!(evasions, Vec::<String>::new(), "{REMEDY_EVASION}");
+}
+
+/// The enums a warehouse's column types are spelled with, read from the definition of `TARGET_TYPE`, so a new warehouse is covered with no edit here: itself by the variants that hold a type, and each type held.
+fn warehouse_types(sources: &[(String, String)]) -> Vec<EngineEnum> {
+    let home = parse_where(sources, |f| f == TARGET_TYPE.1);
+    let defined = home.iter().flat_map(|(_, ast)| &ast.items).find_map(|i| {
+        if let Item::Enum(e) = i
+            && e.ident == TARGET_TYPE.0
+        {
+            return Some(e);
+        }
+        None
+    });
+    let holding: Vec<(String, String)> = defined
+        .expect("the target type is an enum of its home")
+        .variants
+        .iter()
+        .filter_map(|v| Some((v.ident.to_string(), type_name(&v.fields.iter().next()?.ty))))
+        .collect();
+    assert!(holding.len() > 1, "no warehouse type was read: {holding:?}");
+    let listed: Vec<(&str, &str)> = holding
+        .iter()
+        .map(|(_, t)| (t.as_str(), TARGET_TYPE.1))
+        .collect();
+    let mut enums = enums_of(sources, &listed);
+    enums.push(EngineEnum {
+        name: TARGET_TYPE.0.to_string(),
+        variants: holding.into_iter().map(|(v, _)| v).collect(),
+    });
+    enums
+}
+
+/// Only the type resolver and a warehouse's own crate branch on the column types of a warehouse, and the resolver asks which warehouse by whole matches; a type spelled in a text is a source's as often and is not read.
+#[test]
+fn no_shared_code_branches_on_the_column_types_of_a_warehouse() {
+    let sources = product_sources();
+    let in_home = home_branches(&[TARGET_TYPE.1], &enums_of(&sources, &[TARGET_TYPE]));
+    assert_eq!(partial(in_home), Vec::<String>::new(), "{REMEDY_PARTIAL}");
+    let enums = warehouse_types(&sources);
+    let own = |f: &str| f == TARGET_TYPE.1 || f.starts_with(WAREHOUSE_CRATES);
+    let sites: Vec<String> = parse_where(&sources, |f| !own(f))
+        .iter()
+        .flat_map(|(f, ast)| {
+            let branches = read_engine_sites(f, ast, &enums);
+            let typed = branches.into_iter().filter(|s| !s.contains(": text "));
+            typed.chain(read_evasions(f, ast, &enums))
+        })
+        .collect();
+    assert_eq!(sites, Vec::<String>::new(), "{REMEDY_WAREHOUSE}");
 }
 
 #[test]
