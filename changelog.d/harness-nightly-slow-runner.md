@@ -1,1 +1,0 @@
-- **Two nightly tests no longer depend on how fast the runner is.** The schema drift test of a split export records the times it needs instead of hoping for them, and the full E2E run is dealt into six legs instead of five, because one leg reached its 90 minute limit on a machine half as fast as usual. Product behaviour does not change. **What to do:** nothing.

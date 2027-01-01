@@ -1,11 +1,21 @@
 //! Unit tests for `ExportSink` — extracted from `mod.rs` to keep the implementation file focused.
 
-use super::*;
+use crate::pipeline::part_file::PartFile;
 use crate::pipeline::sink;
-use crate::pipeline::sink::mark;
+use crate::pipeline::sink::evidence::ColumnEvidence;
+use crate::pipeline::sink::mark::CursorMark;
+use crate::pipeline::sink::pipelined::PipelinedSink;
 use crate::pipeline::sink::value_ceiling::{check_value_ceiling, hex_digits_per_byte};
+use crate::pipeline::sink::{
+    DestShape, ExportSink, PartBudget, PartFormat, PartWriter, RunCounters, mark,
+    partition_unit_of, should_split,
+};
+use crate::plan::rollover::PartitionUnit;
+use crate::quality::QualityTracker;
+use crate::source::BatchSink;
 use arrow::array::*;
 use arrow::datatypes::{DataType, Field, Schema};
+use arrow::record_batch::RecordBatch;
 use std::sync::Arc;
 
 #[test]
@@ -710,7 +720,7 @@ fn minimal_sink() -> ExportSink {
                 group_rows: None,
                 group_bytes: None,
             },
-            tmp: tempfile::NamedTempFile::new().unwrap(),
+            tmp: PartFile::new().unwrap(),
             rows: 0,
             max_file_size: None,
             budget: PartBudget::default(),
@@ -1041,7 +1051,7 @@ fn groups_written(parquet: &str) -> Vec<i64> {
             .unwrap();
     }
     sink.parts.writer.take().unwrap().finish().unwrap();
-    let file = sink.parts.tmp.reopen().unwrap();
+    let file = std::fs::File::open(sink.parts.tmp.path()).unwrap();
     let read =
         parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
     let groups = read.metadata().row_groups();
@@ -1187,7 +1197,6 @@ fn gremlin_zero_row_batch_does_not_panic_or_increment_rows() {
 
 #[test]
 fn pipelined_sink_output_is_byte_identical_to_synchronous() {
-    use crate::pipeline::manifest_writer::compute_part_checksums;
     use crate::source::BatchSink;
 
     let batches: Vec<RecordBatch> = (0..3).map(|_| make_int_batch(100, 4)).collect();
@@ -1200,9 +1209,7 @@ fn pipelined_sink_output_is_byte_identical_to_synchronous() {
     }
     let sync_writer = sync_sink.parts.writer.take().unwrap();
     sync_writer.finish().unwrap();
-    let sync_fp = compute_part_checksums(sync_sink.parts.tmp.path())
-        .unwrap()
-        .0;
+    let sync_fp = sync_sink.parts.tmp.checksums().0;
     let sync_rows = sync_sink.total_rows;
 
     let mut p = PipelinedSink::spawn_with_sink(minimal_sink());
@@ -1213,7 +1220,7 @@ fn pipelined_sink_output_is_byte_identical_to_synchronous() {
     let mut rec = p.finish().unwrap();
     let p_writer = rec.parts.writer.take().unwrap();
     p_writer.finish().unwrap();
-    let p_fp = compute_part_checksums(rec.parts.tmp.path()).unwrap().0;
+    let p_fp = rec.parts.tmp.checksums().0;
 
     assert_eq!(sync_rows, 300);
     assert_eq!(rec.total_rows, sync_rows, "row count must match");

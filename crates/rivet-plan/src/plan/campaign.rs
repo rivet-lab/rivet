@@ -128,8 +128,11 @@ fn apply_isolation_flags(ordered: &mut [ExportRecommendation], warned_groups: &H
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::plan::{CursorQuality, PrioritizationStrategyKind, PriorityClass, RiskClass};
+    use crate::plan::campaign::recommend_campaign;
+    use crate::plan::{
+        CostClass, CursorQuality, ExportRecommendation, PrioritizationInputs,
+        PrioritizationStrategyKind, PriorityClass, RiskClass,
+    };
 
     fn inp(
         name: &str,

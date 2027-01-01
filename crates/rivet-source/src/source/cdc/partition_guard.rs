@@ -397,8 +397,15 @@ fn shown(v: &RivetValue, zoned: bool) -> String {
 mod tests {
     use crate::source::cdc;
 
-    use super::*;
-    use crate::source::cdc::value::{CellFix, CellRefusal, WireLabels};
+    use crate::config::load::{Granularity, PartitionForm};
+    use crate::source::cdc::partition_guard::{
+        GuardUnit, INSTANT, MovedIn, PartitionGuard, cell, key_moves, key_text, moves, same_row,
+        shown, split_move,
+    };
+    use crate::source::cdc::value::{CellFix, CellRefusal, CellRules, RivetValue, WireLabels};
+    use crate::source::cdc::{ChangeEvent, ChangeOp, SourceType};
+    use crate::types::TypeMapping;
+    use std::collections::BTreeMap;
 
     fn at(s: &str) -> RivetValue {
         RivetValue::DateTime(chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap())

@@ -311,6 +311,7 @@ fn a_crashed_chunked_baseline_finishes_on_the_next_plain_run() {
         landed > 0 && landed < 150,
         "inert fixture: expected a PARTIAL baseline, got {landed} rows"
     );
+    rig.validate_fails("RIVET_VERIFY_DELIVERY_UNFINISHED");
 
     // Run 2 is the operator's plain re-run — no flags, no synthesized names.
     let out = rig.run_args(&[]);
@@ -396,6 +397,7 @@ fn a_crashed_keyset_baseline_finishes_on_the_next_plain_run() {
         landed > 0 && landed < 150,
         "inert fixture: expected a PARTIAL baseline, got {landed} rows"
     );
+    rig.validate_fails("RIVET_VERIFY_DELIVERY_UNFINISHED");
 
     // Run 2: the operator's plain re-run.
     let out = rig.run_args(&[]);

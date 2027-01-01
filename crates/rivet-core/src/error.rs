@@ -52,7 +52,10 @@ mod server_said;
 
 pub use absent::{AbsentObject, absent_object};
 pub use anyhow::{Driver, NO_DRIVER};
-pub use connect::{ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure};
+pub use connect::{
+    ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure, failed_connect_of,
+    store_connect_failure,
+};
 #[cfg(any(test, feature = "testkit"))]
 pub use server_said::server_said;
 
@@ -936,10 +939,10 @@ pub(crate) mod codes {
             "RIVET_CONFIG_DESTINATION_AUTH_INVALID",
             "configure one complete auth mode for the destination (keys, a credentials file, or `allow_anonymous`) and drop the others",
         );
-        /// A custom cloud `endpoint` that is neither loopback nor anonymous.
+        /// A custom cloud `endpoint` on a remote host the config does not allow, or one that is not an `http(s)://` address.
         pub const CONFIG_DESTINATION_ENDPOINT_UNSAFE: Code = usage(
             "RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE",
-            "drop `endpoint:` to use the provider default, or point it at a loopback emulator with `allow_anonymous: true`",
+            "if the host is your own object store, write its full `https://` address and add `destination.allow_remote_endpoint: true`; otherwise drop `endpoint:` to use the provider default",
         );
         /// The source is a remote host and the config declares no `source.tls:` block.
         pub const CONFIG_SOURCE_TLS_REQUIRED: Code = usage(
@@ -949,7 +952,7 @@ pub(crate) mod codes {
         /// An outbound `http://` URL on a remote host that would carry a credential or rows in cleartext.
         pub const CONFIG_REMOTE_PLAINTEXT: Code = usage(
             "RIVET_CONFIG_REMOTE_PLAINTEXT",
-            "use an `https://` URL, or point it at a loopback host; a ClickHouse `load.url` on a trusted network may opt in with `load.allow_plaintext: true`",
+            "use an `https://` URL, or point it at a loopback host; on a trusted network a ClickHouse `load.url` may opt in with `load.allow_plaintext: true`, a destination `endpoint` with `destination.allow_plaintext: true`",
         );
         /// A numeric, size, duration or level value outside what rivet accepts, or two sizing knobs set together.
         pub const CONFIG_VALUE_OUT_OF_RANGE: Code = usage(
@@ -1922,10 +1925,10 @@ pub(crate) mod codes {
             "RIVET_CONFIG_TARGET_UNKNOWN",
             "set `target:` (or `--target`) to one of the names the message lists",
         );
-        /// `tls.ca_file` cannot be read or holds no PEM certificate.
+        /// `tls.ca_file` or `destination.ca_file` cannot be read or holds no PEM certificate.
         pub const CONFIG_TLS_CA_INVALID: Code = usage(
             "RIVET_CONFIG_TLS_CA_INVALID",
-            "point `tls.ca_file` at a readable PEM file holding the CA certificate",
+            "point `tls.ca_file` (or `destination.ca_file`) at a readable PEM file holding the CA certificate",
         );
         /// A column of a type the export's file format cannot write (CSV: a nested type; Parquet: a negative decimal scale).
         pub const CONFIG_FORMAT_COLUMN_UNSUPPORTED: Code = usage(
@@ -2233,6 +2236,10 @@ pub mod findings {
         "RIVET_VERIFY_DELIVERY_ABSENT",
         "the files of a recorded run are gone: restore them, or run the export again",
     );
+    pub const DELIVERY_UNFINISHED: Finding = Finding::new(
+        "RIVET_VERIFY_DELIVERY_UNFINISHED",
+        "the run that began at the prefix did not finish and left no manifest: run the export again, then validate",
+    );
     pub const MANIFEST_MISSING: Finding = Finding::new(
         "RIVET_VERIFY_MANIFEST_MISSING",
         "`manifest.json` is gone while `_SUCCESS` stands: restore it, or run the export again",
@@ -2275,6 +2282,7 @@ pub mod findings {
         MANIFEST_REQUIRED,
         PARTITION_NOT_DELIVERED,
         DELIVERY_ABSENT,
+        DELIVERY_UNFINISHED,
         MANIFEST_MISSING,
         RUN_NOT_SUCCESSFUL,
         VALUE_CHECK_NOT_AVAILABLE,
@@ -2413,7 +2421,10 @@ mod tests {
         assert_eq!(documented, expected);
     }
 
-    use super::*;
+    use crate::error::{
+        CodedError, ExitClass, classify_exit, coded, codes, codes_markdown, error_code, recoded,
+    };
+    use anyhow::{Code, ErrorKind, Retry};
 
     #[test]
     fn every_exit_class_round_trips_through_its_code_and_ranks_distinctly() {

@@ -134,6 +134,11 @@ impl MysqlChangeStream {
         pos: Option<&crate::source::cdc::Position>,
         path: &str,
     ) -> Result<Option<(String, u64)>> {
+        let pos = seeded!(
+            "cdc-hollow-checkpoint-read-as-absent",
+            pos.filter(|p| p.0.get("file").is_some()),
+            pos
+        );
         let Some(pos) = pos else {
             return Ok(None);
         };

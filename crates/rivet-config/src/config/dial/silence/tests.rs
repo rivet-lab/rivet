@@ -1,9 +1,11 @@
-use super::*;
-use crate::error::{NO_DRIVER, Said, Surface};
+use crate::config::dial::silence::{Patience, Server, address, silence_of};
+use crate::error::{ConnectCause, NO_DRIVER, Result, Said, Surface};
 use crate::unreachable::connect_failed;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 const PATIENCE: Patience = Patience {
     first: Duration::from_millis(200),
@@ -163,8 +165,14 @@ fn the_address_names_the_server_without_the_login() {
 }
 
 mod stream {
-    use super::*;
     use crate::config::dial::silence::stream::Watched;
+    use crate::config::dial::silence::tests::{
+        NEVER, Ordering, TcpStream, connected, is_gone, mute, server, slow,
+    };
+    use crate::config::dial::silence::{PATIENCE, Server};
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// What `ask` makes of a watched connection to a peer that `serves` it.
@@ -279,9 +287,15 @@ mod stream {
 }
 
 mod socket {
-    use super::*;
     use crate::config::dial::silence::socket::{watch, watch_connections_to};
+    use crate::config::dial::silence::tests::{
+        AtomicU32, NEVER, Ordering, TcpStream, connected, is_gone, mute, server, slow,
+    };
+    use crate::config::dial::silence::{PATIENCE, Patience, Server};
+    use std::io::{Read, Write};
     use std::os::fd::AsRawFd as _;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     /// What a blocking read of `tcp` ends with, within [`NEVER`].
     fn read(mut tcp: TcpStream) -> std::io::Result<usize> {

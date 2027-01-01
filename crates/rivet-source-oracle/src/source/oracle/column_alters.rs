@@ -26,6 +26,7 @@ pub(super) fn marks(src: &mut OracleSource, table: TableName<'_>) -> Result<Vec<
             number: None,
             definition: type_at(&tokens(&native), 0).unwrap_or(native),
             rows: cells.next()??,
+            signs: None,
         })
     };
     Ok(rows.into_iter().filter_map(mark).collect())
@@ -258,7 +259,8 @@ pub(super) fn keeps_values(from: &str, to: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::oracle::column_alters::{alter_of, keeps_values, type_at};
+    use crate::source::oracle::ddl::tokens;
 
     /// One statement as `renamed | dropped | added | retyped`.
     fn shown(sql: &str) -> String {

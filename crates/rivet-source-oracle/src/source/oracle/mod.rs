@@ -1831,7 +1831,15 @@ mod tests {
         assert_eq!(oracle::result_columns::<&str>(&[], 1, &[None]), None);
         assert!(oracle::result_columns(&["A", "B", "C"], 2, &[None, None]).is_some());
     }
-    use super::*;
+    use crate::config::TlsConfig;
+    use crate::error::ConnectCause;
+    use crate::source::oracle::kind::OraKind;
+    use crate::source::oracle::{
+        MAX_SELECT_COLUMNS, OracleUrl, budget_spent, cause_by_number, coded_failure, connect,
+        connect_string, declared_type, dial_cause, driver_failure, known_failure_hint,
+        parse_oracle_url, privilege_denied, select_list, unique_alias, unreferenceable,
+        with_causes,
+    };
 
     /// One packet of the Oracle network protocol; after the accept its length takes four bytes.
     fn packet(kind: u8, accepted: bool, body: &[u8]) -> Vec<u8> {
@@ -2166,8 +2174,12 @@ mod tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    use super::*;
     use crate::config::{TlsConfig, TlsMode};
+    use crate::source::oracle::{
+        Ora, OracleSource, OracleUrl, alias_required, connect_string, driver_failure,
+        failure_of_class, harm_views_readable, is_finer_timestamp, object_columns_refused,
+        parse_oracle_url,
+    };
 
     /// A password holding every URL delimiter survives fields -> URL -> `parse_oracle_url`.
     #[test]

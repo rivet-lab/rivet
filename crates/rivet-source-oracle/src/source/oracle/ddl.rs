@@ -195,7 +195,7 @@ pub(crate) fn row_move(sql: &str) -> Option<RowMove> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::oracle::ddl::{DdlReader, Named, row_move};
 
     /// The tables a statement moves rows of, `schema.table` or `table`, with its flags.
     fn told(sql: &str) -> Option<(Vec<String>, bool, bool, bool)> {

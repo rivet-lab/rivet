@@ -214,9 +214,14 @@ impl GovernorHarness {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+    use crate::pipeline::governor::{
+        GovernorHarness, MonitorPressure, TaskPermit, WorkerFinished, arm_probe,
+        blind_signal_warning, decision_reason, should_arm,
+    };
+    use crate::resource::Semaphore;
+    use crate::tuning::{BlindSignal, DecisionCause, Governor};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     /// The monitor reader answers the pressure its source samples.

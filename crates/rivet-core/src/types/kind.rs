@@ -230,7 +230,10 @@ fn assert_rows_are_declared(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::types::kind::{
+        CommonKind, assert_engine_only_rows_are_declared, assert_rows_are_declared,
+    };
+    use crate::types::{RivetType, TimeUnit};
 
     fn ts(unit: TimeUnit, utc: bool) -> RivetType {
         RivetType::Timestamp {

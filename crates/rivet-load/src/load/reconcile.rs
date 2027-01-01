@@ -608,10 +608,21 @@ pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
-    use crate::manifest::{
-        ExtractionMetadata, ManifestDestination, ManifestPart, ManifestSource, PartStatus,
+    use crate::destination::gcs::GcsStore;
+    use crate::load::plan::LoadMode;
+    use crate::load::reconcile::{
+        LoadIntegrity, MISSING_SHOWN, MissingParts, ensure_single_export, fetch_manifests_keyed,
+        gc_orphans, is_manifest_key, is_run_unique_manifest, latest_baseline_generation,
+        latest_full, ledger_read_failure_is_fatal, list_manifest_keys, missing_parts,
+        missing_parts_refusal, own_manifests, reconcile, select_load_keys, select_load_uris,
+        select_runs,
     };
+    use crate::manifest::census::{ManifestCensus, dedupe_by_run_id};
+    use crate::manifest::{
+        ExtractionMetadata, MANIFEST_MAX_BYTES, ManifestDestination, ManifestPart, ManifestSource,
+        ManifestStatus, PartStatus, RunManifest,
+    };
+    use anyhow::Result;
 
     /// A minimal `Success` manifest with one committed part of `rows` rows and, optionally, a probed `source_row_count`.
     pub(crate) fn manifest(run: &str, rows: i64, source: Option<i64>) -> RunManifest {

@@ -28,9 +28,10 @@ pub mod error {
         Driver, ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, NO_DRIVER,
         PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout, Surface,
         absent_object, best_effort, classify_exit, code_of, coded, coded_driver, coded_flat,
-        coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code, findings,
-        is_config_fault, named_code, recoded, registered_code, representative_failure_idx, rule_of,
-        states_code, values_unread_note, worst_typed_failure_idx,
+        coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code,
+        failed_connect_of, findings, is_config_fault, named_code, recoded, registered_code,
+        representative_failure_idx, rule_of, states_code, store_connect_failure,
+        values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, server_said, test_error};
@@ -147,9 +148,12 @@ pub mod gcp_auth {
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
 }
 pub mod http {
+    pub use crate::ca_file::ca_certificates;
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::http::test_client;
-    pub use crate::http::{blocking_client, install_crypto_provider, shared_client};
+    pub use crate::http::{
+        blocking_client, client_trusting, install_crypto_provider, shared_client,
+    };
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {
@@ -243,14 +247,15 @@ pub mod test_stub {
 }
 pub mod types {
     pub use crate::types::{
-        ColumnOverrides, CursorState, Delivery, EngineTypes, FillValue, META_TEXT_FORM,
-        MICROS_PER_DAY, NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome, TextForm,
-        TimeUnit, TypeFidelity, TypeMapping, UnreadTypes, build_arrow_field, decimal_plain,
-        derive_fidelity, hex_bytes, is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos,
-        iso8601_duration, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
-        overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
-        plan_columns, refuse_cursor_case_miss, refuse_override_case_miss, resolve_column,
-        rivet_type_to_arrow, text_remedy, time_beyond_day, timestamp_nanos_or_refuse, uuid36,
+        ColumnOverrides, ColumnSigns, CursorState, Delivery, EngineTypes, FillValue,
+        META_TEXT_FORM, MICROS_PER_DAY, NANOSECOND_RANGE, RivetType, SourceColumn, TargetOutcome,
+        TextForm, TimeUnit, TypeFidelity, TypeMapping, UnreadTypes, build_arrow_field,
+        decimal_plain, derive_fidelity, hex_bytes, is_time_of_day, is_zoned_timestamp_label,
+        iso_timestamp_nanos, iso8601_duration, mysql_datetime_text, oracle_fields_text,
+        oracle_timestamp_text, overrides_for_table, overrides_for_unit, parse_column_overrides,
+        parse_type_str, plan_columns, refuse_cursor_case_miss, refuse_override_case_miss,
+        resolve_column, rivet_type_to_arrow, text_remedy, time_beyond_day,
+        timestamp_nanos_or_refuse, uuid36,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {
@@ -301,7 +306,8 @@ pub mod unreachable {
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::unreachable::dial_failed;
     pub use crate::unreachable::{
-        cause_by_wire, cause_of_socket, connect_failed, describe_http_error, url_host_port,
+        cause_by_wire, cause_of_socket, connect_failed, describe_http_error, unknown_host,
+        url_host_port,
     };
 }
 pub mod url_text {

@@ -67,17 +67,20 @@ fn plan_loads(
     rivet_load::facade::load::plan::plan_loads(config_path, selection, &crate::targets::targets())
 }
 
-use crate::config::load::HOURLY_LIFETIME_DAYS;
-use crate::config::load::{Granularity, LoadSection, LoadTarget};
-use crate::types::target::{TargetColumnSpec, TargetType};
-use anyhow::Result;
 use rivet_load::facade::load::plan::*;
-use rivet_load::facade::load_settings::{LoadMode, RecordedKeys, resolved_deleted_flag};
+use rivet_load::facade::load_settings::resolved_deleted_flag;
 
 mod tests {
     use crate::load_tests::plan;
     use crate::load_tests::plan::resolved_deleted_flag;
     use crate::types::target::TargetStatus;
+    use rivet_load::facade::load::plan::{
+        Clustering, PartitionKey, Selection, SpecFit, TablePartition, base_carries_delete_flag,
+        check_spec_fit, fold_lookalike_columns, hourly_partitions_outlive_the_table, list_or_none,
+        lookalike_spelling_changes, moving_partition_warning, refuse_renamed_shape_column,
+        reject_duplicate_target_tables, resolve_load_prefix, retype_plan, table_load_prefix,
+        units_of, warehouse_table_name,
+    };
 
     /// `deleted_flag` decides whether the base carries `__is_deleted`.
     #[test]
@@ -168,7 +171,13 @@ mod tests {
         );
     }
 
-    use super::*;
+    use crate::config::load::{Granularity, HOURLY_LIFETIME_DAYS, LoadSection, LoadTarget};
+    use crate::load_tests::plan::{
+        build_plans, build_plans_keyed, plan_loads, resolve_keys, resolve_partition,
+    };
+    use crate::types::target::{TargetColumnSpec, TargetType};
+    use anyhow::Result;
+    use rivet_load::facade::load_settings::{LoadMode, RecordedKeys};
 
     /// The delete flag is DATA on a base table, so only a layout that HAS a physical base can carry it.
     #[test]

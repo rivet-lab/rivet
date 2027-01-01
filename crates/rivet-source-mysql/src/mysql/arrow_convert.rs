@@ -3141,7 +3141,8 @@ mod error_code_tests {
 
 #[cfg(test)]
 mod override_builder_tests {
-    use super::*;
+    use crate::mysql::arrow_convert::{build_array, mysql_schema_and_arrow_types};
+    use crate::types::{ColumnOverrides, SourceColumn, TypeMapping};
 
     /// Every override type either builds on zero rows or is refused by code at the schema stage, never an internal stop.
     #[test]

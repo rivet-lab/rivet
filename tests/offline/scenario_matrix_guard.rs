@@ -1,11 +1,13 @@
 //! Every scenario-sourced matrix in `docs/` and its wrapper cells are the generator's output over the registry of tests/scenarios (ADR-0042 D8 amendment of 2026-12-21).
 
 use crate::chunking_matrix_guard::{all_fn_names, test_fns_of};
+use rivet::cli_for_tests::Leaf;
 use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::capability_cells::cell;
 use rivet::config::load::{LoadTargetKind, PartitionForm};
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
+use rivet::pipeline::BatchRunner;
 use rivet::pipeline::for_tests::{ModeClass, VerdictKind};
 use rivet::types::kind::CommonKind;
 use rivet::types::target::ExportTarget;
@@ -16,15 +18,17 @@ use rivet_scenarios::attr::{
 };
 use rivet_scenarios::cdc_axis::{self, CdcDrill, CdcField, CdcHook, CdcPromise, GradedBy};
 use rivet_scenarios::cdc_flag::{self, CdcFlag};
+use rivet_scenarios::config_field;
 use rivet_scenarios::csv::CsvPromise;
 use rivet_scenarios::fuzz::{FuzzTarget, UNFUZZED};
 use rivet_scenarios::leftover::column_runner;
 use rivet_scenarios::partition::{self, PartitionBy};
 use rivet_scenarios::runner::{Graded, RUNNER_ROWS, Reach, Runner, RunnerMatrix, RunnerRow, Seam};
+use rivet_scenarios::sabotage::{self, Beside, Lost, StateTable};
 use rivet_scenarios::source_method::{self, SourceMethod};
 use rivet_scenarios::transition::{self, Switch};
 use rivet_scenarios::{UnitPhase, crash, guarantees, kind};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
@@ -81,7 +85,7 @@ fn registry() -> serde_json::Value {
     serde_json::json!({ "matrices": matrices, "artifacts": artifacts(), "runners": runners() })
 }
 
-/// Every derived row of `matrix`: the common kinds, the partition forms, the source methods, the fuzz targets the `rivet cdc` flags or the stream axes it lists.
+/// Every derived row of `matrix`: the common kinds, the partition forms, the source methods, the fuzz targets the `rivet cdc` flags, the stream axes or the config fields it lists.
 fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
     [
         kinds(matrix),
@@ -89,11 +93,108 @@ fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
         methods(matrix),
         switches(matrix),
         resumes(matrix),
+        lost_tables(matrix),
+        commands_beside(matrix),
         fuzzed(matrix),
         cdc_flags(matrix),
         cdc_axes(matrix),
+        config_fields(matrix),
     ]
     .concat()
+}
+
+/// The config schema as `rivet schema config` prints it.
+static SCHEMA: LazyLock<serde_json::Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../schemas/rivet.schema.json")).expect("the schema")
+});
+
+/// A leaf property of the config schema: the path an operator writes it at, and the schema's words for it.
+struct ConfigLeaf {
+    path: String,
+    words: String,
+}
+
+/// The struct a property's value is, through a reference, an option or a list; `None` for a leaf and for a map, whose keys the operator names.
+fn block_of(value: &serde_json::Value) -> Option<&'static str> {
+    let named = value["$ref"]
+        .as_str()
+        .and_then(|r| r.strip_prefix("#/$defs/"));
+    if let Some((name, def)) = named.and_then(|n| SCHEMA["$defs"].as_object()?.get_key_value(n)) {
+        let holds = def["properties"].is_object();
+        return if holds { Some(name) } else { block_of(def) };
+    }
+    let any = ["anyOf", "oneOf"].into_iter();
+    let any = any.filter_map(|k| value[k].as_array()).flatten();
+    any.chain(value.get("items")).find_map(block_of)
+}
+
+/// Every leaf property of the config schema, by struct and name, each at its shortest path.
+fn schema_leaves() -> BTreeMap<String, ConfigLeaf> {
+    let mut leaves = BTreeMap::new();
+    let mut open = VecDeque::from([("Config", String::new())]);
+    let mut seen = BTreeSet::from(["Config"]);
+    while let Some((name, at)) = open.pop_front() {
+        let def = if name == "Config" {
+            &*SCHEMA
+        } else {
+            &SCHEMA["$defs"][name]
+        };
+        for (key, value) in def["properties"].as_object().expect("a struct") {
+            let path = format!("{at}{key}");
+            let list = value["type"].as_str() == Some("array");
+            if let Some(block) = block_of(value) {
+                if seen.insert(block) {
+                    let dot = if list { "[]." } else { "." };
+                    open.push_back((block, format!("{path}{dot}")));
+                }
+                continue;
+            }
+            let words = value["description"].as_str().unwrap_or_default();
+            let words = words.split("\n\n").next().unwrap_or_default();
+            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            leaves.insert(format!("{name}.{key}"), ConfigLeaf { path, words });
+        }
+    }
+    leaves
+}
+
+/// The rows of the cross-config matrix: one per leaf property of the config schema, held by the test that fails without the field; none for another matrix.
+fn config_fields(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::CrossConfig {
+        return Vec::new();
+    }
+    let leaves = schema_leaves();
+    let row = |&(id, test): &config_field::Held| {
+        let leaf = leaves.get(id)?;
+        let what = if leaf.words.is_empty() {
+            format!("`{}`", leaf.path)
+        } else {
+            format!("`{}`: {}", leaf.path, leaf.words)
+        };
+        let cell =
+            serde_json::json!({ "column": null, "test": test, "wrapper": null, "live": null });
+        Some(
+            serde_json::json!({ "id": id, "what": what, "axis": Axis::Once.kind(), "cells": [cell] }),
+        )
+    };
+    config_field::FIELDS.iter().filter_map(row).collect()
+}
+
+/// The config fields with a row are the leaf properties of the schema `rivet schema config` prints, no more and no fewer.
+#[test]
+fn every_leaf_field_of_the_config_schema_has_a_cross_config_row() {
+    let leaves: BTreeSet<String> = schema_leaves().into_keys().collect();
+    let held = config_field::FIELDS.iter().map(|(id, _)| id.to_string());
+    let listed: Vec<String> = held.collect();
+    let held: BTreeSet<String> = listed.iter().cloned().collect();
+    assert_eq!(held.len(), listed.len(), "a field is listed twice");
+    let missing: Vec<_> = leaves.difference(&held).collect();
+    let gone: Vec<_> = held.difference(&leaves).collect();
+    assert!(
+        missing.is_empty() && gone.is_empty(),
+        "tests/scenarios/src/config_field.rs: name the test that fails without each of {missing:?}; \
+         no longer in the schema: {gone:?}"
+    );
 }
 
 /// The flag rows of the cdc-cli-surface matrix, each with a generated live cell per engine that reads the flag; none for another matrix.
@@ -227,21 +328,22 @@ fn methods(matrix: Matrix) -> Vec<serde_json::Value> {
     SourceMethod::ALL.iter().map(row).collect()
 }
 
-/// The row `id` of the mode-transition matrix, with a generated live cell of `body` on each of `engines`.
-fn transition_row(
+/// The row `id`, with a generated live cell of `body` (its file, then its name) on each of `engines`.
+fn live_row(
     (id, what): (&str, &str),
-    body: &str,
+    (file, body): (&str, &str),
     kind: &str,
     engines: &[SourceType],
     needs: &[Capability],
 ) -> serde_json::Value {
     let cell = |e: &SourceType| {
-        let live = serde_json::json!({ "file": transition::FILE, "body": body, "variant": format!("{e:?}"), "kind": kind });
+        let live = serde_json::json!({ "file": file, "body": body, "variant": format!("{e:?}"), "kind": kind });
         serde_json::json!({ "column": e.label(), "test": format!("{id}_{}", e.label()), "wrapper": null, "live": live })
     };
     let needs = need_ids(needs);
+    let only = (needs.is_empty() && engines.len() == 1).then(|| engines[0].label());
     let cells: Vec<_> = engines.iter().map(cell).collect();
-    serde_json::json!({ "id": id, "what": what, "axis": Axis::Source.kind(), "needs": needs, "cells": cells })
+    serde_json::json!({ "id": id, "what": what, "axis": Axis::Source.kind(), "needs": needs, "only": only, "cells": cells })
 }
 
 /// The rows of the pairs of mode classes no scenario row walks; none for another matrix.
@@ -252,9 +354,9 @@ fn switches(matrix: Matrix) -> Vec<serde_json::Value> {
     let row = |s: Switch| {
         let kind = format!("Switch::between(Class::{:?}, Class::{:?})", s.from, s.to);
         let engines = s.engines();
-        transition_row(
+        live_row(
             (&s.row_id(), &s.what()),
-            transition::SWITCH_BODY,
+            (transition::FILE, transition::SWITCH_BODY),
             &kind,
             &engines,
             s.needs(),
@@ -272,9 +374,79 @@ fn resumes(matrix: Matrix) -> Vec<serde_json::Value> {
     let row = |v: VerdictKind| {
         let kind = format!("VerdictKind::{v:?}");
         let row = transition::verdict_row(v);
-        transition_row(row, transition::RESUME_BODY, &kind, &SourceType::ALL, &[])
+        live_row(
+            row,
+            (transition::FILE, transition::RESUME_BODY),
+            &kind,
+            &SourceType::ALL,
+            &[],
+        )
     };
     VerdictKind::ALL.into_iter().map(row).collect()
+}
+
+/// The rows of the state tables whose rows are lost, each at the stage that fills it; none for another matrix.
+fn lost_tables(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::Sabotage {
+        return Vec::new();
+    }
+    let row = |t: StateTable| {
+        let Some(Lost::After(stage)) = t.lost() else {
+            return None;
+        };
+        let kind = format!("StateTable::named({:?})", t.name());
+        let (id, what) = t.row(stage);
+        let body = (sabotage::FILE, sabotage::LOST_BODY);
+        Some(live_row(
+            (&id, &what),
+            body,
+            &kind,
+            &stage.engines(),
+            stage.needs(),
+        ))
+    };
+    StateTable::all().filter_map(row).collect()
+}
+
+/// The rows of the commands that meet a live run and have no scenario row; none for another matrix.
+fn commands_beside(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::Sabotage {
+        return Vec::new();
+    }
+    let row = |leaf: &Leaf| {
+        let kind = format!("Leaf::{leaf:?}");
+        let (id, what) = sabotage::beside_row(*leaf);
+        let body = (sabotage::FILE, sabotage::BESIDE_BODY);
+        live_row((&id, &what), body, &kind, &SourceType::ALL, &[])
+    };
+    let derived = |leaf: &&Leaf| sabotage::beside(**leaf) == Beside::Derived;
+    Leaf::ALL.iter().filter(derived).map(row).collect()
+}
+
+/// Every state table, every command and every batch runner is graded by a derived row, by a scenario row of the sabotage matrix, or by the reason it needs none.
+#[test]
+fn every_state_table_command_and_runner_has_its_sabotage_row() {
+    let listed = |s: Scenario| assert!(s.decl().listed_in(Matrix::Sabotage), "{s:?}");
+    for table in StateTable::all() {
+        match table.lost() {
+            Some(Lost::Row(row)) => listed(row),
+            Some(Lost::After(_) | Lost::NoRows(_)) => {}
+            None => panic!("{table:?}: say in StateTable::lost what a run does without its rows"),
+        }
+    }
+    for leaf in Leaf::ALL {
+        match sabotage::beside(*leaf) {
+            Beside::Row(row) => listed(row),
+            Beside::Static => assert_eq!(leaf.role().name(), "meta", "{leaf:?}"),
+            Beside::Derived => {}
+        }
+    }
+    for runner in BatchRunner::ALL {
+        match sabotage::killed_by(*runner) {
+            Some(row) => listed(row),
+            None => assert!(runner.has_crash_cells(), "{runner:?} is killed by no cell"),
+        }
+    }
 }
 
 /// Every ordered pair of two classes a config can name is a derived row or a scenario row of the mode-transition matrix.

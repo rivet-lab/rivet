@@ -87,9 +87,11 @@ fn mysql_absent(err: &mysql::Error) -> Option<AbsentObject> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::error::absent_object;
-    use crate::error::retry::{PERMANENT, classify_error};
+    use crate::error::retry::{
+        PERMANENT, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_error, transient,
+    };
+    use crate::error::{AbsentObject, absent_object, codes};
+    use crate::mysql::errors::{MYSQL, classify_mysql_error};
 
     /// The server's number for a missing table or database is told by number, and its neighbours are not; a stop over it keeps the object.
     #[test]

@@ -597,7 +597,7 @@ pub fn quiet_window_guard() -> held_lock::HeldLock {
 
 #[cfg(test)]
 mod unique_name_tests {
-    use super::*;
+    use super::{host_tag_of, host_unique_name, registry, unique_name};
 
     /// The owner the registry's object-name grammar reads from `name`: the whole match's start, the pid and the host tag.
     fn owner(name: &str) -> (usize, String, Option<String>) {

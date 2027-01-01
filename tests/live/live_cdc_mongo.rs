@@ -371,7 +371,7 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
 }
 
 /// A document of every BSON type is delivered by a change as a batch export has it, each text read back by `verify_json`.
-pub(crate) fn every_bson_type_streams_as_it_exports() {
+pub(crate) fn every_bson_type_streams_as_it_exports() -> (String, String) {
     let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
     use mongodb::bson::{Bson, doc};
     let db = unique_name("cdc_types");
@@ -458,7 +458,8 @@ pub(crate) fn every_bson_type_streams_as_it_exports() {
         .mongo("verify_json: true");
     batch.run_ok();
     let read = dir_parquet_display(&batch.out_dir(), "document");
-    assert_eq!(read.last(), Some(&Some(as_stored.to_string())));
+    let exported = read.last().cloned().flatten();
+    (changed.concat(), exported.unwrap_or_default())
 }
 
 /// Per-FIELD presence profile against MONGODB ITSELF.

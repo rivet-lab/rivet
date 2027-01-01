@@ -86,11 +86,12 @@ const CREATE_TABLE_PIN: usize = 945; // ratchet-pin: statement-create-table (rev
 // 1455 -> 1448 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 1448 -> 1447 (2026-12-26): the cells of the removed batch memory policies are gone.
 // 1445 -> 1442 (2026-12-31): ADR-0043 H14 step 4, the cells with fixed object names take a minted table, login or database from its guard.
+// 1445 -> 1441 (2026-12-28): the performance and harm cells make their tables in one place, dev/release_oracle/perf_table.py.
 // 1442 -> 1383 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 1383 -> 1378 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
 // 1378 -> 1376 (2026-12-31): ADR-0043 H9, the two live files on a `json` override make their tables through the harness.
 // 1376 -> 1375 (2027-01-01): ADR-0043 H15, the old chain tests that repeated an operator journey are gone.
-const INSERT_PIN: usize = 1375; // ratchet-pin: statement-insert (review 2027-02-01)
+const INSERT_PIN: usize = 1371; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.
@@ -106,10 +107,11 @@ const INSERT_PIN: usize = 1375; // ratchet-pin: statement-insert (review 2027-02
 // 791 -> 785 (2026-12-25): the CDC sweep script and the hand crash sweep on MySQL are deleted for the cdc-axis cells.
 // 785 -> 784 (2026-12-26): the cells of the removed batch memory policies are gone.
 // 782 -> 780 (2026-12-31): the chunking stand's cleanup drops its tables through their guards.
+// 782 -> 780 (2026-12-28): the performance and harm cells make their tables in one place, dev/release_oracle/perf_table.py.
 // 780 -> 762 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 762 -> 756 (2026-12-31): ADR-0043 H9, the scenario runner's table statement is written once per engine in dev/stand/registry.yaml.
 // 756 -> 751 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
-const DROP_PIN: usize = 751; // ratchet-pin: statement-drop (review 2027-02-01)
+const DROP_PIN: usize = 749; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.

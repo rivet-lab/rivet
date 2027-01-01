@@ -134,7 +134,9 @@ pub(super) fn unread_warning(schema: &str, table: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::mssql::partition_switch::{
+        RecordedDdl, first_switch, history_sql, is_denied, is_switch, refusal, unread_warning,
+    };
 
     /// A switch is recognised in any case, spelling and direction; other DDL that holds the word is not one.
     #[test]

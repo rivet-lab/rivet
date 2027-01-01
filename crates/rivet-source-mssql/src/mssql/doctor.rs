@@ -271,7 +271,11 @@ fn mssql_checks(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::config::{Config, ExportConfig};
+    use crate::mssql::InstanceState;
+    use crate::mssql::doctor::{
+        MssqlHealth, lsn_number, mssql_checks, mssql_verdicts, resumes_below,
+    };
 
     fn healthy() -> MssqlHealth {
         MssqlHealth {

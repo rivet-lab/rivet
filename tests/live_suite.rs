@@ -155,6 +155,8 @@ mod live_chunked_recovery;
 mod live_cli_flags;
 #[path = "live/live_clickhouse_load.rs"]
 mod live_clickhouse_load;
+#[path = "live/live_config_fields.rs"]
+mod live_config_fields;
 #[path = "live/live_config_knob_counts.rs"]
 mod live_config_knob_counts;
 #[path = "live/live_config_paths.rs"]
@@ -222,6 +224,8 @@ mod live_keyset_key_type;
 mod live_keyset_metrics;
 #[path = "live/live_keyset_parallel.rs"]
 mod live_keyset_parallel;
+#[path = "live/live_load_ended_run.rs"]
+mod live_load_ended_run;
 #[path = "live/live_load_key_admission.rs"]
 mod live_load_key_admission;
 #[path = "live/live_load_lease_keeper.rs"]
@@ -341,6 +345,8 @@ mod live_rig_seams;
 mod live_sabotage;
 #[path = "live/live_sabotage_ops.rs"]
 mod live_sabotage_ops;
+#[path = "live/live_sabotage_walks.rs"]
+mod live_sabotage_walks;
 #[path = "live/live_schema_drift.rs"]
 mod live_schema_drift;
 #[path = "live/live_shape_drift.rs"]
