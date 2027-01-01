@@ -167,6 +167,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
 
     if plan.resume {
         let stats = chunked::apply_m8_resume_decisions(state, &run_id, plan, summary)?;
+        crate::pipeline::finalize::record_where_it_goes_on(state, plan, &run_id)?;
         summary.resumed = stats.adopted_prior_work();
         crate::test_hook::maybe_transient_once("after_resume_adopt")?;
     }
