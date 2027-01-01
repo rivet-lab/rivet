@@ -253,6 +253,14 @@ fn kept_anchor_may_stay(rig: Rig, left: &[Leftover]) -> Rig {
     )
 }
 
+/// `rig` for a first CDC run whose baseline refuses the override `columns`: the schema of its first batch stays.
+fn with_a_refused_baseline(rig: Rig, columns: &str) -> Rig {
+    rig.cdc("initial: snapshot").export_line(columns).a_failed_run_may_leave(
+        &[Leftover::ObservedSchema],
+        "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
+    )
+}
+
 /// `rig` whose run that `quality:` fails may leave its parts, the record of them, the checkpoint a paged run resumes from, and `more`.
 fn a_graded_run_may_leave(rig: Rig, more: &[Leftover]) -> Rig {
     let written = [
@@ -5455,13 +5463,8 @@ fn pg_cdc_first_run_refused_after_the_anchor_releases_it() {
          INSERT INTO {table} SELECT g, TIMESTAMP '2024-01-01' + g * INTERVAL '1 second' FROM generate_series(1, 5) g"
     ))
     .expect("create and seed the table");
-    let mut rig = Rig::pg_cdc(&table, &slot)
-        .cdc("initial: snapshot")
-        .export_line("columns: {ts: timestamp_ns}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig =
+        with_a_refused_baseline(Rig::pg_cdc(&table, &slot), "columns: {ts: timestamp_ns}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5505,13 +5508,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mysql() {
              INSERT INTO {table} VALUES (1, '2024-01-01 00:00:01'), (2, '2024-01-01 00:00:02'), (3, '2024-01-01 00:00:03'), (4, '2024-01-01 00:00:04'), (5, '2024-01-01 00:00:05')"
         ))
         .expect("create and seed the table");
-    let mut rig = Rig::mysql_cdc(&table)
-        .cdc("initial: snapshot")
-        .export_line("columns: {ts: timestamp_ns}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig = with_a_refused_baseline(Rig::mysql_cdc(&table), "columns: {ts: timestamp_ns}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5549,13 +5546,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mssql() {
         ci: ci.clone(),
     };
     enable_cdc(&table, &ci);
-    let mut rig = Rig::mssql_cdc(&table, &ci)
-        .cdc("initial: snapshot")
-        .export_line("columns: {v: string}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig = with_a_refused_baseline(Rig::mssql_cdc(&table, &ci), "columns: {v: string}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5595,13 +5586,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_oracle() {
             t.name()
         ));
     }
-    let mut rig = Rig::oracle_cdc(t.name())
-        .cdc("initial: snapshot")
-        .export_line("columns: {DT: date}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig = with_a_refused_baseline(Rig::oracle_cdc(t.name()), "columns: {DT: date}");
     rig.refuses_twice_then(
         &["run"],
         &[],
