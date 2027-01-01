@@ -117,7 +117,7 @@ fn every_path_field_is_anchored_beside_the_config() {
     );
     let cfg = at("  url: \"postgresql://h/d\"", SNOWFLAKE);
     let Some(load::LoadSection {
-        target: load::LoadTarget::Snowflake {
+        target: load_target::LoadTarget::Snowflake {
             private_key_path, ..
         },
         ..
@@ -128,7 +128,7 @@ fn every_path_field_is_anchored_beside_the_config() {
     assert_eq!(private_key_path, beside(&conf, "k.p8"));
     let cfg = at("  url: \"postgresql://h/d\"", CLICKHOUSE);
     let Some(load::LoadSection {
-        target: load::LoadTarget::Clickhouse { ca_file, .. },
+        target: load_target::LoadTarget::Clickhouse { ca_file, .. },
         ..
     }) = cfg.load
     else {

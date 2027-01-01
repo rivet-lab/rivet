@@ -314,7 +314,10 @@ surface). Key shapes: a bare column name applies to every captured table that
 has the column — on a multi-table CDC export that means ALL of them; a
 qualified `"table.column"` key targets one table and **wins** over the bare
 key there. A qualified key naming a table the export does not capture — or
-used on a query-shaped export — is a config error at load.
+used on a query-shaped export — is a config error at load. A key that names no
+column of any table it applies to stops `check`, `doctor`, `plan` and `run` with
+`RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN` before anything is written; remove the key
+when the column is dropped from the source.
 
 Example:
 
@@ -561,6 +564,8 @@ Any string value can reference environment variables:
 source:
   url: "postgresql://${DB_USER}:${DB_PASS}@${DB_HOST}:5432/mydb"
 ```
+
+A placeholder is replaced by one value, and the value never changes the config around it: a password with `: `, ` #`, a quote or a line break is that password, and a value such as `text, id: text` or `[a, b]` is one string, not a second key or a list. A placeholder that stands alone without quotes keeps the type YAML gives its value (`parallel: ${WORKERS}` is a number, `null` is no value); in quotes it is text. A value its place cannot hold is refused with `RIVET_CONFIG_VALUE_OUT_OF_RANGE`; write that key's value in double quotes. A placeholder inside a YAML comment is not processed, so its variable need not be set.
 
 The config text is substituted once: a value that itself holds `${...}`, such as a password, is used as it is. The URL that `url_env`, `url_file` or `url_secret` names is substituted once too, so write a literal `${` inside its password as `%24%7B`. The values of `password_env` and `password_secret` are never substituted.
 

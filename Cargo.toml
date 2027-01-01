@@ -262,7 +262,7 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 [patch.crates-io]
 mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "8e24e41d2faa73eff8e2e48ad8595d777cf269ff" }
 mysql = { git = "https://github.com/rivet-lab/rust-mysql-simple", rev = "fa791fe955a645cf111257aa7eca07ceadea6efe" }
-tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "3630ffbc9e5b06379f8dda3f5db72b01fdfaebea" }
+tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "bc05293d3415c781ddec2a178e62c86f0f5ed722" }
 opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
 
 [[bench]]

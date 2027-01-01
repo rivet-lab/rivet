@@ -1,9 +1,10 @@
 //! The `rivet load` ORCHESTRATOR — evicted wholesale from `cli/dispatch.rs` (arch-roast 2026-08-21, Strong, challenge-confirmed).
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
-use crate::load::key_change::refuse_changed_key;
+use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
@@ -267,7 +268,7 @@ pub fn address_of(plan: &load::plan::LoadPlan, run_id: &str, done: &str) -> load
 pub fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJournal> {
     plans
         .iter()
-        .map(|p| load::result::JobJournal::new(p.load.target.names_jobs()))
+        .map(|p| load::result::JobJournal::new(p.warehouse().names_jobs()))
         .collect()
 }
 
@@ -338,7 +339,7 @@ fn base_was_never_built(
     if !(plan.mode == load::plan::LoadMode::Cdc && plan.layout.compacts()) {
         return Ok(false);
     }
-    let target = target_of(loader, &plan.table);
+    let target = target_of(loader, Some(state), &plan.table);
     Ok(state.loads().loaded_baseline_legs(&target)? == (1, 0)
         && !state.loads().has_merged_rows(&target)?
         && loader.object_kind(&plan.table)? == load::ObjectKind::Absent
@@ -459,7 +460,7 @@ pub fn filled_specs(
 ) -> Result<Vec<crate::types::target::TargetColumnSpec>> {
     let mut specs = plan.specs.clone();
     let mut unshown = std::collections::BTreeSet::new();
-    let shows = plan.load.target.kind().fills_an_added_column();
+    let shows = plan.warehouse().fills_an_added_column();
     for (key, fill) in runs
         .iter()
         .flat_map(|(key, m)| m.filled_columns.iter().flatten().map(move |f| (key, f)))
@@ -618,15 +619,25 @@ impl TableLease<'_> {
     }
 }
 
-/// The table's lease; refuses when another load or compact holds it.
+/// The table's lease, under the name the ledger spells and the one the warehouse has `filed` it under, with the loads of it a dead process left open closed; refuses when another load or compact holds it.
 pub fn take_table_lease<'a>(
     state: Option<&'a StateStore>,
     target: &TargetTable,
+    filed: &str,
 ) -> Result<TableLease<'a>> {
-    match state {
-        Some(state) => take_leases_of(state, &target.table, &[&target.server]),
-        None => Ok(TableLease(Vec::new())),
+    let Some(state) = state else {
+        return Ok(TableLease(Vec::new()));
+    };
+    let mut lease = take_leases_of(state, &target.table, &[&target.server])?;
+    if filed != target.table && seeded!("snowflake-ledger-tells-case-apart", false, true) {
+        let key = TargetTable::new(target.server.as_str(), filed).lease_key();
+        lease.0.push(take_lease(state, &key, &target.table)?);
     }
+    crate::error::best_effort(
+        "closing the loads of this table that a stopped process left open",
+        state.loads().close_dead(target),
+    );
+    Ok(lease)
 }
 
 /// The lease of the table `fqtn` on each of `servers`, and the one of its loads that name no server while there are any.
@@ -844,7 +855,8 @@ fn superseded_runs(
         load::plan::LoadMode::Full => Ok(Vec::new()),
         load::plan::LoadMode::Incremental => Ok(split_runs(new, plan.layout).superseded),
         load::plan::LoadMode::Cdc
-            if plan.layout.compacts() || plan.load.target.keeps_the_exported_files() =>
+            if plan.layout.compacts()
+                || plan.load.target.base_support() == BaseSupport::TheFiles =>
         {
             let baseline = new
                 .iter()
@@ -1163,22 +1175,30 @@ pub fn active_run_note(active_runs: usize, prefix: &str) -> Option<String> {
 impl LoadCtx<'_> {
     /// Best-effort ledger write (a state-DB failure warns but never fails a load), returning the runs the ledger does not hold as consumed by it.
     pub fn record(&self, source_run_ids: &[String], rows_loaded: u64, status: &str) -> Vec<String> {
-        self.try_record(source_run_ids, rows_loaded, status)
-            .unwrap_or_else(|e| {
-                eprintln!(
-                    "  warning: load ledger write failed (load itself proceeded): {}",
-                    crate::redact::redact_secrets(&format!("{e:#}"))
-                );
-                source_run_ids.to_vec()
-            })
+        Self::or_warn(
+            self.try_record(source_run_ids, rows_loaded, status, false),
+            source_run_ids,
+        )
     }
 
-    /// One ledger row, returning the given runs it left out as still writing; the error is the caller's to judge.
+    /// The runs a ledger write left out; all of `source_run_ids`, warned, when it failed.
+    fn or_warn(written: Result<Vec<String>>, source_run_ids: &[String]) -> Vec<String> {
+        written.unwrap_or_else(|e| {
+            eprintln!(
+                "  warning: load ledger write failed (load itself proceeded): {}",
+                crate::redact::redact_secrets(&format!("{e:#}"))
+            );
+            source_run_ids.to_vec()
+        })
+    }
+
+    /// One ledger row, returning the given runs it left out as still writing; a load that `wrote` its table names them too. The error is the caller's to judge.
     fn try_record(
         &self,
         source_run_ids: &[String],
         rows_loaded: u64,
         status: &str,
+        wrote: bool,
     ) -> Result<Vec<String>> {
         let Some(s) = self.state else {
             return Ok(Vec::new());
@@ -1216,7 +1236,11 @@ impl LoadCtx<'_> {
             status: status.to_string(),
             finished_at: chrono::Utc::now().to_rfc3339(),
         };
-        s.loads().store_load(&rec)?;
+        let writing = match seeded!("load-of-a-writing-run-owns-nothing", false, wrote) {
+            true => &left_out[..],
+            false => &[],
+        };
+        s.loads().store_load_beside(&rec, writing)?;
         Ok(left_out)
     }
     /// Nothing new to load — the ledger already covers every run.
@@ -1230,7 +1254,7 @@ impl LoadCtx<'_> {
 
     /// About to touch the warehouse.
     pub fn record_writing(&self) -> Result<()> {
-        self.try_record(&[], 0, LoadStatus::Writing.as_str())
+        self.try_record(&[], 0, LoadStatus::Writing.as_str(), true)
             .context("load: the ledger cannot record that this load is about to write, so it does not write — a table written without that record reads as foreign to the next load")?;
         Ok(())
     }
@@ -1241,7 +1265,10 @@ impl LoadCtx<'_> {
     }
     /// The load appended/loaded `rows` from `run_ids`; returns the runs the ledger does not hold as consumed.
     pub fn record_success(&self, run_ids: &[String], rows: u64) -> Vec<String> {
-        self.record(run_ids, rows, LoadStatus::Success.as_str())
+        Self::or_warn(
+            self.try_record(run_ids, rows, LoadStatus::Success.as_str(), true),
+            run_ids,
+        )
     }
 }
 
@@ -1316,6 +1343,7 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         if let Some(i) = &inputs {
             let warehouse = (&*job.loader, target);
             refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            refuse_wider_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
         }
         Ok(inputs)
@@ -1364,8 +1392,12 @@ pub fn execute_load<R>(
 ) -> Result<Option<R>> {
     let store = &job.store;
     let loader = &job.loader;
-    let target = target_of(&**loader, &job.plan.table);
-    let lease = take_table_lease(job.state, &target)?;
+    let target = target_of(&**loader, job.state, &job.plan.table);
+    let lease = take_table_lease(
+        job.state,
+        &target,
+        &loader.warehouse().table_identity(&target.table),
+    )?;
     build_missing_base(job.plan, job.state, &**loader)?;
     let mut ctx = LoadCtx {
         state: job.state,
@@ -2364,7 +2396,7 @@ fn load_one_incremental(
         journal: journal.clone(),
         view_order: None,
     };
-    let target = target_of(&*job.loader, &plan.table);
+    let target = target_of(&*job.loader, state, &plan.table);
     let fqtn = &target.table;
     let loads = match state
         .map(|s| s.loads().recent_loads_of(&target, 50))
@@ -2678,14 +2710,14 @@ mod load_message_tests {
         assert!(lease_still_held(true, "p.d.orders", false).is_ok());
         assert!(lease_still_held(true, "p.d.orders", true).is_ok());
         assert!(
-            take_table_lease(None, &"p.d.orders".into())
+            take_table_lease(None, &"p.d.orders".into(), "p.d.orders")
                 .unwrap()
                 .is_held()
         );
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let key = format!("p.d.held_{}", std::process::id());
         assert!(
-            take_table_lease(Some(&state), &key.as_str().into())
+            take_table_lease(Some(&state), &key.as_str().into(), &key)
                 .unwrap()
                 .is_held()
         );

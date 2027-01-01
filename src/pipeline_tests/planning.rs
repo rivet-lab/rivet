@@ -37,7 +37,7 @@ fn the_plan_coder_names_a_missing_relation_and_keeps_any_other_error() {
 fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let grants = one_export_config("mysql", ", columns_from: grants").unwrap();
     let err = plan_run(
-        crate::engines::ENGINES,
+        crate::targets::ASSEMBLY,
         &grants,
         "rivet.yaml",
         None,
@@ -50,7 +50,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     assert!(format!("{err:#}").contains("127.0.0.1"), "{err:#}");
     let plain = one_export_config("mysql", "").unwrap();
     let planned = plan_run(
-        crate::engines::ENGINES,
+        crate::targets::ASSEMBLY,
         &plain,
         "rivet.yaml",
         None,
@@ -65,7 +65,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let mut over = plain.clone();
     over.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
     let mut planned = plan_run(
-        crate::engines::ENGINES,
+        crate::targets::ASSEMBLY,
         &over,
         "rivet.yaml",
         None,
@@ -94,6 +94,7 @@ fn an_unreachable_postgres_baseline_leg_with_an_override_is_refused_as_not_admit
     let err = plan_and_admit(
         Probe {
             engines: crate::engines::ENGINES,
+            warehouses: crate::targets::WAREHOUSES,
             src: &mut src,
             cut_chunks: true,
         },
@@ -134,7 +135,7 @@ fn the_stream_verdict_reaches_every_cdc_export_and_no_batch_export() {
     std::fs::write(&marker, b"").unwrap();
     let pending: Vec<String> = crate::pipeline::cdc_admission::pending_legs(
         crate::pipeline::cdc_admission::Stream::alone(
-            crate::engines::ENGINES,
+            crate::targets::ASSEMBLY,
             &config,
             &config.exports[0],
             "rivet.yaml",
@@ -188,7 +189,7 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
     };
     let plan = |config: &Config, baseline: bool| {
         plan_run(
-            crate::engines::ENGINES,
+            crate::targets::ASSEMBLY,
             config,
             "rivet.yaml",
             None,
@@ -219,7 +220,7 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
     }
 }
 
-/// The verdict of planning an incremental export of `source_type` whose cursor `k` is detected as `detected` and declared `declared`.
+/// The verdict of planning an incremental export of `source_type` whose columns `k`, the cursor, and `other` are detected as `detected`, and `column` is declared `declared`.
 fn cursor_verdict(
     source_type: &str,
     detected: crate::types::RivetType,
@@ -230,12 +231,14 @@ fn cursor_verdict(
     config.exports[0].mode = crate::config::ExportMode::Incremental;
     config.exports[0].cursor_column = Some("k".into());
     config.exports[0].columns = [(column.to_string(), declared.to_string())].into();
-    let mapping = crate::types::TypeMapping::from_source(
-        &crate::types::SourceColumn::simple("k", "native", true),
-        detected,
-    );
+    let mapping = |name: &str| {
+        crate::types::TypeMapping::from_source(
+            &crate::types::SourceColumn::simple(name, "native", true),
+            detected.clone(),
+        )
+    };
     let catalog = ScriptedCatalog::default()
-        .mapping(vec![mapping])
+        .mapping(vec![mapping("k"), mapping("other")])
         .nullable(false);
     admitted(&config, catalog)
 }
@@ -249,6 +252,7 @@ fn admitted(config: &Config, catalog: ScriptedCatalog) -> Result<()> {
     plan_and_admit(
         Probe {
             engines: crate::engines::ENGINES,
+            warehouses: crate::targets::WAREHOUSES,
             src: &mut src,
             cut_chunks: true,
         },

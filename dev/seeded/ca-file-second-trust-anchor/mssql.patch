@@ -5,7 +5,7 @@ diff --git a/Cargo.toml b/Cargo.toml
  [patch.crates-io]
  mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "8e24e41d2faa73eff8e2e48ad8595d777cf269ff" }
  mysql = { git = "https://github.com/rivet-lab/rust-mysql-simple", rev = "fa791fe955a645cf111257aa7eca07ceadea6efe" }
--tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "3630ffbc9e5b06379f8dda3f5db72b01fdfaebea" }
+-tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "bc05293d3415c781ddec2a178e62c86f0f5ed722" }
  opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
  
  [[bench]]
@@ -16,7 +16,7 @@ diff --git a/Cargo.lock b/Cargo.lock
  [[package]]
  name = "tiberius"
  version = "0.13.0"
--source = "git+https://github.com/rivet-lab/tiberius?rev=3630ffbc9e5b06379f8dda3f5db72b01fdfaebea#3630ffbc9e5b06379f8dda3f5db72b01fdfaebea"
+-source = "git+https://github.com/rivet-lab/tiberius?rev=bc05293d3415c781ddec2a178e62c86f0f5ed722#bc05293d3415c781ddec2a178e62c86f0f5ed722"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
 +checksum = "e07324791de2bdaed058af4aa433a0b5ec5c0beac407a9797419c19805df2415"
  dependencies = [
@@ -26,9 +26,41 @@ diff --git a/Cargo.lock b/Cargo.lock
  [[package]]
  name = "tiberius-macros"
  version = "0.1.0"
--source = "git+https://github.com/rivet-lab/tiberius?rev=3630ffbc9e5b06379f8dda3f5db72b01fdfaebea#3630ffbc9e5b06379f8dda3f5db72b01fdfaebea"
+-source = "git+https://github.com/rivet-lab/tiberius?rev=bc05293d3415c781ddec2a178e62c86f0f5ed722#bc05293d3415c781ddec2a178e62c86f0f5ed722"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
 +checksum = "907fed5ea55695d902cc3359fffa4a35021dfa9b95ab4eb9c8376d42ffb9eec8"
  dependencies = [
   "proc-macro2",
   "quote",
+diff --git a/crates/rivet-source-mssql/src/mssql/errors.rs b/crates/rivet-source-mssql/src/mssql/errors.rs
+--- a/crates/rivet-source-mssql/src/mssql/errors.rs
++++ b/crates/rivet-source-mssql/src/mssql/errors.rs
+@@ -44,26 +44,8 @@ pub(crate) fn text_refused(
+     remedy: impl FnOnce(&str) -> String,
+     e: tiberius::error::Error,
+ ) -> std::result::Result<anyhow::Error, tiberius::error::Error> {
+-    let tiberius::error::Error::InvalidText {
+-        column: Some(column),
+-    } = e
+-    else {
+-        return Err(e);
+-    };
+-    if seeded!("mssql-broken-text-unnamed", true, false) {
+-        return Err(tiberius::error::Error::Protocol(
+-            "nvarchar: invalid UTF-16 sequence".into(),
+-        ));
+-    }
+-    Ok(crate::error::coded(
+-        code,
+-        format!(
+-            "column `{column}` holds a text that is not valid in its own encoding, such as an \
+-             `nvarchar` with half of a surrogate pair, so it has no UTF-8 form, and rivet does not \
+-             replace characters. {}",
+-            remedy(&column)
+-        ),
+-    ))
++    drop((code, remedy));
++    Err(e)
+ }
+ 
+ /// The failed read `e` of a query's rows, told as `what` unless a value is at fault.
