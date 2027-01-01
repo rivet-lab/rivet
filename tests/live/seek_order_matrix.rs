@@ -270,6 +270,7 @@ fn order_equals_seek_mysql() {
     grade(SqlEngine::Mysql);
 }
 
+/// Every SQL Server key type in every seeking mode. Fix cell of #2199.
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn order_equals_seek_mssql() {
