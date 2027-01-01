@@ -1534,7 +1534,34 @@ fn accept_the_earlier_rows(rig: &mut Rig, says: &str) {
     );
 }
 
-/// A column added with a default reaches the rows not changed since, those changed before it was added included (Oracle cannot mine a change made before the ALTER): `check` and `doctor` pass, a column dropped before the load takes no value with it, and ClickHouse, reading the parts from the store itself, holds the rows `source` reads.
+/// One run that has its last part at the store when `moved` changes the table, and the load of it under `loading`; both spawned beside the rig, whose oracle asks the files for the columns the table has now.
+fn a_run_ends_after(rig: &Rig, loading: &[(&str, &str)], moved: &dyn Fn()) {
+    let (held, is_held) = rig.held_with_a_part_unacknowledged(6000);
+    let held = held.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let cfg = rig.config_path();
+    let mut run = rivet_command(
+        &["run".as_ref(), "-c".as_ref(), cfg.as_os_str()],
+        &[&MINIO_ENV[..], &held].concat(),
+    )
+    .spawn()
+    .expect("spawn rivet run");
+    while !is_held(rig) {
+        let ended = run.try_wait().expect("try_wait");
+        assert!(ended.is_none(), "the run ended before it was held");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    moved();
+    let ended = run.try_wait().expect("try_wait");
+    assert!(ended.is_none(), "the run ended before the table changed");
+    assert!(run.wait().expect("reap the run").success());
+    let load = rivet_command(&["load".as_ref(), "-c".as_ref(), cfg.as_os_str()], loading)
+        .output()
+        .expect("spawn rivet load");
+    let said = String::from_utf8_lossy(&load.stderr);
+    assert!(load.status.success(), "{said}");
+}
+
+/// A column added with a default reaches the rows not changed since, those changed before it was added included (Oracle cannot mine a change made before the ALTER): `check` and `doctor` pass, a column dropped before the load takes no value with it, one added between a run's last part and its end reaches the rows that run delivered, and ClickHouse, reading the parts from the store itself, holds the rows `source` reads.
 fn a_default_reaches_the_earlier_rows(
     mut scn: CdcScenario,
     db: &Db,
@@ -1593,8 +1620,9 @@ fn a_default_reaches_the_earlier_rows(
     run(&scn);
     same(&scn);
     scn.insert(6);
-    run(&scn);
-    exec(&format!("ALTER TABLE {t} {}", add("e", true)));
+    a_run_ends_after(&scn.rig, &loading, &|| {
+        exec(&format!("ALTER TABLE {t} {}", add("e", true)))
+    });
     scn.insert(7);
     run(&scn);
     exec(&format!("ALTER TABLE {t} DROP COLUMN d"));

@@ -171,6 +171,23 @@ seeds:
       mongo:
         na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
 
+  - name: cdc-load-spec-from-the-table-after-the-stream
+    class: "the columns a change stream's load is typed by are read from the table after the stream ended, so a column added in between is in the spec and in no part: the warehouse table gets it as NULL, and the load that first carries it is refused RIVET_LOAD_TARGET_OBJECT_CONFLICT"
+    history: "found 2027-01-01 by the bug hunt for 0.36 (finding B), ClickHouse, PostgreSQL, MySQL and Oracle; RED on 0.35.0"
+    scope: source
+    switch: cdc-load-spec-from-the-table-after-the-stream
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres, "lib:a_stream_records_the_columns_it_read_and_not_those_added_since"]
+      mysql:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_mysql]
+      oracle:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_oracle]
+      mssql:
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_reaches_the_earlier_rows_mssql)"
+      mongo:
+        na: "a MongoDB change lands the whole document in its one `document` column, so no column is ever added to the spec"
+
   - name: cdc-image-before-an-added-column-left-null
     class: "a row image logged before a column was added with a default, and read after it, is written with NULL in the column while the source shows the default in that row"
     history: "found 2026-12-25 on the stand while the value of an added default was brought to the earlier rows"

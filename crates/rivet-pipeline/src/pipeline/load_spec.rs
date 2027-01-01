@@ -5,7 +5,8 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
 use crate::load::target::Warehouses;
-use crate::pipeline::summary::RunSummary;
+use crate::pipeline::summary::{RunSummary, StreamedColumns};
+use crate::plan::type_probe::CapturedUnit;
 use crate::source::engine_interface::NothingKept;
 use crate::state::{LoadSpecColumn, StateStore};
 use crate::types::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
@@ -331,15 +332,7 @@ pub(super) fn record_after_run(
             &summary.run_id,
         ),
         None if config.load.is_none() => return,
-        None => capture_and_record(
-            engines,
-            config,
-            export,
-            state,
-            config_dir,
-            params,
-            &summary.run_id,
-        ),
+        None => capture_and_record(engines, config, export, state, config_dir, params, summary),
     };
     if let Err(e) = recorded {
         log::warn!(
@@ -407,6 +400,32 @@ fn record_from_run(
     )
 }
 
+/// The columns of `unit` as the change stream typed them, which its parts hold whatever the table has become since; the table's own where the run streamed nothing.
+fn delivered_mappings<'a>(
+    unit: &'a CapturedUnit,
+    streams: &'a StreamedColumns,
+) -> Vec<&'a TypeMapping> {
+    let streamed = match &unit.table {
+        Some(table) => streams.get(table),
+        None => streams.values().next(),
+    };
+    let Some(streamed) =
+        streamed.filter(|_| !seeded!("cdc-load-spec-from-the-table-after-the-stream", true, false))
+    else {
+        return unit.mappings.iter().collect();
+    };
+    let unchanged = |was: &TypeMapping| {
+        unit.mappings
+            .iter()
+            .find(|now| now.column_name == was.column_name && now.rivet_type == was.rivet_type)
+    };
+    streamed
+        .iter()
+        .map(|was| unchanged(was).unwrap_or(was))
+        .collect()
+}
+
+/// Record every unit of the export, its key read from the source now.
 fn capture_and_record(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
@@ -414,7 +433,7 @@ fn capture_and_record(
     state: &StateStore,
     config_dir: &Path,
     params: Option<&BTreeMap<String, String>>,
-    run_id: &str,
+    summary: &RunSummary,
 ) -> Result<()> {
     let overrides = declared_overrides(config, export)?;
     let units = crate::plan::type_probe::capture_load_units(
@@ -433,9 +452,8 @@ fn capture_and_record(
             unit.table.as_deref(),
             unit.primary_key.as_deref(),
         );
-        let columns: Vec<LoadSpecColumn> = unit
-            .mappings
-            .iter()
+        let columns: Vec<LoadSpecColumn> = delivered_mappings(&unit, &summary.streamed_columns)
+            .into_iter()
             .map(|m| LoadSpecColumn::from_mapping(m).marked_finer(&unit.finer_than_microsecond))
             .map(|c| c.marked_read_by(&key))
             .collect();
@@ -445,7 +463,7 @@ fn capture_and_record(
             &config.source.state_key(),
             &columns,
             unit.primary_key.as_deref(),
-            run_id,
+            &summary.run_id,
         )?;
     }
     Ok(())
@@ -456,14 +474,50 @@ pub(crate) mod tests {
     use crate::config::Config;
     use crate::error::Result;
     use crate::pipeline::load_spec::{
-        Recorded, declared_overrides, delivered_at_nanoseconds, record_after_run,
-        recorded_microseconds, refuse_recorded_microseconds, refuse_unchecked_microseconds,
-        unit_changed,
+        Recorded, declared_overrides, delivered_at_nanoseconds, delivered_mappings,
+        record_after_run, recorded_microseconds, refuse_recorded_microseconds,
+        refuse_unchecked_microseconds, unit_changed,
     };
     use crate::pipeline::summary::RunSummary;
     use crate::state::{LoadSpecColumn, StateStore};
     use crate::types::{ColumnOverrides, RivetType, SourceColumn, TimeUnit, TypeMapping};
     use std::path::Path;
+
+    /// A stream's spec holds the columns its changes were typed by, each as the catalog maps it while its type is the same; a table the stream never touched keeps the catalog's.
+    #[test]
+    fn a_stream_records_the_columns_it_read_and_not_those_added_since() {
+        let typed = |column: &str, native: &str, rivet: RivetType| {
+            TypeMapping::from_source(&SourceColumn::simple(column, native, true), rivet)
+        };
+        let unit = |table: Option<&str>| crate::plan::type_probe::CapturedUnit {
+            table: table.map(str::to_string),
+            mappings: vec![
+                typed("id", "bigint", RivetType::Int64),
+                typed("v", "text", RivetType::String),
+                typed("added", "bigint", RivetType::Int64),
+            ],
+            primary_key: None,
+            finer_than_microsecond: Vec::new(),
+        };
+        let streamed = [
+            typed("id", "as the log names it", RivetType::Int64),
+            typed("v", "integer", RivetType::Int32),
+            typed("dropped", "bigint", RivetType::Int64),
+        ];
+        let streams = [("t".to_string(), streamed.to_vec())].into();
+        let told = |table: Option<&str>| -> Vec<(String, String)> {
+            delivered_mappings(&unit(table), &streams)
+                .into_iter()
+                .map(|m| (m.column_name.clone(), m.source_native_type.clone()))
+                .collect()
+        };
+        let pairs = |of: [(&str, &str); 3]| of.map(|(c, n)| (c.to_string(), n.to_string()));
+        let of_the_stream = pairs([("id", "bigint"), ("v", "integer"), ("dropped", "bigint")]);
+        assert_eq!(told(Some("t")), of_the_stream);
+        assert_eq!(told(None), of_the_stream);
+        let of_the_table = pairs([("id", "bigint"), ("v", "text"), ("added", "bigint")]);
+        assert_eq!(told(Some("other")), of_the_table);
+    }
 
     /// A finished run records the columns and key it resolved as the load spec of (export, table, source).
     #[test]

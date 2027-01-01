@@ -51,6 +51,10 @@ pub enum FailedAfterDelivery {
     Gate,
 }
 
+/// Each table of a change stream with the columns its changes were typed by.
+pub(crate) type StreamedColumns =
+    std::collections::BTreeMap<String, Vec<crate::types::TypeMapping>>;
+
 /// Accumulates operational data during a pipeline run for summary and metrics.
 #[derive(Debug, Clone, Default)]
 pub struct RunSummary {
@@ -102,6 +106,8 @@ pub struct RunSummary {
     pub from_first_key: Option<bool>,
     /// The source columns as the run resolved them at OPEN — what the load spec records.
     pub open_mappings: Option<Vec<crate::types::TypeMapping>>,
+    /// The columns a change stream typed each of its tables by; empty for a batch run.
+    pub(crate) streamed_columns: StreamedColumns,
     /// Schema baselines this run observed, stored only when the run ends clean.
     pub pending_baselines: crate::state::PendingBaselines,
     /// The source primary key of the run's table, read at OPEN with the mappings.
@@ -306,6 +312,7 @@ impl RunSummary {
             cursor_high: None,
             from_first_key: None,
             open_mappings: None,
+            streamed_columns: Default::default(),
             pending_baselines: crate::pipeline::schema_drift::baselines_of(plan),
             open_primary_key: None,
             open_finer_than_microsecond: Vec::new(),
@@ -374,6 +381,7 @@ impl RunSummary {
             cursor_high: None,
             from_first_key: None,
             open_mappings: None,
+            streamed_columns: Default::default(),
             pending_baselines: Default::default(),
             open_primary_key: None,
             open_finer_than_microsecond: Vec::new(),
