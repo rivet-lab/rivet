@@ -6907,6 +6907,18 @@ define_scenarios! {
             stem: "a_split_export_of_an_unchanged_table_reads_no_drift",
         }),
     };
+    ContractSplitExportLoadsItsColumns => {
+        matrix: OperatorContract,
+        id: "split_export_loads_the_columns_it_delivered",
+        what: "2027-01-01 finding: `rivet load` after `apply --pool --split`: an export with no whole run behind it refused every load (RIVET_LOAD_SPEC_MISSING), and a column the source gained since the last whole run was left out with exit 0; into ClickHouse and Iceberg the load now holds the columns the split run delivered",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_refusals.rs",
+            body: "a_split_export_loads_the_columns_it_delivered",
+            stem: "a_split_export_loads_the_columns_it_delivered",
+        }),
+    };
     ContractStreamDriftIsOneVerdict => {
         matrix: OperatorContract,
         id: "stream_drift_is_one_verdict",
