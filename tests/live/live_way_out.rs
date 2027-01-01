@@ -316,8 +316,8 @@ fn a_state_file_that_is_no_database_is_moved_aside_and_the_progress_kept(kind: S
     );
     assert_eq!(
         keys(&rig, key_of(engine)),
-        (FIRST + 1..=FIRST + LATER).collect::<Vec<_>>(),
-        "the run goes on past the kept progress"
+        (1..=FIRST + LATER).collect::<Vec<_>>(),
+        "every row once: the run goes on past the kept progress"
     );
 }
 
@@ -392,7 +392,7 @@ fn a_stream_over_a_bfile_is_exported_in_batch_without_it() {
         CdcScenario::oracle_cols_with("waybfile", "id NUMBER(9) PRIMARY KEY, w BFILE", |rig, _| {
             rig
         });
-    SqlEngine::Oracle.exec(&format!("INSERT INTO {} VALUES (1, NULL)", scn.table));
+    SqlEngine::Oracle.insert_rows(&scn.table, "id, w", 1..=1, |id| format!("({id}, NULL)"));
     for _ in 0..2 {
         let out = scn.rig.run();
         assert_refused(
