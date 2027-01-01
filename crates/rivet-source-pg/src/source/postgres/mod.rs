@@ -897,23 +897,8 @@ impl Batches<'_> {
     }
 }
 
-/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows.
+/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows; `asked` counts the rows asked for.
 fn pg_run_export(
-    client: &mut Client,
-    built_sql: &str,
-    request: &crate::source::ExportRequest<'_>,
-    sink: &mut dyn crate::source::BatchSink,
-    digits: Digits,
-) -> Result<(usize, bool)> {
-    let mut asked = 0;
-    read_portal(client, built_sql, request, sink, digits, &mut asked).map_err(|e| {
-        let limits = request.tuning.limits();
-        broken_text::named(client, one_statement(built_sql), limits, asked, e)
-    })
-}
-
-/// [`pg_run_export`], with the rows the server was asked for counted in `asked`.
-fn read_portal(
     client: &mut Client,
     built_sql: &str,
     request: &crate::source::ExportRequest<'_>,
@@ -1204,9 +1189,20 @@ impl crate::source::Source for PostgresSource {
         };
         self.read_untold = true;
 
-        let (total_rows, had_schema) =
-            pg_run_export(&mut self.client, &built.sql, request, sink, digits)
-                .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
+        let mut asked = 0;
+        let (total_rows, had_schema) = pg_run_export(
+            &mut self.client,
+            &built.sql,
+            request,
+            sink,
+            digits,
+            &mut asked,
+        )
+        .map_err(|e| {
+            let (sql, limits) = (one_statement(&built.sql), request.tuning.limits());
+            broken_text::named(&mut self.client, sql, limits, asked, e)
+        })
+        .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
 
         if empty_result_needs_schema(had_schema) {
             sink.on_schema(Arc::new(Schema::empty()))?;
@@ -1660,6 +1656,7 @@ mod tests {
                 ),
                 &mut Seen::default(),
                 postgres::Digits::Asked(None),
+                &mut 0,
             )
             .map_err(|e| postgres::timed_out(e, seconds))
             .unwrap_err();
@@ -1811,6 +1808,7 @@ mod tests {
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         )
         .unwrap();
         drop(client);
@@ -1896,6 +1894,7 @@ mod tests {
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         );
         assert_eq!(read.unwrap(), (2_000, true));
         drop(client);
