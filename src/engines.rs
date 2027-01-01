@@ -168,7 +168,7 @@ pub mod without_oracle {
             _source: SourceLink<'_>,
             _streams: &[CdcAnchor<'_>],
         ) -> Vec<usize> {
-            Vec::new()
+            vec![]
         }
 
         fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
