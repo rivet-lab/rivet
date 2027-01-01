@@ -12,23 +12,25 @@ warehouse holding the last delta only, which the oracle reports by row.
 
 from __future__ import annotations
 
+import abc
 import functools
 import os
 import re
 import shutil
 import sys
 from pathlib import Path
-from typing import Callable
+from typing import Callable, ClassVar
 
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine, SomeEngines
 from .core import ROOT, Ledger, Proc, SkipCause, rivet_bin, run, run_lanes, server_of
 from .engines import SOURCES
 from .engines import sql as _sql
 
 SCEN = "upgrade_continuity"
-TARGETS = ("clickhouse", "bigquery")
 ENGINES = SOURCES
 #: The primary key every seeded table declares, as the engine's catalog spells it.
-KEY = {**dict.fromkeys(ENGINES, "id"), "oracle": "ID", "mongo": "_id"}
+KEY = {e: Engine.of(e).stored(Engine.of(e).row_key) for e in ENGINES}
 CH_URL, CH_USER, CH_PASSWORD = "http://127.0.0.1:8123", "rivet", "rivet"
 #: An arm's guard, by the identifier it calls, as the commented line `init` scaffolds for the
 #: operator to switch it on (`None`: init emits no such line, so the row is a named SKIP).
@@ -53,12 +55,11 @@ INIT_REFUSES = (
 )
 
 
-#: The `columns:` a SQL Server cell declares after the unit refusal, by the shape of the cell's source table.
-UNIT_ENGINES = ("mssql",)
 #: The first release whose own state records those columns at nanoseconds (#1361): its state owes this build no refusal, an older one does.
 UNIT_SINCE = (0, 34, 0)
 #: The last release whose init picks the partition column by the name of its catalog type.
 PARTITION_BY_TYPE_NAME_UNTIL = (0, 34, 0)
+#: The `columns:` a SQL Server cell declares after the unit refusal, by the shape of the cell's source table.
 UNIT_REMEDY = {"batch": {"updated_at": "timestamp"}, "stream": {"created_at": "timestamp_tz"}}
 UNIT_REFUSAL = re.compile(
     r"export '([^']+)': an earlier run recorded(?:(?!an earlier run recorded).)*?declare under the export's `columns:` "
@@ -72,14 +73,81 @@ def unit_remedy(returncode: int, stderr: str) -> dict[str, dict[str, str]]:
     return {name: dict(re.findall(r"`([^`:]+): (\w+)`", entries)) for name, entries in UNIT_REFUSAL.findall(stderr)}
 
 
+class Target(SomeEngines):
+    """A warehouse the matrix loads: its database, what `init` is told of it and how it holds a recorded type."""
+
+    password: ClassVar[str] = ""
+    keeps_type_on_overwrite: ClassVar[bool] = False
+    partitions_by_type: ClassVar[bool] = False
+
+    @abc.abstractmethod
+    def make(self, proj: str, db: str, location: str) -> str:
+        """Create `db`; why the warehouse is not there, or ""."""
+
+    @abc.abstractmethod
+    def init_args(self, proj: str, db: str) -> list[str]:
+        """The flags of `init`."""
+
+    @abc.abstractmethod
+    def drop(self, proj: str, db: str) -> None:
+        """Drop `db`."""
+
+
+class ClickHouseTarget(Target):
+    """The stand's ClickHouse; a Full load creates the table anew."""
+
+    engine = "clickhouse"
+    password = CH_PASSWORD
+
+    def make(self, proj: str, db: str, location: str) -> str:
+        """One statement."""
+        return "ClickHouse on :8123 is down" if _ch(f"CREATE DATABASE IF NOT EXISTS {db}") is None else ""
+
+    def init_args(self, proj: str, db: str) -> list[str]:
+        """Its URL, database and user."""
+        return ["--clickhouse-url", CH_URL, "--clickhouse-database", db, "--clickhouse-user", CH_USER]
+
+    def drop(self, proj: str, db: str) -> None:
+        """One statement."""
+        _ch(f"DROP DATABASE IF EXISTS {db}")
+
+
+class BigQueryTarget(Target):
+    """A dataset of the cell's own."""
+
+    engine = "bigquery"
+    keeps_type_on_overwrite = partitions_by_type = True
+
+    def make(self, proj: str, db: str, location: str) -> str:
+        """Through the client."""
+        from . import gcp
+
+        gcp.bq_ensure_dataset(proj, db, location)
+        return ""
+
+    def init_args(self, proj: str, db: str) -> list[str]:
+        """Its project and dataset."""
+        return ["--bigquery-project", proj, "--bigquery-dataset", db]
+
+    def drop(self, proj: str, db: str) -> None:
+        """Through the client."""
+        from . import gcp
+
+        if not os.environ.get("RIVET_UPG_KEEP"):
+            gcp.bq_delete_dataset(proj, db)
+
+
+TARGETS = Target.keys()
+
+
 def unit_recorded(engine: str, version: tuple[int, ...]) -> bool:
     """Whether a state the release `version` wrote holds this engine's columns at the older, microsecond unit."""
-    return engine in UNIT_ENGINES and version < UNIT_SINCE
+    return Source.of(engine).at_microseconds and version < UNIT_SINCE
 
 
 def unit_refusal_owed(engine: str, target: str, load_mode: str, version: tuple[int, ...]) -> bool:
     """Whether this build must refuse an SQL Server export upgraded from `version`: its warehouse table keeps the recorded column type (BigQuery always, ClickHouse past a Full load)."""
-    return unit_recorded(engine, version) and (target == "bigquery" or load_mode != "Full")
+    return unit_recorded(engine, version) and (Target.of(target).keeps_type_on_overwrite or load_mode != "Full")
 
 
 def declare_columns(cfg_path: Path, remedy: dict[str, dict[str, str]]) -> bool:
@@ -112,7 +180,7 @@ def settle_unit(step: Callable[[], Proc], cfg_path: Path, expected: dict[str, st
 
 def partition_refusal_owed(engine: str, target: str, version: tuple[int, ...]) -> bool:
     """Whether the release `version` refuses the BigQuery partition its own init wrote on a bare SQL Server DATETIME2: it lands the column as INT64 nanoseconds, where an older one lands a DATETIME and partitions it."""
-    return engine == "mssql" and target == "bigquery" and UNIT_SINCE <= version <= PARTITION_BY_TYPE_NAME_UNTIL
+    return Source.of(engine).at_microseconds and Target.of(target).partitions_by_type and UNIT_SINCE <= version <= PARTITION_BY_TYPE_NAME_UNTIL
 
 
 def drop_partition(cfg_path: Path) -> bool:
@@ -173,52 +241,108 @@ def _ch(sql: str) -> str | None:
     return ch(sql)
 
 
+class Source(PerEngine):
+    """The source table of a cell: how it is filled, changed and dropped."""
+
+    at_microseconds: ClassVar[bool] = False  # a state before UNIT_SINCE recorded the cursor at the older unit
+
+    def seed(self, url: str, table: str) -> bool:
+        """Ids 1..ROWS with a cursor column."""
+        from .upgrade import ROWS, _seed as seed_sql
+
+        return seed_sql(self.engine, url, table, ROWS, with_cursor=True)
+
+    def change(self, url: str, table: str, append_only: bool) -> bool:
+        """300 new ids and (unless the family reads past its last key only) 50 changed values, each with a newer cursor."""
+        from .upgrade import ROWS, _mutate
+
+        if not append_only:
+            return _mutate(self.engine, url, table)
+        tmp = f"{table}_add"
+        cols = "id, v, updated_at"
+        from .upgrade import _seed as seed_sql
+
+        ok = seed_sql(self.engine, url, tmp, ROWS + 300, with_cursor=True)
+        ok = ok and _sql(self.engine, url, f"INSERT INTO {table} ({cols}) SELECT {cols} FROM {tmp} WHERE id > {ROWS}").ok
+        self.drop(url, tmp)
+        return ok
+
+    def drop(self, url: str, table: str) -> None:
+        """Drop the table."""
+        _sql(self.engine, url, f"DROP TABLE IF EXISTS {table};")
+
+
+class PostgresSource(Source):
+    """The common SQL source."""
+
+    engine = "postgres"
+
+
+class MysqlSource(Source):
+    """The common SQL source."""
+
+    engine = "mysql"
+
+
+class MssqlSource(Source):
+    """Its DATETIME2 was recorded at microseconds."""
+
+    engine = "mssql"
+    at_microseconds = True
+
+
+class OracleSource(Source):
+    """The common SQL source."""
+
+    engine = "oracle"
+
+    def drop(self, url: str, table: str) -> None:
+        """Past the recycle bin."""
+        _sql(self.engine, url, f"DROP TABLE {Engine.of(self.engine).stored(table)} PURGE")
+
+
+class MongoSource(Source):
+    """A collection."""
+
+    engine = "mongo"
+
+    def seed(self, url: str, table: str) -> bool:
+        """The same ids as documents."""
+        from .upgrade import ROWS
+
+        return _sql(self.engine, url, (
+            f"db.{table}.drop(); db.{table}.insertMany(Array.from({{length: {ROWS}}}, (_, i) => "
+            f"({{_id: i + 1, v: i + 1, updated_at: new Date(Date.UTC(2026, 0, 1) + (i + 1) * 1000)}})))")).ok
+
+    def change(self, url: str, table: str, append_only: bool) -> bool:
+        """The same changes as documents."""
+        from .upgrade import ROWS
+
+        js = (f"db.{table}.insertMany(Array.from({{length: 300}}, (_, i) => ({{_id: {ROWS} + i + 1, v: {ROWS} + i + 1, "
+              f"updated_at: new Date(Date.UTC(2026, 5, 1) + i * 1000)}})));")
+        if not append_only:
+            js += (f" db.{table}.updateMany({{_id: {{$lte: 50}}}}, [{{$set: {{v: {{$multiply: ['$v', -1]}}, "
+                   "updated_at: new Date(Date.UTC(2026, 6, 1))}}]);")
+        return _sql(self.engine, url, js).ok
+
+    def drop(self, url: str, table: str) -> None:
+        """Drop the collection."""
+        _sql(self.engine, url, f"db.{table}.drop()")
+
+
 def _seed(engine: str, url: str, table: str) -> bool:
     """The family's source table: ids 1..ROWS with a cursor column."""
-    from .cdc import _mongosh
-    from .upgrade import ROWS, _seed as seed_sql
-
-    if engine != "mongo":
-        return seed_sql(engine, url, table, ROWS, with_cursor=True)
-    js = (f"db.{table}.drop(); db.{table}.insertMany(Array.from({{length: {ROWS}}}, (_, i) => "
-          f"({{_id: i + 1, v: i + 1, updated_at: new Date(Date.UTC(2026, 0, 1) + (i + 1) * 1000)}})))")
-    return _mongosh(url, js).ok
+    return Source.of(engine).seed(url, table)
 
 
 def _change(engine: str, url: str, table: str, append_only: bool) -> bool:
     """300 new ids and (unless the family reads past its last key only) 50 changed values, each with a newer cursor."""
-    from .cdc import _mongosh
-    from .upgrade import ROWS, _mutate
-
-    if engine != "mongo" and not append_only:
-        return _mutate(engine, url, table)
-    if engine != "mongo":
-        from .upgrade import _seed as seed_sql
-
-        tmp = f"{table}_add"
-        cols = "id, v, updated_at"
-        ok = seed_sql(engine, url, tmp, ROWS + 300, with_cursor=True)
-        ok = ok and _sql(engine, url, f"INSERT INTO {table} ({cols}) SELECT {cols} FROM {tmp} WHERE id > {ROWS}").ok
-        _drop(engine, url, tmp)
-        return ok
-    js = (f"db.{table}.insertMany(Array.from({{length: 300}}, (_, i) => ({{_id: {ROWS} + i + 1, v: {ROWS} + i + 1, "
-          f"updated_at: new Date(Date.UTC(2026, 5, 1) + i * 1000)}})));")
-    if not append_only:
-        js += (f" db.{table}.updateMany({{_id: {{$lte: 50}}}}, [{{$set: {{v: {{$multiply: ['$v', -1]}}, "
-               "updated_at: new Date(Date.UTC(2026, 6, 1))}}]);")
-    return _mongosh(url, js).ok
+    return Source.of(engine).change(url, table, append_only)
 
 
 def _drop(engine: str, url: str, table: str) -> None:
     """Drop the source table."""
-    from .cdc import _mongosh
-
-    if engine == "mongo":
-        _mongosh(url, f"db.{table}.drop()")
-    elif engine == "oracle":
-        _sql(engine, url, f"DROP TABLE {table.upper()} PURGE")
-    else:
-        _sql(engine, url, f"DROP TABLE IF EXISTS {table};")
+    Source.of(engine).drop(url, table)
 
 
 def opt_in(cfg_text: str, line: str) -> str | None:
@@ -278,19 +402,15 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
     d.mkdir(parents=True)
     env = {"RIVET_UPG_URL": url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "",
            "CLICKHOUSE_PASSWORD": CH_PASSWORD}
-    db = bq_tmp(f"upgm_{tag}")
+    db, warehouse = bq_tmp(f"upgm_{tag}"), Target.of(target)
     try:
         if not _seed(engine, url, table):
             return led.failed(engine, "-", scen, store, f"{name}: seed failed", "seed")
-        if target == "clickhouse":
-            if _ch(f"CREATE DATABASE IF NOT EXISTS {db}") is None:
-                return led.skipped(engine, "-", scen, store, f"{name}: ClickHouse on :8123 is down", "no clickhouse", cause=SkipCause.ENV)
-            wh = ["--clickhouse-url", CH_URL, "--clickhouse-database", db, "--clickhouse-user", CH_USER]
-        else:
-            gcp.bq_ensure_dataset(proj, db, location)
-            wh = ["--bigquery-project", proj, "--bigquery-dataset", db]
+        down = warehouse.make(proj, db, location)
+        if down:
+            return led.skipped(engine, "-", scen, store, f"{name}: {down}", f"no {target}", cause=SkipCause.ENV)
         init = run([str(prev), "init", "--source-env", "RIVET_UPG_URL", "--table", table, "--mode",
-                    mode.lower(), "--gcs-bucket", bucket, *wh,
+                    mode.lower(), "--gcs-bucket", bucket, *warehouse.init_args(proj, db),
                     "-o", "c.yaml"], env=env, cwd=d)
         if not init.ok and not any(re.search(p, init.why) for p in INIT_REFUSES):
             return led.failed(engine, "-", scen, store, f"{name}: the previous release's init failed in a shape "
@@ -339,7 +459,7 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
         spec = {"engine": engine, "url": url, "database": url.rsplit("/", 1)[-1].split("?")[0],
                 "table": export.get("table"), "query": export.get("query"), "mode": "batch", "key": [KEY[engine]], "overrides": declared,
                 "cursor_expr": None, "state": str(d / ".rivet_state.db"), "load": cfg["load"],
-                "password": CH_PASSWORD if target == "clickhouse" else "", "export": export["name"],
+                "password": warehouse.password, "export": export["name"],
                 "verb": "load", "delta": load_mode == "Incremental", "snapshot": False, "capture_instance": None,
                 "released_by": [str(prev)]}
         try:
@@ -354,10 +474,7 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
         {"fail": led.failed, "pass": led.passed}[status](engine, "-", scen, store, f"{name}: {detail}", status)
     finally:
         _drop(engine, url, table)
-        if target == "clickhouse":
-            _ch(f"DROP DATABASE IF EXISTS {db}")
-        elif not os.environ.get("RIVET_UPG_KEEP"):
-            gcp.bq_delete_dataset(proj, db)
+        warehouse.drop(proj, db)
         gcp.gcs_delete_prefix(bucket, f"exports/{table}/")
         shutil.rmtree(d, ignore_errors=True)
 

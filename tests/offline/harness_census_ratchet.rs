@@ -114,7 +114,7 @@ const HAND_CELL_CEILING: u64 = 0; // ratchet-pin: harness-hand-cells (review 202
 // 1268 -> 1192 (2026-12-31): 19 rows of the scenario registry (key types, composite keys, non-ASCII queries, planner, split and resume) call one body through generated cells.
 // 1192 -> 1184 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 1184 -> 1183 (2027-01-01): dev/cdc-oracle asks a class per engine.
-const ENGINE_NAMED_FN_CEILING: u64 = 1183; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+const ENGINE_NAMED_FN_CEILING: u64 = 1179; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

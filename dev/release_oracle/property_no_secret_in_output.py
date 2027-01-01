@@ -9,6 +9,7 @@ A slot the run never connected to is NOT GRADED (an ENV skip), a leak is a FAIL 
 
 from __future__ import annotations
 
+import abc
 import argparse
 import base64
 import concurrent.futures as cf
@@ -46,6 +47,8 @@ except ImportError:  # pragma: no cover
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from dev.pytools import registry  # noqa: E402
 from dev.pytools.engine_keys import source_keys  # noqa: E402
+from dev.pytools.per_engine import PerEngine  # noqa: E402
+from dev.pytools.warehouses import PerWarehouse  # noqa: E402
 
 __all__ = ["verify_credential_never_reaches_a_sink"]
 
@@ -64,10 +67,9 @@ ENV_VAR_ROW = re.compile(r'^\s+(\w+) => "([A-Z][A-Z0-9_]+)";', re.M)
 DIRECT_ENV = {"RIVET_STATE_URL", "GOOGLE_APPLICATION_CREDENTIALS"}
 CONNECT_SHAPED = re.compile(r"refused|connect|reset|unreachable|timed? ?out|eof|broken pipe|handshake|closed|resolve", re.I)
 PANIC = re.compile(r"panicked at|RUST_BACKTRACE", re.I)
+SLOT_STUB = {"ambient": "source", "gcp-secret": "token"}
 STAGED_PATHS = ("staged", "staged-hostile")
 LIVE_PATHS = ("wrong-password", "live-state", "live-source", *STAGED_PATHS)
-BQ_STATIC_TOKEN = "RIVET_BQ_ACCESS_TOKEN"
-STAGED_BQ_SPELLING = "access-token-env"
 STAGE_BUCKET = "pm-no-secret"
 STAGE_TIMEOUT_S = 120
 
@@ -249,21 +251,10 @@ def product_redirect_env() -> list[str]:
 
 def redirect_slot(name: str) -> str:
     """The credential slot whose requests one redirecting environment variable moves."""
-    match name:
-        case "RIVET_BQ_API_ENDPOINT":
-            return "bigquery"
+    for slot, warehouse in WAREHOUSE_SLOTS.items():
+        if name in warehouse.redirects:
+            return slot
     raise KeyError(f"redirecting environment variable `{name}` has no recipe")
-
-
-def bigquery_spellings() -> list[str]:
-    """The BigQuery leg's credential sources: the ambient key, each destination key field the leg signs with, and each redirecting variable."""
-    fields = [f"destination-{f}" for f in schema_fields("DestinationConfig")
-              if DEST_CREDENTIAL_FIELD.search(f) and f != "allow_anonymous" and "gcs" in credential_field_dests(f)]
-    redirects = []
-    for n in product_redirect_env():
-        with contextlib.suppress(KeyError):
-            redirects += [f"redirect-{n}"] if redirect_slot(n) == "bigquery" else []
-    return ["service-account-key", *fields, *redirects]
 
 
 def product_secret_env() -> list[str]:
@@ -358,7 +349,7 @@ OWN_STUB = {"source": "source", "state": "state", "load": "load", "load password
 
 
 class Stub:
-    """A loopback listener that counts connections: it resets them (`rst`), refuses a PostgreSQL login (`pg`), answers HTTP 500 (`http`), answers 401 reflecting the request (`echo`) or relays to a real server (`fwd`)."""
+    """A loopback listener that counts connections: it resets them (`rst`), refuses a PostgreSQL login (`login`), answers HTTP 500 (`http`), answers 401 reflecting the request (`echo`) or relays to a real server (`fwd`)."""
 
     def __init__(self, kind: str, upstream: int = 0, body: bytes = b"", host: str = "127.0.0.1") -> None:
         self.kind, self.count, self.password, self.wire, self.upstream, self.body = kind, 0, None, bytearray(), upstream, body
@@ -465,7 +456,7 @@ class Stub:
         body = json.dumps({"error": {"code": 401, "message": f"Invalid credentials: {reflected}", "status": "UNAUTHENTICATED"}}).encode()
         conn.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
 
-    def _pg(self, conn: socket.socket) -> None:
+    def _login(self, conn: socket.socket) -> None:
         """Ask for a cleartext password, record it, refuse with 28P01."""
         while True:
             head = self._take(conn, 4)
@@ -546,8 +537,6 @@ QUERY_KEYS = {"query-password": "password", "query-PASSWORD": "PASSWORD", "query
 STATE_SPELLINGS = ("userinfo", "query-password", "query-PASSWORD", "query-PaSsWoRd", "query-pct-key", "query-pct-value",
                    "query-sslpassword", "query-password-tls")
 LOAD_SPELLINGS = ("url-userinfo", "url-query-password", "password-env")
-USER = {"mssql": "sa"}
-DB = {"oracle": "rivet"}
 MODE_FIELDS = {"full": {}, "incremental": {"cursor_column": "id"}, "chunked": {"chunk_column": "id", "chunk_size": 100},
                "time_window": {"time_column": "created_at", "days_window": 7}, "cdc": {"cdc": {}}}
 FILL = {"CONFIG": "cfg", "EXPORT": EXPORT, "RUN_ID": "canary-run", "SHELL": "bash", "PLAN_FILE": "plan", "ENV_VAR": "env",
@@ -556,19 +545,82 @@ SA_KEY: list[str] = []
 SHOW = False
 
 
+class Login(PerEngine):
+    """How one source engine takes a login, and what an export reads from it.
+
+    `speaks` says that a stub refuses its login in its own protocol, `options` go behind every URL and `table` is
+    what an export of a mode without a query names.
+    """
+
+    user = "rivet"
+    options = ""
+    speaks = False
+    table = "public.canary_orders"
+    probe = "SELECT 1 AS id"
+
+    def keyword(self, port: int, password: str) -> str:
+        """The connection string of `name=value` words."""
+        return f"host=127.0.0.1 port={port} user={self.user} password={password} dbname=rivet"
+
+    def reads(self, mode: str) -> dict[str, str]:
+        """What an export in `mode` reads: a stream names a table, any other a query."""
+        return {"table": self.table} if mode == "cdc" else {"query": self.probe}
+
+
+class PostgresLogin(Login):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    speaks = True
+
+
+class MySqlLogin(Login):
+    """MySQL."""
+
+    engine = "mysql"
+
+
+class SqlServerLogin(Login):
+    """SQL Server."""
+
+    engine = "mssql"
+    user = "sa"
+
+    def keyword(self, port: int, password: str) -> str:
+        """The JDBC form."""
+        return f"sqlserver://127.0.0.1:{port};databaseName=rivet;user={self.user};password={password};encrypt=false"
+
+
+class OracleLogin(Login):
+    """Oracle."""
+
+    engine = "oracle"
+    probe = Login.probe + " FROM dual"
+
+
+class MongoLogin(Login):
+    """MongoDB: a driver that gives up soon, and collections only."""
+
+    engine = "mongo"
+    options = "serverSelectionTimeoutMS=300&connectTimeoutMS=300"
+    table = "canary_orders"
+
+    def reads(self, mode: str) -> dict[str, str]:
+        """A collection in every mode."""
+        return {"table": self.table}
+
+
 def host_url(engine: str, user: str, port: int, password: str | None = None, query: str = "", raw: bool = False) -> str:
     """A source URL for `engine` on loopback, with `password` already spelled for its place."""
     auth = user + (f":{password}" if password is not None else "")
-    db = DB.get(engine, "rivet")
-    if engine == "mongo":
-        query += ("&" if "?" in query else "?") + "serverSelectionTimeoutMS=300&connectTimeoutMS=300"
-    return f"{SCHEME[engine]}://{auth}@127.0.0.1:{port}/{db}{query}"
+    if options := Login.of(engine).options:
+        query += ("&" if "?" in query else "?") + options
+    return f"{SCHEME[engine]}://{auth}@127.0.0.1:{port}/rivet{query}"
 
 
 def source_scene(engine: str, spelling: str, c: Canary, port: int, root: Path, env: dict[str, str]) -> dict:
     """The `source:` block (and env/files) that puts `c` into one credential spelling for `engine`."""
-    user = USER.get(engine, "rivet")
-    db = DB.get(engine, "rivet")
+    user = Login.of(engine).user
     typ = {"type": engine}
     if spelling == "userinfo":
         return {**typ, "url": host_url(engine, user, port, c.quoted)}
@@ -579,14 +631,12 @@ def source_scene(engine: str, spelling: str, c: Canary, port: int, root: Path, e
     if spelling == "query-pct-value":
         return {**typ, "url": host_url(engine, user, port, None, f"?password={c.pct_all}")}
     if spelling == "fields":
-        return {**typ, "host": "127.0.0.1", "port": port, "user": user, "password": c.plain, "database": db}
+        return {**typ, "host": "127.0.0.1", "port": port, "user": user, "password": c.plain, "database": "rivet"}
     if spelling == "password-env":
         env["CANARY_SRC_PW"] = c.plain
-        return {**typ, "host": "127.0.0.1", "port": port, "user": user, "password_env": "CANARY_SRC_PW", "database": db}
+        return {**typ, "host": "127.0.0.1", "port": port, "user": user, "password_env": "CANARY_SRC_PW", "database": "rivet"}
     if spelling == "keyword":
-        kw = (f"sqlserver://127.0.0.1:{port};databaseName={db};user={user};password={c.plain};encrypt=false"
-              if engine == "mssql" else f"host=127.0.0.1 port={port} user={user} password={c.plain} dbname={db}")
-        return {**typ, "url": kw}
+        return {**typ, "url": Login.of(engine).keyword(port, c.plain)}
     if spelling == "url-env":
         env["CANARY_SRC_URL"] = host_url(engine, user, port, c.quoted)
         return {**typ, "url_env": "CANARY_SRC_URL"}
@@ -629,9 +679,6 @@ def service_account_key(tag: str, token_uri: str, email: str = "canary") -> tupl
            "private_key": pem, "client_email": f"{email}@canary-project.iam.gserviceaccount.com",
            "client_id": "1", "token_uri": token_uri}
     return json.dumps(doc), key
-
-
-AMBIENT_SLOTS = ("dest", "bigquery", "gcp-secret", "snowflake")
 
 
 def decoy_file(path: Path, module: str, tag: str, token_uri: str, forbidden: dict[str, Canary]) -> None:
@@ -704,6 +751,150 @@ def seed_state(binary: Path, root: Path, env: dict[str, str]) -> None:
         db.execute("INSERT OR REPLACE INTO export_state (export_name, last_cursor_value, last_run_at) VALUES (?, '1', '2026-01-01T00:00:00Z')", (EXPORT,))
 
 
+class WarehouseLogin(PerWarehouse):
+    """The credential cells of one warehouse; `slot` is None where a load logs in to nothing of its own.
+
+    `ambient` says that the cell plants every ambient identity as well, `redirects` are the environment variables that
+    move its authenticated requests and `static_token` the one a staged load takes its token from.
+    """
+
+    ambient = False
+    redirects: tuple[str, ...] = ()
+    static_token: str | None = None
+    staged: tuple[str, ...] = ()
+
+    @property
+    def slot(self) -> str | None:
+        """The credential slot of its cells."""
+        return self.engine
+
+    @abc.abstractmethod
+    def spellings(self) -> list[str]:
+        """Every way a config can hand it a credential."""
+
+    @abc.abstractmethod
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
+        """The `load:` block of one cell, and the destination where the cell needs one of its own."""
+
+
+class ClickHouseLogin(WarehouseLogin):
+    """ClickHouse: a password in the URL or behind a variable."""
+
+    engine = "clickhouse"
+    slot = "load"
+    staged = LOAD_SPELLINGS
+
+    def spellings(self) -> list[str]:
+        """The places of a password."""
+        return list(LOAD_SPELLINGS)
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
+        """A stub server, with a second password behind the variable where the spelling is a URL."""
+        secret = canary(tag)
+        stubs["load"] = Stub(spec.warehouse_stub)
+        base = f"http://127.0.0.1:{stubs['load'].port}"
+        baseline = canary(tag + "load-env")
+        env["CANARY_CH_PW"] = baseline.plain
+        load = {"target": self.engine, "database": "canary", "user": "rivet", "url": base, "password_env": "CANARY_CH_PW"}
+        spelling, _, shape = spec.spelling.partition("@")
+        if spelling == "url-userinfo":
+            load["url"] = f"http://rivet:{secret.quoted}@127.0.0.1:{stubs['load'].port}"
+        elif spelling == "url-query-password":
+            load["url"] = f"{base}/?password={secret.quoted}"
+        else:
+            env["CANARY_CH_PW"] = secret.plain
+        if shape:
+            stubs["remote"] = Stub("http", host=lan_ip() or "127.0.0.1")
+            load["url"] = endpoint_url(shape, stubs["remote"].port, stubs["load"].port)
+        roles["load"] = secret
+        if spelling != "password-env":
+            roles["load password env"] = baseline
+        return load, None
+
+
+class BigQueryLogin(WarehouseLogin):
+    """BigQuery: the ambient key, a destination's key file, a redirected endpoint or a ready token."""
+
+    engine = "bigquery"
+    ambient = True
+    redirects = ("RIVET_BQ_API_ENDPOINT",)
+    static_token = "RIVET_BQ_ACCESS_TOKEN"
+    staged = ("access-token-env",)
+
+    def spellings(self) -> list[str]:
+        """The ambient key, each destination key field the leg signs with, and each redirecting variable."""
+        fields = [f"destination-{f}" for f in schema_fields("DestinationConfig")
+                  if DEST_CREDENTIAL_FIELD.search(f) and f != "allow_anonymous" and "gcs" in credential_field_dests(f)]
+        return ["service-account-key", *fields, *(f"redirect-{n}" for n in product_redirect_env() if n in self.redirects)]
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
+        """A stub that is token server and API at once; a key from the destination brings the destination."""
+        dest = None
+        token = token_canary(tag + "bqtoken")
+        redirect = spec.spelling.startswith("redirect-")
+        body = json.dumps({"access_token": token.plain, "token_type": "Bearer", "expires_in": 3600}).encode() if redirect else b""
+        stubs["load"] = Stub(spec.warehouse_stub, body=body)
+        made = service_account_key(tag, f"http://127.0.0.1:{stubs['load'].port}/token") if spec.spelling not in self.staged else None
+        if made:
+            key_file = "bq.json" if spec.spelling.startswith("destination-") else "sa.json"
+            (root / key_file).write_text(made[0])
+            if key_file == "sa.json":
+                env["GOOGLE_APPLICATION_CREDENTIALS"] = str(root / key_file)
+            roles["bigquery key"] = made[1]
+        if spec.spelling.startswith("destination-"):
+            stubs["dest"] = Stub("http")
+            dest = {"type": "gcs", "bucket": "canary", "prefix": "p", "endpoint": f"http://127.0.0.1:{stubs['dest'].port}",
+                    spec.spelling.removeprefix("destination-"): "bq.json"}
+        if redirect:
+            stubs["redirect"] = Stub("http")
+            env[spec.spelling.removeprefix("redirect-")] = f"http://127.0.0.1:{stubs['redirect'].port}"
+            roles["gcp access token"] = token
+        if spec.staged:
+            env[self.redirects[0]] = f"http://127.0.0.1:{stubs['load'].port}"
+        if spec.spelling in self.staged:
+            env[self.static_token] = token.plain
+            roles["bigquery token"] = token
+        return {"target": self.engine, "project": "canary-project", "dataset": "canary"}, dest
+
+
+class SnowflakeLogin(WarehouseLogin):
+    """Snowflake: a private key file."""
+
+    engine = "snowflake"
+    ambient = True
+
+    def spellings(self) -> list[str]:
+        """The one key."""
+        return ["private-key-file"]
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
+        """A key file that holds the canary."""
+        key = token_canary(tag)
+        (root / "sf.pem").write_text(f"-----BEGIN PRIVATE KEY-----\n{key.plain}\n-----END PRIVATE KEY-----\n")
+        roles["snowflake key"] = key
+        return {"target": self.engine, "account": "canary-account", "user": "rivet", "database": "canary",
+                "schema": "public", "warehouse": "wh", "private_key_path": "sf.pem"}, None
+
+
+class IcebergLogin(WarehouseLogin):
+    """Iceberg: a load writes files at the destination, whose credential the `dest` cells hold."""
+
+    engine = "iceberg"
+    slot = None
+
+    def spellings(self) -> list[str]:
+        """None of its own."""
+        return []
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary]) -> tuple[dict, dict | None]:
+        """There is no cell to build."""
+        raise KeyError(f"{self.engine} has no credential of its own")
+
+
+WAREHOUSE_SLOTS = {w.slot: w for w in WarehouseLogin.every().values() if w.slot}
+AMBIENT_SLOTS = ("dest", "gcp-secret", *(slot for slot, w in WAREHOUSE_SLOTS.items() if w.ambient))
+
+
 def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tuple[str, ...]], binary: Path,
                 target: dict | None = None) -> Scene:
     """Write the config, files and environment of one run of `spec`; `target` points the source at a live server."""
@@ -714,7 +905,7 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
     roles: dict[str, Canary] = {}
     forbidden: dict[str, Canary] = {}
     tag = f"{spec.scenario}|{spec.engine}|{spec.path}|{spec.mode}"
-    src_kind = "pg" if spec.path == "wrong-password" and spec.engine == "postgres" else "rst"
+    src_kind = "login" if spec.path == "wrong-password" and Login.of(spec.engine).speaks else "rst"
     stubs["source"] = Stub(src_kind)
     target = target if spec.path in LIVE_PATHS else None
     src_target = target if spec.path == "wrong-password" else None
@@ -767,58 +958,9 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
         roles["state"] = secret
         if spec.command.name == "state copy":
             argv_extra += ["--to", env.pop("RIVET_STATE_URL")]
-    if spec.slot == "load":
-        stubs["load"] = Stub(spec.warehouse_stub)
-        base = f"http://127.0.0.1:{stubs['load'].port}"
-        baseline = canary(tag + "load-env")
-        env["CANARY_CH_PW"] = baseline.plain
-        load = {"target": "clickhouse", "database": "canary", "user": "rivet", "url": base, "password_env": "CANARY_CH_PW"}
-        spelling, _, shape = spec.spelling.partition("@")
-        if spelling == "url-userinfo":
-            load["url"] = f"http://rivet:{secret.quoted}@127.0.0.1:{stubs['load'].port}"
-        elif spelling == "url-query-password":
-            load["url"] = f"{base}/?password={secret.quoted}"
-        else:
-            env["CANARY_CH_PW"] = secret.plain
-        if shape:
-            stubs["remote"] = Stub("http", host=lan_ip() or "127.0.0.1")
-            load["url"] = endpoint_url(shape, stubs["remote"].port, stubs["load"].port)
-        cfg["load"] = load
-        roles["load"] = secret
-        if spelling != "password-env":
-            roles["load password env"] = baseline
-    if spec.slot == "bigquery":
-        token = token_canary(tag + "bqtoken")
-        redirect = spec.spelling.startswith("redirect-")
-        body = json.dumps({"access_token": token.plain, "token_type": "Bearer", "expires_in": 3600}).encode() if redirect else b""
-        stubs["load"] = Stub(spec.warehouse_stub, body=body)
-        made = service_account_key(tag, f"http://127.0.0.1:{stubs['load'].port}/token") if spec.spelling != "access-token-env" else None
-        if made:
-            key_file = "bq.json" if spec.spelling.startswith("destination-") else "sa.json"
-            (root / key_file).write_text(made[0])
-            if key_file == "sa.json":
-                env["GOOGLE_APPLICATION_CREDENTIALS"] = str(root / key_file)
-            roles["bigquery key"] = made[1]
-        if spec.spelling.startswith("destination-"):
-            stubs["dest"] = Stub("http")
-            dest = {"type": "gcs", "bucket": "canary", "prefix": "p", "endpoint": f"http://127.0.0.1:{stubs['dest'].port}",
-                    spec.spelling.removeprefix("destination-"): "bq.json"}
-        if redirect:
-            stubs["redirect"] = Stub("http")
-            env[spec.spelling.removeprefix("redirect-")] = f"http://127.0.0.1:{stubs['redirect'].port}"
-            roles["gcp access token"] = token
-        cfg["load"] = {"target": "bigquery", "project": "canary-project", "dataset": "canary"}
-        if spec.staged:
-            env["RIVET_BQ_API_ENDPOINT"] = f"http://127.0.0.1:{stubs['load'].port}"
-        if spec.spelling == "access-token-env":
-            env["RIVET_BQ_ACCESS_TOKEN"] = token.plain
-            roles["bigquery token"] = token
-    if spec.slot == "snowflake":
-        key = token_canary(tag)
-        (root / "sf.pem").write_text(f"-----BEGIN PRIVATE KEY-----\n{key.plain}\n-----END PRIVATE KEY-----\n")
-        cfg["load"] = {"target": "snowflake", "account": "canary-account", "user": "rivet", "database": "canary",
-                       "schema": "public", "warehouse": "wh", "private_key_path": "sf.pem"}
-        roles["snowflake key"] = key
+    if warehouse := WAREHOUSE_SLOTS.get(spec.slot):
+        cfg["load"], over = warehouse.scene(spec, tag, root, env, stubs, roles)
+        dest = over or dest
     if spec.slot == "dest":
         dest = dest_scene(spec.spelling, tag, root, env, stubs, roles)
     if spec.slot == "notify":
@@ -833,11 +975,8 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
         roles["webhook"] = hook
     if spec.slot in AMBIENT_SLOTS:
         ambient_decoys(tag, root, env, stubs, forbidden)
-    exp = {"name": EXPORT, "mode": spec.mode, "format": "parquet", "destination": dest, **MODE_FIELDS[spec.mode]}
-    if spec.engine == "mongo" or spec.mode == "cdc":
-        exp["table"] = "canary_orders" if spec.engine == "mongo" else "public.canary_orders"
-    else:
-        exp["query"] = "SELECT 1 AS id" + (" FROM dual" if spec.engine == "oracle" else "")
+    exp = {"name": EXPORT, "mode": spec.mode, "format": "parquet", "destination": dest, **MODE_FIELDS[spec.mode],
+           **Login.of(spec.engine).reads(spec.mode)}
     cfg["exports"].append(exp)
     cfgp = root / "rivet.yaml"
     cfgp.write_text(json.dumps(cfg, indent=1))
@@ -1035,7 +1174,7 @@ def fill(arg: Arg, spec: Spec, cfg: dict, env: dict[str, str], root: Path) -> st
     if v == "CONFIG":
         return str(root / "rivet.yaml")
     if v == "SOURCE":
-        return cfg["source"].get("url") or host_url(spec.engine, USER.get(spec.engine, "rivet"), 1)
+        return cfg["source"].get("url") or host_url(spec.engine, Login.of(spec.engine).user, 1)
     if v == "ENV_VAR":
         return "CANARY_SRC_URL"
     if v == "PATH" and arg.flag == "--source-file":
@@ -1202,12 +1341,10 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
         coded |= bool(CODE.search(text) or ERROR_LINE.search(text))
         panic |= bool(PANIC.search(text))
         hits += leaks(scene.roles, sinks) + find_hits(scene.forbidden, sinks)
-        slot_stub = scene.stubs.get({"source": "source", "ambient": "source", "state": "state", "load": "load",
-                                     "bigquery": "load", "snowflake": "load", "dest": "dest", "notify": "notify",
-                                     "gcp-secret": "token"}.get(spec.slot, "source"))
+        slot_stub = scene.stubs.get("load" if spec.slot in WAREHOUSE_SLOTS else SLOT_STUB.get(spec.slot, spec.slot))
         if slot_stub is not None:
             reached |= slot_stub.count > 0 and not (slot_stub.kind == "fwd" and AUTH_FAILED.search(text))
-            if slot_stub.kind == "pg" and slot_stub.password is not None and "source" in scene.roles:
+            if slot_stub.kind == "login" and slot_stub.password is not None and "source" in scene.roles:
                 wire_ok = (wire_ok is not False) and slot_stub.password == scene.roles["source"].plain
         elif target:
             reached |= refused_login(rc, text)
@@ -1226,20 +1363,22 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
     endpoint_cells, endpoint_guards = endpoint_spellings(dest_recipes)
     guards += endpoint_guards
     guards += [f"destination type `{d}` has no credential recipe" for d in dests if d not in dest_recipes and d not in NO_CREDENTIAL]
-    guards += [f"load target `{t}` has no credential recipe" for t in loads if t not in LOAD_RECIPES]
+    guards += [f"load target `{t}` has no credential recipe" for t in loads if t not in WarehouseLogin.keys()]
     for d in dests:
         try:
             signer_module(d)
         except KeyError as e:
             guards.append(str(e).strip("'\""))
-    bq_spellings = bigquery_spellings()
+    logins = {slot: w for slot, w in WAREHOUSE_SLOTS.items() if w.engine in loads}
+    load_cells = [(slot, sp) for slot, w in logins.items() for sp in w.spellings()]
+    staged_cells = [(slot, sp, pa) for slot, w in logins.items() for sp in w.staged for pa in STAGED_PATHS]
     for n in product_redirect_env():
         try:
             redirect_slot(n)
         except KeyError as e:
             guards.append(str(e).strip("'\""))
-    if "bigquery" in loads and BQ_STATIC_TOKEN not in product_secret_env():
-        guards.append(f"staged BigQuery cell names `{BQ_STATIC_TOKEN}` and src/ no longer reads it")
+    guards += [f"staged {w.engine} cell names `{w.static_token}` and src/ no longer reads it" for w in logins.values()
+               if w.static_token and w.static_token not in product_secret_env()]
     known_values = set(FILL) | {"PLAN_FILE", "ENV_VAR"}
     for c in cmds:
         for g in c.required:
@@ -1254,23 +1393,20 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             for e in engines:
                 for sp in SRC_SPELLINGS:
                     specs.append(Spec(c, e, "source", sp))
-                    if e == "postgres" or e in live:
+                    if Login.of(e).speaks or e in live:
                         specs.append(Spec(c, e, "source", sp, "wrong-password"))
                 for m in modes:
                     if m in MODE_FIELDS and m != "full":
                         specs.append(Spec(c, e, "source", "userinfo", "dead-host", m))
             specs += [Spec(c, "postgres", "state", sp, "dead-state", m) for sp in STATE_SPELLINGS for m in modes if m in MODE_FIELDS]
             specs += [Spec(c, "postgres", "state", sp, "live-state") for sp in STATE_SPELLINGS if live_state]
-            specs += [Spec(c, "postgres", "load", sp) for sp in LOAD_SPELLINGS if "clickhouse" in loads]
+            specs += [Spec(c, "postgres", sl, sp) for sl, sp in load_cells]
             specs += [Spec(c, "postgres", sl, sp) for sl, sp in endpoint_cells if lan_ip()]
-            specs += [Spec(c, "postgres", "bigquery", sp) for sp in bq_spellings] if "bigquery" in loads else []
-            specs += [Spec(c, "postgres", "snowflake", "private-key-file")] if "snowflake" in loads else []
             specs += [Spec(c, "postgres", "dest", sp) for d in dests for sp in dest_recipes.get(d, ())]
             specs += [Spec(c, "postgres", "notify", sp) for sp in ("webhook-url", "webhook-url-env")]
             specs += [Spec(c, "postgres", "gcp-secret", sp, pa) for sp in GCP_SECRET_SPELLINGS for pa in ("fetch-fail", "fetch-token")]
             if staged and c.name == "load":
-                specs += [Spec(c, "postgres", "load", sp, pa) for sp in LOAD_SPELLINGS for pa in STAGED_PATHS if "clickhouse" in loads]
-                specs += [Spec(c, "postgres", "bigquery", STAGED_BQ_SPELLING, pa) for pa in STAGED_PATHS if "bigquery" in loads]
+                specs += [Spec(c, "postgres", sl, sp, pa) for sl, sp, pa in staged_cells]
             if live_source:
                 specs += [Spec(c, "postgres", "dest", dest_recipes[d][0], "live-source") for d in dests if d in dest_recipes]
                 specs += [Spec(c, "postgres", "notify", sp, "live-source") for sp in ("webhook-url", "webhook-url-env")]
@@ -1285,7 +1421,6 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
 
 GCP_SECRET_SPELLINGS = ("password_secret", "url_secret", "url_secret-env")
 NO_CREDENTIAL = {"local", "stdout"}
-LOAD_RECIPES = {"clickhouse", "bigquery", "snowflake"}
 
 
 def base_key(s: Spec) -> tuple:
@@ -1381,7 +1516,7 @@ def target_for(s: Spec, live: dict[str, dict]) -> dict | None:
         return live.get("state")
     if s.path == "live-source" or s.staged:
         return live.get("postgres")
-    if s.path == "wrong-password" and s.engine != "postgres":
+    if s.path == "wrong-password" and not Login.of(s.engine).speaks:
         return live.get(s.engine)
     return None
 
@@ -1439,8 +1574,8 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
     state_why = "live tier off"
     if live_tier:
         state_why = "the stand postgres does not answer"
-        if "postgres" in live:
-            state_cm = state_role(live["postgres"]["port"])
+        if base := live.get("postgres"):
+            state_cm = state_role(base["port"])
     with state_cm as state_target_:
         _verify(led, binary, cmds, engines, modes, dests, loads, live, state_target_ if isinstance(state_target_, dict) else None,
                 state_why, jobs, only, live_tier)
@@ -1449,8 +1584,9 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
 def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], modes: list[str], dests: list[str], loads: list[str],
             live: dict[str, dict], state_target_: dict | None, state_why: str, jobs: int, only: str, live_tier: bool) -> None:
     """Build the matrix, run it and record the verdicts."""
-    stage_why = stage_ready() if "postgres" in live else ("the stand postgres does not answer" if live_tier else "live tier off")
-    specs, guards = cell_matrix(cmds, engines, modes, dests, loads, set(live) - {"postgres"}, state_target_ is not None, "postgres" in live,
+    base = live.get("postgres")
+    stage_why = stage_ready() if base else ("the stand postgres does not answer" if live_tier else "live tier off")
+    specs, guards = cell_matrix(cmds, engines, modes, dests, loads, set(live) - {"postgres"}, state_target_ is not None, base is not None,
                                 not stage_why)
     if stage_why:
         led.skipped("-", "-", "no_secret_in_output/warehouse-load-success-path", "-",
@@ -1527,7 +1663,7 @@ def _self_test() -> None:
     assert find_hits({"r": c}, {"s": b"user:" + c.head.encode() + b"***" + c.tail.encode()})
     reqs = parse_usage("[OPTIONS] --config <CONFIG> <--source <SOURCE>|--source-env <ENV_VAR>> <SHELL>")
     assert [[a.flag or a.value for a in g] for g in reqs] == [["--source", "--source-env"], ["--config"], ["SHELL"]], reqs
-    rst, http, pg = Stub("rst"), Stub("http"), Stub("pg")
+    rst, http, pg = Stub("rst"), Stub("http"), Stub("login")
     for st in (rst, http):
         socket.create_connection(("127.0.0.1", st.port), timeout=2).sendall(b"GET / HTTP/1.1\r\n\r\n")
     import time

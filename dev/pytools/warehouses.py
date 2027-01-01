@@ -24,15 +24,25 @@ def warehouse_keys(root: Path = ROOT) -> tuple[str, ...]:
     return names
 
 
-class Warehouse(PerEngine):
-    """One warehouse; by default it has one spelling and is read through its own service."""
-
-    words: tuple[str, ...] = ()
+class PerWarehouse(PerEngine):
+    """The base of a family with one class per warehouse."""
 
     @classmethod
     def keys(cls) -> tuple[str, ...]:
         """The names a warehouse family answers for: the product's load targets."""
         return warehouse_keys()
+
+
+class Warehouse(PerWarehouse):
+    """One warehouse; by default it has one spelling, is read through its own service and holds a date before year 1.
+
+    `json_type` is the type its column takes when `columns:` declares a text column `json`, where the type ledger
+    records one.
+    """
+
+    words: tuple[str, ...] = ()
+    json_type: str | None = None
+    holds_bc = True
 
     @property
     def read_by(self) -> str:
@@ -45,6 +55,8 @@ class BigQuery(Warehouse):
 
     engine = "bigquery"
     words = ("bq",)
+    json_type = "JSON"
+    holds_bc = False
 
 
 class Snowflake(Warehouse):

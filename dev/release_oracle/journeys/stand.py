@@ -91,6 +91,8 @@ class Engine:
     truncates = True
     #: The flags `rivet cdc` needs beside the table.
     cdc_flags = ""
+    #: The keyword the DSN of `dev/correctness/verify_export.py` names the database by, None where it does not read the engine.
+    verifier_database: str | None = None
 
     @functools.cached_property
     def statement(self) -> Statements:
@@ -162,6 +164,9 @@ class Engine:
     def stream_ready(self, table: str) -> None:
         """Make `table` a CDC source."""
 
+    def drop_slots(self, like: str) -> None:
+        """Drop what an idle stream named like `like` left on the server."""
+
     def settle(self) -> None:
         """Wait until the changes already committed are in the change stream."""
 
@@ -172,6 +177,7 @@ class Postgres(Engine):
     name, batch, stream = "postgres", "postgres", "postgres-cdc"
     touched = "timestamp '2026-02-01'+({k}*100+id)*interval '1 second'"
     cdc_flags = " --slot {t}_slot"
+    verifier_database = "dbname"
 
     def client_args(self) -> list[str]:
         """psql, tuples only, stopping at the first error."""
@@ -193,6 +199,7 @@ class MySql(Engine):
     decimal_as_float = True
     touched = "'2026-02-01'+INTERVAL ({k}*100+id) SECOND"
     cdc_flags = " --server-id 990811"
+    verifier_database = "database"
 
     def client_args(self) -> list[str]:
         """mysql, raw rows without a header."""

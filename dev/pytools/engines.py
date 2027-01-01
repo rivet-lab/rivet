@@ -13,13 +13,42 @@ class Engine(PerEngine):
     """One engine; the defaults are those of an engine with one spelling and a source read without TLS settings.
 
     `backslash` says that a backslash escapes inside a string literal and `lists_with_database` that the server
-    lists a table behind its database.
+    lists a table behind its database. `documents` says that it holds documents rather than SQL tables, `row_key`
+    is the key column of a seeded table and `schemes` are those of its URLs.
+    `capture_user` is the account of its own a stream reads with, where the tables' owner cannot,
+    `holds_slot` says that a stream leaves a replication slot on the server and `blank_is_null` that an empty
+    string is NULL. `heavy` says that its server takes gigabytes to start.
     """
 
     words: tuple[str, ...] = ()
     tls: dict[str, bool] | None = None
     backslash = False
     lists_with_database = False
+    documents = False
+    row_key = "id"
+    capture_user: str | None = None
+    holds_slot = False
+    blank_is_null = False
+    heavy = False
+    schemes: tuple[str, ...]
+
+    def stored(self, name: str) -> str:
+        """An unquoted `name` as the catalog holds it."""
+        return name
+
+    def serves(self, url: str) -> bool:
+        """Whether `url` is one of this engine's."""
+        return url.partition("://")[0] in self.schemes
+
+    @property
+    def tls_yaml(self) -> str:
+        """The `tls` line of a config's source block on a line of its own; empty without TLS settings."""
+        return "".join(f"\n  tls: {{ {key}: {str(value).lower()} }}" for key, value in (self.tls or {}).items())
+
+    @property
+    def spoken(self) -> str:
+        """The name a test's name has for it."""
+        return self.engine
 
     @property
     def short(self) -> str:
@@ -32,13 +61,16 @@ class Postgres(Engine):
 
     engine = "postgres"
     words = ("postgresql", "pg")
+    schemes = ("postgresql", "postgres")
     short = "pg"
+    holds_slot = True
 
 
 class MySql(Engine):
     """MySQL."""
 
     engine = "mysql"
+    schemes = ("mysql",)
     backslash = True
     lists_with_database = True
 
@@ -47,14 +79,24 @@ class SqlServer(Engine):
     """SQL Server; the stand's certificate is its own."""
 
     engine = "mssql"
-    words = ("sqlserver",)
+    words = schemes = ("sqlserver",)
+    spoken = "sql_server"
     tls = {"accept_invalid_certs": True}
+    heavy = True
 
 
 class Oracle(Engine):
     """Oracle."""
 
     engine = "oracle"
+    schemes = ("oracle",)
+    capture_user = "C##RIVETCDC"
+    blank_is_null = True
+    heavy = True
+
+    def stored(self, name: str) -> str:
+        """Upper case."""
+        return name.upper()
 
 
 class Mongo(Engine):
@@ -62,6 +104,14 @@ class Mongo(Engine):
 
     engine = "mongo"
     words = ("mongodb",)
+    schemes = ("mongodb", "mongodb+srv")
+    documents = True
+    row_key = "_id"
+
+
+def on_a_server(state: str) -> bool:
+    """Whether a state setting is the URL of a state database on a server, which is PostgreSQL, and not a SQLite file."""
+    return Engine.of("postgres").serves(state)
 
 
 def spellings() -> dict[str, str]:

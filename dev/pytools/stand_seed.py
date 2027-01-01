@@ -891,7 +891,7 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
         for file, part in partly_held(plan, engine, lambda n, e=engine, u=url: rows(e, u, n)).items():
             print(f"{service}: {file} partly held: {part}")
             problems.append(part.problem(service, file))
-        hooks = registry.init_hooks(service, entries[service]) if todo and engine in engines.MAINTENANCE_DATABASE else []
+        hooks = registry.init_hooks(service, entries[service]) if todo and engines.maintenance_database(engine) else []
         refused = [h for h in hooks if not hook(engine, url, h)]
         for h in refused:
             print(f"{service}: init file {h.name} REFUSED")
@@ -1170,7 +1170,7 @@ def self_test_hooks(entries: dict[str, dict]) -> None:
     from dev.release_oracle import engines
     from dev.release_oracle.core import Proc
 
-    inits = {s: e for s, e in entries.items() if e["seed"]["loaded_by"] == INIT and e["subject"]["engine"] in engines.MAINTENANCE_DATABASE}
+    inits = {s: e for s, e in entries.items() if e["seed"]["loaded_by"] == INIT and engines.maintenance_database(e["subject"]["engine"])}
     assert inits, "the stand registry holds no entry whose engine has a maintenance database"
     for service, entry in sorted(inits.items()):
         hooks = registry.init_hooks(service, entry)
@@ -1179,7 +1179,7 @@ def self_test_hooks(entries: dict[str, dict]) -> None:
         assert not {h.resolve() for h in hooks} & seeds, f"RED: a seed file of {service} is run as an init file: {hooks}"
     hooked: set[str] = set()
     ran_in: list[str] = []
-    MAINTENANCE = engines.MAINTENANCE_DATABASE["mssql"]
+    MAINTENANCE = engines.maintenance_database("mssql")
 
     def server(engine: str, url: str, statement: str) -> Proc:
         """A server that holds no database but `master` until an init file has run on it, and refuses a login to any other."""
@@ -1373,7 +1373,7 @@ def self_test_grade() -> None:
     try:
         hooked: list[str] = []
         globals()["run_hook"] = lambda e, u, p: hooked.append(u) or True
-        hooked_entries = {s: e for s, e in entries.items() if isinstance(e.get("seed"), dict) and e["seed"]["loaded_by"] == INIT and e["subject"]["engine"] in engines.MAINTENANCE_DATABASE}
+        hooked_entries = {s: e for s, e in entries.items() if isinstance(e.get("seed"), dict) and e["seed"]["loaded_by"] == INIT and engines.maintenance_database(e["subject"]["engine"])}
         with contextlib.redirect_stdout(io.StringIO()):
             load_absent(lambda e, u, p: True, lambda e, u, t: 0, hooked_entries)
         assert hooked, "RED: a patch of run_hook does not reach load_absent, which would dial a real server"

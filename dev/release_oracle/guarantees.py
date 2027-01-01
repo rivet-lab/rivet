@@ -22,10 +22,12 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable, NamedTuple
+from typing import Callable, ClassVar, NamedTuple
 from unittest import mock
 
 from . import parquet_content
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine
 from .core import Ledger, SkipCause, rivet_bin, run, run_lanes
 from .engines import SOURCES
 
@@ -55,13 +57,51 @@ _ENV = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
 
 #: MiB. The largest peak measured per engine on 2026-10-08 (release build, the stand), plus half:
 #: batch 96 / 128 / 141 / 141 / 135 at 5 million rows in `mode: full`, CDC 187 / 123 / 301 / 274 / 116 at 600,000 changes.
-RSS_CEILING_MIB: dict[str, dict[str, int]] = {}  # ratchet-pin: flat-rss-ceiling-mib (review 2027-02-01) sum
-RSS_CEILING_MIB["postgres"] = {"batch": 144, "cdc": 281}
-RSS_CEILING_MIB["mysql"] = {"batch": 192, "cdc": 185}
-RSS_CEILING_MIB["mssql"] = {"batch": 212, "cdc": 452}
-RSS_CEILING_MIB["oracle"] = {"batch": 212, "cdc": 174}
-RSS_CEILING_MIB["mongo"] = {"batch": 203, "cdc": 411}
+class Ceiling(PerEngine):
+    """One engine's ceilings: of a batch run and of a CDC drain."""
+
+    batch: ClassVar[int]
+    cdc: ClassVar[int]
+
+
+# ratchet-pin: flat-rss-ceiling-mib (review 2027-02-01) sum
+class PostgresCeiling(Ceiling):
+    """Measured."""
+
+    engine = "postgres"
+    batch, cdc = 144, 281
+
+
+class MysqlCeiling(Ceiling):
+    """Measured."""
+
+    engine = "mysql"
+    batch, cdc = 192, 185
+
+
+class MssqlCeiling(Ceiling):
+    """Measured."""
+
+    engine = "mssql"
+    batch, cdc = 212, 452
+
+
+class OracleCeiling(Ceiling):
+    """Measured."""
+
+    engine = "oracle"
+    batch, cdc = 212, 174
+
+
+class MongoCeiling(Ceiling):
+    """Measured."""
+
+    engine = "mongo"
+    batch, cdc = 203, 411
 # ratchet-pin: end
+
+
+RSS_CEILING_MIB: dict[str, dict[str, int]] = {e: {"batch": c.batch, "cdc": c.cdc} for e, c in Ceiling.every().items()}
 
 
 def over_ceiling(peaks: dict[str, int | None], ceiling_mib: int) -> list[str]:
@@ -103,7 +143,7 @@ def _flaws(path: str, engine: str, peaks: dict[str, int | None], flat: list[str 
 def batch_flaws(engine: str, peaks: dict[str, int | None]) -> tuple[list[str], list[str]]:
     """The findings against one engine's batch peaks: those of the `batch` cell, and those of the CAPPED cell."""
     flat = [grew(peaks, "chunked", SIZES[1], SIZES[2])]
-    capped = [] if engine == "mongo" else [u for m in CAPPED_MODES for u in uneven(peaks, f"{m}_capped", SIZES[1], SIZES[2])]
+    capped = [] if Engine.of(engine).documents else [u for m in CAPPED_MODES for u in uneven(peaks, f"{m}_capped", SIZES[1], SIZES[2])]
     return _flaws("batch", engine, peaks, flat), capped
 
 
@@ -125,37 +165,31 @@ def parts_differ(prev: list[str], cur: list[str]) -> str | None:
 
 def _modes(engine: str) -> tuple[str, ...]:
     """The batch modes `init` writes for this engine."""
-    return ("full",) if engine == "mongo" else ("full", "chunked", "incremental")
+    return ("full",) if Engine.of(engine).documents else ("full", "chunked", "incremental")
 
 
 def _seed_any(engine: str, url: str, table: str, rows: int, decimal: bool = False) -> bool:
     """(Re)create `table` holding ids 1..rows on any engine, with a Decimal128 column `d` on the SQL ones when asked (MongoDB renders a document as JSON, which has no such column)."""
+    from .engines import sql
     from .upgrade import _seed
 
-    if engine != "mongo":
+    if not Engine.of(engine).documents:
         return _seed(engine, url, table, rows, with_cursor=True, decimal=decimal)
-    from .cdc import _mongosh
-
-    return _mongosh(url, (
+    return sql(engine, url, (
         f"db.{table}.drop(); for (let b = 0; b < {rows}; b += 50000) db.{table}.insertMany("
         f"Array.from({{length: Math.min(50000, {rows} - b)}}, (_, i) => ({{_id: b + i + 1, v: b + i + 1}})));")).ok
 
 
 def _drop(engine: str, url: str, table: str) -> None:
     """Drop what `_seed_any` made."""
-    if engine == "mongo":
-        from .cdc import _mongosh
+    from .engines import sql
 
-        _mongosh(url, f"db.{table}.drop();")
-    else:
-        from .engines import sql
-
-        sql(engine, url, f"DROP TABLE IF EXISTS {table};")
+    sql(engine, url, f"db.{table}.drop();" if Engine.of(engine).documents else f"DROP TABLE IF EXISTS {table};")
 
 
 def _resized(engine: str, url: str, table: str, rows: int, had: int) -> bool:
     """`table` holding ids 1..rows and a decimal column: seeded afresh, or a 1-million-row SQL table copied up in 1-million steps."""
-    if engine == "mongo" or had != 1_000_000:
+    if Engine.of(engine).documents or had != 1_000_000:
         return _seed_any(engine, url, table, rows, decimal=True)
     from .engines import sql
 
@@ -200,7 +234,7 @@ def _batch_peaks(engine: str, url: str) -> dict[str, int | None]:
             had = rows
             for mode in _modes(engine):
                 peaks[f"{mode}/{rows}"] = peak(mode, rows, False) if sized else None
-            for mode in CAPPED_MODES if engine != "mongo" and rows > SIZES[0] else ():
+            for mode in CAPPED_MODES if not Engine.of(engine).documents and rows > SIZES[0] else ():
                 peaks[f"{mode}_capped/{rows}"] = peak(mode, rows, True) if sized else None
     finally:
         _drop(engine, url, table)
@@ -274,7 +308,7 @@ def _batch_rss(led: Ledger, engine: str) -> None:
     peaks, n = settled(lambda: _batch_peaks(engine, os.environ[var]), lambda p: sum(batch_flaws(engine, p), []))
     batch, capped = batch_flaws(engine, peaks)
     _grade_rss(led, engine, "batch", peaks, batch, n)
-    if engine == "mongo":
+    if Engine.of(engine).documents:
         return
     shown = _shown(peaks, n, "_capped/")
     if capped:

@@ -1181,7 +1181,7 @@ def self_test_verdicts() -> None:
     assert tm.observe("postgres", jcol, "'{\"a\": 1}'", '{"a":2}', te.EXACT_V).kind == te.FORM and tm.observe("postgres", jcol, "'{\"a\": 1}'", "not json", te.EXACT_V).kind == te.FORM
     dest = {"type": "local", "path": "o"}
     assert yaml.safe_load(m.config(Chunk("t", (jcol,)), jcol, (1,), "t", dest))["exports"][0]["columns"] == {"d000": "json"}
-    kcol = tm.column_of("postgres", "d001", tmd.KEYSET_ROWS["postgres"], "keyset")
+    kcol = tm.column_of("postgres", "d001", tmd.Declared.of("postgres").keyset[0], "keyset")
     ex = yaml.safe_load(m.config(Chunk("t", (kcol,)), kcol, (1,), "t", dest))["exports"][0]
     assert (ex["mode"], ex["chunk_by_key"], ex["chunk_size"], ex["table"], "query" in ex) == ("chunked", "d001", tmd.KEYSET_PAGE, "t", False) and len(tm.units(Chunk("t", (kcol,)))) == 1, ex
     t = m.targets[0]

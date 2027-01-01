@@ -17,6 +17,7 @@ except ImportError:
     import shell  # type: ignore[no-redef]
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engines import Engine  # noqa: E402
 from dev.pytools.per_engine import SomeEngines  # noqa: E402
 
 ROOT = shell.ROOT
@@ -25,7 +26,7 @@ Fail = shell.Fail
 
 def engine_of_scheme(scheme: str) -> str | None:
     """The engine with a fixture seed a URL scheme names; None for any other."""
-    return next((f.engine for f in Fixture.every().values() if scheme in f.schemes), None)
+    return next((f.engine for f in Fixture.every().values() if scheme in Engine.of(f.engine).schemes), None)
 
 
 KNOBS = ("users", "orders_per_user", "events_per_user", "page_views", "content_items",
@@ -75,10 +76,9 @@ Ask = Callable[[str], list[str]]
 
 
 class Fixture(SomeEngines):
-    """An engine with a native fixture seed: its URL schemes, its client, what its client prints on an error it exits 0 on, and how its tables are read back."""
+    """An engine with a native fixture seed: its client, what its client prints on an error it exits 0 on, and how its tables are read back."""
 
     title: str
-    schemes: tuple[str, ...]
     error_mark = ""
 
     @abc.abstractmethod
@@ -93,7 +93,7 @@ class Fixture(SomeEngines):
 class PgFixture(Fixture):
     """PostgreSQL."""
 
-    engine, title, schemes = "postgres", "PostgreSQL", ("postgresql", "postgres")
+    engine, title = "postgres", "PostgreSQL"
 
     def client(self, container: str, user: str, password: str, db: str) -> tuple[list[str], list[str]]:
         """`psql`, stopping at the first error."""
@@ -110,7 +110,7 @@ class PgFixture(Fixture):
 class MyFixture(Fixture):
     """MySQL."""
 
-    engine, title, schemes = "mysql", "MySQL", ("mysql",)
+    engine, title = "mysql", "MySQL"
 
     def client(self, container: str, user: str, password: str, db: str) -> tuple[list[str], list[str]]:
         """The `mysql` client."""
@@ -127,7 +127,7 @@ class MyFixture(Fixture):
 class MsFixture(Fixture):
     """SQL Server, whose client can exit 0 on an error it printed."""
 
-    engine, title, schemes, error_mark = "mssql", "SQL Server", ("sqlserver",), "Msg "
+    engine, title, error_mark = "mssql", "SQL Server", "Msg "
 
     def client(self, container: str, user: str, password: str, db: str) -> tuple[list[str], list[str]]:
         """`sqlcmd`, where this image keeps it."""

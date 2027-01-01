@@ -63,6 +63,7 @@ it too. Oracles: DuckDB over the parts the manifests declare, the source's own c
 
 from __future__ import annotations
 
+import abc
 from contextlib import ExitStack, closing
 import glob
 import json
@@ -75,10 +76,13 @@ import tempfile
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
+from typing import ClassVar
 
 from .core import (ROOT, Ledger, SkipCause, Proc, container_for_port, docker_exec, first_error, isolate_state_db, rivet_bin, run,
                    run_lanes, server_of, strategy_lines)
 from ..pytools import registry
+from ..pytools.engines import Engine
+from ..pytools.per_engine import SomeEngines
 from .engines import SOURCES, SQL_SOURCES
 from .engines import sql as _sql
 from .fix_cells import prev_tag
@@ -99,55 +103,118 @@ ENGINES = SQL_SOURCES
 DECIMAL_TYPE = registry.spelled("decimal18_4")
 
 
-def _seed(engine: str, url: str, table: str, rows: int, with_cursor: bool, int_key: bool = False, decimal: bool = False) -> bool:
-    """(Re)create `table` holding ids 1..rows (a cursor column and a Decimal128 column `d` when asked); `int_key` keeps Oracle's id in the NUMBER(18) range chunking accepts."""
-    ts = registry.dialect(engine)["stamp"]
-    cols = f"id BIGINT PRIMARY KEY, v BIGINT NOT NULL{f', updated_at {ts} NOT NULL' if with_cursor else ''}{f', d {DECIMAL_TYPE[engine]} NOT NULL' if decimal else ''}"
-    if engine == "oracle":
-        cols = cols.replace("id BIGINT", "id NUMBER(18)" if int_key else "id BIGINT").replace("BIGINT", "NUMBER(19)")
-        val = ", TIMESTAMP '2026-01-01 00:00:00' + NUMTODSINTERVAL(level, 'SECOND')" if with_cursor else ""
-        val += ", level / 4" if decimal else ""
-        body = f"INSERT INTO {table} SELECT level, level{val} FROM dual CONNECT BY level <= {rows};"
-    elif engine == "postgres":
-        val = ", TIMESTAMPTZ '2026-01-01' + g * INTERVAL '1 second'" if with_cursor else ""
+class Rows(SomeEngines):
+    """How one SQL engine writes a run of numbered rows `(id, v[, cursor[, decimal]])` in one statement."""
+
+    later: ClassVar[str] = "'2026-07-01'"  # the cursor of an updated row
+
+    def columns(self, cols: str, int_key: bool) -> str:
+        """The column list in the engine's own types."""
+        return cols
+
+    @abc.abstractmethod
+    def filled(self, table: str, rows: int, cursor: bool, decimal: bool) -> str:
+        """The INSERT of ids 1..rows into an empty table of any size."""
+
+    @abc.abstractmethod
+    def added(self, table: str, lo: int, hi: int, since: str = "") -> str:
+        """The INSERT of ids lo..hi, each with a cursor its id of seconds after `since` when given."""
+
+
+class PostgresRows(Rows):
+    """`generate_series`."""
+
+    engine = "postgres"
+    later = "TIMESTAMPTZ '2026-07-01'"
+
+    def filled(self, table: str, rows: int, cursor: bool, decimal: bool) -> str:
+        """The whole series."""
+        val = ", TIMESTAMPTZ '2026-01-01' + g * INTERVAL '1 second'" if cursor else ""
         val += ", g::numeric / 4" if decimal else ""
-        body = f"INSERT INTO {table} SELECT g, g{val} FROM generate_series(1, {rows}) g;"
-    elif engine == "mysql":
-        val = ", TIMESTAMP('2026-01-01') + INTERVAL n SECOND" if with_cursor else ""
+        return f"INSERT INTO {table} SELECT g, g{val} FROM generate_series(1, {rows}) g;"
+
+    def added(self, table: str, lo: int, hi: int, since: str = "") -> str:
+        """A part of it."""
+        val = f", TIMESTAMPTZ '{since}' + g * INTERVAL '1 second'" if since else ""
+        return f"INSERT INTO {table} SELECT g, g{val} FROM generate_series({lo}, {hi}) g;"
+
+
+class MysqlRows(Rows):
+    """A recursive CTE."""
+
+    engine = "mysql"
+
+    def filled(self, table: str, rows: int, cursor: bool, decimal: bool) -> str:
+        """With the recursion depth lifted."""
+        val = ", TIMESTAMP('2026-01-01') + INTERVAL n SECOND" if cursor else ""
         val += ", n / 4" if decimal else ""
-        body = ("SET SESSION cte_max_recursion_depth = 1000000; "
+        return ("SET SESSION cte_max_recursion_depth = 1000000; "
                 f"INSERT INTO {table} WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 "
                 f"FROM g WHERE n < {rows}) SELECT n, n{val} FROM g;")
-    else:
-        val = ", DATEADD(SECOND, n, CAST('2026-01-01' AS DATETIME2))" if with_cursor else ""
+
+    def added(self, table: str, lo: int, hi: int, since: str = "") -> str:
+        """Within the default depth."""
+        val = f", TIMESTAMP('{since}') + INTERVAL n SECOND" if since else ""
+        return (f"INSERT INTO {table} WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL SELECT n + 1 FROM g "
+                f"WHERE n < {hi}) SELECT n, n{val} FROM g;")
+
+
+class MssqlRows(Rows):
+    """Numbered rows of `sys.all_objects`."""
+
+    engine = "mssql"
+
+    def filled(self, table: str, rows: int, cursor: bool, decimal: bool) -> str:
+        """The objects crossed with themselves."""
+        val = ", DATEADD(SECOND, n, CAST('2026-01-01' AS DATETIME2))" if cursor else ""
         val += ", CAST(n AS DECIMAL(18,4)) / 4" if decimal else ""
-        body = (f"INSERT INTO {table} SELECT TOP ({rows}) n, n{val} FROM (SELECT "
+        return (f"INSERT INTO {table} SELECT TOP ({rows}) n, n{val} FROM (SELECT "
                 "ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a "
                 "CROSS JOIN sys.all_objects b) q;")
-    return _sql(engine, url, f"DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({cols}); {body}").ok
+
+    def added(self, table: str, lo: int, hi: int, since: str = "") -> str:
+        """The objects once."""
+        val = f", DATEADD(SECOND, n, CAST('{since}' AS DATETIME2))" if since else ""
+        return (f"INSERT INTO {table} SELECT n, n{val} "
+                f"FROM (SELECT TOP ({hi - lo + 1}) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) + {lo - 1} "
+                "AS n FROM sys.all_objects) q;")
+
+
+class OracleRows(Rows):
+    """`CONNECT BY level`."""
+
+    engine = "oracle"
+    later = "TIMESTAMP '2026-07-01 00:00:00'"
+
+    def columns(self, cols: str, int_key: bool) -> str:
+        """NUMBER for BIGINT; the id within the NUMBER(18) range chunking accepts on request."""
+        return cols.replace("id BIGINT", "id NUMBER(18)" if int_key else "id BIGINT").replace("BIGINT", "NUMBER(19)")
+
+    def filled(self, table: str, rows: int, cursor: bool, decimal: bool) -> str:
+        """All levels."""
+        val = ", TIMESTAMP '2026-01-01 00:00:00' + NUMTODSINTERVAL(level, 'SECOND')" if cursor else ""
+        val += ", level / 4" if decimal else ""
+        return f"INSERT INTO {table} SELECT level, level{val} FROM dual CONNECT BY level <= {rows};"
+
+    def added(self, table: str, lo: int, hi: int, since: str = "") -> str:
+        """Levels from an offset."""
+        val = f", TIMESTAMP '{since} 00:00:00' + NUMTODSINTERVAL(level + {lo - 1}, 'SECOND')" if since else ""
+        return f"INSERT INTO {table} SELECT level + {lo - 1}, level + {lo - 1}{val} FROM dual CONNECT BY level <= {hi - lo + 1};"
+
+
+def _seed(engine: str, url: str, table: str, rows: int, with_cursor: bool, int_key: bool = False, decimal: bool = False) -> bool:
+    """(Re)create `table` holding ids 1..rows (a cursor column and a Decimal128 column `d` when asked); `int_key` keeps Oracle's id in the NUMBER(18) range chunking accepts."""
+    ts, written = registry.dialect(engine)["stamp"], Rows.of(engine)
+    cols = f"id BIGINT PRIMARY KEY, v BIGINT NOT NULL{f', updated_at {ts} NOT NULL' if with_cursor else ''}{f', d {DECIMAL_TYPE[engine]} NOT NULL' if decimal else ''}"
+    return _sql(engine, url, f"DROP TABLE IF EXISTS {table}; CREATE TABLE {table} ({written.columns(cols, int_key)}); "
+                             f"{written.filled(table, rows, with_cursor, decimal)}").ok
 
 
 def _mutate(engine: str, url: str, table: str) -> bool:
     """Add ids ROWS+1..ROWS+300 and flip v for ids 1..50, each with a newer cursor."""
-    lo, hi = ROWS + 1, ROWS + 300
-    if engine == "oracle":
-        sql = (f"INSERT INTO {table} SELECT level + {lo - 1}, level + {lo - 1}, TIMESTAMP '2026-06-01 00:00:00' "
-               f"+ NUMTODSINTERVAL(level + {lo - 1}, 'SECOND') FROM dual CONNECT BY level <= {hi - lo + 1}; "
-               f"UPDATE {table} SET v = -v, updated_at = TIMESTAMP '2026-07-01 00:00:00' WHERE id <= 50;")
-    elif engine == "postgres":
-        sql = (f"INSERT INTO {table} SELECT g, g, TIMESTAMPTZ '2026-06-01' + g * INTERVAL '1 second' "
-               f"FROM generate_series({lo}, {hi}) g; "
-               f"UPDATE {table} SET v = -v, updated_at = TIMESTAMPTZ '2026-07-01' WHERE id <= 50;")
-    elif engine == "mysql":
-        sql = (f"INSERT INTO {table} WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL SELECT n + 1 FROM g "
-               f"WHERE n < {hi}) SELECT n, n, TIMESTAMP('2026-06-01') + INTERVAL n SECOND FROM g; "
-               f"UPDATE {table} SET v = -v, updated_at = '2026-07-01' WHERE id <= 50;")
-    else:
-        sql = (f"INSERT INTO {table} SELECT n, n, DATEADD(SECOND, n, CAST('2026-06-01' AS DATETIME2)) "
-               f"FROM (SELECT TOP ({hi - lo + 1}) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) + {lo - 1} "
-               "AS n FROM sys.all_objects) q; "
-               f"UPDATE {table} SET v = -v, updated_at = '2026-07-01' WHERE id <= 50;")
-    return _sql(engine, url, sql).ok
+    written = Rows.of(engine)
+    return _sql(engine, url, f"{written.added(table, ROWS + 1, ROWS + 300, '2026-06-01')} "
+                             f"UPDATE {table} SET v = -v, updated_at = {written.later} WHERE id <= 50;").ok
 
 
 LATER_ROWS = 100
@@ -155,26 +222,12 @@ LATER_ROWS = 100
 
 def _later_rows(engine: str, url: str, table: str) -> bool:
     """Add ids ROWS+301..ROWS+400 with a cursor newer than every row `_mutate` wrote: the delta only this binary's run sees."""
-    lo, hi = ROWS + 301, ROWS + 300 + LATER_ROWS
-    if engine == "oracle":
-        sql = (f"INSERT INTO {table} SELECT level + {lo - 1}, level + {lo - 1}, TIMESTAMP '2026-08-01 00:00:00' "
-               f"+ NUMTODSINTERVAL(level + {lo - 1}, 'SECOND') FROM dual CONNECT BY level <= {hi - lo + 1};")
-    elif engine == "postgres":
-        sql = (f"INSERT INTO {table} SELECT g, g, TIMESTAMPTZ '2026-08-01' + g * INTERVAL '1 second' "
-               f"FROM generate_series({lo}, {hi}) g;")
-    elif engine == "mysql":
-        sql = (f"INSERT INTO {table} WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL SELECT n + 1 FROM g "
-               f"WHERE n < {hi}) SELECT n, n, TIMESTAMP('2026-08-01') + INTERVAL n SECOND FROM g;")
-    else:
-        sql = (f"INSERT INTO {table} SELECT n, n, DATEADD(SECOND, n, CAST('2026-08-01' AS DATETIME2)) "
-               f"FROM (SELECT TOP ({hi - lo + 1}) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) + {lo - 1} "
-               "AS n FROM sys.all_objects) q;")
-    return _sql(engine, url, sql).ok
+    return _sql(engine, url, Rows.of(engine).added(table, ROWS + 301, ROWS + 300 + LATER_ROWS, "2026-08-01")).ok
 
 
 def _case(engine: str, table: str) -> str:
     """The name as the engine's catalog holds it (Oracle stores unquoted names upper-case)."""
-    return table.upper() if engine == "oracle" else table
+    return Engine.of(engine).stored(table)
 
 
 def _declared(out: Path, select: str) -> list[tuple]:
@@ -580,7 +633,7 @@ def _oracle_cdc_probe(url: str, table: str = ORACLE_PROBE, config_url: str | Non
     ok = bool(owner) and _sql("oracle", owner, (
         f"DROP TABLE IF EXISTS {table}; CREATE TABLE {table} (id NUMBER(19) PRIMARY KEY, amount NUMBER(19), "
         f"meta VARCHAR2(200)); ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS; "
-        f'GRANT SELECT ON {table} TO "C##RIVETCDC";')).ok
+        f'GRANT SELECT ON {table} TO "{Engine.of("oracle").capture_user}";')).ok
     try:
         if not ok:
             yield None
@@ -616,7 +669,7 @@ def cdc_stream(engine: str, url: str, *, config_url: str | None = None,
     from .cdc import cdc_probe
     from .perf import _cdc_changes
 
-    if engine == "oracle":
+    if Engine.of(engine).capture_user:
         table = own or ORACLE_PROBE
         return (_oracle_cdc_probe(url, table, config_url, edit_block),
                 lambda _e, _u, lo: _oracle_cdc_changes(_u, lo, table))
@@ -764,17 +817,8 @@ class _SqlKeys:
         lo, hi = self.n + 1, self.n + n
         if self.n == 0:
             ok = _seed(self.engine, self.url, self.name, n, with_cursor=False)
-        elif self.engine == "oracle":
-            ok = _sql(self.engine, self.url, f"INSERT INTO {self.name} SELECT level + {lo - 1}, level FROM dual "
-                      f"CONNECT BY level <= {n}").ok
-        elif self.engine == "postgres":
-            ok = _sql(self.engine, self.url, f"INSERT INTO {self.name} SELECT g, g FROM generate_series({lo}, {hi}) g;").ok
-        elif self.engine == "mysql":
-            ok = _sql(self.engine, self.url, f"INSERT INTO {self.name} WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL "
-                      f"SELECT n + 1 FROM g WHERE n < {hi}) SELECT n, n FROM g;").ok
         else:
-            ok = _sql(self.engine, self.url, f"INSERT INTO {self.name} SELECT n, n FROM (SELECT TOP ({n}) "
-                      f"ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) + {lo - 1} AS n FROM sys.all_objects) q;").ok
+            ok = _sql(self.engine, self.url, Rows.of(self.engine).added(self.name, lo, hi)).ok
         self.n = hi if ok else self.n
         return ok
 
@@ -788,8 +832,54 @@ class _SqlKeys:
     def drop(self) -> None:
         _sql(self.engine, self.url, f"DROP TABLE IF EXISTS {self.name};")
 
+    def __enter__(self) -> "_SqlKeys":
+        return self
 
-RESUME_LOAD_ENGINES = ("mongo", *ENGINES)
+    def __exit__(self, *_exc) -> None:
+        return None
+
+
+class Resumed:
+    """The resume-load cell of a SQL source."""
+
+    def __init__(self, engine: str):
+        self.engine = engine
+
+    def source(self, url: str, name: str):
+        """The source side, a context."""
+        return _SqlKeys(self.engine, url, name)
+
+    def config(self, prev: Path, d: Path, env: dict, name: str, proj: str, bucket: str, dset: str) -> str:
+        """Write c.yaml: the previous release's own config, with the opt-in it scaffolds commented out switched on; why it could not, or ""."""
+        init = run([str(prev), "init", "--source-env", "RIVET_UPG_URL", "--table", name, "--mode", "chunked",
+                    "--gcs-bucket", bucket, "--bigquery-project", proj, "--bigquery-dataset", dset,
+                    "-o", "c.yaml"], env=env, cwd=d)
+        text = (d / "c.yaml").read_text() if init.ok else ""
+        if "# keyset_incremental: true" not in text:
+            return f"previous init wrote no keyset_incremental opt-in: {first_error(init.stderr)[:300]}"
+        (d / "c.yaml").write_text(text.replace("# keyset_incremental: true", "keyset_incremental: true", 1))
+        return ""
+
+
+class ResumedDocuments(Resumed):
+    """The resume-load cell of MongoDB: pages of `_id`."""
+
+    def source(self, url: str, name: str):
+        """The collection, through pymongo."""
+        return _MongoKeys(url, name)
+
+    def config(self, prev: Path, d: Path, env: dict, name: str, proj: str, bucket: str, dset: str) -> str:
+        """Write c.yaml by hand."""
+        (d / "c.yaml").write_text(
+            "source:\n  type: mongo\n  url_env: RIVET_UPG_URL\n  mongo:\n    page_size: 500\n    resume: true\n"
+            f"exports:\n  - name: {name}\n    table: {name}\n    mode: full\n    format: parquet\n"
+            f"    destination: {{ type: gcs, bucket: {bucket}, prefix: \"exports/{name}/\" }}\n"
+            f"load:\n  target: bigquery\n  project: {proj}\n  dataset: {dset}\n  pk: auto\n")
+        return ""
+
+
+DOCUMENT_ENGINES = tuple(e for e in SOURCES if Engine.of(e).documents)
+RESUME_LOAD_ENGINES = (*DOCUMENT_ENGINES, *ENGINES)
 
 
 def _continued_key_load_lane_cells(prev: Path, root: Path) -> list[tuple[object, object]]:
@@ -827,14 +917,12 @@ def _continued_key_load_leg(led: Ledger, prev: Path, root: Path, engine: str, ur
     d.mkdir()
     env = {"RIVET_UPG_URL": url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
     with ExitStack() as held:
-        if engine == "mongo":
-            try:
-                src = held.enter_context(_MongoKeys(url, name))
-            except ImportError:
-                led.skipped(*row, f"{tag}: pymongo absent", "no pymongo", cause=SkipCause.ENV)
-                return
-        else:
-            src = _SqlKeys(engine, url, name)
+        cell = (ResumedDocuments if engine in DOCUMENT_ENGINES else Resumed)(engine)
+        try:
+            src = held.enter_context(cell.source(url, name))
+        except ImportError:
+            led.skipped(*row, f"{tag}: pymongo absent", "no pymongo", cause=SkipCause.ENV)
+            return
 
         def step(binary: Path, *args: str) -> Proc | None:
             p = run([str(binary), *args, "-c", "c.yaml"], env=env, cwd=d, timeout=None)
@@ -850,7 +938,7 @@ def _continued_key_load_leg(led: Ledger, prev: Path, root: Path, engine: str, ur
             table = next((t for t in names if t.lower().endswith(name.lower())), None)
             if table is None:
                 return []
-            key = "_id" if engine == "mongo" else "id"
+            key = Engine.of(engine).row_key
             p = run(["bq", f"--project_id={proj}", "query", "--nouse_legacy_sql", "--format=json", "--max_rows=1000000",
                      f"SELECT CAST({key} AS STRING) k FROM `{proj}.{dset}.{table}`"], timeout=600)
             return sorted(src.norm(r["k"]) for r in json.loads(p.stdout or "[]")) if p.ok else []
@@ -860,23 +948,10 @@ def _continued_key_load_leg(led: Ledger, prev: Path, root: Path, engine: str, ur
             if not src.add(2000):
                 led.failed(*row, f"{tag}: seed failed", "seed")
                 return
-            if engine == "mongo":
-                (d / "c.yaml").write_text(
-                    "source:\n  type: mongo\n  url_env: RIVET_UPG_URL\n  mongo:\n    page_size: 500\n    resume: true\n"
-                    f"exports:\n  - name: {name}\n    table: {name}\n    mode: full\n    format: parquet\n"
-                    f"    destination: {{ type: gcs, bucket: {bucket}, prefix: \"exports/{name}/\" }}\n"
-                    f"load:\n  target: bigquery\n  project: {proj}\n  dataset: {dset}\n  pk: auto\n")
-            else:
-                # The previous release's own config, with the opt-in it scaffolds commented out switched on.
-                init = run([str(prev), "init", "--source-env", "RIVET_UPG_URL", "--table", name, "--mode", "chunked",
-                            "--gcs-bucket", bucket, "--bigquery-project", proj, "--bigquery-dataset", dset,
-                            "-o", "c.yaml"], env=env, cwd=d)
-                text = (d / "c.yaml").read_text() if init.ok else ""
-                if "# keyset_incremental: true" not in text:
-                    led.failed(*row, f"{tag}: previous init wrote no keyset_incremental opt-in: "
-                               f"{first_error(init.stderr)[:300]}", "init")
-                    return
-                (d / "c.yaml").write_text(text.replace("# keyset_incremental: true", "keyset_incremental: true", 1))
+            why = cell.config(prev, d, env, name, proj, bucket, dset)
+            if why:
+                led.failed(*row, f"{tag}: {why}", "init")
+                return
             export = re.search(r"^\s*- name: (\S+)", (d / "c.yaml").read_text(), re.M).group(1)
             for _ in range(2):
                 if not (step(prev, "run") and step(prev, "load")):

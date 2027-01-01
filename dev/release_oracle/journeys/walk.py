@@ -18,9 +18,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Self
 
+from dev.pytools.engines import Engine as Source
 from dev.release_oracle.core import first_error, note_invariant_violations
 
-from .stand import CLICKHOUSE, ENGINES, GCS, Engine, Mongo, Postgres, Rows, parquet_rows
+from .stand import CLICKHOUSE, ENGINES, GCS, Engine, Rows, parquet_rows
 
 CODE = re.compile(r"RIVET_[A-Z]+(?:_[A-Z]+)+")
 #: The step a journey whose script raised ends with; the steps after it were never walked.
@@ -94,15 +95,20 @@ class Walk:
             os.chmod(path, 0o755)
         for name in self.databases:
             CLICKHOUSE.drop_database(name)
-        if self.cdc and isinstance(self.engine, Postgres):
+        if self.cdc:
             self.engine.drop_slots(f"%{self.short}%")
         for t in self.tables:
             self.engine.drop(t, self.cdc)
 
     @property
-    def mongo(self) -> bool:
-        """Whether the source is MongoDB."""
-        return self.engine.name == "mongo"
+    def facts(self) -> Source:
+        """What the dev tools know of the engine."""
+        return Source.of(self.engine.name)
+
+    @property
+    def documents(self) -> bool:
+        """Whether the source holds documents rather than SQL tables."""
+        return self.facts.documents
 
     @property
     def short(self) -> str:
@@ -173,11 +179,11 @@ class Walk:
 
     def files(self, paths: Sequence[str]) -> Rows:
         """The rows of delivered files."""
-        return parquet_rows(paths, self.mongo)
+        return parquet_rows(paths, self.documents)
 
     def loaded(self, database: str, table: str) -> Rows:
         """The rows ClickHouse serves for `table`, a CDC stream without its deleted keys."""
-        return CLICKHOUSE.rows(database, CLICKHOUSE.table(database, table), self.mongo, live=self.cdc)
+        return CLICKHOUSE.rows(database, CLICKHOUSE.table(database, table), self.documents, live=self.cdc)
 
     def init(self, table: str, more: str = "", config: str = "rivet.yaml") -> None:
         """`rivet init` for one table."""
@@ -282,7 +288,7 @@ class Journey:
     cdc: bool = False
 
 
-SQL = tuple(name for name, e in ENGINES.items() if not isinstance(e, Mongo))
+SQL = tuple(name for name in ENGINES if not Source.of(name).documents)
 
 
 def walk(name: str, journey: Journey, engine: str, rivet: Path, older: Path | None, root: Path, graded: bool) -> list[Step]:

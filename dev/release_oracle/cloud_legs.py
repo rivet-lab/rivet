@@ -22,6 +22,7 @@ from pathlib import Path
 
 import yaml
 
+from ..pytools.warehouses import PerWarehouse
 from . import cloud_replay as cr
 from . import core, engines
 from . import property_no_silent_null as nsn
@@ -86,6 +87,14 @@ class Leg:
     cloud: str = ""
 
 
+@dataclass(frozen=True)
+class Recorders:
+    """The recording proxies of one live flow, one per API."""
+
+    gcs: cr.Recorder
+    bq: cr.Recorder
+
+
 R_SF_ENDPOINT = ("the Snowflake endpoint is derived from the account and has no override, so a recorded answer cannot be replayed into rivet "
                   "without a src/ hook (RIVET_SF_API_ENDPOINT mirroring RIVET_BQ_API_ENDPOINT)")
 R_SF_CLOUD = ("no secret, check-versus-load or debris cell drives a Snowflake load; its typed values are graded cell by cell from the ledger rows "
@@ -93,12 +102,49 @@ R_SF_CLOUD = ("no secret, check-versus-load or debris cell drives a Snowflake lo
 R_NO_RECORDING = "no recording: one real run against the store has never been made because no test bucket and credential exist"
 R_NO_CREDS = "no cloud credentials: the store has no test bucket or credential in the registry"
 R_SECRET_MANAGER = "the Secret Manager success path has no endpoint override (const ENDPOINT in crates/rivet-config/src/config/gcp_secret.rs) and no test secret exists in the project"
-WAREHOUSES = {
-    "bigquery": Leg("warehouse", store="gcs"),
-    "snowflake": Leg("warehouse", store="gcs", offline=R_SF_ENDPOINT, cloud=R_SF_CLOUD),
-    "clickhouse": Leg("not_cloud"),
-    "iceberg": Leg("not_cloud"),
-}
+
+
+class CloudLeg(PerWarehouse):
+    """A warehouse's leg, and the grader of its cells."""
+
+    leg = Leg("not_cloud")
+
+    def grade(self, tier: str, flow: Flow) -> dict[str, list[Result]]:
+        """Every cell of the leg for one tier."""
+        raise AssertionError(f"warehouse {self.engine} has no reason and no grader")
+
+
+class BigQueryLeg(CloudLeg):
+    """BigQuery, graded from the flow."""
+
+    engine = "bigquery"
+    leg = Leg("warehouse", store="gcs")
+
+    def grade(self, tier: str, flow: Flow) -> dict[str, list[Result]]:
+        """The replayed flow offline, the live one in the cloud tier."""
+        return (grade_warehouse_offline if tier == "offline" else grade_warehouse_cloud)(self.engine, flow)
+
+
+class SnowflakeLeg(CloudLeg):
+    """Snowflake, which neither tier can grade."""
+
+    engine = "snowflake"
+    leg = Leg("warehouse", store="gcs", offline=R_SF_ENDPOINT, cloud=R_SF_CLOUD)
+
+
+class ClickHouseLeg(CloudLeg):
+    """ClickHouse runs on the stand."""
+
+    engine = "clickhouse"
+
+
+class IcebergLeg(CloudLeg):
+    """Iceberg is files at a store."""
+
+    engine = "iceberg"
+
+
+WAREHOUSES = {name: of.leg for name, of in CloudLeg.every().items()}
 STORES = {
     "local": Leg("not_cloud"),
     "s3": Leg("store", offline=R_NO_RECORDING, cloud=R_NO_CREDS),
@@ -490,7 +536,7 @@ def cloud_env() -> tuple[str, str, str] | None:
     return vals if all(vals) else None
 
 
-def live_flow(work: Path, rec: dict | None = None) -> Flow:
+def live_flow(work: Path, rec: Recorders | None = None) -> Flow:
     """The real flow: stage Postgres rows to a per-run GCS prefix, load them into a `rivet_tmp_*` dataset, read back, then load into a missing dataset; cleaned before and after."""
     from . import gcp
     from ..pytools.registry import bq_tmp
@@ -509,7 +555,7 @@ def live_flow(work: Path, rec: dict | None = None) -> Flow:
             gcp.bq_delete_dataset(project, dset)
 
     def marks() -> tuple[int, int]:
-        return (rec["gcs"].mark(), rec["bq"].mark()) if rec else (0, 0)
+        return (rec.gcs.mark(), rec.bq.mark()) if rec else (0, 0)
 
     try:
         clean()
@@ -520,8 +566,8 @@ def live_flow(work: Path, rec: dict | None = None) -> Flow:
         gcp.bq_ensure_dataset(project, ds, location)
         env = {"RIVET_NSN_URL": PG_URL, "RIVET_BQ_LOCATION": location}
         if rec:
-            env["RIVET_BQ_API_ENDPOINT"] = rec["bq"].url
-        gcs_ep = rec["gcs"].url if rec else None
+            env["RIVET_BQ_API_ENDPOINT"] = rec.bq.url
+        gcs_ep = rec.gcs.url if rec else None
         cfg, cfg_missing = work / "c.yaml", work / "missing.yaml"
         cfg.write_text(config_text(meta, ds, gcs_ep))
         cfg_missing.write_text(config_text(meta, missing, gcs_ep))
@@ -569,15 +615,15 @@ def _snapshot_state(src: Path, dst: Path) -> None:
         con.backup(out)
 
 
-def _save_recordings(rec: dict, meta: dict, run: core.Proc, check_ok: core.Proc, check_refused: core.Proc, g: tuple, b: tuple, state: Path) -> None:
+def _save_recordings(rec: Recorders, meta: dict, run: core.Proc, check_ok: core.Proc, check_refused: core.Proc, g: tuple, b: tuple, state: Path) -> None:
     """Write the recordings of the flow, every credential masked; a credential shape left in them refuses the write."""
     out = RECORDINGS / "bigquery"
     out.mkdir(parents=True, exist_ok=True)
-    rec["gcs"].save(out / "run_gcs.json", {}, g[0], g[1])
-    rec["gcs"].save(out / "refused_gcs.json", {}, g[1], g[2])
-    rec["gcs"].save(out / "load_gcs.json", {}, g[2], g[3])
-    rec["bq"].save(out / "refused_bq.json", {}, b[1], b[2])
-    rec["bq"].save(out / "load_bq.json", {}, b[2], b[3])
+    rec.gcs.save(out / "run_gcs.json", {}, g[0], g[1])
+    rec.gcs.save(out / "refused_gcs.json", {}, g[1], g[2])
+    rec.gcs.save(out / "load_gcs.json", {}, g[2], g[3])
+    rec.bq.save(out / "refused_bq.json", {}, b[1], b[2])
+    rec.bq.save(out / "load_bq.json", {}, b[2], b[3])
     shutil.copy(state, out / "state_run.sqlite")
     full = {**meta, "check_ok": {"rc": check_ok.returncode, "out": cr.mask(check_ok.out)}, "check_refused": {"rc": check_refused.returncode, "out": cr.mask(check_refused.out)},
             "run_out": cr.mask(run.out)}
@@ -595,10 +641,8 @@ def grade(tier: str, flow: Flow | None) -> dict[str, list[Result]]:
                 reason = "no cloud credentials: BIGQUERY_TEST_PROJECT, RIVET_TEST_GCS_BUCKET and BIGQUERY_TEST_LOCATION are not all set"
             elif kind == "store":
                 graded = grade_store(tier, name, flow)
-            elif name == "bigquery":
-                graded = (grade_warehouse_offline if tier == "offline" else grade_warehouse_cloud)(name, flow)
             else:
-                raise AssertionError(f"{kind} {name} has no reason and no grader")
+                graded = CloudLeg.of(name).grade(tier, flow)
         for prop, cells in CELLS[kind].items():
             if reason:
                 out[prop] += [not_graded(cell_name(tier, name, c), reason) for c in cells]

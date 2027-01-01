@@ -33,6 +33,7 @@ the two implementations apart.
 
 from __future__ import annotations
 
+import abc
 import contextlib
 import io
 import json
@@ -48,7 +49,11 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, ClassVar
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engines import Engine
+from dev.pytools.per_engine import PerEngine, SomeEngines
 
 try:  # imported as part of the package
     from . import scenarios
@@ -89,7 +94,6 @@ except ImportError:  # run directly out of dev/release_oracle/
         sqlcmd,
         wait_until,
     )
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from dev.release_oracle.red_axes import SourceEngine  # type: ignore[no-redef]
 
 CDC_HOOK_FLUSH = "cdc_after_flush_before_ack"  # flushed to store, anchor NOT yet advanced
@@ -281,76 +285,6 @@ def _slot_name(prefix: str, work: Path) -> str:
     return prefix + re.sub(r"[^a-z0-9_]", "_", work.name.lower().replace(".", "_"))
 
 
-def _cdc_postgres(url: str, work: Path) -> str | None:
-    slot = _slot_name("orc_cdc_", work)
-    p = _psql(
-        url,
-        sql=(
-            "DROP TABLE IF EXISTS orc_cdc_probe;\n"
-            f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots WHERE slot_name='{slot}';\n"
-            "CREATE TABLE orc_cdc_probe (id int PRIMARY KEY, amount numeric(18,4), meta jsonb);\n"
-            "ALTER TABLE orc_cdc_probe REPLICA IDENTITY FULL;\n"
-        ),
-    )
-    if not p.ok:
-        return None
-    return f"cdc: {{ slot: {slot}, until_current: true }}"
-
-
-def _cdc_postgres_changes(url: str) -> None:
-    _psql(
-        url,
-        sql=(
-            "INSERT INTO orc_cdc_probe VALUES (1,12.3400,'{\"k\":1}'),(2,999999999999.9999,'{\"k\":2}'),(3,0.0001,'{\"k\":3}');\n"
-            "UPDATE orc_cdc_probe SET amount=55.5500 WHERE id=2;\n"
-            "DELETE FROM orc_cdc_probe WHERE id=3;\n"
-        ),
-    )
-
-
-def _cdc_postgres_crashdelta(url: str) -> None:
-    _psql(url, "-c", "INSERT INTO orc_cdc_probe VALUES (4,4.4400,'{\"k\":4}');")
-
-
-def _cdc_postgres_cleanup(url: str, work: Path) -> None:
-    slot = _slot_name("orc_cdc_", work)
-    _psql(
-        url,
-        sql=(
-            f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots WHERE slot_name='{slot}';\n"
-            "DROP TABLE IF EXISTS orc_cdc_probe;\n"
-        ),
-    )
-
-
-def _cdc_mysql(url: str, work: Path) -> str | None:
-    p = _mysql(
-        url,
-        "DROP TABLE IF EXISTS orc_cdc_probe; "
-        "CREATE TABLE orc_cdc_probe (id int PRIMARY KEY, amount decimal(18,4), meta json);",
-    )
-    if not p.ok:
-        return None
-    return f'cdc: {{ until_current: true, checkpoint: "{work}/cdc.ckpt", server_id: 7777 }}'
-
-
-def _cdc_mysql_changes(url: str) -> None:
-    _mysql(
-        url,
-        'INSERT INTO orc_cdc_probe VALUES (1,12.3400,\'{"k":1}\'),(2,999999999999.9999,\'{"k":2}\'),(3,0.0001,\'{"k":3}\'); '
-        "UPDATE orc_cdc_probe SET amount=55.5500 WHERE id=2; "
-        "DELETE FROM orc_cdc_probe WHERE id=3;",
-    )
-
-
-def _cdc_mysql_crashdelta(url: str) -> None:
-    _mysql(url, 'INSERT INTO orc_cdc_probe VALUES (4,4.4400,\'{"k":4}\');')
-
-
-def _cdc_mysql_cleanup(url: str, work: Path) -> None:
-    _mysql(url, "DROP TABLE IF EXISTS orc_cdc_probe;")
-
-
 MSSQL_ENABLE_DB = "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()) = 0 EXEC sys.sp_cdc_enable_db"
 MSSQL_PROBE_SQL = (
     f"{MSSQL_ENABLE_DB};\n"
@@ -360,30 +294,6 @@ MSSQL_PROBE_SQL = (
     "CREATE TABLE dbo.orc_cdc_probe (id int PRIMARY KEY, amount decimal(18,4), meta nvarchar(200));\n"
     "EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='orc_cdc_probe', @role_name=NULL, @capture_instance='dbo_orc_cdc_probe';\n"
 )
-
-
-def _cdc_mssql(url: str, work: Path) -> str | None:
-    """Enable CDC on the database and the probe table; None, with sqlcmd's output on stderr, when that fails."""
-    p = _sqlcmd(url, sql=MSSQL_PROBE_SQL)
-    if not p.ok:
-        print(f"cdc[mssql]: probe setup failed (exit {p.returncode}): {p.out.strip()[-600:]}", file=sys.stderr)
-        return None
-    ready = wait_until(
-        lambda: "NULL"
-        not in _sqlcmd(
-            url,
-            q="SET NOCOUNT ON; SELECT ISNULL(CONVERT(varchar(64), "
-            "sys.fn_cdc_get_min_lsn('dbo_orc_cdc_probe'), 1), 'NULL')",
-        ).stdout,
-        tries=20,
-        delay=1.5,
-    )
-    if not ready:
-        return None
-    return (
-        "cdc: { capture_instance: dbo_orc_cdc_probe, until_current: true, "
-        f'checkpoint: "{work}/cdc.ckpt" }}'
-    )
 
 
 MSSQL_CT_OP = {"delete": 1, "insert": 2, "update": 4}
@@ -406,70 +316,338 @@ def _wait_mssql_captured(url: str, instance: str, op: str, row_id: int) -> bool:
     return False
 
 
-def _cdc_mssql_changes(url: str) -> None:
-    _sqlcmd(
-        url,
-        sql=(
-            'INSERT INTO dbo.orc_cdc_probe VALUES (1,12.3400,\'{"k":1}\'),(2,999999999999.9999,\'{"k":2}\'),(3,0.0001,\'{"k":3}\');\n'
-            "UPDATE dbo.orc_cdc_probe SET amount=55.5500 WHERE id=2;\n"
-            "DELETE FROM dbo.orc_cdc_probe WHERE id=3;\n"
-        ),
-    )
-    _wait_mssql_captured(url, "dbo_orc_cdc_probe", "delete", 3)
+def _row_values(ids: list[int]) -> str:
+    """The `VALUES` rows of one-column inserts."""
+    return ",".join(f"({i})" for i in ids)
 
 
-def _cdc_mssql_crashdelta(url: str) -> None:
-    _sqlcmd(url, q='INSERT INTO dbo.orc_cdc_probe VALUES (4,4.4400,\'{"k":4}\');')
-    _wait_mssql_captured(url, "dbo_orc_cdc_probe", "insert", 4)
+class CdcStand(SomeEngines):
+    """One engine of the gate's CDC stand, in the gate's engine order: its typed probe, its lifecycle table and its health check."""
+
+    id_col: ClassVar[str] = "id"  # `_id` for mongo: parquet can't COALESCE an absent column
+    anchor_hook: ClassVar[str] = "cdc_after_checkpoint_before_ack"  # the fault point right after the anchor moves
+
+    @property
+    def name(self) -> str:
+        """The engine's key name."""
+        return self.engine
+
+    @abc.abstractmethod
+    def setup(self, url: str, work: Path) -> str | None:
+        """Create the typed probe table and its anchor; the export's `cdc:` block, None when the source refused."""
+
+    @abc.abstractmethod
+    def changes(self, url: str) -> None:
+        """The typed change set: 3 INSERT, 1 UPDATE, 1 DELETE."""
+
+    @abc.abstractmethod
+    def crash_delta(self, url: str) -> None:
+        """The one row the crash leg adds."""
+
+    @abc.abstractmethod
+    def cleanup(self, url: str, work: Path) -> None:
+        """Drop the probe and what captures it."""
+
+    @abc.abstractmethod
+    def down(self, url: str) -> str | None:
+        """Why this engine's CDC service cannot serve a capture, or None when it is up."""
+
+    @abc.abstractmethod
+    def create(self, url: str, work: Path, t: str) -> str | None:
+        """Make `t` (id int PK) and return the engine's `cdc:` keys, or None."""
+
+    @abc.abstractmethod
+    def insert(self, url: str, t: str, ids: list[int]) -> bool:
+        """Insert `ids` as ONE source transaction (SQL Server: then wait for the capture job)."""
+
+    @abc.abstractmethod
+    def listed(self, url: str, t: str) -> str:
+        """The client's listing of the ids table `t` holds."""
+
+    @abc.abstractmethod
+    def drop(self, url: str, t: str) -> None:
+        """Remove every trace of the cell: slot / capture instance, then the table."""
+
+    def source_ids(self, url: str, t: str) -> list[int]:
+        """The source table's own id set, read through the engine's client (never rivet)."""
+        return sorted(int(x) for x in self.listed(url, t).split() if x.isdigit())
 
 
-def _cdc_mssql_cleanup(url: str, work: Path) -> None:
-    _lc_drop("mssql", url, "orc_cdc_probe")  # disable the capture instance BEFORE the drop
+class PostgresCdc(CdcStand):
+    """A logical slot; the anchor is the slot, moved by the ack."""
+
+    engine = "postgres"
+    anchor_hook = CDC_HOOK_ACK
+
+    def setup(self, url: str, work: Path) -> str | None:
+        """Create the typed probe table and its anchor; the export's `cdc:` block, None when the source refused."""
+        slot = _slot_name("orc_cdc_", work)
+        p = _psql(
+            url,
+            sql=(
+                "DROP TABLE IF EXISTS orc_cdc_probe;\n"
+                f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots WHERE slot_name='{slot}';\n"
+                "CREATE TABLE orc_cdc_probe (id int PRIMARY KEY, amount numeric(18,4), meta jsonb);\n"
+                "ALTER TABLE orc_cdc_probe REPLICA IDENTITY FULL;\n"
+            ),
+        )
+        if not p.ok:
+            return None
+        return f"cdc: {{ slot: {slot}, until_current: true }}"
+
+    def changes(self, url: str) -> None:
+        """The typed change set: 3 INSERT, 1 UPDATE, 1 DELETE."""
+        _psql(
+            url,
+            sql=(
+                "INSERT INTO orc_cdc_probe VALUES (1,12.3400,'{\"k\":1}'),(2,999999999999.9999,'{\"k\":2}'),(3,0.0001,'{\"k\":3}');\n"
+                "UPDATE orc_cdc_probe SET amount=55.5500 WHERE id=2;\n"
+                "DELETE FROM orc_cdc_probe WHERE id=3;\n"
+            ),
+        )
+
+    def crash_delta(self, url: str) -> None:
+        """The one row the crash leg adds."""
+        _psql(url, "-c", "INSERT INTO orc_cdc_probe VALUES (4,4.4400,'{\"k\":4}');")
+
+    def cleanup(self, url: str, work: Path) -> None:
+        """Drop the probe and what captures it."""
+        slot = _slot_name("orc_cdc_", work)
+        _psql(
+            url,
+            sql=(
+                f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots WHERE slot_name='{slot}';\n"
+                "DROP TABLE IF EXISTS orc_cdc_probe;\n"
+            ),
+        )
+
+    def down(self, url: str) -> str | None:
+        """Why this engine's CDC service cannot serve a capture, or None when it is up."""
+        p = _psql(url, "-tAc", "SHOW wal_level")
+        return None if p.ok and p.stdout.strip() == "logical" else f"postgres cdc down/not logical: {(p.stderr or p.stdout).strip()[-120:]}"
+
+    def create(self, url: str, work: Path, t: str) -> str | None:
+        """Make `t` (id int PK) and return the engine's `cdc:` keys, or None."""
+        slot = f"orc_{t}"
+        p = _psql(url, sql=f"DROP TABLE IF EXISTS {t};\nCREATE TABLE {t} (id int PRIMARY KEY);\nALTER TABLE {t} REPLICA IDENTITY FULL;\n")
+        return f"slot: {slot}" if p.ok else None
+
+    def insert(self, url: str, t: str, ids: list[int]) -> bool:
+        """Insert `ids` as ONE source transaction (SQL Server: then wait for the capture job)."""
+        return _psql(url, "-c", f"INSERT INTO {t} VALUES {_row_values(ids)};").ok
+
+    def listed(self, url: str, t: str) -> str:
+        """The client's listing of the ids table `t` holds."""
+        return _psql(url, "-tAc", f"SELECT id FROM {t}").stdout
+
+    def drop(self, url: str, t: str) -> None:
+        """Remove every trace of the cell: slot / capture instance, then the table."""
+        _psql(url, sql=f"SELECT pg_drop_replication_slot('orc_{t}') FROM pg_replication_slots WHERE slot_name='orc_{t}';\nDROP TABLE IF EXISTS {t};\n")
 
 
-def _cdc_mongo(url: str, work: Path) -> str | None:
-    p = _mongosh(url, 'db.orc_cdc_probe.drop(); db.createCollection("orc_cdc_probe");')
-    if not p.ok:
-        return None
-    return f'cdc: {{ until_current: true, checkpoint: "{work}/cdc.ckpt" }}'
+class MysqlCdc(CdcStand):
+    """The binlog, with a checkpoint file."""
+
+    engine = "mysql"
+
+    def setup(self, url: str, work: Path) -> str | None:
+        """Create the typed probe table and its anchor; the export's `cdc:` block, None when the source refused."""
+        p = _mysql(
+            url,
+            "DROP TABLE IF EXISTS orc_cdc_probe; "
+            "CREATE TABLE orc_cdc_probe (id int PRIMARY KEY, amount decimal(18,4), meta json);",
+        )
+        if not p.ok:
+            return None
+        return f'cdc: {{ until_current: true, checkpoint: "{work}/cdc.ckpt", server_id: 7777 }}'
+
+    def changes(self, url: str) -> None:
+        """The typed change set: 3 INSERT, 1 UPDATE, 1 DELETE."""
+        _mysql(
+            url,
+            'INSERT INTO orc_cdc_probe VALUES (1,12.3400,\'{"k":1}\'),(2,999999999999.9999,\'{"k":2}\'),(3,0.0001,\'{"k":3}\'); '
+            "UPDATE orc_cdc_probe SET amount=55.5500 WHERE id=2; "
+            "DELETE FROM orc_cdc_probe WHERE id=3;",
+        )
+
+    def crash_delta(self, url: str) -> None:
+        """The one row the crash leg adds."""
+        _mysql(url, 'INSERT INTO orc_cdc_probe VALUES (4,4.4400,\'{"k":4}\');')
+
+    def cleanup(self, url: str, work: Path) -> None:
+        """Drop the probe and what captures it."""
+        _mysql(url, "DROP TABLE IF EXISTS orc_cdc_probe;")
+
+    def down(self, url: str) -> str | None:
+        """Why this engine's CDC service cannot serve a capture, or None when it is up."""
+        p = _mysql(url, "SELECT @@log_bin, @@binlog_format;")
+        return None if p.ok and "ROW" in p.stdout else f"mysql binlog down/not ROW: {(p.stderr or p.stdout).strip()[-120:]}"
+
+    def create(self, url: str, work: Path, t: str) -> str | None:
+        """Make `t` (id int PK) and return the engine's `cdc:` keys, or None."""
+        sid = 20000 + int.from_bytes(t.encode()[-6:], "big") % 40000
+        p = _mysql(url, f"DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id int PRIMARY KEY);")
+        return f'checkpoint: "{work}/{t}.ckpt", server_id: {sid}' if p.ok else None
+
+    def insert(self, url: str, t: str, ids: list[int]) -> bool:
+        """Insert `ids` as ONE source transaction (SQL Server: then wait for the capture job)."""
+        return _mysql(url, f"INSERT INTO {t} VALUES {_row_values(ids)};").ok
+
+    def listed(self, url: str, t: str) -> str:
+        """The client's listing of the ids table `t` holds."""
+        return _mysql(url, f"SELECT id FROM {t};").stdout
+
+    def drop(self, url: str, t: str) -> None:
+        """Remove every trace of the cell: slot / capture instance, then the table."""
+        _mysql(url, f"DROP TABLE IF EXISTS {t};")
 
 
-def _cdc_mongo_changes(url: str) -> None:
-    _mongosh(
-        url,
-        "db.orc_cdc_probe.insertMany([{_id:1,amount:12.34,meta:{k:1}},"
-        "{_id:2,amount:999999999999.9999,meta:{k:2}},{_id:3,amount:0.0001,meta:{k:3}}]); "
-        "db.orc_cdc_probe.updateOne({_id:2},{$set:{amount:55.55}}); "
-        "db.orc_cdc_probe.deleteOne({_id:3});",
-    )
+class MssqlCdc(CdcStand):
+    """Change tables filled by the Agent's capture job."""
+
+    engine = "mssql"
+
+    def setup(self, url: str, work: Path) -> str | None:
+        """Enable CDC on the database and the probe table; None, with sqlcmd's output on stderr, when that fails."""
+        p = _sqlcmd(url, sql=MSSQL_PROBE_SQL)
+        if not p.ok:
+            print(f"cdc[mssql]: probe setup failed (exit {p.returncode}): {p.out.strip()[-600:]}", file=sys.stderr)
+            return None
+        ready = wait_until(
+            lambda: "NULL"
+            not in _sqlcmd(
+                url,
+                q="SET NOCOUNT ON; SELECT ISNULL(CONVERT(varchar(64), "
+                "sys.fn_cdc_get_min_lsn('dbo_orc_cdc_probe'), 1), 'NULL')",
+            ).stdout,
+            tries=20,
+            delay=1.5,
+        )
+        if not ready:
+            return None
+        return (
+            "cdc: { capture_instance: dbo_orc_cdc_probe, until_current: true, "
+            f'checkpoint: "{work}/cdc.ckpt" }}'
+        )
+
+    def changes(self, url: str) -> None:
+        """The typed change set: 3 INSERT, 1 UPDATE, 1 DELETE."""
+        _sqlcmd(
+            url,
+            sql=(
+                'INSERT INTO dbo.orc_cdc_probe VALUES (1,12.3400,\'{"k":1}\'),(2,999999999999.9999,\'{"k":2}\'),(3,0.0001,\'{"k":3}\');\n'
+                "UPDATE dbo.orc_cdc_probe SET amount=55.5500 WHERE id=2;\n"
+                "DELETE FROM dbo.orc_cdc_probe WHERE id=3;\n"
+            ),
+        )
+        _wait_mssql_captured(url, "dbo_orc_cdc_probe", "delete", 3)
+
+    def crash_delta(self, url: str) -> None:
+        """The one row the crash leg adds."""
+        _sqlcmd(url, q='INSERT INTO dbo.orc_cdc_probe VALUES (4,4.4400,\'{"k":4}\');')
+        _wait_mssql_captured(url, "dbo_orc_cdc_probe", "insert", 4)
+
+    def cleanup(self, url: str, work: Path) -> None:
+        """Drop the probe and what captures it."""
+        self.drop(url, "orc_cdc_probe")  # disable the capture instance BEFORE the drop
+
+    def down(self, url: str) -> str | None:
+        """Why this engine's CDC service cannot serve a capture, or None when it is up."""
+        p = _sqlcmd(url, q="SET NOCOUNT ON; SELECT status_desc FROM sys.dm_server_services WHERE servicename LIKE 'SQL Server Agent%'")
+        return None if p.ok and "Running" in p.stdout else f"mssql Agent not running (CDC capture job cannot run): {(p.stderr or p.stdout).strip()[-120:]}"
+
+    def create(self, url: str, work: Path, t: str) -> str | None:
+        """Make `t` (id int PK) and return the engine's `cdc:` keys, or None."""
+        ci = f"dbo_{t}"
+        p = _sqlcmd(url, sql=(
+            f"CREATE TABLE dbo.{t} (id int PRIMARY KEY);\n"
+            f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='{ci}';\n"
+        ))
+        if not p.ok or not wait_until(
+            lambda: "NULL" not in _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT ISNULL(CONVERT(varchar(64), sys.fn_cdc_get_min_lsn('{ci}'), 1), 'NULL')").stdout,
+            tries=30, delay=1.5,
+        ):
+            return None
+        return f'capture_instance: {ci}, checkpoint: "{work}/{t}.ckpt"'
+
+    def insert(self, url: str, t: str, ids: list[int]) -> bool:
+        """Insert `ids` as ONE source transaction (SQL Server: then wait for the capture job)."""
+        ok = _sqlcmd(url, q=f"INSERT INTO dbo.{t} VALUES {_row_values(ids)};").ok
+        return ok and _wait_mssql_captured(url, f"dbo_{t}", "insert", ids[-1])
+
+    def listed(self, url: str, t: str) -> str:
+        """The client's listing of the ids table `t` holds."""
+        return _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT id FROM dbo.{t}").stdout
+
+    def drop(self, url: str, t: str) -> None:
+        """Remove every trace of the cell: slot / capture instance, then the table."""
+        _sqlcmd(url, sql=(
+            f"IF EXISTS (SELECT 1 FROM cdc.change_tables WHERE capture_instance = 'dbo_{t}')\n"
+            f"  EXEC sys.sp_cdc_disable_table @source_schema='dbo', @source_name='{t}', @capture_instance='dbo_{t}';\n"
+            f"IF OBJECT_ID('dbo.{t}') IS NOT NULL DROP TABLE dbo.{t};\n"
+        ))
 
 
-def _cdc_mongo_crashdelta(url: str) -> None:
-    _mongosh(url, "db.orc_cdc_probe.insertOne({_id:4,amount:4.44,meta:{k:4}});")
+class MongoCdc(CdcStand):
+    """A change stream on a replica set; every event is its own commit."""
+
+    engine = "mongo"
+    id_col = "_id"
+
+    def setup(self, url: str, work: Path) -> str | None:
+        """Create the typed probe table and its anchor; the export's `cdc:` block, None when the source refused."""
+        p = _mongosh(url, 'db.orc_cdc_probe.drop(); db.createCollection("orc_cdc_probe");')
+        if not p.ok:
+            return None
+        return f'cdc: {{ until_current: true, checkpoint: "{work}/cdc.ckpt" }}'
+
+    def changes(self, url: str) -> None:
+        """The typed change set: 3 INSERT, 1 UPDATE, 1 DELETE."""
+        _mongosh(
+            url,
+            "db.orc_cdc_probe.insertMany([{_id:1,amount:12.34,meta:{k:1}},"
+            "{_id:2,amount:999999999999.9999,meta:{k:2}},{_id:3,amount:0.0001,meta:{k:3}}]); "
+            "db.orc_cdc_probe.updateOne({_id:2},{$set:{amount:55.55}}); "
+            "db.orc_cdc_probe.deleteOne({_id:3});",
+        )
+
+    def crash_delta(self, url: str) -> None:
+        """The one row the crash leg adds."""
+        _mongosh(url, "db.orc_cdc_probe.insertOne({_id:4,amount:4.44,meta:{k:4}});")
+
+    def cleanup(self, url: str, work: Path) -> None:
+        """Drop the probe and what captures it."""
+        _mongosh(url, "db.orc_cdc_probe.drop();")
+
+    def down(self, url: str) -> str | None:
+        """Why this engine's CDC service cannot serve a capture, or None when it is up."""
+        p = _mongosh(url, "print(db.hello().setName || '')")
+        return None if p.ok and p.stdout.strip() else f"mongo not a replica set / down: {(p.stderr or p.stdout).strip()[-120:]}"
+
+    def create(self, url: str, work: Path, t: str) -> str | None:
+        """Make `t` (id int PK) and return the engine's `cdc:` keys, or None."""
+        p = _mongosh(url, f'db.{t}.drop(); db.createCollection("{t}");')
+        return f'checkpoint: "{work}/{t}.ckpt"' if p.ok else None
+
+    def insert(self, url: str, t: str, ids: list[int]) -> bool:
+        """Insert `ids` as ONE source transaction (SQL Server: then wait for the capture job)."""
+        docs = ",".join(f"{{_id:{i}}}" for i in ids)
+        return _mongosh(url, (
+            "const s=db.getMongo().startSession(); s.startTransaction(); "
+            f"s.getDatabase(db.getName()).getCollection('{t}').insertMany([{docs}]); s.commitTransaction(); print('ok')"
+        )).ok
+
+    def listed(self, url: str, t: str) -> str:
+        """The client's listing of the ids table `t` holds."""
+        return _mongosh(url, f"db.{t}.find({{}},{{_id:1}}).forEach(d=>print(d._id))").stdout
+
+    def drop(self, url: str, t: str) -> None:
+        """Remove every trace of the cell: slot / capture instance, then the table."""
+        _mongosh(url, f"db.{t}.drop();")
 
 
-def _cdc_mongo_cleanup(url: str, work: Path) -> None:
-    _mongosh(url, "db.orc_cdc_probe.drop();")
-
-
-@dataclass(frozen=True)
-class _Engine:
-    name: str
-    id_col: str  # `id` for SQL, `_id` for mongo — parquet can't COALESCE an absent column
-    setup: Callable[[str, Path], str | None]
-    changes: Callable[[str], None]
-    crash_delta: Callable[[str], None]
-    cleanup: Callable[[str, Path], None]
-
-
-# Insertion order IS the gate's engine order (the bash `for eng in …` loop).
 #: The engines the differential compares with Debezium.
 DIFFERENTIAL_ENGINES = tuple(e.value for e in SourceEngine)
-_ENGINES: dict[str, _Engine] = {}
-_ENGINES["postgres"] = _Engine("postgres", "id", _cdc_postgres, _cdc_postgres_changes, _cdc_postgres_crashdelta, _cdc_postgres_cleanup)
-_ENGINES["mysql"] = _Engine("mysql", "id", _cdc_mysql, _cdc_mysql_changes, _cdc_mysql_crashdelta, _cdc_mysql_cleanup)
-_ENGINES["mssql"] = _Engine("mssql", "id", _cdc_mssql, _cdc_mssql_changes, _cdc_mssql_crashdelta, _cdc_mssql_cleanup)
-_ENGINES["mongo"] = _Engine("mongo", "_id", _cdc_mongo, _cdc_mongo_changes, _cdc_mongo_crashdelta, _cdc_mongo_cleanup)
 
 
 # ── the object store: the INDEPENDENT readback + the CDC id-set oracle ────────
@@ -517,7 +695,7 @@ def cdc_probe(engine: str, url: str, *, config_url: str | None = None,
     cleaned up either way. `config_url` is what rivet dials (a proxy); setup and cleanup
     always use `url`."""
     with _cdc_lock_for(engine):
-        eng = _ENGINES[engine]
+        eng = CdcStand.of(engine)
         work = _workdir()
         block = eng.setup(url, work)
         try:
@@ -526,9 +704,8 @@ def cdc_probe(engine: str, url: str, *, config_url: str | None = None,
                 return
             if edit_block is not None:
                 block = edit_block(block)
-            tls = "\n  tls: { accept_invalid_certs: true }" if engine == "mssql" else ""
             (work / "c.yaml").write_text(
-                f"source:\n  type: {engine}\n  url: \"{config_url or url}\"{tls}\nexports:\n"
+                f"source:\n  type: {engine}\n  url: \"{config_url or url}\"{Engine.of(engine).tls_yaml}\nexports:\n"
                 f"  - name: {scenarios.cell_export(work / 'c.yaml')}\n    table: orc_cdc_probe\n    mode: cdc\n    format: parquet\n"
                 f"    {block}\n    destination:\n      type: local\n      path: ./output/\n")
             yield eng, work, block
@@ -550,12 +727,11 @@ def _cdc_write_cfg(
     dest = _store_dest(store, bkt, pfx)
     if dest is None:
         return None
-    tls = "\n  tls: { accept_invalid_certs: true }" if eng == "mssql" else ""
     yaml = work / ("cdc.yaml" if table == "orc_cdc_probe" else f"{table}.yaml")
     yaml.write_text(
         "source:\n"
         f"  type: {eng}\n"
-        f'  url: "{url}"{tls}\n'
+        f'  url: "{url}"{Engine.of(eng).tls_yaml}\n'
         "exports:\n"
         f"  - name: {scenarios.cell_export(yaml)}\n"
         f"    table: {table}\n"
@@ -666,14 +842,14 @@ def verify_cdc_e2e(led: Ledger) -> None:
     any_engine = False
     _export_store_creds()
 
-    for eng, spec in _ENGINES.items():
+    for eng, spec in CdcStand.every().items():
         uvar = f"RIVET_CDC_{eng.upper()}_URL"
         url = os.environ.get(uvar, "")
         if not url:
             led.skipped(eng, "cdc", "e2e", "-", f"cdc[{eng}]: no {uvar}", "no url", cause=SkipCause.ENV)
             continue
         any_engine = True
-        down = _cdc_engine_down(eng, url)
+        down = spec.down(url)
         if down is not None:
             for cell in ("e2e", "resume-exact", "large-tx-atomic"):
                 led.skipped(eng, "cdc", cell, "-", f"cdc[{eng}]: CDC service down — {down}", "service down", cause=SkipCause.ENV)
@@ -682,8 +858,8 @@ def verify_cdc_e2e(led: Ledger) -> None:
             f"CDC end-to-end [{eng}] (anchor → typed changes → capture → store → "
             "independent readback + validate + state + crash)"
         )
-        _cdc_resume_exact(led, eng, url)
-        _cdc_large_tx_atomic(led, eng, url)
+        _cdc_resume_exact(led, spec, url)
+        _cdc_large_tx_atomic(led, spec, url)
         work = _workdir()
         idc = spec.id_col
         cdc_block = setup_with_retry(spec, url, work)
@@ -756,7 +932,7 @@ def verify_cdc_e2e(led: Ledger) -> None:
     if not any_engine:
         return
     pg = os.environ.get("RIVET_CDC_POSTGRES_URL", "")
-    if pg and _cdc_engine_down("postgres", pg) is None:
+    if pg and CdcStand.of("postgres").down(pg) is None:
         _cdc_pg_starvation_and_churn(led, pg)
     else:
         for cell in ("pg-starvation", "pg-ddl-churn"):
@@ -771,96 +947,9 @@ def verify_cdc_e2e(led: Ledger) -> None:
 # MySQL XID, SQL Server rows sharing `__$start_lsn`, Mongo per event), so a
 # commit-boundary cell on one engine proves nothing about another; likewise each
 # engine resumes by its own mechanism, so resume exactness is graded per engine.
-def _cdc_engine_down(eng: str, url: str) -> str | None:
-    """Why this engine's CDC service cannot serve a capture, or None when it is up."""
-    if eng == "postgres":
-        p = _psql(url, "-tAc", "SHOW wal_level")
-        return None if p.ok and p.stdout.strip() == "logical" else f"postgres cdc down/not logical: {(p.stderr or p.stdout).strip()[-120:]}"
-    if eng == "mysql":
-        p = _mysql(url, "SELECT @@log_bin, @@binlog_format;")
-        return None if p.ok and "ROW" in p.stdout else f"mysql binlog down/not ROW: {(p.stderr or p.stdout).strip()[-120:]}"
-    if eng == "mssql":
-        p = _sqlcmd(url, q="SET NOCOUNT ON; SELECT status_desc FROM sys.dm_server_services WHERE servicename LIKE 'SQL Server Agent%'")
-        return None if p.ok and "Running" in p.stdout else f"mssql Agent not running (CDC capture job cannot run): {(p.stderr or p.stdout).strip()[-120:]}"
-    p = _mongosh(url, "print(db.hello().setName || '')")
-    return None if p.ok and p.stdout.strip() else f"mongo not a replica set / down: {(p.stderr or p.stdout).strip()[-120:]}"
-
-
 def _lc_token(work: Path) -> str:
     """A lowercase identifier-safe token unique to one cell's work dir."""
     return _slot_name("", work)[-12:]
-
-
-def _lc_create(eng: str, url: str, work: Path, t: str) -> str | None:
-    """Create table `t` (id int PK) and return the engine's `cdc:` keys, or None."""
-    if eng == "postgres":
-        slot = f"orc_{t}"
-        p = _psql(url, sql=f"DROP TABLE IF EXISTS {t};\nCREATE TABLE {t} (id int PRIMARY KEY);\nALTER TABLE {t} REPLICA IDENTITY FULL;\n")
-        return f"slot: {slot}" if p.ok else None
-    if eng == "mysql":
-        sid = 20000 + int.from_bytes(t.encode()[-6:], "big") % 40000
-        p = _mysql(url, f"DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id int PRIMARY KEY);")
-        return f'checkpoint: "{work}/{t}.ckpt", server_id: {sid}' if p.ok else None
-    if eng == "mssql":
-        ci = f"dbo_{t}"
-        p = _sqlcmd(url, sql=(
-            f"CREATE TABLE dbo.{t} (id int PRIMARY KEY);\n"
-            f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='{ci}';\n"
-        ))
-        if not p.ok or not wait_until(
-            lambda: "NULL" not in _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT ISNULL(CONVERT(varchar(64), sys.fn_cdc_get_min_lsn('{ci}'), 1), 'NULL')").stdout,
-            tries=30, delay=1.5,
-        ):
-            return None
-        return f'capture_instance: {ci}, checkpoint: "{work}/{t}.ckpt"'
-    p = _mongosh(url, f'db.{t}.drop(); db.createCollection("{t}");')
-    return f'checkpoint: "{work}/{t}.ckpt"' if p.ok else None
-
-
-def _lc_insert(eng: str, url: str, t: str, ids: list[int]) -> bool:
-    """Insert `ids` as ONE source transaction (SQL Server: then wait for the capture job)."""
-    vals = ",".join(f"({i})" for i in ids)
-    if eng == "postgres":
-        return _psql(url, "-c", f"INSERT INTO {t} VALUES {vals};").ok
-    if eng == "mysql":
-        return _mysql(url, f"INSERT INTO {t} VALUES {vals};").ok
-    if eng == "mssql":
-        ok = _sqlcmd(url, q=f"INSERT INTO dbo.{t} VALUES {vals};").ok
-        return ok and _wait_mssql_captured(url, f"dbo_{t}", "insert", ids[-1])
-    docs = ",".join(f"{{_id:{i}}}" for i in ids)
-    return _mongosh(url, (
-        "const s=db.getMongo().startSession(); s.startTransaction(); "
-        f"s.getDatabase(db.getName()).getCollection('{t}').insertMany([{docs}]); s.commitTransaction(); print('ok')"
-    )).ok
-
-
-def _lc_source_ids(eng: str, url: str, t: str) -> list[int]:
-    """The source table's own id set, read through the engine's client (never rivet)."""
-    if eng == "postgres":
-        out = _psql(url, "-tAc", f"SELECT id FROM {t}").stdout
-    elif eng == "mysql":
-        out = _mysql(url, f"SELECT id FROM {t};").stdout
-    elif eng == "mssql":
-        out = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT id FROM dbo.{t}").stdout
-    else:
-        out = _mongosh(url, f"db.{t}.find({{}},{{_id:1}}).forEach(d=>print(d._id))").stdout
-    return sorted(int(x) for x in out.split() if x.isdigit())
-
-
-def _lc_drop(eng: str, url: str, t: str) -> None:
-    """Remove every trace of the cell: slot / capture instance, then the table."""
-    if eng == "postgres":
-        _psql(url, sql=f"SELECT pg_drop_replication_slot('orc_{t}') FROM pg_replication_slots WHERE slot_name='orc_{t}';\nDROP TABLE IF EXISTS {t};\n")
-    elif eng == "mysql":
-        _mysql(url, f"DROP TABLE IF EXISTS {t};")
-    elif eng == "mssql":
-        _sqlcmd(url, sql=(
-            f"IF EXISTS (SELECT 1 FROM cdc.change_tables WHERE capture_instance = 'dbo_{t}')\n"
-            f"  EXEC sys.sp_cdc_disable_table @source_schema='dbo', @source_name='{t}', @capture_instance='dbo_{t}';\n"
-            f"IF OBJECT_ID('dbo.{t}') IS NOT NULL DROP TABLE dbo.{t};\n"
-        ))
-    else:
-        _mongosh(url, f"db.{t}.drop();")
 
 
 @contextlib.contextmanager
@@ -921,28 +1010,28 @@ def _lc_run(o, cap: _Capture, idc: str, env: dict | None = None) -> tuple[Proc, 
     return p, _lc_run_read(o, cap, before, idc)
 
 
-def _cdc_resume_exact(led: Ledger, eng: str, url: str) -> None:
+def _cdc_resume_exact(led: Ledger, spec: CdcStand, url: str) -> None:
     """C2a: after a crash-recovery, an idle run delivers exactly 0 and one change exactly 1."""
     t0 = time.perf_counter()
     work = _workdir()
     t = f"orc_rx_{_lc_token(work)}"
-    idc = _ENGINES[eng].id_col
-    blk = _lc_create(eng, url, work, t)
+    eng, idc = spec.engine, spec.id_col
+    blk = spec.create(url, work, t)
     cap = _cdc_write_cfg(eng, url, work, "s3", f"cdc: {{ until_current: true, {blk} }}", t) if blk else None
     if cap is None:
-        _lc_drop(eng, url, t)
+        spec.drop(url, t)
         led.failed(eng, "cdc", "resume-exact", "-", f"cdc resume-exact[{eng}]: source setup failed", "setup")
         return
     reasons: list[str] = []
     with _lc_oracle() as o:
         rivet("run", "-c", str(cap.yaml))  # anchor (an idle first run)
-        _lc_insert(eng, url, t, [1, 2])
+        spec.insert(url, t, [1, 2])
         crashp = rivet("run", "-c", str(cap.yaml), env={"RIVET_TEST_PANIC_AT": CDC_HOOK_FLUSH})
         rp, rec = _lc_run(o, cap, idc)
         ip, idle = _lc_run(o, cap, idc)
-        _lc_insert(eng, url, t, [3])
+        spec.insert(url, t, [3])
         op, one = _lc_run(o, cap, idc)
-    _lc_drop(eng, url, t)
+    spec.drop(url, t)
     if crashp.ok:
         reasons.append("crash-hook-inert")
     for label, p, r, want in (("recover", rp, rec, [1, 2]), ("idle", ip, idle, []), ("+1", op, one, [3])):
@@ -961,15 +1050,7 @@ def _cdc_resume_exact(led: Ledger, eng: str, url: str) -> None:
                    f"+1 change → manifest 1 / duck [3] ({wall})", wall)
 
 
-# The fault point that sits right after the ANCHOR moves: PG's anchor is the slot
-# (moved by the ack); the other engines' anchor is the checkpoint file (moved just
-# before `cdc_after_checkpoint_before_ack`).
-def _ltx_hook(eng: str) -> str:
-    """The fault point right after `eng`'s anchor moves."""
-    return CDC_HOOK_ACK if eng == "postgres" else "cdc_after_checkpoint_before_ack"
-
-
-def _cdc_large_tx_atomic(led: Ledger, eng: str, url: str) -> None:
+def _cdc_large_tx_atomic(led: Ledger, spec: CdcStand, url: str) -> None:
     """C2b: a 12-row transaction at rollover 5 survives a mid-flush crash whole, per engine.
 
     Mongo frames every event as its own commit by design (#158: per-event resume
@@ -978,25 +1059,25 @@ def _cdc_large_tx_atomic(led: Ledger, eng: str, url: str) -> None:
     t0 = time.perf_counter()
     work = _workdir()
     t = f"orc_ltx_{_lc_token(work)}"
-    idc = _ENGINES[eng].id_col
-    blk = _lc_create(eng, url, work, t)
+    eng, idc = spec.engine, spec.id_col
+    blk = spec.create(url, work, t)
     cap = _cdc_write_cfg(eng, url, work, "s3", f"cdc: {{ until_current: true, rollover: 5, {blk} }}", t) if blk else None
     if cap is None:
-        _lc_drop(eng, url, t)
+        spec.drop(url, t)
         led.failed(eng, "cdc", "large-tx-atomic", "-", f"cdc large-tx-atomic[{eng}]: source setup failed", "setup")
         return
     rivet("run", "-c", str(cap.yaml))  # anchor
-    _lc_insert(eng, url, t, list(range(1, 13)))  # ONE transaction, larger than rollover 5
-    crashp = rivet("run", "-c", str(cap.yaml), env={"RIVET_TEST_PANIC_AT": _ltx_hook(eng)})
+    spec.insert(url, t, list(range(1, 13)))  # ONE transaction, larger than rollover 5
+    crashp = rivet("run", "-c", str(cap.yaml), env={"RIVET_TEST_PANIC_AT": spec.anchor_hook})
     recp = rivet("run", "-c", str(cap.yaml))
-    src = _lc_source_ids(eng, url, t)
+    src = spec.source_ids(url, t)
     with _lc_oracle() as o:
         got = _lc_union_ids(o, cap, idc)
-    _lc_drop(eng, url, t)
+    spec.drop(url, t)
     wall = f"{time.perf_counter() - t0:.1f}s"
     if crashp.ok:
         led.failed(eng, "cdc", "large-tx-atomic", "s3",
-                   f"cdc large-tx-atomic[{eng}]: crash-hook INERT — the {_ltx_hook(eng)} panic run exited 0, "
+                   f"cdc large-tx-atomic[{eng}]: crash-hook INERT — the {spec.anchor_hook} panic run exited 0, "
                    f"so no mid-flush crash was exercised ({len(got)}/12 proves nothing) ({wall})", "crash-inert")
     elif len(src) != 12 or got != src or not recp.ok:
         led.failed(eng, "cdc", "large-tx-atomic", "s3",
@@ -1006,7 +1087,7 @@ def _cdc_large_tx_atomic(led: Ledger, eng: str, url: str) -> None:
     else:
         led.passed(eng, "cdc", "large-tx-atomic", "s3",
                    f"cdc large-tx-atomic[{eng}]: all 12 source rows of the >rollover transaction survived a "
-                   f"{_ltx_hook(eng)} crash ({wall})", wall)
+                   f"{spec.anchor_hook} crash ({wall})", wall)
 
 
 def _cdc_pg_starvation_and_churn(led: Ledger, url: str) -> None:
@@ -1108,7 +1189,8 @@ def _cdc_state_parity(led: Ledger) -> None:
     led.phase("CDC state metabase parity (SQLite vs Postgres) + reference snapshot")
 
     w1 = _workdir()
-    block1 = _cdc_postgres(url, w1)
+    pg = CdcStand.of("postgres")
+    block1 = pg.setup(url, w1)
     cap1 = _cdc_write_cfg("postgres", url, w1, "s3", block1) if block1 is not None else None
     if cap1 is None:
         # The bash had no guard here: it ran rivet against a config that was never
@@ -1123,7 +1205,7 @@ def _cdc_state_parity(led: Ledger) -> None:
     # parity worth checking. An empty `RIVET_STATE_URL` pins it.
     sqlite_only = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
     rivet("run", "-c", str(cap1.yaml), env=sqlite_only)
-    _cdc_postgres_changes(url)
+    pg.changes(url)
     rivet("run", "-c", str(cap1.yaml), env=sqlite_only)
     captured: list[str] = []
     try:
@@ -1136,11 +1218,11 @@ def _cdc_state_parity(led: Ledger) -> None:
         # "sqlite!=golden" here would state something about the run's state that
         # was never observed. The distinction matters because both outcomes are
         # non-green — but only one of them means rivet did something wrong.
-        _cdc_postgres_cleanup(url, w1)
+        pg.cleanup(url, w1)
         led.skipped("postgres", "cdc", "state-parity", "-",
                     f"cdc state-parity: state db unreadable ({e})", "unreadable", cause=SkipCause.ENV)
         return
-    _cdc_postgres_cleanup(url, w1)
+    pg.cleanup(url, w1)
 
     golden = _golden_snapshot()
 
@@ -1154,11 +1236,11 @@ def _cdc_state_parity(led: Ledger) -> None:
         # history".
         _cdc_pg_state_reset(surl)
         w2 = _workdir()
-        block2 = _cdc_postgres(url, w2)
+        block2 = pg.setup(url, w2)
         cap2 = _cdc_write_cfg("postgres", url, w2, "s3", block2) if block2 is not None else None
         if cap2 is not None:
             rivet("run", "-c", str(cap2.yaml), env={"RIVET_STATE_URL": surl})
-            _cdc_postgres_changes(url)
+            pg.changes(url)
             rivet("run", "-c", str(cap2.yaml), env={"RIVET_STATE_URL": surl})
             try:
                 snap_pg = _cdc_state_snapshot_pg(surl)
@@ -1167,11 +1249,11 @@ def _cdc_state_parity(led: Ledger) -> None:
                 # Symmetry with the SQLite leg above: a state db the reader cannot
                 # REACH says nothing about parity. Reporting `postgres!=golden`
                 # here would blame rivet for the gate's own connectivity.
-                _cdc_postgres_cleanup(url, w2)
+                pg.cleanup(url, w2)
                 led.skipped("postgres", "cdc", "state-parity", "-",
                             f"cdc state-parity: pg state db unreadable ({e})", "unreadable", cause=SkipCause.ENV)
                 return
-        _cdc_postgres_cleanup(url, w2)
+        pg.cleanup(url, w2)
 
     if blessing("cdc"):
         golden.parent.mkdir(parents=True, exist_ok=True)
@@ -1392,9 +1474,44 @@ def _pg_state(surl: str) -> Callable[[str], str]:
 # ADR-0030 was accepted (2026-10-03) rivet writes a key change as delete(old) +
 # insert(new), as Debezium does.
 _DIFFERENTIAL_SCENARIOS = ("crud", "wide-txn", "mid-stream-table", "key-update")
-_DIFFERENTIAL_NA = {("mongo", "key-update")}
-#: The scenarios `run.py` takes for one engine alone: the shapes only Oracle's redo has.
-_DIFFERENTIAL_OWN = {"oracle": ("trailing-null", "long-row", "log-switch", "rollback")}
+
+
+class Differential(PerEngine):
+    """The scenarios `run.py` takes for one engine."""
+
+    scenarios: ClassVar[tuple[str, ...]] = _DIFFERENTIAL_SCENARIOS
+
+
+class PostgresDifferential(Differential):
+    """Every scenario."""
+
+    engine = "postgres"
+
+
+class MysqlDifferential(Differential):
+    """Every scenario."""
+
+    engine = "mysql"
+
+
+class MssqlDifferential(Differential):
+    """Every scenario."""
+
+    engine = "mssql"
+
+
+class MongoDifferential(Differential):
+    """`_id` cannot change."""
+
+    engine = "mongo"
+    scenarios = tuple(s for s in _DIFFERENTIAL_SCENARIOS if s != "key-update")
+
+
+class OracleDifferential(Differential):
+    """The shapes only its redo has come on top."""
+
+    engine = "oracle"
+    scenarios = (*_DIFFERENTIAL_SCENARIOS, "trailing-null", "long-row", "log-switch", "rollback")
 
 
 def verify_cdc_differential(led: "Ledger") -> None:
@@ -1432,9 +1549,7 @@ def verify_cdc_differential(led: "Ledger") -> None:
 def _differential_engine(led: "Ledger", eng: str, runner: Path) -> None:
     """Every differential scenario for one engine, in order, graded into `led`."""
     with led.span(f"differential {eng}"):
-        for scen in (*_DIFFERENTIAL_SCENARIOS, *_DIFFERENTIAL_OWN.get(eng, ())):
-            if (eng, scen) in _DIFFERENTIAL_NA:
-                continue
+        for scen in Differential.of(eng).scenarios:
             # The timeout is a GRADED outcome, never an uncaught exception: a hung
             # harness (rivet run has no inner timeout; a bound regression hangs it)
             # used to raise TimeoutExpired straight through main's try/finally —
@@ -1547,11 +1662,11 @@ def self_test() -> None:
         with guard:
             live["now"] -= 1
 
-    fake = _Engine("selftest", "id", setup, lambda _u: None, lambda _u: None, cleanup)
-    _ENGINES["selftest"] = fake
+    stand, real_setup, real_cleanup = CdcStand.of("postgres"), PostgresCdc.setup, PostgresCdc.cleanup
+    PostgresCdc.setup, PostgresCdc.cleanup = (lambda _self, url, work: setup(url, work)), (lambda _self, url, work: cleanup(url, work))
     try:
         def probe() -> None:
-            with cdc_probe("selftest", "u") as got:
+            with cdc_probe(stand.engine, "u") as got:
                 assert got is not None
                 time.sleep(0.05)
 
@@ -1561,10 +1676,10 @@ def self_test() -> None:
         for w in workers:
             w.join()
         assert live["max"] == 1, f"{live['max']} probes of one engine overlapped"
-        with cdc_probe("selftest", "u"), cdc_probe("selftest", "u"):
+        with cdc_probe(stand.engine, "u"), cdc_probe(stand.engine, "u"):
             pass
     finally:
-        del _ENGINES["selftest"]
+        PostgresCdc.setup, PostgresCdc.cleanup = real_setup, real_cleanup
 
     real_run, real_bin, real_note = subprocess.run, rivet_bin, note_invariant_violations
     for out, rc in (("", 1), ("", 0), ("rivet run failed", 1)):
@@ -1586,7 +1701,7 @@ def self_test() -> None:
     globals()["_sqlcmd"] = lambda *_a, **_k: Proc(["sqlcmd"], 1, "Msg 208, Invalid object name 'cdc.change_tables'.", "")
     sys.stderr = io.StringIO()
     try:
-        assert _cdc_mssql("u", Path("w")) is None and "Msg 208" in sys.stderr.getvalue(), "a failed probe setup says why"
+        assert MssqlCdc().setup("u", Path("w")) is None and "Msg 208" in sys.stderr.getvalue(), "a failed probe setup says why"
     finally:
         globals()["_sqlcmd"], sys.stderr = real_sqlcmd, real_stderr
     _mssql_capture_self_test()
