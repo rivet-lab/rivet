@@ -337,7 +337,8 @@ pub(super) fn ceiling_past(
     anchor: Option<&str>,
 ) -> Result<Option<String>> {
     if let Some(sampler) = src.key_sampler() {
-        return sampler.key_ceiling(sampled_relation(plan)?, anchor);
+        let limit_s = plan.tuning.statement_timeout_s;
+        return sampler.key_ceiling(sampled_relation(plan)?, anchor, limit_s);
     }
     let past_anchor = fence_of(anchor, None);
     seek_key(src, plan, &key_seeks(plan, key)?, &past_anchor, true)

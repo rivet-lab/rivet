@@ -168,12 +168,12 @@ def _mongo_counters(url: str) -> dict[str, int] | None:
 
 
 def _mssql_reads(url: str, own: str) -> dict[str, int] | None:
-    """Logical reads of each cached statement whose text names `own`, keyed by plan and offset; None when the DMV did not answer."""
+    """Logical reads of each cached statement whose text names `own`, keyed by plan, offset and compilation; None when the DMV did not answer."""
     from .cdc import _sqlcmd
 
     p = _sqlcmd(url, q=(
         "SET NOCOUNT ON; SELECT CONCAT('~', CONVERT(varchar(130), qs.plan_handle, 1), '/', "
-        "qs.statement_start_offset, '~', qs.total_logical_reads) FROM sys.dm_exec_query_stats qs "
+        "qs.statement_start_offset, '/', CONVERT(varchar(23), qs.creation_time, 121), '~', qs.total_logical_reads) FROM sys.dm_exec_query_stats qs "
         f"CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t WHERE t.text LIKE '%{own}%' "
         "AND t.text NOT LIKE '%dm_exec_query_stats%'"))
     if not p.ok:

@@ -197,6 +197,7 @@ impl ScriptedCatalog {
             Some(crate::sql::FoundRelation {
                 schema: "s".into(),
                 number: n.map(str::to_string),
+                database: None,
             })
         };
         self.schemas.answer = numbers.iter().copied().map(found).collect();

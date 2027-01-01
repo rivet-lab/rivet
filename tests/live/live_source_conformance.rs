@@ -170,8 +170,8 @@ fn read(source: &mut Noted, query: &str, relation: Option<&str>) -> Collected {
     sink
 }
 
-/// The schema a bare name is found in and the read of the server's own number of a table.
-type Found = (&'static str, fn(&str) -> String);
+/// The schema a bare name is found in, the read of the server's own number of a table and the read of the database's own name, none where its letter case means nothing.
+type Found = (&'static str, fn(&str) -> String, Option<&'static str>);
 
 /// What an engine answers its own way.
 struct Ways {
@@ -211,7 +211,11 @@ fn ways(engine: SqlEngine) -> Ways {
             int_is_integer: true,
             empty_result_schemas: &[false],
             finer_ddl: None,
-            found: Some(("public", |t| format!("SELECT '{t}'::regclass::oid::text"))),
+            found: Some((
+                "public",
+                |t| format!("SELECT '{t}'::regclass::oid::text"),
+                Some("SELECT current_database()::text"),
+            )),
         },
         SqlEngine::Mysql => Ways {
             source_type: SourceType::Mysql,
@@ -242,9 +246,11 @@ fn ways(engine: SqlEngine) -> Ways {
                 "id INT PRIMARY KEY, t7 DATETIME2(7) NULL, t6 DATETIME2(6) NULL",
                 "t7",
             )),
-            found: Some(("dbo", |t| {
-                format!("SELECT CAST(OBJECT_ID('{t}') AS VARCHAR(11))")
-            })),
+            found: Some((
+                "dbo",
+                |t| format!("SELECT CAST(OBJECT_ID('{t}') AS VARCHAR(11))"),
+                Some("SELECT DB_NAME()"),
+            )),
         },
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => Ways {
@@ -260,11 +266,15 @@ fn ways(engine: SqlEngine) -> Ways {
                 "id INT PRIMARY KEY, t9 TIMESTAMP(9) NULL, t6 TIMESTAMP(6) NULL",
                 "t9",
             )),
-            found: Some(("RIVET", |t| {
-                format!(
-                    "SELECT TO_CHAR(object_id) FROM user_objects WHERE object_name = UPPER('{t}')"
-                )
-            })),
+            found: Some((
+                "RIVET",
+                |t| {
+                    format!(
+                        "SELECT TO_CHAR(object_id) FROM user_objects WHERE object_name = UPPER('{t}')"
+                    )
+                },
+                None,
+            )),
         },
     }
 }
@@ -863,11 +873,21 @@ fn finds_schemas(s: &mut Noted, way: &Ways, table: &str) {
         }]
     };
     let asked = [bare(table.to_string()), bare(unique_name("conf_absent"))];
-    let want = way.found.map_or(vec![], |(schema, number)| {
+    let want = way.found.map_or(vec![], |(schema, number, database)| {
         let number = s.query_scalar(&Statement::in_test(number(table))).unwrap();
         assert!(number.is_some(), "the server numbers {table}");
         let schema = schema.to_string();
-        vec![Some(FoundRelation { schema, number }), None]
+        let database = database.map(|asked| {
+            s.query_scalar(&Statement::in_test(asked))
+                .unwrap()
+                .expect("a name")
+        });
+        let found = FoundRelation {
+            schema,
+            number,
+            database,
+        };
+        vec![Some(found), None]
     });
     assert_eq!(s.catalog().schemas_of(&asked).unwrap(), want);
 }
@@ -1256,9 +1276,9 @@ fn exports_every_document_once(s: &mut Noted) {
 
 /// The ceiling is the highest `_id` and nothing lies past it, the cuts are at most one fewer than the ranges and below it, and the read collection's UUID is known.
 fn samples_its_own_keys(sampler: &mut dyn KeySampler) {
-    let last = sampler.key_ceiling("t", None).unwrap().expect("a key");
-    assert_eq!(sampler.key_ceiling("t", Some(&last)).unwrap(), None);
-    let cuts = sampler.key_bounds("t", 4, None, Some(&last)).unwrap();
+    let last = sampler.key_ceiling("t", None, 0).unwrap().expect("a key");
+    assert_eq!(sampler.key_ceiling("t", Some(&last), 0).unwrap(), None);
+    let cuts = sampler.key_bounds("t", 4, None, Some(&last), 0).unwrap();
     let distinct: std::collections::BTreeSet<_> = cuts.iter().collect();
     assert!((1..=3).contains(&cuts.len()), "{cuts:?}");
     assert_eq!(distinct.len(), cuts.len(), "{cuts:?}");
