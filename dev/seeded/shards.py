@@ -11,7 +11,7 @@ from pathlib import Path
 
 from dev.release_oracle.core import DEVBOX, HOSTED, REPLICAS, read_yaml
 from dev.seeded.patch_seeds import PATCH_SEEDS
-from dev.seeded import recall_seconds
+from dev.seeded import recall_seconds, touched
 from dev.seeded.recall_seconds import Seconds
 from dev.seeded.recall import LIB, MANIFEST, Row, parse_manifest, patch_form_problems, switch_problems
 
@@ -128,6 +128,13 @@ def coverage_problems(shards: Sequence[dict], expected: Sequence[str]) -> list[s
             + [f"seed {s} is in a shard but the ledger does not place it here" for s in sorted(set(held) - set(expected))])
 
 
+def owed_by_diff(rows: Sequence[Row], devbox_tests: Collection[str], live_names: Collection[str], replica_tests: Collection[str], touched: Collection[str], library: bool) -> list[str]:
+    """The hosted seeds a pull request owes: those its diff touches and, when the `library` changed, every switch seed that needs no stack."""
+    hosted = expected(rows, devbox_tests)
+    patched = {r.seed for r in rows if r.patch and not r.na}
+    return [s for s in hosted if s in touched or library and s not in patched and stack_of(rows, s, live_names, replica_tests) == "none"]
+
+
 def load() -> tuple[list[Row], set[str], set[str]]:
     """The ledger's rows, the live test names that run on the devbox only, and every live test name (a generated cell also as module::cell and a `state_cells!` test also by its body, as the ledger names them)."""
     from dev.release_oracle import live_modules
@@ -170,6 +177,11 @@ def self_test() -> int:
     assert not coverage_problems(shards, expected(rows, devbox_tests)), coverage_problems(shards, expected(rows, devbox_tests))
     assert {sh["stack"] for sh in shards} == {"lean", "none", "replica-seeds"} and [sh["index"] for sh in shards] == list(range(len(shards)))
     assert [sh["seeds"] for sh in shards if sh["stack"] == "none"] == ["b,g"], "lib-only and all-N/A seeds share the stackless shard"
+    def owed(touched: set[str], library: bool) -> list[str]:
+        """What a pull request owes on the synthetic ledger."""
+        return owed_by_diff(rows, devbox_tests, live_names, standby, touched, library)
+
+    assert (owed(set(), False), owed({"a", "c", "d"}, False), owed({"a"}, True)) == ([], ["a", "c"], ["a", "b", "g"]), "a pull request owes the seeds it touches, and the stackless ones when the library changed"
     assert [sh["seeds"] for sh in shards if sh["stack"] == "replica-seeds"] == ["i"], "a seed that names a standby needs the replica servers"
     assert [sh["seeds"] for sh in shards if "c" in sh["seeds"].split(",")] == ["c"], "a patch-form seed shares its shard"
     assert any("h" in sh["seeds"].split(",") for sh in shards if sh["stack"] == "lean"), "a seed that grades the state store needs the stack's Postgres"
@@ -218,6 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """CLI: print the workflow's `shards=` matrix and `expected=` seed list, or run the self-test."""
     ap = argparse.ArgumentParser(prog="shards")
     ap.add_argument("--seeds", default="", help="comma-separated hosted seeds to run instead of all")
+    ap.add_argument("--since", default="", metavar="COMMIT", help="run the seeds the diff from COMMIT to HEAD touches, and the stackless ones when it changes the library; none is an empty plan")
     ap.add_argument("--seconds", type=Path, help="the measured seconds `dev.seeded.recall_seconds fetch` wrote; without a readable file the deal is by cell counts")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--table", action="store_true", help="print the placement of every seed")
@@ -234,9 +247,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
+    replicas = replica_live_tests()
+    if ns.since:
+        reached, library = touched.since(rows, ns.since)
+        only = owed_by_diff(rows, devbox, live, replicas, reached, library)
+        print(f"touched: {', '.join(sorted(reached)) or 'none'}; library changed: {'yes' if library else 'no'}; {len(only)} hosted seed(s) owed", file=sys.stderr)
+        if not only:
+            print("shards=[]\nexpected=")
+            return 0
     secs = recall_seconds.load(ns.seconds) if ns.seconds else None
     print(f"dealt by {'measured seconds' if secs else 'cell counts'}", file=sys.stderr)
-    shards = plan(rows, devbox, live, only, secs, replica_live_tests())
+    shards = plan(rows, devbox, live, only, secs, replicas)
     print("shards=" + json.dumps(shards, separators=(",", ":")))
     print("expected=" + ",".join(expected(rows, devbox, only)))
     return 0

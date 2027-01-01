@@ -67,6 +67,18 @@ The cells run under nextest in the scratch tree, with `--retries 0` and with
 `RIVET_GATE_STATE_URL`, which is dropped at exit. The shared stand state database
 is never touched.
 
+## On a pull request
+
+A pull request labelled `ready` starts `nightly-recall.yml` on its merge with the base, over part of the seeds
+(`python -m dev.seeded.shards --since HEAD^1`, `dev/seeded/touched.py`):
+
+- the seeds its diff touches: a changed ledger entry, a changed function that holds the `seeded!` site or is one of the
+  cells, a changed scenario file of a generated cell, a changed patch or a file it patches;
+- every switch seed that needs no stack, when the diff changes what the library cells are built from.
+
+A diff that owes no seed starts no build. A seed that only a shared test helper or another crate blinds, and that needs the
+stack, is still found by the nightly run alone.
+
 ## The run record and the tag rule
 
 Every recall appends one line to `recall-runs.jsonl` in the seeded state dir

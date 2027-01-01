@@ -21,8 +21,10 @@ from dev.seeded.recall import LIB
 
 #: Green runs averaged: one hosted runner is up to a third faster or slower than the next.
 RUNS = 3
-#: Green runs looked at for them: a run of a few named seeds is green too and measures little.
+#: Green runs of each event looked at for them: a run of a few named seeds is green too and measures little.
 LOOKED_AT = 20
+#: The events that start a run over the whole ledger; a pull request's run grades a few seeds.
+EVENTS = ("schedule", "workflow_dispatch")
 CONTROL, SWITCH, LOGS = "switched.control", "switch__", "recall-logs-"
 
 
@@ -104,7 +106,8 @@ def whole(shards: Mapping[str, Sequence[int]]) -> list[str]:
 
 def fetch(out: Path) -> None:
     """Write the seconds of the last `RUNS` green Nightly Recall runs over the whole ledger, read from their log artifacts."""
-    runs = json.loads(_api(f"actions/workflows/nightly-recall.yml/runs?status=success&per_page={LOOKED_AT}"))["workflow_runs"]
+    found = [r for e in EVENTS for r in json.loads(_api(f"actions/workflows/nightly-recall.yml/runs?status=success&event={e}&per_page={LOOKED_AT}"))["workflow_runs"]]
+    runs = sorted(found, key=lambda r: -r["id"])[:LOOKED_AT]
     shards = {str(r["id"]): [a["id"] for a in json.loads(_api(f"actions/runs/{r['id']}/artifacts?per_page=100"))["artifacts"] if a["name"].startswith(LOGS) and not a["expired"]] for r in runs}
     logs: list[tuple[str, str, str]] = []
     for run in whole(shards):

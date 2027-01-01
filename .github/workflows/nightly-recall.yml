@@ -3,6 +3,10 @@ name: Nightly Recall
 on:
   schedule:
     - cron: "15 1 * * *"
+  # A pull request labelled `ready` is graded on its merge with the base: the seeds its diff touches and every seed that needs no stack.
+  pull_request:
+    branches: [master, main]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       sha:
@@ -37,6 +41,7 @@ env:
 jobs:
   plan:
     name: Resolve the commit and deal the seeds
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -63,6 +68,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.resolve.outputs.sha }}
+          fetch-depth: 2
           persist-credentials: false
 
       - name: The tree is the commit asked for
@@ -86,16 +92,18 @@ jobs:
       - id: deal
         env:
           SEEDS: ${{ inputs.seeds }}
+          SINCE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
-          set -eu
+          set -euo pipefail
           uv sync --frozen
-          uv run python -m dev.seeded.shards --seeds "$SEEDS" --seconds recall-seconds.json | tee plan.txt
+          uv run python -m dev.seeded.shards --seeds "$SEEDS" --since "$SINCE" --seconds recall-seconds.json | tee plan.txt
           grep -E '^(shards|expected)=' plan.txt >> "$GITHUB_OUTPUT"
           echo "count=$(sed -n 's/^shards=//p' plan.txt | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build the seeded binaries once
     needs: plan
+    if: needs.plan.outputs.count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -217,7 +225,7 @@ jobs:
   verdict:
     name: Recall verdict
     needs: [plan, recall]
-    if: ${{ always() && needs.plan.result == 'success' }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.count != '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

@@ -206,7 +206,7 @@ spot — the meta-gate that finds holes in the gates above.
 The shards run once per PR, on the final head, not on every push:
 
 1. Push freely. An unlabeled push runs the cheap jobs and the plan; `Mutants (changed lines)` is red while the diff touches Rust, tests, Cargo files or `mutants.toml` and has no verdict.
-2. Add the `ready` label on the final head. The shards run on it, and on every later push while the label stays.
+2. Add the `ready` label on the final head. The shards run on it, and on every later push while the label stays. The same label starts the Recall of the seeds the PR touches (docs/seeded-recall.md).
 3. Read the verdict from `Mutants (grade)`; `Mutants (coverage verdict)` only warns about a missed mutant and does not fail on it. A clean grade is recorded on the head as the `mutants/graded` commit status and turns `Mutants (changed lines)` green. A diff already graded for the same code replays from the outcome cache without the shards.
 
 `Mutants (changed lines)` (`mutants-required`) always runs, so it cannot be skipped into a pass. In the merge queue it passes only when the PR head carries a recorded verdict for the same diff. A diff over the budget is accepted as ungraded only with the label.
