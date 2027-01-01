@@ -493,9 +493,9 @@ scenarios:
     mongo: { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_mongo }
 
   - id: cdc_value_under_a_type_no_catalog_bears
-    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type"
+    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column has since moved to a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type"
     varies: none
-    cell: { test: a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres }
+    cell: { test: a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres }
 
   - id: cdc_value_under_a_type_no_catalog_bears_rebaselined_before_the_slot_drop
     what: "a PostgreSQL CDC re-baseline run before the slot was dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it is refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5); the printed recovery (those files moved out and those rows deleted again) delivers the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says"
@@ -1127,9 +1127,9 @@ scenarios:
     cell: { test: an_mssql_read_blocked_past_its_lock_timeout_exits_retryable }
 
   - id: time_limits_hold_for_every_statement
-    what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither"
-    needs: [mode_chunked]
+    what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read"
     postgres: { test: time_limits_hold_for_every_statement_postgres }
     mysql: { test: time_limits_hold_for_every_statement_mysql }
     mssql: { test: time_limits_hold_for_every_statement_mssql }
     oracle: { test: time_limits_hold_for_every_statement_oracle }
+    mongo: { test: time_limits_hold_for_every_statement_mongo }

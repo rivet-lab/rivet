@@ -754,7 +754,13 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             key = key if set(key) <= set(native) else []
         zero = _mysql_zero_dated(ora, schema or db, leaf, native)
         served = {c: renders[f"server:{n}"] for c, n in native.items() if f"server:{n}" in renders}
-        if not text_decimal and not invisible and not partial and not zero and not only and not served:
+        twins = ora.rows(
+            "SELECT * FROM mysql_query('my', " + _lit(
+                f"SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE LOWER(SCHEMA_NAME) = {_lit((schema or db).lower())}"
+            ) + ")"
+        )
+        by_scanner = len(twins) == 1
+        if by_scanner and not text_decimal and not invisible and not partial and not zero and not only and not served:
             return f"my.{schema or db}.{leaf}", key, native
         cols = ", ".join(
             served[c].replace("{c}", f"`{c}`") + f" AS `{c}`" if c in served

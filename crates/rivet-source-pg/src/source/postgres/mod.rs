@@ -184,7 +184,7 @@ fn names_no_database(url: &str) -> bool {
         .is_ok_and(|config| config.get_dbname().is_none())
 }
 
-/// The read of the schema each name of `relations` is found in, joined by `chr(31)` in their order (empty for a name that finds nothing), each behind its database when `with_database`; `None` when nothing is asked.
+/// The read of the schema each name of `relations` is found in with the table's number and the database, joined by `chr(31)` in their order (empty for a name that finds nothing), each behind its database too when `with_database`; `None` when nothing is asked.
 fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>], with_database: bool) -> Option<String> {
     let lit = |text: String| format!("'{}'", text.replace('\'', "''"));
     let folded = |part: &crate::sql::NamePart| {
@@ -221,7 +221,7 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>], with_database: bool) 
             };
             format!(
                 "coalesce((SELECT {database}n.nspname::pg_catalog.text || chr(30) || \
-                 CASE WHEN c.relkind IN ('r', 'p', 'm', 'f') THEN c.oid::pg_catalog.text ELSE '' END FROM pg_catalog.pg_class c \
+                 CASE WHEN c.relkind IN ('r', 'p', 'm', 'f') THEN c.oid::pg_catalog.text ELSE '' END || chr(30) || current_database() FROM pg_catalog.pg_class c \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE {found}), '')"
             )
         })
@@ -2080,9 +2080,13 @@ mod tests {
         }
         assert_eq!(sql.matches(" || chr(31) || ").count(), 3, "{sql}");
         assert_eq!(sql.matches("WHERE false)").count(), 1, "{sql}");
-        assert!(!sql.contains("current_database()"), "{sql}");
+        assert_eq!(
+            sql.matches("chr(30) || current_database()").count(),
+            4,
+            "{sql}"
+        );
         let named = schemas_of_sql(&names, true).unwrap();
-        assert_eq!(named.matches("current_database()").count(), 4, "{named}");
+        assert_eq!(named.matches("current_database()").count(), 8, "{named}");
         assert_eq!(schemas_of_sql(&[], false), None);
     }
 

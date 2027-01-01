@@ -6279,12 +6279,12 @@ define_scenarios! {
     ContractCdcValueUnderATypeNoCatalogBears => {
         matrix: OperatorContract,
         id: "cdc_value_under_a_type_no_catalog_bears",
-        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
+        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column has since moved to a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
         codes: &[],
         needs: &[],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres",
+            test: "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres",
         }),
     };
     ContractCdcValueUnderATypeNoCatalogBearsRebaselinedBeforeTheSlotDrop => {
@@ -7328,9 +7328,9 @@ define_scenarios! {
     ContractTimeLimitsHoldForEveryStatement => {
         matrix: OperatorContract,
         id: "time_limits_hold_for_every_statement",
-        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read",
         codes: &[],
-        needs: &[Capability::Mode(ExportMode::Chunked)],
+        needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_stop_class.rs",
             body: "every_statement_of_a_run_keeps_the_time_limits",
@@ -7679,6 +7679,18 @@ define_scenarios! {
             file: "tests/live/live_mode_transition.rs",
             body: "incremental_login_picks_another_schema",
             stem: "incremental_login_picks_another_schema",
+        }),
+    };
+    TransitionIncrementalDatabaseDiffersOnlyInCase => {
+        matrix: ModeTransition,
+        id: "incremental_database_differs_only_in_case",
+        what: "MT8 — only the letter case of the database in the source URL changes, over a view of the same name: where the server holds two such databases (PostgreSQL, MySQL) the other one is another stream, refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH), and the source restored, `state reset` and `state accept` each deliver; on the SQL Server of the stand and on Oracle it is the same database, so the run continues from the cursor",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_database_differs_only_in_case",
+            stem: "incremental_database_differs_only_in_case",
         }),
     };
     TransitionInterruptedRunLoginPicksAnotherSchema => {
