@@ -75,9 +75,16 @@ pub struct MssqlSource {
     locking_read_warned: bool,
     /// Whether this login may read the server's DMVs, asked once; see [`MssqlSource::server_counters_readable`].
     server_counters: Option<bool>,
-    /// Catalog hints read once per relation on this connection, kept only when every lookup succeeded.
+    /// What the server said about the columns of this export.
+    told_once: ToldOnce,
+}
+
+/// What the server said about the columns of an export, asked once over its pages.
+#[derive(Default)]
+struct ToldOnce {
+    /// Catalog hints by relation, kept only when every lookup succeeded.
     catalog_hints: HashMap<String, Arc<arrow_convert::CatalogHints>>,
-    /// The answers about the uuid text keys of this export, by question, asked once over its pages.
+    /// The answers about uuid text keys, by question.
     uuid_answers: HashMap<String, Option<String>>,
 }
 
@@ -339,8 +346,7 @@ impl MssqlSource {
             snapshot_applied: false,
             locking_read_warned: false,
             server_counters: None,
-            catalog_hints: HashMap::new(),
-            uuid_answers: HashMap::new(),
+            told_once: ToldOnce::default(),
         };
         src.query_scalar("SELECT 1")?;
         let (rt, client) = src.session()?;
@@ -495,11 +501,13 @@ impl MssqlSource {
 
     /// The server's answer to `sql`, a question about a uuid text key, asked once in an export.
     fn uuid_answer(&mut self, sql: &str) -> Result<Option<String>> {
-        if let Some(known) = self.uuid_answers.get(sql) {
+        if let Some(known) = self.told_once.uuid_answers.get(sql) {
             return Ok(known.clone());
         }
         let answer = self.query_scalar(sql)?;
-        self.uuid_answers.insert(sql.to_string(), answer.clone());
+        self.told_once
+            .uuid_answers
+            .insert(sql.to_string(), answer.clone());
         Ok(answer)
     }
 
@@ -509,7 +517,7 @@ impl MssqlSource {
         if catalog_types_every_column(table.is_some(), query) {
             return table;
         }
-        if let Some(hints) = self.catalog_hints.get(query) {
+        if let Some(hints) = self.told_once.catalog_hints.get(query) {
             return Some(Arc::clone(hints));
         }
         let described = match self.described_result_columns(query) {
@@ -522,7 +530,8 @@ impl MssqlSource {
         };
         let decimals = table.map(|t| t.decimals.clone()).unwrap_or_default();
         let hints = Arc::new(arrow_convert::CatalogHints::described(decimals, &described));
-        self.catalog_hints
+        self.told_once
+            .catalog_hints
             .insert(query.to_string(), Arc::clone(&hints));
         Some(hints)
     }
@@ -566,14 +575,16 @@ impl MssqlSource {
         let cached = seeded!(
             "mssql-catalog-hints-per-chunk",
             None,
-            self.catalog_hints.get(&table)
+            self.told_once.catalog_hints.get(&table)
         );
         if let Some(hints) = cached {
             return Some(Arc::clone(hints));
         }
         if let Some(hints) = self.table_hints_at_once(&table) {
             let hints = Arc::new(hints);
-            self.catalog_hints.insert(table, Arc::clone(&hints));
+            self.told_once
+                .catalog_hints
+                .insert(table, Arc::clone(&hints));
             return Some(hints);
         }
         let mut complete = true;
@@ -625,7 +636,9 @@ impl MssqlSource {
             complete,
         });
         if seeded!("mssql-catalog-hints-failed-lookup-cached", true, complete) {
-            self.catalog_hints.insert(table, Arc::clone(&hints));
+            self.told_once
+                .catalog_hints
+                .insert(table, Arc::clone(&hints));
         }
         Some(hints)
     }
@@ -1021,8 +1034,7 @@ impl Source for MssqlSource {
 
     fn renew(&mut self, ask: bool) -> bool {
         self.statement_timeout_s = 0;
-        self.catalog_hints.clear();
-        self.uuid_answers.clear();
+        self.told_once = ToldOnce::default();
         self.locking_read_warned = false;
         match self.undo().or(ask.then_some("SELECT 1")) {
             Some(question) => self.told(question),
