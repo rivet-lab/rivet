@@ -14347,6 +14347,57 @@ seeds:
       mongo:
         na: "a MongoDB source has no time_window mode"
 
+  - name: stalled-stream-publishes
+    class: "a cdc run that lost its export lease publishes its manifest and moves the position, so the changes of the run that took over are delivered again, or on PostgreSQL the next run asks for a new baseline"
+    history: "2027-01-01 - asked on PR 2177: on 0.35.0 a run stalled past its lease exits 0 and writes its older position over the newer one on MySQL, SQL Server, Oracle and MongoDB; on PostgreSQL the next run stops with a false log gap"
+    scope: source
+    switch: stalled-stream-publishes
+    engines:
+      postgres:
+        cells: [postgres_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      mysql:
+        cells: [mysql_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      mssql:
+        cells: [mssql_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      oracle:
+        cells: [oracle_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      mongo:
+        cells: [mongo_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+
+  - name: dead-stream-parts-kept
+    class: "a cdc run leaves the parts a dead or failed run wrote and never published, although it delivers their changes again, so a reader of every file sees them twice"
+    history: "2027-01-01 - asked on PR 2177: 80 changes in the files for 40 on five engines"
+    scope: source
+    switch: dead-stream-parts-kept
+    engines:
+      postgres:
+        cells: [cdc_axis_crash_after_flush_before_ack_postgres, "lib:only_the_parts_no_manifest_names_go"]
+      mysql:
+        cells: [cdc_axis_crash_after_flush_before_ack_mysql, "lib:only_the_parts_no_manifest_names_go"]
+      mssql:
+        cells: [cdc_axis_crash_after_flush_before_ack_mssql, "lib:only_the_parts_no_manifest_names_go"]
+      oracle:
+        cells: [cdc_axis_crash_after_flush_before_ack_oracle, "lib:only_the_parts_no_manifest_names_go"]
+      mongo:
+        cells: [cdc_axis_crash_after_flush_before_ack_mongo, "lib:only_the_parts_no_manifest_names_go"]
+
+  - name: published-stream-part-removed
+    class: "a cdc run removes a part of a dead run that the run's manifest published, whose changes no later run reads again"
+    history: "2027-01-01 - asked on PR 2177: the removal of unpublished parts"
+    scope: source
+    switch: published-stream-part-removed
+    engines:
+      postgres:
+        cells: [cdc_axis_crash_after_ack_of_parts_postgres, "lib:only_the_parts_no_manifest_names_go"]
+      mysql:
+        cells: [cdc_axis_crash_after_ack_of_parts_mysql, "lib:only_the_parts_no_manifest_names_go"]
+      mssql:
+        cells: [cdc_axis_crash_after_ack_of_parts_mssql, "lib:only_the_parts_no_manifest_names_go"]
+      oracle:
+        cells: [cdc_axis_crash_after_ack_of_parts_oracle, "lib:only_the_parts_no_manifest_names_go"]
+      mongo:
+        cells: [cdc_axis_crash_after_ack_of_parts_mongo, "lib:only_the_parts_no_manifest_names_go"]
+
   - name: unit-read-refused-as-duplicate
     class: "a run read in units that lost its source after a delivered file ends with RIVET_RUN_RETRY_WOULD_DUPLICATE (exit 3) in place of the lost connection (exit 2)"
     history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: sequential chunked and keyset runs exit 3 where the parallel ones exit 2, five engines"

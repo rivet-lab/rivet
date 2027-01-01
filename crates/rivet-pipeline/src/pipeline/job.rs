@@ -36,7 +36,7 @@ use crate::pipeline::{
     run,
 };
 use crate::plan::{ResolvedRunPlan, validate_plan};
-use crate::state::StateStore;
+use crate::state::{LoadLease, StateStore};
 use std::path::Path;
 
 /// Does this export bypass the batch plan/strategy machinery for the dedicated CDC runner?
@@ -159,7 +159,7 @@ fn run_cdc_job(
     {
         log::warn!("{msg}");
     }
-    let _run_lease = if seeded!("cdc-run-without-lease", true, false) {
+    let run_lease = if seeded!("cdc-run-without-lease", true, false) {
         None
     } else {
         Some(
@@ -220,16 +220,25 @@ fn run_cdc_job(
     let first_run = first_run.and_then(|first| first.unless_a_leg_wrote_parts(&outcomes));
     let outcome = cdc_outcome_with_legs(&export.name, outcomes, || {
         let meta = meta.or_else(|| sessions.open(&config.source).ok());
-        let outcome =
-            cdc_job::run_cdc_export(config_path, config, export, state, opts, &admitted, meta);
+        let outcome = cdc_job::run_cdc_export(
+            config,
+            export,
+            state,
+            opts,
+            &admitted,
+            meta,
+            run_lease.as_ref(),
+        );
         cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
         admitted.keep(state, &outcome.0);
         outcome
     });
-    if let Some(first) = first_run {
-        first.release_after(config, state, &outcome.0);
+    if run_lease.as_ref().is_none_or(LoadLease::is_held) {
+        if let Some(first) = first_run {
+            first.release_after(config, state, &outcome.0);
+        }
+        unrecorded.forget_after(state, &outcome.0);
     }
-    unrecorded.forget_after(state, &outcome.0);
     outcome.1.emit_finished();
     outcome
 }

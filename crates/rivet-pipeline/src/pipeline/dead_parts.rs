@@ -9,7 +9,9 @@ use crate::manifest::{
 };
 use crate::pipeline::validate_manifest;
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::{LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore};
+use crate::state::{Cleaners, LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore};
+
+pub(super) mod stream;
 
 /// Why a part of a dead run stays at the destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,7 +421,7 @@ pub(super) fn reads_the_rows_of(plan: &ResolvedRunPlan, run_id: &str, windowed: 
     reads_a_dead_runs_rows_again(&plan.strategy) || same_window()
 }
 
-/// The labels of the modes whose run can leave a dead run's parts where they are: a time window and a change stream.
+/// The labels of the modes whose run can leave a dead batch run's parts where they are: a time window and a change stream.
 const KEEP_A_DEAD_RUNS_PARTS: [&str; 2] = [
     ExtractionStrategy::TIME_WINDOW_LABEL,
     crate::pipeline::cdc_job::MODE_LABEL,
@@ -433,7 +435,7 @@ fn dead_runs(state: &StateStore, plan: &ResolvedRunPlan) -> Result<Vec<RecordedR
         dead.extend(state.runs().unfinished_runs_nobody_cleaned_after(
             RunScope::new(&plan.export_name, &source),
             &crate::manifest::destination_uri_for_manifest(&plan.destination),
-            &KEEP_A_DEAD_RUNS_PARTS,
+            Cleaners::Outside(&KEEP_A_DEAD_RUNS_PARTS),
         )?);
     }
     Ok(dead)

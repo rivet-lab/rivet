@@ -31,11 +31,16 @@ pub enum FinishOutcome {
 /// The `run_status.stops_on_lost_lease` value of a run that stops with `RIVET_STATE_RUN_LEASE_LOST` when its export lease is taken over.
 const STOPS_ON_LOST_LEASE: i64 = 1;
 
+/// The `run_status.stops_on_lost_lease` value of a change stream that asks for its lease before every manifest and every move of its position.
+const STREAM_STOPS_ON_LOST_LEASE: i64 = 2;
+
 /// How a run ends when another run takes its export lease, as its ledger row records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnLeaseLoss {
     /// The run stops with `RIVET_STATE_RUN_LEASE_LOST` and publishes nothing.
     Stops,
+    /// The run is a change stream that stops so before every manifest and every move of its position.
+    StreamStops,
     /// The row carries no mark: a release without the stop wrote it, and it can still publish a manifest.
     NotRecorded,
 }
@@ -43,10 +48,10 @@ pub enum OnLeaseLoss {
 impl OnLeaseLoss {
     /// The mark read from `run_status.stops_on_lost_lease`; an absent or unknown value is no record.
     fn from_column(value: Option<i64>) -> Self {
-        if value == Some(STOPS_ON_LOST_LEASE) {
-            Self::Stops
-        } else {
-            Self::NotRecorded
+        match value {
+            Some(STOPS_ON_LOST_LEASE) => Self::Stops,
+            Some(STREAM_STOPS_ON_LOST_LEASE) => Self::StreamStops,
+            _ => Self::NotRecorded,
         }
     }
 }
@@ -58,6 +63,34 @@ pub struct RecordedRun {
     pub on_lease_loss: OnLeaseLoss,
     /// The mode the run read in, when it recorded a part or its end.
     pub mode: Option<String>,
+}
+
+/// The runs whose success shows that the parts of every unfinished run before them were removed, by the mode they recorded.
+#[derive(Debug, Clone, Copy)]
+pub enum Cleaners<'a> {
+    /// The runs of every mode outside these.
+    Outside(&'a [&'a str]),
+    /// The runs of this mode.
+    Of(&'a str),
+}
+
+impl Cleaners<'_> {
+    /// The condition on `m.mode`, its parameters numbered from `first`, and those parameters.
+    fn condition(self, first: usize) -> (String, Vec<StateParam>) {
+        match self {
+            Self::Outside(modes) => {
+                let listed: String = (first..)
+                    .zip(modes)
+                    .map(|(n, _)| format!(", ?{n}"))
+                    .collect();
+                (
+                    format!("m.mode NOT IN (''{listed})"),
+                    modes.iter().map(|mode| (*mode).into()).collect(),
+                )
+            }
+            Self::Of(mode) => (format!("m.mode = ?{first}"), vec![mode.into()]),
+        }
+    }
 }
 
 /// The mode a `run_status` row's run recorded in its metrics.
@@ -553,6 +586,17 @@ impl Runs<'_> {
         Ok(newest.as_deref() == Some(plan_id))
     }
 
+    /// Record that `run_id` is a change stream that stops on a lost lease before every manifest and every move of its position.
+    pub fn record_stream_stops(&self, run_id: &str) -> Result<()> {
+        self.store.db.execute(
+            &format!(
+                "UPDATE run_status SET stops_on_lost_lease = {STREAM_STOPS_ON_LOST_LEASE} WHERE run_id = ?1"
+            ),
+            &[run_id.into()],
+        )?;
+        Ok(())
+    }
+
     /// Record the source `run_id` reads, which scopes the run lease that closes its row if it dies.
     pub fn record_run_source(&self, run_id: &str, source: &str) -> Result<()> {
         self.store.db.execute(
@@ -578,12 +622,12 @@ impl Runs<'_> {
         )
     }
 
-    /// The runs of `scope` at the destination `prefix` that failed, or were closed as dead by another run or by `rivet state finish-run`, from the newest successful run there of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every such run before it.
+    /// The runs of `scope` at the destination `prefix` that failed, or were closed as dead by another run or by `rivet state finish-run`, from the newest successful run there among `cleaners` on: that run reached the destination and removed the parts of every such run before it.
     pub fn unfinished_runs_nobody_cleaned_after(
         &self,
         scope: RunScope<'_>,
         prefix: &str,
-        keeps_parts: &[&str],
+        cleaners: Cleaners<'_>,
     ) -> Result<Vec<RecordedRun>> {
         let ended = seeded!(
             "failed-runs-parts-forgotten",
@@ -609,7 +653,7 @@ impl Runs<'_> {
         if closed.is_empty() {
             return Ok(Vec::new());
         }
-        let cleaned = self.newest_delivery_outside(scope, prefix, keeps_parts)?;
+        let cleaned = self.newest_delivery_of(scope, prefix, cleaners)?;
         Ok(closed
             .into_iter()
             .filter(|(_, started)| cleaned.as_ref().is_none_or(|at| started >= at))
@@ -617,16 +661,16 @@ impl Runs<'_> {
             .collect())
     }
 
-    /// When the newest successful run of `scope` at `prefix` whose recorded mode is not among `modes` started.
-    fn newest_delivery_outside(
+    /// When the newest successful run of `scope` at `prefix` among `cleaners` started.
+    fn newest_delivery_of(
         &self,
         scope: RunScope<'_>,
         prefix: &str,
-        modes: &[&str],
+        cleaners: Cleaners<'_>,
     ) -> Result<Option<String>> {
         let mut params = vec![scope.export.into(), scope.source.into(), prefix.into()];
-        params.extend(modes.iter().map(|mode| (*mode).into()));
-        let listed: String = (4..).zip(modes).map(|(n, _)| format!(", ?{n}")).collect();
+        let (of_cleaners, modes) = cleaners.condition(4);
+        params.extend(modes);
         let delivered = seeded!(
             "failed-run-counts-as-cleaned",
             "",
@@ -637,7 +681,7 @@ impl Runs<'_> {
                 "SELECT s.started_at FROM export_metrics m \
                  JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND prefix = ?3{delivered}) s \
                  ON s.run_id = m.run_id \
-                 WHERE m.export_name = ?1 AND m.mode NOT IN (''{listed}) ORDER BY m.id DESC LIMIT 1",
+                 WHERE m.export_name = ?1 AND {of_cleaners} ORDER BY m.id DESC LIMIT 1",
                 own_runs()
             ),
             &params,
@@ -808,7 +852,8 @@ impl Runs<'_> {
 mod tests {
     use crate::state::StateStore;
     use crate::state::run_status_store::{
-        FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, RunsAt, live_on_prefix, prefix_overlaps,
+        Cleaners, FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, RunsAt, live_on_prefix,
+        prefix_overlaps,
     };
     use std::collections::HashSet;
 
@@ -2034,7 +2079,11 @@ mod tests {
             let scope = RunScope::new(t, "pg://a/db");
             let runs = s
                 .runs()
-                .unfinished_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
+                .unfinished_runs_nobody_cleaned_after(
+                    scope,
+                    prefix,
+                    Cleaners::Outside(&["timewindow", "cdc"]),
+                )
                 .unwrap();
             let mut ids: Vec<String> = runs.into_iter().map(|r| r.run_id).collect();
             ids.sort();
@@ -2049,6 +2098,22 @@ mod tests {
         closed_run(s, &run(5), t, &here, "chunked", "interrupted");
         closed_run(s, &run(6), t, &here, "timewindow", "success");
         assert_eq!(named(&here), [run(1), run(5)]);
+        let after_a_stream = || {
+            let scope = RunScope::new(t, "pg://a/db");
+            s.runs()
+                .unfinished_runs_nobody_cleaned_after(scope, &here, Cleaners::Of("cdc"))
+                .unwrap()
+        };
+        let of = |on_lease_loss| {
+            vec![RecordedRun {
+                run_id: run(5),
+                on_lease_loss,
+                mode: Some("chunked".into()),
+            }]
+        };
+        assert_eq!(after_a_stream(), of(OnLeaseLoss::Stops));
+        s.runs().record_stream_stops(&run(5)).unwrap();
+        assert_eq!(after_a_stream(), of(OnLeaseLoss::StreamStops));
         for (n, status) in [(7, "failed"), (8, "skipped")] {
             closed_run(s, &run(n), t, &here, "full", status);
             assert_eq!(named(&here), [run(1), run(5), run(7)], "{status}");

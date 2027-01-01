@@ -5,7 +5,7 @@ use crate::config::quantity::DEFAULT_COUNT;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::cdc;
-use crate::pipeline::cdc::{CaptureMeta, CdcCapture, run_capture};
+use crate::pipeline::cdc::{CaptureMeta, CdcCapture, Hold, run_capture};
 use crate::pipeline::cdc_admission;
 use crate::pipeline::cdc_position;
 use crate::pipeline::finalize;
@@ -21,7 +21,7 @@ use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
 use crate::scalar::{to_i64, to_usize};
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
-use crate::state::StateStore;
+use crate::state::{LoadLease, StateStore};
 
 /// The mode a change-stream run is recorded with.
 pub(super) const MODE_LABEL: &str = "cdc";
@@ -150,15 +150,16 @@ fn failed_to_begin(
 }
 
 pub(super) fn run_cdc_export(
-    config_path: &str,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
     opts: &crate::pipeline::RunOptions<'_>,
     admitted: &cdc_admission::AdmittedStream<'_>,
     meta: Option<Box<dyn crate::source::Source>>,
+    lease: Option<&LoadLease<'_>>,
 ) -> (Result<()>, RunSummary) {
     let (engines, strict) = (opts.engines, opts.strict);
+    let config_path = admitted.stream().config_path;
     warn_of_ignored_settings(export);
     let started = std::time::Instant::now();
     let run_id = summary::fresh_run_id(&export.name);
@@ -174,7 +175,8 @@ pub(super) fn run_cdc_export(
             &config.source.state_key(),
             &export.destination,
             &run_id,
-        )
+        )?;
+        state.runs().record_stream_stops(&run_id)
     });
     if let Err(e) = begun {
         if seeded!("cdc-run-without-ledger-row", false, true) {
@@ -197,7 +199,7 @@ pub(super) fn run_cdc_export(
         &run_id,
         state,
         &read_bytes,
-        config_path,
+        lease,
         meta.as_deref_mut(),
         strict,
         admitted,
@@ -922,11 +924,12 @@ fn run_cdc_inner(
     run_id: &str,
     state: &StateStore,
     read_bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-    config_path: &str,
+    lease: Option<&LoadLease<'_>>,
     meta: Option<&mut (dyn crate::source::Source + 'static)>,
     strict: bool,
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
+    let config_path = admitted.stream().config_path;
     let config_dir = dir_of(config_path);
     let kept = cdc_position::kept_by_a_stream(engines, config, export, state);
     let (url, position) = match config.source.resolve_url().and_then(|url| Ok((url, kept?))) {
@@ -1013,6 +1016,7 @@ fn run_cdc_inner(
                 CaptureMeta::Lent,
             ),
             policy: crate::types::policy::TypePolicy::from_strict(strict),
+            hold: Hold::of(lease, state, config, export),
         },
         read_bytes,
     );
@@ -1379,7 +1383,7 @@ mod tests {
         let run = Asker::Run { validated: false };
         let admitted = AdmittedStream::of(stream, Some(&state), None, run).unwrap();
         let (outcome, summary) =
-            cdc_job::run_cdc_export(&path, &config, &export, &state, &opts, &admitted, None);
+            cdc_job::run_cdc_export(&config, &export, &state, &opts, &admitted, None, None);
         let reason = format!("{:#}", outcome.unwrap_err());
         assert!(reason.contains("the test engine reads nothing"), "{reason}");
         assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));

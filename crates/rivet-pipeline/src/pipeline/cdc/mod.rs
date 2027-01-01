@@ -3,6 +3,7 @@
 pub(crate) mod sink;
 
 use crate::error::Result;
+pub use crate::pipeline::dead_parts::stream::Hold;
 use crate::source::catalog::{CapturedTable, ColumnMark};
 use crate::source::cdc::{
     CdcConfig, CdcSchemaResolver, PeekBound, RowImage, create_change_stream, partition_guard,
@@ -65,6 +66,8 @@ pub struct CdcCapture<'a> {
     pub meta: CaptureMeta<'a>,
     /// The type policy each table's resolved columns pass before any change is read.
     pub policy: crate::types::policy::TypePolicy,
+    /// What the run may still do as the holder of its export lease.
+    pub hold: Hold<'a>,
 }
 
 impl CdcCapture<'_> {
@@ -327,6 +330,7 @@ pub fn run_capture(
         read_bytes: std::sync::Arc::clone(read_bytes),
         reschema: Some(reschema),
         columns_settled: cap.cdc_cfg.drain.is_bounded(),
+        hold: cap.hold,
     };
     let captured = sink::run_to_files(stream.as_mut(), sink_cfg);
     if captured.1.is_ok()
