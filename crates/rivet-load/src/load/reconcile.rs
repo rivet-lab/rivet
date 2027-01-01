@@ -163,8 +163,9 @@ pub(crate) fn lost_part_remedy(mode: LoadMode) -> &'static str {
             "the lost change events cannot be read again from the source, so take a new baseline: \
              set a new `destination.prefix` for this export, not one inside the old prefix, and \
              keep its `cdc.backfill:` (an export without one needs `cdc.initial: snapshot`), then \
-             `rivet run`, then load; a baseline holds no deletes, so if rows were deleted at the \
-             source, TRUNCATE `<table>__changes`, if it exists, before that load"
+             `rivet run`, then load; that load refuses while `<table>__changes` holds rows, so \
+             empty it first: run `rivet compact` where the table is a base that `compact` merges \
+             into, TRUNCATE `<table>__changes` where it is the change log behind a view"
         }
     }
 }
