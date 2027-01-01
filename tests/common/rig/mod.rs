@@ -1649,6 +1649,27 @@ impl CdcScenario {
         );
     }
 
+    /// Wide rows or documents `1..=rows` in a table of [`crate::common::SqlEngine::wide_columns`] or a collection.
+    pub fn insert_wide(&mut self, rows: i64) {
+        use crate::common::{SqlEngine, wide_documents};
+        let engine = match &self.exec {
+            ScnExec::MySql(_) => Some(SqlEngine::Mysql),
+            ScnExec::Pg(_) => Some(SqlEngine::Pg),
+            ScnExec::Mssql { .. } => Some(SqlEngine::Mssql),
+            ScnExec::Mongo(_) => None,
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => Some(SqlEngine::Oracle),
+        };
+        self.churn(
+            |m, table| m.append_documents(table, wide_documents(rows)),
+            |table| engine.expect("a SQL engine").wide_rows(table, rows),
+        );
+        if let ScnExec::Mssql { changes, .. } = &mut self.exec {
+            *changes += rows - 1;
+        }
+        self.settle();
+    }
+
     /// Rows `ids`, each `(id, id)`, inserted in one transaction.
     pub fn insert_together(&mut self, ids: &[i64]) {
         let dual = if self.pk() == "ID" { " FROM DUAL" } else { "" };

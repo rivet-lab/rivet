@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::config::DestinationConfig;
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::manifest::{
@@ -459,6 +460,7 @@ pub(super) fn plan_own_parts_removal(plan: &ResolvedRunPlan, run_id: &str) -> Re
     let own = RecordedRun {
         run_id: run_id.to_string(),
         on_lease_loss: OnLeaseLoss::Stops,
+        prefix: plan.destination.uri(),
     };
     Debris::of_runs(plan, &[own], Recorded::Closed)
 }
@@ -472,8 +474,82 @@ pub(super) fn remove_abandoned_parts(
     let abandoned = RecordedRun {
         run_id: run_id.to_string(),
         on_lease_loss: OnLeaseLoss::Stops,
+        prefix: plan.destination.uri(),
     };
     Debris::of_runs(plan, &[abandoned], Recorded::Closed)?.apply(state, plan)
+}
+
+/// `destination` at `uri`, where a run of it once wrote, up to the first placeholder left in it; `None` when that is another bucket.
+fn place_at(destination: &DestinationConfig, uri: &str) -> Option<DestinationConfig> {
+    let mut place = destination.clone();
+    place.path = None;
+    place.prefix = Some(String::new());
+    let under = uri.strip_prefix(&place.uri())?;
+    let fixed = under.split_once('{').map_or(under, |(before, _)| {
+        before.rsplit_once('/').map_or("", |(dir, _)| dir)
+    });
+    place.prefix = Some(fixed.to_string());
+    Some(place)
+}
+
+/// The dead and failed runs of `scope` whose unfinished uploads no run has looked for since, by the place they wrote to; one that does not stop on a lost lease may still be uploading.
+fn uploaders(
+    state: &StateStore,
+    scope: RunScope<'_>,
+    destination: &DestinationConfig,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut runs = state.runs().dead_runs(scope.export, scope.source)?;
+    runs.extend(state.runs().unfinished_runs_nobody_cleaned_after(
+        scope,
+        &destination.uri(),
+        &[],
+    )?);
+    let mut by_place: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for run in runs {
+        if run.on_lease_loss != OnLeaseLoss::NotRecorded {
+            by_place.entry(run.prefix).or_default().push(run.run_id);
+        }
+    }
+    Ok(by_place)
+}
+
+/// Whether the object `name` is a part `run_id` of `export` writes, of a batch run or of a change stream.
+fn uploaded_by(name: &str, export: &str, run_id: &str) -> bool {
+    written_by(name, export, run_id)
+        || name.starts_with(&crate::pipeline::cdc::sink::part_prefix(run_id))
+}
+
+/// Abort the uploads the dead runs of `scope` left unfinished, which no listing of the bucket shows, before this run's row closes theirs. They hold nobody's rows, so what cannot be aborted is told and stops nothing.
+pub(super) fn abort_dead_uploads(
+    state: &StateStore,
+    scope: RunScope<'_>,
+    destination: &DestinationConfig,
+) {
+    if seeded!("dead-run-upload-left-open", true, false) {
+        return;
+    }
+    let export = scope.export;
+    let places = uploaders(state, scope, destination).unwrap_or_else(|e| {
+        log::warn!("export '{export}': the runs that may have left an unfinished upload could not be read: {e:#}");
+        BTreeMap::new()
+    });
+    for (uri, runs) in places {
+        let Some(place) = place_at(destination, &uri) else {
+            continue;
+        };
+        let owned = |name: &str| runs.iter().any(|run| uploaded_by(name, export, run));
+        match crate::destination::create_destination(&place)
+            .and_then(|dest| dest.abort_unfinished_uploads(&owned))
+        {
+            Ok(0) => {}
+            Ok(n) => log::warn!(
+                "export '{export}': aborted {n} unfinished upload(s) an interrupted run left under {uri}"
+            ),
+            Err(e) => log::warn!(
+                "export '{export}': uploads an interrupted run left unfinished under {uri} may stay in the bucket, where they are billed and no listing shows them ({e:#}). Allow those requests, or set a lifecycle rule on the bucket that aborts incomplete multipart uploads"
+            ),
+        }
+    }
 }
 
 /// A run that no longer holds its export lease publishes nothing, and removes the parts it wrote.
@@ -550,13 +626,13 @@ mod tests {
     use crate::manifest::{ManifestStatus, RunManifest};
     use crate::pipeline::dead_parts::{
         Unreadable, dead_runs, is_quarantined, kept_as_published, kept_beside_an_older_release,
-        plan_own_parts_removal, publish_under_lease, refuse_a_lost_run_lease,
-        remove_abandoned_parts, remove_dead_parts, settle_run_lease,
+        place_at, plan_own_parts_removal, publish_under_lease, refuse_a_lost_run_lease,
+        remove_abandoned_parts, remove_dead_parts, settle_run_lease, uploaded_by, uploaders,
     };
     use crate::pipeline::{commit, job, summary};
     use crate::plan::test_support::test_plan;
     use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-    use crate::state::{LoadLease, StateStore};
+    use crate::state::{LoadLease, RunScope, StateStore};
 
     fn plan_into(dir: &std::path::Path) -> ResolvedRunPlan {
         let mut plan = test_plan();
@@ -1380,5 +1456,63 @@ mod tests {
             "{twenty_one}"
         );
         assert!(!twenty_one.contains("p20.parquet"), "{twenty_one}");
+    }
+
+    /// A place keeps the bucket, ends at the last directory before a placeholder, and is none in another bucket.
+    #[test]
+    fn a_place_is_the_recorded_prefix_in_the_same_bucket() {
+        let now = crate::config::DestinationConfig {
+            destination_type: crate::config::DestinationType::S3,
+            bucket: Some("b".into()),
+            prefix: Some("new/{date}/".into()),
+            ..Default::default()
+        };
+        let at = |uri: &str| place_at(&now, uri).map(|place| place.prefix.unwrap());
+        assert_eq!(at("s3://b/old/2026/"), Some("old/2026/".into()));
+        assert_eq!(at("s3://b/old/day={date}/x/"), Some("old".into()));
+        assert_eq!(at("s3://b/{table}/"), Some(String::new()));
+        assert_eq!(at("s3://other/old/"), None);
+        assert_eq!(at("gs://b/old/"), None);
+        assert_eq!(at(""), None);
+    }
+
+    const DEAD: &str = "orders_20260101T000000.000_1";
+    const LIVE: &str = "orders_20260102T000000.000_2";
+
+    /// A run owns the parts its own batch or stream names carry, and no other run's or export's.
+    #[test]
+    fn an_upload_is_owned_by_the_run_its_name_carries() {
+        let batch = |run: &str| format!("{}.parquet", summary::run_part_prefix(run, "orders"));
+        let stream = |run: &str| {
+            let begins = crate::pipeline::cdc::sink::part_prefix(run);
+            format!("{begins}000000.parquet")
+        };
+        for name in [batch, stream].map(|of: fn(&str) -> String| (of(DEAD), of(LIVE))) {
+            assert!(uploaded_by(&name.0, "orders", DEAD), "{}", name.0);
+            assert!(!uploaded_by(&name.1, "orders", DEAD), "{}", name.1);
+        }
+        assert!(!uploaded_by("orders.parquet", "orders", DEAD));
+    }
+
+    /// The dead and the failed runs are looked after at the place each wrote to; a run of a release that goes on without its lease is not, and neither is a run of another export.
+    #[test]
+    fn the_uploads_looked_for_are_those_of_runs_that_are_over() {
+        let plan = test_plan();
+        let state = StateStore::open_in_memory().unwrap();
+        let source = plan.source.state_key();
+        let scope = RunScope::new(&plan.export_name, &source);
+        let of = || uploaders(&state, scope, &plan.destination).unwrap();
+        assert!(of().is_empty());
+        begin(&state, &plan, DEAD);
+        dead_run(&state, &plan, "of-an-older-release");
+        state
+            .runs()
+            .forget_lease_stop_mark("of-an-older-release")
+            .unwrap();
+        let mut other = test_plan();
+        other.export_name = "another".into();
+        begin(&state, &other, "of-another-export");
+        let found: Vec<_> = of().into_iter().collect();
+        assert_eq!(found, [("file:///out".into(), vec![DEAD.to_string()])]);
     }
 }

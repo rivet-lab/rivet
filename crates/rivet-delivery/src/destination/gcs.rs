@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use crate::config::{DestinationConfig, DestinationCredential, DestinationType};
 use crate::destination::cloud::{CloudBackend, CloudDestination};
-use crate::destination::transport::{GoogleIdentity, through_rivet_http};
+use crate::destination::transport::{GoogleIdentity, Identity, through_rivet_http, transporter};
+use crate::destination::uploads::{Upload, Uploads};
 use crate::error::Result;
 use crate::gcp_auth;
 
@@ -318,11 +319,7 @@ impl GcsStore {
     }
 
     /// A stream into the remote object at `path`, sent in parts of `part` bytes.
-    pub(crate) fn remote_writer(
-        &self,
-        path: &str,
-        part: usize,
-    ) -> Result<opendal::blocking::StdWriter> {
+    pub(crate) fn remote_writer(&self, path: &str, part: usize) -> Result<Upload> {
         let options = opendal::options::WriteOptions {
             chunk: Some(part),
             ..Default::default()
@@ -331,7 +328,7 @@ impl GcsStore {
             .op
             .writer_options(path, options)
             .or_code(&codes::DEST_REQUEST_FAILED)?;
-        Ok(writer.into_std_write())
+        Ok(Upload::new(writer))
     }
 
     /// Write `bytes` to `path` unless an object is there; whether they are what stands there now.
@@ -391,6 +388,9 @@ fn local_put(
 /// GCS object-store destination.
 pub(crate) type GcsDestination = CloudDestination<GcsBackend>;
 
+/// Where Google serves every bucket.
+const PUBLIC_ENDPOINT: &str = "https://storage.googleapis.com";
+
 /// Zero-sized backend marker carrying GCS's operator construction.
 pub(crate) struct GcsBackend;
 
@@ -416,12 +416,8 @@ impl CloudBackend for GcsBackend {
             log::info!(target: "rivet::destination::gcs", "GCS: allow_anonymous (emulator mode; no OAuth / service account)");
         } else if let DestinationCredential::GcsKeyFile(cred_file) = &credential {
             if seeded!("named-credential-falls-back", false, true) {
-                let key = crate::config::credential_file::google_key(
-                    "destination.credentials_file",
-                    cred_file,
-                )?;
+                identity = Some(key_identity(cred_file)?);
                 builder = builder.skip_signature();
-                identity = Some(GoogleIdentity::key(&key)?);
             } else {
                 builder = builder.credential_path(cred_file);
             }
@@ -447,6 +443,44 @@ impl CloudBackend for GcsBackend {
             identity,
         )
     }
+
+    fn uploads(config: &DestinationConfig) -> Result<Option<Uploads>> {
+        uploads_of(config).map(Some)
+    }
+}
+
+/// The identity the key file at `path` names.
+fn key_identity(path: &str) -> Result<GoogleIdentity> {
+    let key = crate::config::credential_file::google_key("destination.credentials_file", path)?;
+    GoogleIdentity::key(&key)
+}
+
+/// The bucket of `config` over the XML API, signed by the identity its operator signs with.
+fn uploads_of(config: &DestinationConfig) -> Result<Uploads> {
+    let identity = match DestinationCredential::choose(config, "destination")? {
+        DestinationCredential::Anonymous => None,
+        DestinationCredential::GcsKeyFile(path) => Some(key_identity(&path)?),
+        DestinationCredential::Ambient
+        | DestinationCredential::S3Profile(_)
+        | DestinationCredential::S3Env { .. }
+        | DestinationCredential::AzureKey { .. }
+        | DestinationCredential::AzureSas { .. } => {
+            Some(match gcp_auth::try_authorized_user_loader()? {
+                Some(loader) => GoogleIdentity::Adc(Box::new(loader)),
+                None => GoogleIdentity::ambient()?,
+            })
+        }
+    };
+    let endpoint = config.endpoint.as_deref().unwrap_or(PUBLIC_ENDPOINT);
+    Ok(Uploads::new(
+        format!(
+            "{}/{}",
+            endpoint.trim_end_matches('/'),
+            config.required_bucket("destination")?
+        ),
+        transporter(config, identity.map(Identity::Google))?,
+        "storage.multipartUploads.list and storage.multipartUploads.abort",
+    ))
 }
 
 /// `None` for an object deleted since it was listed; any other error stands.

@@ -56,6 +56,8 @@ impl OnLeaseLoss {
 pub struct RecordedRun {
     pub run_id: String,
     pub on_lease_loss: OnLeaseLoss,
+    /// The URI of the destination prefix it wrote under.
+    pub prefix: String,
 }
 
 /// The `run_status` rows of `?1` (export) reading `?2` (source), or recorded before sources were: the one place a run history is scoped.
@@ -525,13 +527,14 @@ impl Runs<'_> {
     pub fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
         self.store.db.query(
             &format!(
-                "SELECT run_id, stops_on_lost_lease FROM run_status WHERE {}",
+                "SELECT run_id, stops_on_lost_lease, COALESCE(prefix, '') FROM run_status WHERE {}",
                 dead_run_rows()
             ),
             &[export_name.into(), source.into()],
             |r| RecordedRun {
                 run_id: r.text(0),
                 on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+                prefix: r.text(2),
             },
         )
     }
@@ -559,6 +562,7 @@ impl Runs<'_> {
                 let run = RecordedRun {
                     run_id: r.text(0),
                     on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+                    prefix: prefix.to_string(),
                 };
                 (run, r.text(2))
             },
@@ -983,11 +987,13 @@ mod tests {
             [
                 RecordedRun {
                     run_id: "new".into(),
-                    on_lease_loss: OnLeaseLoss::Stops
+                    on_lease_loss: OnLeaseLoss::Stops,
+                    prefix: "file:///out".into(),
                 },
                 RecordedRun {
                     run_id: "old".into(),
-                    on_lease_loss: OnLeaseLoss::NotRecorded
+                    on_lease_loss: OnLeaseLoss::NotRecorded,
+                    prefix: "file:///out".into(),
                 },
             ]
         );

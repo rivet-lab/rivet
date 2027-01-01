@@ -11,8 +11,15 @@ use opendal::{
 };
 use opendal_executor_tokio::TokioExecutor;
 use opendal_http_transport_reqwest::ReqwestTransport;
-use reqsign::google::{Credential, RequestSigner, StaticCredentialProvider};
-use reqsign::{Context, OsEnv, ProvideCredential as _, RustCryptoProvider, Signer};
+use reqsign::aws;
+use reqsign::google::{
+    Credential, DefaultCredentialProvider, EnvCredentialProvider, RequestSigner,
+    StaticCredentialProvider, VmMetadataCredentialProvider, WellKnownCredentialProvider,
+};
+use reqsign::{
+    Context, OsEnv, ProvideCredential as _, ProvideCredentialDyn, RustCryptoProvider, Signer,
+};
+use reqsign_command_execute_tokio::TokioCommandExecute;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +52,50 @@ pub(super) fn credential_context() -> Context {
         .with_file_read(PlainFileRead)
 }
 
+/// [`credential_context`] that can also ask a token endpoint and run a credential process.
+fn asking_context() -> Result<Context> {
+    let client = crate::http::shared_client().or_code(&codes::DEST_REQUEST_FAILED)?;
+    let http = HttpTransporter::new(CloudTransport::new(client, Surface::ProviderStore, None));
+    Ok(credential_context()
+        .with_http_send(http)
+        .with_command_execute(TokioCommandExecute))
+}
+
+/// Who signs the requests of an operator that does not sign itself.
+pub(super) enum Identity {
+    Google(GoogleIdentity),
+    Aws(Signer<aws::Credential>),
+}
+
+impl Identity {
+    /// The identity `provider` answers with, signing for S3 in `region`.
+    pub(super) fn aws(
+        provider: Arc<dyn ProvideCredentialDyn<Credential = aws::Credential>>,
+        region: &str,
+    ) -> Result<Self> {
+        Ok(Self::Aws(Signer::new(
+            asking_context()?,
+            provider,
+            aws::RequestSigner::new("s3", region),
+        )))
+    }
+
+    /// Put this identity's authorization on `parts`.
+    async fn sign(&self, parts: &mut Parts) -> anyhow::Result<()> {
+        match self {
+            Self::Google(google) => google.sign(parts).await,
+            Self::Aws(signer) => {
+                signer
+                    .sign(parts, None)
+                    .await
+                    .or_code(&codes::DEST_CREDENTIALS_INVALID)?;
+                parts.headers.remove(HOST);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// The one Google identity a GCS operator signs with; a refusal stops the request and never falls to another identity.
 pub(super) enum GoogleIdentity {
     Adc(Box<AdcUserTokenLoader>),
@@ -54,14 +105,26 @@ pub(super) enum GoogleIdentity {
 impl GoogleIdentity {
     /// The identity of the key file whose JSON is `key`.
     pub(super) fn key(key: &[u8]) -> Result<Self> {
-        let client = crate::http::shared_client().or_code(&codes::DEST_REQUEST_FAILED)?;
-        let http = HttpTransporter::new(CloudTransport::new(client, Surface::ProviderStore, None));
         Ok(Self::Key(Signer::new(
-            credential_context().with_http_send(http),
+            asking_context()?,
             StaticCredentialProvider::new(
                 std::str::from_utf8(key).or_code(&codes::DEST_CREDENTIALS_INVALID)?,
             )
             .with_scope(GCS_SCOPE),
+            RequestSigner::new("storage").with_scope(GCS_SCOPE),
+        )))
+    }
+
+    /// The identity of the machine, looked for where the operator itself looks: the environment, the well-known file, the VM metadata.
+    pub(super) fn ambient() -> Result<Self> {
+        let chain = DefaultCredentialProvider::builder()
+            .env(EnvCredentialProvider::new().with_scope(GCS_SCOPE))
+            .well_known(WellKnownCredentialProvider::new().with_scope(GCS_SCOPE))
+            .vm_metadata(VmMetadataCredentialProvider::new().with_scope(GCS_SCOPE))
+            .build();
+        Ok(Self::Key(Signer::new(
+            asking_context()?,
+            chain,
             RequestSigner::new("storage").with_scope(GCS_SCOPE),
         )))
     }
@@ -159,7 +222,7 @@ async fn answered<T>(
 struct CloudTransport {
     client: reqwest::Client,
     inner: ReqwestTransport,
-    identity: Option<GoogleIdentity>,
+    identity: Option<Identity>,
     store: Surface,
 }
 
@@ -177,7 +240,7 @@ fn name_an_unknown_host(store: Surface, url: &str, err: Error) -> Error {
 
 impl CloudTransport {
     /// The transport of `client` to `store`.
-    fn new(client: reqwest::Client, store: Surface, identity: Option<GoogleIdentity>) -> Self {
+    fn new(client: reqwest::Client, store: Surface, identity: Option<Identity>) -> Self {
         Self {
             inner: ReqwestTransport::new(client.clone()),
             client,
@@ -244,6 +307,19 @@ pub(super) fn through_rivet_http(
     config: &DestinationConfig,
     identity: Option<GoogleIdentity>,
 ) -> Result<Operator> {
+    let transport = transporter(config, identity.map(Identity::Google))?;
+    let ctx = op
+        .context()
+        .with_http_transport(transport)
+        .with_executor(Executor::with(TokioExecutor::default()));
+    Ok(op.with_context(ctx))
+}
+
+/// The process's client towards the store of `config`, over TLS that also trusts its `ca_file`, signing with `identity` when one is given.
+pub(super) fn transporter(
+    config: &DestinationConfig,
+    identity: Option<Identity>,
+) -> Result<HttpTransporter> {
     if reqsign::crypto::install_default(RustCryptoProvider::new()).is_err() {
         log::trace!("the cloud signer already has a crypto provider");
     }
@@ -261,12 +337,9 @@ pub(super) fn through_rivet_http(
         None => Surface::ProviderStore,
     };
     let client = client.or_code(&codes::DEST_REQUEST_FAILED)?;
-    let transport = HttpTransporter::new(CloudTransport::new(client, store, identity));
-    let ctx = op
-        .context()
-        .with_http_transport(transport)
-        .with_executor(Executor::with(TokioExecutor::default()));
-    Ok(op.with_context(ctx))
+    Ok(HttpTransporter::new(CloudTransport::new(
+        client, store, identity,
+    )))
 }
 
 #[cfg(test)]

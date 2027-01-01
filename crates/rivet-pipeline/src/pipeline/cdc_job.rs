@@ -8,6 +8,7 @@ use crate::pipeline::cdc;
 use crate::pipeline::cdc::{CaptureMeta, CdcCapture, run_capture};
 use crate::pipeline::cdc_admission;
 use crate::pipeline::cdc_position;
+use crate::pipeline::dead_parts;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
 use crate::pipeline::job::error_class::connect_class;
@@ -22,7 +23,7 @@ use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
 use crate::scalar::{to_i64, to_usize};
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode};
-use crate::state::StateStore;
+use crate::state::{RunScope, StateStore};
 
 /// The mode a change-stream run is recorded with.
 pub(super) const MODE_LABEL: &str = "cdc";
@@ -169,6 +170,11 @@ pub(super) fn run_cdc_export(
     let export = &expanded_export;
 
     let begun = marked.and_then(|()| {
+        dead_parts::abort_dead_uploads(
+            state,
+            RunScope::new(&export.name, &config.source.state_key()),
+            &export.destination,
+        );
         ledger_begin_run(
             state,
             &export.name,

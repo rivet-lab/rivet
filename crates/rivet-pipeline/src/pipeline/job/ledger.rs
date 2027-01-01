@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{chunked, dead_parts, finalize};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::{ProgressClaim, StateStore};
+use crate::state::{ProgressClaim, RunScope, StateStore};
 
 /// Open the run-status row of a run at its START, refused by code when the state does not take it.
 pub(crate) fn ledger_begin_run(
@@ -64,6 +64,11 @@ pub(crate) fn begin_batch_run(
     run_id: &str,
     continued: Option<&str>,
 ) -> Result<()> {
+    dead_parts::abort_dead_uploads(
+        state,
+        RunScope::new(&plan.export_name, &plan.source.state_key()),
+        &plan.destination,
+    );
     seeded!(
         "dead-parts-read-after-their-row-closes",
         (),
