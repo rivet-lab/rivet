@@ -1193,6 +1193,16 @@ pub(crate) fn live(
     tag: &str,
     shape: Shape,
 ) -> (String, Rig, Box<dyn std::any::Any>) {
+    live_slowed(engine, tag, shape, 150)
+}
+
+/// [`live`] reading ten rows every `ms` milliseconds.
+fn live_slowed(
+    engine: SqlEngine,
+    tag: &str,
+    shape: Shape,
+    ms: u32,
+) -> (String, Rig, Box<dyn std::any::Any>) {
     let (table, rig, guard) = shaped(engine, tag, shape);
     let anchor: &[Leftover] = match shape {
         Shape::KeysetCheckpoint => &[Leftover::ResumePoint],
@@ -1206,7 +1216,7 @@ pub(crate) fn live(
         | Shape::RangeParallel
         | Shape::KeysetParallel => &[],
     };
-    (table, stopped_mid_run(rig, anchor).slowed(150), guard)
+    (table, stopped_mid_run(rig, anchor).slowed(ms), guard)
 }
 
 /// A resumable export of `MONGO_LIVE` documents of a fresh database on the standalone MongoDB.
@@ -1280,9 +1290,9 @@ fn read_again(rig: &Rig, unit: &str, out: std::process::Output) {
     ok(rig.cli(&["validate"]));
 }
 
-/// Every session of the login a run reads as (a login the cell creates) is killed on the server once it has delivered a part.
+/// Every session of the login a run reads as (a login the cell creates) is killed on the server once it has delivered a part; the run is slow enough that reads are left when a busy stand answers the kill late.
 fn killed_sessions_read_again(engine: SqlEngine, shape: Shape, unit: &str) {
-    let (table, rig, _guard) = live(engine, "sab_again", shape);
+    let (table, rig, _guard) = live_slowed(engine, "sab_again", shape, 450);
     let reader = engine.reader(&table);
     let rig = rig.source_url(reader.url());
     let met = rig.beside_a_live_run(&[], |r| shape.mid_run(r), |_| reader.kill_sessions());

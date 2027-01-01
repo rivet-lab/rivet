@@ -264,17 +264,15 @@ def build_wave_dag(
 # Each source's URL is built from its Airflow Connection's fields, in rivet's URL
 # scheme, and exported as the env var the config's `url_env` reads. Nothing about
 # the databases is hard-coded here.
-#   source     → (Airflow conn_id, rivet URL scheme, config url_env)
+#   source = (Airflow conn_id, rivet URL scheme, config url_env)
 _STATE_HOST = "rivet-state-db:5432"
-_SRC = {
-    "postgres": ("rivet_postgres", "postgresql", "RIVET_PG_URL"),
-    "mysql": ("rivet_mysql", "mysql", "RIVET_MY_URL"),
-    "mssql": ("rivet_mssql", "sqlserver", "RIVET_MS_URL"),
-}
+_POSTGRES = ("rivet_postgres", "postgresql", "RIVET_PG_URL")
+_MYSQL = ("rivet_mysql", "mysql", "RIVET_MY_URL")
+_MSSQL = ("rivet_mssql", "sqlserver", "RIVET_MS_URL")
 
 
-def _register(dag_id: str, cfg: str, plan: str, source: str, tag: str, state: str) -> None:
-    conn_id, scheme, url_env = _SRC[source]
+def _register(dag_id: str, cfg: str, plan: str, source: tuple[str, str, str], tag: str, state: str) -> None:
+    conn_id, scheme, url_env = source
     globals()[dag_id] = build_wave_dag(
         dag_id,
         str(_HERE / cfg),
@@ -288,15 +286,15 @@ def _register(dag_id: str, cfg: str, plan: str, source: str, tag: str, state: st
 
 
 # One DAG per source → local Parquet. Each gets its own state database.
-_register("rivet_waves_postgres", "postgres.yaml", "postgres.plan.json", "postgres", "postgres", "rivet_state_postgres")
-_register("rivet_waves_mysql", "mysql.yaml", "mysql.plan.json", "mysql", "mysql", "rivet_state_mysql")
-_register("rivet_waves_mssql", "mssql.yaml", "mssql.plan.json", "mssql", "sqlserver", "rivet_state_mssql")
+_register("rivet_waves_postgres", "postgres.yaml", "postgres.plan.json", _POSTGRES, "postgres", "rivet_state_postgres")
+_register("rivet_waves_mysql", "mysql.yaml", "mysql.plan.json", _MYSQL, "mysql", "rivet_state_mysql")
+_register("rivet_waves_mssql", "mssql.yaml", "mssql.plan.json", _MSSQL, "sqlserver", "rivet_state_mssql")
 
 # The same three sources → ONE shared S3 bucket, each under a per-source prefix
 # (`rivet/<source>/{export}/`), so same-named tables across engines never collide.
-_register("rivet_waves_postgres_s3", "postgres.s3.yaml", "postgres.s3.plan.json", "postgres", "s3", "rivet_state_postgres_s3")
-_register("rivet_waves_mysql_s3", "mysql.s3.yaml", "mysql.s3.plan.json", "mysql", "s3", "rivet_state_mysql_s3")
-_register("rivet_waves_mssql_s3", "mssql.s3.yaml", "mssql.s3.plan.json", "mssql", "s3", "rivet_state_mssql_s3")
+_register("rivet_waves_postgres_s3", "postgres.s3.yaml", "postgres.s3.plan.json", _POSTGRES, "s3", "rivet_state_postgres_s3")
+_register("rivet_waves_mysql_s3", "mysql.s3.yaml", "mysql.s3.plan.json", _MYSQL, "s3", "rivet_state_mysql_s3")
+_register("rivet_waves_mssql_s3", "mssql.s3.yaml", "mssql.s3.plan.json", _MSSQL, "s3", "rivet_state_mssql_s3")
 
 # One GCS DAG, to show the same recipe writes to Google Cloud Storage.
-_register("rivet_waves_postgres_gcs", "postgres.gcs.yaml", "postgres.gcs.plan.json", "postgres", "gcs", "rivet_state_postgres_gcs")
+_register("rivet_waves_postgres_gcs", "postgres.gcs.yaml", "postgres.gcs.plan.json", _POSTGRES, "gcs", "rivet_state_postgres_gcs")

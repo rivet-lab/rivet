@@ -1275,7 +1275,7 @@ define_scenarios! {
     RemotePlaintextSinkRefused => {
         matrix: FailLoud,
         id: "remote_plaintext_sink_refused",
-        what: "a remote (non-loopback) plaintext an http-scheme  ClickHouse load.url or Slack webhook_url → refused at config load with RIVET_CONFIG_REMOTE_PLAINTEXT (exit 1); a remote an http-scheme  RIVET_BQ_API_ENDPOINT stops the BigQuery load with the same code; https and loopback stay allowed",
+        what: "a remote (non-loopback) plaintext an http-scheme  ClickHouse load.url or Slack webhook_url → refused at config load with RIVET_CONFIG_REMOTE_PLAINTEXT (exit 1); a remote an http-scheme  RIVET_BQ_API_ENDPOINT stops the BigQuery load with the same code, and a Google key whose `token_uri`, `token_url` or `service_account_impersonation_url` is one is refused before it is used; https and loopback stay allowed",
         codes: &[codes::CONFIG_REMOTE_PLAINTEXT],
         body: Body::External(External {
             file: "tests/offline/property_refusal_names_true_cause.rs",

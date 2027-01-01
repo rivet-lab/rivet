@@ -18,6 +18,11 @@ pub mod durable {
     pub use crate::durable::steps_of;
     pub use crate::durable::{create_dir_all, publish, publish_new};
 }
+pub mod egress {
+    pub use crate::egress::{
+        host_is_loopback, is_loopback_host, request_host, require_https_or_loopback,
+    };
+}
 pub mod engine {
     pub use crate::engine::SourceType;
     pub use crate::{enum_with_all, enum_with_variant_names};
@@ -143,7 +148,8 @@ pub mod error {
 pub mod gcp_auth {
     pub use crate::gcp_auth::{
         AdcCredentials, AdcUserTokenLoader, BlockingAdcTokenSource, load_adc_credentials,
-        parse_adc_file, shared_blocking_source, try_authorized_user_loader,
+        parse_adc_file, require_private_endpoints, shared_blocking_source,
+        try_authorized_user_loader,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
@@ -159,6 +165,9 @@ pub mod http {
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {
     pub use crate::object_name::unique_name;
+}
+pub mod private_file {
+    pub use crate::private_file::{create_like, create_new, write};
 }
 pub mod redact {
     #[cfg(any(test, feature = "testkit"))]
@@ -286,10 +295,9 @@ pub mod types {
     }
     pub mod override_table {
         pub use crate::types::override_table::{
-            Kind, PG_COMPOSITE_REASON, PG_UNMAPPED_REASON, TEXTS, columns_declared_text,
-            first_declared_text, is_bit_native, is_never_json_mapping, is_opaque_text_native,
-            is_xml_native, kind_of, override_is_read, refuse_unread_stream_text, resolve_column,
-            text_remedy,
+            Kind, TEXTS, columns_declared_text, first_declared_text, is_bit_native,
+            is_never_json_mapping, is_opaque_text_native, is_xml_native, kind_of, override_is_read,
+            refuse_unread_stream_text, resolve_column, text_remedy,
         };
     }
     pub mod policy {
