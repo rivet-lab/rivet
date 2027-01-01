@@ -4,50 +4,82 @@ use std::time::Duration;
 
 use crate::error::Result;
 use crate::source::catalog::{ColumnAlter, ColumnMark};
-use crate::source::oracle::OracleSource;
+use crate::source::oracle::cdc::tables::bound_columns_sql;
 use crate::source::oracle::ddl::{Token, tokens, words_at};
+use crate::source::oracle::{
+    OracleSource, TextRows, captured_relation, object_sql, owner_and_table, rows_about,
+};
 use crate::sql::TableName;
 
 /// The marks of the columns of `table`: each with its type, and all with the second the columns were last altered in, which is over when they are read.
 pub(super) fn marks(src: &mut OracleSource, table: TableName<'_>) -> Result<Vec<ColumnMark>> {
-    let sql = marks_sql(table);
-    let mut rows = src.query_rows(&sql)?;
-    let is_over = |row: &Vec<Option<String>>| row.get(3).and_then(Option::as_deref) == Some("Y");
-    if !rows.iter().all(is_over) {
-        std::thread::sleep(Duration::from_secs(1));
-        rows = src.query_rows(&sql)?;
-    }
-    let mark = |row: Vec<Option<String>>| {
-        let mut cells = row.into_iter();
-        let column = cells.next()??;
-        let native = cells.next()??;
-        Some(ColumnMark {
-            column,
-            number: None,
-            definition: type_at(&tokens(&native), 0).unwrap_or(native),
-            rows: cells.next()??,
-        })
+    let Some((owner, name)) = owner_and_table(&captured_relation(table.as_written())) else {
+        return Ok(Vec::new());
     };
-    Ok(rows.into_iter().filter_map(mark).collect())
+    let (object, columns) = (object_sql(), bound_columns_sql());
+    let ask = |sql: &str| rows_about(&src.conn, sql, owner.as_deref(), &name);
+    marks_of(&mut || ask(&object), &mut || ask(&columns), &mut || {
+        std::thread::sleep(Duration::from_secs(1))
+    })
 }
 
-/// The columns of `table`: the name, the type, the second the table was last altered in, and whether that second is over.
-fn marks_sql(table: TableName<'_>) -> String {
-    let (owner, table) = crate::sql::oracle_catalog_preds(table);
-    format!(
-        "SELECT c.column_name, \
-                CASE c.data_type \
-                     WHEN 'CHAR' THEN 'CHAR(' || c.char_length || DECODE(c.char_used, 'C', ' CHAR', ' BYTE') || ')' \
-                     WHEN 'NCHAR' THEN 'NCHAR(' || c.char_length || ')' \
-                     ELSE c.data_type END, \
-                o.timestamp, \
-                CASE WHEN o.timestamp < TO_CHAR(SYSDATE, 'YYYY-MM-DD:HH24:MI:SS') THEN 'Y' END \
-           FROM all_tab_cols c \
-           JOIN all_objects o ON o.owner = c.owner AND o.object_name = c.table_name \
-                             AND o.object_type = 'TABLE' \
-          WHERE c.owner = {owner} AND c.table_name = {table} AND c.hidden_column = 'NO' \
-          ORDER BY c.column_id"
-    )
+/// The marks from the rows of `columns`, which count only between two equal answers of `object` to when the table was last altered; `wait` passes while that second is not over.
+fn marks_of(
+    object: &mut dyn FnMut() -> Result<TextRows>,
+    columns: &mut dyn FnMut() -> Result<TextRows>,
+    wait: &mut dyn FnMut(),
+) -> Result<Vec<ColumnMark>> {
+    let mut altered = last_altered(object()?);
+    loop {
+        let Some((second, over)) = altered else {
+            return Ok(Vec::new());
+        };
+        if !over {
+            wait();
+        }
+        let described = columns()?;
+        altered = last_altered(object()?);
+        if altered
+            .as_ref()
+            .is_some_and(|(now, over)| *over && *now == second)
+        {
+            return Ok(described
+                .into_iter()
+                .filter_map(|row| mark(row, &second))
+                .collect());
+        }
+    }
+}
+
+/// The second a table was last altered in, and whether it is over, from its [`object_sql`] rows; `None` for anything but a table.
+fn last_altered(rows: TextRows) -> Option<(String, bool)> {
+    let mut cells = rows.into_iter().next()?.into_iter().skip(1);
+    let second = cells.next()??;
+    Some((second, cells.next().flatten().as_deref() == Some("Y")))
+}
+
+/// The mark of one [`bound_columns_sql`] row of a table last altered in `second`; a fixed-length text type is told with its length.
+fn mark(row: Vec<Option<String>>, second: &str) -> Option<ColumnMark> {
+    let mut cells = row.into_iter().skip(2);
+    let column = cells.next()??;
+    let name = cells.next()??;
+    let mut length = cells.skip(2);
+    let n = length.next().flatten().unwrap_or_default();
+    let unit = match length.next().flatten().as_deref() {
+        Some("C") => "CHAR",
+        Some(_) | None => "BYTE",
+    };
+    let native = match name.as_str() {
+        "CHAR" => format!("CHAR({n} {unit})"),
+        "NCHAR" => format!("NCHAR({n})"),
+        _ => name,
+    };
+    Some(ColumnMark {
+        column,
+        number: None,
+        definition: type_at(&tokens(&native), 0).unwrap_or(native),
+        rows: second.to_string(),
+    })
 }
 
 /// What the statement `sql` makes of the columns of the table it alters.
@@ -258,7 +290,71 @@ pub(super) fn keeps_values(from: &str, to: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::source::oracle::column_alters::{alter_of, keeps_values, marks_of, type_at};
+    use crate::source::oracle::ddl::tokens;
+    use std::cell::RefCell;
+
+    /// A catalog row of `cells`, `-` for NULL.
+    fn row(cells: &str) -> Vec<Option<String>> {
+        let cell = |c: &str| (c != "-").then(|| c.to_string());
+        cells.split('|').map(cell).collect()
+    }
+
+    /// The marks read where the table answers each of `stamps` in turn, with what was asked in order: `o` the object, `c` the columns, `w` a wait.
+    fn marked(stamps: &[&str], columns: &[&str]) -> (Vec<String>, String) {
+        let asked = RefCell::new(String::new());
+        let mut stamps = stamps.iter();
+        let marks = marks_of(
+            &mut || {
+                asked.borrow_mut().push('o');
+                Ok(stamps.next().map(|s| row(s)).into_iter().collect())
+            },
+            &mut || {
+                asked.borrow_mut().push('c');
+                Ok(columns.iter().map(|c| row(c)).collect())
+            },
+            &mut || asked.borrow_mut().push('w'),
+        )
+        .unwrap();
+        let shown = |m: crate::source::catalog::ColumnMark| {
+            format!("{} {} {}", m.column, m.definition, m.rows)
+        };
+        (marks.into_iter().map(shown).collect(), asked.into_inner())
+    }
+
+    /// The columns count only between two equal stamps whose second is over.
+    #[test]
+    fn marks_are_taken_between_two_equal_stamps_of_a_second_that_is_over() {
+        let column = ["A|T|C|NUMBER|NO|NO|0|-"];
+        let at = |second: &str| vec![format!("C NUMBER {second}")];
+        for (stamps, second, asked) in [
+            (&["A|s1|Y", "A|s1|Y"][..], "s1", "oco"),
+            (&["A|s1|-", "A|s1|Y"][..], "s1", "owco"),
+            (&["A|s1|Y", "A|s2|Y", "A|s2|Y"][..], "s2", "ococo"),
+            (&["A|s1|-", "A|s1|-", "A|s1|Y"][..], "s1", "owcowco"),
+        ] {
+            assert_eq!(marked(stamps, &column), (at(second), asked.to_string()));
+        }
+        for gone in [&[][..], &["A|-|-"][..], &["-|-|-"][..]] {
+            assert_eq!(marked(gone, &column), (Vec::new(), "o".to_string()));
+        }
+    }
+
+    /// A fixed-length text type is told with its length and unit, any other as the catalog names it.
+    #[test]
+    fn a_mark_tells_the_length_of_a_fixed_length_text_type_only() {
+        for (described, told) in [
+            ("CHAR|NO|NO|10|C", "CHAR(10 CHAR)"),
+            ("CHAR|NO|NO|10|B", "CHAR(10 BYTE)"),
+            ("NCHAR|NO|NO|7|C", "NCHAR(7)"),
+            ("VARCHAR2|NO|NO|20|C", "VARCHAR2"),
+            ("NUMBER|YES|NO|0|-", "NUMBER"),
+        ] {
+            let definition = type_at(&tokens(told), 0).unwrap();
+            let (marks, _) = marked(&["A|s|Y", "A|s|Y"], &[&format!("A|T|C|{described}")]);
+            assert_eq!(marks, [format!("C {definition} s")]);
+        }
+    }
 
     /// One statement as `renamed | dropped | added | retyped`.
     fn shown(sql: &str) -> String {
