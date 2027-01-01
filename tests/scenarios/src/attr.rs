@@ -6998,8 +6998,8 @@ define_scenarios! {
     ContractOverrideKeyCaseIsOneVerdict => {
         matrix: OperatorContract,
         id: "override_key_case_is_one_verdict",
-        what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written",
-        codes: &[codes::CONFIG_COLUMN_OVERRIDE_CASE],
+        what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written; a key that names no column at all is refused the same way",
+        codes: &[codes::CONFIG_COLUMN_OVERRIDE_CASE, codes::CONFIG_COLUMN_OVERRIDE_UNKNOWN],
         needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
