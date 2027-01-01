@@ -33,10 +33,11 @@ use tokio_util::compat::Compat;
 
 use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
+use crate::answer::Answer;
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, Declared, HoldsNull, declared_nullability, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::engine_interface::SourceLink;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -707,6 +708,29 @@ fn parse_mssql_simple_from_table(query: &str) -> Option<String> {
     (parts.len() <= 3).then(|| bracketed(written.iter().map(|part| part.name.as_str())))
 }
 
+/// The catalog read of what the relation `query` reads declares of the column that `column` is a bare reference to, in the form of [`Declared::read`]; `None` for an expression, or a query of more.
+fn declared_sql(query: &str, column: &str) -> Option<String> {
+    let table = parse_mssql_simple_from_table(query)?;
+    let base = seeded!(
+        "cursor-nullability-not-traced-to-its-source-column",
+        Some(column.to_string()),
+        crate::sql::bare_column_source(query, column).map(|part| part.name)
+    )?;
+    Some(format!(
+        "SELECT CASE c.is_nullable WHEN 1 THEN 'Y' ELSE 'N' END + CASE o.type WHEN 'U' THEN 'T' ELSE '' END \
+         FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id \
+         WHERE c.object_id = {} AND c.name = N'{}'",
+        object_id(TableName::written(&table)),
+        base.replace('\'', "''")
+    ))
+}
+
+/// Whether each row of `query` is a row of the relation it names, in a catalog the session can read.
+fn rows_of_the_relation(query: &str) -> bool {
+    let named = crate::sql::single_relation(query, false).map_or(3, |name| name.len());
+    crate::sql::rows_of_one_relation(query) && named <= 2
+}
+
 /// `parts` bracketed and joined by dots.
 fn bracketed<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let quoted: Vec<String> = parts
@@ -847,8 +871,22 @@ impl Catalog for MssqlSource {
         &mut self,
         query: &crate::sql::Statement,
         column: &str,
-    ) -> Result<Option<bool>> {
-        self.described_nullable(query, column)
+    ) -> Result<Answer<(), HoldsNull>> {
+        if seeded!(
+            "cursor-nullability-claimed-without-the-table-catalog",
+            true,
+            false
+        ) {
+            return Ok(nullability(self.described_nullable(query, column)?));
+        }
+        let declared = match declared_sql(query, column) {
+            Some(sql) => self.query_scalar(&crate::sql::Statement::spelled_by_owner(sql))?,
+            None => None,
+        };
+        let declared = Declared::read(declared.as_deref());
+        declared_nullability(declared, rows_of_the_relation(query), || {
+            self.described_nullable(query, column)
+        })
     }
 
     fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>> {
@@ -953,59 +991,10 @@ impl MssqlSource {
                         e,
                     )
                 })?;
-            let described = rows
+            Ok(rows
                 .iter()
                 .find(|r| r.get::<&str, _>("name") == Some(column))
-                .and_then(|r| r.get::<bool, _>("is_nullable"));
-            if seeded!(
-                "cursor-nullability-claimed-without-the-table-catalog",
-                true,
-                described != Some(true)
-            ) {
-                return Ok(described);
-            }
-            let Some(table) = parse_mssql_simple_from_table(query) else {
-                return Ok(None);
-            };
-            let base = match crate::sql::bare_column_source(query, column) {
-                _ if seeded!(
-                    "cursor-nullability-not-traced-to-its-source-column",
-                    true,
-                    false
-                ) =>
-                {
-                    column.to_string()
-                }
-                Some(part) => part.name,
-                None => return Ok(None),
-            };
-            let catalog = format!(
-                "SELECT c.is_nullable FROM sys.columns c WHERE c.object_id = {} AND c.name = N'{}'",
-                object_id(TableName::written(&table)),
-                base.replace('\'', "''")
-            );
-            let row = client
-                .query(catalog.as_str(), &[])
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        &MSSQL,
-                        "mssql: column catalog read failed",
-                        e,
-                    )
-                })?
-                .into_row()
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        &MSSQL,
-                        "mssql: reading the column catalog failed",
-                        e,
-                    )
-                })?;
-            Ok(row.and_then(|r| r.get::<bool, _>(0)))
+                .and_then(|r| r.get::<bool, _>("is_nullable")))
         })
     }
 }
@@ -1994,7 +1983,7 @@ mod tls_posture_tests {
 #[cfg(test)]
 mod tests {
     use crate::error::Result;
-    use crate::mssql::{is_set, time_limit, within};
+    use crate::mssql::{declared_sql, is_set, rows_of_the_relation, time_limit, within};
 
     #[test]
     fn a_flag_is_set_only_by_a_one() {
@@ -2019,6 +2008,26 @@ mod tests {
         assert_eq!(answer.unwrap().unwrap(), 7);
         let answer = rt.block_on(within(time_limit(60), async { Ok(8) }));
         assert_eq!(answer.unwrap().unwrap(), 8);
+    }
+
+    /// The catalog is asked about the column behind a bare reference, of the relation the query names, and about no other; only a query of one relation in a readable catalog returns its rows.
+    #[test]
+    fn the_declaration_read_is_of_the_column_behind_a_bare_reference() {
+        let sql = declared_sql("SELECT a AS c FROM s.t'x", "c");
+        assert_eq!(sql, None);
+        let sql = declared_sql("SELECT a AS c FROM s.t", "c").expect("a bare reference");
+        assert!(sql.contains("OBJECT_ID(N'[s].[t]')"), "{sql}");
+        assert!(sql.ends_with("c.name = N'a'"), "{sql}");
+        for (query, asked, same_rows) in [
+            ("SELECT a + 1 AS c FROM t", false, true),
+            ("SELECT a AS c FROM t JOIN u ON 1 = 1", false, false),
+            ("SELECT a AS c FROM s.t WHERE a > 1", true, true),
+            ("SELECT a AS c FROM d.s.t", true, false),
+            ("SELECT a AS c FROM t GROUP BY ROLLUP(a)", true, false),
+        ] {
+            assert_eq!(declared_sql(query, "c").is_some(), asked, "{query}");
+            assert_eq!(rows_of_the_relation(query), same_rows, "{query}");
+        }
     }
 
     /// A password holding every URL delimiter survives fields -> URL -> `parse_mssql_url`.

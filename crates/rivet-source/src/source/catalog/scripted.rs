@@ -1,7 +1,8 @@
+use crate::answer::Answer;
 use crate::config::SourceType;
 use crate::source::catalog::{
-    CapturedFacts, CapturedTable, Catalog, ColumnMark, ColumnOverrides, Filled, ReadableColumns,
-    Result, TypeMapping,
+    CapturedFacts, CapturedTable, Catalog, ColumnMark, ColumnOverrides, Filled, HoldsNull,
+    ReadableColumns, Result, TypeMapping, nullability,
 };
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
@@ -27,7 +28,7 @@ struct Captured {
     facts: Scripted<Vec<Option<CapturedFacts>>>,
 }
 
-/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks`, `captured_relations` and `captured_facts` give an empty list.
+/// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say; `finer_than_microsecond_columns`, `finer_than_microsecond_in_query`, `native_column_types`, `filled_without_a_change`, `column_marks`, `captured_relations` and `captured_facts` give an empty list.
 pub struct ScriptedCatalog {
     mappings: Mappings,
     key_with: Option<KeyFn>,
@@ -247,9 +248,9 @@ impl Catalog for ScriptedCatalog {
         &mut self,
         _query: &crate::sql::Statement,
         _column: &str,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Answer<(), HoldsNull>> {
         failure(&self.nullable.error)?;
-        Ok(self.nullable.answer)
+        Ok(nullability(self.nullable.answer))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {

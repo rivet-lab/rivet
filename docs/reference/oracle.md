@@ -145,13 +145,11 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   digits, and `text` carries the batch text byte for byte (`SYYYY-MM-DDTHH24:MI:SS.FF6`,
   nine fraction digits when a value is finer than a microsecond; the stream used to print
   a space and a variable fraction). Such a column is also refused as an incremental cursor.
-- An `INTERVAL DAY TO SECOND(7..9)` value with a sub-microsecond fraction is refused with
-  `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column; a value that holds only
-  microseconds is delivered as before. Select `TO_CHAR(col) AS col` to export the exact text.
-  A change stream refuses the same value with the same code; there is no query to change, so round
-  the column at the source and re-baseline the stream.
+- An `INTERVAL DAY TO SECOND(7..9)` value with a fraction finer than a microsecond is delivered
+  with nine fraction digits (`P1DT2H3M4.000000005S`); any other fraction has six, in
+  batch and in a change stream.
 - A `NUMBER` or `FLOAT` value of Oracle's infinity (what FLOAT arithmetic that overflows
-  9.99E125 stores), and an exact `1E125`, which the client prints with the same bytes, are refused
+  9.99E125 stores) is refused
   with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column. Select
   `TO_CHAR(col) AS col` to export the server's own text (infinity prints as `~`).
 - CDC (LogMiner) runs only as a bounded drain, to the SCN
