@@ -74,7 +74,7 @@ impl Document {
         let tree: Value = serde_yaml_ng::from_str(&text).ok()?;
         let mut scalars = Vec::new();
         strings(&tree, &mut |s| {
-            if s.contains(MARK.0) && !scalars.iter().any(|known| known == s) {
+            if s.contains(MARK.0) {
                 scalars.push(s.to_string());
             }
         });
@@ -186,7 +186,7 @@ impl Document {
     fn margin(&self, scalar: &str, i: usize) -> String {
         let indent = |text: &str| {
             let line = text.lines().find(|l| l.contains(&mark(i)));
-            let spaces = line.map_or(0, |l| l.len() - l.trim_start_matches(' ').len());
+            let spaces = line.map_or(0, |l| l.chars().take_while(|c| *c == ' ').count());
             " ".repeat(spaces)
         };
         let all = indent(&self.text);
@@ -233,12 +233,10 @@ fn is_bare(value: &str) -> bool {
 fn escaped(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
-        match c {
-            '"' | '\\' => out.extend(['\\', c]),
-            '\n' => out.push_str("\\n"),
-            ' '..='~' => out.push(c),
-            _ if c.is_alphanumeric() => out.push(c),
-            _ => out.push_str(&format!("\\U{:08X}", u32::from(c))),
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else {
+            out.push_str(&format!("\\U{:08X}", u32::from(c)));
         }
     }
     out
@@ -261,7 +259,7 @@ fn strings(tree: &Value, f: &mut impl FnMut(&str)) {
 /// Whether `read` is `written` with the value of each placeholder in its place and nothing else changed.
 fn same(written: &Value, read: &Value, value: &impl Fn(usize) -> String) -> bool {
     match (written, read) {
-        (Value::String(w), read) if w.contains(MARK.0) => {
+        (Value::String(w), read) => {
             let want = filled(w, value);
             match read {
                 Value::String(r) => {
@@ -336,7 +334,7 @@ fn not_yaml(written: &str, params: Option<&Params>) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::document_vars::{Params, resolve_document, unset_vars};
+    use crate::config::document_vars::{Params, resolve_document, same, unset_vars};
     use serde_yaml_ng::Value;
 
     fn params(pairs: &[(&str, &str)]) -> Params {
@@ -456,6 +454,8 @@ mod tests {
         let written = "# ${NOT_SET_A}\nk: ${A} # ${NOT_SET_B}\nq: 'a # ${A}'\n";
         let text = resolve_document(written, Some(&params(&[("A", "v")]))).unwrap();
         assert_eq!(text, "# ${NOT_SET_A}\nk: v # ${NOT_SET_B}\nq: 'a # v'\n");
+        let text = resolve_document("# ${X}\nk: ${A}", Some(&params(&[("A", "a: b")]))).unwrap();
+        assert!(text.starts_with("# ${X}\n"), "{text}");
         assert_eq!(unset_vars("# ${NOT_SET_A}\nk: ${NOT_SET_B}"), ["NOT_SET_B"]);
         let err = resolve_document("k: ${NOT_SET_B}", None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
@@ -484,6 +484,36 @@ mod tests {
             let said = format!("{err:#}");
             assert!(said.contains("`${A}`"), "{said}");
             assert!(!said.contains("ret"), "{said}");
+        }
+    }
+
+    /// A refusal names only the value that could not be held, and a fault the values did not bring is left to the parser.
+    #[test]
+    fn a_refusal_names_the_value_at_fault_alone() {
+        let filled = params(&[("A", "sec\nret"), ("B", "x")]);
+        let err = resolve_document("q: >\n  a ${A} ${B} b\nz: 1", Some(&filled)).unwrap_err();
+        let said = format!("{err:#}");
+        assert!(said.contains("`${A}`") && !said.contains("${B}"), "{said}");
+        let twice = params(&[("A", "x"), ("B", "x")]);
+        let text = resolve_document("${A}: 1\n${B}: 2", Some(&twice)).unwrap();
+        assert_eq!(text, "x: 1\nx: 2");
+    }
+
+    /// A document read with another length, tag or kind is not the one that was written.
+    #[test]
+    fn a_read_of_another_shape_is_not_the_same() {
+        let read = |text: &str| serde_yaml_ng::from_str::<Value>(text).unwrap();
+        for (written, other, equal) in [
+            ("[a, b]", "[a, b]", true),
+            ("[a]", "[a, b]", false),
+            ("[a, b]", "[a, c]", false),
+            ("{a: 1}", "{a: 1, b: 2}", false),
+            ("!t a", "!t a", true),
+            ("!t a", "!u a", false),
+            ("!t a", "!t b", false),
+        ] {
+            let got = same(&read(written), &read(other), &|_| String::new());
+            assert_eq!(got, equal, "{written} and {other}");
         }
     }
 
