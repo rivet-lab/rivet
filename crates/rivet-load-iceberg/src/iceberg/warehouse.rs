@@ -2,11 +2,15 @@
 
 use anyhow::Result;
 
-use crate::config::SourceType;
 use crate::config::load::PartitionSpec;
+use crate::config::{DestinationType, SourceType};
+use crate::iceberg::table::HINT;
 use crate::load::plan::{LoadMode, PartitionKey};
 use crate::load::target::{TypeClash, Warehouse};
 use crate::types::target::{IceType, TargetType, TemporalKind, ValueRange};
+
+/// The start of the names, under a table's location, of the files `rivet compact` writes.
+pub(super) const COMPACTED_PREFIX: &str = "data/compact-";
 
 /// The Iceberg target.
 #[derive(Debug)]
@@ -88,12 +92,12 @@ impl Warehouse for Iceberg {
         false
     }
 
-    fn orchestrated_ranges(&self) -> &'static [(TemporalKind, ValueRange)] {
+    fn orchestrated_ranges(&self, _ty: &TargetType) -> &'static [(TemporalKind, ValueRange)] {
         &[]
     }
 
-    fn refuses_null_lists(&self) -> bool {
-        false
+    fn null_list_refusal(&self, _ty: &TargetType) -> Option<&'static str> {
+        None
     }
 
     fn asks_with_the_destination_credential(&self) -> bool {
@@ -109,6 +113,75 @@ impl Warehouse for Iceberg {
     }
 
     fn type_clash(&self, _writes: &TargetType, _held: &TargetType) -> Option<TypeClash> {
+        None
+    }
+
+    fn place(&self, _names: &[&str]) -> String {
+        "Iceberg tables over the exported files".to_string()
+    }
+
+    fn keeps_beside_the_parts(&self, key: &str, dir: &str) -> bool {
+        let dir = dir.trim_end_matches('/');
+        let under = match dir.is_empty() {
+            true => Some(key),
+            false => key.strip_prefix(dir).and_then(|k| k.strip_prefix('/')),
+        };
+        under.is_some_and(|name| {
+            name == HINT
+                || name.starts_with("metadata/")
+                    && [".metadata.json", ".avro", ".puffin"]
+                        .iter()
+                        .any(|end| name.ends_with(end))
+        })
+    }
+
+    fn server_key(&self, _address: &str) -> String {
+        String::new()
+    }
+
+    fn reads_from(&self, dest: DestinationType) -> bool {
+        matches!(
+            dest,
+            DestinationType::Local | DestinationType::Gcs | DestinationType::S3
+        )
+    }
+
+    fn readable_destinations(&self) -> &'static str {
+        "a local directory, S3 or GCS. Export to one of them, or drop the load block."
+    }
+
+    fn names_jobs(&self) -> bool {
+        false
+    }
+
+    fn renames_lookalikes(&self) -> bool {
+        false
+    }
+
+    fn budgets_partitions(&self) -> bool {
+        false
+    }
+
+    fn fills_an_added_column(&self) -> bool {
+        false
+    }
+
+    fn renames_a_column(&self) -> bool {
+        false
+    }
+
+    fn stops_at_a_retype(&self, _was: &str, _now: &str) -> bool {
+        false
+    }
+
+    fn keeps_column_types(&self, mode: LoadMode) -> bool {
+        mode != LoadMode::Full
+    }
+
+    fn draft(
+        &self,
+        _flag: &dyn Fn(&str) -> Option<crate::secret::Secret>,
+    ) -> Option<crate::load::target::LoadDraft> {
         None
     }
 }

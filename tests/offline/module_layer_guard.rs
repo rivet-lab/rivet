@@ -40,6 +40,10 @@ const LAYERS: &[(&str, &str)] = &[
         "loopback stub listeners that end with the test thread that bound them",
     ),
     ("scalar", "source scalar text parsed into typed bounds"),
+    (
+        "private_file",
+        "files of rivet's own, readable by their owner only",
+    ),
     ("durable", "files that outlive a power loss"),
     ("workers", "the bounded executor every pool runs on"),
     ("resource", "process memory sampling and limits"),
@@ -51,6 +55,10 @@ const LAYERS: &[(&str, &str)] = &[
     (
         "unreachable",
         "the verdict on a connect that never reached its host, read once for drivers and HTTP clients",
+    ),
+    (
+        "egress",
+        "the one test that a URL may be sent a credential in clear",
     ),
     ("redact", "the credential redaction chokepoint"),
     (
@@ -107,17 +115,19 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("plan", "the resolved plan of a run and its artifacts"),
     ("preflight", "check and doctor diagnostics"),
-    ("init", "config scaffolding from a live source"),
     (
         "load",
         "the warehouse-neutral load driver and its interface",
     ),
+    ("init", "config scaffolding from a live source"),
     ("bq_rest", "the BigQuery REST client"),
     ("bigquery", "the BigQuery target"),
     ("snowflake_rest", "the Snowflake REST client"),
     ("snowflake", "the Snowflake target"),
     ("clickhouse", "the ClickHouse target"),
     ("iceberg", "the Iceberg target"),
+    ("notify", "run notifications"),
+    ("pipeline", "the coordinator that runs an export end to end"),
     (
         "targets",
         "the target assembly: the one place a `load:` target becomes its warehouse and loader",
@@ -126,8 +136,6 @@ const LAYERS: &[(&str, &str)] = &[
         "load_tests",
         "the shared load code graded over each warehouse",
     ),
-    ("notify", "run notifications"),
-    ("pipeline", "the coordinator that runs an export end to end"),
     (
         "pipeline_tests",
         "the pipeline graded over the real engines",

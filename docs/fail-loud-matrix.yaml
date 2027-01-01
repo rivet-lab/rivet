@@ -247,7 +247,7 @@ scenarios:
     cell: { test: sec_remote_plaintext_pg_is_loud }
 
   - id: remote_plaintext_sink_refused
-    what: "a remote (non-loopback) plaintext an http-scheme  ClickHouse load.url or Slack webhook_url → refused at config load with RIVET_CONFIG_REMOTE_PLAINTEXT (exit 1); a remote an http-scheme  RIVET_BQ_API_ENDPOINT stops the BigQuery load with the same code; https and loopback stay allowed"
+    what: "a remote (non-loopback) plaintext an http-scheme  ClickHouse load.url or Slack webhook_url → refused at config load with RIVET_CONFIG_REMOTE_PLAINTEXT (exit 1); a remote an http-scheme  RIVET_BQ_API_ENDPOINT stops the BigQuery load with the same code, and a Google key whose `token_uri`, `token_url` or `service_account_impersonation_url` is one is refused before it is used; https and loopback stay allowed"
     code: [RIVET_CONFIG_REMOTE_PLAINTEXT]
     varies: none
     cell: { test: every_refusal_is_coded_and_names_the_true_cause }
@@ -1103,6 +1103,24 @@ scenarios:
     code: [RIVET_LOAD_COLUMN_UNIT_CHANGED]
     varies: none
     cell: { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }
+
+  - id: refusal_load_column_type_changed__incremental
+    what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of an incremental export that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run and a reset under the old prefix leave the refusal, and with the tables dropped a new `destination.prefix`, `rivet state reset`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers"
+    code: [RIVET_LOAD_COLUMN_TYPE_CHANGED]
+    needs: [mode_incremental]
+    postgres: { test: a_changed_column_type_stops_an_incremental_load_postgres }
+    mysql: { test: a_changed_column_type_stops_an_incremental_load_mysql }
+    mssql: { test: a_changed_column_type_stops_an_incremental_load_mssql }
+    oracle: { test: a_changed_column_type_stops_an_incremental_load_oracle }
+
+  - id: refusal_load_column_type_changed__cdc
+    what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of a change stream that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers; MongoDB has one document column, which is text under every type it may declare"
+    code: [RIVET_LOAD_COLUMN_TYPE_CHANGED]
+    needs: [mode_cdc, mode_time_window, cdc_load_clickhouse]
+    postgres: { test: a_changed_column_type_stops_a_stream_load_postgres }
+    mysql: { test: a_changed_column_type_stops_a_stream_load_mysql }
+    mssql: { test: a_changed_column_type_stops_a_stream_load_mssql }
+    oracle: { test: a_changed_column_type_stops_a_stream_load_oracle }
 
   - id: refusal_load_cdc_position_unorderable
     what: "RIVET_LOAD_CDC_POSITION_UNORDERABLE: a MongoDB CDC part an older rivet staged carries no clusterTime, so a ClickHouse change log cannot order it"

@@ -135,9 +135,9 @@ pub fn run_apply_command(
     plan.resolve_destination(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
-    let config = admitted_config(engines, &artifact, &state, plan_dir, &plan)?;
+    let config = admitted_config(opts.assembly(), &artifact, &state, plan_dir, &plan)?;
     let (result, summary) = crate::pipeline::run_export_job_with_chunk_source(
-        engines,
+        opts.assembly(),
         &plan,
         &state,
         planned_chunks(&artifact),
@@ -292,7 +292,7 @@ fn admit_cursor(
 
 /// The plan's config, once the units recorded for its export still match what the source delivers.
 fn admitted_config(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     artifact: &PlanArtifact,
     state: &StateStore,
     plan_dir: &Path,
@@ -310,20 +310,20 @@ fn admitted_config(
                 .find(|e| e.name == artifact.export_name)
             {
                 load_spec::refuse_recorded_microseconds(
-                    engines, &config, export, state, plan_dir, None, overrides,
+                    assembly, &config, export, state, plan_dir, None, overrides,
                 )?;
             }
             Ok(Some(config))
         }
         Err(why) => {
             load_spec::refuse_unchecked_microseconds(
-                &plan.source,
-                &artifact.export_name,
+                assembly.warehouses,
+                (&plan.source, &artifact.export_name),
                 state,
                 overrides,
                 path,
                 || {
-                    let mut src = engines.create_source(&plan.source)?;
+                    let mut src = assembly.engines.create_source(&plan.source)?;
                     crate::plan::type_probe::probe_mappings(
                         src.as_mut(),
                         crate::plan::type_probe::ReadAs::by(plan),
@@ -552,7 +552,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         assert!(
             admitted_config(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &artifact,
                 &state,
                 dir.path(),
@@ -578,7 +578,7 @@ mod tests {
             .record_load_spec(&artifact.export_name, None, &key, &columns, None, "run-1")
             .unwrap();
         admitted_config(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &artifact,
             &state,
             dir.path(),
@@ -588,7 +588,7 @@ mod tests {
         std::fs::write(&path, yaml).unwrap();
         assert!(
             admitted_config(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &artifact,
                 &state,
                 dir.path(),
@@ -610,7 +610,7 @@ mod tests {
         artifact.config_path = Some(path.to_string_lossy().into_owned());
         let plan = unreachable_plan();
         admitted_config(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &artifact,
             &state,
             dir.path(),
@@ -660,6 +660,24 @@ mod tests {
         let json = artifact.to_json_pretty().expect("serialize");
         std::fs::write(&path, json).expect("write plan.json");
         path.to_str().unwrap().to_string()
+    }
+
+    /// The file `plan` writes is the one `apply` reads, and it is its owner's alone.
+    #[test]
+    fn a_written_plan_file_is_its_owners_and_reads_back() {
+        use crate::pipeline::plan_cmd::{PlanOutputFormat, emit_artifacts};
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plan.json").to_str().unwrap().to_string();
+        let to_file = PlanOutputFormat::Json(Some(path.clone()));
+        let wave_of = std::collections::HashMap::new();
+        emit_artifacts(&[fresh_artifact()], &to_file, false, "rivet.yaml", &wave_of).unwrap();
+        assert_eq!(
+            PlanArtifact::from_file(&path).unwrap().export_name,
+            "orders"
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
@@ -752,7 +770,7 @@ mod tests {
             let path = write_artifact(&dir, &artifact);
             let err = run_apply_command(
                 &path,
-                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
                 false,
                 None,
                 false,
@@ -778,7 +796,7 @@ mod tests {
 
         let err = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -872,7 +890,11 @@ mod tests {
                 let summary = dir.path().join(format!("replay-{cycle}.json"));
                 run_apply_command(
                     &path,
-                    crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+                    crate::pipeline::RunOptions::apply(
+                        crate::pipeline::TEST_ASSEMBLY,
+                        false,
+                        false,
+                    ),
                     false,
                     None,
                     false,
@@ -1011,7 +1033,11 @@ mod tests {
             for cycle in 1..=2 {
                 let err = run_apply_command(
                     &path,
-                    crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+                    crate::pipeline::RunOptions::apply(
+                        crate::pipeline::TEST_ASSEMBLY,
+                        false,
+                        false,
+                    ),
                     false,
                     None,
                     false,
@@ -1052,7 +1078,7 @@ mod tests {
             }
             let err = run_apply_command(
                 &path,
-                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
                 false,
                 None,
                 false,
@@ -1114,7 +1140,7 @@ mod tests {
             applied_state(&dir, &artifact, status, exit0);
             let err = run_apply_command(
                 &path,
-                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, force, false),
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, force, false),
                 false,
                 None,
                 false,
@@ -1129,7 +1155,7 @@ mod tests {
         applied_state(&dir, &validation_refused_artifact(), "success", true);
         let err = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -1204,7 +1230,7 @@ mod tests {
     fn missing_plan_file_returns_error() {
         let err = run_apply_command(
             "/tmp/rivet_nonexistent_xyzxyz.json",
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -1226,7 +1252,7 @@ mod tests {
         std::fs::write(&path, b"not valid json at all").unwrap();
         let err = run_apply_command(
             path.to_str().unwrap(),
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -1258,7 +1284,7 @@ mod tests {
 
         let err = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -1274,7 +1300,7 @@ mod tests {
 
         let err_forced = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, true, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, true, false),
             false,
             None,
             false,
@@ -1306,7 +1332,7 @@ mod tests {
         let path = write_artifact(&dir, &fresh_artifact());
         let err = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             Some(2),
             false,

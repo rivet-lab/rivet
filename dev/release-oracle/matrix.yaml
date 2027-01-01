@@ -76,6 +76,35 @@ engines:
     versions:
       - { tag: "23-free", image: "gvenzl/oracle-free:23-slim-faststart@sha256:f5ff19033860d662c821cb04eb10483fa94f14f78eae252d054291ea07028093", port: 55023 }
 
+# ── CDC on the newest release of each supported version ─────────────────────
+# One stage per tag below restarts the CDC server on that version and runs every live
+# cell that declares it, then the change-stream grid. A tag names a release train and floats: its stage resolves it
+# once, runs it by digest and prints the exact version, so no pin here goes stale. A false
+# CDC stop on 14.25, 15.20, 16.16, 17.12 and 18.7 passed a gate whose stand is pinned to
+# 16.14. `release_env` is the image's own variable that holds its exact version; an image
+# without one is asked by `release_sql` once it runs.
+cdc_versions:
+  postgres:
+    service: postgres-cdc
+    release_env: PG_VERSION
+    tags: ["14", "15", "16", "17", "18"]
+  mysql:
+    service: mysql-cdc
+    release_env: MYSQL_VERSION
+    tags: ["8.4"]
+  mssql:
+    service: mssql-cdc
+    release_sql: "SELECT @@VERSION"
+    tags: ["2022-latest"]
+  oracle:
+    service: oracle
+    release_sql: "SELECT version_full FROM product_component_version"
+    tags: ["23-slim-faststart"]
+  mongo:
+    service: mongo-rs
+    release_env: MONGO_VERSION
+    tags: ["7.0", "8.0", "8.3"]
+
 # ── Object-store backends (local fakes) ─────────────────────────────────────
 stores:
   s3:      { emulator: minio,    endpoint: "http://127.0.0.1:9000",  bucket: rivet-oracle }
@@ -101,7 +130,7 @@ preflight:
   - id: release_regression
     what: "regression vs the PREVIOUS RELEASE (downloaded binary, not a rebuild). B-format: cur reads prev-written manifest+parts (validate PASSED + DuckDB rowcount). B-perf: cur wall <= prev × tol (def 1.5×). Env: RIVET_PREV_RELEASE_BIN + RIVET_REGRESSION_SOURCE_URL; SKIP-if-absent."
   - id: previous_release_differential
-    what: "the SAME observable surface on BOTH binaries over 8 fixtures (full, chunked-parallel, keyset-parallel, chunk_checkpoint, incremental, csv, crash+resume, error-exit + plan-json JSON purity): exit code, DuckDB row readback, file count, and the manifest's accounting INCLUDING per-part content fingerprints and column checksums — identical source and encoder settings must give identical digests, so a difference there means the BYTES changed. Drives dev/pytools/ab_regression.py. One ledger row per scenario plus a count row; a scenario that graded nothing FAILS rather than reading as agreement. Env: RIVET_PREV_RELEASE_BIN — its ABSENCE FAILS the gate (0.24.4 shipped past a check that skipped itself); the named escape is --without-prev-release-comparison."
+    what: "the SAME observable surface on BOTH binaries on every engine (full, chunked-parallel, keyset-parallel, chunk_checkpoint, incremental, csv, CDC, crash+resume, error-exit + plan-json JSON purity): exit code, file count, the manifest's accounting with its column checksums, and the schema, storage and rows DuckDB reads. Drives dev/pytools/ab_regression.py. One ledger row per scenario plus a count row per engine; a scenario that graded nothing FAILS rather than reading as agreement. Env: RIVET_PREV_RELEASE_BIN — its ABSENCE FAILS the gate (0.24.4 shipped past a check that skipped itself); the named escape is --without-prev-release-comparison."
   - id: field_symptom_replay
     what: "the 2026-08-13 governor regression's own SYMPTOM, replayed: a workload shaped like the field run (mostly tiny full exports, a keyset majority at parallel 1/2/4, a few chunked, under a pool) run on BOTH binaries with adaptive on and off. Four criteria, ordered so the activation guard comes first: (1) the OLD binary must shed at least once — without it the run reproduces nothing and 2-4 grade air, (2) the NEW binary sheds ZERO on an idle source, (3) new makespan <= old × 1.05, (4) identical rows per export. Drives dev/pytools/field_replay.py; each criterion is its own ledger row, and criteria that 'passed' under a dead fixture are recorded SKIP, never PASS. Needs the MySQL stand. Shelf life: criterion 1 is evidence only while the baseline binary carries the regression — see the README blockquote."
   - id: scale_memory
@@ -124,31 +153,23 @@ preflight:
 scenarios:
   - id: verdicts
     what: "init → the strategy per table matches expectation: clean-PK seeds (users/orders/…) → keyset; orders_sparse → full; garbage decimal_key → full-bail, ref_id_history → chunked (non-unique), heap_no_key/no_pk_no_ts → chunked DEGRADED, unindexed_id → NOT keyset (name-trap), ext_bigint_unsigned_pk (mysql) → keyset; zero phantom heavy-chunk."
-    applies: [postgres, mysql, mssql, mongo, oracle]
 
   - id: integrity_types
     what: "users 150K loss/dup: source count+distinct == DuckDB read of the parts. PLUS the generated type table exported whole to Parquet and to CSV, each cell graded against the literal that seeded it by the reader and grader of no silent null; Oracle's time-zone probe, which has no literals, is compared value by value with the source (value_diff) and its CSV with a golden. Read by DuckDB and pyarrow, never rivet. Mongo has no type matrix (full-scan only), so it runs the loss/dup arm only. Oracle's SOURCE side is read by python-oracledb (DuckDB has no Oracle scanner)."
-    applies: [postgres, mysql, mssql, mongo, oracle]
 
   - id: keyset_parallel
-    what: "the feat/parallel-keyset fan-out end-to-end: users 150K exported with mode:chunked + chunk_by_key:id + parallel:4 must (a) lose/dup ZERO rows vs the DuckDB read of the parts (same independent oracle as integrity_types) AND (b) actually FAN OUT — >=2 distinct pk_w{ridx} worker parts, proving parallel:N engaged and did not silently degrade to sequential keyset (which integrity_types/load already exercise)."
-    applies: [postgres, mysql, mssql, oracle]   # mongo keyset (page_size + parallel) is the mongo_keyset row
+    what: "the feat/parallel-keyset fan-out end-to-end: users 150K exported with mode:chunked + chunk_by_key:id + parallel:4 must (a) lose/dup ZERO rows vs the DuckDB read of the parts (same independent oracle as integrity_types) AND (b) actually FAN OUT — >=2 distinct pk_w{ridx} worker parts, proving parallel:N engaged and did not silently degrade to sequential keyset (which integrity_types/load already exercise). SQL sources only."
   - id: keyset_skew
-    what: "a skewed integer key (180,000 dense ids then 20,000 ids 500,000 apart, built at run time and dropped after) exported with mode:chunked + chunk_by_key + parallel:4: every row once vs the source (DuckDB over the declared parts), the log names `seek+recut` and not `not balanced`, >=2 ranges, no range above twice the mean rows. Red against a recut that never splits. dev/release_oracle/keyset_skew.py."
-    applies: [postgres, mysql, mssql, oracle]
+    what: "a skewed integer key (180,000 dense ids then 20,000 ids 500,000 apart, built at run time and dropped after) exported with mode:chunked + chunk_by_key + parallel:4: every row once vs the source (DuckDB over the declared parts), the log names `seek+recut` and not `not balanced`, >=2 ranges, no range above twice the mean rows. Red against a recut that never splits. dev/release_oracle/keyset_skew.py. SQL sources only."
   - id: mongo_keyset
-    what: "one Mongo version: page_size keyset sequential AND parallel:4 (run_keyset_parallel) == the pymongo source count+distinct (DuckDB over DECLARED parts, >=2 range parts); an int+string _id collection is refused with zero parts (ensure_uniform_id_type)."
-    applies: [mongo]
+    what: "one Mongo version: page_size keyset sequential AND parallel:4 (run_keyset_parallel) == the pymongo source count+distinct (DuckDB over DECLARED parts, >=2 range parts); an int+string _id collection is refused with zero parts (ensure_uniform_id_type). On mongo only."
   - id: load
     what: "load the manifested parts into each store {s3/minio, gcs/fake-gcs, azure/azurite} and read them back: the DECLARED parts' row count == the source's, then DuckDB attaches the source and compares every value, source strictly CAST to the parquet type, EXCEPT ALL both ways (Mongo: `document` unpacked into the source columns; Oracle: the source read by python-oracledb and registered in the same DuckDB session)."
-    applies: [postgres, mysql, mssql, mongo, oracle]
 
   - id: gc_survival
-    what: "the concurrent-extract bucket-erasure guard: with a Running manifest present, a load's gc_orphans SPARES an unmanifested in-flight part; with none, it DELETES the true orphan; Success parts always kept. Run once per store."
-    applies: [postgres]   # store-level property; one engine's parts suffice to exercise it
+    what: "the concurrent-extract bucket-erasure guard: with a Running manifest present, a load's gc_orphans SPARES an unmanifested in-flight part; with none, it DELETES the true orphan; Success parts always kept. Run once per store. On postgres only: store-level property; one engine's parts suffice to exercise it."
   - id: load_pool
-    what: "`rivet load --pool 16` at the pool's full declared width (MAX_POOL == DEFAULT_POOL == 16). 16 alike tables; the config is GENERATED by `rivet init --include 'pool_t*' --gcs-bucket --bigquery-project --bigquery-dataset`, which emits the exports AND the load: block — so the cell grades init's own decisions over 16 tables as well as the pool. Two oracles: (1) per-table COUNT(*) + SUM(id) from BigQuery vs a SOURCE re-query (the sums are what can see a cross-table fan-out; 16 alike counts cannot), and (2) NON-VACUITY from BigQuery's job history — >=2 LOAD_DATA jobs for these tables must OVERLAP in time, touching-but-not-overlapping counted as 1. Without (2) the cell passes on a pool that silently degraded to sequential. Fails before measuring if init emitted fewer than 16 exports."
-    applies: [postgres]   # the load reads GCS → BigQuery; the source engine cannot change the pool's behaviour
+    what: "`rivet load --pool 16` at the pool's full declared width (MAX_POOL == DEFAULT_POOL == 16). 16 alike tables; the config is GENERATED by `rivet init --include 'pool_t*' --gcs-bucket --bigquery-project --bigquery-dataset`, which emits the exports AND the load: block — so the cell grades init's own decisions over 16 tables as well as the pool. Two oracles: (1) per-table COUNT(*) + SUM(id) from BigQuery vs a SOURCE re-query (the sums are what can see a cross-table fan-out; 16 alike counts cannot), and (2) NON-VACUITY from BigQuery's job history — >=2 LOAD_DATA jobs for these tables must OVERLAP in time, touching-but-not-overlapping counted as 1. Without (2) the cell passes on a pool that silently degraded to sequential. Fails before measuring if init emitted fewer than 16 exports. On postgres only: the load reads GCS → BigQuery; the source engine cannot change the pool's behaviour."
 
 # ── Final stage: real cloud, checked against the SOURCE ─────────────────────
 # rivet exports the type-matrix tables → loads to BigQuery → one DuckDB session
