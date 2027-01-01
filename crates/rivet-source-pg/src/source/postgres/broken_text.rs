@@ -2,6 +2,7 @@
 
 use crate::connect::postgres::read_pinned_within;
 use crate::error::codes;
+use crate::source::first_at_fault;
 use crate::source::postgres::prepare_fresh;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
@@ -78,14 +79,15 @@ pub(super) fn named(
     }
 }
 
-/// Why the server cannot answer `count(what)` over the rows `_rivet_row` of `rows`; nothing when it can.
+/// Why the server cannot count each of `what` over the rows `_rivet_row` of `rows`; nothing when it can.
 fn refusal_of(
     client: &mut Client,
     limits: StatementLimits,
     rows: &str,
-    what: &str,
+    what: &[&str],
 ) -> Option<postgres::Error> {
-    let count = format!("SELECT count({what}) FROM ({rows}) AS _rivet_row");
+    let counts: Vec<String> = what.iter().map(|w| format!("count({w})")).collect();
+    let count = format!("SELECT {} FROM ({rows}) AS _rivet_row", counts.join(", "));
     read_pinned_within(client, limits, |c| {
         let count = prepare_fresh(c, &count)?;
         c.query_one(&count, &[])
@@ -101,19 +103,24 @@ fn broken_column(
     asked: usize,
 ) -> Option<String> {
     let rows = format!("SELECT * FROM ({sql}\n) AS _rivet_read LIMIT {asked}");
-    if refusal_of(client, limits, &rows, "_rivet_row").is_some() {
+    if refusal_of(client, limits, &rows, &["_rivet_row"]).is_some() {
         return None;
     }
     let described = read_pinned_within(client, limits, |c| prepare_fresh(c, &rows)).ok()?;
-    described
+    let texts: Vec<(&str, String)> = described
         .columns()
         .iter()
         .filter(|c| !holds_no_text(c.type_()))
-        .find(|c| {
+        .map(|c| {
             let column = quote_ident(SqlEngine::Postgres, c.name());
             let sent =
                 format!("pg_catalog.convert_to(_rivet_row.{column}::pg_catalog.text, 'UTF8')");
-            refusal_of(client, limits, &rows, &sent).is_some_and(|e| has_no_utf8_form(&e))
+            (c.name(), sent)
         })
-        .map(|c| c.name().to_string())
+        .collect();
+    first_at_fault(&texts, |some| {
+        let sent: Vec<&str> = some.iter().map(|(_, sent)| sent.as_str()).collect();
+        refusal_of(client, limits, &rows, &sent).is_some_and(|e| has_no_utf8_form(&e))
+    })
+    .map(|(name, _)| (*name).to_string())
 }

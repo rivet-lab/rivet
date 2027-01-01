@@ -1012,7 +1012,7 @@ fn build_pg_text_array(
         }
         Type::JSON | Type::JSONB => {
             for row in rows {
-                match row.try_get::<_, Option<PgJsonRawText<'_>>>(col_idx).pg()? {
+                match pg_cell::<PgJsonRawText<'_>>(row, col_idx, "string")? {
                     None => b.append_null(),
                     Some(PgJsonRawText(text)) => {
                         value_within_ceiling(column, text.len(), max_value_bytes)?;

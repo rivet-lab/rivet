@@ -425,6 +425,12 @@ fn a_text_value_that_is_not_utf8_is_refused_by_name_not_a_panic() {
             .downcast_ref::<arrow::array::BinaryArray>()
             .expect("bytes");
         assert_eq!(held.value(0), [b'c', b'\\', byte], "{encoding}");
+        db.exec("ALTER TABLE t ALTER note TYPE json USING '{}'");
+        store(&format!(r#"E'{{"k":"\x{byte:02x}"}}'"#));
+        let json = on().run();
+        assert_refused(&json, same);
+        let said = String::from_utf8_lossy(&json.stderr);
+        assert!(said.contains("column `note`"), "{encoding}: {said}");
     }
 }
 

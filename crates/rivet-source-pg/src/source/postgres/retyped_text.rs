@@ -353,3 +353,33 @@ impl RetypedText {
         refused
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::source::postgres::cdc::spill::BROKEN;
+    use crate::source::postgres::retyped_text::holds_a_value;
+    use crate::source::postgres::td_line::RawColumn;
+
+    /// NULL and an unchanged TOAST are told from the same words in quotes, and a broken text is never cast.
+    #[test]
+    fn only_a_whole_value_is_cast() {
+        let broken = format!("c{BROKEN}");
+        for (value, quoted, holds) in [
+            ("null", false, false),
+            ("null", true, true),
+            ("unchanged-toast-datum", false, false),
+            ("unchanged-toast-datum", true, true),
+            ("7", false, true),
+            (broken.as_str(), true, false),
+            (broken.as_str(), false, false),
+        ] {
+            let c = RawColumn {
+                name: "v".into(),
+                typ: "text".into(),
+                value: value.into(),
+                quoted,
+            };
+            assert_eq!(holds_a_value(&c), holds, "{value} {quoted}");
+        }
+    }
+}
