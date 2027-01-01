@@ -4990,6 +4990,70 @@ seeds:
         na: "the database is part of the MongoDB URL; the collection is bound to its incarnation instead"
       oracle:
         cells: [incremental_login_picks_another_schema_oracle]
+  - name: database-of-progress-not-compared
+    class: "the stored progress of a SQL export is keyed by a database name folded to lower case and the name as the server holds it is not compared, so a URL pointed at a second database whose name differs only in letter case reads that database from the old position and ends exit 0"
+    history: "2027-01-01 - #1094: two databases `LabApp` and `labapp`, one export and folder: 50 of 150 rows of the second delivered with exit 0 on MySQL, on PostgreSQL over a view and on a case-sensitive SQL Server; the database the server names is now part of the stored population; this seed compares none"
+    scope: source
+    switch: database-of-progress-not-compared
+    engines:
+      postgres:
+        cells: ["lib:another_spelling_of_the_database_is_another_population", incremental_database_differs_only_in_case_postgres]
+      mysql:
+        na: "the database of a MySQL table is its schema, compared as the schema; the seed progress-not-bound-to-the-url-database covers it"
+      mssql:
+        cells: ["lib:another_spelling_of_the_database_is_another_population"]
+      mongo:
+        na: "a MongoDB server refuses a second database whose name differs only in letter case"
+      oracle:
+        na: "an Oracle service name is the same service in every letter case"
+  - name: progress-not-bound-to-the-url-database
+    class: "the progress of a MySQL export over a bare table name does not hold the database the URL names as it is spelled, so a URL pointed at a second database whose name differs only in letter case reads that database from the old position and ends exit 0"
+    history: "2027-01-01 - #1094: 50 of 150 rows of the second database delivered with exit 0 on MySQL 8; this seed binds no database"
+    scope: source
+    switch: progress-not-bound-to-the-url-database
+    engines:
+      postgres:
+        na: "the server names the schema and the database of each table, covered by database-of-progress-not-compared"
+      mysql:
+        cells: [incremental_database_differs_only_in_case_mysql]
+      mssql:
+        na: "the server names the schema and the database of each table, covered by database-of-progress-not-compared"
+      mongo:
+        na: "a MongoDB server refuses a second database whose name differs only in letter case"
+      oracle:
+        na: "an Oracle service name is the same service in every letter case"
+  - name: mongo-statement-timeout-not-sent
+    class: "a MongoDB read does not carry `tuning.statement_timeout_s` to the server, so a read the operator bounded runs on without any limit"
+    history: "2027-01-01 - #1096 K03: a read of 400,000 documents under `statement_timeout_s: 1` ran 8.6 s and ended exit 0; this seed sends no limit"
+    scope: source
+    switch: mongo-statement-timeout-not-sent
+    engines:
+      postgres:
+        na: "the limit is the session's own statement_timeout"
+      mysql:
+        na: "the limit is the session's own max_execution_time"
+      mssql:
+        na: "the limit is the client's own timer over the statement"
+      mongo:
+        cells: ["lib:a_read_past_its_limit_is_cut_by_the_server", time_limits_hold_for_every_statement_mongo]
+      oracle:
+        na: "the limit is the client's own call timeout"
+  - name: pg-cdc-settled-column-read-by-the-printed-name
+    class: "the PostgreSQL CDC reader of a test_decoding slot reads a value by the type name the log printed although its column has held one type since before every unread change, so a domain renamed or moved after the write stops the stream with exit 5"
+    history: "2027-01-01 - #1410: a domain over text[], int or bytea renamed after the write was refused on every run; this seed reads no cell by its settled column"
+    scope: source
+    switch: pg-cdc-settled-column-read-by-the-printed-name
+    engines:
+      postgres:
+        cells: ["lib:a_settled_column_says_what_its_cells_were_written_as", "lib:live_a_value_under_a_type_the_catalog_no_longer_bears_is_refused_not_read_as_text"]
+      mysql:
+        na: "MySQL binlog rows carry no type labels, so no label outlives its type"
+      mssql:
+        na: "SQL Server CDC rows carry no type labels, so no label outlives its type"
+      mongo:
+        na: "a MongoDB change stream carries no column types to resolve"
+      oracle:
+        na: "an Oracle mining row carries no type labels, so no label outlives its type"
   - name: recreated-table-read-on
     class: "the stored cursor of a SQL export is not bound to the table it was written reading, so after that table is dropped and created again under its name the run goes on from the old position, skips the new rows below it and ends exit 0"
     history: "2026-12-24 - the case left by the refilled-source refusal: a table created again whose rows already reach past the cursor; the number the catalog gives a table (PostgreSQL oid, SQL Server object_id, Oracle object_id) is now part of the stored population and of the run shape; this seed compares no number of a stored cursor"
@@ -9428,7 +9492,7 @@ seeds:
     switch: cdc-label-shift-stop-prints-the-generic-text
     engines:
       postgres:
-        cells: ["lib:a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"]
+        cells: ["lib:a_label_shift_stop_prints_the_rebaseline_order_and_the_generic_stop_does_not", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres"]
       mysql:
         na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it"
       mssql:
@@ -9462,7 +9526,7 @@ seeds:
     switch: pg-cdc-taken-domain-name-decoded-by-name
     engines:
       postgres:
-        cells: ["lib:a_domain_name_its_column_does_not_hold_is_read_only_where_both_types_agree", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"]
+        cells: ["lib:a_domain_name_its_column_does_not_hold_is_read_only_where_both_types_agree", "lib:live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one", "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres"]
       mysql:
         na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it"
       mssql:
@@ -9615,7 +9679,7 @@ seeds:
     switch: pg-cdc-refusal-remedy-omits-the-slot-drop
     engines:
       postgres:
-        cells: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres"]
+        cells: ["lib:a_value_under_a_label_no_type_bears_is_refused_and_a_null_is_not", "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres"]
       mysql:
         na: "MySQL binlog rows carry no type labels, so no label outlives its type"
       mssql:
@@ -13291,6 +13355,44 @@ seeds:
         na: "SQL Server refuses to drop the PRIMARY KEY of a table with a capture instance (Msg 22979); a_changed_source_key_stops_a_stream_load_mssql asserts it"
       mongo:
         na: "the key is always `_id`, which no update can change; a_changed_source_key_stops_a_stream_load_mongo asserts it"
+
+  - name: load-over-a-changed-type
+    class: "`rivet load` reads the files of every waiting run as the newest run typed the column, so values an older run wrote under another type are changed on the way into the warehouse or stand beside the new ones in another form, exit 0"
+    history: "2027-01-01 - the type comparison after 0.35.0: a date column made a timestamp between two runs loaded as 1970-01-01, a bigint made an int loaded 9999999999 as 1410065407, and bytes made text stood raw beside `\\x4142` even with a load between the runs"
+    scope: source
+    switch: load-over-a-changed-type
+    engines:
+      postgres:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_postgres
+          - a_changed_column_type_stops_a_stream_load_postgres
+          - columns_turned_text_stop_a_load_into_clickhouse_postgres
+          - columns_turned_text_stop_a_load_into_iceberg_postgres
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_postgres
+          - "lib:a_changed_column_type_stops_a_load_on_every_cycle"
+      mysql:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_mysql
+          - a_changed_column_type_stops_a_stream_load_mysql
+          - columns_turned_text_stop_a_load_into_clickhouse_mysql
+          - columns_turned_text_stop_a_load_into_iceberg_mysql
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_mysql
+      mssql:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_mssql
+          - a_changed_column_type_stops_a_stream_load_mssql
+          - columns_turned_text_stop_a_load_into_clickhouse_mssql
+          - columns_turned_text_stop_a_load_into_iceberg_mssql
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_mssql
+      oracle:
+        cells:
+          - a_changed_column_type_stops_an_incremental_load_oracle
+          - a_changed_column_type_stops_a_stream_load_oracle
+          - columns_turned_text_stop_a_load_into_clickhouse_oracle
+          - columns_turned_text_stop_a_load_into_iceberg_oracle
+          - bytes_declared_text_stop_a_stream_load_into_iceberg_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, which is text under every type `columns:` takes; a_load_of_types_that_read_equal_is_not_stopped asserts its runs load together"
 
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"

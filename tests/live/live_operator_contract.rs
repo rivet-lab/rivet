@@ -4325,8 +4325,10 @@ fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
             Leftover::ObservedSchema,
         ],
     );
-    let run = rig.spawn_mid_run_args(&["--reconcile"], &[], Rig::has_a_part);
-    insert_ids(e, &table, 5..=5);
+    let (rig, front) = rig.behind_a_forward();
+    let held = front.hold_reads_once(rig.parts_counter());
+    let run = rig.spawn_mid_run_args(&["--reconcile"], &[], |_| held.reached());
+    held.during(|| insert_ids(e, &table, 5..=5));
     let failed = run.wait_with_output().expect("reap the --reconcile run");
     let recorded = || {
         let out = rig.out_dir();
@@ -6519,7 +6521,7 @@ fn drop_the_slot(slot: &str) {
         .expect("drop the cell's own slot");
 }
 
-/// How the domain a change was written under stops meaning what it meant: its base, the written value, the DDL that follows given the domain and its new name, and a value written after it.
+/// How the domain a change was written under stops meaning what it meant: its base, the written value, the DDL that follows given the domain and the table, and a value written after it.
 struct LabelShift {
     base: &'static str,
     value: &'static str,
@@ -6527,20 +6529,22 @@ struct LabelShift {
     later: &'static str,
 }
 
-/// The domain is renamed away and nothing takes its name.
-const RENAMED_AWAY: LabelShift = LabelShift {
+/// The column moves to the plain type, and the domain is dropped.
+const NAME_LEFT_FREE: LabelShift = LabelShift {
     base: "bytea",
     value: r"'\x0102ff'",
-    ddl: |dom, renamed| format!("ALTER DOMAIN {dom} RENAME TO {renamed}"),
+    ddl: |dom, table| format!("ALTER TABLE {table} ALTER COLUMN b TYPE bytea; DROP DOMAIN {dom}"),
     later: r"'\x03'",
 };
 
-/// The domain is renamed away and a boolean domain takes its name.
+/// The column moves to the plain type, and a boolean domain takes the dropped domain's name.
 const TAKEN_BY_A_BOOLEAN: LabelShift = LabelShift {
     base: "date",
     value: "'2024-01-02'",
-    ddl: |dom, renamed| {
-        format!("ALTER DOMAIN {dom} RENAME TO {renamed}; CREATE DOMAIN {dom} AS boolean")
+    ddl: |dom, table| {
+        format!(
+            "ALTER TABLE {table} ALTER COLUMN b TYPE date; DROP DOMAIN {dom}; CREATE DOMAIN {dom} AS boolean"
+        )
     },
     later: "'2024-01-03'",
 };
@@ -6548,8 +6552,7 @@ const TAKEN_BY_A_BOOLEAN: LabelShift = LabelShift {
 /// A domain with one change written under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot.
 fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String) {
     let dom = unique_name("oc_dom");
-    let renamed = format!("{dom}_r");
-    let domains = PgDomains(vec![dom.clone(), renamed.clone(), format!("{dom}_new")]);
+    let domains = PgDomains(vec![dom.clone(), format!("{dom}_new")]);
     let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc("initial: snapshot")
     });
@@ -6568,19 +6571,19 @@ fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String
     s.sql(&format!(
         "INSERT INTO {table} VALUES (2, 2, {}); {}; INSERT INTO {table} VALUES (3, 3, {})",
         shift.value,
-        (shift.ddl)(&dom, &renamed),
+        (shift.ddl)(&dom, &table),
         shift.later
     ));
     (s, domains, slot)
 }
 
-/// A value under a domain renamed after it was written, its name left free or taken by a boolean domain, is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the name given its old meaning for one run delivers every change; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
+/// A value under a domain its column left after it was written, the name left free or taken by a boolean domain, is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the name given its old meaning for one run delivers every change; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres() {
+fn a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres() {
     let _postgres_cdc = needs::<PostgresCdc>();
     for (shift, old_meaning) in [
-        (RENAMED_AWAY, false),
+        (NAME_LEFT_FREE, false),
         (TAKEN_BY_A_BOOLEAN, false),
         (TAKEN_BY_A_BOOLEAN, true),
     ] {
@@ -6627,7 +6630,7 @@ fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_pos
 #[ignore = "live: requires docker compose stand"]
 fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let (mut s, _domains, slot) = a_stream_refused_under(&RENAMED_AWAY);
+    let (mut s, _domains, slot) = a_stream_refused_under(&NAME_LEFT_FREE);
     let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
     let sentence = "If a re-baseline already ran before the slot was dropped";
     s.rig.refuses_twice_and_walks_out(
