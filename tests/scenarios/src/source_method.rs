@@ -34,7 +34,7 @@ macro_rules! source_methods {
                     => fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
                 IntrospectForChunking: "introspect_for_chunking names the single integer key, the keyset keys with the primary key first, the integer columns and the row count; a keyless table has none of the keys (MongoDB: refused, it has no chunked mode)"
                     => fn introspect_for_chunking(&mut self, table: TableName<'_>) -> Result<TableIntrospection>;
-                RefuseUnstreamable: "refuse_unstreamable lets a table the change stream captures whole pass (Oracle: a table with a CLOB is refused by the column's name)"
+                RefuseUnstreamable: "refuse_unstreamable lets a table the change stream captures whole pass (Oracle: a table with a LONG is refused by the column's name)"
                     => fn refuse_unstreamable(&mut self, table: TableName<'_>) -> Result<()>;
                 SampleGovernorPressure: "sample_governor_pressure is the server's own counter, between two direct reads of it (MongoDB: none, it has no foreign-pressure counter)"
                     => fn sample_governor_pressure(&mut self) -> Option<u64>;

@@ -398,13 +398,13 @@ mod tests {
             Ok(if sql == version {
                 vec![vec![Some("19".to_string())]]
             } else {
-                vec![cells("BLOB")]
+                vec![cells("LONG")]
             })
         })
         .unwrap()
-        .expect("a BLOB table is unmineable");
+        .expect("a LONG table is unmineable");
         assert!(
-            why.starts_with("oracle cdc: `APP.T`") && why.contains("C BLOB"),
+            why.starts_with("oracle cdc: `APP.T`") && why.contains("C LONG"),
             "{why}"
         );
         assert!(
@@ -434,7 +434,7 @@ mod tests {
             None
         );
         let cases = [
-            (row("B", "BLOB", "NO", "NO"), "B BLOB"),
+            (row("B", "LONG", "NO", "NO"), "B LONG"),
             (row("V", "NUMBER", "NO", "YES"), "V (a virtual column"),
             (row("ID", "NUMBER", "YES", "NO"), "ID (an identity column"),
         ];
@@ -469,9 +469,9 @@ mod tests {
                 Some("NO".to_string()),
             ]
         };
-        let rows = [row("ID", "NUMBER"), row("BODY", "BLOB")];
+        let rows = [row("ID", "NUMBER"), row("BODY", "LONG")];
         let why = crate::source::oracle::init::unmineable_of("APP", "DOCS", &rows, 19)
-            .expect("a BLOB is refused");
+            .expect("a LONG is refused");
         let catalog: Vec<_> = rows
             .iter()
             .map(|r| crate::source::oracle::cdc::tables::catalog_column(r))

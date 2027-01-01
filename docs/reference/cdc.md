@@ -798,6 +798,8 @@ GRANT SELECT ON sys.ecol$ TO c##rivetcdc CONTAINER = ALL;
 -- PER CAPTURED TABLE (its owner or a DBA), in the pluggable database:
 ALTER TABLE app.orders ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;
 GRANT SELECT ON app.orders TO c##rivetcdc;
+-- ALSO, when the table has a CLOB, NCLOB, BLOB, JSON or BOOLEAN column:
+GRANT FLASHBACK ON app.orders TO c##rivetcdc;
 ```
 
 Notes:
@@ -808,8 +810,50 @@ Notes:
 - **ALL COLUMNS logging, not PRIMARY KEY.** With key logging an UPDATE's redo
   carries only the changed columns, so the change cannot represent the row; rivet
   refuses such a table and prints the statement above.
-- **Tables rivet refuses by name:** a column of type LOB, LONG, XMLTYPE, JSON,
-  BOOLEAN, VECTOR, UROWID or an object type; a name over 30 bytes; and,
+- **CLOB, NCLOB, BLOB, JSON and BOOLEAN come from the row history.** LogMiner does not
+  print their values, so for a table with such a column rivet takes from the log which
+  rows changed and at which commit, and reads the rows as each commit left them with a
+  Flashback Version Query (`VERSIONS BETWEEN SCN`), one query per table for every 1,000
+  log rows. It opens a second session in the pluggable database. What follows from it:
+  - LogMiner does not always name the changed row. rivet then looks it up by its primary
+    key, in the table as it stands at the last of those changes, or by the block the log
+    names. When that does not find it, rivet mines the log of those transactions a second
+    time, in a third session, with the records LogMiner leaves out of a committed
+    transaction: they carry the ROWID.
+  - In a table with a JSON or BOOLEAN column the log does not tell where an inserted row
+    longer than a database block (8 KB by default) lies. Such a row makes rivet read the
+    table through to find it, at most once a run: 1.4 seconds and 154,000 blocks on a
+    table of 3 million rows and 1.3 GB. A row inserted and deleted by one transaction can
+    cost the same in a table with a BOOLEAN column, no CLOB, NCLOB, BLOB or JSON one, and
+    columns that can take more than about 1,700 bytes together. Tables whose only such
+    columns are CLOB, NCLOB and BLOB are not read through.
+  - The values live in the server's undo. Run the export more often than the undo is
+    kept (`UNDO_RETENTION`, 900 seconds by default), or raise it and give the undo
+    tablespace the room. A change whose undo is gone stops the run with
+    `RIVET_SOURCE_CDC_UNDECODABLE`, and the stream has to be re-baselined.
+  - The old values of a large column stored outside the row are not in the undo: the column
+    keeps them by a `RETENTION` of its own, which by default follows `UNDO_RETENTION`.
+    `ALTER TABLE app.orders MODIFY LOB (note) (RETENTION MIN 3600)` keeps them for that many
+    seconds: give it more than the time between two runs, and the tablespace the room. It is
+    a DDL, so run the export before it. A value that is gone stops the run with the same
+    refusal, which then names this statement.
+  - In a large column that is new or was hardly written yet, the server overwrites a few of
+    the first old values under every `RETENTION`. If a run stops on that, re-baseline once;
+    after some hundred rewrites it does not come back.
+  - A DDL that changes the table (`MODIFY`, `RENAME COLUMN`, `DROP COLUMN`, `MOVE`,
+    `TRUNCATE`, `ADD SUPPLEMENTAL LOG DATA`) hides the history before it and for a few
+    seconds after it, with the same refusal. Run the export before the DDL, and let the
+    table rest for some seconds after it. `ADD` of a column does not hide it.
+  - A change is what its transaction left: several updates of one row in one transaction
+    are one `update`, and a row inserted and deleted in one transaction is no change.
+  - The old values of such an update carry every column but the CLOB, NCLOB, BLOB and
+    JSON ones.
+  - The table must keep its ROWIDs: an index-organized table, or one with
+    `ENABLE ROW MOVEMENT`, is refused with `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED`.
+  - Without the `FLASHBACK` grant the run is refused before anything is written
+    (`RIVET_SOURCE_CDC_PREREQUISITE`), and `rivet check` says so first.
+- **Tables rivet refuses by name:** a column of type LONG, LONG RAW, BFILE, XMLTYPE,
+  VECTOR, UROWID or an object type; a name over 30 bytes; and,
   before 23ai, an identity column (LogMiner ignores those tables entirely).
 - **Each run commits one empty transaction** (no table is written) and waits for the
   log writer, so commits made with `COMMIT WRITE NOWAIT` are on disk before they are mined.

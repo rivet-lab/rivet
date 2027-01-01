@@ -5,7 +5,7 @@ use crate::source::catalog::ColumnAlter;
 use crate::source::cdc::Position;
 use crate::source::engine_interface::CdcAnchor;
 use crate::source::oracle::cdc::logs::{
-    missing_redo, prove_not_reused, register_logs, spend_remine,
+    Records, missing_redo, prove_not_reused, register_logs, spend_remine,
 };
 use crate::source::oracle::cdc::position::{OraIdentity, Scns, resumed_from};
 use crate::source::oracle::cdc::query::{container, lit, rows, scalar};
@@ -60,7 +60,7 @@ fn mined_statements(
     from: Scns,
     now: Scns,
 ) -> Result<Vec<String>> {
-    let online = register_logs(conn, identity, from, now)?;
+    let online = register_logs(conn, identity, (from, now), Records::Committed)?;
     let container = match identity.con_name.as_str() {
         "" => String::new(),
         con_name => format!("SRC_CON_NAME = {} AND ", lit(con_name)),

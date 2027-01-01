@@ -6609,12 +6609,12 @@ define_scenarios! {
     ContractCdcLobColumnCode => {
         matrix: OperatorContract,
         id: "cdc_lob_column_code",
-        what: "an Oracle change stream over a table with a LOB column is refused as RIVET_SOURCE_CDC_TABLE_UNSUPPORTED, naming the column",
+        what: "an Oracle change stream over a table with a LONG column is refused as RIVET_SOURCE_CDC_TABLE_UNSUPPORTED, naming the column",
         codes: &[codes::SOURCE_CDC_TABLE_UNSUPPORTED],
         needs: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_oracledb.rs",
-            test: "oracle_cdc_a_lob_column_is_refused_by_name",
+            test: "oracle_cdc_a_column_neither_the_log_nor_the_history_gives_is_refused_by_name",
         }),
     };
     ContractCdcUndeclaredLoadKeyCode => {

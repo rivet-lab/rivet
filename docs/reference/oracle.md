@@ -162,7 +162,9 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   the table dropped, alone or with its cluster, or renamed away)
   is refused after the changes before it are delivered and checkpointed, and every
   re-run stops there until you [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. It captures NUMBER, FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP
-  (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR, RAW, INTERVAL and ROWID columns and refuses a table
+  (every zone form), VARCHAR2/NVARCHAR2/CHAR/NCHAR, RAW, INTERVAL and ROWID columns,
+  and CLOB, NCLOB, BLOB, JSON and BOOLEAN ones through the table's row history, which needs `GRANT FLASHBACK` on the table
+  and undo kept longer than the time between two runs ([what follows from it](cdc.md#oracle--logminer)). It refuses a table
   with any other type by name (`UROWID` too: LogMiner returns no value for it).
 - Tested against Oracle AI Database 26ai Free on every change, and against Oracle 21c XE by
   hand (2026-12-24: the live batch and CDC tests, loads into ClickHouse and BigQuery, and a CDC
@@ -172,11 +174,12 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   non-Latin text (Cyrillic, CJK, a supplementary character) in
   `NVARCHAR2`/`NCHAR`/`NCLOB` arrive byte-exact. Other single-byte and multi-byte
   character sets are untested.
-- A CDC run refuses an `NVARCHAR2` or `NCHAR` value with half of a surrogate pair, which has no
+- A CDC run refuses an `NVARCHAR2`, `NCHAR` or `NCLOB` value with half of a surrogate pair, which has no
   UTF-8 form (`RIVET_SOURCE_CDC_CELL_UNSUPPORTED`, exit 5, with the name of the column). The redo
   log keeps the old value, so correct it at the source, then
   [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. An update that
   replaces a value broken before the stream began is delivered.
+  A table with a CLOB, NCLOB, BLOB, JSON or BOOLEAN column is also refused for that update.
 - A table of exactly 1000 columns that has LOBs: the server-side empty-value flags
   would exceed Oracle's 1000-column select list, so zero-length LOBs read as NULL,
   with a warning. On 21c an export of such a table by `chunk_by_key` fails with

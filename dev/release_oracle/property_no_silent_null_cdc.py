@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest import mock
 
@@ -32,6 +32,7 @@ from .property_no_silent_null import CDC_DIFFERS, DELIVERED, EMPTY, IGNORED, NOT
 SCENARIO = "no_silent_null_cdc"
 TABLE = "pm_no_silent_null_c"
 TEXT_REPL = "max text repl size (B)"
+FROM_HISTORY = re.compile(r"N?CLOB|BLOB|JSON|BOOLEAN")
 CDC_STAND = {
     **{e: registry.database_url(s) for e, s in registry.cdc_services().items()},
     "mysql": "mysql://root:rivet@127.0.0.1:3307/rivet",
@@ -157,12 +158,28 @@ def exec_all(engine: str, url: str, stmts: list[str], leg: str = "", t: str = ""
             raise RuntimeError(f"the capture job did not harvest the {leg} leg's last change ({op} id={row_id})")
 
 
+def read_from_history(engine: str, cols: list[Col]) -> bool:
+    """Whether a stream of a table of `cols` reads its changes from the table's row history."""
+    return engine == "oracle" and any(FROM_HISTORY.match(c.native) for c in cols)
+
+
+def wait_history(engine: str, url: str, cols: list[Col], t: str) -> None:
+    """A table read from its row history: wait out the seconds after a DDL in which the server refuses that history."""
+
+    def readable() -> bool:
+        now = sql(engine, url, "SELECT TO_CHAR(TIMESTAMP_TO_SCN(SYSTIMESTAMP)) FROM dual").out.strip()
+        return sql(engine, url, f"SELECT COUNT(*) FROM {t} VERSIONS BETWEEN SCN {now} AND MAXVALUE WHERE 1 = 0").ok
+
+    if read_from_history(engine, cols) and not cdc.wait_until(readable, tries=60, delay=0.5):
+        raise RuntimeError(f"the row history of {t} never became readable")
+
+
 def capture_on(engine: str, url: str, t: str) -> list[str]:
     """Statements that put a seeded table under capture."""
     if engine == "postgres":
         return [f"ALTER TABLE {t} REPLICA IDENTITY FULL"]
     if engine == "oracle":
-        return [f"ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS", f"GRANT SELECT ON {t} TO c##rivetcdc"]
+        return [f"ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS", f"GRANT SELECT, FLASHBACK ON {t} TO c##rivetcdc"]
     if engine == "mssql":
         return [cdc.MSSQL_ENABLE_DB, f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
     return []
@@ -461,6 +478,7 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
         mid = {"oracle": f"ALTER TABLE {t} ADD (nsn_mid NUMBER(9))", "mssql": f"ALTER TABLE dbo.{t} ADD nsn_mid INT"}.get(engine, f"ALTER TABLE {t} ADD nsn_mid INT")
         exec_all(engine, dml_url, [stmts[0], stmts[1], mid, *stmts[2:], *capture_on(engine, url, t)])
         wait_capture(engine, url, t)
+        wait_history(engine, dml_url, cols, t)
     except RuntimeError as e:
         drop(engine, url, t, slots)
         return [Result(f"{engine}/{c.native}->{u.target}/cdc-*{tag}/{u.fmt}", REFUSED, NOT_GRADED, f"the round could not seed: {e}"[:300])
@@ -489,7 +507,10 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
         exec_all(engine, dml_url, dml(engine, cols, t, n), "delete", t, n)
         each("stream")
         for kind in ddl_kinds():
-            exec_all(engine, dml_url, ddl_insert(engine, cols, t, kind), kind, t, n)
+            ddl, *rows = ddl_insert(engine, cols, t, kind)
+            exec_all(engine, dml_url, [ddl])
+            wait_history(engine, dml_url, cols, t)
+            exec_all(engine, dml_url, rows, kind, t, n)
             each(kind)
     except RuntimeError as e:
         note = f"the round's source DML was refused: {e}"[:300]
@@ -755,6 +776,8 @@ def self_test() -> None:
     assert stmts[3] == "UPDATE t SET c00 = 2 WHERE id = 1" and stmts[4] == "UPDATE t SET c00 = NULL WHERE id = 2" and stmts[-1] == "DELETE FROM t WHERE id <= 3"
     assert ddl_insert("mssql", [c], "t", "added")[0] == "ALTER TABLE dbo.t ADD nsn_add INT"
     assert "VALUES (2001, 1," in ddl_insert("postgres", [c], "t", "added")[1]
+    assert [read_from_history("oracle", [c, replace(c, native=x)]) for x in ("NCLOB", "JSON", "BOOLEAN", "RAW(9)")] == [True, True, True, False]
+    assert not read_from_history("mysql", [replace(c, native="JSON")])
     ok = nsn._proc(0)
     d = Path(tempfile.mkdtemp())
     rows = [{"id": 1, "c00": 1}, {"id": 2, "c00": 2}, {"id": 3, "c00": None}, {"id": 1001, "__op": "insert", "c00": 1}, {"id": 1002, "__op": "insert", "c00": 2},

@@ -100,6 +100,9 @@ fn defaults_to_null(src: &mut OracleSource, table: TableName<'_>, column: &str) 
 /// The stream's cell for a stored value of a column of `data_type`, `pad` spaces short of its CHAR.
 fn stored_value(data_type: &str, text: &str, pad: Option<&str>) -> Option<RivetValue> {
     let kind = ColKind::of(data_type)?;
+    if kind.is_unprinted() {
+        return None;
+    }
     let text = match kind {
         ColKind::Float => return sorted_float(&decode_hex(text)?),
         ColKind::Single => return sorted_single(&decode_hex(text)?),
@@ -117,7 +120,13 @@ fn stored_value(data_type: &str, text: &str, pad: Option<&str>) -> Option<RivetV
         | ColKind::StampText
         | ColKind::StampTzText
         | ColKind::RawText
-        | ColKind::SingleText => text.to_string(),
+        | ColKind::SingleText
+        | ColKind::Clob
+        | ColKind::Blob
+        | ColKind::BlobText
+        | ColKind::Json
+        | ColKind::Bool
+        | ColKind::BoolText => text.to_string(),
     };
     decode(kind, &text).ok()
 }
@@ -277,6 +286,8 @@ mod tests {
             ("INTERVAL YEAR(3) TO MONTH", "7FFFFFF43939", None, None),
             ("ROWID", "00011DEC010000970000", None, None),
             ("CLOB", "0078", None, None),
+            ("BOOLEAN", "01", None, None),
+            ("BLOB", "00FF", None, None),
         ] {
             assert_eq!(
                 stored_value(data_type, stored, pad),

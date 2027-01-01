@@ -70,12 +70,28 @@ pub(crate) enum ColKind {
     RawText,
     /// A BINARY_FLOAT declared text: the shortest text of the single.
     SingleText,
+    /// A CLOB or NCLOB.
+    Clob,
+    Blob,
+    /// A BLOB declared text: upper-case hex.
+    BlobText,
+    Json,
+    Bool,
+    /// A BOOLEAN declared text.
+    BoolText,
 }
 }
 
 /// The common kinds the columns the stream captures are read as.
 pub(in crate::source::oracle) fn common_kinds() -> Vec<CommonKind> {
     CommonKind::each_once(ColKind::ALL.into_iter().flat_map(ColKind::common_kinds))
+}
+
+/// The select expression of an interval `column` as LogMiner prints it: its sign and its unsigned `parts`.
+fn interval_text(column: &str, unit: &str, parts: &str) -> String {
+    format!(
+        "NVL2({column}, CASE WHEN {column} < INTERVAL '0' {unit} THEN '-' ELSE '+' END || {parts}, NULL)"
+    )
 }
 
 impl ColKind {
@@ -94,6 +110,10 @@ impl ColKind {
             "VARCHAR2" | "NVARCHAR2" | "CHAR" | "NCHAR" => Self::Text,
             "RAW" => Self::Raw,
             "ROWID" => Self::Rowid,
+            "CLOB" | "NCLOB" => Self::Clob,
+            "BLOB" => Self::Blob,
+            "JSON" => Self::Json,
+            "BOOLEAN" => Self::Bool,
             _ if t.starts_with("INTERVAL YEAR") => Self::IntervalYm,
             _ if t.starts_with("INTERVAL DAY") => Self::IntervalDs,
             _ if t.starts_with("TIMESTAMP") && t.ends_with("WITH TIME ZONE") => Self::TimestampTz,
@@ -109,6 +129,8 @@ impl ColKind {
             Self::TimestampTz => Self::StampTzText,
             Self::Raw => Self::RawText,
             Self::Single => Self::SingleText,
+            Self::Blob => Self::BlobText,
+            Self::Bool => Self::BoolText,
             Self::Number
             | Self::Float
             | Self::Text
@@ -118,7 +140,64 @@ impl ColKind {
             | Self::StampText
             | Self::StampTzText
             | Self::RawText
-            | Self::SingleText => self,
+            | Self::SingleText
+            | Self::Clob
+            | Self::BlobText
+            | Self::Json
+            | Self::BoolText => self,
+        }
+    }
+
+    /// Whether the value can lie outside its row, as a large object.
+    pub(super) fn is_large(self) -> bool {
+        matches!(self, Self::Clob | Self::Blob | Self::BlobText | Self::Json)
+    }
+
+    /// Whether LogMiner prints no value of this kind, so the table is read from its row history.
+    pub(in crate::source::oracle) fn is_unprinted(self) -> bool {
+        self.is_large() || matches!(self, Self::Bool | Self::BoolText)
+    }
+
+    /// The select-list entries [`Self::read_through`] makes of `column` in the row history: a CLOB and a BLOB carry a flag of an empty value, which the driver returns as NULL.
+    pub(super) fn read_through(self, column: &str) -> Vec<String> {
+        let current =
+            |value: String| format!("CASE WHEN VERSIONS_STARTSCN IS NOT NULL THEN {value} END");
+        match self {
+            Self::Clob | Self::Blob | Self::BlobText => vec![
+                current(column.to_string()),
+                current(format!("DECODE(DBMS_LOB.GETLENGTH({column}), 0, '0')")),
+            ],
+            Self::Json => vec![current(format!("JSON_SERIALIZE({column} RETURNING CLOB)"))],
+            Self::Number => vec![format!("TO_CHAR({column}, 'TM9')")],
+            Self::IntervalYm => vec![interval_text(
+                column,
+                "MONTH",
+                &format!(
+                    "ABS(EXTRACT(YEAR FROM {column})) || '-' || ABS(EXTRACT(MONTH FROM {column}))"
+                ),
+            )],
+            Self::IntervalDs => vec![interval_text(
+                column,
+                "DAY",
+                &format!(
+                    "ABS(EXTRACT(DAY FROM {column})) || ' ' || ABS(EXTRACT(HOUR FROM {column})) || ':' \
+                     || ABS(EXTRACT(MINUTE FROM {column})) || ':' \
+                     || TO_CHAR(ABS(EXTRACT(SECOND FROM {column})), 'FM00.000000000')"
+                ),
+            )],
+            Self::Float
+            | Self::Single
+            | Self::SingleText
+            | Self::Date
+            | Self::Timestamp
+            | Self::TimestampTz
+            | Self::StampText
+            | Self::StampTzText
+            | Self::Bool
+            | Self::BoolText => vec![format!("TO_CHAR({column})")],
+            Self::Raw | Self::RawText => vec![format!("RAWTOHEX({column})")],
+            Self::Rowid => vec![format!("ROWIDTOCHAR({column})")],
+            Self::Text => vec![column.to_string()],
         }
     }
 
@@ -135,9 +214,14 @@ impl ColKind {
             | Self::StampText
             | Self::StampTzText
             | Self::RawText
-            | Self::SingleText => vec![CommonKind::Text],
+            | Self::SingleText
+            | Self::Clob
+            | Self::BlobText
+            | Self::BoolText => vec![CommonKind::Text],
+            Self::Json => vec![CommonKind::Json],
+            Self::Bool => vec![CommonKind::Bool],
             Self::IntervalYm | Self::IntervalDs => vec![CommonKind::Interval],
-            Self::Raw => vec![CommonKind::Binary],
+            Self::Raw | Self::Blob => vec![CommonKind::Binary],
         }
     }
 }
@@ -173,8 +257,19 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
             let utc = wall.checked_sub_signed(chrono::Duration::seconds(secs));
             RivetValue::DateTime(utc.ok_or_else(bad)?)
         }
-        ColKind::Text => RivetValue::Bytes(text.as_bytes().to_vec()),
-        ColKind::Raw => RivetValue::Bytes(decode_hex(text.trim()).ok_or_else(bad)?),
+        ColKind::Text | ColKind::Clob | ColKind::Json => {
+            RivetValue::Bytes(text.as_bytes().to_vec())
+        }
+        ColKind::Bool | ColKind::BoolText => {
+            let word = text.trim().to_ascii_lowercase();
+            let truth = word.parse::<bool>().map_err(|_not_a_truth| bad())?;
+            if kind == ColKind::Bool {
+                RivetValue::Bool(truth)
+            } else {
+                RivetValue::Bytes(word.into_bytes())
+            }
+        }
+        ColKind::Raw | ColKind::Blob => RivetValue::Bytes(decode_hex(text.trim()).ok_or_else(bad)?),
         ColKind::IntervalYm => {
             RivetValue::Bytes(interval_ym_text(text).ok_or_else(bad)?.into_bytes())
         }
@@ -190,7 +285,7 @@ pub(crate) fn decode(kind: ColKind, text: &str) -> std::result::Result<RivetValu
             let secs = parse_offset(offset).ok_or_else(bad)?;
             wall.minus_seconds(secs).ok_or_else(bad)?.text()
         }
-        ColKind::RawText => {
+        ColKind::RawText | ColKind::BlobText => {
             decode_hex(text.trim()).ok_or_else(bad)?;
             RivetValue::Bytes(text.trim().to_ascii_uppercase().into_bytes())
         }
@@ -646,10 +741,10 @@ mod tests {
         }
     }
 
-    /// The fuzz entry reads its text as every kind: digits are more than one of them, a broken number is text alone.
+    /// The fuzz entry reads its text as every kind: digits are more than one of them, a broken number is only text, a CLOB or JSON.
     #[test]
     fn the_fuzz_entry_counts_the_kinds_that_read_a_text() {
-        assert_eq!([read_any_text("12"), read_any_text("1,5")], [7, 1]);
+        assert_eq!([read_any_text("12"), read_any_text("1,5")], [11, 3]);
     }
 
     #[test]
@@ -929,10 +1024,94 @@ mod tests {
             ColKind::of("INTERVAL YEAR(9) TO MONTH"),
             Some(ColKind::IntervalYm)
         );
-        for refused in [
-            "CLOB", "BLOB", "LONG", "XMLTYPE", "JSON", "UROWID", "BOOLEAN",
-        ] {
+        for refused in ["LONG", "LONG RAW", "XMLTYPE", "UROWID", "BFILE", "VECTOR"] {
             assert_eq!(ColKind::of(refused), None, "{refused}");
+        }
+        for (unprinted, kind, large) in [
+            ("CLOB", ColKind::Clob, true),
+            ("NCLOB", ColKind::Clob, true),
+            ("BLOB", ColKind::Blob, true),
+            ("JSON", ColKind::Json, true),
+            ("BOOLEAN", ColKind::Bool, false),
+        ] {
+            assert_eq!(ColKind::of(unprinted), Some(kind), "{unprinted}");
+            for kind in [kind, kind.declared_text()] {
+                assert!(kind.is_unprinted(), "{unprinted}");
+                assert_eq!(kind.is_large(), large, "{unprinted}");
+            }
+        }
+        assert!(!ColKind::Text.is_unprinted() && !ColKind::Text.is_large());
+    }
+
+    /// A value LogMiner does not print reads as the batch value, undeclared and declared text.
+    #[test]
+    fn a_value_of_the_row_history_reads_as_the_batch_value() {
+        let text = |t: &str| RivetValue::Bytes(t.as_bytes().to_vec());
+        for (kind, read, value, as_text) in [
+            (
+                ColKind::Clob,
+                "a\u{1F600}",
+                text("a\u{1F600}"),
+                text("a\u{1F600}"),
+            ),
+            (
+                ColKind::Json,
+                "{\"a\":1}",
+                text("{\"a\":1}"),
+                text("{\"a\":1}"),
+            ),
+            (ColKind::Bool, "TRUE", RivetValue::Bool(true), text("true")),
+            (
+                ColKind::Bool,
+                "FALSE",
+                RivetValue::Bool(false),
+                text("false"),
+            ),
+            (
+                ColKind::Blob,
+                "0aFF",
+                RivetValue::Bytes(vec![10, 255]),
+                text("0AFF"),
+            ),
+        ] {
+            assert_eq!(decode(kind, read), Ok(value), "{read}");
+            assert_eq!(decode(kind.declared_text(), read), Ok(as_text), "{read}");
+        }
+        assert!(decode(ColKind::Bool, "1").is_err());
+    }
+
+    /// The row history gives each kind the text LogMiner prints of it.
+    #[test]
+    fn a_column_is_read_from_the_row_history_as_logminer_prints_it() {
+        for (kind, want) in [
+            (ColKind::Text, "c"),
+            (ColKind::Number, "TO_CHAR(c, 'TM9')"),
+            (ColKind::Single, "TO_CHAR(c)"),
+            (ColKind::StampTzText, "TO_CHAR(c)"),
+            (ColKind::Bool, "TO_CHAR(c)"),
+            (ColKind::RawText, "RAWTOHEX(c)"),
+            (ColKind::Rowid, "ROWIDTOCHAR(c)"),
+            (
+                ColKind::Json,
+                "CASE WHEN VERSIONS_STARTSCN IS NOT NULL THEN JSON_SERIALIZE(c RETURNING CLOB) END",
+            ),
+            (
+                ColKind::IntervalYm,
+                "NVL2(c, CASE WHEN c < INTERVAL '0' MONTH THEN '-' ELSE '+' END || \
+                 ABS(EXTRACT(YEAR FROM c)) || '-' || ABS(EXTRACT(MONTH FROM c)), NULL)",
+            ),
+            (
+                ColKind::IntervalDs,
+                "NVL2(c, CASE WHEN c < INTERVAL '0' DAY THEN '-' ELSE '+' END || \
+                 ABS(EXTRACT(DAY FROM c)) || ' ' || ABS(EXTRACT(HOUR FROM c)) || ':' || \
+                 ABS(EXTRACT(MINUTE FROM c)) || ':' || \
+                 TO_CHAR(ABS(EXTRACT(SECOND FROM c)), 'FM00.000000000'), NULL)",
+            ),
+        ] {
+            assert_eq!(kind.read_through("c"), [want], "{kind:?}");
+        }
+        for kind in [ColKind::Clob, ColKind::Blob, ColKind::BlobText] {
+            assert_eq!(kind.read_through("c").len(), 2, "{kind:?}");
         }
     }
 

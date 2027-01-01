@@ -68,6 +68,21 @@ pub fn ora_exec_on(url: &str, sql: &str) {
     ora(conn.commit(), "commit");
 }
 
+/// Wait until the row history of `table` can be read from three seconds ago on: the server dates a DDL and a moment to within seconds.
+pub fn ora_await_history(table: &str) {
+    let conn = ora_conn();
+    let sql = format!(
+        "DECLARE n NUMBER; now NUMBER := TIMESTAMP_TO_SCN(SYSTIMESTAMP - NUMTODSINTERVAL(3, 'SECOND')); BEGIN \
+         EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM {table} VERSIONS BETWEEN SCN ' || now || \
+         ' AND MAXVALUE WHERE 1 = 0' INTO n; END;"
+    );
+    let from = std::time::Instant::now();
+    while let Err(e) = conn.execute(&sql, &[]) {
+        assert!(from.elapsed().as_secs() < 30, "{sql}: {e}");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 /// Insert one row into the columns `ID` and `L` of `table` from a session whose time zone is `zone`.
 pub fn ora_insert_from_zone(table: &str, zone: &str, id: i64, literal: &str) {
     ora_exec(&format!(

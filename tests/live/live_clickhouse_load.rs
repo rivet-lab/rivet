@@ -6185,6 +6185,42 @@ fn an_oracle_cdc_stream_loads_and_the_clickhouse_view_matches_the_source() {
     oracle_cycle(&s, &db, "4\n9");
 }
 
+/// Values LogMiner does not print reach the loaded view as the source holds them, also where a change left them empty, long or null.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn values_read_from_the_row_history_load_and_the_clickhouse_view_matches_the_source() {
+    let (_clickhouse, _gcs, _oracle) = needs::<(ClickHouse, FakeGcs, InTurn<Oracle>)>();
+    let db = Db::new("rivet_chtest");
+    let mut s = oracle_stream(", c CLOB, b BLOB, j JSON, f BOOLEAN", 4, &db, "");
+    let t = s.table.clone();
+    oracle_cycle(&s, &db, "");
+    ora_await_history(&t);
+    s.insert(5);
+    s.delete(2);
+    oracle_tx(&[
+        format!(
+            "UPDATE {t} SET v = 30, c = TO_CLOB(RPAD('c', 4000, 'c')) || RPAD('d', 4000, 'd'), \
+             b = HEXTORAW('00FF'), j = JSON('{{\"a\":[1,null]}}'), f = TRUE WHERE id = 3"
+        ),
+        format!("UPDATE {t} SET c = EMPTY_CLOB(), b = EMPTY_BLOB(), f = FALSE WHERE id = 1"),
+    ]);
+    oracle_cycle(&s, &db, "2");
+    let source = ora_text_rows(&format!(
+        "SELECT id || ' ' || NVL(DBMS_LOB.GETLENGTH(c), -1) || ' ' || NVL(DBMS_LOB.GETLENGTH(b), -1) \
+         || ' ' || NVL(JSON_SERIALIZE(j), '-') || ' ' || NVL(LOWER(TO_CHAR(f)), '-') FROM {t} ORDER BY id"
+    ));
+    let source: Vec<String> = source.into_iter().flatten().flatten().collect();
+    let loaded = ch(&format!(
+        "SELECT concat(toString(ID), ' ', ifNull(toString(length(C)), '-1'), ' ', \
+         ifNull(toString(length(B)), '-1'), ' ', ifNull(toString(J), '-'), ' ', \
+         ifNull(toString(F), '-')) FROM {}.RIVET_{t} WHERE NOT __is_deleted ORDER BY ID FORMAT TSVRaw",
+        db.0
+    ));
+    assert_eq!(loaded.lines().collect::<Vec<_>>(), source);
+    assert_eq!(source[1], r#"3 8000 2 {"a":[1,null]} true"#);
+}
+
 /// An Oracle load that dies after appending appends its parts again: the copies share key and version, so the view equals Oracle.
 #[cfg(feature = "oracle")]
 #[test]

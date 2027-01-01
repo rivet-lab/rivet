@@ -91,7 +91,7 @@ scenarios:
     mongo: { test: source_introspect_for_chunking_mongo }
 
   - id: source_refuse_unstreamable
-    what: "refuse_unstreamable lets a table the change stream captures whole pass (Oracle: a table with a CLOB is refused by the column's name)"
+    what: "refuse_unstreamable lets a table the change stream captures whole pass (Oracle: a table with a LONG is refused by the column's name)"
     postgres: { test: source_refuse_unstreamable_postgres }
     mysql: { test: source_refuse_unstreamable_mysql }
     mssql: { test: source_refuse_unstreamable_mssql }

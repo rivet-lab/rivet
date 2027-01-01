@@ -1097,15 +1097,15 @@ fn refuses_slots(s: &mut Noted) {
     );
 }
 
-/// A flat table streams; LogMiner does not give Oracle's CLOB, so a table with one is refused by the column's name.
+/// A flat table streams; neither Oracle's LogMiner nor its row history gives a LONG, so a table with one is refused by the column's name.
 fn refuses_what_no_stream_captures(s: &mut Noted, engine: SqlEngine, table: &str) {
     s.refuse_unstreamable(TableName::written(table))
         .expect("a flat table streams");
     if engine.folds_upper() {
-        let (lob, _lob) = engine.create("conf_lob", "id INT PRIMARY KEY, doc CLOB");
+        let (lob, _lob) = engine.create("conf_lob", "id INT PRIMARY KEY, doc LONG");
         let refused = s
             .refuse_unstreamable(TableName::written(&lob))
-            .expect_err("LogMiner does not give a CLOB");
+            .expect_err("no stream gives a LONG");
         assert!(format!("{refused:#}").contains("DOC"), "{refused:#}");
     }
 }

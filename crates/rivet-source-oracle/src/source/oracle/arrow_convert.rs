@@ -481,7 +481,7 @@ fn timestamp_text(t: &Stamp) -> String {
 }
 
 /// Upper-case hex, as Oracle's `RAWTOHEX` renders bytes.
-fn upper_hex(bytes: &[u8]) -> String {
+pub(super) fn upper_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 

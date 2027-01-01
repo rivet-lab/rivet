@@ -52,7 +52,10 @@ fn oracle_cdc_timestamp9_is_delivered_as_text_undeclared_and_a_declared_timestam
         "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
         t.name()
     ));
-    ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", t.name()));
+    ora_exec(&format!(
+        "GRANT SELECT, FLASHBACK ON {} TO c##rivetcdc",
+        t.name()
+    ));
     let table = t.name().to_string();
     let leg = |declared: bool| {
         let d = tempfile::tempdir().unwrap();

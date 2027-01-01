@@ -62,14 +62,14 @@ struct Rest<'a>(&'a str);
 impl Rest<'_> {
     /// Step over `word`, or stay.
     fn eat(&mut self, word: &str) -> Option<()> {
-        self.0 = self.0.trim_start_matches(' ').strip_prefix(word)?;
+        self.0 = self.0.trim_start().strip_prefix(word)?;
         Some(())
     }
 
     /// The text between two `quote` marks, a doubled mark inside being one.
     fn quoted(&mut self, quote: char) -> Option<String> {
         let mut out = String::new();
-        let mut rest = self.0.trim_start_matches(' ').strip_prefix(quote)?;
+        let mut rest = self.0.trim_start().strip_prefix(quote)?;
         loop {
             let (head, tail) = rest.split_once(quote)?;
             out.push_str(head);
@@ -141,6 +141,56 @@ impl Rest<'_> {
         self.eat(")")?;
         Some(text)
     }
+
+    /// Give `set` the name and the value of each column the `where` clause names.
+    fn conditions(&mut self, mut set: impl FnMut(&str, Printed)) -> Option<()> {
+        self.eat("where")?;
+        loop {
+            if self.eat("ROWID").is_some() {
+                self.eat("=")?;
+                self.quoted('\'')?;
+            } else {
+                let name = self.quoted('"')?;
+                let value = match self.eat("IS NULL") {
+                    Some(()) => Ok(None),
+                    None => {
+                        self.eat("=")?;
+                        self.value()?
+                    }
+                };
+                set(&name, value);
+            }
+            if self.eat("and").is_none() {
+                return Some(());
+            }
+        }
+    }
+}
+
+/// The values of the columns `key` in the block LogMiner prints to open a large value of one row; `None` for a text of another shape or without one of them.
+pub(super) fn locator_key(sql: &str, key: &[&str]) -> Option<Vec<String>> {
+    let (_, select) = sql.split_once("BEGIN")?;
+    let mut rest = Rest(select);
+    rest.eat("select")?;
+    rest.quoted('"')?;
+    rest.eat("into")?;
+    ["loc_c", "loc_b", "loc_nc"]
+        .iter()
+        .find_map(|variable| rest.eat(variable))?;
+    rest.eat("from")?;
+    rest.table()?;
+    let mut values = vec![None; key.len()];
+    rest.conditions(|name, value| {
+        let named = key.iter().zip(&mut values).find(|(k, _)| **k == name);
+        if let (Some((_, slot)), Ok(value)) = (named, value) {
+            *slot = value;
+        }
+    })?;
+    rest.eat("for update")?;
+    if !ends(&rest) {
+        return None;
+    }
+    values.into_iter().collect()
 }
 
 /// Move the text of `units` to the end of `out`; `false` when they hold half of a surrogate pair.
@@ -223,26 +273,7 @@ pub(super) fn images(sql: &str, columns: &[String]) -> Option<Images> {
         rest.eat("delete from")?;
         rest.table()?;
     }
-    rest.eat("where")?;
-    loop {
-        if rest.eat("ROWID").is_some() {
-            rest.eat("=")?;
-            rest.quoted('\'')?;
-        } else {
-            let name = rest.quoted('"')?;
-            let value = match rest.eat("IS NULL") {
-                Some(()) => Ok(None),
-                None => {
-                    rest.eat("=")?;
-                    rest.value()?
-                }
-            };
-            set(&mut images.undo, &name, value);
-        }
-        if rest.eat("and").is_none() {
-            break;
-        }
-    }
+    rest.conditions(|name, value| set(&mut images.undo, name, value))?;
     ends(&rest).then_some(images)
 }
 
@@ -253,7 +284,7 @@ fn ends(rest: &Rest<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::oracle::cdc::redo_text::{NoUtf8, images, unistr};
+    use crate::source::oracle::cdc::redo_text::{NoUtf8, images, locator_key, unistr};
     use crate::source::oracle::cdc::statement::Side;
 
     /// Each column of `sql` as `(redo, undo)`: `-` is not named, `NULL` is NULL.
@@ -271,6 +302,37 @@ mod tests {
                 .map(|j| (side(j, Side::Redo), side(j, Side::Undo)))
                 .collect(),
         )
+    }
+
+    /// The block LogMiner prints to open the large value of the row `of` names.
+    fn block(of: &str) -> String {
+        format!(
+            "DECLARE \n loc_c CLOB; \n buf_c VARCHAR2(6192); \nBEGIN\n select \"C\" into loc_c from \
+             \"RIVET\".\"T\" where {of} for update;\n"
+        )
+    }
+
+    #[test]
+    fn the_block_that_opens_a_large_value_names_its_row_by_key() {
+        let of = "\"ID\" = '7' and \"V\" = 'it''s\n for update' and \"W\" IS NULL and \"K\" = UNISTR('\\00e9')";
+        let key = |names: &[&str]| locator_key(&block(of), names);
+        assert_eq!(key(&["ID"]), Some(vec!["7".into()]));
+        assert_eq!(key(&["K", "ID"]), Some(vec!["é".into(), "7".into()]));
+        assert_eq!(key(&["W"]), None, "a NULL names no row");
+        assert_eq!(key(&["ABSENT"]), None);
+        let blob = block(of).replace("into loc_c", "into loc_b");
+        assert_eq!(locator_key(&blob, &["ID"]), Some(vec!["7".into()]));
+        for cut in [
+            "\"ID\" = '7' and \"V\" = 'x",
+            "\"ID\" = '7' or",
+            "\"ID\" = TRUE",
+        ] {
+            assert_eq!(locator_key(&block(cut), &["ID"]), None, "{cut}");
+        }
+        let goes_on = block(of).replace("for update;", "for update; x");
+        assert_eq!(locator_key(&goes_on, &["ID"]), None);
+        let half = block(r#""ID" = UNISTR('\D83D')"#);
+        assert_eq!(locator_key(&half, &["ID"]), None);
     }
 
     /// The literals below are LogMiner's own of 26ai and 21c under the session settings of the stream.
