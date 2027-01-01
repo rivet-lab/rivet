@@ -3,6 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::host_env::EnvVar;
 use crate::load::TargetLoader;
+use crate::load::target::TypeClash;
 use crate::snowflake_rest::SnowflakeApi;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::Result;
@@ -1161,6 +1162,18 @@ impl crate::load::target::Warehouse for Snowflake {
         )
     }
 
+    fn type_clash(&self, writes: &TargetType, held: &TargetType) -> Option<TypeClash> {
+        use SfType::{LongText, Text, Varchar, Variant};
+        let (TargetType::Snowflake(writes), TargetType::Snowflake(held)) = (writes, held) else {
+            return None;
+        };
+        match (writes, held) {
+            (Text | LongText | Varchar, Variant) => Some(TypeClash::TextIntoJson),
+            (Variant, Text | LongText | Varchar) => Some(TypeClash::JsonIntoText),
+            _ => None,
+        }
+    }
+
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {
         match mode {
             crate::load::plan::LoadMode::Full => Vec::new(),
@@ -1227,6 +1240,24 @@ mod tests {
         extract_named, is_meta_column, missing_snowflake_place, staging_table,
     };
     use crate::types::target::{SfType, TargetColumnSpec, TargetStatus};
+
+    /// Every spelling of text clashes with VARIANT in both directions, and nothing else does.
+    #[test]
+    fn text_and_variant_cannot_share_a_snowflake_column() {
+        use crate::load::target::TypeClash::{JsonIntoText, TextIntoJson};
+        use crate::load::target::Warehouse as _;
+        let clash = |writes: SfType, held: SfType| {
+            crate::snowflake::Snowflake.type_clash(&writes.into(), &held.into())
+        };
+        for text in [SfType::Text, SfType::LongText, SfType::Varchar] {
+            assert_eq!(clash(text.clone(), SfType::Variant), Some(TextIntoJson));
+            assert_eq!(clash(SfType::Variant, text), Some(JsonIntoText));
+        }
+        assert_eq!(clash(SfType::LongText, SfType::Text), None);
+        assert_eq!(clash(SfType::Variant, SfType::Variant), None);
+        assert_eq!(clash(SfType::Array, SfType::Variant), None);
+        assert_eq!(clash(SfType::Text, SfType::Binary), None);
+    }
 
     fn spec(name: &str, ty: SfType) -> TargetColumnSpec {
         TargetColumnSpec {

@@ -4,8 +4,9 @@ use crate::error::Result;
 use crate::load::missing_tables::remedy;
 use crate::load::plan::{LoadMode, LoadPlan};
 use crate::load::renamed::Renames;
+use crate::load::target::TypeClash;
 use crate::load::{HeldType, TargetLoader, before_write, refused};
-use crate::types::target::{TargetColumnSpec, TypeClash};
+use crate::types::target::TargetColumnSpec;
 
 /// A column a loaded table holds in a type that clashes with the one the load writes.
 struct Clashing<'a> {
@@ -35,7 +36,9 @@ fn first_clash<'a>(
         let spec = specs
             .iter()
             .find(|s| s.column_name.eq_ignore_ascii_case(&name))?;
-        let clash = spec.target_type.clash(&held.held)?;
+        let clash = loader
+            .warehouse()
+            .type_clash(&spec.target_type, &held.held)?;
         Some(Clashing { held, spec, clash })
     }))
 }
@@ -55,7 +58,7 @@ fn keep_as_it_is(plan: &LoadPlan, found: &Clashing<'_>) -> String {
         &plan.export_name,
     );
     match found.clash {
-        TypeClash::TextIntoJson if found.spec.target_type.is_array() => String::new(),
+        TypeClash::TextsIntoJsonList => String::new(),
         TypeClash::TextIntoJson => format!(
             "To keep the table as it is, where long numbers are rounded, declare `{key}: json` \
              under `columns:` of export `{export}` and load again. "

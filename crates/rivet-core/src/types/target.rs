@@ -360,58 +360,6 @@ impl BqType {
     }
 }
 
-/// How a column a table holds differs from the one a load writes, where one column cannot take both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TypeClash {
-    /// Text on its way into a column of the warehouse's own JSON type.
-    TextIntoJson,
-    /// The warehouse's own JSON type on its way into a text column.
-    JsonIntoText,
-}
-
-impl TargetType {
-    /// A column of repeated values, which `columns:` has no name for.
-    pub fn is_array(&self) -> bool {
-        matches!(
-            self,
-            Self::BigQuery(BqType::Array(_))
-                | Self::Snowflake(SfType::Array)
-                | Self::ClickHouse(ChType::Array(_))
-                | Self::DuckDb(DuckType::List(_))
-                | Self::Iceberg(IceType::List(_))
-        )
-    }
-
-    /// Why a table whose column is of type `held` cannot take rows of this type, or `None` when rivet knows no reason.
-    pub fn clash(&self, held: &TargetType) -> Option<TypeClash> {
-        match (self, held) {
-            (Self::BigQuery(BqType::Array(new)), Self::BigQuery(BqType::Array(old))) => {
-                Self::BigQuery((**new).clone()).clash(&Self::BigQuery((**old).clone()))
-            }
-            (new, old) if new.is_text() && old.is_own_json() => Some(TypeClash::TextIntoJson),
-            (new, old) if new.is_own_json() && old.is_text() => Some(TypeClash::JsonIntoText),
-            _ => None,
-        }
-    }
-
-    /// The warehouse's own JSON type, which may round a long number.
-    fn is_own_json(&self) -> bool {
-        matches!(
-            self,
-            Self::BigQuery(BqType::Json) | Self::Snowflake(SfType::Variant)
-        )
-    }
-
-    /// A text column of a warehouse that also has a JSON type rivet loads.
-    fn is_text(&self) -> bool {
-        matches!(
-            self,
-            Self::BigQuery(BqType::String)
-                | Self::Snowflake(SfType::Text | SfType::LongText | SfType::Varchar)
-        )
-    }
-}
-
 impl From<BqType> for TargetType {
     fn from(t: BqType) -> Self {
         Self::BigQuery(t)
@@ -1813,51 +1761,6 @@ mod tests {
         );
         let kept = sf(&RivetType::Json);
         assert_eq!((kept.status, kept.cast_sql), (TargetStatus::Ok, None));
-    }
-
-    /// Text and the warehouse's own JSON clash in both directions, inside an array too, and nothing else does.
-    #[test]
-    fn a_target_type_clashes_with_a_held_column_of_the_other_json_form() {
-        use crate::types::target::IceType;
-        use crate::types::target::TypeClash::{JsonIntoText, TextIntoJson};
-        let array = |t: BqType| BqType::Array(Box::new(t));
-        let bq = |new: BqType, old: BqType| TargetType::from(new).clash(&old.into());
-        let sf = |new: SfType, old: SfType| TargetType::from(new).clash(&old.into());
-        assert_eq!(bq(BqType::String, BqType::Json), Some(TextIntoJson));
-        assert_eq!(bq(BqType::Json, BqType::String), Some(JsonIntoText));
-        let (texts, docs) = (array(BqType::String), array(BqType::Json));
-        assert_eq!(bq(texts.clone(), docs.clone()), Some(TextIntoJson));
-        assert_eq!(bq(docs.clone(), texts.clone()), Some(JsonIntoText));
-        for (new, old) in [
-            (BqType::String, BqType::String),
-            (BqType::Json, BqType::Json),
-            (texts.clone(), texts),
-            (docs.clone(), docs),
-            (BqType::Int64, BqType::Json),
-            (BqType::String, BqType::Int64),
-        ] {
-            assert_eq!(bq(new, old), None);
-        }
-        for text in [SfType::Text, SfType::LongText, SfType::Varchar] {
-            assert_eq!(sf(text.clone(), SfType::Variant), Some(TextIntoJson));
-            assert_eq!(sf(SfType::Variant, text), Some(JsonIntoText));
-        }
-        assert_eq!(sf(SfType::LongText, SfType::Text), None);
-        assert_eq!(sf(SfType::Array, SfType::Variant), None);
-        let json: TargetType = ChType::Json.into();
-        assert_eq!(json.clash(&ChType::String.into()), None);
-        for (ty, is_array) in [
-            (TargetType::from(array(BqType::Json)), true),
-            (SfType::Array.into(), true),
-            (ChType::Array(Box::new(ChType::String)).into(), true),
-            (DuckType::List(Box::new(DuckType::Json)).into(), true),
-            (IceType::List(Box::new(IceType::String)).into(), true),
-            (BqType::Json.into(), false),
-            (SfType::Variant.into(), false),
-            (TargetType::Unmapped, false),
-        ] {
-            assert_eq!(ty.is_array(), is_array, "{ty}");
-        }
     }
 
     #[test]
