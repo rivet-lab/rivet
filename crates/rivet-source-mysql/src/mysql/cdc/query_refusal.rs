@@ -312,7 +312,7 @@ pub(crate) fn column_rename_refusal_message(schema: &str, table: &str) -> String
     )
 }
 
-/// Refuse a captured table whose partitions are emptied or swapped out.
+/// Refuse a captured table whose partitions are emptied or swapped out, or whose tablespace is replaced.
 pub(crate) fn partition_rows_refusal_message(target: Option<&(String, String)>) -> String {
     let what = match target {
         Some((schema, table)) if !schema.is_empty() => format!("`{schema}.{table}`"),
@@ -320,9 +320,9 @@ pub(crate) fn partition_rows_refusal_message(target: Option<&(String, String)>) 
         None => "a table this reader could not identify".to_string(),
     };
     format!(
-        "mysql cdc: captured table {what} had a partition truncated, dropped or exchanged \
-         (ALTER TABLE ... TRUNCATE, DROP or EXCHANGE PARTITION) in the log being read, and this \
-         reader cannot represent that as a change: the server moves those rows with no row \
+        "mysql cdc: captured table {what} had a partition truncated, dropped or exchanged, \
+         or its tablespace discarded or imported (ALTER TABLE ... TRUNCATE, DROP or EXCHANGE \
+         PARTITION, DISCARD or IMPORT TABLESPACE) in the log being read, and this reader cannot represent that as a change: the server moves those rows with no row \
          event, so every row it took out would stay live in the destination and every row it \
          brought in would never be delivered. {}",
         crate::source::cdc::checkpoint_identity::RECOVER
@@ -1018,6 +1018,10 @@ mod tests {
             "alter table `shop`.`kinds` truncate partition p0",
             "ALTER TABLE shop.kinds ADD COLUMN c INT, TRUNCATE PARTITION p1",
             "ALTER TABLE shop.a EXCHANGE PARTITION p0 WITH TABLE shop.ship",
+            "ALTER TABLE shop.kinds DISCARD TABLESPACE",
+            "ALTER TABLE shop.kinds DISCARD PARTITION p0, p1 TABLESPACE",
+            "alter table `shop`.`kinds` import tablespace",
+            "ALTER TABLE shop.kinds IMPORT PARTITION ALL TABLESPACE",
         ] {
             let got = part(false, raw);
             assert!(
