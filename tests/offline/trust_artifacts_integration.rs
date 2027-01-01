@@ -1818,8 +1818,13 @@ fn verify_at_destination_certifies_a_clean_writer_output() {
     let parts = parts_with_payloads(payloads);
     let dest = lay_out_clean_dataset(dir.path(), &parts, payloads);
 
-    let v: ManifestVerification =
-        verify_at_destination(dest.as_writer(), "", ValidateDepth::Full).unwrap();
+    let v: ManifestVerification = verify_at_destination(
+        rivet::targets::WAREHOUSES,
+        dest.as_writer(),
+        "",
+        ValidateDepth::Full,
+    )
+    .unwrap();
     assert!(v.manifest_found);
     assert!(!v.legacy_run);
     assert!(v.manifest_self_consistent);
@@ -1841,7 +1846,13 @@ fn verify_at_destination_legacy_run_when_manifest_absent() {
     std::fs::write(dir.path().join("part-000001.parquet"), b"data").unwrap();
     let dest_proxy = local_dest(dir.path());
 
-    let v = verify_at_destination(dest_proxy.as_writer(), "", ValidateDepth::Full).unwrap();
+    let v = verify_at_destination(
+        rivet::targets::WAREHOUSES,
+        dest_proxy.as_writer(),
+        "",
+        ValidateDepth::Full,
+    )
+    .unwrap();
     assert!(!v.manifest_found);
     assert!(v.legacy_run);
     assert!(v.failures.is_empty(), "legacy is a label, not a failure");
@@ -1862,7 +1873,13 @@ fn verify_at_destination_flags_missing_part_with_part_id() {
     let dest = lay_out_clean_dataset(dir.path(), &parts, payloads);
     std::fs::remove_file(dir.path().join(&parts[1].path)).unwrap();
 
-    let v = verify_at_destination(dest.as_writer(), "", ValidateDepth::Full).unwrap();
+    let v = verify_at_destination(
+        rivet::targets::WAREHOUSES,
+        dest.as_writer(),
+        "",
+        ValidateDepth::Full,
+    )
+    .unwrap();
     assert!(!v.passed);
     assert_eq!(v.parts_verified, 1);
     assert_eq!(v.parts_failed, 1);
@@ -1887,7 +1904,13 @@ fn verify_at_destination_flags_size_drift_with_expected_and_actual() {
     // recorded `size_bytes`.
     std::fs::write(dir.path().join(&parts[0].path), b"shorter").unwrap();
 
-    let v = verify_at_destination(dest.as_writer(), "", ValidateDepth::Full).unwrap();
+    let v = verify_at_destination(
+        rivet::targets::WAREHOUSES,
+        dest.as_writer(),
+        "",
+        ValidateDepth::Full,
+    )
+    .unwrap();
     assert!(!v.passed);
     let mismatch = v.failures.iter().find_map(|f| {
         let matched = f;
@@ -1930,7 +1953,13 @@ fn verify_at_destination_flags_stale_success_marker_after_manifest_rewrite() {
     std::fs::write(dir.path().join(MANIFEST_FILENAME), &body).unwrap();
     // Note: _SUCCESS file is NOT updated — it still carries the prior fp.
 
-    let v = verify_at_destination(dest.as_writer(), "", ValidateDepth::Full).unwrap();
+    let v = verify_at_destination(
+        rivet::targets::WAREHOUSES,
+        dest.as_writer(),
+        "",
+        ValidateDepth::Full,
+    )
+    .unwrap();
     assert!(!v.passed);
     assert!(
         v.failures
@@ -1959,7 +1988,13 @@ fn verify_at_destination_tolerates_absent_success_marker_for_failed_run() {
         "writer must skip _SUCCESS for Failed status"
     );
 
-    let v = verify_at_destination(dest_proxy.as_writer(), "", ValidateDepth::Full).unwrap();
+    let v = verify_at_destination(
+        rivet::targets::WAREHOUSES,
+        dest_proxy.as_writer(),
+        "",
+        ValidateDepth::Full,
+    )
+    .unwrap();
     assert!(v.manifest_found);
     assert!(
         !v.success_marker_consistent,
@@ -1986,7 +2021,13 @@ fn verify_at_destination_flags_untracked_object_but_keeps_passed_true() {
     let dest = lay_out_clean_dataset(dir.path(), &parts, payloads);
     std::fs::write(dir.path().join("rogue-leftover.parquet"), b"X").unwrap();
 
-    let v = verify_at_destination(dest.as_writer(), "", ValidateDepth::Full).unwrap();
+    let v = verify_at_destination(
+        rivet::targets::WAREHOUSES,
+        dest.as_writer(),
+        "",
+        ValidateDepth::Full,
+    )
+    .unwrap();
     assert!(
         v.passed,
         "tracked parts and marker pass — surplus is informational"
@@ -2008,7 +2049,13 @@ fn verify_at_destination_serialises_failures_with_kind_tag_for_consumers() {
     let dest = lay_out_clean_dataset(dir.path(), &parts, payloads);
     std::fs::remove_file(dir.path().join(&parts[0].path)).unwrap();
 
-    let v = verify_at_destination(dest.as_writer(), "", ValidateDepth::Full).unwrap();
+    let v = verify_at_destination(
+        rivet::targets::WAREHOUSES,
+        dest.as_writer(),
+        "",
+        ValidateDepth::Full,
+    )
+    .unwrap();
     let json = serde_json::to_value(&v).unwrap();
     let failures = json["failures"].as_array().expect("failures is an array");
     assert!(!failures.is_empty(), "must surface at least one failure");
@@ -2568,7 +2615,7 @@ fn resume_plan_skips_committed_parts_present_at_destination() {
 
     let manifest = build_manifest("e2e_skip", ManifestStatus::Success, parts);
     let listing = dest.as_writer().list_prefix("").unwrap();
-    let plan = build_resume_plan(&manifest, &listing);
+    let plan = build_resume_plan(rivet::targets::WAREHOUSES, &manifest, &listing);
 
     assert_eq!(
         plan.skipped(),
@@ -2593,7 +2640,7 @@ fn resume_plan_rewrites_part_missing_at_destination() {
 
     let manifest = build_manifest("e2e_rewrite", ManifestStatus::Success, parts.clone());
     let listing = dest.as_writer().list_prefix("").unwrap();
-    let plan = build_resume_plan(&manifest, &listing);
+    let plan = build_resume_plan(rivet::targets::WAREHOUSES, &manifest, &listing);
 
     assert_eq!(plan.skipped(), 1);
     assert_eq!(plan.rewrites(), 1);
@@ -2614,7 +2661,7 @@ fn resume_plan_quarantines_part_with_size_drift() {
 
     let manifest = build_manifest("e2e_drift", ManifestStatus::Success, parts.clone());
     let listing = dest.as_writer().list_prefix("").unwrap();
-    let plan = build_resume_plan(&manifest, &listing);
+    let plan = build_resume_plan(rivet::targets::WAREHOUSES, &manifest, &listing);
 
     assert_eq!(plan.quarantines(), 1);
     assert_eq!(
@@ -2635,7 +2682,7 @@ fn resume_plan_quarantines_untracked_object_under_prefix() {
 
     let manifest = build_manifest("e2e_untracked", ManifestStatus::Success, parts);
     let listing = dest.as_writer().list_prefix("").unwrap();
-    let plan = build_resume_plan(&manifest, &listing);
+    let plan = build_resume_plan(rivet::targets::WAREHOUSES, &manifest, &listing);
 
     assert_eq!(plan.untracked.len(), 1);
     assert!(plan.untracked.contains("rogue.parquet"));
@@ -2658,7 +2705,7 @@ fn resume_plan_does_not_quarantine_manifest_or_success_marker() {
     assert!(keys.contains(MANIFEST_FILENAME));
     assert!(keys.contains(SUCCESS_FILENAME));
 
-    let plan = build_resume_plan(&manifest, &listing);
+    let plan = build_resume_plan(rivet::targets::WAREHOUSES, &manifest, &listing);
     assert!(plan.untracked.is_empty());
 }
 

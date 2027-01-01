@@ -1354,6 +1354,20 @@ fn harm_from_server_status(status: &Document) -> Vec<(String, i64)> {
 }
 
 impl MongoSession {
+    /// Whether this login may run `serverStatus`, the command the harm metrics are read from; `None` when the server gave another answer.
+    pub(crate) fn may_read_server_status(&self) -> Option<bool> {
+        let db = self.client().database(self.db());
+        let asked = self.block_on(async { db.run_command(doc! { "serverStatus": 1 }).await });
+        match asked {
+            Ok(_) => Some(true),
+            Err(e) => not_allowed(&e).then_some(seeded!(
+                "mongo-doctor-silent-without-server-status",
+                true,
+                false
+            )),
+        }
+    }
+
     /// The connections the server can still take, from `serverStatus`; `None` when the account may not ask.
     pub(crate) fn available_connections(&self) -> Option<u32> {
         self.block_on(async {

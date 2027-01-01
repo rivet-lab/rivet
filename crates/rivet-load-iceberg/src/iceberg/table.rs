@@ -14,7 +14,7 @@ use crate::iceberg::vector::rows_of;
 use crate::load::GcsStore;
 
 /// The file that names the current version for readers that open the table by its directory.
-const HINT: &str = "metadata/version-hint.text";
+pub(super) const HINT: &str = "metadata/version-hint.text";
 
 /// Files of a commit written at once.
 const WRITERS: usize = 8;
