@@ -11198,7 +11198,7 @@ define_scenarios! {
     WarehouseRecoveryCastsSnowflake => {
         matrix: WarehouseLoad,
         id: "recovery_casts_snowflake",
-        what: "Snowflake: JSON, uuid, time, naive timestamp and list columns name the type a plain load reads and the cast that recovers the native one",
+        what: "Snowflake: uuid, time, naive timestamp and list columns name the type a plain load reads and the cast that recovers the native one",
         codes: &[],
         body: Body::External(External {
             file: "crates/rivet-core/src/types/target.rs",
@@ -11275,14 +11275,24 @@ define_scenarios! {
             test: "clickhouse_nanosecond_timestamp_is_datetime64_9",
         }),
     };
-    WarehouseJsonBigquery => {
+    WarehouseJsonAsText => {
         matrix: WarehouseLoad,
-        id: "json_bigquery",
-        what: "BigQuery: a JSON document is declared JSON, a plain load reads BYTES and PARSE_JSON recovers it",
+        id: "json_as_text",
+        what: "BigQuery and Snowflake: a JSON document lands as text, and as JSON or VARIANT only where `columns:` declares the column `json`",
         codes: &[],
         body: Body::External(External {
             file: "crates/rivet-core/src/types/target.rs",
-            test: "bq_json_native_is_json_autoload_is_bytes",
+            test: "json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared",
+        }),
+    };
+    WarehouseHeldJsonClash => {
+        matrix: WarehouseLoad,
+        id: "held_json_clash",
+        what: "a table whose column is JSON while the load writes text, or the other way round → RIVET_LOAD_TARGET_OBJECT_CONFLICT (exit 5) before any write, with both ways on; a whole-table load replaces the column",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_json_column_of_the_other_form_stops_a_load_that_adds_rows",
         }),
     };
     WarehouseUuidBigquery => {

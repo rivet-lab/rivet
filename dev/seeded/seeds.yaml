@@ -14333,3 +14333,48 @@ seeds:
         cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
+
+  - name: bq-json-column-rounds-numbers
+    class: "a source JSON column is loaded into BigQuery as its JSON type, which holds a number as a 64-bit integer or a double: a long number is rounded in the table, or the load is refused, at no word of the operator"
+    history: "2027-01-01 - owner: the text by default, the warehouse's own type only where `columns:` declares the column `json`; every rivet through 0.35.0 declared JSON"
+    scope: target
+    switch: bq-json-column-rounds-numbers
+    engines:
+      bigquery:
+        cells: ["lib:json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared"]
+      snowflake:
+        na: "its own switch, snowflake-json-column-rounds-numbers, covers it"
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
+
+  - name: snowflake-json-column-rounds-numbers
+    class: "a source JSON column is loaded into Snowflake as VARIANT, which holds a number at 38 digits or as a double: a longer one is rounded in the table, at no word of the operator"
+    history: "2027-01-01 - owner: the text by default, the warehouse's own type only where `columns:` declares the column `json`; every rivet through 0.35.0 declared VARIANT"
+    scope: target
+    switch: snowflake-json-column-rounds-numbers
+    engines:
+      snowflake:
+        cells: ["lib:json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared"]
+      bigquery:
+        na: "its own switch, bq-json-column-rounds-numbers, covers it"
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
+
+  - name: load-mixes-json-and-text
+    class: "a load adds rows to a table whose column is of the warehouse's JSON type while it writes that column as text, or the other way round: the warehouse's own error stops it half way, or one column holds two forms of a document"
+    history: "2027-01-01 - owner, by card: stop the load and name both ways on; built with the move of JSON columns to text, where every table of 0.35.0 and older meets it"
+    scope: target
+    switch: load-mixes-json-and-text
+    engines:
+      bigquery:
+        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+      snowflake:
+        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"

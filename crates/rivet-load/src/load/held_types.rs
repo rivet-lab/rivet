@@ -14,13 +14,10 @@ struct Clashing<'a> {
     clash: TypeClash,
 }
 
-/// The tables whose columns this load adds rows to, or replaces.
+/// The tables this load adds rows to.
 fn tables_written(loader: &dyn TargetLoader, plan: &LoadPlan) -> Vec<String> {
-    let mut names = Vec::new();
-    if plan.mode != LoadMode::Full {
-        names.push(format!("{}__changes", plan.table));
-        names.extend(loader.warehouse().scratch_tables(&plan.table, plan.mode));
-    }
+    let mut names = vec![format!("{}__changes", plan.table)];
+    names.extend(loader.warehouse().scratch_tables(&plan.table, plan.mode));
     names.push(plan.table.clone());
     names
 }
@@ -95,31 +92,21 @@ fn clash_refusal(loader: &dyn TargetLoader, plan: &LoadPlan, found: &Clashing<'_
     )
 }
 
-/// Refuse to add rows to a table that holds a column in a clashing type; a whole-table load replaces the column and says so.
+/// Refuse to add rows to a table that holds a column in a clashing type; a whole-table load replaces the column, so it asks nothing.
 pub(crate) fn refuse_held_clash(
     loader: &dyn TargetLoader,
     plan: &LoadPlan,
     specs: &[TargetColumnSpec],
     renames: &Renames,
 ) -> Result<()> {
-    if seeded!("load-mixes-json-and-text", true, false) {
+    if plan.mode == LoadMode::Full || seeded!("load-mixes-json-and-text", true, false) {
         return Ok(());
     }
-    let Some(found) = before_write(first_clash(loader, plan, specs, renames))? else {
-        return Ok(());
-    };
-    if plan.mode == LoadMode::Full {
-        eprintln!(
-            "  note: column `{}` of `{}` was {} and becomes {} with this load",
-            found.spec.column_name,
-            loader.fqtn(&plan.table),
-            found.held.held,
-            found.spec.target_type
-        );
-        return Ok(());
+    match before_write(first_clash(loader, plan, specs, renames))? {
+        Some(found) => Err(refused(
+            crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+            clash_refusal(loader, plan, &found),
+        )),
+        None => Ok(()),
     }
-    Err(refused(
-        crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
-        clash_refusal(loader, plan, &found),
-    ))
 }
