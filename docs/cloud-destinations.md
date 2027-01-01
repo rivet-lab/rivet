@@ -297,6 +297,11 @@ next resume and the orphan eventually gets moved.
   never runs again, and a killed `rivet load` or `rivet compact`, have no next
   run to clean up after them, and MinIO lists such uploads only by their exact
   name.
+  The rule is also how to remove old uploads, such as those of earlier
+  releases that no run takes: it covers uploads begun before it was set, and
+  their age counts from the day they began. On S3,
+  `aws s3api list-multipart-uploads --bucket <bucket> --prefix <prefix>` shows
+  them first.
 - **Azure SAS expiry** — SAS tokens are short-lived by design.  Rivet
   reads the env var once at process start; a long-running export whose
   token expires mid-flight will fail at the next write.  Pair short SAS
