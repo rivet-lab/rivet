@@ -5,6 +5,14 @@ use crate::state::StateConn;
 use crate::state::StateStore;
 use crate::state::run_status_store::{RunScope, RunTable};
 
+/// What a run read: the key it started after, its last key and the shape of its rows.
+#[derive(Debug, Default)]
+pub struct ReadRange<'a> {
+    pub low: Option<&'a str>,
+    pub high: Option<&'a str>,
+    pub schema_fingerprint: Option<&'a str>,
+}
+
 /// One row from `export_metrics`.
 #[derive(Debug)]
 pub struct ExportMetric {
@@ -130,6 +138,23 @@ impl Metrics<'_> {
             ],
         )?;
         self.store.db.execute(upd, &[run_id.into(), now.into()])?;
+        Ok(())
+    }
+
+    /// Keep the range run `run_id` read on its row, before the run is closed: a process that dies ahead of its final metrics leaves no other record of it. A range stored already stays.
+    pub fn keep_range(&self, run_id: &str, range: &ReadRange<'_>) -> Result<()> {
+        self.store.db.execute(
+            "UPDATE export_metrics SET cursor_min = ?2, cursor_max = ?3, \
+             schema_fingerprint = COALESCE(?4, schema_fingerprint) \
+             WHERE status <> 'success' AND cursor_max IS NULL \
+             AND id = (SELECT MAX(id) FROM export_metrics WHERE run_id = ?1)",
+            &[
+                run_id.into(),
+                range.low.into(),
+                range.high.into(),
+                range.schema_fingerprint.into(),
+            ],
+        )?;
         Ok(())
     }
 

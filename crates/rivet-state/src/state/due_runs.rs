@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::error::Result;
 use crate::state::run_status_store::{is_at, own_runs};
-use crate::state::{FileRecord, RunScope, Runs};
+use crate::state::{FileRecord, RunScope, StateStore};
 
 /// A delivered run whose files have to be at the destination, told from the state alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub struct DueRun {
 /// One recorded run with what decides whether it is due.
 struct Recorded {
     run: DueRun,
+    /// Whether its metrics tell how far it read; a run that died before they were stored may leave them without a range.
+    ranged: bool,
     loaded: bool,
     page_highs: Vec<String>,
 }
@@ -41,6 +43,8 @@ enum Start {
     OwnPage,
     /// Where the stream stood: the change runs before it are due beside it.
     Stream,
+    /// At a key its record does not tell: the run before it ended there.
+    Unknown,
 }
 
 /// A table of a change stream taken whole; the changes drained before it are in it.
@@ -90,8 +94,30 @@ impl Recorded {
                     false => Start::Past(low.clone()),
                 }
             }
+            None if paged && !self.ranged && !self.run.files.iter().any(first) => Start::Unknown,
             Some(_) | None => Start::FirstKey,
         }
+    }
+
+    /// Whether the run was closed at the key it started after: what it delivered failed its checks and the next run read those rows again.
+    fn read_again(&self) -> bool {
+        matches!(self.start(), Start::Past(low) if self.run.cursor_high.as_ref() == Some(&low))
+    }
+
+    /// Set the key the run read past to `high`, where the run before it ended; with no such key its rows are not told.
+    fn reads_past(&mut self, high: Option<String>) {
+        if high.is_none() {
+            self.run.strategy = None;
+        }
+        self.run.cursor_low = high;
+    }
+
+    /// Take `low`, where the next run started, as the end of this one if its record tells none; whether the two meet.
+    fn ends_at(&mut self, low: &str) -> bool {
+        if self.start() == Start::Unknown {
+            self.run.cursor_high = Some(low.to_string());
+        }
+        self.run.cursor_high.as_deref() == Some(low)
     }
 }
 
@@ -100,13 +126,12 @@ fn standing(newest_first: Vec<Recorded>) -> Vec<Recorded> {
     let mut chain: Vec<Recorded> = Vec::new();
     let mut next = None;
     for mut recorded in newest_first {
-        let high = recorded.run.cursor_high.clone();
         match &next {
             Some(Start::FirstKey) => break,
-            Some(Start::Past(low)) if high.as_ref() != Some(low) => break,
-            Some(Start::OwnPage) => {
+            Some(Start::Past(low)) if !recorded.ends_at(low) => break,
+            Some(Start::OwnPage | Start::Unknown) => {
                 if let Some(later) = chain.last_mut() {
-                    later.run.cursor_low.clone_from(&high);
+                    later.reads_past(recorded.run.cursor_high.clone());
                 }
             }
             Some(Start::Past(_) | Start::Stream) | None => {}
@@ -133,13 +158,19 @@ impl DueRun {
     }
 }
 
-impl Runs<'_> {
-    /// The runs of `scope` whose parts have to be at the destination still, oldest first, wherever each delivered: not those `rivet load` recorded as loaded, nor those a later read from the first key or a later baseline superseded.
-    pub fn due_runs(&self, scope: RunScope<'_>) -> Result<Vec<DueRun>> {
-        let baselines = self.baselines_of(scope)?;
-        let due: Vec<DueRun> = standing(self.delivered(scope)?)
+/// What the runs of one export on one source delivered.
+pub struct History<'a> {
+    pub(super) store: &'a StateStore,
+    pub(super) scope: RunScope<'a>,
+}
+
+impl History<'_> {
+    /// The runs whose parts have to be at the destination still, oldest first, wherever each delivered: not those `rivet load` recorded as loaded, nor those a later read from the first key or a later baseline superseded.
+    pub fn due_runs(&self) -> Result<Vec<DueRun>> {
+        let baselines = self.baselines()?;
+        let due: Vec<DueRun> = standing(self.delivered()?)
             .into_iter()
-            .filter(|r| !r.loaded)
+            .filter(|r| !r.loaded && !r.read_again())
             .filter_map(|mut r| {
                 if r.start() == Start::Stream {
                     drop_rebased(&mut r.run, &baselines);
@@ -156,12 +187,12 @@ impl Runs<'_> {
         ))
     }
 
-    /// The baselines of the change stream `scope` names.
-    fn baselines_of(&self, scope: RunScope<'_>) -> Result<Vec<Baseline>> {
+    /// The baselines of the change stream.
+    fn baselines(&self) -> Result<Vec<Baseline>> {
         self.store.db.query(
             "SELECT s.table_name, s.completed_at, r.prefix FROM cdc_snapshot s \
              LEFT JOIN run_status r ON r.run_id = s.run_id WHERE s.export_name = ?1",
-            &[scope.export.into()],
+            &[self.scope.export.into()],
             |r| Baseline {
                 table: r.text(0),
                 completed_at: r.text(1),
@@ -170,16 +201,17 @@ impl Runs<'_> {
         )
     }
 
-    /// Every successful run of `scope` that logged a part, newest first.
-    fn delivered(&self, scope: RunScope<'_>) -> Result<Vec<Recorded>> {
+    /// Every successful run that logged a part, newest first.
+    fn delivered(&self) -> Result<Vec<Recorded>> {
         let own = own_runs();
         let of_run = |column: &str| {
             format!(
                 "(SELECT m.{column} FROM export_metrics m WHERE m.run_id = run_status.run_id \
-                 AND m.status = 'success' ORDER BY m.id DESC LIMIT 1)"
+                 ORDER BY CASE WHEN m.status = 'success' THEN 0 WHEN m.cursor_max IS NOT NULL \
+                 THEN 1 ELSE 2 END, m.id DESC LIMIT 1)"
             )
         };
-        let params = [scope.export.into(), scope.source.into()];
+        let params = [self.scope.export.into(), self.scope.source.into()];
         let mut files: HashMap<String, (Vec<FileRecord>, Vec<String>)> = HashMap::new();
         for (file, high) in self.store.parts().files_of_runs(
             &format!("SELECT run_id FROM run_status WHERE {own} AND status = 'success'"),
@@ -193,12 +225,13 @@ impl Runs<'_> {
             &format!(
                 "SELECT run_id, started_at, finished_at, prefix, \
                  CAST((SELECT COUNT(*) FROM loaded_source_run l \
-                       WHERE l.source_run_id = run_status.run_id) AS BIGINT), {}, {}, {}, {} \
+                       WHERE l.source_run_id = run_status.run_id) AS BIGINT), {}, {}, {}, {}, {} \
                  FROM run_status WHERE {own} AND status = 'success' ORDER BY started_at DESC",
                 of_run("mode"),
                 of_run("cursor_min"),
                 of_run("cursor_max"),
                 of_run("schema_fingerprint"),
+                of_run("status"),
             ),
             &params,
             |r| Recorded {
@@ -213,6 +246,7 @@ impl Runs<'_> {
                     schema_fingerprint: r.opt_text(8),
                     files: Vec::new(),
                 },
+                ranged: r.opt_text(7).is_some() || r.opt_text(9).as_deref() == Some("success"),
                 loaded: r.i64(4) > 0,
                 page_highs: Vec::new(),
             },
@@ -231,7 +265,7 @@ impl Runs<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::{DueRun, FilePart, MetricRow, RunScope, StateStore};
+    use crate::state::{DueRun, DurablePart, FilePart, MetricRow, ReadRange, RunScope, StateStore};
 
     const SOURCE: &str = "postgres://h:5432/db";
     const URI: &str = "file:///out";
@@ -283,10 +317,42 @@ mod tests {
             .unwrap();
     }
 
+    /// Record incremental run `n` as successful and killed before its metrics, with the `range` its end stored.
+    fn died(s: &StateStore, n: u8, range: Option<(&str, &str)>) {
+        let (run, at) = (format!("r{n}"), format!("2027-01-0{n}T00:00:00Z"));
+        s.runs().begin_run(&run, "orders", URI, &at).unwrap();
+        s.runs().record_run_source(&run, SOURCE).unwrap();
+        s.parts()
+            .record_durable_part(DurablePart {
+                run_id: &run,
+                export_name: "orders",
+                file_name: "a.parquet",
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                mode: "incremental",
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
+        if let Some((low, high)) = range {
+            let range = ReadRange {
+                low: Some(low),
+                high: Some(high),
+                schema_fingerprint: None,
+            };
+            s.metrics().keep_range(&run, &range).unwrap();
+        }
+        s.runs().finish_run(&run, "success", &at).unwrap();
+        s.runs().interrupt_dead_runs("orders", SOURCE, &at).unwrap();
+    }
+
     /// The due runs of `s` at `URI` with the key each read past.
     fn due(s: &StateStore) -> Vec<(String, Option<String>)> {
-        s.runs()
-            .due_runs(RunScope::new("orders", SOURCE))
+        s.history(RunScope::new("orders", SOURCE))
+            .due_runs()
             .unwrap()
             .into_iter()
             .map(|d| (d.run_id, d.cursor_low))
@@ -327,11 +393,58 @@ mod tests {
         record(&s, &inc(6, Some("12"), "20"));
         let want = named(&[("r3", None), ("r4", Some("9")), ("r6", Some("12"))]);
         assert_eq!(due(&s), want);
-        let one = s.runs().due_runs(RunScope::new("orders", SOURCE)).unwrap();
+        let one = s
+            .history(RunScope::new("orders", SOURCE))
+            .due_runs()
+            .unwrap();
         let places = ["file:///out/", "file:///", "file:///ou", "file:///out/a"];
         let at = |d: &DueRun| places.map(|uri| (d.is_at(uri), d.is_within(uri)));
         let (here, above, neither) = ((true, true), (false, true), (false, false));
         assert_eq!(one.first().map(at), Some([here, above, neither, neither]));
+    }
+
+    /// A run that died between its end and its metrics keeps its range, and one an earlier release left without a range takes the keys of its neighbours.
+    #[test]
+    fn a_run_that_died_before_its_metrics_hides_no_run_before_it() {
+        let wanted = named(&[("r1", None), ("r2", Some("5")), ("r3", Some("9"))]);
+        for told in [true, false] {
+            let s = StateStore::open_in_memory().unwrap();
+            record(&s, &inc(1, None, "5"));
+            died(&s, 2, told.then_some(("5", "9")));
+            record(&s, &inc(3, Some("9"), "12"));
+            assert_eq!(due(&s), wanted, "range stored: {told}");
+            let runs = s
+                .history(RunScope::new("orders", SOURCE))
+                .due_runs()
+                .unwrap();
+            let high = runs.get(1).and_then(|r| r.cursor_high.as_deref());
+            assert_eq!(high, Some("9"), "range stored: {told}");
+        }
+    }
+
+    /// A run closed at the key it started after is not due, and the runs before it still are.
+    #[test]
+    fn a_run_whose_rows_the_next_one_read_again_is_not_due() {
+        let s = StateStore::open_in_memory().unwrap();
+        record(&s, &inc(1, None, "5"));
+        died(&s, 2, Some(("5", "5")));
+        record(&s, &inc(3, Some("5"), "12"));
+        assert_eq!(due(&s), named(&[("r1", None), ("r3", Some("5"))]));
+    }
+
+    /// Of two neighbours without a range the later one's rows are not told.
+    #[test]
+    fn two_runs_without_a_range_do_not_read_from_the_first_key() {
+        let s = StateStore::open_in_memory().unwrap();
+        record(&s, &inc(1, None, "5"));
+        died(&s, 2, None);
+        died(&s, 3, None);
+        let runs = s
+            .history(RunScope::new("orders", SOURCE))
+            .due_runs()
+            .unwrap();
+        let told: Vec<_> = runs.iter().map(|r| r.strategy.as_deref()).collect();
+        assert_eq!(told, [Some("incremental"), Some("incremental"), None]);
     }
 
     /// A break in the cursor chain and a full read each end the walk.
@@ -397,7 +510,10 @@ mod tests {
             record(&s, &cdc);
         }
         let files = |s: &StateStore| -> Vec<String> {
-            let due = s.runs().due_runs(RunScope::new("orders", SOURCE)).unwrap();
+            let due = s
+                .history(RunScope::new("orders", SOURCE))
+                .due_runs()
+                .unwrap();
             due.iter()
                 .flat_map(|d| {
                     d.files

@@ -7964,7 +7964,30 @@ fn resume_delivers_a_gone_part_after_a_killed_run(rig: Rig, grow: impl FnOnce(),
     delivers_again(&rig, &part);
 }
 
+/// A later run killed once its cursor is stored hides no run before it: the gone part of the first run is read again.
+fn resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig: Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the first run's part");
+    grow();
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "after_cursor_commit")]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the later run dies once its cursor is stored: {}",
+        text(&killed)
+    );
+    delivers_again(&rig, &part);
+}
+
 fn resume_killed_sql(engine: SqlEngine) {
+    let (table, _guard) = range_table(engine, "oc_vkilledend", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig, || {
+        insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+    });
     let (table, _guard) = range_table(engine, "oc_vkilled", ROWS);
     let rig = engine
         .rig(&table)
@@ -7978,6 +8001,12 @@ fn resume_killed_sql(engine: SqlEngine) {
 }
 
 fn resume_killed_mongo() {
+    let (url, m, _guard) = mongo_db("oc_vkilledend", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig, || m.append_objectid("t", 5));
     let (url, m, _guard) = mongo_db("oc_vkilled", 1);
     m.seed_objectid("t", ROWS);
     let rig = Rig::mongo_batch("t")

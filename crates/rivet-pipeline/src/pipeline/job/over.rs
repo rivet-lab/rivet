@@ -9,7 +9,7 @@ use crate::pipeline::single::commit_incremental_cursor;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{finalize, manifest_writer::Delivery};
 use crate::plan::{ExtractionStrategy, KeysetPlan, ResolvedRunPlan};
-use crate::state::{ProgressClaim, StateStore};
+use crate::state::{ProgressClaim, ReadRange, StateStore};
 
 /// Where a run that had delivered ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -105,6 +105,8 @@ pub(super) fn close_a_delivered_run(
     let mut summary = RunSummary::new(&own);
     summary.run_id.clone_from(&run);
     summary.cursor_high = ended.high;
+    summary.cursor_low = state.cursors().get(export, &source)?.last_cursor_value;
+    let stored_already = summary.cursor_low.is_some() && summary.cursor_low == summary.cursor_high;
     if ended.published && !passes_validation(&own, &mut summary) {
         log::warn!(
             "export '{export}': interrupted run {run} had published its manifest and does not pass \
@@ -122,6 +124,16 @@ pub(super) fn close_a_delivered_run(
     }
     commit_incremental_cursor(state, plan, &summary)?;
     let now = chrono::Utc::now().to_rfc3339();
+    let low = summary.cursor_low.as_deref();
+    let range = match stored_already {
+        true => ReadRange::default(),
+        false => ReadRange {
+            low,
+            high: summary.cursor_high.as_deref().or(low),
+            schema_fingerprint: None,
+        },
+    };
+    state.metrics().keep_range(&run, &range)?;
     state.runs().finish_run(&run, "success", &now)?;
     state.keyset_ranges().clear_keyset_ranges(export, &source)?;
     state.cursors().clear_resume_run_id(export, &source)
@@ -350,6 +362,43 @@ mod tests {
             (None, "success".into(), None),
             "a run whose part is gone does not pass `--validate`: its rows are read again"
         );
+    }
+
+    /// A closed run keeps the key it started after and its last one, as far as the stored key still tells them.
+    #[test]
+    fn a_closed_run_keeps_the_range_it_read() {
+        let range = |stored: Option<&str>, validate: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = plan_into(dir.path());
+            plan.validate = validate;
+            publish(dir.path(), "manifest.json", "r1", Some("7"), true);
+            let st = anchored_state(&plan);
+            if let Some(key) = stored {
+                let at = plan.progress_key();
+                st.cursors().update_with_column(&at, key).unwrap();
+            }
+            st.runs()
+                .begin_run("r1", "orders", "file:///x", "2026-03-05T09:00:00+00:00")
+                .unwrap();
+            let source = plan.source.state_key();
+            st.runs().record_run_source("r1", &source).unwrap();
+            st.metrics()
+                .project_running_aggregate("r1", "orders", "keyset", "parquet")
+                .unwrap();
+            close_a_delivered_run(&st, &plan, "orders", &claimed(&st, &plan)).unwrap();
+            let scope = crate::state::RunScope::new("orders", &source);
+            let due = st.history(scope).due_runs().unwrap().pop();
+            due.map(|run| [run.cursor_low, run.cursor_high])
+        };
+        let of = |low: Option<&str>, high: Option<&str>| {
+            Some([low, high].map(|v| v.map(str::to_string)))
+        };
+        assert_eq!(range(Some("4"), false), of(Some("4"), Some("7")));
+        assert_eq!(range(None, false), of(None, Some("7")));
+        let told = "its own last key was stored: where it started is not told";
+        assert_eq!(range(Some("7"), false), of(None, None), "{told}");
+        let again = "its rows are read again";
+        assert_eq!(range(Some("4"), true), None, "{again}");
     }
 
     /// A published run whose copy the store refuses stops the next run, which would replace the only record of it.

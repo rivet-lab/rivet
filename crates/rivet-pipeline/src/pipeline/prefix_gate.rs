@@ -178,7 +178,7 @@ fn due_here(
     uri: &str,
     newest: Option<&str>,
 ) -> Result<Option<Vec<DueRun>>> {
-    let mut due = state.runs().due_runs(scope)?;
+    let mut due = state.history(scope).due_runs()?;
     due.retain(|run| run.is_at(uri));
     let told = newest.is_none_or(|n| due.iter().any(|d| d.run_id == n));
     Ok(told.then_some(due))
@@ -665,7 +665,10 @@ mod tests {
             let to = dir.path().join(run_unique_manifest_name(run));
             std::fs::write(to, serde_json::to_vec(&m).unwrap()).unwrap();
             std::fs::write(dir.path().join(file), "x").unwrap();
-            let due = state.runs().due_runs(RunScope::new("orders", "s")).unwrap();
+            let due = state
+                .history(RunScope::new("orders", "s"))
+                .due_runs()
+                .unwrap();
             due.into_iter().find(|d| d.run_id == run).unwrap()
         };
         let due = [
