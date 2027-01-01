@@ -1,4 +1,7 @@
-"""Scenario matrices, their wrapper cells and their per-engine live cells, generated from the registry in tests/scenarios/src/attr.rs (design rule 18)."""
+"""Scenario matrices, their wrapper cells and their per-engine live cells, generated from the registry in tests/scenarios/src/attr.rs (design rule 18).
+
+    python3 -m dev.pytools.scenario_matrix (--write | --self-test)
+"""
 
 from __future__ import annotations
 
@@ -511,4 +514,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     sys.exit(main(sys.argv[1:]))

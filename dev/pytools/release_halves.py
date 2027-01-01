@@ -548,4 +548,7 @@ def self_test() -> int:
 
 
 if __name__ == "__main__":
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     sys.exit(self_test() if sys.argv[1:] == ["--self-test"] else 2)

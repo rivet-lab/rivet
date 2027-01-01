@@ -49,7 +49,8 @@ OUT = ROOT / "packaging" / "homebrew" / "rivet.rb"
 PROG = "dev/pytools/homebrew_formula.py"
 USAGE = (
     f"Usage: {PROG} [--tag vX.Y.Z] [--sums-file PATH]\n"
-    "  --sums-file   use local SHA256SUMS.txt (skips download; use with --tag in CI)"
+    "  --sums-file   use local SHA256SUMS.txt (skips download; use with --tag in CI)\n"
+    f"       {PROG} --self-test"
 )
 
 # Order is load-bearing: the formula's macOS-arm / macOS-intel / linux-arm /
@@ -397,4 +398,5 @@ def main_cli(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    shell.usage(USAGE)
     shell.main(lambda: main_cli())

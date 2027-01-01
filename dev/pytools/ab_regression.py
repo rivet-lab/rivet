@@ -2,6 +2,7 @@
 """Differential A/B: does the new binary still behave like the released one?
 
     python3 -m dev.pytools.ab_regression <old-binary> <new-binary>
+    python3 -m dev.pytools.ab_regression --self-test
 
 The governor A/B stand grades ONE mechanism and asks "is the fix in?". This asks the
 complementary question the fix rounds cannot answer about themselves — "did we
@@ -777,4 +778,8 @@ def compare(old: Path, new: Path) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     shell_main(main)

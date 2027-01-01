@@ -1,4 +1,10 @@
-"""The seed of each stand entry graded by the bytes the server holds: the rows each table must hold, derived from the seed files, read back from the server (ADR-0043 H7)."""
+"""The seed of each stand entry graded by the bytes the server holds: the rows each table must hold, derived from the seed files, read back from the server (ADR-0043 H7).
+
+    python3 -m dev.pytools.stand_seed [--check | --tables | --self-test]
+    python3 -m dev.pytools.stand_seed --load-absent [SERVICE...]
+    python3 -m dev.pytools.stand_seed (--read-back SERVICE... | --read-back-seeded | --outside-the-seed)
+    python3 -m dev.pytools.stand_seed (--expect | --url) SERVICE
+"""
 
 from __future__ import annotations
 
@@ -1597,4 +1603,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     sys.exit(main(sys.argv[1:]))

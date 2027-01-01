@@ -232,11 +232,9 @@ def expect_message(
             print(f"           line: {hits[0]}", file=sys.stderr)
             return False
         return True
-    if op.startswith("="):
+    if op[:1] == "=" and op[1:].isdigit():
         want = op[1:]
         got = sum(1 for ln in lines if expected in ln)
-        # String comparison, as in bash: `=1` matches "1", `=01` never can, and a
-        # non-numeric `=abc` always fails rather than erroring.
         if str(got) != want:
             print(
                 f"COUNT      {what}: expected {want} occurrences, got {got}: {expected}",

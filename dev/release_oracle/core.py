@@ -860,6 +860,7 @@ def run(
             input=stdin,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
             env=full_env,
             cwd=str(cwd) if cwd else None,

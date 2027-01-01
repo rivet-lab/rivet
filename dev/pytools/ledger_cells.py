@@ -1,4 +1,7 @@
-"""The cells of a coverage ledger row (docs/*-matrix.yaml): one per column of the ledger's axis, or the one cell of a row that varies over nothing."""
+"""The cells of a coverage ledger row (docs/*-matrix.yaml): one per column of the ledger's axis, or the one cell of a row that varies over nothing.
+
+    python3 -m dev.pytools.ledger_cells --self-test
+"""
 
 from __future__ import annotations
 
@@ -98,6 +101,9 @@ def self_test() -> None:
 
 
 if __name__ == "__main__":
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     if sys.argv[1:] == ["--self-test"]:
         self_test()
         print("ledger_cells self-test: ok")
