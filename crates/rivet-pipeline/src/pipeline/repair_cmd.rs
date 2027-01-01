@@ -666,12 +666,13 @@ fn emit_plan(plan: &RepairPlan, format: &RepairOutputFormat) -> Result<()> {
         RepairOutputFormat::Pretty => print!("{}", plan_text(plan)),
         RepairOutputFormat::Json(None) => println!("{}", plan.to_json_pretty()?),
         RepairOutputFormat::Json(Some(path)) => {
-            std::fs::write(path, plan.to_json_pretty()?).map_err(|e| {
-                crate::error::coded(
-                    crate::error::codes::CLI_OUTPUT_UNWRITABLE,
-                    format!("cannot write repair plan '{}': {}", path, e),
-                )
-            })?;
+            crate::private_file::write(std::path::Path::new(path), plan.to_json_pretty()?)
+                .map_err(|e| {
+                    crate::error::coded(
+                        crate::error::codes::CLI_OUTPUT_UNWRITABLE,
+                        format!("cannot write repair plan '{}': {}", path, e),
+                    )
+                })?;
             println!("Repair plan written to: {}", path);
         }
     }
@@ -683,12 +684,13 @@ fn emit_report(report: &RepairReport, format: &RepairOutputFormat) -> Result<()>
         RepairOutputFormat::Pretty => print_report_pretty(report),
         RepairOutputFormat::Json(None) => println!("{}", report.to_json_pretty()?),
         RepairOutputFormat::Json(Some(path)) => {
-            std::fs::write(path, report.to_json_pretty()?).map_err(|e| {
-                crate::error::coded(
-                    crate::error::codes::CLI_OUTPUT_UNWRITABLE,
-                    format!("cannot write repair report '{}': {}", path, e),
-                )
-            })?;
+            crate::private_file::write(std::path::Path::new(path), report.to_json_pretty()?)
+                .map_err(|e| {
+                    crate::error::coded(
+                        crate::error::codes::CLI_OUTPUT_UNWRITABLE,
+                        format!("cannot write repair report '{}': {}", path, e),
+                    )
+                })?;
             println!("Repair report written to: {}", path);
         }
     }

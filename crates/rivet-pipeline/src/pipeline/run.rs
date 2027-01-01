@@ -260,7 +260,7 @@ fn emit_child_stderr(dump: &str, dir: &Path) {
         chrono::Utc::now().format("%Y%m%dT%H%M%S")
     );
     let path = dir.join(name);
-    match std::fs::write(&path, dump) {
+    match crate::private_file::write(&path, dump) {
         Ok(()) => eprintln!(
             "\n  child stderr (full per-export logs) → {}",
             path.display()

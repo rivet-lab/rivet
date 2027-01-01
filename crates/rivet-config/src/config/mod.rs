@@ -280,6 +280,9 @@ impl Config {
         let mut config =
             Self::from_yaml(&resolved).map_err(|e| e.context(format!("config file '{}'", path)))?;
         config.record_queries_as_written(&contents);
+        if let Ok(doc) = serde_yaml_ng::from_str(&resolved) {
+            resolve::note_credential_vars(&doc, &contents);
+        }
         if seeded!("relative-destination-path-follows-the-cwd", false, true) {
             destination::anchor_paths(&mut config.exports, path, std::env::current_dir().ok())?;
         }
@@ -1230,19 +1233,6 @@ fn warn_about_settings(config: &Config) {
     }
 }
 
-/// True when `host` names the local machine.
-fn is_loopback_host(host: &str) -> bool {
-    if host == "localhost" {
-        return true;
-    }
-    let h = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    h.parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
-}
-
 /// The longest export or table name: a part file name adds a timestamp and extension and stays under the 255-byte file name limit.
 const MAX_NAME_BYTES: usize = 200;
 
@@ -1947,7 +1937,7 @@ exports:
 #[cfg(test)]
 mod sec_config_validation_regression {
     //! Regression edge-cases that pin the *compat boundaries* of the config-validation security fixes.
-    use crate::config::{Config, is_filename_safe_name, is_loopback_host, url};
+    use crate::config::{Config, is_filename_safe_name};
 
     /// A full, otherwise-valid config whose single export's `destination:` block is whatever the caller passes verbatim.
     fn yaml_with_destination(dest_block: &str) -> String {
@@ -1960,7 +1950,7 @@ mod sec_config_validation_regression {
 
     #[test]
     fn request_host_parses_forms() {
-        let host = |url: &str| url::request_host(url);
+        let host = |url: &str| crate::egress::request_host(url);
         assert_eq!(
             host("https://attacker.example.com").as_deref(),
             Some("attacker.example.com")
@@ -1980,6 +1970,7 @@ mod sec_config_validation_regression {
 
     #[test]
     fn loopback_host_classification() {
+        use crate::egress::is_loopback_host;
         for h in ["127.0.0.1", "127.0.0.53", "localhost", "::1"] {
             assert!(is_loopback_host(h), "{h} must be loopback");
         }
