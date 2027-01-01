@@ -510,7 +510,7 @@ fn an_older_state_put_back_stops_the_load(served: Option<Served>) {
     s.a_new_round_is_refused_and_walked_out(&db);
 }
 
-/// Two runs not loaded yet do not record where they began, as rivet 0.34 wrote them: without the first run's files the second is refused, and with them both are loaded, then the next round too. Fix cell of #2215.
+/// Two runs not loaded yet do not record where they began, as rivet 0.34 wrote them: without the first run's files the second is refused, and with them both are loaded, then the next round too.
 fn unrecorded_starts_are_told_apart(served: Option<Served>) {
     let Some(mut s) = served else { return };
     s.export_a_round();
@@ -742,7 +742,7 @@ fn an_incremental_load_after_an_older_state(kind: SourceType) {
     an_older_state_put_back_stops_the_load(Served::incremental_export::<()>(kind));
 }
 
-/// A `keyset_incremental` export whose state was put back from an older copy, then ones whose runs do not record where they began.
+/// A `keyset_incremental` export whose state was put back from an older copy, then ones whose runs do not record where they began. Fix cell of #2217.
 fn a_keyset_incremental_load_after_an_older_state(kind: SourceType) {
     an_older_state_put_back_stops_the_load(Served::keyset_export(kind, "parallel: 1"));
     for workers in ["parallel: 1", "parallel: 3"] {
@@ -750,6 +750,7 @@ fn a_keyset_incremental_load_after_an_older_state(kind: SourceType) {
     }
 }
 
+/// A MongoDB `resume: true` export after an older state, then one whose runs do not record where they began. Fix cell of #2217.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_load_after_an_older_state() {

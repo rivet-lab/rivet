@@ -109,7 +109,7 @@ fn a_lost_later_row_is_loaded_again(served: Option<Served>) {
     assert_eq!(parts_staged(&s), 0, "a recorded load removes its files");
 }
 
-/// The first load ever comes while a run of the export is between its manifest and its end, over `rounds` rounds of rows: it exits 0, and the next round loads too. Fix cell of #2215.
+/// The first load ever comes while a run of the export is between its manifest and its end, over `rounds` rounds of rows: it exits 0, and the next round loads too.
 fn a_first_load_beside_an_ending_run(served: Option<Served>, rounds: usize) {
     let Some(mut s) = served else { return };
     match rounds {
@@ -131,7 +131,7 @@ fn a_first_load_beside_an_ending_run(served: Option<Served>, rounds: usize) {
     assert_eq!(s.served_by(&db), s.source_keys(), "the next load");
 }
 
-/// A lost first ledger row of a full export, and a first load that can record no run because the only one it reads has not ended.
+/// A lost first ledger row of a full export, and a first load that can record no run because the only one it reads has not ended. Fix cell of #2217.
 fn a_full_load_whose_first_ledger_row_was_lost(kind: SourceType) {
     a_first_load_beside_an_ending_run(full_export(kind), 0);
     a_first_load_beside_an_ending_run(full_export(kind), 1);
