@@ -182,8 +182,8 @@ pub(super) fn locator_key(sql: &str, key: &[&str]) -> Option<Vec<String>> {
     let mut values = vec![None; key.len()];
     rest.conditions(|name, value| {
         let named = key.iter().zip(&mut values).find(|(k, _)| **k == name);
-        if let Some((_, slot)) = named {
-            *slot = value.ok().flatten();
+        if let (Some((_, slot)), Ok(value)) = (named, value) {
+            *slot = value;
         }
     })?;
     rest.eat("for update")?;
@@ -304,7 +304,6 @@ mod tests {
         )
     }
 
-    /// The literals below are LogMiner's own of 26ai and 21c under the session settings of the stream.
     /// The block LogMiner prints to open the large value of the row `of` names.
     fn block(of: &str) -> String {
         format!(
@@ -332,8 +331,11 @@ mod tests {
         }
         let goes_on = block(of).replace("for update;", "for update; x");
         assert_eq!(locator_key(&goes_on, &["ID"]), None);
+        let half = block(r#""ID" = UNISTR('\D83D')"#);
+        assert_eq!(locator_key(&half, &["ID"]), None);
     }
 
+    /// The literals below are LogMiner's own of 26ai and 21c under the session settings of the stream.
     #[test]
     fn every_literal_logminer_prints_is_read_as_its_value() {
         for (literal, value) in [

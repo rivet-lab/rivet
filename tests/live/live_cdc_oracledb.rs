@@ -1858,8 +1858,10 @@ fn oracle_cdc_a_change_the_log_does_not_name_costs_no_read_of_the_whole_table() 
             "UPDATE {t} SET x = {value}, v = 2 WHERE id = 3001"
         ));
         ora_exec(&gone(3001));
-        let changes = changes_and_assert_complete(&s.rig, 1704, "each row by each transaction");
-        assert_eq!(changes.len(), 1704, "{key} {kind} {wide}");
+        ora_exec(&insert_into(&t, "id, v, x", "3005, 1, NULL"));
+        ora_exec(&format!("UPDATE {t} SET x = NULL WHERE id = 3005"));
+        let changes = changes_and_assert_complete(&s.rig, 1706, "each row by each transaction");
+        assert_eq!(changes.len(), 1706, "{key} {kind} {wide}");
         assert_eq!(whole_reads_of(&t), reads, "{key} {kind} {wide}");
     }
 }

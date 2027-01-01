@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::source::cdc::ChangeOp;
 use crate::source::oracle::Ora;
 use crate::source::oracle::cdc::MINED_ROWS;
-use crate::source::oracle::cdc::history::{Version, as_bind, list_of};
+use crate::source::oracle::cdc::history::{Version, WHOLE_BLOCK, as_bind, list_of};
 use crate::source::oracle::cdc::logs::{Records, prove_not_reused, register_logs};
 use crate::source::oracle::cdc::position::{OraIdentity, Scns};
 use crate::source::oracle::cdc::root::{end_mining, enter_the_root};
@@ -55,6 +55,11 @@ impl Place {
         self.rowid.starts_with(&self.block)
     }
 
+    /// Whether the ROWID printed is that of a change without a new value: the segment and no row.
+    pub(super) fn names_the_segment_alone(&self) -> bool {
+        names_the_segment_alone(&self.rowid)
+    }
+
     /// Whether a row that stood at this place has to have a version among `held`, and has none.
     pub(super) fn is_lost(&self, t: &Captured, held: &BTreeSet<String>) -> bool {
         self.is_exact()
@@ -93,9 +98,24 @@ pub(super) struct Record {
     pub(super) operation: String,
     /// The number of the segment it changed.
     pub(super) object: String,
+    /// The row it changed by [`row_or_block`].
     pub(super) rowid: String,
     /// Whether LogMiner files it under the table.
     pub(super) filed: bool,
+}
+
+/// Whether `rowid` holds the number of a segment and no row.
+fn names_the_segment_alone(rowid: &str) -> bool {
+    let segment = rowid.get(..6);
+    segment.is_some_and(|s| s.bytes().any(|b| b != b'A')) && !names_a_row(rowid)
+}
+
+/// The ROWID printed when it names a row, or the whole of `block` when it names only the segment, as the log prints it beside the block of a changed row.
+fn row_or_block(rowid: String, block: Option<String>) -> String {
+    match block {
+        Some(block) if names_the_segment_alone(&rowid) => block + WHOLE_BLOCK,
+        _ => rowid,
+    }
 }
 
 /// The transactions to name the rows of, each with its commit, and the SCN the first of them began at.
@@ -186,7 +206,8 @@ fn records_sql(t: &Captured, con_name: &str, transactions: usize) -> String {
         .map(|i| format!("HEXTORAW(:{i})"))
         .collect();
     format!(
-        "SELECT RAWTOHEX(XID), OPERATION, TO_CHAR(DATA_OBJ#), ROW_ID, CASE WHEN {filed} THEN 'Y' END \
+        "SELECT RAWTOHEX(XID), OPERATION, TO_CHAR(DATA_OBJ#), ROW_ID, CASE WHEN {filed} THEN 'Y' END, \
+         TO_CHAR(DATA_OBJD#), TO_CHAR(REL_FILE#), TO_CHAR(DATA_BLK#) \
          FROM V$LOGMNR_CONTENTS WHERE {}(OPERATION = 'INTERNAL' OR ({filed})) AND XID IN ({})",
         in_container(con_name),
         binds.join(", ")
@@ -248,11 +269,14 @@ fn records(
     for row in rows {
         let row = row.ora()?;
         let text = |i: usize| row.get::<Option<String>>(i).ora();
+        let number =
+            |i: usize| -> Result<u64> { Ok(text(i)?.and_then(|n| n.parse().ok()).unwrap_or(0)) };
+        let block = block_of(number(5)?, number(6)?, number(7)?);
         found.push(Record {
             xid: text(0)?.unwrap_or_default(),
             operation: text(1)?.unwrap_or_default(),
             object: text(2)?.unwrap_or_default(),
-            rowid: text(3)?.unwrap_or_default(),
+            rowid: row_or_block(text(3)?.unwrap_or_default(), block),
             filed: text(4)?.is_some(),
         });
     }
@@ -266,7 +290,7 @@ fn records(
 mod tests {
     use crate::source::oracle::cdc::cell::ColKind;
     use crate::source::oracle::cdc::names::{
-        Place, Record, Sought, block_of, records_sql, rowid_digit, rows_named,
+        Place, Record, Sought, block_of, records_sql, row_or_block, rowid_digit, rows_named,
     };
     use crate::source::oracle::cdc::tables::{Captured, Values};
     use crate::source::oracle::cdc::test_support::captured;
@@ -296,7 +320,7 @@ mod tests {
         assert_eq!(block_of(73_534, 24, 87_748).as_deref(), Some(BLOCK));
         assert_eq!(block_of(73_486, 0, 782).as_deref(), Some("AAAR8OAAAAAAAMO"));
         assert_eq!(block_of(73_486, 24, 0), None);
-        let digits = b"AZa9+/*".map(rowid_digit);
+        let digits = b"AZa9+/#".map(rowid_digit);
         assert_eq!(digits[..3], [Some(0), Some(25), Some(26)]);
         assert_eq!(digits[3..], [Some(61), Some(62), Some(63), None]);
     }
@@ -422,6 +446,15 @@ mod tests {
                 ],
                 Some(vec!["AAB"]),
             ),
+            (
+                vec![named_by("AAB"), ("UPDATE", "7", "###")],
+                Some(vec!["###", "AAB"]),
+            ),
+            (vec![changed, ("UPDATE", "7", "###")], Some(vec!["###"])),
+            (
+                vec![put, ("UPDATE", "7", "###"), put, ("UPDATE", "7", "###")],
+                None,
+            ),
             (vec![hidden, hidden, ("UNSUPPORTED", "7", "AAB")], None),
             (vec![put], None),
             (vec![], None),
@@ -439,13 +472,30 @@ mod tests {
         }
     }
 
+    /// A ROWID with the segment alone stands for the block the log prints beside it, and no other ROWID does.
+    #[test]
+    fn a_rowid_of_the_segment_alone_stands_for_its_block() {
+        let segment = "AAAR8+AAAAAAAAAAAA";
+        let (row, none) = (format!("{BLOCK}AAB"), "A".repeat(18));
+        for (rowid, block, read) in [
+            (segment, Some(BLOCK), format!("{BLOCK}###")),
+            (segment, None, segment.to_string()),
+            (&row, Some(BLOCK), row.clone()),
+            (&none, Some(BLOCK), none.clone()),
+        ] {
+            let block = block.map(str::to_string);
+            assert_eq!(row_or_block(rowid.to_string(), block), read);
+        }
+    }
+
     /// The records are asked of the table, its container and the transactions alone.
     #[test]
     fn the_records_query_names_its_table_and_transactions() {
         assert_eq!(
             records_sql(&table(true), "PDB1", 2),
             "SELECT RAWTOHEX(XID), OPERATION, TO_CHAR(DATA_OBJ#), ROW_ID, \
-             CASE WHEN SEG_OWNER = 'O' AND TABLE_NAME = 'T' THEN 'Y' END FROM V$LOGMNR_CONTENTS \
+             CASE WHEN SEG_OWNER = 'O' AND TABLE_NAME = 'T' THEN 'Y' END, \
+             TO_CHAR(DATA_OBJD#), TO_CHAR(REL_FILE#), TO_CHAR(DATA_BLK#) FROM V$LOGMNR_CONTENTS \
              WHERE SRC_CON_NAME = 'PDB1' AND (OPERATION = 'INTERNAL' OR \
              (SEG_OWNER = 'O' AND TABLE_NAME = 'T')) AND XID IN (HEXTORAW(:1), HEXTORAW(:2))"
         );

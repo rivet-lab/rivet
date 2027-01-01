@@ -20,7 +20,7 @@ pub(super) const PORTION: usize = 1_000;
 const BLOCK_SHARE: usize = PORTION / 50;
 
 /// In place of a row's slot: every row of the block.
-const WHOLE_BLOCK: &str = "***";
+pub(super) const WHOLE_BLOCK: &str = "###";
 
 /// The ROWIDs one bind holds, 18 characters each.
 const LISTED: usize = 200;
@@ -170,7 +170,10 @@ impl Asked {
                 return Answer::Lost(&place.rowid, *commit);
             }
             if !place.is_settled(t, held) {
-                return Answer::Elsewhere;
+                if !place.names_the_segment_alone() {
+                    return Answer::Elsewhere;
+                }
+                open.insert(xid.clone(), *commit);
             }
         }
         let keys: BTreeSet<(Option<u64>, &str, String)> = versions
@@ -456,6 +459,18 @@ impl Version {
             cells: Vec::new(),
         }
     }
+
+    /// The block changed, when the log names no row of it.
+    fn in_block(&self) -> Option<String> {
+        self.rowid
+            .ends_with(WHOLE_BLOCK)
+            .then(|| self.rowid.clone())
+    }
+
+    /// Whether `v` is a change by the same transaction in the same block.
+    fn holds(&self, v: &Self) -> bool {
+        self.xid == v.xid && v.rowid.get(..15) == self.rowid.get(..15)
+    }
 }
 
 /// The captured columns as the history query selects them.
@@ -526,7 +541,7 @@ fn rows_sql(t: &Captured, lists: usize, columns: &[Column]) -> String {
     );
     let hint = "/*+ LEADING(R) USE_NL(V) ROWID(V) */ ";
     let of = "V.ROWID BETWEEN RIVET$FIRST AND RIVET$LAST \
-              AND (RIVET$SLOTS LIKE '*%' OR INSTR(RIVET$SLOTS, SUBSTR(ROWIDTOCHAR(V.ROWID), 16)) > 0)";
+              AND (RIVET$SLOTS LIKE '#%' OR INSTR(RIVET$SLOTS, SUBSTR(ROWIDTOCHAR(V.ROWID), 16)) > 0)";
     history_sql(t, &columns, (hint, &rows), of)
 }
 
@@ -1041,6 +1056,19 @@ fn changes_named(
         let Some(named) = rows_named(&read(t, &sought)?, &sought) else {
             return Ok(None);
         };
+        let blocks: BTreeSet<String> = named.iter().filter_map(Version::in_block).collect();
+        if !blocks.is_empty() {
+            let rows = ask(rows_of(t, &blocks, bounds, key_columns(t)))?;
+            let rows: Vec<Version> = rows.collect::<Result<_>>()?;
+            let changed =
+                |v: &Version| v.commit.is_some() && sought.transactions.contains_key(&v.xid);
+            versions.extend(rows.into_iter().filter(changed));
+        }
+        let unfound = |n: &Version| n.in_block().is_some() && !versions.iter().any(|v| n.holds(v));
+        if named.iter().any(unfound) {
+            return Ok(None);
+        }
+        let named = named.into_iter().filter(|n| n.in_block().is_none());
         versions.extend(named);
         versions.sort_by_key(|v| v.commit);
     }
@@ -1320,7 +1348,7 @@ mod tests {
             return standing(first.map(|at| at + 1)).filter(named).collect();
         }
         let named = q.binds.get(2..).map_or_else(Vec::new, |_| listed(&q.binds));
-        let whole = |v: &Version| named.contains(&format!("{}***", &v.rowid[..15]));
+        let whole = |v: &Version| named.contains(&format!("{}###", &v.rowid[..15]));
         let is_asked = |v: &Version| named.is_empty() || named.contains(&v.rowid) || whole(v);
         let stood = standing(first)
             .filter(|_| !named.is_empty())
@@ -1348,6 +1376,9 @@ mod tests {
         (history, asked)
     }
 
+    /// In place of a row of a record: the log names only the block of the first rows.
+    const IN_BLOCK: usize = usize::MAX;
+
     /// A reader of [`table`] over a server that keeps the history `kept` and a log with `records`: the transaction, the operation and the row.
     fn reader_of(
         kept: Vec<Version>,
@@ -1365,7 +1396,11 @@ mod tests {
                 xid: xid.to_string(),
                 operation: operation.to_string(),
                 object: "7".into(),
-                rowid: row.map_or_else(|| "A".repeat(18), rowid),
+                rowid: match *row {
+                    None => "A".repeat(18),
+                    Some(IN_BLOCK) => format!("{}###", &rowid(0)[..15]),
+                    Some(n) => rowid(n),
+                },
                 filed: *operation != "INTERNAL",
             };
             Ok(of_those.map(record).collect())
@@ -1675,6 +1710,49 @@ mod tests {
         );
     }
 
+    /// A change the log names by its block alone is found among the changes of that block by its transaction, and a block without one sends the table to a search.
+    #[test]
+    fn a_change_named_by_its_block_is_found_in_the_block() {
+        let kept = vec![left(7, 7, 5, "A"), left(8, 8, 5, "B")];
+        for row in [IN_BLOCK, 8] {
+            let named = vec![
+                ("A", "INTERNAL", Some(row)),
+                ("A", "UPDATE", Some(IN_BLOCK)),
+            ];
+            let (mut history, asked, _) = reader_of(kept.clone(), named);
+            let told = delivered(&mut history, vec![(Touch::Table, 5, "A")]).unwrap();
+            assert_eq!(told, [line("5/0", ChangeOp::Insert, "0", "7+2", 7)]);
+            let asked = asked.lock().unwrap();
+            assert!(asked.iter().all(|q| q.0 != search_sql(&table())));
+        }
+        let named = vec![("C", "UPDATE", Some(IN_BLOCK))];
+        let (mut history, asked, _) = reader_of(kept, named);
+        let told = delivered(&mut history, vec![(Touch::Table, 5, "C")]).unwrap();
+        assert!(told.is_empty(), "{told:?}");
+        let asked = asked.lock().unwrap();
+        assert!(asked.iter().any(|q| q.0 == search_sql(&table())));
+    }
+
+    /// A change LogMiner does not decode and gives the segment alone of is named by the other records of its transaction, not by a search.
+    #[test]
+    fn a_change_without_a_new_value_is_named_by_the_other_records() {
+        let named = vec![
+            ("A", "INTERNAL", Some(7)),
+            ("A", "UNSUPPORTED", Some(IN_BLOCK)),
+        ];
+        let (mut history, asked, mined) = reader_of(vec![left(7, 7, 5, "A")], named);
+        let place = Touch::Place(Place {
+            rowid: "AAASMzAAAAAAAAAAAA".into(),
+            block: rowid(0)[..15].into(),
+            alone: true,
+        });
+        let told = delivered(&mut history, vec![(place, 5, "A")]).unwrap();
+        assert_eq!(told, [line("5/0", ChangeOp::Insert, "0", "7+2", 7)]);
+        assert_eq!(mined.lock().unwrap().len(), 1);
+        let asked = asked.lock().unwrap();
+        assert!(asked.iter().all(|q| q.0 != search_sql(&table())));
+    }
+
     /// A transaction with more unnamed changes than a portion holds is named once, whatever else of it the log says.
     #[test]
     fn a_long_transaction_is_named_once() {
@@ -1761,10 +1839,10 @@ mod tests {
         let asked = asked.lock().unwrap();
         assert!(asked.iter().all(|(sql, _, _)| *sql != search_sql(&small)));
         let mut blocks = listed(&asked[0].1);
-        blocks.retain(|b| b.ends_with("***"));
+        blocks.retain(|b| b.ends_with("###"));
         assert_eq!(
             (blocks.len(), blocks[0].as_str()),
-            (50, "AAASMz000000001***")
+            (50, "AAASMz000000001###")
         );
     }
 
@@ -2069,7 +2147,7 @@ mod tests {
              FROM (SELECT :4 RIVET$LIST FROM DUAL) CONNECT BY LEVEL <= LENGTH(RIVET$LIST) / 18) \
              WHERE RIVET$ROW IS NOT NULL GROUP BY SUBSTR(RIVET$ROW, 1, 15)) R \
              WHERE V.ROWID BETWEEN RIVET$FIRST AND RIVET$LAST \
-             AND (RIVET$SLOTS LIKE '*%' OR INSTR(RIVET$SLOTS, SUBSTR(ROWIDTOCHAR(V.ROWID), 16)) > 0) \
+             AND (RIVET$SLOTS LIKE '#%' OR INSTR(RIVET$SLOTS, SUBSTR(ROWIDTOCHAR(V.ROWID), 16)) > 0) \
              ORDER BY VERSIONS_STARTSCN NULLS FIRST"
         );
         assert_eq!(

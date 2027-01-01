@@ -54,6 +54,18 @@ pub(super) struct Captured {
     pub(super) key: Vec<String>,
 }
 
+impl Values {
+    /// Those of a table read `from_history` or not, whose rows `fit` a block: asked only without a `large` column.
+    fn of(from_history: bool, large: bool, fit: impl FnOnce() -> Result<bool>) -> Result<Self> {
+        if !from_history {
+            return Ok(Self::Log);
+        }
+        Ok(Self::History {
+            fits_a_block: !large && fit()?,
+        })
+    }
+}
+
 impl Captured {
     /// Whether the changed rows are read from the row history.
     pub(super) fn reads_history(&self) -> bool {
@@ -378,15 +390,10 @@ pub(super) fn resolve_tables(
             };
             parents_step(conn, (o, t), &keys)
         })?;
-        let fits_a_block = from_history && !holds_large(&catalog) && {
+        let values = Values::of(from_history, holds_large(&catalog), || {
             let rows = rows_about(conn, LENGTH_SQL, Some(&o), &t)?;
-            fits_any_block(rows.first().map_or(&[], Vec::as_slice))
-        };
-        let values = if from_history {
-            Values::History { fits_a_block }
-        } else {
-            Values::Log
-        };
+            Ok(fits_any_block(rows.first().map_or(&[], Vec::as_slice)))
+        })?;
         out.push(Captured {
             owner: o,
             table: t,
@@ -595,9 +602,9 @@ mod tests {
     use crate::source::cdc::ReadableColumns;
     use crate::source::oracle::cdc::cell::ColKind;
     use crate::source::oracle::cdc::tables::{
-        CatalogColumn, MAX_COLUMNS, MAX_MINED_NAME, catalog_column, catalog_of, event_spelling,
-        fits_any_block, holds_large, keys_of, logging_gap, major_of, moved_table, parents_of,
-        refuse_a_wandering_rowid, refuse_unmineable, refuse_unmineable_by,
+        CatalogColumn, MAX_COLUMNS, MAX_MINED_NAME, Values, catalog_column, catalog_of,
+        event_spelling, fits_any_block, holds_large, keys_of, logging_gap, major_of, moved_table,
+        parents_of, refuse_a_wandering_rowid, refuse_unmineable, refuse_unmineable_by,
         refuse_unmineable_tables, row_identity, under_grants, unmineable,
     };
     use crate::source::oracle::cdc::test_support::captured;
@@ -613,6 +620,24 @@ mod tests {
         assert!(of("1693", "2") && !of("1694", "2"));
         assert!(of("254", "254") && !of("255", "255"));
         assert!(!fits_any_block(&[None, Some("2".into())]) && !fits_any_block(&[]));
+    }
+
+    /// The length of a row is asked only of a table read from its history without a large column.
+    #[test]
+    fn the_length_of_a_row_is_asked_only_where_it_decides() {
+        let never = || Err(anyhow::Error::msg("asked"));
+        assert_eq!(Values::of(false, false, never).unwrap(), Values::Log);
+        assert_eq!(
+            Values::of(true, true, never).unwrap(),
+            Values::History {
+                fits_a_block: false
+            }
+        );
+        for fits_a_block in [true, false] {
+            let asked = Values::of(true, false, || Ok(fits_a_block)).unwrap();
+            assert_eq!(asked, Values::History { fits_a_block });
+        }
+        assert!(Values::of(true, false, never).is_err());
     }
 
     /// Only a column whose value can lie outside its row makes the log name every row.
