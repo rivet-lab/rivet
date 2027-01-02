@@ -25,10 +25,13 @@ use std::sync::Arc;
 use arrow::datatypes::SchemaRef;
 use oracledb::{Connection, Cursor, Metadata, OracleNumber, OracleTimestamp, Row};
 
+use crate::answer::Answer;
 use crate::config::{SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result};
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{
+    Catalog, Declared, HoldsNull, column_named, declared_nullability, nullability,
+};
 use crate::source::cdc::ReadableColumns;
 use crate::source::engine_interface::SourceLink;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -842,8 +845,9 @@ impl OracleSource {
         sink: &mut dyn BatchSink,
     ) -> Result<()> {
         let projection = self.projected(request.query)?;
+        let projected = crate::sql::Statement::spelled_by_owner(&*projection.sql);
         let reprojected = ExportRequest {
-            query: &projection.sql,
+            query: &projected,
             ..*request
         };
         let built: BuiltQuery =
@@ -1080,6 +1084,12 @@ fn captured_relation(cfg: &str) -> Vec<crate::sql::NamePart> {
 /// Rows of a catalog read, every cell as text.
 type TextRows = Vec<Vec<Option<String>>>;
 
+/// What `:tab` of `:own` declares of its column `:col`, in the form of [`Declared::read`]; the names are bound for the reason of [`rows_about`].
+const DECLARED_SQL: &str = "SELECT c.nullable || NVL2(t.table_name, 'T', '') FROM all_tab_columns c \
+     LEFT JOIN all_tables t ON t.owner = c.owner AND t.table_name = c.table_name \
+     WHERE c.owner = NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) \
+       AND c.table_name = :tab AND c.column_name = :col";
+
 /// Every row of the catalog read `sql` about the table `:tab` of `:own` (`None` is the session's schema); the names are bound, so the server parses one statement however many tables are asked.
 fn rows_about(conn: &Connection, sql: &str, owner: Option<&str>, table: &str) -> Result<TextRows> {
     text_rows(
@@ -1120,15 +1130,34 @@ fn columns_of_kind<'a>(
 
 /// The owner (`None` for a bare name) and table of `name` as the catalog spells them; `None` for a name of more parts.
 fn owner_and_table(name: &[crate::sql::NamePart]) -> Option<(Option<String>, String)> {
-    let spelled = |part: &crate::sql::NamePart| match part.quoted {
-        true => part.name.clone(),
-        false => part.name.to_uppercase(),
-    };
     match name {
         [table] => Some((None, spelled(table))),
         [owner, table] => Some((Some(spelled(owner)), spelled(table))),
         [] | [_, _, _, ..] => None,
     }
+}
+
+/// The name `part` has in the catalog: an unquoted one is folded to upper case.
+fn spelled(part: &crate::sql::NamePart) -> String {
+    match part.quoted {
+        true => part.name.clone(),
+        false => part.name.to_uppercase(),
+    }
+}
+
+/// The owner, table and column, as the catalog spells them, that `column` of `query`, written `read` in the shared lexis, is a bare reference to; `None` for an expression, or a query of more than one relation.
+fn declared_column(
+    read: &str,
+    query: &str,
+    column: &str,
+) -> Option<(Option<String>, String, String)> {
+    let (owner, table) = owner_and_table(&crate::sql::single_relation(read, false)?)?;
+    let base = seeded!(
+        "cursor-nullability-not-traced-to-its-source-column",
+        Some(column.to_string()),
+        crate::sql::bare_column_source(query, column).map(|part| spelled(&part))
+    )?;
+    Some((owner, table, base))
 }
 
 /// The schema a name is looked up in: the one it carries, or the session's.
@@ -1177,7 +1206,7 @@ fn schema_answer(mut ask: impl FnMut(&str) -> Result<TextRows>) -> Result<Option
 impl Catalog for OracleSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         let (projection, metas) = self.fetched(query)?;
@@ -1192,7 +1221,7 @@ impl Catalog for OracleSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -1212,8 +1241,40 @@ impl Catalog for OracleSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        self.described_nullable(query, column)
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
+        let described = |source: &mut Self| -> Result<Option<bool>> {
+            let (projection, metas) = match source.described.take(query) {
+                Some(fetched) => fetched,
+                None => source.fetched(query)?,
+            };
+            let metas = metas.get(..projection.native.len()).unwrap_or(&metas);
+            Ok(column_named(metas, |m| m.name(), column).map(|m| m.nullable()))
+        };
+        if seeded!(
+            "cursor-nullability-claimed-without-the-table-catalog",
+            true,
+            false
+        ) {
+            return Ok(nullability(described(self)?));
+        }
+        let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Oracle, query);
+        let declared = match declared_column(&read, query, column) {
+            Some((owner, table, base)) => {
+                let names: [(&str, &dyn oracledb::ToDbValue); 3] =
+                    [("own", &owner), ("tab", &table), ("col", &base)];
+                text_rows(self.conn.query_named(DECLARED_SQL, &names).ora()?)?
+            }
+            None => Vec::new(),
+        };
+        let answer = declared.first().and_then(|row| row.first()?.as_deref());
+        let declared = Declared::read(answer);
+        declared_nullability(declared, crate::sql::rows_of_one_relation(&read), || {
+            described(self)
+        })
     }
 
     fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>> {
@@ -1225,13 +1286,16 @@ impl Catalog for OracleSource {
             .collect())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(finer_timestamps(&self.describe(query)?))
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         if cursor.is_none() {
@@ -1297,67 +1361,6 @@ impl Catalog for OracleSource {
     }
 }
 
-impl OracleSource {
-    /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
-    fn described_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        let (projection, metas) = match self.described.take(query) {
-            Some(fetched) => fetched,
-            None => self.fetched(query)?,
-        };
-        let described = metas
-            .iter()
-            .take(projection.native.len())
-            .find(|m| m.name() == column)
-            .map(|m| m.nullable());
-        if seeded!(
-            "cursor-nullability-claimed-without-the-table-catalog",
-            true,
-            described != Some(true)
-        ) {
-            return Ok(described);
-        }
-        let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Oracle, query);
-        let Some(parts) = crate::sql::single_relation(&read, false).filter(|p| p.len() <= 2) else {
-            return Ok(None);
-        };
-        let qualified = parts
-            .iter()
-            .map(|p| {
-                if p.quoted {
-                    format!("\"{}\"", p.name)
-                } else {
-                    p.name.clone()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(".");
-        let (owner, table) = crate::sql::oracle_catalog_preds(TableName::written(&qualified));
-        let base = match crate::sql::bare_column_source(query, column) {
-            _ if seeded!(
-                "cursor-nullability-not-traced-to-its-source-column",
-                true,
-                false
-            ) =>
-            {
-                column.to_string()
-            }
-            Some(part) if part.quoted => part.name,
-            Some(part) => part.name.to_ascii_uppercase(),
-            None => return Ok(None),
-        };
-        let rows = self.query_rows(&format!(
-            "SELECT nullable FROM all_tab_columns \
-             WHERE owner = {owner} AND table_name = {table} AND column_name = '{}'",
-            base.replace('\'', "''")
-        ))?;
-        Ok(rows
-            .first()
-            .and_then(|r| r.first())
-            .and_then(|v| v.as_deref())
-            .map(|v| v == "Y"))
-    }
-}
-
 impl Source for OracleSource {
     /// Nothing to limit: Oracle describes a query without running it, and a read waits for no table lock.
     fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
@@ -1402,13 +1405,13 @@ impl Source for OracleSource {
         result.and(reset)
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
         self.scalar_read(sql)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         if statement_timeout_s == 0 {
@@ -1435,7 +1438,7 @@ impl Source for OracleSource {
 
     /// Foreign redo-write pressure for the governor.
     fn sample_governor_pressure(&mut self) -> Option<u64> {
-        self.query_scalar("SELECT value FROM v$sysstat WHERE name = 'redo log space requests'")
+        self.scalar_read("SELECT value FROM v$sysstat WHERE name = 'redo log space requests'")
             .ok()
             .flatten()
             .and_then(|s| s.parse::<u64>().ok())
@@ -1444,7 +1447,7 @@ impl Source for OracleSource {
     fn server_context(&mut self) -> Option<String> {
         let version = self.conn.version().ok()?;
         let banner = self
-            .query_scalar("SELECT banner_full FROM v$version WHERE ROWNUM = 1")
+            .scalar_read("SELECT banner_full FROM v$version WHERE ROWNUM = 1")
             .ok()
             .flatten();
         Some(
@@ -1540,7 +1543,7 @@ fn introspect_oracle_on(
 ) -> Result<crate::source::TableIntrospection> {
     let (owner, table) = crate::sql::oracle_catalog_preds(qualified_table);
     let row_estimate = src
-        .query_scalar(&format!(
+        .scalar_read(&format!(
             "SELECT NVL(num_rows, 0) FROM all_tables WHERE owner = {owner} AND table_name = {table}"
         ))?
         .and_then(|s| s.parse::<i64>().ok())
@@ -1551,7 +1554,7 @@ fn introspect_oracle_on(
          WHERE tc.owner = {owner} AND tc.table_name = {table} AND {int_pred} ORDER BY tc.column_id"
     ))?;
     let single_int_pk = src
-        .query_scalar(&format!(
+        .scalar_read(&format!(
             "SELECT MIN(cc.column_name) FROM all_constraints c \
              JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
              JOIN all_tab_columns tc ON tc.owner = cc.owner AND tc.table_name = cc.table_name \
@@ -1596,7 +1599,8 @@ fn introspect_oracle_on(
 mod tests {
     use crate::source::oracle;
     use crate::source::oracle::{
-        SeekBind, SeekKey, described_columns, owner_and_table, schema_answer, seek_bind,
+        SeekBind, SeekKey, declared_column, described_columns, owner_and_table, schema_answer,
+        seek_bind,
     };
 
     /// The synonyms are asked only for a name the objects do not hold, and the first answer counts.
@@ -1623,6 +1627,20 @@ mod tests {
             assert_eq!(found.unwrap(), answer);
             assert_eq!(seen, ["all_objects", "all_synonyms"][..asked]);
         }
+    }
+
+    /// The declaration is read of the column behind a bare reference, each name as the catalog spells it.
+    #[test]
+    fn the_declaration_read_is_of_the_column_behind_a_bare_reference() {
+        let asked = |query: &str| declared_column(query, query, "C");
+        let own = |s: &str| s.to_string();
+        let named = Some((Some(own("HR")), own("T"), own("A")));
+        assert_eq!(asked("SELECT a AS c FROM hr.t"), named);
+        let quoted = Some((None, own("T"), own("a")));
+        assert_eq!(asked("SELECT \"a\" AS c FROM t"), quoted);
+        assert_eq!(asked("SELECT a + 1 AS c FROM t"), None);
+        assert_eq!(asked("SELECT a AS c FROM t, u"), None);
+        assert_eq!(asked("SELECT a AS c FROM a.b.t"), None);
     }
 
     /// A bare name has no owner, a qualified one its own, unquoted parts in upper case; a name of three parts is not asked.
@@ -1696,7 +1714,8 @@ mod tests {
                 .map(|t| (column.to_string(), t))
                 .into_iter()
                 .collect();
-            let mut request = oracle::ExportRequest::unwrapped("q", &tuning, &overrides);
+            let asked = crate::sql::Statement::in_test("q");
+            let mut request = oracle::ExportRequest::unwrapped(&asked, &tuning, &overrides);
             request.incremental = Some(&plan);
             SeekKey::of(&request, &dates)
         };
@@ -1716,7 +1735,8 @@ mod tests {
         assert_eq!(key("N", SingleColumn, None), SeekKey::Other);
         assert_eq!(key("D", Coalesce, None), SeekKey::Other);
         let none = std::iter::empty().collect();
-        let whole = oracle::ExportRequest::unwrapped("q", &tuning, &none);
+        let asked = crate::sql::Statement::in_test("q");
+        let whole = oracle::ExportRequest::unwrapped(&asked, &tuning, &none);
         assert_eq!(SeekKey::of(&whole, &dates), SeekKey::Other);
     }
 

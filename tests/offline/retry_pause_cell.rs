@@ -142,6 +142,7 @@ fn write_project(dir: &Path, port: u16) {
         nullable: false,
         warnings: Vec::new(),
         finer_than_microsecond: false,
+        in_read_key: false,
     };
     state
         .load_specs()
