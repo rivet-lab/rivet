@@ -1,0 +1,1 @@
+- **A run sends the state database fewer requests than 0.35.0 did.** It asks for the columns of the last run and for the runs that died or failed once, where it asked up to six times, and refreshes the running totals of a run in one statement after its first file. With the state in PostgreSQL, a full run of 20 tables sends 923 statements where 0.35.0 sent 983. Nothing to do.

@@ -16,7 +16,7 @@ mod load_journal_store;
 mod load_lease;
 mod promise;
 pub use crate::config::unit_name::split_giant;
-pub use cdc_snapshot_store::joins_capture;
+pub use cdc_snapshot_store::{BaselineRecord, joins_capture};
 pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source};
 pub use cursor::{FoundTable, incarnation_of_tables, population_of};
 pub use load_lease::{LoadLease, NOTHING_DONE, file_token, lock_wait_s, set_lock_wait};
@@ -75,7 +75,7 @@ pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::{RunShape, source_table_field};
 pub use run_status_store::Runs;
 pub use run_status_store::{ContinuedRun, FinishOutcome, RunScope, RunsAt};
-pub use run_status_store::{OnLeaseLoss, RecordedRun};
+pub use run_status_store::{OnLeaseLoss, RecordedRun, UnfinishedRuns};
 pub use schema::Schemas;
 #[allow(unused_imports)]
 pub use schema::{

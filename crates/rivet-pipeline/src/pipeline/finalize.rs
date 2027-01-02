@@ -773,11 +773,21 @@ fn prefix_of_run(
     written: &crate::config::DestinationConfig,
     family: &str,
 ) -> Result<Option<crate::config::DestinationConfig>> {
-    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
     let Some((prefix, started)) = state.runs().where_run_wrote(run)? else {
         return Ok(None);
     };
-    let started = chrono::DateTime::parse_from_rfc3339(&started)
+    prefix_named(&prefix, &started, written, family)
+}
+
+/// The place `prefix` of a run begun at `started`, where the destination `written` names it on that day or the day before.
+fn prefix_named(
+    prefix: &str,
+    started: &str,
+    written: &crate::config::DestinationConfig,
+    family: &str,
+) -> Result<Option<crate::config::DestinationConfig>> {
+    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
+    let started = chrono::DateTime::parse_from_rfc3339(started)
         .or_code(&codes::STATE_RECORD_UNREADABLE)?
         .to_utc();
     let day = started.date_naive();
@@ -856,20 +866,26 @@ pub(super) fn destination_of_run(
     family: &str,
     run: &str,
 ) -> Result<crate::config::DestinationConfig> {
-    Ok(folder_of_run(state, plan, family, run)?.unwrap_or_else(|| plan.destination.clone()))
+    let written = plan
+        .destination
+        .written_as(plan.destination_written.as_deref());
+    let known = prefix_of_run(state, run, &written, family)?;
+    Ok(known.unwrap_or_else(|| plan.destination.clone()))
 }
 
-/// The folder `run` began in, where the destination as written names it on the day the run started; `None` for a run that wrote elsewhere.
+/// The folder the recorded `run` began in, where the destination as written names it on the day the run started; `None` for a run that wrote elsewhere.
 pub(super) fn folder_of_run(
-    state: &StateStore,
     plan: &ResolvedRunPlan,
     family: &str,
-    run: &str,
+    run: &crate::state::RecordedRun,
 ) -> Result<Option<crate::config::DestinationConfig>> {
     let written = plan
         .destination
         .written_as(plan.destination_written.as_deref());
-    prefix_of_run(state, run, &written, family)
+    let Some(started) = &run.started_at else {
+        return Ok(None);
+    };
+    prefix_named(&run.prefix, started, &written, family)
 }
 
 /// Record that the interrupted `run` goes on where `plan` writes, once its parts are found there: a `{date}` destination names another folder on a later day.

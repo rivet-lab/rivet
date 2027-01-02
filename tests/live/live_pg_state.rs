@@ -449,8 +449,9 @@ fn pg_cdc_snapshot_completion_round_trip() {
     let export = format!("pg_snap_{}", chrono::Utc::now().timestamp_micros());
     assert!(
         !s.baselines()
-            .snapshot_done(&export, "t1", "gs://b/p/")
-            .unwrap(),
+            .recorded(&export, "t1", "gs://b/p/")
+            .unwrap()
+            .is_done(),
         "not done before mark"
     );
     s.baselines()
@@ -458,14 +459,16 @@ fn pg_cdc_snapshot_completion_round_trip() {
         .unwrap();
     assert!(
         s.baselines()
-            .snapshot_done(&export, "t1", "gs://b/p/")
-            .unwrap(),
+            .recorded(&export, "t1", "gs://b/p/")
+            .unwrap()
+            .is_done(),
         "done after mark"
     );
     assert!(
         !s.baselines()
-            .snapshot_done(&export, "t2", "gs://b/p/")
-            .unwrap(),
+            .recorded(&export, "t2", "gs://b/p/")
+            .unwrap()
+            .is_done(),
         "a different table is still not done"
     );
     // Idempotent upsert on (export, table).
@@ -474,8 +477,9 @@ fn pg_cdc_snapshot_completion_round_trip() {
         .unwrap();
     assert!(
         s.baselines()
-            .snapshot_done(&export, "t1", "gs://b/p/")
+            .recorded(&export, "t1", "gs://b/p/")
             .unwrap()
+            .is_done()
     );
 }
 
