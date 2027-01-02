@@ -201,6 +201,7 @@ mod tests {
         summary.peak_rss_mb = 142;
         summary.status = "success".into();
         summary.error_message = Some("export 'x': keyset could not read the 'id' value".into());
+        summary.failure = Some(crate::error::FailureGroup::KeysetUnreadableKey);
         summary.cursor_low = Some("1".into());
         summary.cursor_high = Some("18446744073709551615".into());
         summary.offending_value = Some("9223372036854775800".into());
@@ -318,7 +319,7 @@ mod tests {
         assert_eq!(
             error_class.as_deref(),
             Some("keyset_unreadable_key"),
-            "error_class is DERIVED from error_message, not hardcoded"
+            "error_class is the label of the failure's cause"
         );
         assert_eq!(cursor_min.as_deref(), Some("1"));
         assert_eq!(cursor_max.as_deref(), Some("18446744073709551615"));

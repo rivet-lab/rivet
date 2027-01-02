@@ -563,8 +563,6 @@ fn superseded_checksums(
     manifest: &RunManifest,
     superseded: &[usize],
 ) -> Option<BTreeMap<String, u64>> {
-    use std::io::Write;
-
     if superseded.is_empty() || manifest.column_checksums.is_none() {
         return Some(Default::default());
     }
@@ -572,10 +570,7 @@ fn superseded_checksums(
     for &i in superseded {
         let path = &manifest.parts.get(i)?.path;
         let written = dest.read(path).and_then(|body| {
-            let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            Ok(tmp)
+            crate::destination::ScratchFile::holding(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)
         });
         match written {
             Ok(tmp) => tmps.push(tmp),
