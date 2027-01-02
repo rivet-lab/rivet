@@ -220,6 +220,8 @@ pub(crate) struct Held {
     folds_names: bool,
     /// Whether the target renames no column, whatever it holds.
     renames_nothing: bool,
+    /// The columns that hold a NULL in some row of every table.
+    with_nulls: Vec<String>,
 }
 
 /// What the load asked of the fake.
@@ -270,6 +272,12 @@ impl FakeLoader {
     /// A loader of a target that renames no column.
     pub(crate) fn that_renames_nothing(mut self) -> Self {
         self.held.renames_nothing = true;
+        self
+    }
+
+    /// A loader of a target whose rows hold NULL in some of `columns`.
+    pub(crate) fn with_nulls_in(mut self, columns: &[&str]) -> Self {
+        self.held.with_nulls = columns.iter().map(ToString::to_string).collect();
         self
     }
 
@@ -437,6 +445,9 @@ impl TargetLoader for FakeLoader {
     }
     fn row_count(&self, table: &str) -> Result<u64> {
         Ok(self.held.counts.borrow().get(table).copied().unwrap_or(0))
+    }
+    fn rows_without(&self, _table: &str, column: &str) -> Result<u64> {
+        Ok(u64::from(self.held.with_nulls.iter().any(|c| c == column)))
     }
     fn check_adoption(
         &self,
@@ -1254,6 +1265,9 @@ fn a_rename_that_loses_rows_is_reported() {
         }
         fn row_count(&self, t: &str) -> Result<u64> {
             Ok(self.0.row_count(t)? - u64::from(t.ends_with("__changes")))
+        }
+        fn rows_without(&self, t: &str, c: &str) -> Result<u64> {
+            self.0.rows_without(t, c)
         }
         fn check_adoption(
             &self,

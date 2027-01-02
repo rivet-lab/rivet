@@ -340,6 +340,12 @@ impl TargetLoader for BigQueryLoader {
         self.count_rows(table)
     }
 
+    fn rows_without(&self, table: &str, column: &str) -> Result<u64> {
+        let sql = crate::load::cdc::rows_without_sql(self.warehouse(), &self.fqtn(table), column);
+        self.api()?
+            .run_query_scalar(&sql, &self.labels("load", table))
+    }
+
     fn check_adoption(
         &self,
         _table: &str,

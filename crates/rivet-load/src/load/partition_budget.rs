@@ -225,6 +225,18 @@ enum ColumnStats {
     Unknown,
 }
 
+/// Whether a row group of one file counts a NULL in `column`.
+pub(crate) fn holds_a_null(meta: &ParquetMetaData, column: &str) -> bool {
+    let schema = meta.file_metadata().schema_descr();
+    let at = schema.columns().iter().position(|c| c.name() == column);
+    at.is_some_and(|at| {
+        meta.row_groups().iter().any(|group| {
+            let stats = group.column(at).statistics();
+            stats.and_then(Statistics::null_count_opt) > Some(0)
+        })
+    })
+}
+
 /// `column`'s span over every row group of one file; an all-NULL row group adds no values.
 fn column_span(meta: &ParquetMetaData, column: &str) -> ColumnStats {
     let schema = meta.file_metadata().schema_descr();
@@ -527,8 +539,8 @@ mod tests {
     use crate::load::partition_budget;
     use crate::load::partition_budget::{
         ColumnStats, Span, Unit, buckets_between, budgeted, check_partition_budget, column_span,
-        metadata_in, plan_load_batches, read_footer, read_footer_guessing, stored_unit,
-        temporal_outside, to_seconds,
+        holds_a_null, metadata_in, plan_load_batches, read_footer, read_footer_guessing,
+        stored_unit, temporal_outside, to_seconds,
     };
     use crate::load::plan::{Granularity, PartitionKey, TablePartition};
     use crate::types::target::{TemporalKind, ValueRange};
@@ -1132,6 +1144,11 @@ mod tests {
         let mut clean = daily(0, 4000);
         clean.push(Some(start));
         ts_nullable(dir.path(), "clean.parquet", &clean);
+        for (file, want) in [("nulls.parquet", true), ("clean.parquet", false)] {
+            let (meta, _) = read_footer(&store, file).unwrap();
+            assert_eq!(holds_a_null(&meta, "ts"), want, "{file}");
+            assert!(!holds_a_null(&meta, "other"), "{file}");
+        }
         assert_eq!(
             plan_load_batches(&store, &uris(&["clean.parquet"]), &key).unwrap(),
             vec![uris(&["clean.parquet"])],

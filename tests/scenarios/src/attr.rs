@@ -9102,6 +9102,24 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_renamed_key.rs", body: "a_renamed_key_beside_the_cursor_stops_the_load", stem: "a_renamed_key_beside_the_cursor_stops_the_load" }),
     };
+    SabotageLoadKeyOlderRowsLack => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "load_key_without_values__loaded_rows",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: a column is added to the source of an incremental export after two loads, loaded once more, and then named as the key while the older rows have no value in it: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the column filled and the whole table delivered again has each source row once, for the next round too",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_renamed_key.rs", body: "a_key_older_rows_lack_stops_the_load", stem: "a_key_older_rows_lack_stops_the_load" }),
+    };
+    SabotageLoadKeyWaitingRunLacks => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "load_key_without_values__waiting_run",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: a run of an incremental export that no load has taken read a column empty, and the column is then named as the key: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the column filled and the whole table delivered again has each source row once, for the next round too",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_renamed_key.rs", body: "a_key_a_waiting_run_lacks_stops_the_load", stem: "a_key_a_waiting_run_lacks_stops_the_load" }),
+    };
     SabotageWarehouseTableDroppedIncremental => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],

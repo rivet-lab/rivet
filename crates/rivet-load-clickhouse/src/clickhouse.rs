@@ -578,6 +578,11 @@ impl TargetLoader for ClickhouseLoader {
             .number(&format!("SELECT count() FROM {}", self.quoted(table)))
     }
 
+    fn rows_without(&self, table: &str, column: &str) -> Result<u64> {
+        let sql = crate::load::cdc::rows_without_sql(self.warehouse(), &self.fqtn(table), column);
+        self.server.number(&sql)
+    }
+
     fn check_adoption(
         &self,
         table: &str,

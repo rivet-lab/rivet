@@ -1349,7 +1349,7 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
             refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             let given = (&i.runs[..], &i.renames);
-            refuse_rows_without_the_key(job.plan, job.state, &*job.loader, given)?;
+            refuse_rows_without_the_key(job.plan, (job.state, &job.store), warehouse, given)?;
         }
         Ok(inputs)
     })

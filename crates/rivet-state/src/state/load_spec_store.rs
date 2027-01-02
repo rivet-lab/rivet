@@ -19,7 +19,7 @@ pub struct LoadSpecColumn {
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub finer_than_microsecond: bool,
-    /// Whether the change stream that recorded the column told its rows apart by it.
+    /// Whether the run that recorded the column had it in the key its load folds rows by.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_read_key: bool,
 }
@@ -102,7 +102,7 @@ impl LoadSpecColumn {
     }
 }
 
-/// The columns marked as the key the rows were read by; `None` where a batch run or an older rivet recorded them.
+/// The columns marked as the key the rows were read by; `None` where a full run or an older rivet recorded them.
 fn read_key_of(columns: Vec<LoadSpecColumn>) -> Option<Vec<String>> {
     let key: Vec<String> = columns
         .into_iter()

@@ -4,12 +4,14 @@ use std::collections::BTreeSet;
 
 use crate::error::Result;
 use crate::load::missing_tables::{remedy, whole_table_again};
-use crate::load::orchestrate::is_baseline_leg;
+use crate::load::orchestrate::{is_baseline_leg, uris_to_write};
+use crate::load::partition_budget::holds_a_null;
 use crate::load::plan::{
     KeyColumns, LoadMode, LoadPlan, base_carries_delete_flag, file_name, folded,
 };
 use crate::load::renamed::{Renames, oldest_first};
-use crate::load::{ObjectKind, TargetLoader, before_write, refused};
+use crate::load::target_range::map_footers;
+use crate::load::{GcsStore, ObjectKind, TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
 use crate::state::{LoadSpecColumn, StateStore, TargetTable};
 
@@ -80,17 +82,31 @@ fn tables_kept(
     Ok(kept)
 }
 
-/// The key columns of `plan` that `held` has none of, by any name `same` takes for one.
-fn keys_absent(plan: &LoadPlan, held: &[String], same: impl Fn(&str, &str) -> bool) -> Vec<String> {
-    let is_held = |key: &String| {
+/// A column as its holder spells it, and its name now.
+type Held = (String, String);
+
+/// The key columns of `plan` as `held` spells them, by any name `same` takes for one, and the ones it has not.
+fn key_in(
+    plan: &LoadPlan,
+    held: &[Held],
+    same: impl Fn(&str, &str) -> bool,
+) -> (Vec<String>, Vec<String>) {
+    let (mut own, mut absent) = (Vec::new(), Vec::new());
+    for key in &plan.pk {
         let names = [
             key.clone(),
             folded(key),
             file_name(&plan.renames, key).into(),
         ];
-        held.iter().any(|h| names.iter().any(|n| same(h, n)))
-    };
-    plan.pk.iter().filter(|k| !is_held(k)).cloned().collect()
+        let found = held
+            .iter()
+            .find(|(_, now)| names.iter().any(|n| same(now, n)));
+        match found {
+            Some((spelled, _)) => own.push(spelled.clone()),
+            None => absent.push(key.clone()),
+        }
+    }
+    (own, absent)
 }
 
 /// The refusal text: who holds the rows without a key, the columns they lack, and the way on.
@@ -106,11 +122,40 @@ fn keyless_rows_refusal(fqtn: &str, plan: &LoadPlan, holder: &str, absent: &[Str
     )
 }
 
-/// Refuse a load that folds rows by a key some of them have no column of: the tables it writes to that keep their rows, and the `runs` it reads.
-pub(crate) fn refuse_rows_without_the_key(
+/// Whether rows read by the key `read` may lack a value in the key of `plan`, which is another one.
+fn is_rekeyed(plan: &LoadPlan, read: &[String]) -> bool {
+    !(covers(read, &plan.pk) && covers(&plan.pk, read))
+}
+
+/// Whether the loaded rows of `plan` were read by another key, or, where no run recorded one, before the key had all its columns.
+fn is_loaded_by_another_key(
     plan: &LoadPlan,
     state: &StateStore,
-    loader: &dyn TargetLoader,
+    (loader, target): (&dyn TargetLoader, &TargetTable),
+    renames: &Renames,
+) -> Result<bool> {
+    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
+    let now = |c: &String| renames.name_of_loaded(c);
+    if let Some(read) = specs.last_loaded_read_key(&plan.export_name, unit, target)? {
+        return Ok(is_rekeyed(plan, &read.iter().map(now).collect::<Vec<_>>()));
+    }
+    let same = |a: &str, b: &str| loader.same_column(a, b);
+    let lacks = |columns: &Vec<LoadSpecColumn>| {
+        let held: Vec<Held> = columns
+            .iter()
+            .map(|c| (c.name.clone(), now(&c.name)))
+            .collect();
+        !held.is_empty() && !key_in(plan, &held, same).1.is_empty()
+    };
+    let loaded = specs.loaded_columns(&plan.export_name, unit, target)?;
+    Ok(loaded.iter().any(lacks))
+}
+
+/// Refuse a load that folds rows by a key some of them have no value of: the tables it writes to that keep their rows, and the `runs` it reads from `store`.
+pub(crate) fn refuse_rows_without_the_key(
+    plan: &LoadPlan,
+    (state, store): (&StateStore, &GcsStore),
+    (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
     if plan.mode == LoadMode::Full
@@ -120,30 +165,64 @@ pub(crate) fn refuse_rows_without_the_key(
         return Ok(());
     }
     let same = |a: &str, b: &str| loader.same_column(a, b);
-    let refuse = |holder: String, absent: Vec<String>| {
+    let refuse = |holder: String, absent: &[String]| {
         let fqtn = loader.fqtn(&plan.table);
         Err(refused(
             crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
-            keyless_rows_refusal(&fqtn, plan, &holder, &absent),
+            keyless_rows_refusal(&fqtn, plan, &holder, absent),
         ))
     };
-    for table in before_write(tables_kept(plan, loader, runs))? {
+    let kept = before_write(tables_kept(plan, loader, runs))?;
+    let rekeyed = !kept.is_empty()
+        && before_write(is_loaded_by_another_key(
+            plan,
+            state,
+            (loader, target),
+            renames,
+        ))?;
+    for table in kept {
         let held = before_write(loader.column_names(&table))?;
-        let held: Vec<String> = held.iter().map(|c| renames.name_of_loaded(c)).collect();
-        let absent = keys_absent(plan, &held, same);
+        let now = |c: String| (c.clone(), renames.name_of_loaded(&c));
+        let held: Vec<Held> = held.into_iter().map(now).collect();
+        let (own, absent) = key_in(plan, &held, same);
+        let holder = || format!("`{}`", loader.fqtn(&table));
         if !held.is_empty() && !absent.is_empty() {
-            return refuse(format!("`{}`", loader.fqtn(&table)), absent);
+            return refuse(holder(), &absent);
+        }
+        for (key, own) in plan.pk.iter().zip(&own).filter(|_| rekeyed) {
+            if before_write(loader.rows_without(&table, own))? > 0 {
+                return refuse(holder(), std::slice::from_ref(key));
+            }
         }
     }
     let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
-    for (manifest, run) in runs.iter().filter(|(_, run)| run.row_count > 0) {
+    for one in runs.iter().filter(|(_, run)| run.row_count > 0) {
+        let (manifest, run) = one;
         let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, &run.run_id))?;
-        let columns = spec.map(|s| s.columns).unwrap_or_default();
-        let name = |c: &LoadSpecColumn| renames.name_now(manifest, &c.name);
-        let held: Vec<String> = columns.iter().map(name).collect();
-        let absent = keys_absent(plan, &held, same);
-        if !held.is_empty() && !absent.is_empty() {
-            return refuse(format!("run `{}`", run.run_id), absent);
+        let Some(spec) = spec.filter(|s| !s.columns.is_empty()) else {
+            continue;
+        };
+        let now = |c: &String| renames.name_now(manifest, c);
+        let held: Vec<Held> = spec
+            .columns
+            .iter()
+            .map(|c| (c.name.clone(), now(&c.name)))
+            .collect();
+        let (own, absent) = key_in(plan, &held, same);
+        let holder = || format!("run `{}`", run.run_id);
+        if !absent.is_empty() {
+            return refuse(holder(), &absent);
+        }
+        let read: Option<Vec<String>> = spec.read_key().map(|k| k.iter().map(now).collect());
+        if !read.is_some_and(|read| is_rekeyed(plan, &read)) {
+            continue;
+        }
+        let parts = uris_to_write(store, plan, std::slice::from_ref(one))?;
+        for (key, own) in plan.pk.iter().zip(&own) {
+            let nulls = map_footers(store, &parts, |_, _, meta, _| Ok(holds_a_null(meta, own)));
+            if before_write(nulls)?.contains(&true) {
+                return refuse(holder(), std::slice::from_ref(key));
+            }
         }
     }
     Ok(())
@@ -292,7 +371,10 @@ pub fn refuse_merge_by_another_key(
             .filter(|was| !same_key(was, &plan.pk)),
         false => None,
     };
-    let read = before_write(specs.last_loaded_read_key(&plan.export_name, unit, target))?;
+    let read = match plan.mode {
+        LoadMode::Cdc => before_write(specs.last_loaded_read_key(&plan.export_name, unit, target))?,
+        LoadMode::Full | LoadMode::Incremental => None,
+    };
     let other = source_key.or_else(|| {
         read.filter(|was| {
             seeded!(

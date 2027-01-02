@@ -13977,20 +13977,29 @@ seeds:
       postgres:
         cells:
           - a_renamed_key_stops_an_incremental_load_postgres
+          - a_key_older_rows_lack_stops_the_load_postgres
+          - a_key_a_waiting_run_lacks_stops_the_load_postgres
           - a_renamed_key_stops_a_keyset_load_postgres
           - "lib:rows_without_the_key_stop_every_load_that_folds_by_it"
+          - "lib:rows_without_a_value_of_a_new_key_stop_the_load"
       mysql:
         cells:
           - a_renamed_key_stops_an_incremental_load_mysql
+          - a_key_older_rows_lack_stops_the_load_mysql
+          - a_key_a_waiting_run_lacks_stops_the_load_mysql
           - a_renamed_key_stops_a_keyset_load_mysql
           - a_renamed_key_beside_the_cursor_stops_the_load_mysql
       mssql:
         cells:
           - a_renamed_key_stops_an_incremental_load_mssql
+          - a_key_older_rows_lack_stops_the_load_mssql
+          - a_key_a_waiting_run_lacks_stops_the_load_mssql
           - a_renamed_key_stops_a_keyset_load_mssql
       oracle:
         cells:
           - a_renamed_key_stops_an_incremental_load_oracle
+          - a_key_older_rows_lack_stops_the_load_oracle
+          - a_key_a_waiting_run_lacks_stops_the_load_oracle
           - a_renamed_key_stops_a_keyset_load_oracle
           - a_renamed_key_beside_the_cursor_stops_the_load_oracle
       mongo:

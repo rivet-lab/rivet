@@ -215,6 +215,23 @@ impl SnowflakeLoader {
         }
         Ok(false)
     }
+
+    /// The `N_` that `select` over `table` answers.
+    fn counted(&self, table: &str, select: &str) -> Result<u64> {
+        let sql = format!(
+            "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
+             USE WAREHOUSE {wh};\n\
+             {select};",
+            tag = self.query_tag(table),
+            wh = self.warehouse,
+        );
+        extract_named(&self.run_sql(&sql)?, "N_").ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "row count ran but N_ was not in the answer",
+            )
+        })
+    }
 }
 
 /// A column name as Snowflake keeps it: quoted, in the upper case an unquoted name is stored under.
@@ -382,20 +399,13 @@ impl TargetLoader for SnowflakeLoader {
     }
 
     fn row_count(&self, table: &str) -> Result<u64> {
-        let sql = format!(
-            "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
-             USE WAREHOUSE {wh};\n\
-             SELECT COUNT(*) AS N_ FROM {fqtn};",
-            tag = self.query_tag(table),
-            wh = self.warehouse,
-            fqtn = self.sql_name(table),
-        );
-        extract_named(&self.run_sql(&sql)?, "N_").ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
-                "row count ran but N_ was not in the answer",
-            )
-        })
+        let fqtn = self.sql_name(table);
+        self.counted(table, &format!("SELECT COUNT(*) AS N_ FROM {fqtn}"))
+    }
+
+    fn rows_without(&self, table: &str, column: &str) -> Result<u64> {
+        let sql = crate::load::cdc::rows_without_sql(self.warehouse(), &self.fqtn(table), column);
+        self.counted(table, &sql)
     }
 
     fn flag_absent_from_buffer(

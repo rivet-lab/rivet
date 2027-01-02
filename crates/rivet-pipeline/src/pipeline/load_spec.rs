@@ -350,7 +350,7 @@ pub(super) fn record_after_run(
     }
 }
 
-/// The key a change stream tells the rows of `table` apart by: `load.pk` where the config writes one, else the source's; empty for a batch export.
+/// The key a load tells the rows of `table` apart by: `load.pk` where the config writes one, else the source's; empty for a full export, whose load takes the place of every row.
 fn read_key(
     config: &Config,
     export: &ExportConfig,
@@ -358,7 +358,7 @@ fn read_key(
     primary_key: Option<&[String]>,
 ) -> Vec<String> {
     if crate::plan::load_settings::load_mode_of(config, export)
-        != crate::plan::load_settings::LoadMode::Cdc
+        == crate::plan::load_settings::LoadMode::Full
     {
         return Vec::new();
     }
@@ -512,9 +512,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// A change stream records the key it was read by: `load.pk` where the config has one, else the source's; a batch run records none.
+    /// A run whose load folds by a key records it: `load.pk` where the config has one, else the source's; a full run records none.
     #[test]
-    fn a_stream_records_the_key_it_told_its_rows_apart_by() {
+    fn a_run_records_the_key_its_load_folds_by() {
         let recorded = |mode: &str, pk: &str| {
             let yaml = yaml_of(
                 "postgres",
@@ -550,6 +550,9 @@ pub(crate) mod tests {
         assert_eq!(recorded(CDC, ""), names(&["id"]));
         assert_eq!(recorded(CDC, ", pk: auto"), names(&["id"]));
         assert_eq!(recorded(CDC, ", pk: [ID, code]"), names(&["id", "code"]));
+        const READ_ON: &str = "mode: incremental\n    cursor_column: id";
+        assert_eq!(recorded(READ_ON, ", pk: [code]"), names(&["code"]));
+        assert_eq!(recorded(READ_ON, ""), names(&["id"]));
         assert_eq!(recorded("mode: full", ", pk: [id]"), None);
     }
 

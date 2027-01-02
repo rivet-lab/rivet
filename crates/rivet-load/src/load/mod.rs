@@ -198,6 +198,9 @@ pub trait TargetLoader {
     /// Row count of `table`.
     fn row_count(&self, table: &str) -> Result<u64>;
 
+    /// How many rows of `table` hold NULL in its column `column`.
+    fn rows_without(&self, table: &str, column: &str) -> Result<u64>;
+
     /// Rename `table` to `<table>__changes` and add `__op` / `__pos` / `__seq` (NULL on every existing row), keeping its rows, partitioning and clustering.
     fn adopt_as_changelog(&self, table: &str) -> Result<()>;
 

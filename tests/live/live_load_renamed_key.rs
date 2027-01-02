@@ -1,4 +1,4 @@
-//! `rivet load` of a batch export whose key column was renamed in the source after earlier loads.
+//! `rivet load` of a batch export whose key column was renamed, or chosen anew, in the source after earlier loads.
 
 use crate::common::*;
 use crate::live_load_changed_type::Again;
@@ -129,6 +129,113 @@ fn a_renamed_key_stops_the_load(served: Option<Served>, lines: &str, key: Key) {
     serves(&now, 4 * ROUND, "the round after it");
 }
 
+/// A column the newer rows alone have a value in becomes the key of the load: with the older rows loaded before it was added, or read empty by a run that waits unloaded, every load by it is refused twice with the warehouse as it was, one more run leaves the refusal, and the column filled and the whole table delivered again has each source row once, for the next round too.
+fn a_later_key_stops_the_load(kind: SourceType, loaded: bool) {
+    let Some(mut s) = Served::incremental_export::<()>(kind) else {
+        return;
+    };
+    let Feed::Batch(e, _) = s.feed else {
+        panic!("a batch export of a SQL source")
+    };
+    let db = s.w.database().to_string();
+    let envs = s.w.load_envs();
+    let spelled = |name: &str| match e.folds_upper() {
+        true => name.to_uppercase(),
+        false => name.to_string(),
+    };
+    let (id, uk) = (spelled("id"), spelled("uk"));
+    let keyed = |s: &mut Served, name: &str| {
+        let line = s.w.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), name);
+        s.export_rig_mut().replace_top_line("load:", &line);
+    };
+    let again = Again {
+        db: db.clone(),
+        files: Rc::clone(&s.files),
+        resets: true,
+    };
+    let (table, landed) = (s.table.clone(), s.landed());
+    let serves = |rows: i64, when: &str| {
+        let sql = format!("SELECT toInt64({uk}) AS k FROM {db}.{landed} ORDER BY k");
+        let held: Vec<_> = clickhouse_run_sql_json(&sql)
+            .iter()
+            .map(|r| r["k"].to_string().trim_matches('"').to_string())
+            .collect();
+        let want: Vec<_> = (1..=rows).map(|id| (id * 10).to_string()).collect();
+        assert_eq!(held, want, "{when}");
+    };
+    let insert = |from: i64| {
+        let columns = "id, ext_id, server_time, time_spent, uk";
+        let ago = e.ago(10);
+        e.insert_rows(&table, columns, from..=from + ROUND - 1, |id| {
+            format!("({id}, {0}, {ago}, 1, {0})", id * 10)
+        });
+    };
+    let add = || e.exec(&format!("ALTER TABLE {table} ADD uk INTEGER"));
+    let fill = || e.exec(&format!("UPDATE {table} SET uk = id * 10"));
+
+    keyed(&mut s, &id);
+    let rounds = if loaded { 2 } else { 1 };
+    if !loaded {
+        add();
+    }
+    for nth in 0..rounds {
+        let from = nth * ROUND + 1;
+        e.insert(&table, from..=from + ROUND - 1, 10, Some(1));
+        again.run(s.export_rig());
+        if loaded {
+            s.w.load(s.export_rig());
+        }
+    }
+    if loaded {
+        add();
+    }
+    insert(rounds * ROUND + 1);
+    if loaded {
+        again.run(s.export_rig());
+        s.w.load(s.export_rig());
+        insert(3 * ROUND + 1);
+    }
+    let rows = if loaded { 4 } else { 2 } * ROUND;
+    keyed(&mut s, &uk);
+    again.run(s.export_rig());
+    let held = objects_of(&db);
+    s.export_rig_mut().refuses_twice_and_walks_out(
+        &["load"],
+        &envs,
+        KEYLESS,
+        vec![
+            Remedy::wrong("runs the export again", Then::Refuses(KEYLESS), |r| {
+                again.run(r)
+            }),
+            Remedy::new(
+                "deliver the whole table again",
+                Then::DeliversTheSource,
+                |r| {
+                    assert_eq!(objects_of(&db), held, "no refused load writes");
+                    fill();
+                    again.deliver(r);
+                },
+            )
+            .in_place(),
+        ],
+    );
+    serves(rows, "the whole table again");
+    insert(rows + 1);
+    again.run(s.export_rig());
+    s.w.load(s.export_rig());
+    serves(rows + ROUND, "the round after it");
+}
+
+/// The rows from before the column are in the warehouse.
+fn a_key_older_rows_lack_stops_the_load(kind: SourceType) {
+    a_later_key_stops_the_load(kind, true);
+}
+
+/// The rows without a value are in a run no load has taken.
+fn a_key_a_waiting_run_lacks_stops_the_load(kind: SourceType) {
+    a_later_key_stops_the_load(kind, false);
+}
+
 /// An `incremental` export whose cursor is the key.
 fn a_renamed_key_stops_an_incremental_load(kind: SourceType) {
     let served = Served::incremental_export::<()>(kind);
@@ -234,6 +341,64 @@ fn a_renamed_key_beside_the_cursor_stops_the_load_mssql() {
 fn a_renamed_key_beside_the_cursor_stops_the_load_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_renamed_key_beside_the_cursor_stops_the_load(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_older_rows_lack_stops_the_load_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_key_older_rows_lack_stops_the_load(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_older_rows_lack_stops_the_load_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_key_older_rows_lack_stops_the_load(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_older_rows_lack_stops_the_load_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_key_older_rows_lack_stops_the_load(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_older_rows_lack_stops_the_load_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_key_older_rows_lack_stops_the_load(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_a_waiting_run_lacks_stops_the_load_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_key_a_waiting_run_lacks_stops_the_load(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_a_waiting_run_lacks_stops_the_load_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_key_a_waiting_run_lacks_stops_the_load(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_a_waiting_run_lacks_stops_the_load_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_key_a_waiting_run_lacks_stops_the_load(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_a_waiting_run_lacks_stops_the_load_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_key_a_waiting_run_lacks_stops_the_load(SourceType::Oracle)
 }
 
 // @generated end

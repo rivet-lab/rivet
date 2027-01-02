@@ -1049,6 +1049,24 @@ scenarios:
     mssql: { test: a_renamed_key_beside_the_cursor_stops_the_load_mssql }
     oracle: { test: a_renamed_key_beside_the_cursor_stops_the_load_oracle }
 
+  - id: load_key_without_values__loaded_rows
+    what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: a column is added to the source of an incremental export after two loads, loaded once more, and then named as the key while the older rows have no value in it: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the column filled and the whole table delivered again has each source row once, for the next round too"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_incremental]
+    postgres: { test: a_key_older_rows_lack_stops_the_load_postgres }
+    mysql: { test: a_key_older_rows_lack_stops_the_load_mysql }
+    mssql: { test: a_key_older_rows_lack_stops_the_load_mssql }
+    oracle: { test: a_key_older_rows_lack_stops_the_load_oracle }
+
+  - id: load_key_without_values__waiting_run
+    what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: a run of an incremental export that no load has taken read a column empty, and the column is then named as the key: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the column filled and the whole table delivered again has each source row once, for the next round too"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_incremental]
+    postgres: { test: a_key_a_waiting_run_lacks_stops_the_load_postgres }
+    mysql: { test: a_key_a_waiting_run_lacks_stops_the_load_mysql }
+    mssql: { test: a_key_a_waiting_run_lacks_stops_the_load_mssql }
+    oracle: { test: a_key_a_waiting_run_lacks_stops_the_load_oracle }
+
   - id: warehouse_table_dropped__incremental
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of an incremental export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
     code: [RIVET_LOAD_TARGET_MISSING]

@@ -1860,6 +1860,25 @@ mod load_ledger_tests {
         live_only_decisions::write_at(dir, &at, &serde_json::to_vec(&m).unwrap());
     }
 
+    /// Give the staged run `run` a part of `columns`, each of these text values.
+    fn stage_values(dir: &tempfile::TempDir, run: &str, columns: &[(&str, [Option<&str>; 2])]) {
+        let text = |values: &[Option<&str>; 2]| -> arrow::array::ArrayRef {
+            std::sync::Arc::new(arrow::array::StringArray::from(values.to_vec()))
+        };
+        let columns = columns.iter().map(|(name, values)| (*name, text(values)));
+        let batch = arrow::array::RecordBatch::try_from_iter(columns).unwrap();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(Vec::new(), batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        let part = writer.into_inner().unwrap();
+        let at = format!("p/manifest-{run}.json");
+        let held = std::fs::read(dir.path().join(&at)).unwrap();
+        let mut m: crate::manifest::RunManifest = serde_json::from_slice(&held).unwrap();
+        m.parts[0].size_bytes = u64::try_from(part.len()).unwrap();
+        live_only_decisions::write_at(dir, &at, &serde_json::to_vec(&m).unwrap());
+        live_only_decisions::write_at(dir, &format!("p/part-{run}.parquet"), &part);
+    }
+
     /// The two cycles of a stream over a table loaded under `loaded` that holds `rows` in its table and its log, with `runs` staged oldest first.
     fn cycles_after_a_key_change(
         plan: impl FnOnce(&tempfile::TempDir) -> load::plan::LoadPlan,
@@ -2660,6 +2679,68 @@ mod load_ledger_tests {
         }
     }
 
+    /// Rows that hold NULL in a column of the key stop a load when the rows were read by another key, in the table or in a waiting run, or before the key had all its columns where no run recorded one; a load by the key the rows were read by is not asked.
+    #[test]
+    fn rows_without_a_value_of_a_new_key_stop_the_load() {
+        use load::plan::CdcLayout::LogAndView;
+        use load::plan::LoadMode::Incremental;
+        const LOG: &str = "`db.rekeyed2__changes` holds rows without it";
+        const RUN: &str = "run `r-1` holds rows without it";
+        let ids: &[&str] = &["id", "v"];
+        for (why, (columns, key), log_null, (waiting, part_null), want) in [
+            ("another key", (ids, "v"), true, ("id", false), Some(LOG)),
+            ("no NULL", (ids, "v"), false, ("id", false), None),
+            ("the same key", (ids, "id"), true, ("id", true), None),
+            ("letter case", (ids, "ID"), true, ("ID", true), None),
+            ("an older rivet", (ids, ""), true, ("id", false), None),
+            (
+                "an older rivet, before the column",
+                (&["v"][..], ""),
+                true,
+                ("id", false),
+                Some(LOG),
+            ),
+            ("a waiting run", (ids, "id"), false, ("v", true), Some(RUN)),
+            ("a full waiting run", (ids, "id"), false, ("v", false), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = retyped_plan(&dir, "rekeyed2", (Incremental, LogAndView), "r-1");
+            let recorded = |run: &str, columns: &[&str], key: &str| {
+                let marked = |c: crate::state::LoadSpecColumn| c.marked_read_by(&[key.to_string()]);
+                let columns: Vec<_> = texts(columns).into_iter().map(marked).collect();
+                state
+                    .load_specs()
+                    .record_load_spec(&plan.export_name, None, "", &columns, None, run)
+                    .unwrap();
+            };
+            delivered_before(&state, &plan, "db.rekeyed2", "r-0", "incremental", 3);
+            recorded("r-0", columns, key);
+            stage_ended(&dir, "r-1", "incremental", 0, None);
+            recorded("r-1", ids, waiting);
+            let second = if part_null { None } else { Some("b") };
+            stage_values(&dir, "r-1", &[("id", [Some("a"), second])]);
+            let held = |name: &&str| load::renamed::HeldColumn {
+                name: (*name).into(),
+                lays_out: false,
+            };
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("rekeyed2", load::ObjectKind::View)
+                .with_kind("rekeyed2__changes", load::ObjectKind::Table)
+                .with_columns("rekeyed2__changes", ids.iter().map(held).collect())
+                .holding("rekeyed2__changes", 3)
+                .with_nulls_in(if log_null { &["id"] } else { &[] });
+            let seen = cycle(&dir, &state, &plan, "L", fake);
+            let refused = seen.exit == Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")))
+                && seen.writes.is_empty();
+            let said = |text: &str| seen.refusal.as_ref().is_some_and(|r| r.contains(text));
+            match want {
+                Some(text) => assert!(refused && said(text) && said("`id`"), "{why}: {seen:?}"),
+                None => assert!(!said("rows without it"), "{why}: {seen:?}"),
+            }
+        }
+    }
+
     /// Two columns the target takes for one stop every load with nothing written, also when only a waiting older run has both; a target that tells them apart takes them.
     #[test]
     fn two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one() {
@@ -3093,7 +3174,7 @@ mod load_ledger_tests {
         assert_eq!(wrong, Vec::<String>::new());
     }
 
-    /// An incremental export hands over whole rows, so a `load.pk` its runs were not read by is the config's own choice.
+    /// An incremental export hands over whole rows, so a `load.pk` its runs were not read by is the config's own choice while every row has a value for it.
     #[test]
     fn an_incremental_load_takes_a_key_its_runs_were_not_read_by() {
         let dir = tempfile::tempdir().unwrap();
@@ -3106,6 +3187,8 @@ mod load_ledger_tests {
         delivered_before(&state, &plan, "db.rechosen", "r-0", "incremental", 6);
         read_by(&state, &plan, "r-0", &["id"]);
         stage_ended(&dir, "r-1", "incremental", 1, None);
+        let full = [Some("1"), Some("2")];
+        stage_values(&dir, "r-1", &[("id", full), ("code", full)]);
         read_by(&state, &plan, "r-1", &["id"]);
         let fake = crate::load_tests::fake_loader(1)
             .with_kind("rechosen", load::ObjectKind::View)
