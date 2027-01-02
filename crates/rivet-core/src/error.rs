@@ -1464,10 +1464,10 @@ pub(crate) mod codes {
             "RIVET_LOAD_COLUMN_RESPELLED",
             "load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged",
         );
-        /// A column recorded at microseconds for the warehouse is now delivered at nanoseconds.
+        /// A time column recorded for the warehouse at microseconds or nanoseconds is now delivered at the other unit.
         pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
             "RIVET_LOAD_COLUMN_UNIT_CHANGED",
-            "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+            "declare the columns the message names under the export's `columns:` with the type it prints for each; nothing was written",
         );
         /// A column of one table is held under two types whose values do not read equal.
         pub const LOAD_COLUMN_TYPE_CHANGED: Code = refusal(
