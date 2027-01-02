@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..pytools import registry
 from ..pytools.e2e import s3_make_bucket
+from ..pytools.engines import Engine
 from . import perf_matrix, perf_stream, perf_table
 from .core import Ledger, container_for_port, docker_exec, run
 from .perf import CH_AUTH, CH_URL, DELTA, REPS, ROWS, Sample, _best, _cells, _ch, _CountingProxy, _failed, _grade_all, _sql, _timed, binaries, measured_reps
@@ -122,9 +123,7 @@ def _repeated(sides: dict[str, Side], want: int) -> dict[str, Sample | None]:
 
 def config(engine: str, table: str) -> dict[str, object]:
     """One export of `table`, by its cursor where the engine has an incremental mode."""
-    source: dict[str, object] = {"type": engine, "url_env": "RIVET_PERF_URL"}
-    if engine == "mssql":
-        source["tls"] = {"accept_invalid_certs": True}
+    source = perf_stream.source(engine)
     whole = (LATER, engine) in perf_matrix.NO_PATH
     mode = {"mode": "full"} if whole else {"mode": "incremental", "cursor_column": perf_table.native(engine, "updated_at")}
     return {"source": source, "exports": [{"name": "perf", "table": table, **mode, "format": "parquet"}]}
@@ -137,7 +136,7 @@ def _env(url: str) -> dict[str, str]:
 
 def key(engine: str) -> str:
     """The id column as the loaded table names it."""
-    return "_id" if engine == "mongo" else perf_table.native(engine, "id")
+    return perf_table.native(engine, Engine.of(engine).row_key)
 
 
 def _deltas(engine: str, url: str, table: str, sides: dict[str, Side]) -> dict[str, Sample | None]:

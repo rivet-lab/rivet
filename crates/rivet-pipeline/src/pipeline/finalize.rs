@@ -2617,8 +2617,9 @@ pub(crate) mod tests {
                 high: Some(high),
                 schema_fingerprint: None,
             };
-            state.metrics().keep_range(run, &range).unwrap();
-            state.runs().finish_run(run, "success", &start).unwrap();
+            crate::state::ContinuedRun::own(&state, run)
+                .finish("success", &start, &range)
+                .unwrap();
         }
         let scope = RunScope::new("orders", &source);
         assert_eq!(state.history(scope).due_runs().unwrap().len(), ran.len());

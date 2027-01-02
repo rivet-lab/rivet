@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT))
 from dev.pytools import generated_regions  # noqa: E402
 from dev.pytools.contract_cells import engines, features  # noqa: E402
 from dev.pytools.registry import stand_entries  # noqa: E402
+from dev.pytools.warehouses import Warehouse  # noqa: E402
 
 MATRIX = "docs/cycle-matrix.yaml"
 CELLS = generated_regions.CYCLE_FILE
@@ -97,15 +98,11 @@ def source_entry(stand: dict[str, dict], key: str, stream: bool) -> str:
     return found[0]
 
 
-# The stand service that reads a target which is files at the destination and no service of its own.
-READ_BY = {"iceberg": "duckdb"}
-
-
 def reason(axes: dict, stand: dict[str, dict], key: str, stream: bool, target: str, target_v: str) -> str:
     """The cell's ignore reason: the need markers (tests/common/need.rs) of its source entry and of its target's stand entry, or the target's credentials when the stand holds none."""
     marker = {service: name for name, service in axes["stand_needs"]}
     src = source_entry(stand, key, stream)
-    target = READ_BY.get(target, target)
+    target = Warehouse.every()[target].read_by if target in Warehouse.keys() else target
     if src not in marker or (target in stand and target not in marker):
         raise AxisError(f"no need marker in tests/common/need.rs for {src if src not in marker else target}")
     return f"live: needs {marker[src]} + {marker[target] if target in stand else target_v + ' creds'}"

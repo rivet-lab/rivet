@@ -196,12 +196,15 @@ pub struct History<'a> {
 impl History<'_> {
     /// The runs of the export whose parts have to be at the destination still, oldest first, wherever each delivered: not those `rivet load` recorded as loaded, nor those a later read from the first key or a later baseline superseded. The units of a split are one such read.
     pub fn due_runs(&self) -> Result<Vec<DueRun>> {
-        let baselines = self.baselines()?;
         let (whole, split) = (self.delivered(self.scope)?, newest_split(self.units()?));
         let began = |runs: &[Recorded]| runs.first().map(|r| r.run.started_at.clone());
         let last = match began(&split) > began(&whole) {
             true => split,
             false => standing(whole),
+        };
+        let baselines = match last.iter().any(|r| r.start() == Start::Stream) {
+            true => self.baselines()?,
+            false => Vec::new(),
         };
         let due: Vec<DueRun> = last
             .into_iter()
@@ -327,7 +330,9 @@ impl History<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::{DueRun, DurablePart, FilePart, MetricRow, ReadRange, RunScope, StateStore};
+    use crate::state::{
+        ContinuedRun, DueRun, DurablePart, FilePart, MetricRow, ReadRange, RunScope, StateStore,
+    };
 
     const SOURCE: &str = "postgres://h:5432/db";
     const URI: &str = "file:///out";
@@ -419,15 +424,15 @@ mod tests {
                 content_md5: "",
             })
             .unwrap();
-        if let Some((low, high)) = range {
-            let range = ReadRange {
-                low: Some(low),
-                high: Some(high),
-                schema_fingerprint: None,
-            };
-            s.metrics().keep_range(&run, &range).unwrap();
-        }
-        s.runs().finish_run(&run, "success", &at).unwrap();
+        let (low, high) = range.unzip();
+        let range = ReadRange {
+            low,
+            high,
+            schema_fingerprint: None,
+        };
+        ContinuedRun::own(s, &run)
+            .finish("success", &at, &range)
+            .unwrap();
         s.runs().interrupt_dead_runs("orders", SOURCE, &at).unwrap();
     }
 

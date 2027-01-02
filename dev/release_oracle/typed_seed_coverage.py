@@ -11,10 +11,9 @@ from . import property_no_silent_null as psn
 from . import typed_seed
 
 BASE = "8f5530235"
-ABSENT = {
-    ("oracle", "type", "NUMBER(19)"): "the ledger row NUMBER(19,0) is the same catalog type (precision 19, scale 0); the seed holds every hand value of it",
-}
-SAME_TYPE = {("oracle", "NUMBER(19)"): "NUMBER(19,0)"}
+ORACLE_LONG = ("oracle", "NUMBER(19)", "NUMBER(19,0)")
+SAME_TYPE = {(engine, hand): row for engine, hand, row in (ORACLE_LONG,)}
+ABSENT = {(engine, "type", hand): f"the ledger row {row} is the same catalog type (precision 19, scale 0); the seed holds every hand value of it" for engine, hand, row in (ORACLE_LONG,)}
 CONSTRAINT = re.compile(r"\s+(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|CHECK\b|DEFAULT\b|CONSTRAINT\b|UNIQUE\b|REFERENCES\b|COLLATE\b|CHARACTER\s+SET\b).*$", re.I | re.S)
 TYPED = re.compile(r"(?:DATE|TIME|TIMESTAMP|TIMESTAMPTZ)\s+('(?:[^']|'')*')$|([+-]?[0-9.]+(?:[eE][+-]?\d+)?)::\w+$", re.I)
 INSTANT = re.compile(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d(?:\.\d+)?)\s*(Z|[+-]\d\d(?::?\d\d)?)?")

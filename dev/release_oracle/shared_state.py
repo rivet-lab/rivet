@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 from collections.abc import Callable
 
+from ..pytools.engines import on_a_server
 from .core import GREEN_CELLS, RAN_LIVE_TESTS, SKIP_ALLOWED, Ledger, SkipCause, self_skipped, ROOT, have, nextest_filter, nextest_passed, rivet_bin, run, test_passed
 
 TESTS = (
@@ -48,7 +49,7 @@ def run_rig_tests(led: Ledger, scenario: str, tests: tuple[str, ...],
     checks = [("cargo", have("cargo"))]
     if cloud:
         state = os.environ.get("RIVET_CDC_STATE_URL") or os.environ.get("RIVET_CONC_STATE_URL") or ""
-        checks += [("gcloud", have("gcloud")), ("Postgres state URL", state.startswith("postgres")),
+        checks += [("gcloud", have("gcloud")), ("Postgres state URL", on_a_server(state)),
                    ("a Google credential (BQ_ORACLE_PROJECT)", bool(os.environ.get("BQ_ORACLE_PROJECT")))]
         env["RIVET_TEST_STATE_URL"] = state
     missing = [w for w, ok in checks if not ok]
