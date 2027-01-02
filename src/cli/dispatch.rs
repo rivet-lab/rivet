@@ -363,6 +363,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             refused_open: None,
             policy: crate::types::policy::TypePolicy::warn_only(),
             meta: crate::pipeline::cdc::CaptureMeta::Open(crate::engines::of(source_type)),
+            hold: crate::pipeline::cdc::Hold::FREE,
         },
         &__cdc_read_bytes,
     )

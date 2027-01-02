@@ -5,7 +5,7 @@ use crate::config::quantity::DEFAULT_COUNT;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::cdc;
-use crate::pipeline::cdc::{CaptureMeta, CdcCapture, run_capture};
+use crate::pipeline::cdc::{CaptureMeta, CdcCapture, Hold, run_capture};
 use crate::pipeline::cdc_admission;
 use crate::pipeline::cdc_position;
 use crate::pipeline::dead_parts;
@@ -22,7 +22,7 @@ use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
 use crate::scalar::{to_i64, to_usize};
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode, PositionStore};
-use crate::state::{RunScope, StateStore};
+use crate::state::{LoadLease, RunScope, StateStore};
 
 /// The mode a change-stream run is recorded with.
 pub(super) const MODE_LABEL: &str = "cdc";
@@ -152,15 +152,16 @@ fn failed_to_begin(
 }
 
 pub(super) fn run_cdc_export(
-    config_path: &str,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
     opts: &crate::pipeline::RunOptions<'_>,
     admitted: &cdc_admission::AdmittedStream<'_>,
     meta: Option<Box<dyn crate::source::Source>>,
+    lease: Option<&LoadLease<'_>>,
 ) -> (Result<()>, RunSummary) {
     let strict = opts.strict;
+    let config_path = admitted.stream().config_path;
     warn_of_ignored_settings(export);
     let started = std::time::Instant::now();
     let run_id = summary::fresh_run_id(&export.name);
@@ -204,7 +205,7 @@ pub(super) fn run_cdc_export(
         &run_id,
         state,
         &read_bytes,
-        config_path,
+        lease,
         meta.as_deref_mut(),
         strict,
         admitted,
@@ -841,12 +842,13 @@ fn run_cdc_inner(
     run_id: &str,
     state: &StateStore,
     read_bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-    config_path: &str,
+    lease: Option<&LoadLease<'_>>,
     meta: Option<&mut (dyn crate::source::Source + 'static)>,
     strict: bool,
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
-    let (config_dir, stream) = (dir_of(config_path), admitted.stream());
+    let stream = admitted.stream();
+    let config_dir = dir_of(stream.config_path);
     let place = stream.position(Some(state));
     let kept = cdc_position::kept_by_a_stream(stream, state);
     let opened = || Ok((config.source.resolve_url()?, kept?, place.load()?));
@@ -866,7 +868,6 @@ fn run_cdc_inner(
         Err(e) => return (Vec::new(), Err(e)),
     };
     let outputs = capture_outputs(config, export, &wired, &all_overrides);
-    let now = chrono::Utc::now().to_rfc3339();
 
     if cdc.runs_until_stopped() {
         warn_of_the_continuous_model(config);
@@ -915,7 +916,7 @@ fn run_cdc_inner(
                     admitted.grants(),
                     &all_overrides,
                 )
-                .of_export(export_args(config_path, &export.name)),
+                .of_export(export_args(stream.config_path, &export.name)),
             },
             outputs,
             overrides: all_overrides.clone(),
@@ -924,7 +925,7 @@ fn run_cdc_inner(
             rollover: cdc.rollover.unwrap_or(DEFAULT_COUNT),
             rollover_memory_bytes: cdc_rollover_memory_bytes(cdc.rollover_memory_mb),
             run_id: run_id.to_string(),
-            started_at: now,
+            started_at: chrono::Utc::now().to_rfc3339(),
             state: Some(state),
             kept: stream.kept,
             schema_gate: Some(&schema_gate),
@@ -934,6 +935,7 @@ fn run_cdc_inner(
                 CaptureMeta::Lent,
             ),
             policy: crate::types::policy::TypePolicy::from_strict(strict),
+            hold: Hold::of(lease, &export.name),
         },
         read_bytes,
     );
@@ -1254,7 +1256,7 @@ mod tests {
         let run = Asker::Run { validated: false };
         let admitted = AdmittedStream::of(stream, Some(&state), None, run).unwrap();
         let (outcome, summary) =
-            cdc_job::run_cdc_export(&path, &config, &export, &state, &opts, &admitted, None);
+            cdc_job::run_cdc_export(&config, &export, &state, &opts, &admitted, None, None);
         let reason = format!("{:#}", outcome.unwrap_err());
         assert!(reason.contains("the test engine reads nothing"), "{reason}");
         assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));

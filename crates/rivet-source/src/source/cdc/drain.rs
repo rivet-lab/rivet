@@ -77,6 +77,9 @@ impl EventCap {
     }
 }
 
+/// Whether the run may still move the position of its stream, asked before each move.
+type Permit<'s> = &'s dyn Fn() -> Result<()>;
+
 /// A change stream under drain: the only caller of its read, and the keeper of what was delivered and acknowledged.
 pub struct Drain<'s> {
     stream: &'s mut dyn ChangeStream,
@@ -92,6 +95,7 @@ pub struct Drain<'s> {
     /// Whether a change was read past the last commit taken.
     open: bool,
     cap: EventCap,
+    permit: Option<Permit<'s>>,
 }
 
 impl<'s> Drain<'s> {
@@ -117,7 +121,19 @@ impl<'s> Drain<'s> {
                 delivered: 0,
                 hit: false,
             },
+            permit: None,
         }
+    }
+
+    /// This drain, stopped by the error of `permit` before the position moves.
+    pub fn while_permitted(mut self, permit: Permit<'s>) -> Self {
+        self.permit = Some(permit);
+        self
+    }
+
+    /// The refusal of the run's permit, when it has one.
+    fn permitted(&self) -> Result<()> {
+        self.permit.map_or(Ok(()), |ask| ask())
     }
 
     /// The next change, or why there is none; a stream that waits for more is read on until it is silent for too long.
@@ -137,6 +153,9 @@ impl<'s> Drain<'s> {
     /// The next change of the stream, `None` when it paused or ended, or was silent for too long and is ended here.
     fn next_while_heard(&mut self) -> Result<Option<ChangeEvent>> {
         loop {
+            if !self.yielded {
+                self.permitted()?;
+            }
             if let Some(ev) = self.stream.next_change() {
                 let ev = ev?;
                 self.silence.heard(self.stream.engine(), self.tables, &ev);
@@ -195,6 +214,7 @@ impl<'s> Drain<'s> {
 
     /// Write the commit at `position` where the drain keeps its position, when it keeps one.
     pub fn save(&self, position: &Position) -> Result<()> {
+        self.permitted()?;
         self.checkpoint
             .map_or(Ok(()), |at| at.save(&self.stream.checkpoint_of(position)))
     }
@@ -206,6 +226,7 @@ impl<'s> Drain<'s> {
 
     /// Tell the source that everything up to the last commit taken is delivered.
     pub fn ack(&mut self) -> Result<()> {
+        self.permitted()?;
         if let Some(p) = &self.last_commit {
             self.stream.ack(p)?;
         }
@@ -429,6 +450,36 @@ mod tests {
         };
         let err = Drain::new(&mut s, &[], None, None).close().unwrap_err();
         assert!(err.to_string().contains("MINIMAL"), "{err}");
+    }
+
+    /// A refused permit stops a read that would start a pass, every save and every acknowledgement; a pass under way is read on.
+    #[test]
+    fn a_refused_permit_keeps_the_position_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let ck = CheckpointFile(dir.path().join("ck"));
+        let held = std::cell::Cell::new(true);
+        let permit = || match held.get() {
+            true => Ok(()),
+            false => Err(test_anyhow!("lost")),
+        };
+        let mut s = stream(&[Some((1, true)), Some((2, true)), None]);
+        let mut drain = Drain::new(&mut s, &[], Some(&ck), None).while_permitted(&permit);
+        assert!(matches!(drain.read().unwrap(), Read::Change(_)));
+        drain.commit(at(1));
+        held.set(false);
+        assert!(matches!(drain.read().unwrap(), Read::Change(_)));
+        assert!(drain.save_last().is_err() && drain.ack().is_err());
+        assert!(matches!(drain.read().unwrap(), Read::PassOver));
+        assert!(drain.read().is_err());
+        assert_eq!(saved(&ck), None);
+        held.set(true);
+        drain.commit(at(2));
+        drain.save_last().unwrap();
+        drain.ack().unwrap();
+        held.set(false);
+        assert!(drain.close().is_err(), "the frontier is a position too");
+        assert_eq!(saved(&ck), Some(2));
+        assert_eq!(s.acked, [at(2).json().clone()]);
     }
 
     /// The time `s` seconds ago.

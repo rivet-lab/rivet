@@ -3466,6 +3466,30 @@ define_scenarios! {
             stem: "cdc_crash_before_the_ack_is_reread_on_resume",
         }),
     };
+    CdcLeaseLost => {
+        matrix: Cdc,
+        id: "cdc_lease_lost",
+        what: "a run stalled past its export lease with a part written and not declared, while another run delivered its changes, stops with the lost lease: no manifest, no file of its own, no move of the position, and the next run adds nothing.",
+        codes: &[],
+        needs: CDC,
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "a_stream_that_lost_its_lease_stops",
+            stem: "cdc_that_lost_its_lease_stops",
+        }),
+    };
+    CdcLeaseNobodyTook => {
+        matrix: Cdc,
+        id: "cdc_lease_nobody_took",
+        what: "a run stalled past its export lease with a part written and not declared, while no other run took the lease, takes it again and delivers every change once.",
+        codes: &[],
+        needs: CDC,
+        body: Body::LiveSourceFirst(LiveBody {
+            file: "tests/live/live_cdc_axis.rs",
+            body: "a_stream_whose_lease_nobody_took_goes_on",
+            stem: "cdc_whose_lease_nobody_took_goes_on",
+        }),
+    };
     CdcSchemaDrift => {
         matrix: Cdc,
         id: "cdc_schema_drift",
