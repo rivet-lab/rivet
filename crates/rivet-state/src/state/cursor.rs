@@ -1153,6 +1153,7 @@ impl<'a> Progress<'a> {
             "UPDATE export_progression SET source = ?2 WHERE export_name = ?1 AND source = ?3 \
              AND NOT EXISTS (SELECT 1 FROM export_progression p \
              WHERE p.export_name = ?1 AND p.source = ?2)",
+            "UPDATE run_status SET source = ?2 WHERE export_name = ?1 AND source = ?3",
         ] {
             self.store
                 .db
@@ -1241,6 +1242,10 @@ impl<'a> Progress<'a> {
             self.store.db.execute(
                 "UPDATE export_progression SET export_name = ?2 \
                  WHERE export_name = ?1 AND source IN (?3, '')",
+                &[from.into(), to.into(), source.into()],
+            )?;
+            self.store.db.execute(
+                "UPDATE run_status SET export_name = ?2 WHERE export_name = ?1 AND source = ?3",
                 &[from.into(), to.into(), source.into()],
             )?;
             Ok(())
@@ -3392,7 +3397,16 @@ mod tests {
                 .record_committed_incremental("orders", source, cursor, "r1")
                 .unwrap();
         }
+        for (run, source) in [("r1", LOCALHOST), ("r2", "pg/other")] {
+            s.runs().begin_run(run, "orders", LANDING, "t1").unwrap();
+            s.runs().record_run_source(run, source).unwrap();
+        }
         s.progress().accept_renamed(&now, "orders").unwrap();
+        assert_eq!(
+            column(&s, "SELECT export_name FROM run_status ORDER BY run_id"),
+            ["orders_v2", "orders"],
+            "the runs of this source go along"
+        );
         assert_eq!(
             s.progression()
                 .delete_progression("orders", "pg/other")
@@ -3458,10 +3472,19 @@ mod tests {
                 "cycle {cycle}: a refusal writes nothing"
             );
         }
+        for export in ["orders", "users"] {
+            s.runs().begin_run(export, export, LANDING, "t1").unwrap();
+            s.runs().record_run_source(export, LOOPBACK).unwrap();
+        }
         let accepted = s
             .progress()
             .accept(&delivering(LOCALHOST, LANDING))
             .unwrap();
+        assert_eq!(
+            column(&s, "SELECT source FROM run_status ORDER BY run_id"),
+            [LOCALHOST, LOOPBACK],
+            "the runs of this export go along"
+        );
         assert_eq!(
             accepted,
             Accepted::Rekeyed {

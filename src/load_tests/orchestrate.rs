@@ -4459,7 +4459,7 @@ mod load_ledger_tests {
 
     /// `cleanup_source` over `runs` (each `(id, part)`) with `writing` excluded, the way a load's cleanup runs it.
     fn clean_prefix(dir: &tempfile::TempDir, runs: &[(&str, &str)], writing: &[&str]) -> bool {
-        let mut plan = cdc_plan(dir, "orders_cleanup_neighbours");
+        let mut plan = cdc_plan(dir, &format!("orders_cleanup_{runs:?}_{writing:?}"));
         plan.load.cleanup_source = true;
         let store = crate::destination::gcs::GcsStore::open_fs(dir.path().to_str().unwrap())
             .expect("an fs store");
@@ -5278,6 +5278,7 @@ mod live_only_decisions {
                 &target.into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .unwrap()
             .expect("the run is unloaded")
@@ -5560,7 +5561,7 @@ mod live_only_decisions {
             &serde_json::to_vec(&good).unwrap(),
         );
         let state = StateStore::open_in_memory().unwrap();
-        state.exec_for_test("DROP TABLE loaded_source_run");
+        state.exec_for_test("ALTER TABLE loaded_source_run DROP COLUMN source_ident");
         let plan = plan_at(LoadMode::Full, prefix);
         let err = prepare_load(
             &store,
@@ -5569,6 +5570,7 @@ mod live_only_decisions {
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .err()
         .expect("an unreadable ledger must refuse, not skip the cross-source check");
@@ -5621,6 +5623,7 @@ mod live_only_decisions {
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .err()
             .expect("an unreadable ledger refuses the load");
@@ -5689,9 +5692,194 @@ mod live_only_decisions {
             &target.into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .expect("a live run's marker is not another source");
         assert!(prepared.is_some(), "run-1 is unloaded and must be selected");
+    }
+
+    /// Record `run` of `export` as delivered to `uri` with the one part `file`, and no object in any bucket.
+    fn delivered(state: &StateStore, run: &str, export: &str, uri: &str, file: &str) {
+        delivered_on("2027-01-01T00:00:00Z", state, [run, export, uri, file]);
+    }
+
+    /// [`delivered`] on the time `at`: `[run, export, uri, file]`.
+    fn delivered_on(at: &str, state: &StateStore, [run, export, uri, file]: [&str; 4]) {
+        state.runs().begin_run(run, export, uri, at).unwrap();
+        state.runs().record_run_source(run, "").unwrap();
+        state.runs().finish_run(run, "success", at).unwrap();
+        state
+            .parts()
+            .record_file(crate::state::FilePart {
+                run_id: run,
+                export_name: export,
+                file_name: file,
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            })
+            .unwrap();
+    }
+
+    /// The code and text a load of `gs://b/base` in `mode` over an empty bucket stops with, or `None` when it goes on.
+    fn stop_over_an_empty_bucket(state: &StateStore, mode: LoadMode) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let err = prepare_load(
+            &fs_store(&dir),
+            &plan_at(mode, "gs://b/base"),
+            state,
+            &"p.d.orders".into(),
+            false,
+            &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
+        )
+        .err()?;
+        crate::error::assert_coded(&err, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+        Some(format!("{err:#}"))
+    }
+
+    const MODES: [LoadMode; 3] = [LoadMode::Full, LoadMode::Incremental, LoadMode::Cdc];
+
+    /// A run the state holds as delivered under the prefix and not loaded stops the load when its manifest is gone, and the text leads out by mode.
+    #[test]
+    fn a_vanished_run_the_state_holds_stops_the_load() {
+        for (uri, file, lost) in [
+            ("gs://b/base", "part.parquet", true),
+            ("gs://b/base/", "part.parquet", true),
+            ("gs://b/base/2027-01-01", "part.parquet", true),
+            ("gs://b", "base/part.parquet", true),
+            ("gs://b", "base2/part.parquet", false),
+            ("gs://b/base2", "part.parquet", false),
+        ] {
+            for mode in MODES {
+                let state = StateStore::open_in_memory().unwrap();
+                delivered(&state, "run-1", "orders", uri, file);
+                let said = stop_over_an_empty_bucket(&state, mode);
+                assert_eq!(said.is_some(), lost, "{mode:?} {uri} {file}: {said:?}");
+                let Some(said) = said else { continue };
+                let named = said.contains("run-1") && said.contains("gs://b/base");
+                assert!(named && said.contains("no row was written"), "{said}");
+                assert_eq!(
+                    said.contains("--export orders --resume"),
+                    mode == LoadMode::Incremental,
+                    "{mode:?}: {said}"
+                );
+            }
+        }
+    }
+
+    /// Runs a load took, runs of another export and an empty state stop no load over an empty bucket; more lost runs than are named are counted.
+    #[test]
+    fn only_an_unloaded_run_of_the_export_stops_the_load() {
+        for mode in MODES {
+            let state = StateStore::open_in_memory().unwrap();
+            assert_eq!(stop_over_an_empty_bucket(&state, mode), None);
+            delivered(&state, "other", "items", "gs://b/base", "part.parquet");
+            assert_eq!(stop_over_an_empty_bucket(&state, mode), None);
+        }
+        let state = StateStore::open_in_memory().unwrap();
+        for n in 1..=7 {
+            let (run, file) = (format!("run-{n}"), "1.parquet");
+            delivered(&state, &run, "orders", "gs://b/base", file);
+            state
+                .metrics()
+                .record_metric_full(&crate::state::MetricRow {
+                    export_name: "orders".into(),
+                    run_id: run,
+                    status: "success".into(),
+                    mode: Some("cdc".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let said = stop_over_an_empty_bucket(&state, LoadMode::Cdc).unwrap();
+        assert!(
+            said.contains("7 finished run(s)") && said.contains(" and 2 more"),
+            "{said}"
+        );
+    }
+
+    /// A vanished run before a break in the cursor chain is warned of and stops no load; the run after the break still does.
+    #[test]
+    fn a_vanished_run_before_a_moved_cursor_is_warned_of_by_the_load() {
+        use rivet_core::facade::test_stub::warn_log::{
+            captured_warnings_mentioning, install_warn_capture,
+        };
+        install_warn_capture();
+        let state = StateStore::open_in_memory().unwrap();
+        for (run, at, low, high) in [
+            ("untold-1", "2027-01-01T00:00:00Z", None, "5"),
+            ("untold-2", "2027-01-02T00:00:00Z", Some("7"), "9"),
+        ] {
+            delivered_on(at, &state, [run, "orders", "gs://b/base", "part.parquet"]);
+            let row = crate::state::MetricRow {
+                export_name: "orders".into(),
+                run_id: run.into(),
+                status: "success".into(),
+                mode: Some("incremental".into()),
+                cursor_min: low.map(str::to_string),
+                cursor_max: Some(high.into()),
+                ..Default::default()
+            };
+            state.metrics().record_metric_full(&row).unwrap();
+        }
+        let said = stop_over_an_empty_bucket(&state, LoadMode::Incremental).unwrap();
+        assert!(
+            said.contains("untold-2") && !said.contains("untold-1"),
+            "{said}"
+        );
+        let warned = captured_warnings_mentioning("(untold-1)");
+        assert_eq!(warned.len(), 1, "{warned:?}");
+    }
+
+    /// The baseline of a change stream, exported under its own name, stops the stream's load when it is gone.
+    #[test]
+    fn a_vanished_baseline_stops_the_load_of_its_stream() {
+        let state = StateStore::open_in_memory().unwrap();
+        let uri = "gs://b/base/snapshot";
+        delivered(&state, "run-1", "orders-baseline", uri, "part.parquet");
+        assert_eq!(stop_over_an_empty_bucket(&state, LoadMode::Cdc), None);
+        state
+            .baselines()
+            .mark_snapshot_done("orders", "orders", uri, "run-1")
+            .unwrap();
+        let said = stop_over_an_empty_bucket(&state, LoadMode::Cdc).unwrap();
+        assert!(said.contains("run-1"), "{said}");
+        assert_eq!(
+            stop_over_an_empty_bucket(&state, LoadMode::Incremental),
+            None
+        );
+    }
+
+    /// A state that cannot say which runs are due refuses the load instead of passing over one.
+    #[test]
+    fn a_load_is_refused_when_the_due_runs_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        state.exec_for_test("DROP TABLE file_log");
+        for mode in MODES {
+            let err = prepare_load(
+                &fs_store(&dir),
+                &plan_at(mode, "gs://b/base"),
+                &state,
+                &"p.d.orders".into(),
+                false,
+                &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
+            )
+            .err()
+            .expect("a refusal");
+            let said = format!("{err:#}");
+            assert!(
+                said.contains("which finished runs of `orders` are not loaded"),
+                "{said}"
+            );
+            assert!(err.is::<crate::load::Refused>(), "{mode:?}: no write began");
+        }
     }
 
     /// A resolved plan, so a test can vary the ONE field it is about.
@@ -5785,6 +5973,7 @@ mod live_only_decisions {
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
+                &|| Ok(()),
             )
             .map(|inputs| inputs.expect("unloaded runs").uris)
         };
@@ -6221,6 +6410,7 @@ mod live_only_decisions {
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
+            &|| Ok(()),
         )
         .unwrap()
         .expect("two unloaded Success runs must select");

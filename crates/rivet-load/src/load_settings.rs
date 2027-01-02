@@ -48,28 +48,26 @@ impl LoadMode {
         }
     }
 
-    /// How an export in this mode delivers again the rows a lost or damaged file held; `then` is what follows the run.
-    pub fn delivers_again(self, then: &str) -> String {
+    /// How an export in this mode delivers again the rows a lost or damaged file held; `asked` is the config and the export as a command takes them, `then` what follows the run.
+    pub fn delivers_again(self, asked: &str, then: &str) -> String {
         let mode = seeded!("way-out-blind-to-the-mode", LoadMode::Full, self);
         match mode {
             LoadMode::Full => format!(
-                "run `rivet run` again (a `mode: time_window` export reads only its last days, so \
+                "run `rivet run {asked}` again (a `mode: time_window` export reads only its last days, so \
                  first set `days_window` wide enough to reach the lost rows){then}"
             ),
             LoadMode::Incremental => format!(
-                "this export reads only the rows past its stored cursor, so set a new \
-                 `destination.prefix` (`path` for a local one; the lost run can stay selected under \
-                 the old one), run \
-                 `rivet state reset -c <config> --export <name>`, then `rivet run`{then} (the \
-                 whole table is delivered again and lands beside the rows already loaded; a load \
-                 keyed on `pk:` serves one row per key)"
+                "delete each named file that is cut or changed (for a value checksum, every file of \
+                 the run it names), then run `rivet run {asked} --resume`, which reads the rows of \
+                 every missing file again{then}"
             ),
             LoadMode::Cdc => format!(
                 "the lost change events cannot be read again from the source, so take a new \
                  baseline: set a new `destination.prefix` (`path` for a local one) for this export, \
                  not one inside the old one, and keep its `cdc.backfill:` (an export without one needs `cdc.initial: \
-                 snapshot`), then `rivet run`{then}; a baseline holds no deletes, so if rows were \
-                 deleted at the source, TRUNCATE `<table>__changes`, if it exists, before that load"
+                 snapshot`), then `rivet run {asked}`{then}; that load refuses while `<table>__changes` holds \
+                 rows, so empty it first: run `rivet compact` where the table is a base that `compact` merges \
+                 into, TRUNCATE `<table>__changes` where it is the change log behind a view"
             ),
         }
     }

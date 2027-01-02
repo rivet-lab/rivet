@@ -1371,7 +1371,7 @@ fn validate_on_a_recorded_delivery_that_is_gone(
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(
         said.contains("[RIVET_VERIFY_DELIVERY_ABSENT]")
-            && said.contains("run `rivet run` again")
+            && said.contains("or: run `rivet run -c ")
             && !said.contains("legacy_run"),
         "the verdict names the gone delivery under its verify code and the remedy\n{said}"
     );
@@ -4700,7 +4700,7 @@ fn a_continued_run_is_graded_on_every_part(kind: SourceType) {
     }
 }
 
-/// `apply --pool --split` grades the whole export, not each unit: its row count passes, and a value repeated in two units fails it and every unit of it, again under `--resume`.
+/// `apply --pool --split` grades the whole export, not each unit: its row count passes, and a value repeated in two units fails it and every unit of it, again under `--resume`; `validate` answers for a unit that is not the last one, and a whole run brings its rows back.
 fn a_split_export_is_graded_as_one(kind: SourceType) {
     let e = sql(kind);
     let (table, _guard) = range_table(e, "oc_quality_split", 40);
@@ -4739,6 +4739,17 @@ fn a_split_export_is_graded_as_one(kind: SourceType) {
         "{}",
         text(&whole)
     );
+
+    let again = "or: run `rivet run -c ";
+    rig.validate_answers_for(again, |_| {
+        for argv in [&["run", "--export", rig.export_name()][..], &["validate"]] {
+            let out = rig.cli(argv);
+            assert!(out.status.success(), "{argv:?}:\n{}", text(&out));
+        }
+        std::fs::remove_dir_all(rig.out_dir()).expect("empty the destination");
+        let out = apply(&["--split"]);
+        assert!(out.status.success(), "{}", text(&out));
+    });
 
     e.exec(&format!("UPDATE {table} SET {v} = 5 WHERE {id} = 40"));
     let repeated = "column 'v': 1 duplicate values out of 40 rows";
@@ -7763,6 +7774,18 @@ fn finished_rigs(engine: SqlEngine, table: &str) -> [Rig; 3] {
     ]
 }
 
+/// The last part the prefix's current `manifest.json` counts as delivered.
+fn a_committed_part(out: &std::path::Path) -> String {
+    let m: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("manifest.json")).expect("a manifest"))
+            .unwrap();
+    let parts = m["parts"].as_array().expect("fixture: parts");
+    let held = parts.iter().rfind(|p| p["status"] == "committed");
+    held.and_then(|p| p["path"].as_str())
+        .expect("fixture: a delivered part")
+        .to_string()
+}
+
 /// The first part the prefix's current `manifest.json` names.
 fn a_declared_part(out: &std::path::Path) -> String {
     let m: serde_json::Value =
@@ -7797,7 +7820,61 @@ fn resume_cursor_delivers_the_delta(engine: SqlEngine) {
     }
 }
 
-/// Class S and P x CompleteGone: a finished export whose manifest lost a part is refused under `apply --resume` and `run --resume`, naming the part, and the printed remedy delivers the source (#1342 B).
+/// `--resume` reads the rows of the gone `part` again and says so, a second one goes on over the whole delivery, and the rig oracle grades the destination against the source after each.
+fn delivers_again(rig: &Rig, part: &str) {
+    let out = rig.run_args(&["--resume"]);
+    let said = text(&out);
+    assert!(out.status.success(), "the part is read again: {said}");
+    for words in [part, "read again", "A row deleted since is absent"] {
+        assert!(said.contains(words), "says '{words}': {said}");
+    }
+    assert!(
+        !rig.out_dir().join(part).exists(),
+        "its rows land under another name"
+    );
+    let again = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
+    let said = text(&again);
+    assert!(again.status.success(), "a whole delivery: {said}");
+    assert!(
+        !said.contains("read again"),
+        "nothing is left to read: {said}"
+    );
+}
+
+/// Class P x CompleteGone: a finished checkpointed export whose manifest lost a part delivers that part again, and the one that replaced it after it (#1364).
+fn resume_delivers_a_gone_part_again(mut rig: Rig) {
+    rig.run_ok();
+    for _ in 0..2 {
+        let part = a_committed_part(&rig.out_dir());
+        std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the part");
+        delivers_again(&rig, &part);
+    }
+    let gone = || {
+        let part = rig.out_dir().join(a_committed_part(&rig.out_dir()));
+        std::fs::remove_file(part).expect("remove the part");
+    };
+    gone();
+    let out = rig.run_args(&["--resume", "--validate", "--reconcile"]);
+    assert!(out.status.success(), "{}", text(&out));
+    for (gate, verdict) in [("validated:", "pass"), ("reconcile:", "MATCH")] {
+        let said = text(&out);
+        let (_, told) = said.split_once(gate).expect("the gate is told");
+        assert!(told.trim_start().starts_with(verdict), "{gate} {told}");
+    }
+    gone();
+    let left = files_under(&rig.out_dir());
+    rig.rebuilt(|r| r.export_line("quality: { row_count_min: 1000000 }"));
+    let out = rig.run_args(&["--resume"]);
+    assert!(
+        text(&out).contains("RIVET_RUN_QUALITY_FAILED"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert_eq!(files_under(&rig.out_dir()), left, "nothing was kept");
+}
+
+/// Class S x CompleteGone: a finished export whose manifest lost a part is refused under `apply --resume` and `run --resume`, naming the part, and the printed remedy delivers the source (#1342 B).
 fn resume_refuses_a_gone_part(mut rig: Rig, range: &str) {
     rig.run_ok();
     let intact = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
@@ -7848,55 +7925,62 @@ fn resume_refuses_a_gone_part(mut rig: Rig, range: &str) {
     );
 }
 
-/// Class C x CompleteGone: a part the last run delivered and the current manifest names is gone, so `--resume` is refused naming the run's cursor range (#1359, #1364; owner decision 2).
-fn resume_refuses_the_last_runs_gone_part(engine: SqlEngine) {
-    let (table, _guard) = range_table(engine, "oc_vlast", ROWS);
-    let mut rig = engine
-        .rig(&table)
-        .mode("incremental")
-        .export_line("cursor_column: id");
-    rig.run_ok();
-    insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
-    rig.run_ok();
-    let part = a_declared_part(&rig.out_dir());
-    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
-    for argv in [&["--resume"][..], &["--resume", "--force"][..]] {
-        let out = rig.run_args(argv);
-        assert_refused(&out, PART_GONE);
-        let said = text(&out);
-        assert!(
-            said.contains(&part) && said.contains("cursor"),
-            "{argv:?}: names the part and its range: {said}"
-        );
+/// Class C x CompleteGone: a part is gone, so `--resume` reads its run's cursor range again, as the source holds it now, and then the new rows; so it does where every run left nothing at all, and where only the manifests are gone (#1359, #1364).
+fn resume_delivers_the_last_runs_gone_part_again(engine: SqlEngine) {
+    for lines in [
+        &["mode: incremental", "cursor_column: id"][..],
+        &[
+            "mode: chunked",
+            "chunk_by_key: id",
+            "chunk_size: 10",
+            "keyset_incremental: true",
+        ][..],
+        &[
+            "mode: chunked",
+            "chunk_by_key: id",
+            "chunk_size: 10",
+            "keyset_incremental: true",
+            "parallel: 3",
+        ][..],
+    ] {
+        let (table, _guard) = range_table(engine, "oc_vlast", ROWS);
+        let mut rig = engine.rig(&table);
+        for line in lines {
+            rig = match line.strip_prefix("mode: ") {
+                Some(mode) => rig.mode(mode),
+                None => rig.export_line(line),
+            };
+        }
+        rig.run_ok();
+        insert_ids(engine, &table, ROWS + 1..=ROWS + 3);
+        rig.run_ok();
+        for (kept, words) in [
+            (None, "read again"),
+            (Some("parquet"), "it was written again"),
+        ] {
+            files_under(&rig.out_dir())
+                .iter()
+                .filter(|f| kept.is_none_or(|ext| !f.ends_with(ext)))
+                .map(|f| rig.out_dir().join(f))
+                .filter(|f| f.is_file())
+                .for_each(|f| std::fs::remove_file(f).expect("remove a delivered file"));
+            let out = rig.run_args(&["--resume"]);
+            assert!(out.status.success(), "{}", text(&out));
+            let told = text(&out).matches(words).count();
+            assert!(told >= 2, "says '{words}' of each run: {}", text(&out));
+        }
+        insert_ids(engine, &table, ROWS + 4..=ROWS + 5);
+        rig.run_ok();
+        let part = a_declared_part(&rig.out_dir());
+        std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
+        engine.exec(&format!(
+            "DELETE FROM {table} WHERE {} = {}",
+            engine.col("id"),
+            ROWS + 4
+        ));
+        insert_ids(engine, &table, ROWS + 6..=ROWS + 10);
+        delivers_again(&rig, &part);
     }
-    let applied = rig.apply_env(&rig.config_path(), &["--resume"], &[]);
-    assert_refused(&applied, PART_GONE);
-    let export = rig.export_name().to_string();
-    let kept = export.clone();
-    rig.refuses_twice_and_walks_out(
-        &["run", "--resume"],
-        &[],
-        PART_GONE,
-        vec![
-            Remedy::new(
-                "point the export at a different destination prefix first",
-                Then::DeliversTheSource,
-                move |r| {
-                    let reset = r.cli(&["state", "reset", "--export", &export]);
-                    assert!(reset.status.success(), "{}", text(&reset));
-                    r.resume_into_fresh_dest();
-                },
-            )
-            .rerun_as(&["run"]),
-            Remedy::wrong(
-                "resets the export's state and keeps `--resume`",
-                Then::Refuses(PART_GONE),
-                move |r| {
-                    r.cli(&["state", "reset", "--export", &kept]);
-                },
-            ),
-        ],
-    );
 }
 
 /// A finished export whose `_SUCCESS` alone was removed keeps its delivery: `--resume` runs as base did, not refused as lost.
@@ -8012,8 +8096,8 @@ fn rename_table(engine: SqlEngine, from: &str, to: &str) {
     }
 }
 
-/// A run that fails between the gone part and the next `--resume` lifts nothing: the refusal holds under `run --resume` and `apply --resume`, twice.
-fn resume_refuses_a_gone_part_after_a_failed_run(engine: SqlEngine) {
+/// A run that fails between the gone part and the next `--resume` hides nothing: the part is read again.
+fn resume_delivers_a_gone_part_after_a_failed_run(engine: SqlEngine) {
     let (table, _guard) = range_table(engine, "oc_vfailed", ROWS);
     let rig = engine
         .rig(&table)
@@ -8024,7 +8108,6 @@ fn resume_refuses_a_gone_part_after_a_failed_run(engine: SqlEngine) {
     rig.run_ok();
     let part = a_declared_part(&rig.out_dir());
     std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the last run's part");
-    assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
     let away = format!("{table}_away");
     rename_table(engine, &table, &away);
     let failed = rig.run_args(&[]);
@@ -8035,13 +8118,7 @@ fn resume_refuses_a_gone_part_after_a_failed_run(engine: SqlEngine) {
         text(&failed)
     );
     insert_ids(engine, &table, ROWS + 6..=ROWS + 10);
-    for _ in 0..2 {
-        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
-        assert_refused(
-            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
-            PART_GONE,
-        );
-    }
+    delivers_again(&rig, &part);
 }
 
 /// `Lost`: the state records a delivery at the prefix and the prefix holds no manifest, so `--resume` is refused, also with `--force` and after a later run died; the printed remedy delivers the source.
@@ -8089,17 +8166,39 @@ fn resume_refuses_a_lost_delivery(mut rig: Rig) {
     );
 }
 
+/// Class C x Lost: the parts are all there and no manifest names them, so `--resume` writes the manifest again and goes on, also after a later run died.
+fn resume_writes_a_lost_manifest_again(rig: Rig) {
+    rig.run_ok();
+    for control in files_under(&rig.out_dir()) {
+        if !control.ends_with("parquet") {
+            std::fs::remove_file(rig.out_dir().join(control)).expect("remove a control object");
+        }
+    }
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "after_source_read")]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the later run dies: {}",
+        text(&killed)
+    );
+    let out = rig.run_args(&["--resume"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("it was written again"),
+        "{}",
+        text(&out)
+    );
+}
+
 fn resume_lost_sql(engine: SqlEngine) {
     for i in 0..2 {
         let (table, _guard) = range_table(engine, "oc_vlost", ROWS);
-        let rig = match i {
-            0 => engine.rig(&table),
-            _ => engine
-                .rig(&table)
-                .mode("incremental")
-                .export_line("cursor_column: id"),
-        };
-        resume_refuses_a_lost_delivery(rig);
+        let rig = engine.rig(&table);
+        match i {
+            0 => resume_refuses_a_lost_delivery(rig),
+            _ => resume_writes_a_lost_manifest_again(
+                rig.mode("incremental").export_line("cursor_column: id"),
+            ),
+        }
     }
     let (table, _guard) = range_table(engine, "oc_vmarker", ROWS);
     resume_after_a_removed_marker(engine.rig(&table));
@@ -8130,8 +8229,8 @@ fn resume_mongo_cursor_delivers_the_delta() {
     }
 }
 
-/// A later run killed before it writes lifts nothing: a gone part of the delivered manifest stays refused under `run --resume` and `apply --resume`, twice.
-fn resume_refuses_a_gone_part_after_a_killed_run(rig: Rig, grow: impl FnOnce(), point: &str) {
+/// A later run killed before it writes hides nothing: a gone part of the delivered manifest is read again.
+fn resume_delivers_a_gone_part_after_a_killed_run(rig: Rig, grow: impl FnOnce(), point: &str) {
     rig.run_ok();
     grow();
     rig.run_ok();
@@ -8143,22 +8242,274 @@ fn resume_refuses_a_gone_part_after_a_killed_run(rig: Rig, grow: impl FnOnce(), 
         "fixture: the later run dies at {point}: {}",
         text(&killed)
     );
-    for _ in 0..2 {
-        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
-        assert_refused(
-            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
-            PART_GONE,
-        );
+    delivers_again(&rig, &part);
+}
+
+/// The last run is gone with its manifests and `manifest.json` is the one before it, as a bucket set back to an older version holds it: the rows of that run are read again before the stored cursor is held to the manifest.
+fn resume_delivers_the_last_run_of_a_prefix_set_back(rig: Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    let older = files_under(&rig.out_dir());
+    let alias = rig.out_dir().join("manifest.json");
+    let named = std::fs::read(&alias).expect("the first manifest");
+    grow();
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    for file in files_under(&rig.out_dir()) {
+        if !older.contains(&file) {
+            std::fs::remove_file(rig.out_dir().join(&file)).expect("remove the last run's file");
+        }
+    }
+    std::fs::write(&alias, named).expect("put the older manifest back");
+    delivers_again(&rig, &part);
+}
+
+/// A run lost its file in the folder of the day before, under a destination written with `{date}`: its rows are read again into that folder.
+fn resume_delivers_a_gone_part_of_an_earlier_day(rig: Rig, grow: impl FnOnce()) {
+    let root = tempfile::tempdir().expect("a destination root");
+    let day = |ago: u64| {
+        let day = chrono::Utc::now() - std::time::Duration::from_secs(ago * 86_400);
+        root.path().join(day.format("%Y-%m-%d").to_string())
+    };
+    let mut rig = rig.dest_path(day(1));
+    rig.run_ok();
+    let part = a_declared_part(&day(1));
+    let held = total_parquet_rows(&day(1));
+    std::fs::remove_file(day(1).join(&part)).expect("remove the earlier day's part");
+    grow();
+    rig.rebuilt(|r| r.dest_path(root.path().join("{date}")));
+    delivers_again(&rig, &part);
+    assert_eq!(
+        total_parquet_rows(&day(1)),
+        held,
+        "the earlier day is whole"
+    );
+    assert!(
+        day(0).join("manifest.json").is_file(),
+        "the new rows are today's"
+    );
+}
+
+/// Where a cell of two days delivers, by the name of a day's folder.
+struct DayStore<'a> {
+    dest: &'a dyn Fn(Rig, &str) -> Rig,
+    rows: &'a dyn Fn(&str) -> usize,
+    /// Move what the first folder holds to the second; a cloud store keeps the `running` manifest the run wrote when it began.
+    shift: &'a dyn Fn(&str, &str),
+    /// Remove the named object of a folder, every one for `""`, and count them.
+    lose: &'a dyn Fn(&str, &str) -> usize,
+}
+
+/// Call `cell` with the folders of days in a local folder, then in GCS under two slashes.
+fn in_each_day_store(cell: impl Fn(&DayStore<'_>)) {
+    let root = tempfile::tempdir().expect("a destination root");
+    let at = |day: &str| root.path().join(day);
+    cell(&DayStore {
+        dest: &|rig, day| rig.dest_path(at(day)),
+        rows: &|day| total_parquet_rows(&at(day)),
+        shift: &|first, last| {
+            std::fs::create_dir_all(at(last)).expect("the later day");
+            for name in files_under(&at(first)) {
+                std::fs::rename(at(first).join(&name), at(last).join(&name)).expect("move the run");
+            }
+        },
+        lose: &|day, name| {
+            let named = files_under(&at(day));
+            let named = named.iter().filter(|f| name.is_empty() || *f == name);
+            named
+                .map(|f| std::fs::remove_file(at(day).join(f)).expect("remove it"))
+                .count()
+        },
+    });
+    ensure_gcs_bucket(UNREAD_BUCKET);
+    let prefix = unique_name("oc_vnextday");
+    let names = |day: &str| fake_gcs_names(UNREAD_BUCKET, &format!("{prefix}/{day}/"));
+    cell(&DayStore {
+        dest: &|rig, day| {
+            rig.dest_gcs(
+                UNREAD_BUCKET,
+                &format!("{prefix}//{day}"),
+                FAKE_GCS_ENDPOINT,
+            )
+        },
+        rows: &|day| match names(day).iter().any(|n| n.ends_with(".parquet")) {
+            true => fake_gcs_parquet_total_rows(UNREAD_BUCKET, &format!("{prefix}/{day}/")),
+            false => 0,
+        },
+        shift: &|first, last| {
+            for name in names(first) {
+                let bytes = fake_gcs_bytes(UNREAD_BUCKET, &name);
+                fake_gcs_put(UNREAD_BUCKET, &name.replace(first, last), &bytes);
+                fake_gcs_delete_prefix(UNREAD_BUCKET, &name);
+                if name.contains("/manifest-") {
+                    let mut began: serde_json::Value =
+                        serde_json::from_slice(&bytes).expect("a manifest");
+                    began["status"] = "running".into();
+                    fake_gcs_put(UNREAD_BUCKET, &name, began.to_string().as_bytes());
+                }
+            }
+        },
+        lose: &|day, name| {
+            let under = names(day);
+            let named = under
+                .iter()
+                .filter(|key| key.ends_with(&format!("/{name}")) || name.is_empty());
+            named
+                .map(|key| fake_gcs_delete_prefix(UNREAD_BUCKET, key))
+                .sum()
+        },
+    });
+}
+
+/// The folder of the day before, under `{date}`, lost everything, then its `manifest.json` and `_SUCCESS` alone: `validate` says so, `--resume` leaves it a finished delivery, and `validate` agrees.
+fn resume_finishes_an_earlier_day_again(rig: Rig, store: &DayStore<'_>) {
+    let now = chrono::Utc::now();
+    let [today, day] = [0, 24].map(|ago| {
+        let day = now - std::time::Duration::from_hours(ago);
+        day.format("%Y-%m-%d").to_string()
+    });
+    let mut rig = (store.dest)(rig, &day);
+    rig.run_ok();
+    let state = rig.config_path().with_file_name(".rivet_state.db");
+    rusqlite::Connection::open(state)
+        .and_then(|state| {
+            state.execute(
+                "UPDATE run_status SET started_at = replace(started_at, ?1, ?2), \
+                 finished_at = replace(finished_at, ?1, ?2)",
+                [&today, &day],
+            )
+        })
+        .expect("date the run to the day before");
+    let rows = (store.rows)(&day);
+    rig.rebuilt(|r| (store.dest)(r, "{date}"));
+    let ends = &["manifest.json", "_SUCCESS"][..];
+    for lost in [&[""][..], ends, ends] {
+        for name in lost {
+            assert_ne!((store.lose)(&day, name), 0, "`{name}` was there");
+        }
+        let told = rig.cli(&["validate"]);
+        assert_eq!(told.status.code(), Some(3), "{lost:?}: {}", text(&told));
+        let out = rig.run_args(&["--resume"]);
+        assert!(out.status.success(), "{lost:?}: {}", text(&out));
+        let told = rig.cli(&["validate"]);
+        assert!(told.status.success(), "{lost:?}: {}", text(&told));
+        assert_eq!((store.rows)(&day), rows, "{lost:?}: each row once");
     }
 }
 
+/// A run that began the day before and died at `point` is finished today under `{date}`: every row is delivered once over both folders, `validate` passes and `--resume` misses none of them.
+fn resume_leaves_a_run_finished_a_day_later(rig: Rig, store: &DayStore<'_>, point: &str) {
+    let day = |ago: u64| {
+        let day = chrono::Utc::now() - std::time::Duration::from_secs(ago * 86_400);
+        day.format("%Y-%m-%d").to_string()
+    };
+    let held = || i64::try_from((store.rows)(&day(0)) + (store.rows)(&day(1))).expect("a count");
+    let mut rig = (store.dest)(rig, &day(1));
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", point)]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the run dies at {point}: {}",
+        text(&killed)
+    );
+    rig.rebuilt(|r| (store.dest)(r, "{date}"));
+    rig.run_ok();
+    assert_eq!(held(), ROWS, "{point}: every row is delivered once");
+    if point == KEYSET_DEATHS[0] {
+        (store.shift)(&day(1), &day(0));
+        began_on(&rig, &day(1), &day(0));
+    }
+    let checked = rig.cli(&["validate"]);
+    assert!(checked.status.success(), "{point}: {}", text(&checked));
+    let out = rig.run_args(&["--resume"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        !text(&out).contains("gone from the destination"),
+        "no file is missing: {}",
+        text(&out)
+    );
+    assert_eq!(held(), ROWS, "{point}: the rows are read once");
+}
+
+/// Record that the delivered run of `rig`, whose folder stays the one of its `first` day, ended on its `last`: 0.35.0 left that of a killed run it finished later.
+fn began_on(rig: &Rig, first: &str, last: &str) {
+    let state = rig.config_path().with_file_name(".rivet_state.db");
+    let recorded = rusqlite::Connection::open(state)
+        .and_then(|state| {
+            state.execute(
+                "UPDATE run_status SET started_at = replace(started_at, ?1, ?2) \
+                 WHERE run_id IN (SELECT run_id FROM file_log)",
+                [last, first],
+            )
+        })
+        .expect("record when the run began");
+    assert_eq!(recorded, 1, "fixture: one delivered run is on record");
+}
+
+/// Where a keyset run dies the day before: with no page delivered, and with its first one.
+const KEYSET_DEATHS: [&str; 2] = ["keyset_after_open_before_first_page", "after_keyset_page:0"];
+
+/// A later run killed once its cursor is stored hides no run before it: the gone part of the first run is read again.
+fn resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig: Rig, grow: impl FnOnce()) {
+    rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
+    std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the first run's part");
+    grow();
+    let killed = rig.run_args_env(&[], &[("RIVET_TEST_PANIC_AT", "after_cursor_commit")]);
+    assert!(
+        !killed.status.success(),
+        "fixture: the later run dies once its cursor is stored: {}",
+        text(&killed)
+    );
+    delivers_again(&rig, &part);
+}
+
 fn resume_killed_sql(engine: SqlEngine) {
+    let _gcs = needs_source::<FakeGcs>(engine.source_type());
+    let (table, _guard) = range_table(engine, "oc_vnextday", ROWS);
+    for (index, point) in [
+        (0, "after_manifest_update"),
+        (1, KEYSET_DEATHS[0]),
+        (1, KEYSET_DEATHS[1]),
+    ] {
+        in_each_day_store(|store| {
+            let [incremental, keyset] = cursor_rigs(engine, &table);
+            let rig = if index == 0 { incremental } else { keyset };
+            resume_leaves_a_run_finished_a_day_later(rig, store, point);
+        });
+    }
+    in_each_day_store(|store| {
+        let [incremental, _] = cursor_rigs(engine, &table);
+        resume_finishes_an_earlier_day_again(incremental, store);
+    });
+    let (table, _guard) = range_table(engine, "oc_vkilledend", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig, || {
+        insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+    });
+    let (table, _guard) = range_table(engine, "oc_vsetback", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_delivers_the_last_run_of_a_prefix_set_back(rig, || {
+        insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+    });
+    let (table, _guard) = range_table(engine, "oc_vday", ROWS);
+    let rig = engine
+        .rig(&table)
+        .mode("incremental")
+        .export_line("cursor_column: id");
+    resume_delivers_a_gone_part_of_an_earlier_day(rig, || {
+        insert_ids(engine, &table, ROWS + 1..=ROWS + 5);
+    });
     let (table, _guard) = range_table(engine, "oc_vkilled", ROWS);
     let rig = engine
         .rig(&table)
         .mode("incremental")
         .export_line("cursor_column: id");
-    resume_refuses_a_gone_part_after_a_killed_run(
+    resume_delivers_a_gone_part_after_a_killed_run(
         rig,
         || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
         "after_source_read",
@@ -8166,12 +8517,36 @@ fn resume_killed_sql(engine: SqlEngine) {
 }
 
 fn resume_killed_mongo() {
+    let _gcs = needs_source::<FakeGcs>(SourceType::Mongo);
+    let (url, m, _guard) = mongo_db("oc_vnextday", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = || {
+        Rig::mongo_batch("t")
+            .source_url(&url)
+            .mongo("page_size: 10, resume: true")
+    };
+    for point in KEYSET_DEATHS {
+        in_each_day_store(|store| resume_leaves_a_run_finished_a_day_later(rig(), store, point));
+    }
+    in_each_day_store(|store| resume_finishes_an_earlier_day_again(rig(), store));
+    let (url, m, _guard) = mongo_db("oc_vkilledend", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_delivers_a_gone_part_before_a_run_killed_at_its_end(rig, || m.append_objectid("t", 5));
+    let (url, m, _guard) = mongo_db("oc_vsetback", 1);
+    m.seed_objectid("t", ROWS);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 10, resume: true");
+    resume_delivers_the_last_run_of_a_prefix_set_back(rig, || m.append_objectid("t", 5));
     let (url, m, _guard) = mongo_db("oc_vkilled", 1);
     m.seed_objectid("t", ROWS);
     let rig = Rig::mongo_batch("t")
         .source_url(&url)
         .mongo("page_size: 10, resume: true");
-    resume_refuses_a_gone_part_after_a_killed_run(
+    resume_delivers_a_gone_part_after_a_killed_run(
         rig,
         || m.append_objectid("t", 5),
         "keyset_after_open_before_first_page",
@@ -8186,17 +8561,17 @@ enum Removed {
     Everything,
 }
 
-/// A later run that writes parts, then fails its quality gate, leaves a failed `manifest.json` and no `_SUCCESS`: over an intact delivery `--resume` continues and delivers the source; over a gone part or a lost delivery it stays refused under `run --resume` and `apply --resume`, twice.
+/// A later run that writes parts, then fails its quality gate, leaves a failed `manifest.json` and no `_SUCCESS`: over an intact delivery `--resume` continues and delivers the source; over a gone part, and over a delivery that is gone whole, it reads that part again too.
 fn resume_after_a_run_that_wrote_and_failed(rig: Rig, grow: impl FnOnce(), removed: Removed) {
     let rig = rig
         .export_line("quality:")
         .export_line("  row_count_max: 60");
     let mut rig = a_graded_run_may_leave(rig, &[]);
     rig.run_ok();
+    let part = a_declared_part(&rig.out_dir());
     match removed {
         Removed::Nothing => {}
         Removed::APart => {
-            let part = a_declared_part(&rig.out_dir());
             std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivered part");
         }
         Removed::Everything => {
@@ -8229,13 +8604,8 @@ fn resume_after_a_run_that_wrote_and_failed(rig: Rig, grow: impl FnOnce(), remov
         );
         return;
     }
-    for _ in 0..2 {
-        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
-        assert_refused(
-            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
-            PART_GONE,
-        );
-    }
+    rig.replace_export_line("  row_count_max:", "  row_count_max: 100000");
+    delivers_again(&rig, &part);
 }
 
 fn resume_wrote_and_failed_sql(engine: SqlEngine) {
@@ -8264,8 +8634,8 @@ fn resume_wrote_and_failed_mongo() {
     }
 }
 
-/// Amendment to owner decision 8: a cursor run that delivered no row does not hide the last run that did; its gone part stays refused under `run --resume` and `apply --resume`.
-fn resume_refuses_a_gone_part_behind_an_empty_run(rig: Rig, grow: impl FnOnce(), copy_too: bool) {
+/// Amendment to owner decision 8: a cursor run that delivered no row does not hide the last run that did; its gone part is read again, also where the run's manifest copy went with it.
+fn resume_over_a_gone_part_behind_an_empty_run(rig: Rig, grow: impl FnOnce(), copy_too: bool) {
     rig.run_ok();
     let part = a_declared_part(&rig.out_dir());
     let copies: Vec<_> = std::fs::read_dir(rig.out_dir())
@@ -8294,17 +8664,11 @@ fn resume_refuses_a_gone_part_behind_an_empty_run(rig: Rig, grow: impl FnOnce(),
         std::fs::remove_file(&copies[0]).expect("remove the delivering run's manifest copy");
     }
     grow();
-    for _ in 0..2 {
-        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
-        assert_refused(
-            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
-            PART_GONE,
-        );
-    }
+    delivers_again(&rig, &part);
 }
 
-/// A cursor run that delivered no row, then a run that wrote a part and failed, do not hide the last run that delivered: its gone part stays refused under `run --resume` and `apply --resume`.
-fn resume_refuses_a_gone_part_behind_an_empty_and_a_failed_run(rig: Rig, grow: impl FnOnce()) {
+/// A cursor run that delivered no row, then a run that wrote a part and failed, do not hide the last run that delivered: its gone part is read again.
+fn resume_delivers_a_gone_part_behind_an_empty_and_a_failed_run(rig: Rig, grow: impl FnOnce()) {
     let rig = rig
         .export_line("quality:")
         .export_line("  row_count_max: 60");
@@ -8326,13 +8690,7 @@ fn resume_refuses_a_gone_part_behind_an_empty_and_a_failed_run(rig: Rig, grow: i
     );
     std::fs::remove_file(rig.out_dir().join(&part)).expect("remove the delivering run's part");
     rig.replace_export_line("  row_count_max:", "  row_count_max: 100000");
-    for _ in 0..2 {
-        assert_refused(&rig.run_args(&["--resume"]), PART_GONE);
-        assert_refused(
-            &rig.apply_env(&rig.config_path(), &["--resume"], &[]),
-            PART_GONE,
-        );
-    }
+    delivers_again(&rig, &part);
 }
 
 fn resume_empty_then_failed_sql(engine: SqlEngine) {
@@ -8341,7 +8699,7 @@ fn resume_empty_then_failed_sql(engine: SqlEngine) {
         .rig(&table)
         .mode("incremental")
         .export_line("cursor_column: id");
-    resume_refuses_a_gone_part_behind_an_empty_and_a_failed_run(rig, || {
+    resume_delivers_a_gone_part_behind_an_empty_and_a_failed_run(rig, || {
         insert_ids(engine, &table, ROWS + 1..=ROWS + 100)
     });
 }
@@ -8352,7 +8710,7 @@ fn resume_empty_then_failed_mongo() {
     let rig = Rig::mongo_batch("t")
         .source_url(&url)
         .mongo("page_size: 10, resume: true");
-    resume_refuses_a_gone_part_behind_an_empty_and_a_failed_run(rig, || {
+    resume_delivers_a_gone_part_behind_an_empty_and_a_failed_run(rig, || {
         m.append_objectid("t", 100)
     });
 }
@@ -8425,7 +8783,7 @@ fn resume_empty_run_sql(engine: SqlEngine, copy_too: bool) {
         .rig(&table)
         .mode("incremental")
         .export_line("cursor_column: id");
-    resume_refuses_a_gone_part_behind_an_empty_run(
+    resume_over_a_gone_part_behind_an_empty_run(
         rig,
         || insert_ids(engine, &table, ROWS + 1..=ROWS + 5),
         copy_too,
@@ -8438,7 +8796,7 @@ fn resume_empty_run_mongo(copy_too: bool) {
     let rig = Rig::mongo_batch("t")
         .source_url(&url)
         .mongo("page_size: 10, resume: true");
-    resume_refuses_a_gone_part_behind_an_empty_run(rig, || m.append_objectid("t", 5), copy_too);
+    resume_over_a_gone_part_behind_an_empty_run(rig, || m.append_objectid("t", 5), copy_too);
 }
 
 /// A finished export of `ROWS` rows of the source `kind` under `tag` in each shape a resume reads a part's range from, the range its refusal names, and its drop guard; MongoDB's are a plain and a paged scan.
@@ -8492,10 +8850,13 @@ fn full_source(kind: SourceType, tag: &str) -> (Box<dyn Fn() -> Rig>, Box<dyn st
     }
 }
 
-/// RIVET_DEST_COMMITTED_PART_GONE on the source `kind`: each finished export with a declared part gone is refused by `--resume`, naming the part and its range, and walked out.
+/// RIVET_DEST_COMMITTED_PART_GONE on the source `kind`: a finished export with a declared part gone is refused by `--resume` and walked out where no record tells the part's rows, and delivers them again where one does.
 fn resume_over_a_finished_export_with_a_gone_part_is_refused(kind: SourceType) {
     for (rig, range, _guard) in finished_exports(kind, "oc_vgone") {
-        resume_refuses_a_gone_part(rig, range);
+        match range {
+            "key range" => resume_delivers_a_gone_part_again(rig),
+            _ => resume_refuses_a_gone_part(rig, range),
+        }
     }
 }
 
@@ -8532,27 +8893,27 @@ fn resume_over_a_finished_cursor_export_delivers_the_delta_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-fn resume_over_the_last_runs_gone_part_is_refused_postgres() {
-    resume_refuses_the_last_runs_gone_part(SqlEngine::Pg);
+fn resume_over_the_last_runs_gone_part_delivers_it_again_postgres() {
+    resume_delivers_the_last_runs_gone_part_again(SqlEngine::Pg);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn resume_over_the_last_runs_gone_part_is_refused_mysql() {
-    resume_refuses_the_last_runs_gone_part(SqlEngine::Mysql);
+fn resume_over_the_last_runs_gone_part_delivers_it_again_mysql() {
+    resume_delivers_the_last_runs_gone_part_again(SqlEngine::Mysql);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn resume_over_the_last_runs_gone_part_is_refused_mssql() {
-    resume_refuses_the_last_runs_gone_part(SqlEngine::Mssql);
+fn resume_over_the_last_runs_gone_part_delivers_it_again_mssql() {
+    resume_delivers_the_last_runs_gone_part_again(SqlEngine::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn resume_over_the_last_runs_gone_part_is_refused_oracle() {
-    resume_refuses_the_last_runs_gone_part(SqlEngine::Oracle);
+fn resume_over_the_last_runs_gone_part_delivers_it_again_oracle() {
+    resume_delivers_the_last_runs_gone_part_again(SqlEngine::Oracle);
 }
 
 #[test]
@@ -8582,8 +8943,8 @@ fn resume_of_a_keyset_export_without_a_checkpoint_is_refused_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-fn resume_over_a_gone_part_stays_refused_after_a_failed_run_postgres() {
-    resume_refuses_a_gone_part_after_a_failed_run(SqlEngine::Pg);
+fn resume_over_a_gone_part_delivers_it_again_after_a_failed_run_postgres() {
+    resume_delivers_a_gone_part_after_a_failed_run(SqlEngine::Pg);
 }
 
 #[test]
@@ -8594,8 +8955,8 @@ fn resume_over_a_lost_delivery_is_refused_postgres() {
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn resume_over_a_gone_part_stays_refused_after_a_failed_run_mysql() {
-    resume_refuses_a_gone_part_after_a_failed_run(SqlEngine::Mysql);
+fn resume_over_a_gone_part_delivers_it_again_after_a_failed_run_mysql() {
+    resume_delivers_a_gone_part_after_a_failed_run(SqlEngine::Mysql);
 }
 
 #[test]
@@ -8606,8 +8967,8 @@ fn resume_over_a_lost_delivery_is_refused_mysql() {
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn resume_over_a_gone_part_stays_refused_after_a_failed_run_mssql() {
-    resume_refuses_a_gone_part_after_a_failed_run(SqlEngine::Mssql);
+fn resume_over_a_gone_part_delivers_it_again_after_a_failed_run_mssql() {
+    resume_delivers_a_gone_part_after_a_failed_run(SqlEngine::Mssql);
 }
 
 #[test]
@@ -8619,8 +8980,8 @@ fn resume_over_a_lost_delivery_is_refused_mssql() {
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn resume_over_a_gone_part_stays_refused_after_a_failed_run_oracle() {
-    resume_refuses_a_gone_part_after_a_failed_run(SqlEngine::Oracle);
+fn resume_over_a_gone_part_delivers_it_again_after_a_failed_run_oracle() {
+    resume_delivers_a_gone_part_after_a_failed_run(SqlEngine::Oracle);
 }
 
 #[cfg(feature = "oracle")]
@@ -8644,32 +9005,32 @@ fn resume_over_a_finished_cursor_export_delivers_the_delta_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-fn resume_over_a_gone_part_stays_refused_after_a_killed_run_postgres() {
+fn resume_over_a_gone_part_delivers_it_again_after_a_killed_run_postgres() {
     resume_killed_sql(SqlEngine::Pg);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mysql() {
+fn resume_over_a_gone_part_delivers_it_again_after_a_killed_run_mysql() {
     resume_killed_sql(SqlEngine::Mysql);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mssql() {
+fn resume_over_a_gone_part_delivers_it_again_after_a_killed_run_mssql() {
     resume_killed_sql(SqlEngine::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn resume_over_a_gone_part_stays_refused_after_a_killed_run_oracle() {
+fn resume_over_a_gone_part_delivers_it_again_after_a_killed_run_oracle() {
     resume_killed_sql(SqlEngine::Oracle);
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn resume_over_a_gone_part_stays_refused_after_a_killed_run_mongo() {
+fn resume_over_a_gone_part_delivers_it_again_after_a_killed_run_mongo() {
     resume_killed_mongo();
 }
 
@@ -8706,94 +9067,94 @@ fn resume_over_the_last_delivery_after_a_run_that_wrote_and_failed_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-fn resume_over_a_gone_part_behind_an_empty_run_is_refused_postgres() {
+fn resume_over_a_gone_part_behind_an_empty_run_delivers_it_again_postgres() {
     resume_empty_run_sql(SqlEngine::Pg, false);
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_postgres() {
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_delivers_it_again_postgres() {
     resume_empty_run_sql(SqlEngine::Pg, true);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mysql() {
+fn resume_over_a_gone_part_behind_an_empty_run_delivers_it_again_mysql() {
     resume_empty_run_sql(SqlEngine::Mysql, false);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mysql() {
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_delivers_it_again_mysql() {
     resume_empty_run_sql(SqlEngine::Mysql, true);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mssql() {
+fn resume_over_a_gone_part_behind_an_empty_run_delivers_it_again_mssql() {
     resume_empty_run_sql(SqlEngine::Mssql, false);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mssql() {
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_delivers_it_again_mssql() {
     resume_empty_run_sql(SqlEngine::Mssql, true);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn resume_over_a_gone_part_behind_an_empty_run_is_refused_oracle() {
+fn resume_over_a_gone_part_behind_an_empty_run_delivers_it_again_oracle() {
     resume_empty_run_sql(SqlEngine::Oracle, false);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_oracle() {
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_delivers_it_again_oracle() {
     resume_empty_run_sql(SqlEngine::Oracle, true);
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn resume_over_a_gone_part_behind_an_empty_run_is_refused_mongo() {
+fn resume_over_a_gone_part_behind_an_empty_run_delivers_it_again_mongo() {
     resume_empty_run_mongo(false);
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_is_refused_mongo() {
+fn resume_over_a_gone_part_and_its_copy_behind_an_empty_run_delivers_it_again_mongo() {
     resume_empty_run_mongo(true);
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_postgres() {
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_delivers_it_again_postgres() {
     resume_empty_then_failed_sql(SqlEngine::Pg);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_mysql() {
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_delivers_it_again_mysql() {
     resume_empty_then_failed_sql(SqlEngine::Mysql);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_mssql() {
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_delivers_it_again_mssql() {
     resume_empty_then_failed_sql(SqlEngine::Mssql);
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_oracle() {
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_delivers_it_again_oracle() {
     resume_empty_then_failed_sql(SqlEngine::Oracle);
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_is_refused_mongo() {
+fn resume_over_a_gone_part_behind_an_empty_and_a_failed_run_delivers_it_again_mongo() {
     resume_empty_then_failed_mongo();
 }
 

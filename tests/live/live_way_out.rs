@@ -103,13 +103,14 @@ fn validate_says_how_an_incremental_export_delivers_lost_rows_again(kind: Source
             &[],
             LOST_ROWS,
             vec![Remedy::new(
-                "set a new `destination.prefix` (`path` for a local one; the lost run can stay selected under the old one), run `rivet state reset -c <config> --export <name>`, then `rivet run`",
+                "--resume`, which reads the rows of every missing file again",
                 Then::DeliversTheSource,
                 |rig| {
-                    at_a_new_prefix(rig);
-                    let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
-                    assert!(reset.status.success(), "state reset: {reset:?}");
-                    rig.run_ok();
+                    if matches!(lost, Lost::PartTail) {
+                        Rig::damage(&rig.manifest_parts()[0], Damage::Removed);
+                    }
+                    let out = rig.run_args(&["--resume"]);
+                    assert!(out.status.success(), "run --resume: {out:?}");
                 },
             )],
         );
@@ -128,31 +129,28 @@ fn a_lost_partition_is_delivered_again(engine: SqlEngine) {
     let (table, _guard) = engine.range_table("waybucket");
     engine.insert(&table, 1..=FIRST, 3 * 24 * 60, Some(10));
     let root = tempfile::tempdir().expect("a destination");
-    let (old, new) = (root.path().join("old"), root.path().join("new"));
+    let out_dir = root.path().join("out");
     let bucket = match engine.folds_upper() {
         true => "partition_by: SERVER_TIME",
         false => "partition_by: server_time",
     };
     let keyed = ["cursor_column: id", bucket];
-    let rig = engine.rig(&table).dest_path(old.join("{partition}"));
-    let mut rig = engine.staged(rig, "incremental", &keyed);
+    let rig = engine.rig(&table).dest_path(out_dir.join("{partition}"));
+    let rig = engine.staged(rig, "incremental", &keyed);
     rig.run_ok();
-    std::fs::remove_dir_all(&old).expect("remove the delivered partition");
+    std::fs::remove_dir_all(&out_dir).expect("remove the delivered partition");
     engine.insert(&table, FIRST + 1..=FIRST + LATER, 60, Some(10));
     let out = rig.cli(&["validate"]);
     assert_refused(&out, LOST_ROWS);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(
         said.contains("[RIVET_VERIFY_PARTITION_NOT_DELIVERED]")
-            && said
-                .contains("run `rivet state reset -c <config> --export <name>`, then `rivet run`"),
+            && said.contains("--resume`, which reads the rows of every missing file again"),
         "{said}"
     );
-    rig.rebuilt(|r| r.dest_path(new.join("{partition}")));
-    let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
-    assert!(reset.status.success(), "state reset: {reset:?}");
-    rig.run_ok();
-    let mut ids: Vec<i64> = std::fs::read_dir(&new)
+    let out = rig.run_args(&["--resume"]);
+    assert!(out.status.success(), "run --resume: {out:?}");
+    let mut ids: Vec<i64> = std::fs::read_dir(&out_dir)
         .expect("the partitions")
         .flat_map(|d| keys_in(&d.expect("a partition").path(), key_of(engine)))
         .collect();

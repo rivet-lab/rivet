@@ -151,21 +151,24 @@ the formal invariants:
   `legacy_run: true`; `rivet validate` returns success without certifying. When
   the state records a successful run of the export at that destination the
   prefix is not legacy: `rivet validate` exits 3 with
-  `RIVET_VERIFY_DELIVERY_ABSENT`. When the newest run it records there did not
-  finish, `rivet validate` exits 3 with `RIVET_VERIFY_DELIVERY_UNFINISHED`.
+  `RIVET_VERIFY_DELIVERY_ABSENT`. The same holds for an earlier run that `rivet load`
+  has not loaded and no later read replaced. When the newest run it records there
+  did not finish, `rivet validate` exits 3 with `RIVET_VERIFY_DELIVERY_UNFINISHED`.
   A bucket or container that does not exist is not a legacy prefix: `rivet validate`
   exits 1 with `RIVET_VERIFY_MANIFEST_READ_ERROR` naming it.
 - **M8**: `--resume` against a `_SUCCESS`-marked prefix of a snapshot or
   checkpointed export is refused without `--force`
   (`RIVET_DEST_ALREADY_COMPLETE`, exit 5); a cursor export delivers its delta,
-  and a finished export whose `manifest.json` names a gone part is refused with
-  `RIVET_DEST_COMMITTED_PART_GONE`, also with `--force`. `--resume --force`
+  and a finished export with a gone part (a cursor export: of any run `rivet load`
+  has not loaded) reads the rows of that part again, or is refused with `RIVET_DEST_COMMITTED_PART_GONE`, also with
+  `--force`, where no record tells which rows it held. `--resume --force`
   continues an interrupted run of the export if there is one, else runs as a
   plain run does (a `full` export is exported again, a delta export continues
   past its cursor): new parts land beside the old ones, nothing is
   overwritten, and `manifest.json` then describes only the new run.
 - **M9**: untracked or corrupt parts encountered on resume are moved
-  under `_quarantine/<run_id>/` rather than deleted.
+  under `_quarantine/<run_id>/` rather than deleted. So are the parts of a chunk,
+  page or run that was read again because one of them was gone.
 
 ---
 

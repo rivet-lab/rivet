@@ -127,7 +127,7 @@ pub(super) fn check_from_cdc_mappings(
             .map(|c| (c.fill.clone(), c.mark.clone()))
             .collect()
     };
-    if let Some(held) = pending.effective(state, key)?
+    if let Some(held) = pending.recall(state, key)?
         && beside_type(&held) != beside_type(columns)
     {
         pending.set(key, columns.to_vec());
@@ -238,7 +238,7 @@ pub(super) fn migrate_baseline(
     if seeded!("upgrade-baseline-not-migrated", true, false) {
         return;
     }
-    match pending.effective(state, key) {
+    match pending.recall(state, key) {
         Ok(Some(stored)) => {
             if let Some(migrated) = migrate_upgrade_labels(&stored, mappings, of) {
                 pending.set(key, migrated);
@@ -390,7 +390,7 @@ fn hold_or_refuse(
     policy: SchemaDriftPolicy,
     summary: &mut RunSummary,
 ) -> Result<()> {
-    let stored = match pending.effective(state, key) {
+    let stored = match pending.recall(state, key) {
         Ok(Some(stored)) => stored,
         Ok(None) => {
             pending.set(key, columns.to_vec());

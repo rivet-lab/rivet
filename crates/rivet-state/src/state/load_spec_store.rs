@@ -142,6 +142,13 @@ impl LoadSpec {
     }
 }
 
+/// The key `rivet init` recorded for `?1`, `?2` before sources were, where no source but `?7` recorded a spec.
+const UNSCOPED_INIT_KEY: &str = "SELECT u.primary_key_json FROM export_load_spec u
+     WHERE u.export_name = ?1 AND u.unit = ?2 AND u.source = '' AND ?7 <> ''
+       AND u.key_origin = 'init' AND u.primary_key_json IS NOT NULL AND NOT EXISTS
+           (SELECT 1 FROM export_load_spec o
+            WHERE o.export_name = ?1 AND o.unit = ?2 AND o.source NOT IN (?7, ''))";
+
 /// What a run recorded for its load.
 pub struct LoadSpecs<'a> {
     pub(super) store: &'a StateStore,
@@ -171,39 +178,51 @@ impl LoadSpecs<'_> {
             .map(serde_json::to_string)
             .transpose()
             .or_code(&codes::INTERNAL_STATE_INVARIANT)?;
-        let key_origin = primary_key_json.as_ref().map(|_| "run".to_string());
         let now = chrono::Utc::now().to_rfc3339();
         self.store.db.transaction(|| {
-            self.claim_unscoped(export_name, unit, source)?;
-            self.store.db.execute(
-                "INSERT INTO export_load_spec
+            let unscoped = self.store.db.query_opt(
+                &format!(
+                    "INSERT INTO export_load_spec
                      (export_name, unit, columns_json, primary_key_json, key_origin,
                       run_id, origin, captured_at, source)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'run', ?7, ?8)
+                 VALUES (?1, ?2, ?3, COALESCE(?4, ({UNSCOPED_INIT_KEY})),
+                         CASE WHEN ?4 IS NOT NULL THEN 'run'
+                              WHEN EXISTS ({UNSCOPED_INIT_KEY}) THEN 'init' END,
+                         ?5, 'run', ?6, ?7)
                  ON CONFLICT (export_name, unit, source) DO UPDATE SET
                      columns_json     = excluded.columns_json,
                      primary_key_json = CASE
-                         WHEN excluded.primary_key_json IS NOT NULL THEN excluded.primary_key_json
+                         WHEN excluded.key_origin = 'run' THEN excluded.primary_key_json
                          WHEN export_load_spec.key_origin = 'init' THEN export_load_spec.primary_key_json
+                         WHEN export_load_spec.primary_key_json IS NULL THEN excluded.primary_key_json
                          ELSE NULL END,
                      key_origin       = CASE
-                         WHEN excluded.primary_key_json IS NOT NULL THEN 'run'
+                         WHEN excluded.key_origin = 'run' THEN 'run'
                          WHEN export_load_spec.key_origin = 'init' THEN 'init'
+                         WHEN export_load_spec.primary_key_json IS NULL THEN excluded.key_origin
                          ELSE NULL END,
                      run_id           = excluded.run_id,
                      origin           = excluded.origin,
-                     captured_at      = excluded.captured_at",
+                     captured_at      = excluded.captured_at
+                 RETURNING (SELECT COUNT(*) FROM export_load_spec u
+                            WHERE u.export_name = ?1 AND u.unit = ?2 AND u.source = '' AND ?7 <> '')"
+                ),
                 &[
                     export_name.into(),
                     unit.unwrap_or("").into(),
                     columns_json.clone().into(),
                     primary_key_json.clone().into(),
-                    key_origin.into(),
                     run_id.into(),
                     now.clone().into(),
                     source.into(),
                 ],
+                |r| r.i64(0),
             )?;
+            let there_is_one = unscoped.is_some_and(|n| n > 0)
+                || seeded!("adoption-asked-of-the-state-every-run", true, false);
+            if there_is_one && seeded!("unscoped-spec-is-lent", false, true) {
+                self.drop_unscoped(export_name, unit, source)?;
+            }
             let spec_match = "export_name = ?1 AND unit = ?2 AND columns_json = ?3
                      AND COALESCE(primary_key_json, '') = COALESCE(?4, '')";
             self.store.db.execute(
@@ -242,39 +261,14 @@ impl LoadSpecs<'_> {
         })
     }
 
-    /// Give the spec recorded before sources were to `source`, unless another source recorded one of its own.
-    fn claim_unscoped(&self, export_name: &str, unit: Option<&str>, source: &str) -> Result<()> {
-        let unit = unit.unwrap_or("");
-        let others = self.store.db.query_opt(
-            "SELECT COUNT(*) FROM export_load_spec \
-             WHERE export_name = ?1 AND unit = ?2 AND source NOT IN (?3, '')",
-            &[export_name.into(), unit.into(), source.into()],
-            |r| r.i64(0),
-        )?;
-        if source.is_empty() || others != Some(0) || seeded!("unscoped-spec-is-lent", true, false) {
-            return Ok(());
-        }
-        let key = [export_name.into(), unit.into(), source.into()];
-        let unscoped = "export_name = ?1 AND unit = ?2 AND source = ''";
+    /// Drop the spec recorded before sources were, which the record of `source` has taken in, unless another source recorded one of its own.
+    fn drop_unscoped(&self, export_name: &str, unit: Option<&str>, source: &str) -> Result<()> {
         self.store.db.execute(
-            &format!(
-                "UPDATE export_load_spec SET key_origin = 'init', primary_key_json = \
-                 (SELECT primary_key_json FROM export_load_spec WHERE {unscoped}) \
-                 WHERE export_name = ?1 AND unit = ?2 AND source = ?3 AND primary_key_json IS NULL \
-                 AND EXISTS (SELECT 1 FROM export_load_spec WHERE {unscoped} AND key_origin = 'init')"
-            ),
-            &key,
-        )?;
-        self.store.db.execute(
-            &format!(
-                "UPDATE export_load_spec SET source = ?3 WHERE {unscoped} AND NOT EXISTS \
-                 (SELECT 1 FROM export_load_spec WHERE export_name = ?1 AND unit = ?2 AND source = ?3)"
-            ),
-            &key,
-        )?;
-        self.store.db.execute(
-            &format!("DELETE FROM export_load_spec WHERE {unscoped} AND ?3 <> ''"),
-            &key,
+            "DELETE FROM export_load_spec \
+             WHERE export_name = ?1 AND unit = ?2 AND source = '' AND NOT EXISTS \
+             (SELECT 1 FROM export_load_spec o \
+              WHERE o.export_name = ?1 AND o.unit = ?2 AND o.source NOT IN (?3, ''))",
+            &[export_name.into(), unit.unwrap_or("").into(), source.into()],
         )?;
         Ok(())
     }
@@ -1430,6 +1424,77 @@ mod tests {
             .unwrap();
         assert_eq!(key("mssql://h:1433/c"), Some(vec!["c_id".to_string()]));
         assert_eq!(key("mysql://h:3306/a"), Some(vec!["code".to_string()]));
+    }
+
+    /// A run with nothing recorded before sources were sends the state its three records in one unit of work, and nothing to adopt with.
+    #[test]
+    fn a_run_asks_for_no_adoption_where_every_spec_has_a_source() {
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        for s in &stores {
+            let name = format!("adopted_{}", std::process::id());
+            let run = |source: &str| {
+                let cols = [col("id", RivetType::Int64)];
+                let sent = StateStore::sent_by(|| {
+                    s.load_specs()
+                        .record_load_spec(&name, None, source, &cols, None, &name)
+                        .unwrap();
+                });
+                sent.len()
+            };
+            assert_eq!([run("a"), run("a"), run("b")], [5, 5, 5]);
+            s.load_specs()
+                .record_primary_key(&name, None, "", &["id".to_string()])
+                .unwrap();
+            assert_eq!(run("a"), 6);
+        }
+    }
+
+    /// The key recorded for no source is taken where the source has none, and never in place of one a run has read.
+    #[test]
+    fn a_key_of_no_source_fills_only_an_absent_one() {
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        for (i, s) in stores.iter().enumerate() {
+            for (n, before, now, want) in [
+                (0, None, None, None),
+                (1, None, Some("now"), Some("now")),
+                (2, Some(None), None, Some("init")),
+                (3, Some(None), Some("now"), Some("now")),
+                (4, Some(Some("was")), None, None),
+                (5, Some(Some("was")), Some("now"), Some("now")),
+            ] {
+                let name = format!("filled_{}_{i}_{n}", std::process::id());
+                let specs = s.load_specs();
+                let run = |key: Option<&str>| {
+                    let key = key.map(|k| vec![k.to_string()]);
+                    let cols = [col("id", RivetType::Int64)];
+                    specs
+                        .record_load_spec(&name, None, "a", &cols, key.as_deref(), &name)
+                        .unwrap();
+                };
+                if let Some(before) = before {
+                    run(before);
+                    specs
+                        .record_primary_key(&name, None, "", &["init".to_string()])
+                        .unwrap();
+                }
+                run(now);
+                let held = |source: &str| {
+                    let row = s.db.query_opt(
+                        "SELECT primary_key_json, key_origin FROM export_load_spec \
+                         WHERE export_name = ?1 AND source = ?2",
+                        &[name.as_str().into(), source.into()],
+                        |r| (r.opt_text(0), r.opt_text(1)),
+                    );
+                    row.unwrap()
+                };
+                let origin = want.map(|w| if w == "init" { "init" } else { "run" });
+                let want = want.map(|w| format!("[\"{w}\"]"));
+                assert_eq!(held("a"), Some((want, origin.map(str::to_string))), "{n}");
+                assert_eq!(held(""), None, "{n}");
+            }
+        }
     }
 
     /// The key `rivet init` recorded for no source goes to the only source that runs, and is lent to no other one after that.

@@ -7,6 +7,7 @@ use rivet::state::StateStore;
 
 const RIVET_BIN: &str = env!("CARGO_BIN_EXE_rivet");
 const CODE: &str = "RIVET_VERIFY_DELIVERY_ABSENT";
+const CODE_PART: &str = "RIVET_VERIFY_PART_MISSING";
 
 /// A config of one local export `orders` writing to `prefix`; returns the config path.
 fn write_cfg(dir: &Path, prefix: &Path) -> PathBuf {
@@ -21,14 +22,25 @@ fn write_cfg(dir: &Path, prefix: &Path) -> PathBuf {
 
 /// Record a finished run of `export` at `prefix` in the state beside `cfg`, as `rivet run` does.
 fn record_run(cfg: &Path, export: &str, run_id: &str, prefix: &str, status: &str) {
+    record_run_on(cfg, (export, run_id), prefix, status, "2026-11-01");
+}
+
+/// [`record_run`] of the `(export, run)` that ran on `day`.
+fn record_run_on(
+    cfg: &Path,
+    (export, run_id): (&str, &str),
+    prefix: &str,
+    status: &str,
+    day: &str,
+) {
     let state = StateStore::open(cfg.to_str().unwrap()).unwrap();
     state
         .runs()
-        .begin_run(run_id, export, prefix, "2026-11-01T00:00:00Z")
+        .begin_run(run_id, export, prefix, &format!("{day}T00:00:00Z"))
         .unwrap();
     state
         .runs()
-        .finish_run(run_id, status, "2026-11-01T00:01:00Z")
+        .finish_run(run_id, status, &format!("{day}T00:01:00Z"))
         .unwrap();
 }
 
@@ -54,13 +66,18 @@ fn uri(prefix: &Path) -> String {
 
 /// A real dataset at `prefix`: manifest, `_SUCCESS` and one part, written by the product's own writer.
 fn stage_dataset(prefix: &Path) {
+    stage_run(prefix, "r-rec", "part-000001.parquet");
+}
+
+/// The delivery of `run_id` at `prefix`, its one part named `file`; returns the manifest it wrote.
+fn stage_run(prefix: &Path, run_id: &str, file: &str) -> rivet::manifest::RunManifest {
     use rivet::manifest::{
         MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource, ManifestStatus,
         PartStatus, RunManifest,
     };
     use std::sync::Arc;
     std::fs::create_dir_all(prefix).unwrap();
-    let part = prefix.join("part-000001.parquet");
+    let part = prefix.join(file);
     let schema = Arc::new(arrow::datatypes::Schema::new(vec![
         arrow::datatypes::Field::new("id", arrow::datatypes::DataType::Int64, false),
     ]));
@@ -80,7 +97,7 @@ fn stage_dataset(prefix: &Path) {
         row_hash: None,
         mode: "batch".to_string(),
         manifest_version: MANIFEST_VERSION,
-        run_id: "r-rec".into(),
+        run_id: run_id.into(),
         export_name: "orders".into(),
         export_family: String::new(),
         started_at: "2026-06-09T12:00:00Z".into(),
@@ -103,7 +120,7 @@ fn stage_dataset(prefix: &Path) {
         part_count: 1,
         parts: vec![ManifestPart {
             part_id: 1,
-            path: "part-000001.parquet".into(),
+            path: file.into(),
             rows: 1,
             size_bytes: std::fs::metadata(&part).unwrap().len(),
             content_fingerprint: format!(
@@ -127,6 +144,200 @@ fn stage_dataset(prefix: &Path) {
         })
         .unwrap();
     rivet::pipeline::for_tests::write_manifest(&*dest, &m).unwrap();
+    m
+}
+
+/// Three recorded runs of `orders` in `mode` at the one prefix of a config, each with one part: the cursor chain of an incremental export.
+struct Chain {
+    dir: tempfile::TempDir,
+    cfg: PathBuf,
+}
+
+impl Chain {
+    fn recorded(mode: &str) -> Self {
+        use rivet::state::{FilePart, MetricRow};
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("out");
+        let cfg = write_cfg(dir.path(), &prefix);
+        if mode == "incremental" {
+            let yaml = std::fs::read_to_string(&cfg).unwrap();
+            let cursor = "mode: incremental\n    cursor_column: id";
+            std::fs::write(&cfg, yaml.replace("mode: full", cursor)).unwrap();
+        }
+        for (day, run, low, high) in [
+            ("2026-11-01", "r1", None, "1"),
+            ("2026-11-02", "r2", Some("1"), "2"),
+            ("2026-11-03", "r3", Some("2"), "3"),
+        ] {
+            let m = stage_run(&prefix, run, &format!("{run}.parquet"));
+            record_run_on(&cfg, ("orders", run), &uri(&prefix), "success", day);
+            let state = StateStore::open(cfg.to_str().unwrap()).unwrap();
+            let part = &m.parts[0];
+            state
+                .parts()
+                .record_file(FilePart {
+                    run_id: run,
+                    export_name: "orders",
+                    file_name: &part.path,
+                    rows: part.rows,
+                    bytes: i64::try_from(part.size_bytes).unwrap(),
+                    format: "parquet",
+                    compression: None,
+                    cursor_high: None,
+                    content_fingerprint: &part.content_fingerprint,
+                    content_md5: "",
+                })
+                .unwrap();
+            state
+                .metrics()
+                .record_metric_full(&MetricRow {
+                    export_name: "orders".into(),
+                    run_id: run.into(),
+                    status: "success".into(),
+                    mode: Some(mode.into()),
+                    cursor_min: low.map(str::to_string),
+                    cursor_max: Some(high.into()),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        Self { dir, cfg }
+    }
+
+    /// Take the part of `run` away, and its manifest copy when `whole`.
+    fn lose(&self, run: &str, whole: bool) {
+        let out = self.dir.path().join("out");
+        std::fs::remove_file(out.join(format!("{run}.parquet"))).unwrap();
+        if whole {
+            std::fs::remove_file(out.join(format!("manifest-{run}.json"))).unwrap();
+        }
+    }
+
+    /// `validate` exits `code` and prints every one of `told`; what it printed.
+    fn ends(&self, extra: &[&str], code: i32, told: &[&str]) -> String {
+        let o = validate(&self.cfg, extra);
+        let said = text(&o);
+        assert_eq!(o.status.code(), Some(code), "{extra:?}: {said}");
+        for words in told {
+            assert!(said.contains(words), "`{words}` is not in: {said}");
+        }
+        said
+    }
+}
+
+#[test]
+fn a_part_of_an_earlier_run_that_is_gone_exits_3_and_names_the_way_out() {
+    let chain = Chain::recorded("incremental");
+    chain.ends(&[], 0, &["PASSED"]);
+    chain.lose("r2", false);
+    let run = format!(
+        "`rivet run -c {} --export orders --resume`",
+        chain.cfg.display()
+    );
+    let way = [CODE_PART, "r2.parquet", "way out:", &run];
+    chain.ends(&[], 3, &way);
+    chain.ends(&["--depth", "sample"], 3, &way);
+    chain.ends(&["--format", "json"], 3, &["\"way_out\"", "--resume"]);
+    let light = chain.ends(&["--depth", "light"], 0, &[]);
+    assert!(!light.contains("way out"), "{light}");
+}
+
+#[test]
+fn an_altered_part_of_an_earlier_run_exits_3_and_is_to_be_deleted_first() {
+    let chain = Chain::recorded("incremental");
+    let part = chain.dir.path().join("out/r1.parquet");
+    let mut bytes = std::fs::read(&part).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&part, bytes).unwrap();
+    let told = [
+        "RIVET_VERIFY_PART_CHECKSUM_MISMATCH",
+        "r1.parquet",
+        "delete each named file that is cut or changed",
+    ];
+    chain.ends(&[], 3, &told);
+}
+
+#[test]
+fn a_file_of_an_earlier_run_is_read_again_only_where_it_changed_after_that_run() {
+    let chain = Chain::recorded("incremental");
+    let part = chain.dir.path().join("out/r1.parquet");
+    let mut bytes = std::fs::read(&part).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&part, bytes).unwrap();
+    let ended = |day: &str| {
+        let state = StateStore::open(chain.cfg.to_str().unwrap()).unwrap();
+        let at = format!("{day}T00:01:00Z");
+        state.runs().finish_run("r1", "success", &at).unwrap();
+    };
+    ended("2099-01-01");
+    chain.ends(&[], 0, &["PASSED"]);
+    ended("2026-11-01");
+    chain.ends(&[], 3, &["RIVET_VERIFY_PART_CHECKSUM_MISMATCH"]);
+}
+
+#[test]
+fn a_file_gone_from_the_folder_of_an_earlier_day_exits_3_with_a_way_that_reads_it() {
+    let chain = Chain::recorded("incremental");
+    let out = chain.dir.path().join("out");
+    let yaml = std::fs::read_to_string(&chain.cfg).unwrap();
+    let days = format!("{}/{{date}}", out.display());
+    let yaml = yaml.replace(&out.display().to_string(), &days);
+    std::fs::write(&chain.cfg, yaml).unwrap();
+    let state = StateStore::open(chain.cfg.to_str().unwrap()).unwrap();
+    for (run, began, folder) in [
+        ("r1", "2026-11-01T10:00:00Z", "2026-11-01"),
+        ("r2", "2026-11-02T23:59:59.999Z", "2026-11-03"),
+        ("r3", "2026-11-03T10:00:00Z", "2026-11-03"),
+    ] {
+        stage_run(&out.join(folder), run, &format!("{run}.parquet"));
+        let at = uri(&out.join(folder));
+        state.runs().begin_run(run, "orders", &at, began).unwrap();
+        state.runs().finish_run(run, "success", began).unwrap();
+    }
+    drop(state);
+    let said = chain.ends(&[], 0, &["2026-11-01", "2026-11-03"]);
+    assert_eq!(said.matches("PASSED").count(), 2, "{said}");
+    std::fs::remove_file(out.join("2026-11-03/r2.parquet")).unwrap();
+    let asked = format!("-c {} --export orders", chain.cfg.display());
+    let again = format!("run `rivet run {asked} --resume`, which reads the rows");
+    let other = format!("`rivet validate {asked} --depth light`");
+    let told = [CODE_PART, "r2.parquet", &again, &other];
+    let said = chain.ends(&[], 3, &told);
+    assert_eq!(said.matches("status:    FAILED").count(), 1, "{said}");
+    chain.ends(&["--date", "2026-11-01"], 0, &["PASSED"]);
+}
+
+#[test]
+fn earlier_runs_gone_with_their_manifests_exit_3_and_are_counted() {
+    let chain = Chain::recorded("incremental");
+    chain.lose("r1", true);
+    chain.lose("r2", true);
+    let told = [
+        CODE,
+        "the state records 2 run(s) here",
+        "the oldest: manifest-r1.json",
+        "2 of their 2 part(s) are missing too, 2 row(s) in all",
+    ];
+    chain.ends(&[], 3, &told);
+}
+
+#[test]
+fn files_a_later_full_run_replaced_are_not_missed() {
+    let chain = Chain::recorded("full");
+    chain.lose("r1", true);
+    chain.lose("r2", false);
+    chain.ends(&[], 0, &["PASSED"]);
+}
+
+#[test]
+fn an_unreadable_state_cannot_answer_for_the_earlier_runs_of_a_cursor_export() {
+    let chain = Chain::recorded("incremental");
+    let state = chain.dir.path().join(".rivet_state.db");
+    std::fs::write(state, "not a sqlite database ".repeat(60)).unwrap();
+    let told = ["only the last run was verified", "RIVET_STATE_FILE_CORRUPT"];
+    chain.ends(&[], 1, &told);
 }
 
 #[test]
@@ -139,7 +350,10 @@ fn a_prefix_of_a_recorded_delivery_that_holds_nothing_exits_3_by_code() {
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));
     assert!(text(&o).contains(CODE), "{}", text(&o));
     assert!(
-        text(&o).contains("way out:   restore the files from a copy, or: run `rivet run` again"),
+        text(&o).contains(&format!(
+            "way out:   restore the files from a copy, or: run `rivet run -c {} --export orders` again",
+            cfg.display()
+        )),
         "the refusal names the remedy: {}",
         text(&o)
     );

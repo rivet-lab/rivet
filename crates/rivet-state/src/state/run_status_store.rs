@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use crate::state::StateStore;
 use crate::state::cursor::placeholders;
+use crate::state::metrics::ReadRange;
 use crate::state::metrics::whole_runs;
 use crate::state::row::StateParam;
 
@@ -61,6 +62,56 @@ pub struct RecordedRun {
     pub prefix: String,
     /// The mode the run read in, when it recorded a part or its end.
     pub mode: Option<String>,
+    /// When it began; `None` for a run told by its id alone.
+    pub started_at: Option<String>,
+}
+
+/// The newest successful run of one mode, at one place.
+#[derive(Debug)]
+struct Cleaner {
+    mode: String,
+    started_at: String,
+    here: bool,
+}
+
+/// The runs of one export that are not finished, with what was delivered since the closed ones, `here` being where the run that asks writes.
+#[derive(Debug, Default)]
+pub struct UnfinishedRuns {
+    here: String,
+    running: Vec<RecordedRun>,
+    closed: Vec<RecordedRun>,
+    /// The newest first.
+    delivered: Vec<Cleaner>,
+}
+
+impl UnfinishedRuns {
+    /// The runs still recorded as running.
+    pub fn running(&self) -> impl Iterator<Item = &RecordedRun> {
+        self.running.iter()
+    }
+
+    /// The failed and closed runs that wrote here and nobody cleaned after, from the newest successful run here of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every such run before it.
+    pub fn nobody_cleaned_after(&self, keeps_parts: &[&str]) -> impl Iterator<Item = &RecordedRun> {
+        let left = self.closed_since(|c| c.here && !keeps_parts.contains(&c.mode.as_str()));
+        left.filter(|run| run.prefix == self.here)
+    }
+
+    /// The failed and closed runs that wrote elsewhere and nobody cleaned after, from the newest successful run of a mode outside `keeps_parts` on, wherever that delivered.
+    pub fn left_elsewhere(&self, keeps_parts: &[&str]) -> impl Iterator<Item = &RecordedRun> {
+        let left = self.closed_since(|c| !keeps_parts.contains(&c.mode.as_str()));
+        left.filter(|run| run.prefix != self.here)
+    }
+
+    /// The closed runs that started no earlier than the newest delivery that `cleans`.
+    fn closed_since(
+        &self,
+        cleans: impl Fn(&Cleaner) -> bool,
+    ) -> impl Iterator<Item = &RecordedRun> {
+        let since = self.delivered.iter().find(|c| cleans(c));
+        let since = since.map(|c| c.started_at.as_str());
+        let closed = self.closed.iter();
+        closed.filter(move |run| since.is_none_or(|at| run.started_at.as_deref() >= Some(at)))
+    }
 }
 
 /// The mode a `run_status` row's run recorded in its metrics.
@@ -81,7 +132,7 @@ fn dead_run_rows() -> String {
 }
 
 /// Whether the destination `prefix` a run of `export` recorded is `uri`, a trailing slash or a relative spelling aside.
-fn is_at(prefix: &str, uri: &str, export: &str) -> bool {
+pub(super) fn is_at(prefix: &str, uri: &str, export: &str) -> bool {
     let (prefix, want) = (prefix.trim_end_matches('/'), uri.trim_end_matches('/'));
     crate::config::destination::continues_at(prefix, want, export)
 }
@@ -199,7 +250,7 @@ impl<'a> RunsAt<'a> {
     }
 }
 
-/// The run an attempt goes on with in place of one of its own.
+/// The run an attempt ends: its own, or the one it went on with in its place.
 pub struct ContinuedRun<'a> {
     store: &'a StateStore,
     run_id: &'a str,
@@ -207,6 +258,11 @@ pub struct ContinuedRun<'a> {
 }
 
 impl<'a> ContinuedRun<'a> {
+    /// The run `run_id` of an attempt that opened it.
+    pub fn own(store: &'a StateStore, run_id: &'a str) -> Self {
+        Self::new(store, run_id, run_id)
+    }
+
     /// The run `run_id`, continued by the attempt opened as `opened_as`.
     pub fn new(store: &'a StateStore, run_id: &'a str, opened_as: &'a str) -> Self {
         Self {
@@ -216,11 +272,14 @@ impl<'a> ContinuedRun<'a> {
         }
     }
 
-    /// Close the run as [`Runs::finish_run`] does: the attempt's start moves to its row and the attempt's own row goes, so one delivery is one run.
-    pub fn finish(&self, status: &str, finished_at: &str) -> Result<()> {
+    /// End the run over the `range` it read; of a continued one the attempt's start moves to its row and the attempt's own row goes, so one delivery is one run.
+    pub fn finish(&self, status: &str, finished_at: &str, range: &ReadRange<'_>) -> Result<()> {
+        if self.opened_as == self.run_id {
+            return self.close_over(status, finished_at, range);
+        }
         let (runs, db) = (self.store.runs(), &self.store.db);
         db.transaction(|| {
-            runs.finish_run(self.run_id, status, finished_at)?;
+            self.close_over(status, finished_at, range)?;
             db.execute(
                 "UPDATE run_status SET started_at = (SELECT a.started_at FROM run_status a WHERE a.run_id = ?2) \
                  WHERE run_id = ?1 AND EXISTS (SELECT 1 FROM run_status a WHERE a.run_id = ?2)",
@@ -232,6 +291,40 @@ impl<'a> ContinuedRun<'a> {
             )?;
             runs.finish_run(self.opened_as, status, finished_at)
         })
+    }
+
+    /// End the run's own row, and store `range` on its open metrics row in the same request, so a run that dies before its final metrics still tells how far it read.
+    fn close_over(&self, status: &str, finished_at: &str, range: &ReadRange<'_>) -> Result<()> {
+        const KEEP: &str = "UPDATE export_metrics SET cursor_min = ?2, cursor_max = ?3, \
+             schema_fingerprint = COALESCE(?4, schema_fingerprint) \
+             WHERE status <> 'success' AND cursor_max IS NULL \
+             AND id = (SELECT MAX(id) FROM export_metrics WHERE run_id = ?1)";
+        let kept = [
+            self.run_id.into(),
+            range.low.into(),
+            range.high.into(),
+            range.schema_fingerprint.into(),
+        ];
+        match &self.store.db.state_ref {
+            crate::state::StateRef::Postgres(_) => {
+                let closed = [status.into(), finished_at.into()];
+                let params: Vec<StateParam> = kept.into_iter().chain(closed).collect();
+                self.store.db.execute(
+                    &format!(
+                        "WITH kept AS ({KEEP}) \
+                         UPDATE run_status SET status = ?5, finished_at = ?6 WHERE run_id = ?1"
+                    ),
+                    &params,
+                )?;
+                Ok(())
+            }
+            crate::state::StateRef::Sqlite(_) => self.store.db.transaction(|| {
+                self.store.db.execute(KEEP, &kept)?;
+                self.store
+                    .runs()
+                    .finish_run(self.run_id, status, finished_at)
+            }),
+        }
     }
 }
 
@@ -354,29 +447,10 @@ impl Runs<'_> {
         Ok(newest.as_deref() == Some("failed"))
     }
 
-    /// The newest run of `scope` that finished `success` at the destination `uri`.
+    /// The newest run of `scope` that finished `success` at the destination `uri`; `None` when `rivet load` has consumed it, since `cleanup_source` may have removed its delivery.
     pub fn newest_success_run(&self, scope: RunScope<'_>, uri: &str) -> Result<Option<String>> {
-        self.newest_success_run_where(scope, uri, "")
-    }
-
-    /// The newest run of `scope` that finished `success` at `uri` and logged at least one part.
-    pub fn newest_delivering_run(&self, scope: RunScope<'_>, uri: &str) -> Result<Option<String>> {
-        self.newest_success_run_where(
-            scope,
-            uri,
-            "AND EXISTS (SELECT 1 FROM file_log f WHERE f.run_id = run_status.run_id)",
-        )
-    }
-
-    /// The newest `success` run of `scope` at `uri` that also meets `extra`; `None` when `rivet load` has consumed it, since `cleanup_source` may have removed its delivery.
-    fn newest_success_run_where(
-        &self,
-        scope: RunScope<'_>,
-        uri: &str,
-        extra: &str,
-    ) -> Result<Option<String>> {
         let here = RunsAt::new(self.store, scope, uri);
-        match here.newest_where(&format!("AND status = 'success' {extra}"))? {
+        match here.newest_where("AND status = 'success'")? {
             Some((run, _)) if self.was_loaded(&run)? => Ok(None),
             newest => Ok(newest.map(|(run, _)| run)),
         }
@@ -566,88 +640,74 @@ impl Runs<'_> {
         Ok(())
     }
 
-    /// The dead runs [`Self::interrupt_dead_runs`] closes, each with how it ends on a lost lease.
-    pub fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
-        self.store.db.query(
-            &format!(
-                "SELECT run_id, stops_on_lost_lease, {MODE_OF_THE_RUN}, COALESCE(prefix, '') FROM run_status WHERE {}",
-                dead_run_rows()
-            ),
-            &[export_name.into(), source.into()],
-            |r| RecordedRun {
-                run_id: r.text(0),
-                on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
-                prefix: r.text(3),
-                mode: r.opt_text(2),
-            },
-        )
-    }
-
-    /// The runs of `scope` at the destination `prefix` that failed, or were closed as dead by another run or by `rivet state finish-run`, from the newest successful run there of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every such run before it.
-    pub fn unfinished_runs_nobody_cleaned_after(
-        &self,
-        scope: RunScope<'_>,
-        prefix: &str,
-        keeps_parts: &[&str],
-    ) -> Result<Vec<RecordedRun>> {
+    /// The runs of `scope` nobody finished, in one answer: those recorded as running, which [`Self::interrupt_dead_runs`] closes, and those that failed or were closed as dead by another run or by `rivet state finish-run`; `here` is the destination of the run that asks.
+    pub fn unfinished_runs(&self, scope: RunScope<'_>, here: &str) -> Result<UnfinishedRuns> {
         let ended = seeded!(
             "failed-runs-parts-forgotten",
             "'interrupted'",
             "'interrupted', 'failed'"
         );
-        let closed = self.store.db.query(
+        let found = self.store.db.query(
             &format!(
-                "SELECT run_id, stops_on_lost_lease, started_at, {MODE_OF_THE_RUN} FROM run_status \
-                 WHERE {} AND prefix = ?3 AND status IN ({ended})",
+                "SELECT run_id, stops_on_lost_lease, {MODE_OF_THE_RUN}, COALESCE(prefix, ''), status, started_at \
+                 FROM run_status WHERE {} AND status IN ('running', {ended})",
                 own_runs()
             ),
-            &[scope.export.into(), scope.source.into(), prefix.into()],
+            &[scope.export.into(), scope.source.into()],
             |r| {
                 let run = RecordedRun {
                     run_id: r.text(0),
                     on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
-                    prefix: prefix.to_string(),
-                    mode: r.opt_text(3),
+                    prefix: r.text(3),
+                    mode: r.opt_text(2),
+                    started_at: r.opt_text(5),
                 };
-                (run, r.text(2))
+                (run, r.text(4) == "running")
             },
         )?;
-        if closed.is_empty() {
-            return Ok(Vec::new());
+        let mut runs = UnfinishedRuns {
+            here: here.to_string(),
+            ..UnfinishedRuns::default()
+        };
+        for (run, running) in found {
+            match running {
+                true => runs.running.push(run),
+                false => runs.closed.push(run),
+            }
         }
-        let cleaned = self.newest_delivery_outside(scope, prefix, keeps_parts)?;
-        Ok(closed
-            .into_iter()
-            .filter(|(_, started)| cleaned.as_ref().is_none_or(|at| started >= at))
-            .map(|(run, _)| run)
-            .collect())
+        if !runs.closed.is_empty() {
+            runs.delivered = self.newest_deliveries(scope, here)?;
+        }
+        Ok(runs)
     }
 
-    /// When the newest successful run of `scope` at `prefix` whose recorded mode is not among `modes` started.
-    fn newest_delivery_outside(
-        &self,
-        scope: RunScope<'_>,
-        prefix: &str,
-        modes: &[&str],
-    ) -> Result<Option<String>> {
-        let mut params = vec![scope.export.into(), scope.source.into(), prefix.into()];
-        params.extend(modes.iter().map(|mode| (*mode).into()));
-        let listed: String = (4..).zip(modes).map(|(n, _)| format!(", ?{n}")).collect();
+    /// The newest successful run of each mode of `scope`, `here` and elsewhere, the newest first.
+    fn newest_deliveries(&self, scope: RunScope<'_>, here: &str) -> Result<Vec<Cleaner>> {
         let delivered = seeded!(
             "failed-run-counts-as-cleaned",
             "",
             " AND status = 'success'"
         );
-        self.store.db.query_opt(
+        self.store.db.query(
             &format!(
-                "SELECT s.started_at FROM export_metrics m \
-                 JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND prefix = ?3{delivered}) s \
-                 ON s.run_id = m.run_id \
-                 WHERE m.export_name = ?1 AND m.mode NOT IN (''{listed}) ORDER BY m.id DESC LIMIT 1",
+                "SELECT n.mode, n.started_at, n.here FROM ( \
+                     SELECT m.id, m.mode, s.started_at, s.here, \
+                            ROW_NUMBER() OVER (PARTITION BY m.mode, s.here ORDER BY m.id DESC) AS nth \
+                     FROM export_metrics m \
+                     JOIN (SELECT run_id, started_at, \
+                                  CAST(CASE WHEN prefix = ?3 THEN 1 ELSE 0 END AS BIGINT) AS here \
+                           FROM run_status WHERE {}{delivered}) s \
+                     ON s.run_id = m.run_id \
+                     WHERE m.export_name = ?1 AND m.mode <> '') n \
+                 WHERE n.nth = 1 ORDER BY n.id DESC",
                 own_runs()
             ),
-            &params,
-            |r| r.text(0),
+            &[scope.export.into(), scope.source.into(), here.into()],
+            |r| Cleaner {
+                mode: r.text(0),
+                started_at: r.text(1),
+                here: r.i64(2) == 1,
+            },
         )
     }
 
@@ -808,8 +868,10 @@ impl Runs<'_> {
 #[cfg(test)]
 mod tests {
     use crate::state::StateStore;
+    use crate::state::metrics::ReadRange;
     use crate::state::run_status_store::{
-        FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, RunsAt, live_on_prefix, prefix_overlaps,
+        ContinuedRun, FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, RunsAt, live_on_prefix,
+        prefix_overlaps,
     };
     use std::collections::HashSet;
 
@@ -1009,6 +1071,13 @@ mod tests {
         assert!(s.chunk_runs().has_resumable_checkpoint(a).unwrap());
     }
 
+    /// The runs of `orders` on `pg://a/db` still recorded as running.
+    fn running(s: &StateStore) -> Vec<RecordedRun> {
+        let scope = RunScope::new("orders", "pg://a/db");
+        let found = s.runs().unfinished_runs(scope, "").unwrap();
+        found.running().cloned().collect()
+    }
+
     /// A run begun by this release records that it stops on a lost lease, a row an older release wrote reads as no record, and a re-begun row takes the mark of the release that begins it again.
     #[test]
     fn a_run_records_that_it_stops_on_a_lost_lease_and_an_old_row_reads_as_no_record() {
@@ -1020,7 +1089,7 @@ mod tests {
             s.runs().record_run_source(run, "pg://a/db").unwrap();
         }
         s.runs().forget_lease_stop_mark("old").unwrap();
-        let mut dead = s.runs().dead_runs("orders", "pg://a/db").unwrap();
+        let mut dead = running(&s);
         dead.sort_by(|a, b| a.run_id.cmp(&b.run_id));
         assert_eq!(
             dead,
@@ -1030,26 +1099,28 @@ mod tests {
                     on_lease_loss: OnLeaseLoss::Stops,
                     prefix: "file:///out".into(),
                     mode: None,
+                    started_at: Some("2026-01-01T00:00:00Z".into()),
                 },
                 RecordedRun {
                     run_id: "old".into(),
                     on_lease_loss: OnLeaseLoss::NotRecorded,
                     prefix: "file:///out".into(),
                     mode: None,
+                    started_at: Some("2026-01-01T00:00:00Z".into()),
                 },
             ]
         );
         s.runs()
             .begin_run("old", "orders", "file:///out", "2026-01-02T00:00:00Z")
             .unwrap();
-        let again = s.runs().dead_runs("orders", "pg://a/db").unwrap();
+        let again = running(&s);
         assert!(
             again.iter().all(|r| r.on_lease_loss == OnLeaseLoss::Stops),
             "{again:?}"
         );
     }
 
-    /// The runs `dead_runs` names are the runs `interrupt_dead_runs` closes, a row recorded before sources were included.
+    /// The runs named as running are the runs `interrupt_dead_runs` closes, a row recorded before sources were included.
     #[test]
     fn the_dead_runs_named_are_the_dead_runs_closed() {
         let s = StateStore::open_in_memory().unwrap();
@@ -1065,13 +1136,7 @@ mod tests {
                 s.runs().record_run_source(run, source).unwrap();
             }
         }
-        let mut named: Vec<String> = s
-            .runs()
-            .dead_runs("orders", "pg://a/db")
-            .unwrap()
-            .into_iter()
-            .map(|r| r.run_id)
-            .collect();
+        let mut named: Vec<String> = running(&s).into_iter().map(|r| r.run_id).collect();
         named.sort();
         assert_eq!(named, ["a", "legacy"]);
         assert_eq!(
@@ -1080,12 +1145,7 @@ mod tests {
                 .unwrap(),
             named.len()
         );
-        assert!(
-            s.runs()
-                .dead_runs("orders", "pg://a/db")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(running(&s).is_empty());
     }
 
     /// A lease holder on one source closes its export's dead `running` rows of that source and of no recorded source, in both tables, closes the metrics row a finished run (`o3`) left `running`, and leaves finished rows, another source's live run and other exports alone.
@@ -1329,65 +1389,57 @@ mod tests {
         );
     }
 
-    /// The newest delivering run of a scope is the newest success of its own source that logged a part; a newer success that logged none, another source's and a run `rivet load` consumed are not it.
-    #[test]
-    fn the_newest_delivering_run_is_the_newest_success_of_the_scope_that_logged_a_part() {
-        let a = RunScope::new("orders", "pg://a/db");
-        let b = RunScope::new("orders", "pg://b/db");
-        let s = StateStore::open_in_memory().unwrap();
-        let log_part = |run: &str| {
-            s.parts()
-                .record_file(crate::state::FilePart {
-                    run_id: run,
-                    export_name: "orders",
-                    file_name: "p.parquet",
-                    rows: 1,
-                    bytes: 1,
-                    format: "parquet",
-                    compression: None,
-                    cursor_high: None,
-                    content_fingerprint: "",
-                    content_md5: "",
-                })
+    /// A run closed with its range keeps the range on its open metrics row beside its end, and leaves the row of another run and a range stored before alone; on PostgreSQL both come of one request.
+    fn assert_closed_with_its_range(s: &StateStore, tag: &str) {
+        let (a, b) = (format!("{tag}-a"), format!("{tag}-b"));
+        for run in [&a, &b] {
+            s.runs()
+                .begin_run(run, tag, "file:///out", "2026-01-01T00:00:00Z")
                 .unwrap();
+            s.metrics()
+                .project_running_aggregate(run, tag, "incremental", "parquet")
+                .unwrap();
+        }
+        let range = |low, high| ReadRange {
+            low: Some(low),
+            high: Some(high),
+            schema_fingerprint: Some("f"),
         };
-        seed_run(&s, "a1", Some(a.source), "success", "2026-01-01T00:00:00Z");
-        log_part("a1");
-        seed_run(&s, "a2", Some(a.source), "success", "2026-01-02T00:00:00Z");
-        seed_run(&s, "b1", Some(b.source), "success", "2026-01-03T00:00:00Z");
-        log_part("b1");
-        let uri = "file:///out";
-        assert_eq!(
-            s.runs().newest_success_run(a, uri).unwrap().as_deref(),
-            Some("a2")
-        );
-        assert_eq!(
-            s.runs().newest_delivering_run(a, uri).unwrap().as_deref(),
-            Some("a1")
-        );
-        assert_eq!(
-            s.runs().newest_delivering_run(b, uri).unwrap().as_deref(),
-            Some("b1")
-        );
-        assert_eq!(
-            s.runs()
-                .newest_delivering_run(RunScope::new("users", a.source), uri)
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            s.runs()
-                .newest_delivering_run(a, "file:///elsewhere")
-                .unwrap(),
-            None
-        );
-        s.db.execute(
-            "INSERT INTO loaded_source_run (target_table, source_run_id, load_id, loaded_at, source_ident) \
-             VALUES ('t', 'a1', 'l1', '2026-01-04T00:00:00Z', 'x')",
-            &[],
-        )
-        .unwrap();
-        assert_eq!(s.runs().newest_delivering_run(a, uri).unwrap(), None);
+        for (low, high) in [("5", "9"), ("9", "12")] {
+            ContinuedRun::own(s, &a)
+                .finish("success", "2026-01-01T01:00:00Z", &range(low, high))
+                .unwrap();
+        }
+        let told = |run: &str| {
+            let sql = "SELECT r.status, m.cursor_min, m.cursor_max, m.schema_fingerprint \
+                       FROM run_status r JOIN export_metrics m ON m.run_id = r.run_id \
+                       WHERE r.run_id = ?1";
+            let row = |r: &crate::state::row::StateRow<'_>| {
+                (r.text(0), r.opt_text(1), r.opt_text(2), r.opt_text(3))
+            };
+            s.db.query(sql, &[run.into()], row).unwrap()
+        };
+        let own = |v: &str| Some(v.to_string());
+        assert_eq!(told(&a), [("success".into(), own("5"), own("9"), own("f"))]);
+        assert_eq!(told(&b), [("running".into(), None, None, None)]);
+    }
+
+    #[test]
+    fn a_run_is_closed_with_its_range_in_one_request() {
+        assert_closed_with_its_range(&StateStore::open_in_memory().unwrap(), "lite");
+        let Some(s) = StateStore::postgres_for_test() else {
+            return;
+        };
+        let tag = format!("range{}", std::process::id());
+        assert_closed_with_its_range(&s, &tag);
+        let run = format!("{tag}-b");
+        ContinuedRun::own(&s, &run)
+            .finish("failed", "t", &ReadRange::default())
+            .unwrap();
+        let sql = "SELECT CAST(CASE WHEN r.xmin = m.xmin THEN 1 ELSE 0 END AS BIGINT) \
+                   FROM run_status r JOIN export_metrics m ON m.run_id = r.run_id WHERE r.run_id = ?1";
+        let together = s.db.query(sql, &[run.as_str().into()], |r| r.i64(0));
+        assert_eq!(together.unwrap(), [1], "two requests are two transactions");
     }
 
     /// The three queries that decide "is this prefix live?" compose ONE containment fragment and ONE supersession fragment.
@@ -1584,8 +1636,7 @@ mod tests {
     #[test]
     fn active_run_ids_names_the_in_flight_run_and_forgets_the_finished_one() {
         let dir = tempfile::tempdir().unwrap();
-        let st = crate::state::StateStore::open_sqlite(dir.path().join("s.db").to_str().unwrap())
-            .unwrap();
+        let st = crate::state::StateStore::open(dir.path().join("s.db").to_str().unwrap()).unwrap();
         let prefix = "gs://b/exports/orders/";
         st.runs()
             .begin_run("run_a", "orders", prefix, "2026-08-01T10:00:00Z")
@@ -2075,13 +2126,17 @@ mod tests {
         let run = |n: u8| format!("{t}_{n}");
         let named = |prefix: &str| -> Vec<String> {
             let scope = RunScope::new(t, "pg://a/db");
-            let runs = s
-                .runs()
-                .unfinished_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
-                .unwrap();
-            let mut ids: Vec<String> = runs.into_iter().map(|r| r.run_id).collect();
+            let runs = s.runs().unfinished_runs(scope, prefix).unwrap();
+            let left = runs.nobody_cleaned_after(&["timewindow", "cdc"]);
+            let mut ids: Vec<String> = left.map(|r| r.run_id.clone()).collect();
             ids.sort();
             ids
+        };
+        let elsewhere = |prefix: &str| -> Vec<String> {
+            let scope = RunScope::new(t, "pg://a/db");
+            let runs = s.runs().unfinished_runs(scope, prefix).unwrap();
+            let left = runs.left_elsewhere(&["timewindow", "cdc"]);
+            left.map(|r| r.run_id.clone()).collect()
         };
         closed_run(s, &run(1), t, &here, "", "interrupted");
         closed_run(s, &run(2), t, &here, "timewindow", "success");
@@ -2089,7 +2144,13 @@ mod tests {
         closed_run(s, &run(4), t, &there, "full", "success");
         assert_eq!(named(&here), [run(1)]);
         assert!(named(&there).is_empty());
+        assert!(
+            elsewhere(&there).is_empty(),
+            "a delivery anywhere cleans before it"
+        );
         closed_run(s, &run(5), t, &here, "chunked", "interrupted");
+        assert_eq!(elsewhere(&there), [run(5)]);
+        assert!(elsewhere(&here).is_empty());
         closed_run(s, &run(6), t, &here, "timewindow", "success");
         assert_eq!(named(&here), [run(1), run(5)]);
         for (n, status) in [(7, "failed"), (8, "skipped")] {

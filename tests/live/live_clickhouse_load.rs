@@ -744,7 +744,7 @@ fn a_full_load_of_an_emptied_source_empties_the_clickhouse_table() {
     );
 }
 
-/// A full load that finds no staged run writes nothing: the table keeps its rows after `cleanup_source` removed the loaded parts, and after a run's prefix was deleted before its load.
+/// A full load that finds no staged run writes nothing: the table keeps its rows after `cleanup_source` removed the loaded parts, and a run whose prefix was deleted before its load is refused.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was() {
@@ -783,11 +783,12 @@ fn a_full_load_over_an_empty_staging_leaves_the_clickhouse_table_as_it_was() {
     assert_eq!(parts(), 1, "the next run stages one part");
     rig.empty_fake_gcs_destination();
     assert_eq!(rig.fake_gcs_destination_names(), Vec::<String>::new());
-    load(&rig);
+    let out = rig.load_args_env(&[], &[(PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())]);
+    assert_refused(&out, Refused::by_code("RIVET_LOAD_RUN_NOT_LOADABLE", 5));
     assert_eq!(
         held(),
         source,
-        "a load of a run whose staged files are gone writes nothing"
+        "a load of a run whose staged files are gone refuses and writes nothing"
     );
 }
 

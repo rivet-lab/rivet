@@ -14,6 +14,7 @@ use anyhow::OrCode as _;
 
 use crate::pipeline::manifest_writer::{Commit, Delivery, Lack, Marker, write_manifest_as};
 use crate::pipeline::quality_readback::{SplitQuality, measure_parts};
+use crate::pipeline::restore::Restore;
 use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
@@ -116,6 +117,19 @@ fn grade_quality(
             None => Ok(()),
         })
         .inspect_err(|_| split.refuse())
+}
+
+/// Grade the `quality:` rules over `parts`, the whole delivery of a finished run.
+pub(super) fn grade_delivery(
+    plan: &ResolvedRunPlan,
+    parts: &[crate::manifest::ManifestPart],
+    summary: &mut RunSummary,
+) -> Result<()> {
+    let reopen = || crate::destination::create_destination(&plan.destination);
+    let mut measured = crate::quality::QualityTracker::default();
+    measure_parts(plan, &reopen, parts.iter(), &mut measured)?;
+    let rows = parts.iter().map(|p| p.rows).sum();
+    apply_quality_gate(plan, &plan.export_name, &measured, rows, summary)
 }
 
 /// Grade merged quality measurements over the `rows` of `export` against `plan.quality`.
@@ -388,6 +402,49 @@ fn run_manifest(
         renamed_columns: (!earlier.renamed.is_empty()).then(|| earlier.renamed.clone()),
         ..builder.finalize(status)
     }
+}
+
+/// The success manifest of `run` from what the state recorded of it, for a delivery no manifest at the prefix names.
+pub(super) fn told_by_state(
+    plan: &ResolvedRunPlan,
+    export_family: &str,
+    state: &StateStore,
+    run: &crate::state::PromisedRun,
+) -> crate::manifest::RunManifest {
+    use crate::plan::ExtractionStrategy;
+    let mut summary = crate::pipeline::job::metrics::OwedRow::none_for(plan);
+    summary.run_id.clone_from(&run.run_id);
+    summary.status = "success".into();
+    summary.schema_fingerprint = Some(
+        run.schema_fingerprint
+            .clone()
+            .unwrap_or_else(|| crate::manifest::SCHEMA_FINGERPRINT_UNAVAILABLE.to_string()),
+    );
+    summary.manifest_parts = (1u32..)
+        .zip(run.files.iter().cloned())
+        .map(|(part_id, file)| crate::pipeline::commit::logged_part(part_id, file))
+        .collect();
+    summary.cursor_low.clone_from(&run.cursor_low);
+    summary.cursor_high.clone_from(&run.cursor_high);
+    match &plan.strategy {
+        ExtractionStrategy::Incremental(cursor) => {
+            summary.cursor_column = Some(cursor.column_for_storage_extract().to_string());
+        }
+        ExtractionStrategy::Keyset(_) => summary.from_first_key = Some(run.cursor_low.is_none()),
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::TimeWindow { .. } => {}
+    }
+    let mut snapshot = crate::pipeline::summary::plan_snapshot_from(plan);
+    snapshot.strategy = run.strategy.clone().unwrap_or_default();
+    if let Some(file) = run.files.first() {
+        snapshot.format.clone_from(&file.format);
+        snapshot.compression = file.compression.clone().unwrap_or_default();
+    }
+    let mut manifest = run_manifest(plan, export_family, state, &summary, &snapshot);
+    manifest.started_at.clone_from(&run.started_at);
+    manifest.finished_at.clone_from(&run.finished_at);
+    manifest
 }
 
 fn write_run_manifest(
@@ -725,11 +782,21 @@ fn prefix_of_run(
     written: &crate::config::DestinationConfig,
     family: &str,
 ) -> Result<Option<crate::config::DestinationConfig>> {
-    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
     let Some((prefix, started)) = state.runs().where_run_wrote(run)? else {
         return Ok(None);
     };
-    let started = chrono::DateTime::parse_from_rfc3339(&started)
+    prefix_named(&prefix, &started, written, family)
+}
+
+/// The place `prefix` of a run begun at `started`, where the destination `written` names it on that day or the day before.
+fn prefix_named(
+    prefix: &str,
+    started: &str,
+    written: &crate::config::DestinationConfig,
+    family: &str,
+) -> Result<Option<crate::config::DestinationConfig>> {
+    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
+    let started = chrono::DateTime::parse_from_rfc3339(started)
         .or_code(&codes::STATE_RECORD_UNREADABLE)?
         .to_utc();
     let day = started.date_naive();
@@ -811,7 +878,36 @@ pub(super) fn destination_of_run(
     let written = plan
         .destination
         .written_as(plan.destination_written.as_deref());
-    Ok(prefix_of_run(state, run, &written, family)?.unwrap_or_else(|| plan.destination.clone()))
+    let known = prefix_of_run(state, run, &written, family)?;
+    Ok(known.unwrap_or_else(|| plan.destination.clone()))
+}
+
+/// The folder the recorded `run` began in, where the destination as written names it on the day the run started; `None` for a run that wrote elsewhere.
+pub(super) fn folder_of_run(
+    plan: &ResolvedRunPlan,
+    family: &str,
+    run: &crate::state::RecordedRun,
+) -> Result<Option<crate::config::DestinationConfig>> {
+    let written = plan
+        .destination
+        .written_as(plan.destination_written.as_deref());
+    let Some(started) = &run.started_at else {
+        return Ok(None);
+    };
+    prefix_named(&run.prefix, started, &written, family)
+}
+
+/// Record that the interrupted `run` goes on where `plan` writes, once its parts are found there: a `{date}` destination names another folder on a later day.
+pub(super) fn record_where_it_goes_on(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    run: &str,
+) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let uri = destination_uri_for_manifest(&plan.destination);
+    let source = plan.source.state_key();
+    let scope = crate::state::RunScope::new(&plan.export_name, &source);
+    state.history(scope).goes_on_at(run, &uri, &now)
 }
 
 /// The success manifest `run` published at `written`: `manifest.json` where it names the run, else the run's own copy.
@@ -833,28 +929,244 @@ pub(super) fn published_manifest(
     Ok(None)
 }
 
-/// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
+/// Where the delivered `run` stands, by URI and by a time of that day, when it is the folder of a later day than the one it recorded; `on` names the folder of a day. A release before 0.36 finished a killed run there and kept its first folder on record. Its success manifest tells, since a cloud store keeps a `running` one where the run was killed; without one, the folder that holds the most of its parts.
+pub(crate) fn stands_on_a_later_day(
+    run: &crate::state::PromisedRun,
+    on: impl Fn(chrono::NaiveDate) -> crate::config::DestinationConfig,
+) -> Result<Option<(String, String)>> {
+    let (began, ended) = (day_of(&run.started_at)?, day_of(&run.finished_at)?);
+    if began >= ended {
+        return Ok(None);
+    }
+    let days: Vec<chrono::NaiveDate> = began.pred_opt().into_iter().chain([began]).collect();
+    let Some(own) = days
+        .into_iter()
+        .map(&on)
+        .find(|dest| run.is_at(&destination_uri_for_manifest(dest)))
+    else {
+        return Ok(None);
+    };
+    let holds = |dest: &crate::config::DestinationConfig| -> Result<(bool, usize)> {
+        Ok((
+            published_manifest(dest, &run.run_id)?.is_some(),
+            crate::pipeline::prefix_gate::recorded_files_at(dest, run)?,
+        ))
+    };
+    let mut most = holds(&own)?;
+    let mut stands = None;
+    let first = run.files.iter().map(|f| f.created_at.as_str()).min();
+    for later in began.iter_days().take_while(|d| *d <= ended) {
+        if most.0 {
+            break;
+        }
+        let dest = on(later);
+        let held = holds(&dest)?;
+        if held > most {
+            let last = format!("{later}T23:59:59+00:00");
+            let at = first.map_or(last.as_str(), |at| at.min(last.as_str()));
+            stands = Some((destination_uri_for_manifest(&dest), at.to_string()));
+            most = held;
+        }
+    }
+    Ok(stands)
+}
+
+/// Warn of files lost from the runs of `export` whose rows nobody can tell to be elsewhere; `on` names the folder of a day.
+pub(crate) fn warn_of_untold_runs(
+    export: &str,
+    due: &crate::state::Due,
+    on: impl Fn(chrono::NaiveDate) -> crate::config::DestinationConfig,
+) -> Result<()> {
+    let mut held = std::collections::BTreeMap::new();
+    let mut gone = std::collections::BTreeSet::new();
+    for (run, _) in &due.not_told {
+        let folders = folders_between(run, &on)?;
+        if !folders.iter().any(|(uri, _)| run.is_at(uri)) {
+            continue;
+        }
+        let mut left: Vec<&str> = run.files.iter().map(|f| f.file_name.as_str()).collect();
+        for (uri, dest) in folders {
+            if !held.contains_key(&uri) {
+                held.insert(uri.clone(), crate::pipeline::prefix_gate::keys_at(&dest)?);
+            }
+            left.retain(|file| !held.get(&uri).is_some_and(|keys| keys.contains(*file)));
+        }
+        if !left.is_empty() {
+            gone.insert(run.run_id.as_str());
+        }
+    }
+    for warning in due.lost_untold(export, |run| gone.contains(run.run_id.as_str())) {
+        log::warn!("{warning}");
+    }
+    Ok(())
+}
+
+/// The folders, by URI, `on` names for the day before `run` began to the day it ended.
+fn folders_between(
+    run: &crate::state::PromisedRun,
+    on: impl Fn(chrono::NaiveDate) -> crate::config::DestinationConfig,
+) -> Result<std::collections::BTreeMap<String, crate::config::DestinationConfig>> {
+    let (began, ended) = (day_of(&run.started_at)?, day_of(&run.finished_at)?);
+    let days = began.pred_opt().unwrap_or(began).iter_days();
+    Ok(days
+        .take_while(|day| *day <= ended)
+        .map(&on)
+        .map(|dest| (destination_uri_for_manifest(&dest), dest))
+        .collect())
+}
+
+/// The UTC day of a time the state recorded.
+fn day_of(at: &str) -> Result<chrono::NaiveDate> {
+    let at = chrono::DateTime::parse_from_rfc3339(at).or_code(&codes::STATE_RECORD_UNREADABLE)?;
+    Ok(at.to_utc().date_naive())
+}
+
+/// What the export promised, each due run that stands in the folder of a later day than its record says recorded where it stands.
+fn promise_where_runs_stand(
+    plan: &ResolvedRunPlan,
+    export: &crate::config::ExportConfig,
+    state: &StateStore,
+) -> Result<crate::state::Promise> {
+    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
+    let source = plan.source.state_key();
+    let history = state.history(crate::state::RunScope::new(&export.name, &source));
+    let promise = history.promise()?;
+    let Some(as_written) = plan.destination_written.as_deref() else {
+        return Ok(promise);
+    };
+    let (written, family) = (
+        plan.destination.written_as(Some(as_written)),
+        export.family(),
+    );
+    let on = |day| expand_destination(written.clone(), &PlaceholderContext::for_date(day, &family));
+    let mut moved = false;
+    for run in promise.clone().due().stands {
+        if let Some((uri, at)) = stands_on_a_later_day(&run, on)? {
+            log::info!(
+                "export '{}': run {} stands at {uri}, where it was finished",
+                export.name,
+                run.run_id
+            );
+            history.goes_on_at(&run.run_id, &uri, &at)?;
+            moved = true;
+        }
+    }
+    match moved {
+        true => history.promise(),
+        false => Ok(promise),
+    }
+}
+
+/// [`warn_of_untold_runs`] for the export of `plan`; a folder that cannot be read is told and stops nothing.
+fn look_for_untold_runs(
+    plan: &ResolvedRunPlan,
+    export: &crate::config::ExportConfig,
+    promise: &crate::state::Promise,
+) {
+    use crate::destination::placeholder::{PlaceholderContext, expand_destination};
+    let as_written = plan.destination_written.as_deref();
+    let written = match as_written {
+        Some(_) => plan.destination.written_as(as_written),
+        None => plan.destination.clone(),
+    };
+    let family = export.family();
+    let on = |day| expand_destination(written.clone(), &PlaceholderContext::for_date(day, &family));
+    crate::error::best_effort(
+        "looking for lost files of runs before a break in the cursors",
+        warn_of_untold_runs(&export.name, &promise.clone().due(), on),
+    );
+}
+
+/// The other folders of the destination of `plan` that runs of its export have to be whole in, oldest first: those of earlier days, where the destination is written with `{date}`.
+fn earlier_folders(
+    plan: &ResolvedRunPlan,
+    export: &crate::config::ExportConfig,
+    state: &StateStore,
+    promise: &crate::state::Promise,
+) -> Result<Vec<crate::config::DestinationConfig>> {
+    let Some(as_written) = plan.destination_written.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let written = plan.destination.written_as(Some(as_written));
+    let mut seen = vec![destination_uri_for_manifest(&plan.destination)];
+    let mut folders = Vec::new();
+    for run in promise.clone().due().stands {
+        if seen.iter().any(|uri| run.is_at(uri)) {
+            continue;
+        }
+        if let Some(dest) = prefix_of_run(state, &run.run_id, &written, &export.family())? {
+            seen.push(destination_uri_for_manifest(&dest));
+            folders.push(dest);
+        }
+    }
+    Ok(folders)
+}
+
+/// Refuse `--resume` where the verdict of a folder the export delivered to and the export's mode class say so (ADR-0041 D2), or hand back the removed parts it can read again.
 pub(super) fn check_success_gate_for_resume(
     config: &crate::config::Config,
     plan: &ResolvedRunPlan,
     export: &crate::config::ExportConfig,
     state: &StateStore,
     force: bool,
-) -> Result<()> {
+) -> Result<Option<Restore>> {
+    use crate::pipeline::prefix_gate::mode_class;
+    use crate::pipeline::prefix_verdict::ModeClass;
+
+    if plan.is_split_unit {
+        return Ok(None);
+    }
+    let of_cursor = mode_class(config, export) == ModeClass::Cursor;
+    let promise = of_cursor.then(|| promise_where_runs_stand(plan, export, state));
+    let promise = promise.transpose().map_err(|e| state_untold(export, e))?;
+    if let Some(promise) = &promise {
+        look_for_untold_runs(plan, export, promise);
+    }
+    let here = check_folder_for_resume(config, (plan, promise.as_ref()), export, state, force)?;
+    let mut restores = Vec::new();
+    if let Some(promise) = &promise {
+        for destination in earlier_folders(plan, export, state, promise)? {
+            let own = ResolvedRunPlan {
+                destination,
+                ..plan.clone()
+            };
+            let own = (&own, Some(promise));
+            restores.extend(check_folder_for_resume(config, own, export, state, force)?);
+        }
+    }
+    restores.extend(here);
+    Ok(Restore::joined(restores))
+}
+
+/// The stop of a `--resume` whose state does not answer.
+fn state_untold(export: &crate::config::ExportConfig, e: anyhow::Error) -> anyhow::Error {
+    e.context(format!(
+        "export '{}': --resume cannot tell what the state records for this export",
+        export.name
+    ))
+}
+
+/// [`check_success_gate_for_resume`] over the folder `plan` resolves to, with what a cursor export promised.
+fn check_folder_for_resume(
+    config: &crate::config::Config,
+    (plan, promise): (&ResolvedRunPlan, Option<&crate::state::Promise>),
+    export: &crate::config::ExportConfig,
+    state: &StateStore,
+    force: bool,
+) -> Result<Option<Restore>> {
     use crate::pipeline::prefix_gate::{refusal_error, resume_verdict};
     use crate::pipeline::prefix_verdict::{Refusal, ResumeAction};
 
-    if plan.is_split_unit {
-        return Ok(());
-    }
-    let v = resume_verdict(config, &plan.destination, export, state, force);
+    let asked = (Some(plan), promise);
+    let v = resume_verdict(config, &plan.destination, export, asked, state, force);
     if let Some(e) = v.state_error {
-        return Err(e.context(format!(
-            "export '{}': --resume cannot tell what the state records for this export",
-            export.name
-        )));
+        return Err(state_untold(export, e));
     }
+    let gone = || refusal_error(export, &v.verdict, Refusal::PartsGone, None);
     match v.action {
+        ResumeAction::Restore => Restore::of(config, export, plan, state, &v.verdict)?
+            .map(Some)
+            .ok_or_else(gone),
         ResumeAction::Refuse(why) => Err(refusal_error(export, &v.verdict, why, v.read_cause)),
         ResumeAction::Skip if !force => Err(refusal_error(
             export,
@@ -867,7 +1179,7 @@ pub(super) fn check_success_gate_for_resume(
         | ResumeAction::RunQuarantineUntracked
         | ResumeAction::Continue
         | ResumeAction::Delta
-        | ResumeAction::Skip => Ok(()),
+        | ResumeAction::Skip => Ok(None),
     }
 }
 
@@ -979,7 +1291,7 @@ pub(crate) fn needs_run(
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
     let expanded =
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
-    let v = prefix_gate::resume_verdict(config, &expanded, export, state, false);
+    let v = prefix_gate::resume_verdict(config, &expanded, export, (None, None), state, false);
     let finished = v.state_error.is_none()
         && v.verdict.kind() == VerdictKind::Complete
         && matches!(
@@ -1384,12 +1696,13 @@ pub(crate) mod tests {
     use crate::manifest::destination_uri_for_manifest;
     use crate::pipeline::finalize::{
         check_run_integrity, check_success_gate_for_resume, destination_has_success,
-        finalize_export, finalize_export_records, finalize_manifest, finalize_validate_manifest,
-        manifest_describes_completed_parts, manifest_landed_line, mark_before_a_run,
-        mark_unmarked_runs_of, may_replace_the_manifest, needs_run, note_an_unmarked_prefix,
-        prefix_guard_applies, release_held_marker, repair_missing_split_marker,
-        rerun_warning_message, run_put_nothing_at_the_destination, seal_an_unmarked_run,
-        should_downgrade_validated, warn_if_prefix_has_completed_run,
+        earlier_folders, finalize_export, finalize_export_records, finalize_manifest,
+        finalize_validate_manifest, manifest_describes_completed_parts, manifest_landed_line,
+        mark_before_a_run, mark_unmarked_runs_of, may_replace_the_manifest, needs_run,
+        note_an_unmarked_prefix, prefix_guard_applies, release_held_marker,
+        repair_missing_split_marker, rerun_warning_message, run_put_nothing_at_the_destination,
+        seal_an_unmarked_run, should_downgrade_validated, stands_on_a_later_day,
+        warn_if_prefix_has_completed_run,
     };
     use crate::pipeline::manifest_writer::{Delivery, Marker};
     use crate::pipeline::quality_readback::SplitQuality;
@@ -2404,6 +2717,142 @@ pub(crate) mod tests {
             dir.display()
         ))
         .unwrap()
+    }
+
+    /// Only the days the destination's `{date}` stands for are other folders to look in, each once and oldest first.
+    #[test]
+    fn the_earlier_folders_are_the_days_of_the_due_runs() {
+        use crate::state::{DurablePart, RunScope, StateStore};
+        let root = tempfile::tempdir().unwrap();
+        let at = |day: &str| format!("file://{}/{day}", root.path().display());
+        let mut plan = fin_plan(&root.path().join("2026-03-09"));
+        plan.export_name = "orders".into();
+        let export = orders_export(root.path(), "mode: incremental\ncursor_column: id\n");
+        let source = plan.source.state_key();
+        let state = StateStore::open_in_memory().unwrap();
+        let ran = [
+            ("r1", at("2026-03-05"), "2026-03-06", None, "1"),
+            ("r2", at("2026-03-07"), "2026-03-07", Some("1"), "2"),
+            ("r3", at("2026-03-07"), "2026-03-07", Some("2"), "3"),
+            ("r4", at("elsewhere"), "2026-03-08", Some("3"), "4"),
+            ("r5", at("2026-03-09"), "2026-03-09", Some("4"), "5"),
+        ];
+        for (n, (run, uri, day, low, high)) in ran.iter().enumerate() {
+            let start = format!("{day}T0{n}:00:00+00:00");
+            state.runs().begin_run(run, "orders", uri, &start).unwrap();
+            state.runs().record_run_source(run, &source).unwrap();
+            let part = DurablePart {
+                run_id: run,
+                export_name: "orders",
+                file_name: "a.parquet",
+                rows: 1,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                mode: "incremental",
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            };
+            state.parts().record_durable_part(part).unwrap();
+            let range = crate::state::ReadRange {
+                low: *low,
+                high: Some(high),
+                schema_fingerprint: None,
+            };
+            crate::state::ContinuedRun::own(&state, run)
+                .finish("success", &start, &range)
+                .unwrap();
+        }
+        let scope = RunScope::new("orders", &source);
+        assert_eq!(
+            state.history(scope).promise().unwrap().due().stands.len(),
+            ran.len()
+        );
+        let folders = |plan: &crate::plan::ResolvedRunPlan| -> Vec<String> {
+            let found = earlier_folders(
+                plan,
+                &export,
+                &state,
+                &state.history(scope).promise().unwrap(),
+            )
+            .unwrap();
+            found.iter().map(destination_uri_for_manifest).collect()
+        };
+        assert_eq!(
+            folders(&plan),
+            Vec::<String>::new(),
+            "no `{{date}}` is written"
+        );
+        plan.destination_written = Some(at("{date}"));
+        assert_eq!(folders(&plan), [at("2026-03-05"), at("2026-03-07")]);
+    }
+
+    /// A run another day finished is looked for where its manifest copy is, else where the most of its parts are; the folder it recorded wins a tie, and a run of one day or of another destination is left alone.
+    #[test]
+    fn a_run_stands_in_the_folder_that_holds_it() {
+        use crate::state::{FileRecord, PromisedRun};
+        let root = tempfile::tempdir().unwrap();
+        let day = |n: u8| format!("2026-03-0{n}");
+        let on = |d: chrono::NaiveDate| fin_plan(&root.path().join(d.to_string())).destination;
+        let uri = |n| format!("file://{}/{}", root.path().display(), day(n));
+        let ran = |from: u8, to: u8, at: u8| PromisedRun {
+            export: "orders".into(),
+            run_id: "r".into(),
+            prefix: uri(at),
+            started_at: format!("{}T23:00:00+00:00", day(from)),
+            finished_at: format!("{}T01:00:00+00:00", day(to)),
+            strategy: None,
+            cursor_low: None,
+            cursor_high: None,
+            schema_fingerprint: None,
+            standing: crate::state::Standing::Own,
+            loaded_into: Vec::new(),
+            files: ["a.parquet", "b.parquet"]
+                .map(|file| FileRecord {
+                    run_id: "r".into(),
+                    export_name: "orders".into(),
+                    file_name: file.into(),
+                    row_count: 1,
+                    bytes: 1,
+                    format: "parquet".into(),
+                    compression: None,
+                    created_at: format!("{}T00:30:00+00:00", day(4)),
+                    content_fingerprint: String::new(),
+                    content_md5: String::new(),
+                })
+                .to_vec(),
+        };
+        let found = |run: &PromisedRun| stands_on_a_later_day(run, on).unwrap();
+        let put = |n, file: &str| {
+            std::fs::create_dir_all(root.path().join(day(n))).unwrap();
+            std::fs::write(root.path().join(day(n)).join(file), "x").unwrap();
+        };
+        let run = ran(1, 4, 1);
+        let moved = |n, at: &str| Some((uri(n), at.to_string()));
+        assert_eq!(found(&run), None, "nothing stands anywhere");
+        put(1, "a.parquet");
+        put(3, "a.parquet");
+        assert_eq!(found(&run), None, "a tie is the recorded folder's");
+        put(3, "b.parquet");
+        assert_eq!(found(&run), moved(3, "2026-03-03T23:59:59+00:00"));
+        let copy = |n, status| {
+            let m = crate::manifest::RunManifest {
+                status,
+                ..crate::manifest::RunManifest::for_test("r", &[("a.parquet", 1)])
+            };
+            put(n, "a.parquet");
+            let name = crate::manifest::run_unique_manifest_name("r");
+            let to = root.path().join(day(n)).join(name);
+            std::fs::write(to, serde_json::to_vec(&m).unwrap()).unwrap();
+        };
+        copy(1, crate::manifest::ManifestStatus::Running);
+        copy(4, crate::manifest::ManifestStatus::Success);
+        assert_eq!(found(&run), moved(4, "2026-03-04T00:30:00+00:00"));
+        assert_eq!(found(&ran(4, 4, 3)), None, "a run of one day");
+        assert_eq!(found(&ran(1, 4, 9)), None, "another destination");
+        copy(1, crate::manifest::ManifestStatus::Success);
+        assert_eq!(found(&run), None, "the recorded folder holds its manifest");
     }
 
     /// The code `--resume` is refused with, or `None` when it goes on.

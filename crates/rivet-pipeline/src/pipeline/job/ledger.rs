@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{chunked, dead_parts, finalize};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::{ProgressClaim, RunScope, StateStore};
+use crate::state::{ProgressClaim, ReadRange, StateStore};
 
 /// Open the run-status row of a run at its START, refused by code when the state does not take it.
 pub(crate) fn ledger_begin_run(
@@ -64,15 +64,12 @@ pub(crate) fn begin_batch_run(
     run_id: &str,
     continued: Option<&str>,
 ) -> Result<()> {
-    dead_parts::abort_dead_uploads(
-        state,
-        RunScope::new(&plan.export_name, &plan.source.state_key()),
-        &plan.destination,
-    );
+    let found = dead_parts::unfinished_runs(state, plan)?;
+    dead_parts::abort_dead_uploads(&found, &plan.export_name, &plan.destination);
     seeded!(
         "dead-parts-read-after-their-row-closes",
         (),
-        dead_parts::remove_dead_parts(state, plan, continued)?
+        dead_parts::remove_dead_parts(&found, state, plan, export_family, continued)?
     );
     let started_at = ledger_begin_run(
         state,
@@ -83,7 +80,13 @@ pub(crate) fn begin_batch_run(
     )?;
     seeded!(
         "dead-parts-read-after-their-row-closes",
-        dead_parts::remove_dead_parts(state, plan, continued)?,
+        dead_parts::remove_dead_parts(
+            &dead_parts::unfinished_runs(state, plan)?,
+            state,
+            plan,
+            export_family,
+            continued
+        )?,
         ()
     );
     finalize::write_running_manifest(plan, export_family, run_id, &started_at);
@@ -145,17 +148,23 @@ pub(super) fn ledger_finish_owned_runs(
 ) {
     let finished_at = chrono::Utc::now().to_rfc3339();
     let (run_id, status) = (&summary.run_id, &summary.status);
-    let runs = state.runs();
-    let closed = if opened_as == run_id {
-        runs.finish_run(run_id, status, &finished_at)
-    } else {
-        seeded!(
-            "continued-run-recorded-twice",
-            runs.finish_run(run_id, status, &finished_at)
-                .and_then(|()| runs.finish_run(opened_as, status, &finished_at)),
-            crate::state::ContinuedRun::new(state, run_id, opened_as).finish(status, &finished_at)
+    let range = ReadRange {
+        low: summary.cursor_low.as_deref(),
+        high: summary.cursor_high.as_deref(),
+        schema_fingerprint: summary.schema_fingerprint.as_deref(),
+    };
+    let close = |opened_as| {
+        crate::state::ContinuedRun::new(state, run_id, opened_as).finish(
+            status,
+            &finished_at,
+            &range,
         )
     };
+    let closed = seeded!(
+        "continued-run-recorded-twice",
+        close(run_id).and_then(|()| state.runs().finish_run(opened_as, status, &finished_at)),
+        close(opened_as)
+    );
     if let Err(e) = closed {
         log::warn!(target: "rivet_pipeline::pipeline::job", "export '{export_name}': run-status finish failed: {e:#}");
     }
@@ -163,6 +172,7 @@ pub(super) fn ledger_finish_owned_runs(
 
 #[cfg(test)]
 mod tests {
+    use crate::pipeline::dead_parts;
     use crate::pipeline::job::ledger::{
         begin_batch_run, begin_claimed_run, continued_run, ledger_finish_owned_runs,
         refuse_an_unwritable_state,
@@ -274,14 +284,25 @@ mod tests {
         plan.destination.path = Some(dir.path().to_string_lossy().into_owned());
         let st = anchored_state(&plan);
         begin_claimed_run(&st, &plan, "orders", "r2", &claimed(&st, &plan)).unwrap();
-        let running: Vec<String> = st
-            .runs()
-            .dead_runs(&plan.export_name, &plan.source.state_key())
-            .unwrap()
-            .into_iter()
-            .map(|run| run.run_id)
-            .collect();
+        let found = dead_parts::unfinished_runs(&st, &plan).unwrap();
+        let running: Vec<&str> = found.running().map(|run| run.run_id.as_str()).collect();
         assert_eq!(running, ["r2"]);
+    }
+
+    /// The runs that died or failed are read once, whatever looks for what they left.
+    #[test]
+    fn a_run_that_begins_reads_the_unfinished_runs_once() {
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = chunked_plan_with_quality(None);
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        for (run, asked) in [("run_first", 1), ("run_second", 1), ("run_third", 2)] {
+            let sent = crate::state::StateStore::sent_by(|| {
+                begin_batch_run(&state, &plan, "orders", run, None).expect("a writable state");
+            });
+            let reads = sent.iter().filter(|q| q.starts_with("SELECT"));
+            assert_eq!(reads.count(), asked, "{run}: {sent:?}");
+        }
     }
 
     #[test]

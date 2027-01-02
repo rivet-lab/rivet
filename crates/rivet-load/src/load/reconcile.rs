@@ -179,6 +179,9 @@ fn lost_parts(
         .collect()
 }
 
+/// The config and the export as the operator gives them to a command.
+const ASKED: &str = "-c <config> --export <name>";
+
 /// How many missing keys a refusal prints before it counts the rest.
 const MISSING_SHOWN: usize = 8;
 
@@ -217,7 +220,7 @@ fn missing_parts_refusal(missing: &[LostParts], gcs_prefix: &str, mode: LoadMode
         "{} are no longer under {gcs_prefix}; no row was written to the target, which keeps what it \
          held. Loading the rest would deliver an incomplete table. Remedy: {}",
         named_parts(missing),
-        mode.delivers_again(", then load")
+        mode.delivers_again(ASKED, ", then load")
     )
 }
 
@@ -229,7 +232,7 @@ fn altered_parts_refusal(altered: &[LostParts], gcs_prefix: &str, mode: LoadMode
          written to the target, which keeps what it held. Restore the files from a backup and \
          load again. Without one: {}",
         named_parts(altered),
-        mode.delivers_again(", then load")
+        mode.delivers_again(ASKED, ", then load")
     )
 }
 
@@ -1276,7 +1279,7 @@ pub(crate) mod tests {
             "run r1 (1 of 1 declared parts: base/r1-000.parquet)",
             "changed after the run",
             "No row was written to the target",
-            "`rivet state reset -c <config> --export <name>`",
+            "`rivet run -c <config> --export <name> --resume`",
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }
@@ -1294,6 +1297,7 @@ pub(crate) mod tests {
                 key: "base/r1-000.parquet".into(),
                 size_bytes: 1,
                 content_md5: md5.map(str::to_string),
+                changed_at: None,
             }];
             assert_eq!(
                 !altered_parts(&sealed, &listed).is_empty(),
@@ -1307,16 +1311,16 @@ pub(crate) mod tests {
     #[test]
     fn a_lost_part_refusal_prints_only_the_remedy_of_its_mode() {
         let new = vec![keyed("base/manifest-r1.json", "r1", "gone.parquet")];
-        let again = "Remedy: run `rivet run` again";
-        let reset = "`rivet state reset -c <config> --export <name>`";
+        let again = "Remedy: run `rivet run -c <config> --export <name>` again";
+        let resume = "`rivet run -c <config> --export <name> --resume`";
         let snapshot = "`cdc.initial: snapshot`";
         for (mode, prints) in [
             (LoadMode::Full, again),
-            (LoadMode::Incremental, reset),
+            (LoadMode::Incremental, resume),
             (LoadMode::Cdc, snapshot),
         ] {
             let said = missing_parts_refusal(&missing_parts(&new, &[]), "gs://b/base", mode);
-            for remedy in [again, reset, snapshot] {
+            for remedy in [again, resume, snapshot] {
                 assert_eq!(said.contains(remedy), remedy == prints, "{mode:?}: {said}");
             }
             for part in ["keep its `cdc.backfill:`", "TRUNCATE `<table>__changes`"] {

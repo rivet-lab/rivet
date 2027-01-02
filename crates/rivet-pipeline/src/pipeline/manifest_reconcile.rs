@@ -27,7 +27,7 @@ pub(crate) struct Reconciliation {
 }
 
 /// The objects of `listing` by key, without those set aside under `manifest_dir`'s quarantine.
-fn outside_quarantine<'l>(
+pub(crate) fn outside_quarantine<'l>(
     listing: &'l [ObjectMeta],
     manifest_dir: &str,
 ) -> BTreeMap<&'l str, &'l ObjectMeta> {
@@ -171,6 +171,7 @@ mod tests {
             key: key.into(),
             size_bytes: size,
             content_md5: None,
+            changed_at: None,
         }
     }
 
@@ -179,6 +180,7 @@ mod tests {
             key: key.into(),
             size_bytes: size,
             content_md5: Some(md5.into()),
+            changed_at: None,
         }
     }
 

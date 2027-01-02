@@ -7,6 +7,7 @@ use crate::load;
 use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::lost_column::refuse_lost_columns;
+use crate::load::lost_runs::{due_at, refuse_lost_runs};
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
 };
@@ -974,7 +975,7 @@ fn print_column_notes(
     }
 }
 
-/// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered.
+/// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered; where a run is lost, `table_is_ours` speaks first.
 pub fn prepare_load(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
@@ -982,13 +983,18 @@ pub fn prepare_load(
     target: &TargetTable,
     allow_source_drift: bool,
     journal: &load::result::JobJournal,
+    table_is_ours: &dyn Fn() -> Result<()>,
 ) -> Result<Option<LoadInputs>> {
+    let due = due_at(plan, state);
     let Staged {
         keyed,
         active_at_fetch,
         marker_active,
     } = staged_runs(store, plan, state)?;
     let loaded = already_loaded(state, plan, target)?;
+    if let Err(lost) = refuse_lost_runs(plan, &due?, &keyed) {
+        return table_is_ours().and(Err(lost));
+    }
     if let Some(note) = empty_prefix_note(&plan.table, &plan.gcs_prefix, keyed.is_empty(), &loaded)
     {
         eprintln!("{note}");
@@ -1313,6 +1319,14 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         target,
         job.allow_source_drift,
         &job.journal,
+        &|| {
+            load::before_write(load::ensure_target_own(
+                &*job.loader,
+                &job.plan.table,
+                job.mode != load::plan::LoadMode::Full,
+                ownership_of(job.state, target, "load"),
+            ))
+        },
     )
     .and_then(|inputs| {
         let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);

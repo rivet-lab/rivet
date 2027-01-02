@@ -1,8 +1,9 @@
 - **`rivet validate` told every export with a lost file to run again, and an incremental export or a change stream does
   not read those rows again.** After a part, a manifest or the whole prefix was lost, the named run exited 0 and the rows
   stayed gone. **Now** `validate` prints one line `way out:` (and `way_out` in `--format json`) that fits the mode of the
-  export: run again; or a wider `days_window` first; or a new `destination.prefix`, `rivet state reset` and a run; or a new baseline. **What to do:**
-  nothing; if you ran an incremental export again after such a finding, do what the new line says.
+  export: run again; or a wider `days_window` first; or `rivet run --resume`, which reads
+  the rows of a lost file again; or a new baseline. `rivet load` names the same. **What to do:**
+  nothing; if you ran an incremental export again after such a finding, run `rivet validate` and do what the line says.
 - **Several other stops named a step that did not help.** After a transient error past the first file (`RIVET_RUN_RETRY_WOULD_DUPLICATE`)
   rivet named `rivet reconcile`, which needs a checkpoint and delivers nothing; an `int64` was offered for a PostgreSQL
   `numeric` cursor, which refuses it; `query:` was offered for a MongoDB collection, which takes none; a spill directory

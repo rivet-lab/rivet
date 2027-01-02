@@ -2617,6 +2617,31 @@ fn cursor_destination_mismatch(kind: SourceType, edit: ConfigEdit) {
     walks_out_of_a_cursor_destination_mismatch(&mut rig, edit, first.path());
 }
 
+/// The parts `rig` has delivered so far.
+fn parts_so_far(rig: &Rig) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(rig.out_dir())
+        .expect("the destination")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.extension().is_some_and(|e| e == "parquet"))
+        .collect()
+}
+
+/// `parts`, delivered before `rivet state accept` and lost after the run that followed it, are missed by `validate` and read again by `--resume`.
+fn parts_lost_after_the_acceptance_are_read_again(
+    rig: &Rig,
+    parts: &[std::path::PathBuf],
+    env: &[(&str, &str)],
+) {
+    ok(rig.run_args_env(&[], env));
+    assert!(!parts.is_empty(), "fixture: a part delivered before");
+    for part in parts {
+        std::fs::remove_file(part).expect("lose the part");
+    }
+    let checked = rig.cli_env(&["validate"], env);
+    assert_eq!(checked.status.code(), Some(3), "validate misses the part");
+    ok(rig.run_args_env(&["--resume"], env));
+}
+
 /// Refuse `rig`'s run twice with RIVET_STATE_CURSOR_SOURCE_RESPELLED, then walk out: `state accept` continues from the moved progress, `state accept` then `state reset` over an emptied destination delivers the source whole, a destination of its own delivers it whole, and neither `state reset` nor `state reset-chunks` lifts the refusal.
 fn walks_out_of_a_respelled_source(rig: &mut Rig) {
     let export = rig.export_name().to_string();
@@ -2628,7 +2653,9 @@ fn walks_out_of_a_respelled_source(rig: &mut Rig) {
         refused,
         vec![
             Remedy::new("moves the progress from", Then::DeliversTheSource, |r| {
-                state(r, "accept", &export)
+                let delivered = parts_so_far(r);
+                state(r, "accept", &export);
+                parts_lost_after_the_acceptance_are_read_again(r, &delivered, &[]);
             }),
             Remedy::new(
                 &format!(
@@ -2752,11 +2779,29 @@ fn walks_out_of_a_rename(rig: &mut Rig, old: &str) {
     );
 }
 
-/// RIVET_STATE_EXPORT_RENAMED: an export of the source `kind` that ran once, then only its name edited and three more source rows; on a SQL engine a `keyset_incremental` export is refused the same way.
+/// Every one of the first `N + 3` rows is in the parts of `rig` once.
+fn holds_each_row_once(rig: &Rig) {
+    let all = usize::try_from(N + 3).expect("a row count");
+    assert_eq!(rows_delivered(rig), all, "every row once");
+}
+
+/// Kill `rig`'s run after its file is delivered and before the run is closed.
+fn dies_with_its_file_delivered(rig: &Rig, env: &[(&str, &str)]) {
+    let before = parts_so_far(rig).len();
+    let dies = [env, &[("RIVET_TEST_PANIC_AT", "after_manifest_update")]].concat();
+    rig.run_args_env(&[], &dies);
+    assert!(
+        parts_so_far(rig).len() > before,
+        "fixture: a dead run's part"
+    );
+}
+
+/// RIVET_STATE_EXPORT_RENAMED: an export of the source `kind` that ran once and then died with its file delivered, then only its name edited; on a SQL engine a `keyset_incremental` export is refused the same way.
 fn a_renamed_export_is_refused_and_walked_out(kind: SourceType) {
     let source = continuing(kind, "sab_rename");
     source.rig.run_ok();
     (source.grow)(N + 1..=N + 3);
+    dies_with_its_file_delivered(&source.rig, &[]);
     let old = source.rig.export_name().to_string();
     let mut rig = source.rig.export_named(&format!("{old}_v2"));
     walks_out_of_a_rename(&mut rig, &old);
@@ -2768,12 +2813,14 @@ fn a_renamed_export_is_refused_and_walked_out(kind: SourceType) {
     let rig = engine.staged(engine.rig(&table), "chunked", KEYSET_INCREMENTAL);
     rig.run_ok();
     engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+    dies_with_its_file_delivered(&rig, &[]);
     let renamed = format!("{}_v2", rig.export_name());
     let rig = rig.export_named(&renamed);
     let refused = Refused::by_code("RIVET_STATE_EXPORT_RENAMED", 5);
     assert_refused(&rig.run(), refused);
     state(&rig, "accept", &renamed);
     rig.run_ok();
+    holds_each_row_once(&rig);
     plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted(engine);
 }
 
@@ -2846,7 +2893,7 @@ fn a_source_whose_newest_rows_are_gone_is_refused_and_walked_out(kind: SourceTyp
     );
 }
 
-/// The way back of a `rig` whose three newest source rows are gone: `state accept`, a quiet run, and the ids used again delivered once more; an emptied source is refused by the run and by `state accept`.
+/// The way back of a `rig` whose three newest source rows are gone: `state accept`, a quiet run, and the ids used again delivered once more; a part lost from before the move is warned of; an emptied source is refused by the run and by `state accept`.
 fn accepts_the_newest_row_left(
     rig: &Rig,
     grow: &dyn Fn(std::ops::RangeInclusive<i64>),
@@ -2858,6 +2905,7 @@ fn accepts_the_newest_row_left(
     state(rig, "accept", rig.export_name());
     rig.run_ok();
     assert_eq!(rows_delivered(rig), before, "nothing below the cursor");
+    let earlier = parts_so_far(rig);
     grow(N - 2..=N + 1);
     rig.run_ok();
     assert_eq!(
@@ -2865,6 +2913,22 @@ fn accepts_the_newest_row_left(
         before + 4,
         "the rows after the newest one left"
     );
+    let warns = |asked: &[&str]| {
+        let stops = [("RIVET_TEST_PANIC_AT", "after_source_read")];
+        let said = String::from_utf8_lossy(&rig.cli_env(asked, &stops).stderr).into_owned();
+        said.contains("cannot tell whether a later run delivered their rows")
+    };
+    let asked = [&["validate"][..], &["run", "--resume"]];
+    assert_eq!(asked.map(warns), [false, false], "every file is there");
+    let aside = |part: &std::path::Path| part.with_extension("aside");
+    for part in &earlier {
+        std::fs::rename(part, aside(part)).expect("lose the part");
+    }
+    assert_eq!(asked.map(warns), [true, true], "a part is gone");
+    for part in &earlier {
+        std::fs::rename(aside(part), part).expect("put the part back");
+    }
+    rig.run_ok();
     cut(1..=N + 1);
     assert_refused(&rig.run(), refused);
     let accept = rig.cli_env(&["state", "accept", "--export", rig.export_name()], &[]);
@@ -4277,8 +4341,25 @@ fn validate_fails_on_a_marker_without_a_manifest(kind: SourceType) {
     }
 }
 
-/// The sabotage row `corrupt_prefix_removed` on the source `kind`.
+/// An export of the source `kind` that continued a stored cursor, then the files of its first run damaged: the last run does not answer for them, and the way out `validate` prints delivers the source.
+fn validate_sees_an_earlier_run_that_is_gone(kind: SourceType) {
+    let Continuing {
+        rig, grow, _guard, ..
+    } = continuing(kind, "sab_earlier");
+    rig.run_ok();
+    grow(N + 1..=N + 3);
+    rig.run_ok();
+    rig.validate_answers_for(
+        "--resume`, which reads the rows of every missing file again",
+        |_| {
+            ok(rig.run_args(&["--resume"]));
+        },
+    );
+}
+
+/// The sabotage row `corrupt_prefix_removed` on the source `kind`: the whole prefix, and the files of one earlier run of a cursor export.
 fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery(kind: SourceType) {
+    validate_sees_an_earlier_run_that_is_gone(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
             validate_sees_sql(engine, Harm::PrefixRemoved);
@@ -5052,7 +5133,9 @@ fn plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted
     ok(rig.plan_json_env(&plan, &[], &env));
     let rig = rig.export_named(&old);
     ok(rig.run_args_env(&[], &env));
+    let delivered = parts_so_far(&rig);
     engine.insert(&table, N + 1..=N + 3, 170, Some(10));
+    dies_with_its_file_delivered(&rig, &env);
     let rig = rig.export_named(&renamed);
     let parts = std::fs::read_dir(rig.out_dir()).unwrap().count();
     let refused = Refused::by_code("RIVET_STATE_EXPORT_RENAMED", 5);
@@ -5068,7 +5151,8 @@ fn plan_and_apply_of_a_renamed_export_are_refused_until_the_progress_is_accepted
     ok(rig.cli_env(&["state", "accept", "--export", &renamed], &env));
     ok(rig.plan_json_env(&late, &[], &env));
     ok(rig.apply_env(&late, &[], &env));
-    ok(rig.run_args_env(&[], &env));
+    holds_each_row_once(&rig);
+    parts_lost_after_the_acceptance_are_read_again(&rig, &delivered, &env);
 }
 
 /// Upgrade: a cursor the previous release wrote under `127.0.0.1` is refused by this build under another loopback port of the same server, and `state accept` continues it; the cell skips without `RIVET_PREV_RELEASE_BIN`.

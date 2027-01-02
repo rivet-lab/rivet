@@ -1555,7 +1555,7 @@ define_scenarios! {
     RefusalLoadLostPartFull => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__full",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full export of several parts lost one; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full run vanished whole from the bucket, or lost one of its parts; two loads say so, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Full)],
         body: Body::LiveSource(LiveBody {
@@ -1567,7 +1567,7 @@ define_scenarios! {
     RefusalLoadLostPartChunked => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__chunked",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked export lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
@@ -1579,7 +1579,7 @@ define_scenarios! {
     RefusalLoadLostPartIncremental => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__incremental",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Incremental)],
         body: Body::LiveSource(LiveBody {
@@ -1591,7 +1591,7 @@ define_scenarios! {
     RefusalLoadLostPartKeysetIncremental => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__keyset_incremental",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
@@ -1603,7 +1603,7 @@ define_scenarios! {
     RefusalLoadLostPartResume => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__resume",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         body: Body::External(External {
             file: "tests/live/live_load_missing_part.rs",
@@ -4883,7 +4883,7 @@ define_scenarios! {
     LoadModeFullEmptyStagingKeepsTheTable => {
         matrix: LoadMode,
         id: "full_empty_staging_keeps_the_table",
-        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts, and a load after the next run's whole staged prefix was deleted before it was loaded, exit 0 and leave the table with the source's rows.",
+        what: "full: a second load into ClickHouse after `cleanup_source` removed the loaded parts exits 0, a load after the next run's whole staged prefix was deleted before it was loaded is refused, and both leave the table with the source's rows.",
         codes: &[],
         needs: &[],
         body: Body::External(External {
@@ -7361,7 +7361,7 @@ define_scenarios! {
     ContractWayOutValidateIncremental => {
         matrix: OperatorContract,
         id: "way_out_validate_incremental",
-        what: "`rivet validate` finds a part of an incremental export gone or cut, its manifest gone, or the whole prefix gone: it prints that this export needs a new `destination.prefix` and `rivet state reset`; done as printed, the new prefix holds every row of the source once and `validate` passes",
+        what: "`rivet validate` finds a part of an incremental export gone or cut, its manifest gone, or the whole prefix gone: it prints `rivet run --resume`, which reads the rows of every missing file again; done as printed, the prefix holds every row of the source once and `validate` passes",
         codes: &[codes::VALIDATE_FAILED],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
@@ -9296,8 +9296,8 @@ define_scenarios! {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
         id: "state_put_back_from_an_older_copy__incremental",
-        what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
-        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_TARGET_MISSING],
+        what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows without the lost run (RIVET_LOAD_RUN_NOT_LOADABLE), another run leaves the refusal, and `rivet run --resume`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_RUN_NOT_LOADABLE],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_after_an_older_state", stem: "an_incremental_load_after_an_older_state" }),
     };
@@ -9305,8 +9305,8 @@ define_scenarios! {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
         id: "state_put_back_from_an_older_copy__keyset_incremental",
-        what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
-        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_TARGET_MISSING],
+        what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows without the lost run (RIVET_LOAD_RUN_NOT_LOADABLE), another run leaves the refusal, and `rivet run --resume`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_RUN_NOT_LOADABLE],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_keyset_incremental_load_after_an_older_state", stem: "a_keyset_incremental_load_after_an_older_state" }),
     };
@@ -9314,8 +9314,8 @@ define_scenarios! {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
         id: "state_put_back_from_an_older_copy__resume",
-        what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source",
-        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_TARGET_MISSING],
+        what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows without the lost run (RIVET_LOAD_RUN_NOT_LOADABLE), another run leaves the refusal, and `rivet run --resume`, then load deliver the source",
+        codes: &[codes::LOAD_TARGET_NOT_RIVETS, codes::LOAD_RUN_NOT_LOADABLE],
         body: Body::External(External { file: "tests/live/live_load_missing_table.rs", test: "a_resume_load_after_an_older_state" }),
     };
     SabotageWarehouseTableDroppedKeysetIncremental => {

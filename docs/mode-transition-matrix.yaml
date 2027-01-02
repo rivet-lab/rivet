@@ -183,7 +183,7 @@ scenarios:
     mongo: { test: resume_over_complete_mongo }
 
   - id: resume_over_complete_gone
-    what: "`run --resume` over a finished export one part of which is gone is refused; a change stream goes on, its parts belong to the consumer"
+    what: "`run --resume` over a finished export whose parts are gone: paging with a checkpoint reads the rows of the one again, a cursor those of both its runs, a snapshot is refused; a change stream goes on, its parts belong to the consumer"
     postgres: { test: resume_over_complete_gone_postgres }
     mysql: { test: resume_over_complete_gone_mysql }
     mssql: { test: resume_over_complete_gone_mssql }
@@ -191,7 +191,7 @@ scenarios:
     mongo: { test: resume_over_complete_gone_mongo }
 
   - id: resume_over_lost
-    what: "`run --resume` over a prefix without the manifest and marker of a run the state records as finished is refused; a change stream goes on from its own position"
+    what: "`run --resume` over a prefix without the manifest and marker of a run the state records as finished: a cursor writes them again and goes on, a snapshot and paging are refused; a change stream goes on from its own position"
     postgres: { test: resume_over_lost_postgres }
     mysql: { test: resume_over_lost_mysql }
     mssql: { test: resume_over_lost_mssql }

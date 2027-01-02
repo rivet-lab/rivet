@@ -402,7 +402,7 @@ scenarios:
     cell: { test: each_whole_table_stop_carries_its_code }
 
   - id: refusal_load_lost_part__full
-    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full export of several parts lost one; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source."
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a full run vanished whole from the bucket, or lost one of its parts; two loads say so, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source."
     code: [RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_full]
     postgres: { test: refusal_load_lost_part_full_postgres }
@@ -412,7 +412,7 @@ scenarios:
     mongo: { test: refusal_load_lost_part_full_mongo }
 
   - id: refusal_load_lost_part__chunked
-    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked export lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source."
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a range-chunked run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run`, then load delivers the source."
     code: [RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_chunked]
     postgres: { test: refusal_load_lost_part_chunked_postgres }
@@ -421,7 +421,7 @@ scenarios:
     oracle: { test: refusal_load_lost_part_chunked_oracle }
 
   - id: refusal_load_lost_part__incremental
-    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source."
     code: [RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_incremental]
     postgres: { test: refusal_load_lost_part_incremental_postgres }
@@ -430,7 +430,7 @@ scenarios:
     oracle: { test: refusal_load_lost_part_incremental_oracle }
 
   - id: refusal_load_lost_part__keyset_incremental
-    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source."
     code: [RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_chunked]
     postgres: { test: refusal_load_lost_part_keyset_incremental_postgres }
@@ -439,7 +439,7 @@ scenarios:
     oracle: { test: refusal_load_lost_part_keyset_incremental_oracle }
 
   - id: refusal_load_lost_part__resume
-    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source."
     code: [RIVET_LOAD_RUN_NOT_LOADABLE]
     varies: none
     cell: { test: a_resume_export_that_lost_a_part_is_refused_and_walked_out }
@@ -1086,8 +1086,8 @@ scenarios:
     oracle: { test: an_incremental_load_over_a_dropped_table_oracle }
 
   - id: state_put_back_from_an_older_copy__incremental
-    what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
-    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    what: "the state of an incremental export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows without the lost run (RIVET_LOAD_RUN_NOT_LOADABLE), another run leaves the refusal, and `rivet run --resume`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_incremental]
     postgres: { test: an_incremental_load_after_an_older_state_postgres }
     mysql: { test: an_incremental_load_after_an_older_state_mysql }
@@ -1095,8 +1095,8 @@ scenarios:
     oracle: { test: an_incremental_load_after_an_older_state_oracle }
 
   - id: state_put_back_from_an_older_copy__keyset_incremental
-    what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
-    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    what: "the state of a `keyset_incremental` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows without the lost run (RIVET_LOAD_RUN_NOT_LOADABLE), another run leaves the refusal, and `rivet run --resume`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_chunked]
     postgres: { test: a_keyset_incremental_load_after_an_older_state_postgres }
     mysql: { test: a_keyset_incremental_load_after_an_older_state_mysql }
@@ -1104,8 +1104,8 @@ scenarios:
     oracle: { test: a_keyset_incremental_load_after_an_older_state_oracle }
 
   - id: state_put_back_from_an_older_copy__resume
-    what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows alone (RIVET_LOAD_TARGET_MISSING), another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
-    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_TARGET_MISSING]
+    what: "the state of a MongoDB `resume: true` export is put back as it was after the first run and before its load, which removed that run's files: the load refuses the table it does not remember, with the table dropped it refuses to load the later rows without the lost run (RIVET_LOAD_RUN_NOT_LOADABLE), another run leaves the refusal, and `rivet run --resume`, then load deliver the source"
+    code: [RIVET_LOAD_TARGET_NOT_RIVETS, RIVET_LOAD_RUN_NOT_LOADABLE]
     varies: none
     cell: { test: a_resume_load_after_an_older_state }
 

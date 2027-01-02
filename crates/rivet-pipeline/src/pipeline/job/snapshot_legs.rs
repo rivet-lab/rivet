@@ -251,8 +251,9 @@ mod tests {
         assert!(
             !state
                 .baselines()
-                .snapshot_done("cdc", "orders", &key)
-                .unwrap(),
+                .recorded("cdc", "orders", &key)
+                .unwrap()
+                .is_done(),
             "fixture starts undone"
         );
         let mut summary = RunSummary::default();
@@ -261,15 +262,17 @@ mod tests {
         assert!(
             state
                 .baselines()
-                .snapshot_done("cdc", "orders", &key)
-                .unwrap(),
+                .recorded("cdc", "orders", &key)
+                .unwrap()
+                .is_done(),
             "the leg must be marked done where snapshot_plan looks"
         );
         assert!(
             !state
                 .baselines()
-                .snapshot_done("cdc", "items", &key)
-                .unwrap(),
+                .recorded("cdc", "items", &key)
+                .unwrap()
+                .is_done(),
             "only the leg that finished"
         );
     }

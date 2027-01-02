@@ -102,7 +102,7 @@ pub(super) fn opened_with(
             .find(|m| m.column_name == key)
             .map(|m| m.source_native_type.clone());
     }
-    let baselines = &summary.pending_baselines;
+    let baselines = &mut summary.pending_baselines;
     if let Err(e) = baselines.store_if_absent(state, &summary.export_name, &cols) {
         log::debug!(
             "open-forensics: store_if_absent failed for '{}': {e}",

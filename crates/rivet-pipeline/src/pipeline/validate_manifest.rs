@@ -8,11 +8,13 @@ use crate::error::Result;
 use crate::manifest::census::{ManifestCensus, is_copy_key};
 use crate::manifest::{
     MANIFEST_FILENAME, PartStatus, RunManifest, SUCCESS_FILENAME, join_key, parse_success_marker,
-    success_marker_body,
+    run_unique_manifest_name, success_marker_body,
 };
+use crate::pipeline::due_delivery::add_due_parts;
 use crate::pipeline::manifest_reconcile::{
     PartPresence, Reconciliation, reconcile_manifest_against_listing,
 };
+use crate::state::PromisedRun;
 
 pub(crate) use crate::manifest::MANIFEST_MAX_BYTES;
 
@@ -133,6 +135,16 @@ fn default_depth_level() -> String {
     ValidateDepth::Full.label().to_string()
 }
 
+/// Runs gone from a prefix together with their manifests, the oldest by its manifest's name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoneRuns {
+    pub runs: usize,
+    pub oldest: String,
+    pub parts: usize,
+    pub parts_gone: usize,
+    pub rows: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Failure {
@@ -183,6 +195,8 @@ pub enum Failure {
     PartitionNotDelivered { prefix: String, export: String },
     /// The state records a successful run of `export` at this prefix and the destination holds no manifest and no `_SUCCESS` there.
     RecordedDeliveryAbsent { prefix: String, export: String },
+    /// Runs the state records as delivered here, and neither loaded nor superseded since, have no readable manifest at the prefix.
+    RecordedRunsGone(GoneRuns),
     /// The newest run of `export` the state records at this prefix did not finish, and the destination holds no `_SUCCESS` there.
     DeliveryUnfinished {
         prefix: String,
@@ -216,7 +230,6 @@ impl Failure {
                 | Failure::CellsWrittenAsNull { .. }
         )
     }
-
     /// Whether this failure is COULD-NOT-VERIFY (an operational I/O error that prevented the check) rather than VERIFIED-WRONG (the check ran and found the data bad).
     pub fn is_could_not_verify(&self) -> bool {
         matches!(
@@ -271,7 +284,9 @@ impl Failure {
             Failure::ContentVerificationUnmet { .. } => findings::CONTENT_UNMET,
             Failure::ManifestRequiredButAbsent { .. } => findings::MANIFEST_REQUIRED,
             Failure::PartitionNotDelivered { .. } => findings::PARTITION_NOT_DELIVERED,
-            Failure::RecordedDeliveryAbsent { .. } => findings::DELIVERY_ABSENT,
+            Failure::RecordedDeliveryAbsent { .. } | Failure::RecordedRunsGone(_) => {
+                findings::DELIVERY_ABSENT
+            }
             Failure::DeliveryUnfinished { .. } => findings::DELIVERY_UNFINISHED,
             Failure::ManifestMissingUnderMarker { .. } => findings::MANIFEST_MISSING,
             Failure::RunNotSuccessful { .. } => findings::RUN_NOT_SUCCESSFUL,
@@ -347,6 +362,25 @@ fn delivery_absent(prefix: &str, export: &str) -> String {
     )
 }
 
+impl std::fmt::Display for GoneRuns {
+    /// How many runs, parts and rows are gone.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            runs,
+            oldest,
+            parts,
+            parts_gone,
+            rows,
+        } = self;
+        write!(
+            f,
+            "the state records {runs} run(s) here that no later run replaced and `rivet load` has \
+             not loaded, and their manifests are gone (the oldest: {oldest}): {parts_gone} of \
+             their {parts} part(s) are missing too, {rows} row(s) in all that no load will read"
+        )
+    }
+}
+
 /// A run that began at the prefix and did not end.
 fn delivery_unfinished(prefix: &str, export: &str, run_id: &str) -> String {
     format!(
@@ -388,8 +422,7 @@ impl std::fmt::Display for Failure {
             Failure::ValueChecksumMismatch { detail } => {
                 write!(
                     f,
-                    "value checksum mismatch (post-write corruption): {}",
-                    detail
+                    "value checksum mismatch (post-write corruption): {detail}"
                 )
             }
             Failure::CdcPositionViolation { detail } => {
@@ -446,6 +479,7 @@ impl std::fmt::Display for Failure {
             Failure::RecordedDeliveryAbsent { prefix, export } => {
                 f.write_str(&delivery_absent(prefix, export))
             }
+            Failure::RecordedRunsGone(gone) => write!(f, "{gone}"),
             Failure::DeliveryUnfinished {
                 prefix,
                 export,
@@ -648,12 +682,13 @@ pub(crate) fn read_run_copies(dest: &dyn Destination, listing: &[ObjectMeta]) ->
     copies
 }
 
-/// Check the parts of `manifest` and of the runs it stands for against the prefix listing; a listing or a run copy the store does not return goes to `failures`.
+/// Check the parts of `manifest`, of the runs it stands for and of the `due` runs against the prefix listing; a listing or a run copy the store does not return goes to `failures`.
 fn reconcile_with_run_copies(
     warehouses: crate::load::target::Warehouses,
     dest: &dyn Destination,
     manifest: &RunManifest,
     manifest_dir: &str,
+    due: &[PromisedRun],
     failures: &mut Vec<Failure>,
 ) -> Option<Reconciliation> {
     let listing = match dest.list_prefix(manifest_dir) {
@@ -665,7 +700,7 @@ fn reconcile_with_run_copies(
             return None;
         }
     };
-    if manifest.export_family.is_empty() {
+    if manifest.export_family.is_empty() && due.is_empty() {
         return Some(reconcile_manifest_against_listing(
             warehouses,
             manifest,
@@ -683,7 +718,19 @@ fn reconcile_with_run_copies(
             }),
     );
     let census = ManifestCensus::new(&copies.read);
-    let target = merge_split_unit_parts(manifest, &census, manifest_dir);
+    let mut target = merge_split_unit_parts(manifest, &census, manifest_dir);
+    let unread = |run: &PromisedRun| {
+        let copy = join_key(manifest_dir, &run_unique_manifest_name(&run.run_id));
+        copies.unread.iter().any(|(key, _)| *key == copy)
+    };
+    let due: Vec<PromisedRun> = due.iter().filter(|run| !unread(run)).cloned().collect();
+    failures.extend(add_due_parts(
+        &mut target,
+        &census,
+        &due,
+        &listing,
+        manifest_dir,
+    ));
     let mut rec = reconcile_manifest_against_listing(warehouses, &target, &listing, manifest_dir);
     let claimed = census.claimed_parts(&manifest.export_family, manifest_dir);
     rec.untracked.retain(|o| !claimed.contains(&o.key));
@@ -699,7 +746,7 @@ fn merge_split_unit_parts(
     let mut merged = canonical.clone();
     let mut seen: std::collections::BTreeSet<String> =
         merged.parts.iter().map(|p| p.path.clone()).collect();
-    for unit in census.completed_split_units(&canonical.export_family) {
+    for unit in census.standing_split_units(&canonical.export_family) {
         for p in &unit.manifest.parts {
             if p.status == PartStatus::Committed && seen.insert(p.path.clone()) {
                 merged.parts.push(p.clone());
@@ -739,7 +786,18 @@ pub fn verify_at_destination(
     manifest_dir: &str,
     depth: ValidateDepth,
 ) -> Result<ManifestVerification> {
-    let mut verdict = verify_unredacted(warehouses, dest, manifest_dir, depth)?;
+    verify_with_due(warehouses, dest, manifest_dir, depth, &[])
+}
+
+/// The verdict at `manifest_dir` that also answers for every `due` run.
+pub(crate) fn verify_with_due(
+    warehouses: crate::load::target::Warehouses,
+    dest: &dyn Destination,
+    manifest_dir: &str,
+    depth: ValidateDepth,
+    due: &[PromisedRun],
+) -> Result<ManifestVerification> {
+    let mut verdict = verify_unredacted(warehouses, dest, manifest_dir, depth, due)?;
     for failure in &mut verdict.failures {
         if seeded!("store-error-detail-unmasked", false, true) {
             failure.redact_store_text();
@@ -919,6 +977,7 @@ fn verify_unredacted(
     dest: &dyn Destination,
     manifest_dir: &str,
     depth: ValidateDepth,
+    due: &[PromisedRun],
 ) -> Result<ManifestVerification> {
     let success_key = join_key(manifest_dir, SUCCESS_FILENAME);
     let (manifest_bytes, manifest) = match read_manifest(dest, manifest_dir, &success_key) {
@@ -944,7 +1003,14 @@ fn verify_unredacted(
     }
 
     let reconciliation = if depth.runs_part_reconcile() {
-        reconcile_with_run_copies(warehouses, dest, &manifest, manifest_dir, &mut out.failures)
+        reconcile_with_run_copies(
+            warehouses,
+            dest,
+            &manifest,
+            manifest_dir,
+            due,
+            &mut out.failures,
+        )
     } else {
         None
     };
@@ -999,8 +1065,9 @@ mod tests {
     use crate::pipeline::validate_manifest::{
         Failure, ManifestVerification, SUCCESS_MARKER_MAX_BYTES, ValidateDepth,
         merge_split_unit_parts, preview, read_capped, read_run_copies,
-        refuse_unmeetable_content_verify, verify_at_destination,
+        refuse_unmeetable_content_verify, verify_at_destination, verify_with_due,
     };
+    use crate::state::PromisedRun;
     use std::path::Path;
 
     /// Only no manifest, a legacy label and no failure together make the bare absent-manifest verdict.
@@ -1982,7 +2049,33 @@ mod tests {
             let strays_wanted = if rows { &[][..] } else { &undeclared[..] };
             assert!(healthy.passed && strays == strays_wanted, "{healthy:?}");
             let dest = ManifestReadFails(local_dest(dir.path()), "manifest-");
-            let v = verify_at_destination(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full).unwrap();
+            let due = PromisedRun {
+                standing: crate::state::Standing::Own,
+                loaded_into: Vec::new(),
+                run_id: "r1".into(),
+                export: "e".into(),
+                prefix: String::new(),
+                started_at: String::new(),
+                finished_at: String::new(),
+                strategy: None,
+                cursor_low: None,
+                cursor_high: None,
+                schema_fingerprint: None,
+                files: vec![crate::state::FileRecord {
+                    run_id: "r1".into(),
+                    export_name: "daily".into(),
+                    file_name: "part-000002.parquet".into(),
+                    row_count: 10,
+                    bytes: 4,
+                    format: "parquet".into(),
+                    compression: None,
+                    created_at: String::new(),
+                    content_fingerprint: "xxh3:2222222222222222".into(),
+                    content_md5: String::new(),
+                }],
+            };
+            let v =
+                verify_with_due(TEST_WAREHOUSES, &dest, "", ValidateDepth::Full, &[due]).unwrap();
             assert!(v.manifest_found && !v.passed, "{v:?}");
             assert!(v.could_not_verify() && !v.has_verified_wrong_failure());
             assert!(
@@ -2210,6 +2303,7 @@ mod tests {
                     key: k.to_string(),
                     size_bytes: SUCCESS_MARKER_MAX_BYTES * 4,
                     content_md5: None,
+                    changed_at: None,
                 }));
             }
             self.0.head(k)
@@ -2678,6 +2772,16 @@ mod tests {
                 "RIVET_VERIFY_DELIVERY_ABSENT",
             ),
             (
+                Failure::RecordedRunsGone(crate::pipeline::validate_manifest::GoneRuns {
+                    runs: 2,
+                    oldest: "manifest-r1.json".into(),
+                    parts: 3,
+                    parts_gone: 1,
+                    rows: 9,
+                }),
+                "RIVET_VERIFY_DELIVERY_ABSENT",
+            ),
+            (
                 Failure::DeliveryUnfinished {
                     prefix: "p".into(),
                     export: "e".into(),
@@ -2787,6 +2891,7 @@ mod tests {
                 Failure::ManifestRequiredButAbsent { .. } => "ManifestRequiredButAbsent",
                 Failure::PartitionNotDelivered { .. } => "PartitionNotDelivered",
                 Failure::RecordedDeliveryAbsent { .. } => "RecordedDeliveryAbsent",
+                Failure::RecordedRunsGone(_) => "RecordedRunsGone",
                 Failure::DeliveryUnfinished { .. } => "DeliveryUnfinished",
                 Failure::ManifestMissingUnderMarker { .. } => "ManifestMissingUnderMarker",
                 Failure::RunNotSuccessful { .. } => "RunNotSuccessful",

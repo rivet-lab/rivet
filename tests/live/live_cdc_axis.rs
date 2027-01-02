@@ -682,7 +682,7 @@ fn redo_from(at: &Path) -> u64 {
     scn.parse().expect("an SCN")
 }
 
-/// A run after a run delivers the changes made since, an update of a delivered row among them, and nothing it delivered before.
+/// A run after a run delivers the changes made since, an update of a delivered row among them, and nothing it delivered before; `validate` answers for the files of both.
 fn a_resumed_stream_delivers_only_the_new_changes(kind: SourceType) {
     needs_stream::<()>(kind);
     let mut scn = own_position(kind, "resumed", 0, &|rig| rig);
@@ -708,6 +708,16 @@ fn a_resumed_stream_delivers_only_the_new_changes(kind: SourceType) {
     scn.settle();
     scn.rig.run_ok();
     assert_eq!(ops_under(kind, &out), ops(&[(1, "update"), (3, "insert")]));
+    scn.insert(4);
+    scn.settle();
+    scn.rig.run_ok();
+    let put_back = |files: &[(std::path::PathBuf, Vec<u8>)]| {
+        for (path, bytes) in files {
+            std::fs::write(path, bytes).expect("put a file back");
+        }
+    };
+    scn.rig
+        .validate_answers_for("take a new baseline", put_back);
 }
 
 /// A first run with nothing to read keeps the position it opened at, so the change made after it is delivered.

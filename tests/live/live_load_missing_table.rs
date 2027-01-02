@@ -13,6 +13,7 @@ const BUCKET: &str = "rivet-qa-load-tables";
 const REBASELINE: Refused<'_> = Refused::by_code("RIVET_LOAD_REBASELINE_OVER_CHANGES", 5);
 const CONFLICT: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
 const MISSING: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_MISSING", 5);
+const NOT_LOADABLE: Refused<'_> = Refused::by_code("RIVET_LOAD_RUN_NOT_LOADABLE", 5);
 const NOT_RIVETS: Refused<'_> = Refused::by_code("RIVET_LOAD_TARGET_NOT_RIVETS", 5);
 /// Rows each round finds new at the source.
 const ROUND: i64 = 20;
@@ -337,10 +338,15 @@ impl Served {
         }
     }
 
-    /// A load into `db`, which lacks the table: refused, and nothing is created.
-    fn a_load_is_refused(&self, db: &str) {
+    /// The database `db` serves every key the source holds, once.
+    fn assert_serves_the_source(&mut self, db: &str, when: &str) {
+        assert_eq!(self.served_by(db), self.source_keys(), "{when}");
+    }
+
+    /// A load into `db`, which lacks the table: refused as `want`, and nothing is created.
+    fn a_load_is_refused(&self, db: &str, want: Refused<'_>) {
         let out = self.export_rig().load_args_env(&[], &self.w.load_envs());
-        assert_refused(&out, MISSING);
+        assert_refused(&out, want);
         assert_eq!(tables_of(db), Vec::<String>::new(), "a refusal makes none");
     }
 
@@ -478,7 +484,7 @@ fn a_dropped_table_stops_the_load(served: Option<Served>) {
     for verb in ["DROP", "CREATE"] {
         clickhouse_run_sql_json(&format!("{verb} DATABASE {db}"));
     }
-    s.a_load_is_refused(&db);
+    s.a_load_is_refused(&db, MISSING);
     s.stops_once = s.stoppable;
     s.a_new_round_is_refused_and_walked_out(&db);
 }
@@ -512,11 +518,35 @@ fn an_older_state_put_back_stops_the_load(served: Option<Served>) {
     for verb in ["DROP", "CREATE"] {
         clickhouse_run_sql_json(&format!("{verb} DATABASE {db}"));
     }
-    s.a_load_is_refused(&db);
-    s.a_new_round_is_refused_and_walked_out(&db);
+    let (envs, nothing) = (s.w.load_envs(), Vec::<String>::new());
+    let files = Rc::clone(&s.files);
+    s.export_rig_mut().refuses_twice_and_walks_out(
+        &["load"],
+        &envs,
+        NOT_LOADABLE,
+        vec![
+            Remedy::wrong("runs the export again", Then::Refuses(NOT_LOADABLE), |r| {
+                run_beside(&files, r, false);
+            }),
+            Remedy::new(
+                "--resume`, which reads the rows of every missing file",
+                Then::DeliversTheSource,
+                |r| {
+                    assert_eq!(tables_of(&db), nothing, "no refused load creates a table");
+                    let out = r.run_args(&["--export", r.export_name(), "--resume"]);
+                    assert!(out.status.success(), "the resume: {out:?}");
+                },
+            )
+            .in_place(),
+        ],
+    );
+    s.assert_serves_the_source(&db, "the lost run read again");
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    s.assert_serves_the_source(&db, "the round after it");
 }
 
-/// Two runs not loaded yet do not record where they began, as rivet 0.34 wrote them: without the first run's files the second is refused, and with them both are loaded, then the next round too.
+/// Two runs not loaded yet do not record where they began, as rivet 0.34 wrote them: without the first run's files the load names it as lost, and with them both are loaded, then the next round too.
 fn unrecorded_starts_are_told_apart(served: Option<Served>) {
     let Some(mut s) = served else { return };
     s.export_a_round();
@@ -528,7 +558,7 @@ fn unrecorded_starts_are_told_apart(served: Option<Served>) {
         assert_eq!(fake_gcs_delete_prefix(bucket, name), 1, "{name}");
     }
     let db = s.w.database().to_string();
-    s.a_load_is_refused(&db);
+    s.a_load_is_refused(&db, NOT_LOADABLE);
     for name in &first {
         fake_gcs_put(bucket, name, &s.files.borrow()[name]);
     }
@@ -548,7 +578,7 @@ fn another_database_stops_the_load(served: Option<Served>) {
     let home = s.w.database().to_string();
     s.two_rounds_loaded();
     s.load_into(&other);
-    s.a_load_is_refused(other.database());
+    s.a_load_is_refused(other.database(), MISSING);
 
     s.load_home();
     s.export_a_round();

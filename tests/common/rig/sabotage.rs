@@ -346,6 +346,75 @@ impl Rig {
         }
     }
 
+    /// The parts of a run `manifest.json` does not name and the manifest copy that names them, with their bytes.
+    fn files_of_an_earlier_run(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let out = self.out_dir();
+        let read = |p: &Path| std::fs::read(p).expect("a file at the destination");
+        let json = |p: &Path| -> serde_json::Value {
+            serde_json::from_slice(&read(p)).expect("a JSON manifest")
+        };
+        let last = json(&out.join("manifest.json"))["run_id"].clone();
+        let copies = std::fs::read_dir(&out).expect("the destination").flatten();
+        let mut copies: Vec<PathBuf> = copies
+            .map(|f| f.path())
+            .filter(|p| p.to_string_lossy().ends_with(".json") && !p.ends_with("manifest.json"))
+            .collect();
+        copies.sort();
+        let parts_of = |copy: &Path| -> Vec<PathBuf> {
+            let doc = json(copy);
+            let parts = doc["parts"].as_array().expect("the parts of a run").iter();
+            let stands =
+                |p: &&serde_json::Value| p["status"] == "committed" && doc["run_id"] != last;
+            let path = |p: &serde_json::Value| out.join(p["path"].as_str().expect("a part path"));
+            parts.filter(stands).map(path).collect()
+        };
+        let mut runs = copies.into_iter().map(|copy| (parts_of(&copy), copy));
+        let (mut files, copy) = runs
+            .find(|(parts, _)| !parts.is_empty())
+            .expect("fixture: a run before the last one delivered");
+        files.push(copy);
+        files.into_iter().map(|p| (p.clone(), read(&p))).collect()
+    }
+
+    /// `validate` passes, then fails with the files of a run before the last one damaged in each way and prints `way_out`; `restore` walks it, and `validate` passes again.
+    pub fn validate_answers_for(&self, way_out: &str, restore: impl Fn(&[(PathBuf, Vec<u8>)])) {
+        let passes = || {
+            let out = self.cli(&["validate"]);
+            assert!(out.status.success(), "{}", said(&out).text);
+        };
+        passes();
+        for (finding, whole, gone) in [
+            ("RIVET_VERIFY_DELIVERY_ABSENT", true, true),
+            ("RIVET_VERIFY_PART_MISSING", false, true),
+            ("RIVET_VERIFY_PART_CHECKSUM_MISMATCH", false, false),
+        ] {
+            let files = self.files_of_an_earlier_run();
+            let parts = files.len() - 1;
+            let hit = &files[..if whole { files.len() } else { parts }];
+            for (path, bytes) in hit {
+                let mut altered = bytes.clone();
+                altered[bytes.len() / 2] ^= 0xff;
+                std::fs::write(path, altered).expect("alter a file");
+            }
+            let remove = || {
+                let each = hit.iter().map(|(path, _)| path);
+                each.for_each(|p| std::fs::remove_file(p).expect("remove a file"));
+            };
+            if gone {
+                remove();
+            }
+            self.validate_fails(finding);
+            let told = said(&self.cli(&["validate"])).text;
+            let way = told.lines().find(|l| l.contains("way out:"));
+            assert!(way.is_some_and(|w| w.contains(way_out)), "{told}");
+            if !gone {
+                remove();
+            }
+            restore(&files);
+            passes();
+        }
+    }
+
     /// Grade a finished invocation a resource was taken from: exit 0 (graded by the default oracle at the seam) or a loud failure; a crash, an internal error or a silent failure panics.
     pub fn delivered_or_failed_loudly(what: &str, out: &std::process::Output) -> Stopped {
         let s = said(out);
