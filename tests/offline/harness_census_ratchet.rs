@@ -118,7 +118,8 @@ const HAND_CELL_CEILING: u64 = 0; // ratchet-pin: harness-hand-cells (review 202
 // 1184 -> 1183 (2027-01-01): dev/cdc-oracle asks a class per engine.
 // 1179 -> 1178 (2027-01-01): the cells of an undeclared fine timestamp carry no engine in their names.
 // 1178 -> 1177 (2027-01-01): the MCP tools are asked by one body over the engines.
-const ENGINE_NAMED_FN_CEILING: u64 = 1177; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1177 -> 1176 (2027-01-02): one body grades a skipping chunk column on four engines.
+const ENGINE_NAMED_FN_CEILING: u64 = 1176; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

@@ -101,7 +101,8 @@ const CREATE_TABLE_PIN: usize = 925; // ratchet-pin: statement-create-table (rev
 // 1352 -> 1351 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
 // 1351 -> 1346 (2027-01-01): ADR-0043 H14 step 5, the batch performance harnesses read the seeded `rivet_perf`.
 // 1346 -> 1345 (2027-01-01): the CDC cells of the same step make their tables from its spec.
-const INSERT_PIN: usize = 1345; // ratchet-pin: statement-insert (review 2027-02-01)
+// 1345 -> 1343 (2027-01-02): one body grades a skipping chunk column on four engines.
+const INSERT_PIN: usize = 1343; // ratchet-pin: statement-insert (review 2027-02-01)
 
 // 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
 // 820 -> 812 (2026-12-22): the per-engine copies of the chunking rows are one seeded body each.

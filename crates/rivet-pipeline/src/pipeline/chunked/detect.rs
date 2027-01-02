@@ -68,11 +68,11 @@ fn read_key_span(
     ))
 }
 
-/// Refuse to range/date-chunk on a column that has NULL values.
-fn holds_fractions(t: &crate::types::RivetType) -> bool {
+/// Whether windows of whole numbers skip values of this type: a fraction between two windows, a text past a MIN and MAX taken in text order.
+fn windows_skip_values(t: &crate::types::RivetType) -> bool {
     use crate::types::RivetType as T;
     match t {
-        T::Float32 | T::Float64 => true,
+        T::Float32 | T::Float64 | T::String | T::Text | T::Enum => true,
         T::Decimal { scale, .. } => *scale > 0,
         T::Bool
         | T::Int16
@@ -82,20 +82,17 @@ fn holds_fractions(t: &crate::types::RivetType) -> bool {
         | T::Date
         | T::Time { .. }
         | T::Timestamp { .. }
-        | T::String
-        | T::Text
         | T::Binary
         | T::Json
         | T::Uuid
-        | T::Enum
         | T::Interval
         | T::List { .. }
         | T::Unsupported { .. } => false,
     }
 }
 
-/// Refuse a range-sliced `chunk_column` whose result type holds fractions.
-fn bail_if_fractional(
+/// Refuse a range-sliced `chunk_column` whose windows would skip values by its result type; a number delivered as text has its MIN and MAX taken as a number.
+fn bail_if_windows_skip_values(
     src: &mut dyn Source,
     base_query: &Statement,
     chunk_column: &str,
@@ -113,7 +110,8 @@ fn bail_if_fractional(
     else {
         return Ok(());
     };
-    if holds_fractions(&col.rivet_type) {
+    let number = col.delivery == crate::types::Delivery::Text(crate::types::TextForm::DecimalPlain);
+    if !number && windows_skip_values(&col.rivet_type) {
         return Err(crate::plan::build::chunk_column_not_integer(
             export_name,
             chunk_column,
@@ -123,7 +121,7 @@ fn bail_if_fractional(
     Ok(())
 }
 
-/// rows silently.
+/// Refuse to range/date-chunk on a column that has NULL values, which the windows drop.
 fn bail_if_null_keyed(
     src: &mut dyn Source,
     base_query: &Statement,
@@ -393,7 +391,7 @@ pub(crate) fn detect_and_generate_chunks(
 
     bail_if_null_keyed(src, base_query, chunk_column, export_name, engine)?;
     if seeded!("fractional-chunk-key-under-query", false, true) {
-        bail_if_fractional(src, base_query, chunk_column, export_name)?;
+        bail_if_windows_skip_values(src, base_query, chunk_column, export_name)?;
     }
 
     let read_bound = |text: &str, which: &str| -> Result<i64> {
@@ -476,8 +474,8 @@ pub(crate) fn detect_and_generate_chunks(
 mod tests {
     use crate::error::Result;
     use crate::pipeline::chunked::detect::{
-        SparseAction, bail_if_fractional, chunk_sparsity_line, detect_and_generate_chunks,
-        holds_fractions, query_wrapped_row_count, read_key_span, sparse_chunk_action,
+        SparseAction, bail_if_windows_skip_values, chunk_sparsity_line, detect_and_generate_chunks,
+        query_wrapped_row_count, read_key_span, sparse_chunk_action, windows_skip_values,
     };
     use crate::source::catalog::scripted::ScriptedSource;
     use crate::sql::dialect::SqlEngine;
@@ -533,7 +531,7 @@ mod tests {
     #[test]
     fn a_fractional_chunk_column_is_refused_by_code_naming_its_type() {
         use crate::types::RivetType as T;
-        let err = bail_if_fractional(
+        let err = bail_if_windows_skip_values(
             &mut described(T::Float64),
             &crate::sql::Statement::in_test("SELECT k FROM t"),
             "k",
@@ -550,7 +548,7 @@ mod tests {
             "{err:#}"
         );
         assert!(
-            bail_if_fractional(
+            bail_if_windows_skip_values(
                 &mut described(T::Int64),
                 &crate::sql::Statement::in_test("SELECT k FROM t"),
                 "k",
@@ -559,7 +557,7 @@ mod tests {
             .is_ok()
         );
         assert!(
-            bail_if_fractional(
+            bail_if_windows_skip_values(
                 &mut described(T::Float64),
                 &crate::sql::Statement::in_test("SELECT k FROM t"),
                 "other",
@@ -571,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_type_that_holds_fractions_is_refused_for_range_slicing() {
+    fn only_a_type_that_windows_skip_values_is_refused_for_range_slicing() {
         use crate::types::RivetType as T;
         for t in [
             T::Float32,
@@ -580,8 +578,11 @@ mod tests {
                 precision: 10,
                 scale: 2,
             },
+            T::String,
+            T::Text,
+            T::Enum,
         ] {
-            assert!(holds_fractions(&t), "{t:?}");
+            assert!(windows_skip_values(&t), "{t:?}");
         }
         for t in [
             T::Int16,
@@ -597,7 +598,28 @@ mod tests {
                 scale: -2,
             },
         ] {
-            assert!(!holds_fractions(&t), "{t:?}");
+            assert!(!windows_skip_values(&t), "{t:?}");
+        }
+    }
+
+    /// A text is refused, its MIN and MAX being taken in text order; a number only delivered as text is not.
+    #[test]
+    fn a_text_is_refused_and_a_number_delivered_as_text_is_not() {
+        use crate::types::{RivetType, SourceColumn, TextForm, TypeMapping};
+        for (form, refused) in [
+            (TextForm::DecimalPlain, false),
+            (TextForm::ServerText, true),
+        ] {
+            let source = SourceColumn::simple("k", "source", false);
+            let column = TypeMapping::from_source(&source, RivetType::String).with_text(form);
+            let catalog = crate::source::catalog::scripted::ScriptedCatalog::default();
+            let judged = bail_if_windows_skip_values(
+                &mut ScriptedSource::over(catalog.mapping(vec![column])),
+                &crate::sql::Statement::in_test("SELECT k FROM t"),
+                "k",
+                "e",
+            );
+            assert_eq!(judged.is_err(), refused, "{judged:?}");
         }
     }
 
