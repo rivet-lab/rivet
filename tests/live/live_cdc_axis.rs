@@ -243,7 +243,7 @@ fn the_position_file_decides_the_start(kind: SourceType) {
 }
 
 /// Whether `probe` came true within a minute.
-fn within_a_minute(mut probe: impl FnMut() -> bool) -> bool {
+pub(crate) fn within_a_minute(mut probe: impl FnMut() -> bool) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed().as_secs() < 60 {
         if probe() {
@@ -443,7 +443,7 @@ fn the_own_fields_name_the_stream(kind: SourceType) {
     }
 }
 
-/// PostgreSQL: another slot does not hold the pending change; the named publication is read with the default one gone, and named when it is gone itself.
+/// PostgreSQL: a slot made after the named publication, so that no neighbour writes between them; another slot does not hold the pending change; the named publication is read with the default one gone, and named when it is gone itself.
 fn the_named_slot_and_publication_are_read() {
     let kind = SourceType::Postgres;
     let named = unique_name("axis_pub");
@@ -452,8 +452,14 @@ fn the_named_slot_and_publication_are_read() {
     });
     let (out, own) = (scn.rig.out_dir(), field(&scn.rig, "slot"));
     let table = scn.table.clone();
+    let drop_own = format!("DROP PUBLICATION {own}");
     scn.sql(&format!("CREATE PUBLICATION {named} FOR TABLE {table}"));
-    scn.sql(&format!("DROP PUBLICATION {own}"));
+    scn.sql(&format!("SELECT pg_drop_replication_slot('{own}')"));
+    scn.sql(&drop_own);
+    let mut server = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
+    anchor_slot(&mut server, &own, &[&table]);
+    scn.sql(&drop_own);
     scn.rig.run_ok();
     scn.insert(1);
     let other = unique_name("axis_other_slot");

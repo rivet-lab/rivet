@@ -57,6 +57,11 @@ fn moved(
             Err(No::NotKnown(why)) => {
                 let why = match why {
                     Why::LogUnread(why) => format!(" ({why})"),
+                    Why::CopyUntold => {
+                        " (a table named like the copy of a schema-change tool took its name, and \
+                         the log read does not show the tool)"
+                            .to_string()
+                    }
                     Why::NotLogged | Why::NotSaid | Why::NotListed(_) | Why::LeftToTheRun => {
                         String::new()
                     }

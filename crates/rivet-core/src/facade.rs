@@ -205,18 +205,25 @@ pub mod skip_log {
 }
 pub mod sql {
     pub use crate::sql::{
-        FoundRelation, NamePart, Sighting, TableName, aggregate_sql, alias, answers_of,
-        bare_column_source, bind_marker, bounded_count_sql, count_expr, derived, first_relation,
-        first_rows, null_key_probe_sql, null_row_probe_sql, oracle_catalog_name,
-        oracle_catalog_preds, outer_from_relation, page_limit, quote_ident, relations_read, row_at,
-        row_estimate_sql, row_set, rows_of_one_relation, select_over, shared_text, single_relation,
-        strip_select_star_from, strip_simple_projection_from, table_from_simple_query,
+        BuiltQuery, COALESCED_CURSOR, ChunkWindow, CursorColumns, CursorEdge, FoundRelation,
+        KeyBound, KeyEnd, KeySeeks, KeySide, NamePart, Projection, Settling, Sighting, Since,
+        Statement, TableName, aggregate_sql, answering_sql, answers_of, bare_column_source,
+        bounded_count_sql, bucket_sql, chunk_count_sql, chunk_sql, cursor_edge_sql, first_relation,
+        first_row_sql, incremental_rows_sql, incremental_sql, key_window_sql, keyset_page_sql,
+        null_count_sql, null_key_probe_sql, null_row_probe_sql, oracle_catalog_name,
+        oracle_catalog_preds, outer_from_relation, quote_ident, reconcile_count_sql,
+        relations_read, row_count_sql, row_estimate_sql, row_set, rows_of_one_relation,
+        select_all_of, shared_text, single_relation, strip_select_star_from,
+        strip_simple_projection_from, table_from_simple_query, time_window_sql, tuple_page_sql,
+        value_counts_sql,
     };
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::sql::{first_rows_clause, row_at_clause};
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors, comma_joined,
-            date_format, date_literal, default_batch_rows, quote_for_source, sampler_estimate_sql,
-            spelled_dialect, timestamp_literal, uuid_byte_order,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors,
+            default_batch_rows, quote_for_source, sampler_estimate_sql, spelled_dialect,
+            uuid_byte_order,
         };
     }
 }

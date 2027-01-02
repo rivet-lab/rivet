@@ -1000,12 +1000,45 @@ fn a_table_swapped_with_its_twin_is_refused(e: SqlEngine) {
     crate::common::assert_refused(&rig.run(), STREAM_REFUSED);
 }
 
+/// A MySQL table swapped for one named like a schema-change tool's copy: the tool's own statement is read on from the cursor without a warning, and the same swap by hand is refused.
+fn a_copy_is_told_by_the_trace_of_its_tool(e: SqlEngine) {
+    for (by, copied) in [("/* gh-ost */", true), ("", false)] {
+        let (table, _guard) = e.range_table("mode_transition");
+        e.insert(&table, 1..=10, 180, Some(10));
+        let dest = Stages::fresh();
+        let read = e.rig(&table).source_url(&e.url_that_reads_the_log());
+        let rig = staged_for(e, read, &INCREMENTAL_ID, dest.path());
+        rig.run_ok();
+        dest.added();
+        let (copy, old) = (format!("_{table}_new"), format!("_{table}_old"));
+        e.range_table_again(&copy);
+        let _old = MysqlTable::adopt(old.clone());
+        e.copy_rows(&table, &copy);
+        e.insert(&copy, 11..=11, 170, Some(10));
+        e.exec(&format!(
+            "RENAME {by} TABLE {table} TO {old}, {copy} TO {table}"
+        ));
+        let out = rig.run();
+        if !copied {
+            crate::common::assert_refused(&out, STREAM_REFUSED);
+            continue;
+        }
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && !said.contains("does not tell"),
+            "{said}"
+        );
+        assert_eq!(delivered_ids(e, dest.added().path()), [11]);
+    }
+}
+
 /// The source table dropped and created again with the rows it held and more: refused twice, walked out by a reset, an export of its own or an acceptance that keeps the cursor; an `ALTER` before it stops nothing. A MySQL login that may not read the log is warned and the run continues.
 fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     e.alive();
     if !e.numbers_a_new_table() {
         a_login_that_cannot_tell_a_new_table_is_warned(e);
         a_table_swapped_with_its_twin_is_refused(e);
+        a_copy_is_told_by_the_trace_of_its_tool(e);
     }
     let (table, _guard) = e.range_table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));

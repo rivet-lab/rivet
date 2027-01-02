@@ -47,9 +47,11 @@ Progress belongs to a table, not to its name. The question is put when the numbe
 | Engine | Proven | Refuted | Not known |
 |---|---|---|---|
 | PostgreSQL, SQL Server, Oracle, MongoDB | the number is the same | it is another one | |
-| MySQL | the time is the same and no other table with its columns had it, or the binary log holds the statement that altered the table in that second, or at the same time none that took it away | the log holds a statement that took the table away from the name | the log cannot be read from where it stood then (`LogUnread`), or holds nothing about the table (`NotLogged`) |
+| MySQL | the time is the same and no other table with its columns had it, or the binary log holds the statement that altered the table in that second, or at the same time none that took it away | the log holds a statement that took the table away from the name | the log cannot be read from where it stood then (`LogUnread`), holds nothing about the table (`NotLogged`), or shows a table take the name from the name of a schema-change tool's copy and neither the tool nor where the copy came from (`CopyUntold`) |
 
-An incremental or chunked run goes on with a warning where it is not known, since a stop there would stop every healthy export after an `ALTER`. A CDC stream reads the log itself, so it leaves a statement to the stream, goes on with a warning at `LogUnread`, and refuses `NotLogged`: the table was changed with the log turned off. `rivet state accept` takes it.
+The name of a copy is no evidence: a person names a refilled table `_t_new` too. gh-ost writes itself into its statements, and pt-online-schema-change puts triggers of its own name on the table and takes them off after the swap. Another table with fewer columns is not taken for a twin, so a swap with it in one second is told only by the schema change.
+
+An incremental or chunked run goes on with a warning where it is not known, since a stop there would stop every healthy export after an `ALTER`. A CDC stream reads the log itself, so it leaves a statement to the stream, goes on with a warning at `LogUnread` and `CopyUntold`, and refuses `NotLogged`: the table was changed with the log turned off. `rivet state accept` takes it.
 
 ### `EngineInterface::refuse_a_removed_cdc_table`
 

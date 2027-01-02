@@ -15,6 +15,7 @@ use crate::plan::{
 use crate::state::{ChunkTaskInfo, StateStore};
 
 use crate::plan::partition::build_chunk_query_sql;
+use crate::sql::{Statement, chunk_count_sql};
 
 /// Output format for the reconcile report.
 pub enum ReconcileOutputFormat {
@@ -176,11 +177,7 @@ fn reconcile_chunked_inner(
 
     let mut src = engines.create_source(&plan.source)?;
     let partitions = reconcile_chunked_tasks(plan, &tasks, |chunk_query| {
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM ({chunk_query}) {}",
-            crate::sql::derived(plan.sql_engine()?, "_rc")
-        );
-        let raw = src.query_scalar(&count_sql)?;
+        let raw = src.query_scalar(&chunk_count_sql(plan.sql_engine()?, chunk_query))?;
         Ok(raw.and_then(|s| s.trim().parse::<i64>().ok()))
     })?;
 
@@ -223,7 +220,7 @@ pub(crate) fn reconcile_chunked_tasks<F>(
     mut count_source: F,
 ) -> Result<Vec<PartitionResult>>
 where
-    F: FnMut(&str) -> Result<Option<i64>>,
+    F: FnMut(&Statement) -> Result<Option<i64>>,
 {
     let cp = match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => cp,
@@ -404,7 +401,7 @@ mod tests {
 
     fn chunked_plan() -> ResolvedRunPlan {
         ResolvedRunPlan {
-            base_query: "SELECT * FROM orders".into(),
+            base_query: crate::sql::Statement::in_test("SELECT * FROM orders"),
             strategy: ExtractionStrategy::Chunked(ChunkedPlan {
                 column: "id".into(),
                 chunk_size: 100,

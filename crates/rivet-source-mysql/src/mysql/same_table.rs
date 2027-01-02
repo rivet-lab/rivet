@@ -9,6 +9,7 @@ use mysql::{BinlogDumpFlags, BinlogRequest};
 
 use crate::answer::{Answer, Evidence, Why};
 use crate::error::{Result, codes};
+use crate::mysql::cdc::copy_swap::{CopySwaps, Maker, created_table};
 use crate::mysql::cdc::ddl::{
     drop_database_target, drop_table_targets, event_mode, renamed_tables, significant,
     table_name_at, word_is,
@@ -253,10 +254,7 @@ pub(super) fn answered(
         return Ok(Answer::proven((), Evidence::Catalog));
     }
     let Some(place) = before.at else {
-        let why = "where the binary log stood when the table was last read is not known";
-        return Ok(Answer::unknown(Why::LogUnread(format!(
-            "{why}; {LET_IT_READ}"
-        ))));
+        return Ok(Answer::unknown(Why::LogUnread(no_place(&mut conn()?)?)));
     };
     let log = match kept.take().filter(|log| log.from == place) {
         Some(log) => log,
@@ -283,6 +281,20 @@ pub(super) fn answered(
     }
     *kept = Some(log);
     Ok(followed.verdict())
+}
+
+/// Why no place in the log was kept of the last look: the server writes none rivet reads, or did not tell this login.
+fn no_place(conn: &mut mysql::Conn) -> Result<String> {
+    if conn.server_version().0 >= FIRST_MARIADB {
+        return Ok("the binary log of a MariaDB server is not read for this".to_string());
+    }
+    let writes: Option<bool> = conn.query_first("SELECT @@log_bin").my()?;
+    Ok(match writes {
+        Some(false) => "the server writes no binary log".to_string(),
+        _ => format!(
+            "where the binary log stood when the table was last read is not known; {LET_IT_READ}"
+        ),
+    })
 }
 
 /// Why the log cannot be read from `place` on, if it cannot.
@@ -366,6 +378,10 @@ struct Followed {
     altered_at: Option<i64>,
     /// Whether that second is accounted for: it did not move, or a statement moved it.
     accounted: bool,
+    /// The copies that took the table's name.
+    copies: CopySwaps,
+    /// Whether another table has had the name since the table lost it, so a copy made after is not of the table.
+    another: bool,
 }
 
 impl Followed {
@@ -376,6 +392,8 @@ impl Followed {
             of,
             altered_at,
             accounted: false,
+            copies: CopySwaps::default(),
+            another: false,
         }
     }
 
@@ -384,11 +402,20 @@ impl Followed {
         self.lives.as_ref().is_some_and(|l| self.of.same(l, name))
     }
 
+    /// Whether the table has the name it is asked about.
+    fn has_the_name(&self) -> bool {
+        self.lives.as_ref().is_some_and(|name| self.of.is(name))
+    }
+
     /// Take in the statement `sql`, run in the database `event_db` at the second `at`.
     fn read(&mut self, sql: &str, event_db: &str, mode: SqlMode, at: i64) {
         if let Some(names) = renamed_tables(sql, event_db, mode) {
-            return self.renamed(&names, at);
+            return self.renamed(sql, &names, at);
         }
+        let toks = significant(sql, mode);
+        self.copies.read(&toks, event_db, &self.of);
+        let made = created_table(&toks, event_db).is_some_and(|name| self.of.is(&name));
+        self.another |= made && !self.has_the_name();
         if let Some(dropped) = drop_table_targets(sql, event_db, mode) {
             if dropped.iter().flatten().any(|name| self.is_it(name)) {
                 self.lives = None;
@@ -407,7 +434,6 @@ impl Followed {
             }
             return;
         }
-        let toks = significant(sql, mode);
         let altered = rebuilt(&toks).into_iter().any(|at| {
             let named = table_name_at(&toks, at);
             named.is_some_and(|(schema, table, _)| {
@@ -423,23 +449,35 @@ impl Followed {
         self.accounted |= altered && taken_for_it;
     }
 
-    /// Take in the names, before and after in turn, of a statement that renames tables at the second `at`: the copy a schema-change tool made of the table is the table once it has its name.
-    fn renamed(&mut self, names: &[Option<(String, String)>], at: i64) {
+    /// Take in the names, before and after in turn, of the statement `sql` that renames tables at the second `at`: the copy a schema-change tool made of the table is the table once it has its name.
+    fn renamed(&mut self, sql: &str, names: &[Option<(String, String)>], at: i64) {
         for pair in names.chunks(2) {
             let [Some(from), Some(to)] = pair else {
                 continue;
             };
-            let copied = self.of.is(to) && self.of.is_copy(from);
+            let takes = self.of.is(to);
+            self.copies.named((from, to), &self.of);
+            let copied = !self.is_it(from)
+                && takes
+                && self.of.is_copy(from)
+                && self.copies.takes_the_name(sql) != Maker::Person
+                && !self.another;
             if self.is_it(from) || copied {
                 self.lives = Some(to.clone());
                 self.accounted |= copied || self.altered_at.is_none_or(|told| told == at);
+            } else if takes {
+                self.another = true;
             }
+            self.another &= !self.has_the_name();
         }
     }
 
     /// What the statements read say of the name.
     fn verdict(&self) -> Answer<(), Replaced> {
         match &self.lives {
+            Some(name) if self.of.is(name) && self.copies.untold() => {
+                Answer::unknown(Why::CopyUntold)
+            }
             Some(name) if self.of.is(name) => {
                 match seeded!("mysql-altered-table-not-known-again", false, self.accounted) {
                     true => Answer::proven((), Evidence::Log),
@@ -472,7 +510,7 @@ fn rebuilt(toks: &[Tok<'_>]) -> Vec<usize> {
 mod tests {
     use crate::answer::{Evidence, No, Why};
     use crate::mysql::column_alters::Watched;
-    use crate::mysql::same_table::{Followed, Kept, LogPlace, answered, literal};
+    use crate::mysql::same_table::{Followed, Kept, LogPlace, answered, literal, no_place};
     use crate::mysql::statement::SqlMode;
     use crate::source::catalog::Replaced;
     use crate::sql::{NamePart, Sighting};
@@ -515,11 +553,73 @@ mod tests {
             &["optimize table t"],
             &["RENAME TABLE t TO x", "RENAME TABLE x TO t"],
             &["ALTER TABLE t RENAME TO x", "ALTER TABLE x RENAME t"],
-            &["RENAME TABLE t TO _t_del, _t_gho TO t", "DROP TABLE _t_del"],
-            &["RENAME TABLE `d`.`t` TO `d`.`_t_old`, `d`.`_t_new` TO `d`.`t`"],
+            &[
+                "create /* gh-ost */ table `d`.`_t_gho` like `d`.`t`",
+                "rename /* gh-ost */ table `d`.`t` to `d`.`_t_del`, `d`.`_t_gho` to `d`.`t`",
+                "DROP TABLE IF EXISTS `_t_ghc` /* generated by server */",
+            ],
+            &[
+                "alter /* gh-ost */ table `d`.`t` rename `_t_20270101235458_del`",
+                "alter /* gh-ost */ table `d`.`_t_gho` rename `t`",
+            ],
+            &[COPY, WATCH, SWAP, GONE],
+            &[COPY, WATCH, GONE, COPY, WATCH, SWAP, GONE],
+            &[WATCH, SWAP],
+            &[SWAP, GONE],
+            &[COPY, WATCH, "DROP TABLE t", "RENAME TABLE _t_new TO t"],
         ] {
             let same = Ok(Evidence::Log);
             assert_eq!(told(statements, false), same, "{statements:?}");
+        }
+    }
+
+    /// The statements pt-online-schema-change leaves in the log: the copy, a trigger on the table, the swap, and the trigger gone.
+    const COPY: &str = "CREATE TABLE `d`.`_t_new` (id INT)";
+    const WATCH: &str = "CREATE DEFINER=`root`@`%` TRIGGER `pt_osc_d_t_ins` AFTER INSERT ON `d`.`t` \
+                         FOR EACH ROW REPLACE INTO `d`.`_t_new` (`id`) VALUES (NEW.`id`)";
+    const SWAP: &str = "RENAME TABLE `d`.`t` TO `d`.`_t_old`, `d`.`_t_new` TO `d`.`t`";
+    const GONE: &str = "DROP TRIGGER IF EXISTS `d`.`pt_osc_d_t_ins`";
+
+    /// The name of a copy proves nothing: one made with no trace of a tool is another table, and one the log tells nothing of is not known.
+    #[test]
+    fn a_copy_is_told_by_the_trace_of_its_tool() {
+        let another = Err(No::Cause(Replaced::Logged));
+        let untold = Err(No::NotKnown(Why::CopyUntold));
+        let of_another = "CREATE TRIGGER pt_osc_d_x_ins AFTER INSERT ON x FOR EACH ROW SET @a = 1";
+        for (statements, want) in [
+            (&[COPY, SWAP][..], another.clone()),
+            (
+                &[
+                    "CREATE TABLE IF NOT EXISTS _t_gho LIKE t",
+                    "RENAME TABLE t TO o, _t_gho TO t",
+                ],
+                another.clone(),
+            ),
+            (&[COPY, WATCH, GONE, SWAP], another.clone()),
+            (&[COPY, WATCH, GONE, COPY, SWAP], another.clone()),
+            (&[COPY, of_another, SWAP], another.clone()),
+            (&["ALTER TABLE fresh RENAME _t_new", SWAP], another.clone()),
+            (
+                &["RENAME TABLE t TO _t_new", "RENAME TABLE _t_new TO t"],
+                Ok(Evidence::Log),
+            ),
+            (&[COPY, SWAP, COPY, WATCH, SWAP, GONE], another.clone()),
+            (
+                &[
+                    "DROP TABLE t",
+                    "CREATE TABLE t (id INT)",
+                    COPY,
+                    WATCH,
+                    SWAP,
+                    GONE,
+                ],
+                another,
+            ),
+            (&[SWAP], untold.clone()),
+            (&[SWAP, COPY, WATCH, SWAP, GONE], untold.clone()),
+            (&[SWAP, "DROP TRIGGER pt_osc_d_t_x_ins"], untold),
+        ] {
+            assert_eq!(told(statements, false), want, "{statements:?}");
         }
     }
 
@@ -536,7 +636,7 @@ mod tests {
             ),
             (&[("RENAME TABLE t TO x, x TO t", 6)], not_told),
             (
-                &[("RENAME TABLE t TO _t_del, _t_gho TO t", 9)],
+                &[("RENAME /* gh-ost */ TABLE t TO _t_del, _t_gho TO t", 9)],
                 Ok(Evidence::Log),
             ),
         ] {
@@ -593,7 +693,7 @@ mod tests {
         assert_eq!(literal("t'\\é"), "_utf8mb4 X'74275cc3a9'");
     }
 
-    /// The server is asked for its log only when the time moved, or a twin makes an equal time no evidence, and the place to read from is known.
+    /// A connection for the log is opened only when the time moved, or a twin makes an equal time no evidence.
     #[test]
     fn a_table_that_was_not_altered_costs_no_connection() {
         let table = [NamePart {
@@ -627,11 +727,24 @@ mod tests {
             (Some("not a place"), "2"),
             (Some(twin_alone.as_str()), "1"),
         ] {
-            let told = asked(&seen("1", log), &seen(now, None)).unwrap();
-            let told = told.settle(|no| format!("{no:?}")).unwrap_err();
-            assert!(told.contains("LogUnread"), "{told}");
+            assert!(asked(&seen("1", log), &seen(now, None)).is_err());
         }
         assert!(asked(&seen("1", Some(&stored)), &seen("2", None)).is_err());
         assert!(asked(&seen("1", Some(&twin)), &seen("1", None)).is_err());
+    }
+
+    /// A place that was not kept is told by its reason, and a grant is advised only where one would help.
+    #[test]
+    fn a_grant_is_advised_only_to_a_server_that_writes_a_log() {
+        for (writes, want, grants) in [
+            ("0", "writes no binary log", false),
+            ("1", "is not known", true),
+        ] {
+            let url = crate::mysql::fake_server::answering("@@log_bin", Some(writes));
+            let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+            let told = no_place(&mut conn).unwrap();
+            assert!(told.contains(want), "{told}");
+            assert_eq!(told.contains("GRANT"), grants, "{told}");
+        }
     }
 }

@@ -2,6 +2,7 @@
 
 pub(crate) mod account_grants;
 pub(crate) mod cells;
+pub(crate) mod copy_swap;
 pub(crate) mod ddl;
 pub(crate) mod identity;
 pub(crate) mod json_text;
@@ -19,6 +20,7 @@ use crate::mysql::cdc::account_grants::{
     GrantWatch, grants_re_read_due, readable_on, refuse_grants_moved_since_resolved,
 };
 use crate::mysql::cdc::cells::render_images;
+use crate::mysql::cdc::copy_swap::CapturedCopies;
 use crate::mysql::cdc::ddl::{event_mode, is_commit_statement};
 use crate::mysql::cdc::identity::{CheckpointIdentity, commit_verdict};
 use crate::mysql::cdc::place::{
@@ -75,6 +77,7 @@ pub(crate) struct MysqlChangeStream {
     stream: BinlogStream,
     place: LogPlace,
     scope: Scope,
+    copies: CapturedCopies,
     maps: TableMaps,
     grants: GrantWatch,
     tx: OpenTx,
@@ -216,6 +219,7 @@ impl MysqlChangeStream {
         };
         let row_image = row_image_on(&mut conn)?;
         let scope = Scope::read(&mut conn, configured_tables)?;
+        let copies = CapturedCopies::new(&scope.named, scope.fold_names);
         let utc = keeps_utc(&mut conn)?;
         conn.query_drop(format!(
             "SET SESSION net_write_timeout = {DUMP_WRITE_TIMEOUT_SECS}, \
@@ -254,6 +258,7 @@ impl MysqlChangeStream {
                 identity,
             },
             scope,
+            copies,
             maps: TableMaps::new(utc),
             grants: GrantWatch::default(),
             tx: OpenTx::new(None),
@@ -518,6 +523,7 @@ impl MysqlChangeStream {
     fn next_event(&mut self) -> Result<Option<mysql::binlog::events::Event>> {
         let Some(ev) = self.stream.next() else {
             self.refuse_changed_grants()?;
+            self.copies.warn_of_untold(None);
             self.place.quiet.drained = true;
             self.place.follow = None;
             return Ok(None);
@@ -534,7 +540,7 @@ impl MysqlChangeStream {
     }
 
     /// Refuse a statement that changes captured rows or tables without row events, and note the ones that may change privileges.
-    fn refuse_a_statement(&mut self, qe: &QueryEvent<'_>, log_pos: u64) -> Result<()> {
+    fn refuse_a_statement(&mut self, qe: &QueryEvent<'_>, (log_pos, at): (u64, u32)) -> Result<()> {
         let file = &self.place.file;
         self.grants.note_statement(qe.query_raw(), file, log_pos);
         let text = QueryText {
@@ -549,7 +555,8 @@ impl MysqlChangeStream {
             event_mode(qe),
             &self.scope.named,
             &self.scope.databases,
-        );
+        )
+        .or_else(|| self.copies.take_in(&text, event_mode(qe), at));
         refusal.map_or(Ok(()), |r| Err(r.into_error()))
     }
 
@@ -654,6 +661,7 @@ impl MysqlChangeStream {
     /// Pull one binlog event and expand it into `pending`.
     fn fill(&mut self) -> Result<bool> {
         if self.place.past_bound {
+            self.copies.warn_of_untold(None);
             return Ok(false);
         }
         let Some(ev) = self.next_event()? else {
@@ -671,7 +679,7 @@ impl MysqlChangeStream {
             self.refuse_changed_grants()?;
         }
         if let Some(EventData::QueryEvent(qe)) = &data {
-            self.refuse_a_statement(qe, log_pos)?;
+            self.refuse_a_statement(qe, (log_pos, ev.header().timestamp()))?;
         }
         match data {
             Some(EventData::RotateEvent(re)) => {
@@ -1493,7 +1501,7 @@ mod tests {
         assert!(stream.refuse_changed_grants().is_ok(), "no grants to hold");
         let readable = ReadableColumns {
             columns: vec!["id".into()],
-            select: String::new(),
+            select: crate::sql::Statement::in_test(String::new()),
             unreadable: Vec::new(),
         };
         assert!(stream.readable_columns("t").is_none());

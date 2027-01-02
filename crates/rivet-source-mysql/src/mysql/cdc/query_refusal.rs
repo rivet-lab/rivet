@@ -295,7 +295,8 @@ pub(crate) fn table_replaced_refusal_message(target: Option<&(String, String)>) 
         "mysql cdc: {what} was renamed away, or another table was renamed onto its name, and the \
          log carries no row change for that. Reading on would leave the rows it held live in the \
          destination and miss the rows the table now under the name brought. The swap of \
-         gh-ost (`_<table>_gho`) and pt-online-schema-change (`_<table>_new`) is read on. {}",
+         gh-ost (`_<table>_gho`) and pt-online-schema-change (`_<table>_new`) is read on where the \
+         log shows the tool. {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }

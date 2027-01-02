@@ -6747,24 +6747,56 @@ const TAKEN_BY_A_BOOLEAN: LabelShift = LabelShift {
     later: "'2024-01-03'",
 };
 
-/// A domain with one change written under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot.
+/// Move the catalog horizon of a slot nothing has read past the columns of `table`, which a neighbour's slot or open transaction may hold back.
+fn settle_the_columns(slot: &str, table: &str) {
+    let mut server = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
+    let settled = || {
+        let row = server
+            .query_one(
+                "SELECT bool_and(age(a.xmin) > age(s.catalog_xmin) AND age(c.xmin) > age(s.catalog_xmin)) \
+                 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid, pg_replication_slots s \
+                 WHERE c.relname = $1::text AND a.attnum > 0 AND s.slot_name = $2::text",
+                &[&table, &slot],
+            )
+            .expect("read the slot's horizon");
+        if !row.get::<_, bool>(0) {
+            let advance =
+                format!("SELECT pg_replication_slot_advance('{slot}', pg_current_wal_lsn())");
+            for step in ["SELECT txid_current()", "CHECKPOINT", &advance] {
+                server.batch_execute(step).expect("move the horizon");
+            }
+        }
+        row.get(0)
+    };
+    assert!(
+        crate::live_cdc_axis::within_a_minute(settled),
+        "fixture: the horizon of {slot} never passed {table}"
+    );
+}
+
+/// A domain renamed after a change was written under it, which is delivered, and one more change under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot. Fix cell of #2183.
 fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String) {
     let dom = unique_name("oc_dom");
-    let domains = PgDomains(vec![dom.clone(), format!("{dom}_new")]);
+    let first = format!("{dom}_first");
+    let domains = PgDomains(vec![dom.clone(), format!("{dom}_new"), first.clone()]);
     let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc("initial: snapshot")
     });
-    let slot = slot_of(&s.rig);
+    let (slot, table) = (slot_of(&s.rig), s.table.clone());
+    s.sql(&format!(
+        "CREATE DOMAIN {first} AS {}; ALTER TABLE {table} ADD COLUMN b {first}",
+        shift.base
+    ));
     drop_the_slot(&slot);
     s.sql(&format!(
         "SELECT pg_create_logical_replication_slot('{slot}', 'test_decoding')"
     ));
-    let table = s.table.clone();
-    s.sql(&format!(
-        "CREATE DOMAIN {dom} AS {}; ALTER TABLE {table} ADD COLUMN b {dom}",
-        shift.base
-    ));
+    settle_the_columns(&slot, &table);
     s.insert(1);
+    s.rig.run_ok();
+    let fourth = insert_into(&table, "id, v, b", &format!("4, 4, {}", shift.value));
+    s.sql(&format!("{fourth}; ALTER DOMAIN {first} RENAME TO {dom}"));
     s.rig.run_ok();
     s.sql(&format!(
         "INSERT INTO {table} VALUES (2, 2, {}); {}; INSERT INTO {table} VALUES (3, 3, {})",
