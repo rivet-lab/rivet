@@ -105,6 +105,7 @@ pub(super) fn load_block_lines(
 
 #[cfg(test)]
 mod tests {
+    use crate::config::dial::DialPosture;
     use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
     use crate::init::yaml_scaffold::load_block::{NO_LOAD_BLOCK, load_block_lines};
     use crate::init::yaml_scaffold::scaffold_table;
@@ -262,7 +263,7 @@ mod tests {
                 &crate::init::SourceProvenance::Inline,
                 &dest,
                 Some(mode),
-                None,
+                DialPosture::Undeclared,
             )
             .unwrap();
             let yaml = &s.text;
@@ -362,7 +363,7 @@ mod tests {
             &crate::init::SourceProvenance::Inline,
             &dest,
             Some("cdc"),
-            None,
+            DialPosture::Undeclared,
         )
         .unwrap();
         assert!(

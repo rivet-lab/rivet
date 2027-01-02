@@ -1,6 +1,6 @@
 //! What a CDC stream is refused before its first write, asked in one order by `run`, `check`, `doctor` and `plan`.
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::load::target::Warehouses;
 use crate::pipeline::cdc_job::{
@@ -31,6 +31,8 @@ pub struct Stream<'a> {
     pub config_path: &'a str,
     /// The connections its questions are asked over.
     pub kept: &'a dyn KeptConnections,
+    /// The source's URL an asker already holds; `None` reads the one the config names.
+    pub url: Option<&'a str>,
 }
 
 impl<'a> Stream<'a> {
@@ -48,6 +50,27 @@ impl<'a> Stream<'a> {
             export,
             config_path,
             kept: &NothingKept,
+            url: None,
+        }
+    }
+
+    /// This stream, asked about over `kept`.
+    pub fn over(mut self, kept: &'a dyn KeptConnections) -> Self {
+        self.kept = kept;
+        self
+    }
+
+    /// This stream, asked about at `url` in place of the one its config names.
+    pub fn at(mut self, url: &'a str) -> Self {
+        self.url = Some(url);
+        self
+    }
+
+    /// The URL its questions are asked at.
+    pub(super) fn source_url(&self) -> Result<crate::secret::Secret> {
+        match self.url {
+            Some(held) => Ok(held.to_string().into()),
+            None => self.config.source.resolve_url(),
         }
     }
 }
@@ -426,6 +449,73 @@ impl<'a> AdmittedStream<'a> {
     }
 }
 
+/// The anchor of each of `exports` over its `tables`, on the source of `at`.
+fn anchors<'a>(
+    exports: &[&'a ExportConfig],
+    tables: &'a [Vec<String>],
+    at: &CdcAnchor<'a>,
+) -> Vec<CdcAnchor<'a>> {
+    (exports.iter().zip(tables))
+        .map(|(export, tables)| {
+            let cdc = export.cdc.as_ref();
+            CdcAnchor {
+                slot: crate::config::cdc_slot(export),
+                publication: cdc.and_then(|c| c.publication.as_deref()),
+                tables,
+                capture_instance: cdc.and_then(|c| c.capture_instance.as_deref()),
+                ..*at
+            }
+        })
+        .collect()
+}
+
+/// The CDC exports of `of`'s config as few streams: the ones its engine asks about alone last, before them one over the tables of all the others.
+pub fn first_opens(of: Stream<'_>) -> Result<Vec<ExportConfig>> {
+    let Stream { config, .. } = of;
+    let exports: Vec<&ExportConfig> = (config.exports.iter())
+        .filter(|e| e.mode == ExportMode::Cdc)
+        .collect();
+    let tables: Vec<Vec<String>> = (exports.iter())
+        .map(|e| cdc_tables(e).map(|(tables, _)| tables))
+        .collect::<Result<_>>()?;
+    let mut alone = Vec::new();
+    at_the_anchor(of, PriorRun::default(), None, |engine, at| {
+        let streams = anchors(&exports, &tables, at);
+        if streams.len() > 1 {
+            alone = seeded!(
+                "init-asks-about-each-stream-alone",
+                (0..streams.len()).collect(),
+                engine.cdc_asked_alone(at.source, &streams)
+            );
+        }
+        Ok(())
+    })?;
+    let (apart, together): (Vec<_>, Vec<_>) =
+        (exports.iter().zip(&tables).enumerate()).partition(|(at, _)| alone.contains(at));
+    let one = together.first().map(|(_, (first, _))| ExportConfig {
+        tables: Some(
+            together
+                .iter()
+                .flat_map(|(_, (_, t))| *t)
+                .cloned()
+                .collect(),
+        ),
+        table: None,
+        ..(**first).clone()
+    });
+    let apart = apart.into_iter().map(|(_, (export, _))| (*export).clone());
+    Ok(one.into_iter().chain(apart).collect())
+}
+
+/// Refuse what the open of a `stream` that never ran would refuse at its source, asked of the source alone; creates and writes nothing.
+pub fn refuse_a_first_open(stream: Stream<'_>) -> Result<()> {
+    refuse_unmet_prerequisites(stream)?;
+    at_the_anchor(stream, PriorRun::default(), None, |engine, at| {
+        engine.refuse_a_lost_cdc_position(at)?;
+        engine.refuse_a_removed_cdc_table(at)
+    })
+}
+
 /// Refuse a key of `overrides` that none of the captured `tables` it applies to has.
 pub(super) fn refuse_overrides_outside<'t>(
     overrides: &crate::types::ColumnOverrides,
@@ -614,7 +704,9 @@ fn mark_an_unmarked_baseline(
 mod tests {
     use crate::config::Config;
     use crate::pipeline::TEST_ENGINES as ENGINES;
-    use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Baselines, Stream};
+    use crate::pipeline::cdc_admission::{
+        AdmittedStream, Asker, Baselines, Stream, anchors, at_the_anchor,
+    };
     use crate::pipeline::cdc_job::SnapshotTarget;
     use crate::pipeline::cdc_position::StatePosition;
     use crate::pipeline::connecting_engine::Connecting;
@@ -664,6 +756,47 @@ mod tests {
             "{anew}"
         );
         anew
+    }
+
+    /// An engine told of several streams gets the slot, publication, tables and capture instance of each, not those of the first.
+    #[test]
+    fn every_stream_is_told_by_its_own_names() {
+        let export = |t: &str| {
+            format!(
+                "  - {{ name: {t}, table: public.{t}, mode: cdc, format: parquet, cdc: {{ slot: s_{t}, \
+                 publication: p_{t} }}, destination: {{ type: local, path: ./{t} }} }}\n"
+            )
+        };
+        let head = "source: { type: postgres, url: \"postgres://u:p@localhost/app\" }\nexports:\n";
+        let mut config =
+            Config::from_yaml(&[head, &export("a"), &export("b")].concat()).expect("a config");
+        for export in &mut config.exports {
+            let cdc = export.cdc.as_mut().expect("a stream");
+            cdc.capture_instance = Some(format!("i_{}", export.name));
+        }
+        let exports: Vec<_> = config.exports.iter().collect();
+        let tables = ["a", "b"].map(|t| vec![format!("public.{t}")]);
+        let first = Stream::alone(
+            crate::pipeline::TEST_ASSEMBLY,
+            &config,
+            exports[0],
+            "rivet.yaml",
+        );
+        at_the_anchor(first, PriorRun::default(), None, |_, at| {
+            let told: Vec<_> = (anchors(&exports, &tables, at).iter())
+                .map(|s| (s.slot, s.publication, s.tables, s.capture_instance))
+                .collect();
+            let of = |slot, publication, tables, instance| {
+                (slot, Some(publication), tables, Some(instance))
+            };
+            let want = [
+                of("s_a", "p_a", &tables[0][..], "i_a"),
+                of("s_b", "p_b", &tables[1][..], "i_b"),
+            ];
+            assert_eq!(told, want);
+            Ok(())
+        })
+        .expect("an anchor");
     }
 
     /// A stream starts over only when it takes every baseline and nothing of an earlier run is left: no checkpoint, no baseline, no file.

@@ -187,14 +187,7 @@ fn run_cdc_job(
         config_path,
         meta.as_deref_mut(),
     );
-    let stream = Stream {
-        engines: opts.engines,
-        warehouses: opts.warehouses,
-        config,
-        export,
-        config_path,
-        kept: &asked,
-    };
+    let stream = Stream::alone(opts.assembly(), config, export, config_path).over(&asked);
     let asker = Asker::of_run(opts);
     let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), asker)
         .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));

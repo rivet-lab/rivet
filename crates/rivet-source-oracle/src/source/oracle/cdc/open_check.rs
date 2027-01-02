@@ -7,7 +7,9 @@ use crate::source::oracle::cdc::logs::{list_logs, plan_logs};
 use crate::source::oracle::cdc::position::{resumed_from, with_identity};
 use crate::source::oracle::cdc::query::{container, scn};
 use crate::source::oracle::cdc::root::{low_water_here, pin_frontier, root_identity};
-use crate::source::oracle::cdc::tables::{logging_check, resolve_tables, vetted_tables};
+use crate::source::oracle::cdc::tables::{
+    logging_check, names_of, refuse_unvetted_tables, resolve_tables,
+};
 use crate::source::oracle::connect;
 use std::path::Path;
 
@@ -44,7 +46,7 @@ pub(crate) fn prerequisites(
             out.push(("CDC tables", Ok(format!("{} table(s) capturable", t.len()))));
             out.push((
                 "CDC supplemental logging",
-                match logging_check(&conn, &t)? {
+                match logging_check(&conn, &names_of(&t))? {
                     None => Ok("ALL COLUMNS logging on every captured table".into()),
                     Some(why) => Err(why),
                 },
@@ -78,7 +80,7 @@ pub(crate) fn refuse_unmet_prerequisites(
 ) -> Result<()> {
     let conn = connect(url, tls)?;
     let (_, con_name, con_dbid) = container(&conn)?;
-    vetted_tables(&conn, tables, None)?;
+    refuse_unvetted_tables(&conn, tables)?;
     seeded!(
         "check-skips-the-right-to-read-the-log",
         Ok(()),

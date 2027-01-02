@@ -47,6 +47,7 @@ pub(super) fn skip_ungated_name(
 #[cfg(test)]
 mod tests {
     use crate::config::SourceType;
+    use crate::config::dial::DialPosture;
     use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
     use crate::init::yaml_scaffold::skipped::skip_ungated_name;
     use crate::init::yaml_scaffold::test_support::{col, make_table};
@@ -82,7 +83,7 @@ mod tests {
                 "schema APP",
                 &InitYamlDestination::default(),
                 Some("cdc"),
-                None,
+                DialPosture::Undeclared,
             )
             .unwrap()
         };
@@ -92,7 +93,7 @@ mod tests {
             &crate::init::SourceProvenance::Inline,
             &InitYamlDestination::default(),
             Some("cdc"),
-            None,
+            DialPosture::Undeclared,
         )
         .unwrap();
         let err = refused(&one, 1).expect("a lone unmineable table is refused");
@@ -123,7 +124,7 @@ mod tests {
             &crate::init::SourceProvenance::Inline,
             &InitYamlDestination::default(),
             None,
-            None,
+            DialPosture::Undeclared,
         )
         .unwrap();
         let err = refused(&mongo, 1).expect("a lone collection the gate refuses is refused");
@@ -157,7 +158,7 @@ mod tests {
                 &crate::init::SourceProvenance::Inline,
                 &InitYamlDestination::default(),
                 mode,
-                None,
+                DialPosture::Undeclared,
             )
             .unwrap()
         };
@@ -218,7 +219,7 @@ mod tests {
             "schema x",
             &InitYamlDestination::default(),
             Some("cdc"),
-            None,
+            DialPosture::Undeclared,
         )
         .unwrap();
         assert_eq!(mixed.decisions.skipped, ["B-bad"], "{}", mixed.text);
@@ -243,7 +244,7 @@ mod tests {
             "schema APP",
             &InitYamlDestination::default(),
             Some("cdc"),
-            None,
+            DialPosture::Undeclared,
         )
         .unwrap();
         let cfg = crate::config::Config::from_yaml(&out.text)
@@ -346,7 +347,7 @@ mod tests {
             "MySQL database \"app\"",
             &InitYamlDestination::default(),
             Some("cdc"),
-            None,
+            DialPosture::Undeclared,
         )
         .unwrap();
         assert_eq!(out.decisions.skipped, ["2024_orders", "2025_orders"]);

@@ -4474,6 +4474,66 @@ define_scenarios! {
             stem: "the_config_init_writes_runs_cdc",
         }),
     };
+    CliInitCdcHost => {
+        matrix: OperatorContract,
+        id: "init_cdc_runs_on_its_host",
+        what: "The config `rivet init --mode cdc` writes runs on the host it was made for as written; made over loopback, it names the `source.tls` a run on any other host is refused without.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_init_unedited.rs",
+            body: "a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs",
+            stem: "a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs",
+        }),
+    };
+    CliInitOtherDirectory => {
+        matrix: OperatorContract,
+        id: "init_output_in_another_directory",
+        what: "The config `rivet init -o <dir>/<file>` writes names the `--source-file` init read, and runs from either directory.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_init_unedited.rs",
+            body: "a_scaffold_in_another_directory_finds_the_file_init_read",
+            stem: "a_scaffold_in_another_directory_finds_the_file_init_read",
+        }),
+    };
+    CliInitCdcUnreadySource => {
+        matrix: OperatorContract,
+        id: "init_cdc_over_an_unready_source",
+        what: "`rivet init --mode cdc` over a source that is not ready for change capture writes the config and warns in the words of the refusal its run ends with.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_init_unedited.rs",
+            body: "a_cdc_init_over_an_unready_source_says_what_the_run_refuses",
+            stem: "a_cdc_init_over_an_unready_source_says_what_the_run_refuses",
+        }),
+    };
+    CliInitCdcAsksOnce => {
+        matrix: OperatorContract,
+        id: "init_cdc_asks_once_for_all_streams",
+        what: "`rivet init --mode cdc` asks whether the source is ready once for all tables: more tables add no connection and no request each, and a table that is gone is still named.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_init_unedited.rs",
+            body: "a_cdc_init_asks_its_source_once_for_all_streams",
+            stem: "a_cdc_init_asks_its_source_once_for_all_streams",
+        }),
+    };
+    CliInitCdcMissingRight => {
+        matrix: OperatorContract,
+        id: "init_cdc_without_a_log_right",
+        what: "`rivet init --mode cdc` under a login that lacks a right to read the change log warns in the words of the refusal its run ends with, and is silent once the right is granted.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Cdc)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_init_unedited.rs",
+            body: "a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted",
+            stem: "a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted",
+        }),
+    };
     CliInitModeTimeWindowScaffold => {
         matrix: CliFlag,
         id: "init_mode_forced_time_window__scaffold",

@@ -104,6 +104,10 @@ impl EngineInterface for MssqlEngine {
         }
     }
 
+    fn cdc_asked_alone(&self, source: SourceLink<'_>, streams: &[CdcAnchor<'_>]) -> Vec<usize> {
+        cdc::not_all_ready(source, streams)
+    }
+
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         ensure_checkpoint_anchor(SourceType::Mssql, anchor.checkpoint, anchor.prior, |ckpt| {
             cdc::pin_checkpoint_at_max_lsn(

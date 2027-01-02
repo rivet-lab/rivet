@@ -123,6 +123,32 @@ impl crate::error::Coded for TlsRequiredError {
     }
 }
 
+/// The `source.tls` a remote host asks for, as the refusal of a dial without one and the config `rivet init` writes both name it.
+pub const REMOTE_TLS: &str = "`source.tls: { mode: verify-full }` (with `ca_file:` for a \
+             private CA; not yet supported for Oracle)";
+
+/// How a dial of a source is secured, decided before any network I/O.
+#[derive(Debug, Clone, Copy)]
+pub enum DialPosture<'a> {
+    /// A `tls:` block says how, `mode: disable` included.
+    Declared(&'a TlsConfig),
+    /// No `tls:` block, and every host is loopback: the same config is refused on any other host.
+    LoopbackOnly,
+    /// No `tls:` block and a remote host: refused.
+    Undeclared,
+}
+
+impl<'a> DialPosture<'a> {
+    /// The posture of a dial of `url` with the `tls:` block of its config.
+    pub fn of(url: &str, tls: Option<&'a TlsConfig>) -> Self {
+        match tls {
+            Some(tls) => Self::Declared(tls),
+            None if host_is_loopback(url) => Self::LoopbackOnly,
+            None => Self::Undeclared,
+        }
+    }
+}
+
 /// Refuse a `tls.ca_file` a driver would only report as a failed connection: one that cannot be read, or holds neither a PEM nor a DER certificate.
 pub fn require_readable_ca(tls: Option<&TlsConfig>) -> Result<()> {
     let refused = |why: String| {
@@ -160,7 +186,7 @@ pub fn require_tls_or_loopback(url: &str, tls: Option<&TlsConfig>) -> Result<()>
     if tls.is_none() {
         require_url_has_host(url)?;
     }
-    if tls.is_none() && !host_is_loopback(url) {
+    if matches!(DialPosture::of(url, tls), DialPosture::Undeclared) {
         if credentials_cut_by_a_separator(url) {
             crate::rivet_bail!(
                 crate::error::codes::CONFIG_SOURCE_URL_INVALID,
@@ -170,12 +196,13 @@ pub fn require_tls_or_loopback(url: &str, tls: Option<&TlsConfig>) -> Result<()>
                  which need no encoding."
             );
         }
-        let msg = "source: TLS required — refusing to connect to a remote (non-loopback) \
+        let msg = format!(
+            "source: TLS required — refusing to connect to a remote (non-loopback) \
              host without TLS; credentials and every exported row would cross the network \
-             in cleartext. Add `source.tls: { mode: verify-full }` (with `ca_file:` for a \
-             private CA; not yet supported for Oracle) to enable transport security, or explicitly opt into remote \
-             plaintext with `source.tls: { mode: disable }` if this network path is \
-             already trusted.";
+             in cleartext. Add {REMOTE_TLS} to enable transport security, or explicitly opt into remote \
+             plaintext with `source.tls: {{ mode: disable }}` if this network path is \
+             already trusted."
+        );
         log::error!(target: "rivet::connect", "{msg}");
         return Err(anyhow::Error::new(TlsRequiredError).context(msg));
     }

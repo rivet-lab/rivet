@@ -95,6 +95,10 @@ impl EngineInterface for MongoEngine {
         }
     }
 
+    fn cdc_asked_alone(&self, _source: SourceLink<'_>, _streams: &[CdcAnchor<'_>]) -> Vec<usize> {
+        vec![]
+    }
+
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         let (url, tls) = (anchor.source.url, anchor.source.tls);
         ensure_checkpoint_anchor(SourceType::Mongo, anchor.checkpoint, anchor.prior, |ckpt| {

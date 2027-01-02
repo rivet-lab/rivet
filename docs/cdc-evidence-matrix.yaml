@@ -2086,6 +2086,30 @@ defects:
     oracle: { na: "the Oracle reader marks the last row of a transaction itself, after the spill file; committed-every-event grades that place over a spilled transaction" }
     mongo: { na: "every MongoDB change is its own commit, so no transaction is held and none is spilled" }
 
+  - id: init-loopback-scaffold-says-no-tls
+    what: "`rivet init` over a loopback address (a tunnel, a port-forward) writes a config with no `tls:` and says nothing, and the run whose URL names any other host is refused with RIVET_CONFIG_SOURCE_TLS_REQUIRED"
+    postgres: { caught_by: ["a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_postgres"] }
+    mysql: { caught_by: ["a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_mysql"] }
+    mssql: { caught_by: ["a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_mssql"] }
+    oracle: { caught_by: ["a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_oracle"] }
+    mongo: { caught_by: ["a_cdc_scaffold_runs_on_the_host_it_was_made_for_and_names_what_another_host_needs_mongo"] }
+
+  - id: init-asks-about-each-stream-alone
+    what: "`rivet init --mode cdc` puts its questions to the source once for every table, so a schema of many tables costs the source many times what its catalog read did"
+    postgres: { caught_by: ["a_cdc_init_asks_its_source_once_for_all_streams_postgres"] }
+    mysql: { caught_by: ["a_cdc_init_asks_its_source_once_for_all_streams_mysql"] }
+    mssql: { caught_by: ["a_cdc_init_asks_its_source_once_for_all_streams_mssql"] }
+    oracle: { caught_by: ["a_cdc_init_asks_its_source_once_for_all_streams_oracle"] }
+    mongo: { caught_by: ["a_cdc_init_asks_its_source_once_for_all_streams_mongo"] }
+
+  - id: init-silent-on-an-unready-source
+    what: "`rivet init --mode cdc` over a source that is not ready for change capture writes the config and says nothing, and every run of it is refused"
+    postgres: { caught_by: ["a_cdc_init_over_an_unready_source_says_what_the_run_refuses_postgres", "a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_postgres", "a_schema_wide_cdc_init_asks_about_each_stream_by_its_own_slot", "a_schema_wide_cdc_init_tells_a_keyless_table_beside_one_that_is_not_published"] }
+    mysql: { caught_by: ["a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mysql", "a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_mysql"] }
+    mssql: { caught_by: ["a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mssql", "a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_mssql", "a_schema_wide_cdc_init_tells_the_one_stream_whose_capture_is_short"] }
+    oracle: { caught_by: ["a_cdc_init_over_an_unready_source_says_what_the_run_refuses_oracle", "a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_oracle"] }
+    mongo: { caught_by: ["a_cdc_init_over_an_unready_source_says_what_the_run_refuses_mongo", "a_cdc_init_without_a_right_to_the_log_says_so_until_it_is_granted_mongo"] }
+
   - id: mongo-cdc-over-a-view-stays-empty
     what: "a change stream is pointed at a name whose changes the log carries under another one, a view or a time series collection: the baseline arrives, no change ever does, and every command exits 0"
     postgres: { na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED" }

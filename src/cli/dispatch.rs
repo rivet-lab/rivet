@@ -700,6 +700,16 @@ impl InitSnowflakeFlags {
     }
 }
 
+/// The path `given` on the command line as the scaffold at `output` writes it, so the config names the same file from its own directory.
+fn named_in_scaffold(output: Option<&str>, given: String) -> String {
+    match (output, std::env::current_dir()) {
+        (Some(output), Ok(cwd)) if seeded!("init-writes-paths-of-its-cwd", false, true) => {
+            crate::config::named_from(output, &cwd, &given)
+        }
+        (Some(_) | None, Ok(_) | Err(_)) => given,
+    }
+}
+
 /// `rivet init`: read the source and write the scaffold.
 fn dispatch_init(a: InitArgs) -> Result<()> {
     if let Some(m) = a.mode.as_deref()
@@ -718,11 +728,15 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
     } else {
         init::InitFormat::Yaml
     };
-    let (source_url, provenance) = resolve_init_source(a.source, a.source_env, a.source_file)?;
+    let (source_url, mut provenance) = resolve_init_source(a.source, a.source_env, a.source_file)?;
+    let placed = |given: String| named_in_scaffold(a.output.as_deref(), given);
+    if let init::SourceProvenance::File(path) = &mut provenance {
+        *path = placed(std::mem::take(path));
+    }
     let snowflake = InitSnowflakeFlags {
         account: a.snowflake_account,
         user: a.snowflake_user,
-        private_key_path: a.snowflake_private_key_path,
+        private_key_path: a.snowflake_private_key_path.map(placed),
         role: a.snowflake_role,
         warehouse: a.snowflake_warehouse,
         database: a.snowflake_database,
@@ -747,7 +761,7 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
     named.extend(others.into_iter().filter_map(|(flag, v)| Some((flag, v?))));
     let yaml_dest = init::InitYamlDestination {
         gcs_bucket: a.gcs_bucket,
-        gcs_credentials_file: a.gcs_credentials_file,
+        gcs_credentials_file: a.gcs_credentials_file.map(placed),
         s3_bucket: a.s3_bucket,
         s3_region: a.s3_region,
         load: crate::targets::WAREHOUSES.draft(&|flag| named.get(flag).cloned()),
@@ -758,9 +772,10 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
         include: a.include,
         exclude: a.exclude,
     };
-    let tls_config = resolve_init_tls(a.tls, a.tls_ca)?;
-    init::init(
-        source_url.expose(),
+    let tls_config = resolve_init_tls(a.tls, a.tls_ca.map(placed))?;
+    let source_url = source_url.expose();
+    let written = init::init(
+        source_url,
         &provenance,
         init::InitScope {
             table: a.table.as_deref(),
@@ -774,21 +789,31 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
         tls_config.as_ref(),
         crate::targets::WAREHOUSES,
     )
-    .map_err(|e| {
-        if e.chain().any(|c| {
-            c.downcast_ref::<crate::source::TlsRequiredError>()
-                .is_some()
-        }) {
-            e.context(
-                "rivet init has no config file to add a `tls:` block to (it generates one) — \
+    .map_err(with_the_tls_flags)?;
+    let config_path = a.output.as_deref().unwrap_or("rivet.yaml");
+    if let Some(notice) =
+        written.and_then(|text| crate::cli::init_readiness::notice(&text, source_url, config_path))
+    {
+        eprintln!("{notice}");
+    }
+    Ok(())
+}
+
+/// `e` with the flags of init that answer a refused plaintext connection; any other error as it is.
+fn with_the_tls_flags(e: anyhow::Error) -> anyhow::Error {
+    if e.chain().any(|c| {
+        c.downcast_ref::<crate::source::TlsRequiredError>()
+            .is_some()
+    }) {
+        e.context(
+            "rivet init has no config file to add a `tls:` block to (it generates one) — \
                  re-run with `--tls verify-full` (add `--tls-ca <pem>` for a private CA), or \
                  `--tls disable` if this network path is already trusted; the chosen posture \
                  is written into the scaffold's `source.tls:` block",
-            )
-        } else {
-            e
-        }
-    })
+        )
+    } else {
+        e
+    }
 }
 
 /// `--tls` / `--tls-ca` → the [`TlsConfig`] init connects with and scaffolds.

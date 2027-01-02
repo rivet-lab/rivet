@@ -480,14 +480,7 @@ pub fn plan_run_over(
             continue;
         }
         let shared = without_limits(&mut src)?;
-        let stream = Stream {
-            engines,
-            warehouses,
-            config,
-            export,
-            config_path,
-            kept: sessions,
-        };
+        let stream = Stream::alone(assembly, config, export, config_path).over(sessions);
         if let Some(Err(e)) = state
             .as_ref()
             .filter(|_| seeded!("check-skips-the-state-write", false, true))

@@ -102,6 +102,11 @@ impl EngineInterface for PostgresEngine {
         cdc::PgChangeStream::refuse_unmet_prerequisites(source, tables, drain, columns_from_grants)
     }
 
+    fn cdc_asked_alone(&self, source: SourceLink<'_>, streams: &[CdcAnchor<'_>]) -> Vec<usize> {
+        let streams: Vec<_> = streams.iter().map(slot_of).collect();
+        cdc::slot::asked_alone(source, &streams)
+    }
+
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
         let mut stream = cdc::PgChangeStream::open(
             anchor.source.url,

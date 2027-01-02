@@ -168,6 +168,14 @@ pub mod without_oracle {
             Err(oracle_feature_missing())
         }
 
+        fn cdc_asked_alone(
+            &self,
+            _source: SourceLink<'_>,
+            _streams: &[CdcAnchor<'_>],
+        ) -> Vec<usize> {
+            vec![]
+        }
+
         fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
             ensure_checkpoint_anchor(SourceType::Oracle, anchor.checkpoint, anchor.prior, |_| {
                 Err(oracle_feature_missing())

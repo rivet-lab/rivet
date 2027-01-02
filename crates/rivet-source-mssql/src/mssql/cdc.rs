@@ -28,7 +28,7 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, with_setup_hint,
 };
-use crate::source::engine_interface::{SourceLink, UnresolvedCapture};
+use crate::source::engine_interface::{CdcAnchor, SourceLink, UnresolvedCapture};
 use crate::types::hex_bytes;
 
 /// What a SQL Server change stream asks of the server and the login, put before a start-up error rivet did not raise itself.
@@ -91,9 +91,7 @@ pub(super) fn lossy_columns_sql(capture_instance: &str) -> String {
         "{} SELECT @schema + '.' + @table + '.' + sc.name \
          FROM sys.columns sc \
          WHERE sc.object_id = @source AND sc.name IN (SELECT name FROM @captured) \
-           AND sc.system_type_id IN (35, 167, 175) \
-           AND COLLATIONPROPERTY(sc.collation_name, 'CodePage') <> \
-               COLLATIONPROPERTY(CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')), 'CodePage')",
+           AND {FOREIGN_CODEPAGE}",
         captured_names(&literal(capture_instance)),
     )
 }
@@ -276,12 +274,74 @@ pub(crate) fn refuse_unmet_prerequisites(
     Ok(())
 }
 
-/// T-SQL: whether the login passes the gate of the capture instance `@P1`; it reads the two tables of the cdc schema a stream cannot do without.
-const GATE_PASSED_SQL: &str = "SELECT CASE \
+/// The places of the new `streams` the capture catalog does not show ready: no instance over their table, a column it lacks or keeps in another codepage, a computed column, or a gate the login does not pass; each of them when the server does not answer.
+pub(crate) fn not_all_ready(source: SourceLink<'_>, streams: &[CdcAnchor<'_>]) -> Vec<usize> {
+    let asked = MssqlSource::lent(source).and_then(|mut session| {
+        let named: Vec<(usize, &str, &str)> = (streams.iter().enumerate())
+            .filter_map(|(at, s)| {
+                let [table] = s.tables else {
+                    return None;
+                };
+                Some((at, s.capture_instance?, table.as_str()))
+            })
+            .collect();
+        let ready = session.first_column(&ready_instances_sql(&named));
+        session.leave(source);
+        ready
+    });
+    let ready: Vec<usize> = (asked.iter().flatten())
+        .filter_map(|at| at.parse().ok())
+        .collect();
+    (0..streams.len())
+        .filter(|at| !ready.contains(at))
+        .collect()
+}
+
+/// The query for the places of `named` (place, capture instance, table) whose instance a login may read and carries every column of its table whole; one table a statement, as [`crate::mssql::instance_catalog`] says.
+fn ready_instances_sql(named: &[(usize, &str, &str)]) -> String {
+    let rows: Vec<String> = (named.iter())
+        .map(|(at, ci, table)| format!("({at}, {}, {})", literal(ci), literal(table)))
+        .collect();
+    let asked = match rows.is_empty() {
+        true => "(0, NULL, NULL)".to_string(),
+        false => rows.join(", "),
+    };
+    format!(
+        "SET NOCOUNT ON; \
+         DECLARE @ready TABLE (at int, source int, changes int); \
+         DECLARE @captured TABLE (changes int, name sysname, column_id int); \
+         INSERT @ready SELECT a.at, ct.source_object_id, ct.object_id \
+           FROM (VALUES {asked}) a(at, ci, named) \
+           JOIN cdc.change_tables ct ON ct.capture_instance = a.ci AND ct.source_object_id = OBJECT_ID(a.named) \
+          WHERE {PASSES_THE_GATE} = 1; \
+         INSERT @captured SELECT object_id, column_name, column_id FROM cdc.captured_columns \
+          WHERE object_id IN (SELECT changes FROM @ready); \
+         SELECT CAST(r.at AS varchar(12)) FROM @ready r \
+          WHERE NOT EXISTS (SELECT TOP 0 1 FROM cdc.lsn_time_mapping) AND NOT EXISTS ( \
+            SELECT 1 FROM sys.columns sc WHERE sc.object_id = r.source AND (sc.is_computed = 1 \
+              OR {FOREIGN_CODEPAGE} \
+              OR NOT EXISTS (SELECT 1 FROM @captured c WHERE c.changes = r.changes \
+                              AND c.name = sc.name AND c.column_id = sc.column_id)))"
+    )
+}
+
+/// T-SQL: 1 when the login passes the gate of the capture instance of the row `ct`.
+const PASSES_THE_GATE: &str = "CASE \
     WHEN IS_SRVROLEMEMBER('sysadmin') = 1 OR IS_MEMBER('db_owner') = 1 THEN 1 \
-    WHEN ct.role_name IS NOT NULL AND ISNULL(IS_MEMBER(ct.role_name), 0) = 0 THEN 0 ELSE 1 END \
-    FROM cdc.change_tables ct \
-    WHERE ct.capture_instance = @P1 AND NOT EXISTS (SELECT TOP 0 1 FROM cdc.lsn_time_mapping)";
+    WHEN ct.role_name IS NOT NULL AND ISNULL(IS_MEMBER(ct.role_name), 0) = 0 THEN 0 ELSE 1 END";
+
+/// T-SQL: the char/varchar/text column `sc` has another codepage than the database, in which the capture job stores it.
+const FOREIGN_CODEPAGE: &str = "(sc.system_type_id IN (35, 167, 175) \
+    AND COLLATIONPROPERTY(sc.collation_name, 'CodePage') <> \
+        COLLATIONPROPERTY(CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')), 'CodePage'))";
+
+/// T-SQL: whether the login passes the gate of the capture instance `@P1`; it reads the two tables of the cdc schema a stream cannot do without.
+fn gate_passed_sql() -> String {
+    format!(
+        "SELECT {PASSES_THE_GATE} FROM cdc.change_tables ct \
+          WHERE ct.capture_instance = @P1 AND NOT EXISTS (SELECT TOP 0 1 FROM cdc.lsn_time_mapping)"
+    )
+}
 
 /// Refuse a login the server answers nothing about capture instance `ci`: without SELECT on the cdc schema, or outside the gating role.
 fn refuse_an_unreadable_log(session: &mut MssqlSource, ci: &str) -> Result<()> {
@@ -290,7 +350,7 @@ fn refuse_an_unreadable_log(session: &mut MssqlSource, ci: &str) -> Result<()> {
         |said: &str| crate::source::cdc::log_unreadable("sqlserver", said, MSSQL_CDC_HINT);
     let asked = rt.block_on(async {
         client
-            .query(GATE_PASSED_SQL, &[&ci])
+            .query(gate_passed_sql(), &[&ci])
             .await?
             .into_row()
             .await
@@ -1100,13 +1160,16 @@ fn read_failed(e: tiberius::error::Error) -> anyhow::Error {
 fn refuse_an_absent_table(session: &mut MssqlSource, tables: &[String]) -> Result<()> {
     for table in tables {
         crate::source::cdc::validate_table_ident(table)?;
-        let named = literal(table);
-        let hidden = session.first_column(&format!(
-            "SELECT N'hidden' WHERE OBJECT_ID({named}) IS NULL"
-        ))?;
-        if hidden.is_empty() {
-            continue;
-        }
+    }
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> = tables.iter().map(|t| format!("({})", literal(t))).collect();
+    let hidden = session.first_column(&format!(
+        "SELECT t.name FROM (VALUES {}) t(name) WHERE OBJECT_ID(t.name) IS NULL",
+        named.join(", ")
+    ))?;
+    for table in tables.iter().filter(|t| hidden.contains(t)) {
         let Err(e) = session.sets(&format!("SELECT TOP 0 * FROM {table}")) else {
             continue;
         };

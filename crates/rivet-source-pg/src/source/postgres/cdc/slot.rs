@@ -6,6 +6,7 @@ use crate::error::Result;
 use crate::source::cdc::PriorRun;
 use crate::source::engine_interface::SourceLink;
 use crate::source::postgres::pgoutput_stream::SlotRef;
+use crate::source::postgres::slot_move::holding_slot;
 use crate::source::postgres::table_names::TableNames;
 use crate::source::postgres::{pgoutput_stream, publication};
 use postgres::Client;
@@ -213,6 +214,58 @@ pub(crate) fn refuse_an_unpublished_table(source: SourceLink<'_>, at: SlotRef<'_
     crate::source::postgres::PostgresSource::asked(source, |client| {
         refuse_an_unpublished_table_on(client, at)
     })
+}
+
+/// The places of the new `streams` that something on the server sets apart: a slot, a publication or an interrupted move of their name, or a table PostgreSQL does not publish whole; each of them when the server does not answer.
+pub(crate) fn asked_alone(source: SourceLink<'_>, streams: &[SlotRef<'_>]) -> Vec<usize> {
+    let asked = crate::source::postgres::PostgresSource::asked(source, |client| {
+        let mut names = TableNames::quiet_of(
+            client,
+            &streams
+                .iter()
+                .flat_map(|s| s.tables)
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        let (mut tables, mut alone) = (Vec::new(), Vec::new());
+        for (at, stream) in (0i64..).zip(streams) {
+            match publication::quoted_tables(client, stream.tables, &mut names) {
+                Ok(quoted) => tables.extend(quoted.into_iter().map(|t| (at, t))),
+                Err(_) => alone.push(at),
+            }
+        }
+        let (at, tables): (Vec<i64>, Vec<String>) = tables.into_iter().unzip();
+        let slots: Vec<&str> = streams.iter().map(|s| s.slot).collect();
+        let held: Vec<String> = slots.iter().map(|s| holding_slot(s)).collect();
+        let published: Vec<&str> = streams.iter().map(|s| s.publication).collect();
+        let rows = client
+            .query_typed(
+                "SELECT s.at - 1 FROM unnest($1::pg_catalog.text[], $2::pg_catalog.text[], $3::pg_catalog.text[]) \
+                          WITH ORDINALITY AS s(slot, held, published, at) \
+                  WHERE EXISTS (SELECT 1 FROM pg_replication_slots r WHERE r.slot_name IN (s.slot, s.held)) \
+                     OR EXISTS (SELECT 1 FROM pg_publication p WHERE p.pubname = s.published) \
+                 UNION \
+                 SELECT t.at FROM unnest($4::pg_catalog.int8[], $5::pg_catalog.text[]) AS t(at, name) \
+                   JOIN pg_class c ON c.oid = to_regclass(t.name) \
+                  WHERE c.relkind = 'm' \
+                     OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attgenerated = 's' AND NOT a.attisdropped) \
+                 ORDER BY 1",
+                &[
+                    (&slots, Type::TEXT_ARRAY),
+                    (&held, Type::TEXT_ARRAY),
+                    (&published, Type::TEXT_ARRAY),
+                    (&at, Type::INT8_ARRAY),
+                    (&tables, Type::TEXT_ARRAY),
+                ],
+            )
+            .pg()?;
+        alone.extend(rows.iter().map(|r| r.get::<_, i64>(0)));
+        Ok(alone
+            .into_iter()
+            .filter_map(|at| usize::try_from(at).ok())
+            .collect())
+    });
+    asked.unwrap_or_else(|_| (0..streams.len()).collect())
 }
 
 /// [`refuse_an_unpublished_table`] asked on `client`.

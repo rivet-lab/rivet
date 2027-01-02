@@ -59,7 +59,7 @@ fn parts_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// The `slot:` the scaffold chose. Read from the generated file rather than
 /// rebuilt here: how init sanitises a table name into a slot identifier is its
 /// decision, and guessing it would leak a slot on every mismatch.
-fn scaffolded_slot(generated: &str) -> String {
+pub(crate) fn scaffolded_slot(generated: &str) -> String {
     generated
         .lines()
         .find_map(|l| l.trim().strip_prefix("slot:"))
@@ -1334,7 +1334,7 @@ pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
 }
 
 /// The local `path:` a single-table scaffold's stream writes to, resolved against its directory.
-fn scaffolded_path(dir: &std::path::Path, generated: &str) -> std::path::PathBuf {
+pub(crate) fn scaffolded_path(dir: &std::path::Path, generated: &str) -> std::path::PathBuf {
     dir.join(
         scaffolded_stream(generated)["destination"]["path"]
             .as_str()

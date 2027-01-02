@@ -200,6 +200,7 @@ fn cdc_multiplex_load_lines(infos: &[TableInfo], dest: &InitYamlDestination) -> 
 #[cfg(test)]
 mod tests {
     use crate::config::SourceType;
+    use crate::config::dial::DialPosture;
     use crate::init::yaml_scaffold::cdc_export::{
         cdc_export_lines, cdc_multiplex_export_lines, cdc_multiplex_load_lines,
     };
@@ -288,7 +289,7 @@ mod tests {
                 "schema APP",
                 &InitYamlDestination::default(),
                 mode,
-                None,
+                DialPosture::Undeclared,
             )
             .unwrap()
         };

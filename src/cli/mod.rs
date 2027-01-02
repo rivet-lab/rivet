@@ -2,6 +2,7 @@
 
 pub(crate) mod args;
 mod dispatch;
+mod init_readiness;
 mod params;
 pub(crate) mod roles;
 pub(crate) mod validate;

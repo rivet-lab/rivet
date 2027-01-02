@@ -450,6 +450,7 @@ pub(crate) struct InitScope<'a> {
     pub filter: &'a TableFilter,
 }
 
+/// Write the scaffold of the source, or its discovery artifact; the text of a config that holds no line the operator has to fill in first.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn init(
     source_url: &str,
@@ -461,7 +462,7 @@ pub(crate) fn init(
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
     warehouses: crate::load::target::Warehouses,
-) -> Result<()> {
+) -> Result<Option<String>> {
     yaml_destination.validate()?;
     let engine = crate::config::SourceType::from_url_scheme(source_url);
     let mut yaml_destination = yaml_destination;
@@ -515,7 +516,7 @@ pub(crate) fn init(
     if let Some(notice) = cursor_notice(&decisions, mode_override, scope.table.is_none()) {
         eprintln!("{notice}");
     }
-    let runnable = decisions.needs_cursor.is_empty();
+    let runnable = runs_as_written(format, &decisions);
     eprint!("{}", marked_exports_warning(&decisions));
 
     match output {
@@ -533,7 +534,7 @@ pub(crate) fn init(
             if let Some(notice) = decimal_notice(&decisions) {
                 eprintln!("{notice}");
             }
-            if matches!(format, InitFormat::Yaml) && runnable {
+            if runnable {
                 eprint!(
                     "{}{}",
                     next_steps_block(path, provenance, mode_override, &decisions),
@@ -543,7 +544,7 @@ pub(crate) fn init(
         }
         None => {
             print!("{text}");
-            if matches!(format, InitFormat::Yaml) && runnable {
+            if runnable {
                 eprint!(
                     "{}{}",
                     next_steps_block("rivet.yaml", provenance, mode_override, &decisions),
@@ -553,7 +554,15 @@ pub(crate) fn init(
         }
     }
 
-    Ok(())
+    Ok(runnable.then_some(text))
+}
+
+/// Whether what init wrote is a config with no choice left to the operator, so `rivet run` takes it.
+fn runs_as_written(
+    format: InitFormat,
+    decisions: &yaml_scaffold::decisions::ScaffoldDecisions,
+) -> bool {
+    matches!(format, InitFormat::Yaml) && decisions.needs_cursor.is_empty()
 }
 
 /// Refuse a scaffold that left out every table it found, naming each table with its reason.
@@ -846,6 +855,7 @@ fn init_yaml(
         filter,
     } = scope;
     let guess = dest.partition_guess();
+    let posture = crate::config::dial::DialPosture::of(source_url, tls);
     if let Some(t) = table {
         let (st, mut info) = introspect_single_table(
             engine,
@@ -867,7 +877,7 @@ fn init_yaml(
         }
         let snaps = vec![snapshot_of(&info, mode_override, st)];
         let scaffold =
-            yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, tls)?;
+            yaml_scaffold::scaffold_table(&info, st, provenance, dest, mode_override, posture)?;
         return Ok((scaffold, snaps));
     }
     let st = known(engine, source_url)?;
@@ -889,8 +899,15 @@ fn init_yaml(
         guess.mark(&mut infos, warehouses);
     }
     let label = schema_scope_label(st, source_url, schema, infos.len())?;
-    let scaffold =
-        yaml_scaffold::scaffold_schema(&infos, st, provenance, &label, dest, mode_override, tls)?;
+    let scaffold = yaml_scaffold::scaffold_schema(
+        &infos,
+        st,
+        provenance,
+        &label,
+        dest,
+        mode_override,
+        posture,
+    )?;
     let snaps = infos
         .iter()
         .map(|i| snapshot_of(i, mode_override, st))
@@ -1538,7 +1555,7 @@ mod tests {
                 "db",
                 &InitYamlDestination::default(),
                 mode,
-                None,
+                crate::config::dial::DialPosture::Undeclared,
             )
             .unwrap()
             .decisions
@@ -1598,7 +1615,7 @@ mod tests {
             "db",
             &InitYamlDestination::default(),
             mode,
-            None,
+            crate::config::dial::DialPosture::Undeclared,
         )
         .unwrap()
     }
@@ -1711,7 +1728,7 @@ mod tests {
                 "db",
                 &InitYamlDestination::default(),
                 Some(mode),
-                None,
+                crate::config::dial::DialPosture::Undeclared,
             )
             .unwrap()
             .decisions
@@ -1871,6 +1888,20 @@ mod tests {
             !no_load.contains("rivet load"),
             "no load block, no load step:\n{no_load}"
         );
+    }
+
+    /// A config runs as written unless a cursor is still to be chosen; the discovery artifact is no config.
+    #[test]
+    fn only_a_config_with_no_choice_left_runs_as_written() {
+        let open = ScaffoldDecisions {
+            needs_cursor: vec!["orders".into()],
+            ..Default::default()
+        };
+        let settled = ScaffoldDecisions::default();
+        let asked = |format, decisions| crate::init::runs_as_written(format, decisions);
+        assert!(asked(crate::init::InitFormat::Yaml, &settled));
+        assert!(!asked(crate::init::InitFormat::Yaml, &open));
+        assert!(!asked(crate::init::InitFormat::DiscoveryJson, &settled));
     }
 
     #[test]
@@ -2704,7 +2735,7 @@ mod tests {
             &crate::init::SourceProvenance::Inline,
             &InitYamlDestination::default(),
             mode,
-            None,
+            crate::config::dial::DialPosture::Undeclared,
         )
         .unwrap()
     }
