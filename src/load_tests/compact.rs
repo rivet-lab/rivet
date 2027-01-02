@@ -160,7 +160,8 @@ mod base_rows_tests {
     #[test]
     fn the_base_rows_after_a_merge_are_the_loaders_count() {
         let loader = crate::load_tests::fake_loader_holding("orders", 7);
-        assert_eq!(compact::base_rows_after(&loader, "orders"), Some(7));
+        let held = compact::base_rows_after(&loader, "orders").unwrap();
+        assert_eq!((held.rows, held.made), (7, None));
     }
 }
 

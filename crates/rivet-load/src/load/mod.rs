@@ -1,18 +1,22 @@
 //! Warehouse load layer — the `TargetLoader` seam, its per-warehouse adapters, and the warehouse-neutral load driver.
 
 pub use crate::destination::gcs::{GcsStore, Seen, StoreWriter};
-use crate::types::target::{TargetColumnSpec, TargetStatus, TargetType};
-use anyhow::Result;
+pub use crate::state::HeldRows;
+use crate::types::target::{TargetColumnSpec, TargetStatus};
+use anyhow::{OrCode as _, Result};
 use std::sync::Arc;
 
 pub(crate) mod cdc;
 pub(crate) mod compact;
+pub(crate) mod held_types;
 pub(crate) mod key_change;
-pub(crate) mod last_row;
 pub(crate) mod ledger;
+pub(crate) mod lost_column;
 pub(crate) mod merge;
 pub(crate) mod missing_tables;
 pub(crate) mod move_target;
+pub(crate) mod older_copy;
+pub(crate) mod one_column;
 pub(crate) mod orchestrate;
 pub(crate) mod part_lists;
 pub(crate) mod part_pos;
@@ -188,17 +192,20 @@ pub trait TargetLoader {
     /// `(columns in table, how many of them are among names)`, compared case-insensitively.
     fn column_overlap(&self, table: &str, names: &[&str]) -> Result<(u64, u64)>;
 
+    /// The columns of the tables among `names`, each with its type, where [`target::Warehouse::type_clash`] tells that type from another; views and absent names are left out, and a target whose types never clash answers none.
+    fn held_types(&self, names: &[String]) -> Result<Vec<HeldType>>;
+
+    /// The names of the columns of `table`; none when it is absent or no table.
+    fn column_names(&self, table: &str) -> Result<Vec<String>>;
+
+    /// Whether the warehouse takes both for one column.
+    fn same_column(&self, a: &str, b: &str) -> bool;
+
     /// Row count of `table`.
     fn row_count(&self, table: &str) -> Result<u64>;
 
-    /// How many rows of `table` hold `row`, whose column lands as `ty`; `None` when nothing touched the table after `loaded_at` (RFC 3339), or this target is not asked.
-    fn rows_at(
-        &self,
-        table: &str,
-        row: &last_row::LastRow,
-        ty: &TargetType,
-        loaded_at: &str,
-    ) -> Result<Option<u64>>;
+    /// Row count of `table`, and what tells it from another one where the warehouse removes rows by itself (an expiry, a merge of row versions); one question, as [`TargetLoader::row_count`].
+    fn held_rows(&self, table: &str) -> Result<HeldRows>;
 
     /// Rename `table` to `<table>__changes` and add `__op` / `__pos` / `__seq` (NULL on every existing row), keeping its rows, partitioning and clustering.
     fn adopt_as_changelog(&self, table: &str) -> Result<()>;
@@ -220,6 +227,14 @@ pub trait TargetLoader {
 
     /// The target's own merge of changes into `<table>`, when it keeps no change log.
     fn merges(&self) -> Option<&dyn merge::MergeControl>;
+}
+
+/// One column of a loaded table and its type in the warehouse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldType {
+    pub table: String,
+    pub column: String,
+    pub held: crate::types::target::TargetType,
 }
 
 /// Build the current-state view `<table>` over `<table>__changes` on `loader`.
@@ -1169,6 +1184,23 @@ pub fn adopt_full_load_table(a: &Append<'_>, rebuild: bool) -> Result<Option<u64
     Ok(Some(rows))
 }
 
+/// How many of `specs` the table lacks though the runs tell what its rows hold there: the append adds each with that value.
+fn told_of_the_older_rows(
+    loader: &dyn TargetLoader,
+    table: &str,
+    specs: &[TargetColumnSpec],
+) -> Result<u64> {
+    let told: Vec<&TargetColumnSpec> = specs.iter().filter(|s| s.fill.is_some()).collect();
+    if told.is_empty() {
+        return Ok(0);
+    }
+    let held = loader.column_names(table)?;
+    let lacks =
+        |s: &&&TargetColumnSpec| !held.iter().any(|h| loader.same_column(h, &s.column_name));
+    u64::try_from(told.iter().filter(lacks).count())
+        .or_code(&crate::error::codes::INTERNAL_LOAD_INVARIANT)
+}
+
 /// Whether `<table>` is a whole-table load this append may turn into its change log.
 pub fn adoptable(
     loader: &dyn TargetLoader,
@@ -1207,7 +1239,8 @@ pub fn adoptable(
         .filter(|c| !cdc::is_meta_column(c))
         .collect();
     let (total, matched) = loader.column_overlap(table, &names)?;
-    if total != matched || !u64::try_from(names.len()).is_ok_and(|n| matched == n) {
+    let told = told_of_the_older_rows(loader, table, specs)?;
+    if total != matched || u64::try_from(names.len()).ok() != matched.checked_add(told) {
         crate::rivet_bail!(
             crate::error::codes::LOAD_ADOPTION_COLUMN_MISMATCH,
             "cannot turn `{}` (a table from an earlier full load) into the change-log \

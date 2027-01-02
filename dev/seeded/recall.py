@@ -1308,12 +1308,15 @@ def selector_self_test() -> None:
             engines.update(kw.pop("engines", {}))
             return {"seeds": [{"name": "s", "scope": "source", "switch": "sw", **kw, "engines": engines}]}
 
-        rows = {r.engine: r for r in parse_manifest(seed(cells=[{**sel, "engines": ["postgres", "mongo"]}],
-                                                         engines={"postgres": {}, "mongo": {}}), root=root)}
+        def open_to(*engines: str, **row) -> dict:
+            """`engines` with the same row each, which overrides their N/A."""
+            return dict.fromkeys(engines, row)
+
+        rows = {r.engine: r for r in parse_manifest(seed(cells=[{**sel, "engines": ["postgres", "mongo"]}], engines=open_to("postgres", "mongo")), root=root)}
         assert rows["postgres"].cells == ("scn::first::postgres",) and rows["mongo"].cells == ("scn::first::mongo",), rows
-        every = parse_manifest(seed(cells=[{**sel, "engines": "all"}], engines={e: {} for e in ("postgres", "mongo")}), root=root)
+        every = parse_manifest(seed(cells=[{**sel, "engines": "all"}], engines=open_to("postgres", "mongo")), root=root)
         assert {r.engine: r.cells for r in every if r.cells} == {"postgres": ("scn::first::postgres",), "mongo": ("scn::first::mongo",)}
-        own = parse_manifest(seed(engines={"postgres": {"cells": ["t1", sel, {**sel, "boundary": "second"}]}}), root=root)
+        own = parse_manifest(seed(engines=open_to("postgres", cells=["t1", sel, {**sel, "boundary": "second"}])), root=root)
         assert own[0].cells == ("t1", "scn::first::postgres", "scn::second::postgres"), "a selector in an engine's own list is for that engine"
 
         def refused(label: str, doc: dict, want: str) -> None:
@@ -1325,12 +1328,12 @@ def selector_self_test() -> None:
             else:
                 raise AssertionError(f"{label} was accepted")
 
-        refused("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines={"postgres": {}}), "no seed-level selector names this engine")
-        refused("a crash point the table lacks", seed(cells=[{**sel, "boundary": "third"}], engines={"postgres": {}}), "has no `third` crash point")
-        refused("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines={"mysql": {}}), "generates no cell for engine 'mysql'")
-        refused("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines={"postgres": {}}), "no tests/live/nope.rs")
-        refused("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines={"postgres": {}}), "`scenario:`, `boundary:`")
-        refused("an engine outside the scope", seed(cells=[{**sel, "engines": ["oracel"]}], engines={"postgres": {}}), "outside the scope")
+        refused("an engine no selector names", seed(cells=[{**sel, "engines": ["mongo"]}], engines=open_to("postgres")), "no seed-level selector names this engine")
+        refused("a crash point the table lacks", seed(cells=[{**sel, "boundary": "third"}], engines=open_to("postgres")), "has no `third` crash point")
+        refused("an engine the macro lacks", seed(cells=[{**sel, "engines": ["mysql"]}], engines=open_to("mysql")), "generates no cell for engine 'mysql'")
+        refused("a scenario with no file", seed(cells=[{**sel, "scenario": "nope"}], engines=open_to("postgres")), "no tests/live/nope.rs")
+        refused("a selector that is not whole", seed(cells=[{"scenario": "scn"}], engines=open_to("postgres")), "`scenario:`, `boundary:`")
+        refused("an engine outside the scope", seed(cells=[{**sel, "engines": ["oracel"]}], engines=open_to("postgres")), "outside the scope")
         row = Row("s", "postgres", None, ("scn::first::postgres",), switch="sw")
         assert unknown_cells([row], root) == []
         (root / "tests" / "live" / "scn.rs").write_text(macro.replace("cells! {", "other! {"))
@@ -1382,21 +1385,21 @@ def self_test() -> int:
         pd = Path(d)
         WHY = "the code path does not exist on this engine"
         (pd / "p.patch").write_text("--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1 +1 @@\n-a\n+b\n")
+        first, second, *_, last = SCOPES["source"]
         eng = {**{e: {"na": WHY} for e in SCOPES["source"]},
-               "postgres": {"patch": "p.patch", "cells": ["t1", "lib:u1"]}, "mysql": {"patch": "p.patch", "cells": []}}
+               first: {"patch": "p.patch", "cells": ["t1", "lib:u1"]}, second: {"patch": "p.patch", "cells": []}}
         rows = parse_manifest({"seeds": [{"name": "s", "scope": "source", "engines": eng}]}, pd)
         assert {r.engine: (r.cells, r.na) for r in rows} == {
-            **{e: ((), WHY) for e in SCOPES["source"]}, "postgres": (("t1", "lib:u1"), None), "mysql": ((), None)}, rows
+            **{e: ((), WHY) for e in SCOPES["source"]}, first: (("t1", "lib:u1"), None), second: ((), None)}, rows
         bad = [
             ({"seeds": []}, "no seeds"),
             ({"seeds": [{"name": "s", "scope": "nope", "engines": eng}]}, "scope"),
-            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mysql": None}}]}, "needs a patch"),
-            ({"seeds": [{"name": "s", "scope": "source", "engines": {k: v for k, v in eng.items() if k != "mongo"}}]},
-             "missing ['mongo']"),
-            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mongo": {"na": ""}}}]}, "takes a reason"),
-            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mongo": {"na": "n/a"}}}]}, "takes a reason"),
-            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, "mongo": {"patch": "gone.patch",
-                                                                                      "cells": []}}}]}, "does not exist"),
+            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, second: None}}]}, "needs a patch"),
+            ({"seeds": [{"name": "s", "scope": "source", "engines": {k: v for k, v in eng.items() if k != last}}]},
+             f"missing ['{last}']"),
+            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, last: {"na": ""}}}]}, "takes a reason"),
+            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, last: {"na": "n/a"}}}]}, "takes a reason"),
+            ({"seeds": [{"name": "s", "scope": "source", "engines": {**eng, last: {"patch": "gone.patch", "cells": []}}}]}, "does not exist"),
             ({"seeds": [{"name": "s", "scope": "source", "engines": eng}] * 2}, "duplicate"),
             ({"seeds": [{"name": "s", "scope": "state", "engines": eng}]}, "outside the scope"),
         ]
@@ -1408,12 +1411,12 @@ def self_test() -> int:
             else:
                 raise AssertionError(f"accepted a manifest that should fail with {want!r}")
         wh = {"seeds": [{"name": "w", "scope": "target", "patch": "p.patch", "engines": {
-            "bigquery": {"na": WHY}, "snowflake": {"cells": ["t1"]}, "clickhouse": {"na": WHY}, "iceberg": {"na": WHY}}},
+            t: {"cells": ["t1"]} if i == 1 else {"na": WHY} for i, t in enumerate(SCOPES["target"])}},
             {"name": "d", "scope": "destination", "patch": "p.patch", "engines": {
                 "local": {"na": WHY}, "s3": {"cells": ["t2"]}, "gcs": {"na": WHY}, "azure": {"na": WHY}, "stdout": {"na": WHY},
                 "lib": {"cells": ["lib:u1"]}}}]}
-        assert [r.engine for r in parse_manifest(wh, pd) if r.cells] == ["snowflake", "s3", "lib"]
-        for scope, drop in (("target", "clickhouse"), ("destination", "stdout")):
+        assert [r.engine for r in parse_manifest(wh, pd) if r.cells] == [SCOPES["target"][1], "s3", "lib"]
+        for scope, drop in (("target", SCOPES["target"][-1]), ("destination", "stdout")):
             short = {"seeds": [{**wh["seeds"][0 if scope == "target" else 1],
                                 "engines": {k: v for k, v in wh["seeds"][0 if scope == "target" else 1]["engines"].items()
                                             if k != drop}}]}
@@ -1604,12 +1607,12 @@ def self_test() -> int:
         "a valid N/A row is held by its own reason, not by a hand-summed ceiling"
     with tempfile.TemporaryDirectory() as d:
         pd = Path(d)
-        base = {e: {"na": why} for e in SCOPES["source"]}
+        base, last = {e: {"na": why} for e in SCOPES["source"]}, SCOPES["source"][-1]
         for label, engines, want in (
-                ("an empty reason", {**base, "mongo": {"na": ""}}, "takes a reason"),
-                ("a blank reason", {**base, "mongo": {"na": " " * 40}}, "takes a reason"),
-                ("a missing reason", {**base, "mongo": {"na": None}}, "takes a reason"),
-                ("a reason with a cell beside it", {**base, "mongo": {"na": why, "cells": ["t1"]}}, "takes a reason"),
+                ("an empty reason", {**base, last: {"na": ""}}, "takes a reason"),
+                ("a blank reason", {**base, last: {"na": " " * 40}}, "takes a reason"),
+                ("a missing reason", {**base, last: {"na": None}}, "takes a reason"),
+                ("a reason with a cell beside it", {**base, last: {"na": why, "cells": ["t1"]}}, "takes a reason"),
                 ("an engine the scope does not name", {**base, "oracel": {"na": why}}, "outside the scope ['oracel']")):
             try:
                 parse_manifest({"seeds": [{"name": "s", "scope": "source", "engines": engines}]}, pd)

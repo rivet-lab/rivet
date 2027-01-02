@@ -626,34 +626,22 @@ fn an_older_copy_put_back_is_warned_of(served: Option<Served>) {
     s.two_rounds_loaded();
     let db = s.w.database().to_string();
     let log = format!("{db}.{}__changes", s.landed());
-    let older = s.served_by(&db).join("','");
-    s.export_a_round();
-    quiet(&s.w.load(s.export_rig()), "the third round");
+    let copy = format!("{db}.copied");
+    clickhouse_run_sql_json(&format!("CREATE TABLE {copy} AS {log}"));
+    clickhouse_run_sql_json(&format!("INSERT INTO {copy} SELECT * FROM {log}"));
     clickhouse_run_sql_json(&format!("OPTIMIZE TABLE {log} FINAL"));
-    quiet(&s.w.load(s.export_rig()), "nothing new, merged by hand");
+    s.export_a_round();
+    quiet(&s.w.load(s.export_rig()), "a round after a merge by hand");
 
-    clickhouse_run_sql_json(&format!(
-        "ALTER TABLE {log} DELETE WHERE toString({}) NOT IN ('{older}') SETTINGS mutations_sync = 2",
-        s.key_column()
-    ));
+    clickhouse_run_sql_json(&format!("DROP TABLE {log} SYNC"));
+    clickhouse_run_sql_json(&format!("RENAME TABLE {copy} TO {log}"));
     s.delete_the_last_round();
-    if !matches!(s.feed, Feed::Stream(_)) {
-        for _ in 0..2 {
-            let said = s.w.load(s.export_rig());
-            assert!(said.contains(code), "nothing new to load:\n{said}");
-        }
-        let ttl = format!(
-            "toDate(length(assumeNotNull(toString({})))) + INTERVAL 99 YEAR",
-            s.key_column()
-        );
-        clickhouse_run_sql_json(&format!("ALTER TABLE {log} MODIFY TTL {ttl}"));
-        quiet(&s.w.load(s.export_rig()), "a table whose rows expire");
-        clickhouse_run_sql_json(&format!("ALTER TABLE {log} REMOVE TTL"));
-    }
     let third = s.last - ROUND + 1..=s.last;
     s.export_a_round();
     let said = s.w.load(s.export_rig());
-    assert!(said.contains(code), "a new round:\n{said}");
+    assert!(said.contains(code), "a round over the older copy:\n{said}");
+    s.export_a_round();
+    quiet(&s.w.load(s.export_rig()), "the round after the warning");
 
     match &mut s.feed {
         Feed::Batch(e, _) => e.insert(&s.table, third, 10, Some(1)),
@@ -799,7 +787,7 @@ fn a_hand_widened_load_key_stops_a_stream_load(kind: SourceType) {
     assert_eq!(s.served_by(&db), s.source_keys(), "the round after it");
 }
 
-/// The PRIMARY KEY of the source table changes after an UPDATE, first between runs that wait for one load, then after a load: refused with the warehouse as it was, until the tables are dropped and a new baseline is loaded, and the source is served then and after the next round. SQL Server and MongoDB let no captured table change its key. The oracle folds the files by the column both keys hold, because an event written before the change does not follow the new key, and grades each load by the key the source declares. Fix cell of #2106 (mysql, oracle, postgres).
+/// The PRIMARY KEY of the source table changes after an UPDATE, first between runs that wait for one load, then after a load: refused with the warehouse as it was, until the tables are dropped and a new baseline is loaded, and the source is served then and after the next round. SQL Server and MongoDB let no captured table change its key. The oracle folds the files by the column both keys hold, because an event written before the change does not follow the new key, and grades each load by the key the source declares. Fix cell of #2106 (mysql, oracle, postgres). Fix cell of #2173.
 fn a_changed_source_key_stops_a_stream_load(kind: SourceType) {
     a_hand_widened_load_key_stops_a_stream_load(kind);
     let Some(mut s) = Served::stream_export::<()>(kind) else {

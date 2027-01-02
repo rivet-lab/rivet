@@ -5,6 +5,7 @@ use crate::error::Result;
 use crate::load;
 use crate::load::key_change::refuse_merge_by_another_key;
 use crate::load::ledger::{ledger_load_id, ledger_status, ownership_of, target_of};
+use crate::load::lost_column::refuse_lost_columns;
 use crate::load::orchestrate::{
     Ledger, TableLease, already_loaded, command_result, failures_of, journal_at, journals_of,
     lease_still_held, needs_source_engine, open_state, require_pk, resolve_run_id, staged_runs,
@@ -12,12 +13,13 @@ use crate::load::orchestrate::{
 };
 use crate::load::pin::pin_plan_to_its_run;
 use crate::load::reconcile::resolve_parts;
+use crate::load::renamed::Renames;
 use crate::load::result::{TableDone, Work};
 use crate::load::staging::{cleanup_target, retire_manifests};
 use crate::load::{ObjectKind, Ownership};
 use crate::manifest::ManifestStatus;
 use crate::scalar::to_i64;
-use crate::state::{LoadRecord, StateStore, TargetTable};
+use crate::state::{HeldRows, LoadRecord, StateStore, TargetTable};
 use anyhow::Context as _;
 
 /// `rivet compact` arguments.
@@ -278,8 +280,8 @@ impl TableCompactions<'_> {
             let done = self.rewrite(&pinned, table, (state, &target), &lease);
             let load_id = ledger_load_id(self.run_id, "compact", &plan.table);
             let recorded = done.as_ref().map(|d| d.rows).map_err(ledger_status);
-            record_compaction(state, load_id, &pinned, target, recorded);
-            let rows = base_rows_after(loader.as_ref(), &pinned.table);
+            record_compaction(state, load_id, (&pinned, target), recorded, None);
+            let rows = base_rows_after(loader.as_ref(), &pinned.table).map(|held| held.rows);
             return Ok(TableDone::Work(Work::compacted(
                 done?.rows, None, false, rows,
             )));
@@ -287,6 +289,10 @@ impl TableCompactions<'_> {
         let pk = require_pk(&pinned, pinned.mode.ledger_str())?;
         let report = match compact_preflight(loader.as_ref(), &pinned.table, state)
             .and_then(|()| refuse_merge_by_another_key(&pinned, state, &target))
+            .and_then(|()| {
+                let warehouse = (loader.as_ref(), &target);
+                refuse_lost_columns(&pinned, state, warehouse, (&[], &Renames::default()))
+            })
             .and_then(|()| load::before_write(compact_order_of(&pinned, self.engine)))
             .and_then(|order| {
                 lease_still_held(lease.is_held(), &target.table, false).map(|()| order)
@@ -309,7 +315,11 @@ impl TableCompactions<'_> {
             .as_ref()
             .map(|r| r.changes_rows)
             .map_err(ledger_status);
-        record_compaction(state, load_id, &pinned, target, rows);
+        let held = report.as_ref().ok().and_then(|merged| {
+            (merged.had_buffer).then(|| base_rows_after(loader.as_ref(), &pinned.table))?
+        });
+        let base_rows = held.as_ref().map(|held| held.rows);
+        record_compaction(state, load_id, (&pinned, target), rows, held);
         let report = report?;
         if report.had_buffer {
             self.report.say(&format!(
@@ -320,7 +330,7 @@ impl TableCompactions<'_> {
                 report.changes_rows,
                 journal.dml(),
                 pinned.deleted_flag,
-                base_rows_after(loader.as_ref(), &pinned.table),
+                base_rows,
             )))
         } else {
             self.report.say(&format!(
@@ -383,15 +393,16 @@ fn by_load(
     })
 }
 
-/// Write one compaction's row to the load ledger, with the rows it moved or the status it failed with.
+/// Write one compaction's row to the load ledger, with the rows it moved or the status it failed with, and what the base `held` after it.
 fn record_compaction(
     s: &crate::state::StateStore,
     load_id: String,
-    pinned: &load::plan::LoadPlan,
-    target: TargetTable,
+    (pinned, target): (&load::plan::LoadPlan, TargetTable),
     rows: std::result::Result<u64, &str>,
+    held: Option<HeldRows>,
 ) {
     let rec = LoadRecord {
+        held,
         load_id,
         export_name: pinned.table.clone(),
         target,
@@ -474,9 +485,9 @@ fn tables_outcome(failures: Vec<anyhow::Error>, attempted: usize) -> Result<()> 
 }
 
 /// The base's row count after its merge, from the warehouse's table metadata (BigQuery `tables.get`, no job).
-pub fn base_rows_after(loader: &dyn load::TargetLoader, table: &str) -> Option<u64> {
+pub fn base_rows_after(loader: &dyn load::TargetLoader, table: &str) -> Option<HeldRows> {
     loader
-        .row_count(table)
+        .held_rows(table)
         .inspect_err(|e| {
             eprintln!(
                 "  note: `{}` merged, but its row count could not be read: {e:#}",
@@ -543,13 +554,16 @@ mod document_tests {
         compact::record_compaction(
             &state,
             "c1".into(),
-            &crate::load::plan::test_plan(
-                LoadMode::Cdc,
-                "gs://b/p/",
-                std::sync::Arc::new(crate::load::target::NoTargets),
+            (
+                &crate::load::plan::test_plan(
+                    LoadMode::Cdc,
+                    "gs://b/p/",
+                    std::sync::Arc::new(crate::load::target::NoTargets),
+                ),
+                orders.clone(),
             ),
-            orders.clone(),
             Err("failed"),
+            None,
         );
         let rows = state.loads().recent_loads_of(&orders, 5).unwrap();
         assert_eq!(rows.len(), 1);
@@ -759,7 +773,7 @@ mod rewrite_tests {
         let targets = std::sync::Arc::new(crate::load::target::NoTargets);
         let plan = test_plan(LoadMode::Incremental, "gs://b/p/", targets);
         let target = TargetTable::new("", format!("file://{}", dir.display()));
-        record_compaction(state, "l".into(), &plan, target.clone(), Ok(1));
+        record_compaction(state, "l".into(), (&plan, target.clone()), Ok(1), None);
         let mut row = state.loads().recent_loads_of(&target, 1).unwrap().remove(0);
         row.mode = "incremental".into();
         row.source_run_ids = ids.iter().map(|id| (*id).to_string()).collect();

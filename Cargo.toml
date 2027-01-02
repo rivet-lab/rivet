@@ -68,7 +68,6 @@ clap_complete = "4"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-tempfile = "3"
 tikv-jemallocator = { version = "0.7", optional = true }
 bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
@@ -206,6 +205,7 @@ bson = ["mongodb"]
 rivet-oracledb = ["rivet-cli", "rivet-cli-source-oracle"]
 
 [dev-dependencies]
+tempfile = "3"
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 uuid = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
@@ -262,7 +262,7 @@ rustix = { version = "1.1", default-features = false, features = ["std", "proces
 [patch.crates-io]
 mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "8e24e41d2faa73eff8e2e48ad8595d777cf269ff" }
 mysql = { git = "https://github.com/rivet-lab/rust-mysql-simple", rev = "fa791fe955a645cf111257aa7eca07ceadea6efe" }
-tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "bc05293d3415c781ddec2a178e62c86f0f5ed722" }
+tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "71de9823add2b25eee08f0665702c63a90d81b12" }
 opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
 
 [[bench]]

@@ -2,11 +2,10 @@
 
 use crate::bq_rest::BigQueryApi;
 use crate::config::capability::EngineCapabilities as _;
-use crate::load::TargetLoader;
-use crate::load::last_row::{LastRow, rows_at_sql};
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::load::renamed::{HeldColumn, RenameControl};
-use crate::load::target::Warehouse as _;
+use crate::load::target::{TypeClash, Warehouse as _};
+use crate::load::{HeldRows, TargetLoader};
 use crate::scalar::to_usize;
 use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};
@@ -33,8 +32,8 @@ use row_policies::{any_policy, build_hold_sql};
 use shape::{
     TableProps, TableShape, changelog_options_sql, changelog_partition, check_cluster_columns,
     classify_drift, clustering_patch, creation_options, keeps_own_clustering, options_drift,
-    parse_columns, parse_table_props, parse_table_shape, rebuild_policy_refusal, shape_conflict,
-    staging_options, table_clustering, table_props_options, unwanted_expiry,
+    parse_columns, parse_held_types, parse_table_props, parse_table_shape, rebuild_policy_refusal,
+    shape_conflict, staging_options, table_clustering, table_props_options, unwanted_expiry,
 };
 
 /// Maximum clustering columns BigQuery allows.
@@ -288,11 +287,6 @@ fn probe_answer(row: &[Option<String>]) -> compaction::CompactProbe {
     }
 }
 
-/// Whether `at`, in milliseconds since 1970, comes after the RFC 3339 time `then`; also when `then` cannot be read.
-fn is_later(at: i64, then: &str) -> bool {
-    chrono::DateTime::parse_from_rfc3339(then).map_or(true, |then| at > then.timestamp_millis())
-}
-
 impl TargetLoader for BigQueryLoader {
     fn changes_has_prior_changes(&self, table: &str) -> Result<bool> {
         let fqtn = self.fqtn(&format!("{table}__changes"));
@@ -333,34 +327,36 @@ impl TargetLoader for BigQueryLoader {
         ))
     }
 
-    fn row_count(&self, table: &str) -> Result<u64> {
-        self.count_rows(table)
+    fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        let mut held = Vec::new();
+        for name in names {
+            let meta = self.api()?.table_metadata(&self.dataset, name)?;
+            held.extend(meta.iter().flat_map(|m| parse_held_types(name, m)));
+        }
+        Ok(held)
     }
 
-    fn rows_at(
-        &self,
-        table: &str,
-        row: &LastRow,
-        ty: &TargetType,
-        loaded_at: &str,
-    ) -> Result<Option<u64>> {
-        let api = self.api()?;
-        let meta = api.table_metadata(&self.dataset, table)?;
-        let modified = meta.as_ref().and_then(crate::bq_rest::modified_at);
-        if modified.is_some_and(|at| !is_later(at, loaded_at))
-            || meta.as_ref().is_some_and(crate::bq_rest::expires)
-        {
-            return Ok(None);
-        }
-        let text = ddl::sql_string(&row.value);
-        rows_at_sql(
-            self.warehouse(),
-            &self.fqtn(table),
-            &row.column,
-            (&text, ty),
-        )
-        .map(|sql| api.run_query_scalar(&sql, &self.labels("load", table)))
-        .transpose()
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        let held = self.held_columns(table)?;
+        Ok(held.into_iter().map(|c| c.name).collect())
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
+    }
+
+    fn held_rows(&self, table: &str) -> Result<HeldRows> {
+        let meta = self.api()?.table_metadata(&self.dataset, table)?;
+        let rows = match &meta {
+            Some(meta) => crate::bq_rest::num_rows(meta)?,
+            None => self.count_rows(table)?,
+        };
+        let made = meta.as_ref().and_then(crate::bq_rest::made_with_expiry);
+        Ok(HeldRows { rows, made })
+    }
+
+    fn row_count(&self, table: &str) -> Result<u64> {
+        self.count_rows(table)
     }
 
     fn check_adoption(
@@ -789,10 +785,6 @@ impl RenameControl for BigQueryLoader {
             None => Ok(()),
         }
     }
-
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a.eq_ignore_ascii_case(b)
-    }
 }
 
 impl crate::load::ShapeControl for BigQueryLoader {
@@ -1214,6 +1206,22 @@ impl crate::load::target::Warehouse for BigQuery {
 
     fn table_identity(&self, table: &str) -> String {
         table.to_string()
+    }
+
+    fn type_clash(&self, writes: &TargetType, held: &TargetType) -> Option<TypeClash> {
+        let (TargetType::BigQuery(writes), TargetType::BigQuery(held)) = (writes, held) else {
+            return None;
+        };
+        match (writes, held) {
+            (BqType::String, BqType::Json) => Some(TypeClash::TextIntoJson),
+            (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
+            (BqType::Array(writes), BqType::Array(held)) => match (&**writes, &**held) {
+                (BqType::String, BqType::Json) => Some(TypeClash::TextsIntoJsonList),
+                (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {

@@ -946,6 +946,7 @@ fn grade(
         let fresh = spec(r, src, &source);
         grade["state"] = fresh["state"].clone();
         grade["lease_key"] = fresh["lease_key"].clone();
+        grade["at_least_once"] = json!(true);
         exits = exits.split_off(exits.len().max(1) - 1);
     }
     grade["before"] = before;

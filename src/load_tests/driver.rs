@@ -4,10 +4,9 @@
 use crate::bq_rest::stand::StandApi as _;
 use crate::destination::gcs::GcsStore;
 use crate::error::Refused;
-use crate::types::target::{TargetColumnSpec, TargetStatus, TargetType};
+use crate::types::target::{TargetColumnSpec, TargetStatus};
 use crate::{bigquery, snowflake};
 use anyhow::Result;
-use rivet_load::facade::load::last_row::LastRow;
 use rivet_load::facade::load::*;
 use std::sync::Arc;
 
@@ -204,9 +203,6 @@ impl renamed::RenameControl for FakeLoader {
         self.wrote(format!("rename {table} {from} {to}"));
         Ok(())
     }
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a == b
-    }
 }
 
 /// What the fake warehouse holds.
@@ -220,16 +216,20 @@ pub(crate) struct Held {
     prior_changes: bool,
     /// Whether a table that takes merges says rivet made it; no such table when unset.
     says_rivets: Option<bool>,
-    /// What `rows_at` answers for `<table> <column>=<value>`, one row where it is not named.
-    pub(crate) rows_at: RefCell<std::collections::HashMap<String, Option<u64>>>,
-    /// Make `rows_at` fail with this text.
-    pub(crate) rows_at_error: Option<String>,
+    /// What `held_rows` names every table by.
+    made: Option<String>,
+    /// The typed columns of its tables.
+    pub(crate) types: Vec<crate::load::HeldType>,
+    /// Whether the target takes two column names that differ only in letter case for one.
+    folds_names: bool,
+    /// Whether the target renames no column, whatever it holds.
+    renames_nothing: bool,
 }
 
 /// What the load asked of the fake.
 #[derive(Default)]
 struct Seen {
-    rows_at_asked: Journal,
+    counted: Journal,
     materialized: RefCell<Vec<String>>,
     appended: RefCell<Vec<String>>,
     over_held: RefCell<Vec<Option<i64>>>,
@@ -272,6 +272,18 @@ impl FakeLoader {
         self
     }
 
+    /// A loader of a target that renames no column.
+    pub(crate) fn that_renames_nothing(mut self) -> Self {
+        self.held.renames_nothing = true;
+        self
+    }
+
+    /// A loader of a target that does not tell column names apart by letter case.
+    pub(crate) fn that_folds_column_names(mut self) -> Self {
+        self.held.folds_names = true;
+        self
+    }
+
     /// A loader whose metadata probe will not ANSWER — a 503, a quota error, an expired credential.
     pub(crate) fn with_kind(self, table: &str, kind: ObjectKind) -> Self {
         self.held.kinds.borrow_mut().insert(table.into(), kind);
@@ -303,10 +315,15 @@ impl FakeLoader {
         self
     }
 
-    /// Answer `asked`, `<table> <column>=<value>`, with `rows`.
-    pub(crate) fn with_rows_at(self, asked: &str, rows: Option<u64>) -> Self {
-        self.held.rows_at.borrow_mut().insert(asked.into(), rows);
+    /// Name every table by `made`, as where the warehouse removes rows by itself.
+    pub(crate) fn made(mut self, made: Option<&str>) -> Self {
+        self.held.made = made.map(str::to_string);
         self
+    }
+
+    /// The shared record of every table whose rows a load asked for.
+    pub(crate) fn counted(&self) -> Journal {
+        self.seen.counted.clone()
     }
 
     /// Speak `warehouse`'s dialect.
@@ -336,11 +353,6 @@ impl FakeLoader {
     /// The shared record of every call that changed the warehouse.
     pub(crate) fn writes(&self) -> Journal {
         self.seen.writes.clone()
-    }
-
-    /// The shared record of every row the warehouse was asked for.
-    pub(crate) fn rows_asked(&self) -> Journal {
-        self.seen.rows_at_asked.clone()
     }
 
     fn wrote(&self, what: String) {
@@ -395,7 +407,7 @@ impl TargetLoader for FakeLoader {
     }
 
     fn renames(&self) -> Option<&dyn renamed::RenameControl> {
-        if self.columns.is_empty() {
+        if self.columns.is_empty() || self.held.renames_nothing {
             None
         } else {
             Some(self)
@@ -432,22 +444,27 @@ impl TargetLoader for FakeLoader {
         let n = u64::try_from(names.len()).unwrap();
         Ok(self.held.overlap.unwrap_or((n, n)))
     }
+    fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        let of_named = |held: &&crate::load::HeldType| names.contains(&held.table);
+        Ok(self.held.types.iter().filter(of_named).cloned().collect())
+    }
+
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        let held = self.columns.get(table).into_iter().flatten();
+        Ok(held.map(|c| c.name.clone()).collect())
+    }
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a == b || (self.held.folds_names && a.eq_ignore_ascii_case(b))
+    }
+    fn held_rows(&self, table: &str) -> Result<HeldRows> {
+        self.seen.counted.borrow_mut().push(table.to_string());
+        Ok(HeldRows {
+            rows: self.row_count(table)?,
+            made: self.held.made.clone(),
+        })
+    }
     fn row_count(&self, table: &str) -> Result<u64> {
         Ok(self.held.counts.borrow().get(table).copied().unwrap_or(0))
-    }
-    fn rows_at(&self, table: &str, row: &LastRow, _: &TargetType, _: &str) -> Result<Option<u64>> {
-        if let Some(e) = &self.held.rows_at_error {
-            test_bail!("{e}");
-        }
-        let asked = format!("{table} {}={}", row.column, row.value);
-        self.seen.rows_at_asked.borrow_mut().push(asked.clone());
-        Ok(self
-            .held
-            .rows_at
-            .borrow()
-            .get(&asked)
-            .copied()
-            .unwrap_or(Some(1)))
     }
     fn check_adoption(
         &self,
@@ -1059,6 +1076,36 @@ fn an_adopted_table_is_compared_by_the_exports_columns_without_the_meta_ones() {
     assert_eq!(*f.seen.overlap_asked.borrow(), ["id"]);
 }
 
+/// A column the table to adopt lacks is let through only when the runs tell its older value.
+#[test]
+fn an_adopted_table_may_lack_a_column_whose_older_value_is_told() {
+    let column = |name: &str, fill: Option<&str>| TargetColumnSpec {
+        column_name: name.into(),
+        fill: fill.map(|v| crate::types::FillValue::Text(v.into())),
+        ..spec_ok().remove(0)
+    };
+    let held = |name: &str| rivet_load::facade::load::renamed::HeldColumn {
+        name: name.into(),
+        lays_out: false,
+    };
+    let adopts = |specs: &[TargetColumnSpec], overlap: (u64, u64)| {
+        let mut f = full_load_left(5).with_columns("t", vec![held("id"), held("n")]);
+        f.held.overlap = Some(overlap);
+        adoptable(&f, "t", specs, Ownership::Own)
+    };
+    let (id, n) = (column("id", None), column("n", Some("1")));
+    let told = [id.clone(), n.clone(), column("d", Some("7"))];
+    assert!(adopts(&told, (2, 2)).unwrap());
+    for (specs, overlap) in [
+        (&told[..], (3, 2)),
+        (&[id.clone(), n, column("d", None)], (2, 2)),
+        (&[id, column("d", None), column("e", Some("7"))], (2, 1)),
+    ] {
+        let err = adopts(specs, overlap).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH", 5);
+    }
+}
+
 /// A target table name is spliced into DDL: each dotted part must be a plain identifier.
 #[test]
 fn a_target_table_name_that_is_not_a_plain_identifier_is_refused() {
@@ -1227,6 +1274,19 @@ fn a_rename_that_loses_rows_is_reported() {
         fn column_overlap(&self, t: &str, n: &[&str]) -> Result<(u64, u64)> {
             self.0.column_overlap(t, n)
         }
+        fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+            self.0.held_types(names)
+        }
+
+        fn column_names(&self, t: &str) -> Result<Vec<String>> {
+            self.0.column_names(t)
+        }
+        fn same_column(&self, a: &str, b: &str) -> bool {
+            self.0.same_column(a, b)
+        }
+        fn held_rows(&self, t: &str) -> Result<HeldRows> {
+            self.0.held_rows(t)
+        }
         fn row_count(&self, t: &str) -> Result<u64> {
             Ok(self.0.row_count(t)? - u64::from(t.ends_with("__changes")))
         }
@@ -1250,9 +1310,6 @@ fn a_rename_that_loses_rows_is_reported() {
             n: Option<u64>,
         ) -> Result<u64> {
             self.0.materialize(t, s, u, n)
-        }
-        fn rows_at(&self, t: &str, r: &LastRow, ty: &TargetType, at: &str) -> Result<Option<u64>> {
-            self.0.rows_at(t, r, ty, at)
         }
         fn append_changelog(
             &self,
@@ -2250,6 +2307,7 @@ fn a_snowflake_decimal_past_scale_37_is_refused_before_any_write() {
                 rivet_type: &rivet_type,
                 arrow_type: None,
                 fidelity: crate::types::derive_fidelity(&rivet_type),
+                declared_json: false,
             },
         ),
     ];

@@ -1,9 +1,9 @@
-- **`rivet load` said "up to date" over a warehouse table that had been put back from an older copy.** The rows loaded
-  after that copy were missing and nothing told of it. **Now** the load warns with `RIVET_LOAD_TABLE_OLDER`, names the
-  newest row the last load wrote, and says how to deliver the whole table again. The load goes on and its exit does not
-  change. The warning also comes when somebody deleted the newest rows on purpose; then nothing is needed. It repeats
-  until the next load that writes rows. Asked are `incremental`, `keyset_incremental`, MongoDB `resume` and CDC exports
-  with a change log, on ClickHouse, BigQuery and Snowflake; BigQuery is asked only when the table changed after the last
-  load, because the question reads one column. **Not noticed:** a CDC table under `layout: base_buffer`, an Iceberg
-  table, a table whose rows expire (`TTL`, partition expiration), a cursor of type uuid, float or binary, rows missing from the middle of a table, and a table last loaded by an
-  earlier release. The state database moves to v45.
+- **`rivet load` added new rows to a warehouse table that had been put back from an older copy, without a word.** The
+  rows loaded after that copy were missing and no later load brings them. **Now** each load records how many rows it
+  leaves in the table, and the next load that has rows to write warns with `RIVET_LOAD_TABLE_OLDER` when the table holds
+  fewer, and says how to deliver the whole table again. The load goes on and its exit does not change. The load asked for
+  that count before, so it sends no new request and reads no data. Where the warehouse removes rows by itself (the log of
+  a change stream in ClickHouse, a `TTL`, partition expiration in BigQuery), the load compares which table it is instead.
+  The warning also comes when somebody deleted rows on purpose; then nothing is needed. **Not noticed:** a table put back
+  before a load that has nothing to write is told of only by the next load that has; an Iceberg table; a copy that holds
+  as many rows; a table last loaded by an earlier release. The state database moves to v45.

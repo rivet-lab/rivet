@@ -218,11 +218,11 @@ def unit_cases() -> None:
     with contextlib.redirect_stdout(io.StringIO()):
         assert up("no-such-stack") == 2
     entry = {"file": registry.ROOT_COMPOSE, "profile": "", "stacks": ["lean", "full"]}
-    view = {"p": entry, "q": {**entry, "profile": "pool"}, "r": {**entry, "stacks": ["full"], "profile": "replica"}, "s": {**entry, "file": "dev/other.yaml"}, "t": {**entry, "stacks": ["mongo"], "profile": "shard"}}
-    flags = {"lean": {"wait": False}, "full": {"wait": False}, "mongo": {"wait": True}, "bare": {}}
+    view = {"p": entry, "q": {**entry, "profile": "pool"}, "r": {**entry, "stacks": ["full"], "profile": "replica"}, "s": {**entry, "file": "dev/other.yaml"}, "t": {**entry, "stacks": ["shards"], "profile": "shard"}}
+    flags = {"lean": {"wait": False}, "full": {"wait": False}, "shards": {"wait": True}, "bare": {}}
     assert stack_services("lean", view) == {"p": "", "q": "pool"} and compose_args("lean", view, flags) == ["docker", "compose", "--profile", "pool", "up", "-d", "p", "q"]
     assert compose_args("full", view, flags)[:6] == ["docker", "compose", "--profile", "pool", "--profile", "replica"] and compose_args("full", view, flags)[-3:] == ["p", "q", "r"]
-    assert compose_args("mongo", view, flags) == ["docker", "compose", "--profile", "shard", "up", "-d", "--wait", "t"]
+    assert compose_args("shards", view, flags) == ["docker", "compose", "--profile", "shard", "up", "-d", "--wait", "t"]
     try:
         waits("bare", flags)
     except ValueError:

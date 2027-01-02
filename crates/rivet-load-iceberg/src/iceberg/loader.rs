@@ -11,16 +11,17 @@ use crate::error::codes;
 use crate::iceberg::commit::{Change, DataFile, How};
 use crate::iceberg::expire::sweep;
 use crate::iceberg::merge::{Part, Sources, parts_at, rows_in, vectors_of};
+use crate::iceberg::names::Names;
 use crate::iceberg::rewrite::compact;
+use crate::iceberg::schema::one_name;
 use crate::iceberg::table::{Held, Place};
 use crate::iceberg::warehouse::Iceberg;
-use crate::load::GcsStore;
 use crate::load::cdc::CompactOrder;
-use crate::load::last_row::LastRow;
 use crate::load::merge::{Exported, Merge, MergeControl, Merged, Rewritten, Swept};
 use crate::load::renamed::RenameControl;
 use crate::load::target::Warehouse;
 use crate::load::{CompactReport, ObjectKind, ShapeControl, TargetLoader, check_staged_rows};
+use crate::load::{GcsStore, HeldRows};
 use crate::types::target::{IceType, TargetColumnSpec, TargetType};
 
 /// Writes one export's Iceberg table beside its exported files.
@@ -187,11 +188,14 @@ impl MergeControl for IcebergLoader {
             None => base.iter().map(|p| p.file.path.clone()).collect(),
         };
         let vectors = vectors_of(kept);
+        let names = kept.map_or_else(|| Ok(Names::default()), |h| Names::of(&h.metadata));
+        let names = crate::load::before_write(names)?;
         let (masks, hidden) = Sources {
             place,
             changes: &changes,
             older: &older,
             vectors: &vectors,
+            names: &names,
             pk: change.pk,
             order: change.order,
         }
@@ -349,6 +353,30 @@ impl TargetLoader for IcebergLoader {
         no_sql("compare its columns")
     }
 
+    fn held_types(&self, _names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        Ok(Vec::new())
+    }
+
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        if table != self.table {
+            return Ok(Vec::new());
+        }
+        let held = self.place()?.open()?;
+        let fields = held.as_ref().and_then(|h| h.metadata.current_schema());
+        Ok(fields.map_or_else(Vec::new, |s| {
+            s.fields.iter().map(|c| c.name.clone()).collect()
+        }))
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        one_name(a, b)
+    }
+
+    fn held_rows(&self, table: &str) -> Result<HeldRows> {
+        let rows = self.row_count(table)?;
+        Ok(HeldRows { rows, made: None })
+    }
+
     fn row_count(&self, _table: &str) -> Result<u64> {
         let Some(held) = self.place()?.open()? else {
             return Ok(0);
@@ -356,16 +384,6 @@ impl TargetLoader for IcebergLoader {
         let rows: i64 = held.files.iter().map(|f| f.data_file.record_count).sum();
         let gone = held.vectors.iter().map(|v| v.data_file.record_count);
         Ok(crate::scalar::count_u64(rows - gone.sum::<i64>()))
-    }
-
-    fn rows_at(
-        &self,
-        _table: &str,
-        _row: &LastRow,
-        _ty: &TargetType,
-        _loaded_at: &str,
-    ) -> Result<Option<u64>> {
-        Ok(None)
     }
 
     fn adopt_as_changelog(&self, _table: &str) -> Result<()> {

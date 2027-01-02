@@ -1756,10 +1756,6 @@ fn missing_code(e: SourceType) -> &'static str {
 /// The text classifiers whose needles the word axis names a missing relation after.
 const CLASSIFIERS: &[(&str, &str)] = &[
     ("crates/rivet-core/src/error/retry.rs", "classify_error"),
-    (
-        "crates/rivet-pipeline/src/pipeline/job/error_class.rs",
-        "classify_error_message",
-    ),
     ("src/preflight/doctor.rs", "categorize_dest_error"),
 ];
 
@@ -2270,14 +2266,7 @@ fn the_literal_scan_sees_a_message_prefix_and_a_verify_token() {
 #[test]
 fn the_word_axis_reads_every_classifier_needle() {
     let n = needles();
-    for w in [
-        "deadlock",
-        "connection refused",
-        "does not exist",
-        "403",
-        "404",
-        "3024",
-    ] {
+    for w in ["403", "404", "not found", "permission denied", "timed out"] {
         assert!(n.contains(w), "{w}: {n:?}");
     }
     assert!(portable("lock wait timeout") && !portable("metadata.google.internal"));

@@ -161,8 +161,19 @@ pub fn a_later_keyset_page(command: &Document) -> bool {
     find_with_id_operator(command, "$gt")
 }
 
+/// The aggregate `count_documents` sends, or a change stream opened from a resume token, either one after rivet's full scan (its cursor never times out, the oracle's does): a first run opens a stream before its baseline too.
+pub fn the_count_or_a_resumed_stream_past_the_scan() -> impl Fn(&Document) -> bool {
+    let scanned = AtomicBool::new(false);
+    move |command| {
+        if the_full_scan(command) && command.contains_key("noCursorTimeout") {
+            scanned.store(true, Ordering::Relaxed);
+        }
+        scanned.load(Ordering::Relaxed) && the_count_or_a_resumed_stream(command)
+    }
+}
+
 /// The aggregate `count_documents` sends, or a change stream opened from a resume token.
-pub fn the_count_or_a_resumed_stream(command: &Document) -> bool {
+fn the_count_or_a_resumed_stream(command: &Document) -> bool {
     command.contains_key("aggregate")
         && command.get_array("pipeline").is_ok_and(|stages| {
             stages.iter().filter_map(|s| s.as_document()).any(|d| {

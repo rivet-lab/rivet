@@ -100,10 +100,10 @@ in place by a rollback (the previous release ignores it).
 
 `run_status.stops_on_lost_lease` is set to 1 when a run opens its row. A run that finds its export
 lease taken over while it was stalled stops with `RIVET_STATE_RUN_LEASE_LOST`; an older release does
-not, so its row has no value. A batch run other than `time_window` removes the unpublished parts of an earlier dead run
+not, so its row has no value. A batch run removes the unpublished parts of an earlier dead run (a `time_window` run only those of a `time_window` run of the same UTC day)
 only when that run's row carries the mark; the parts of an unmarked run (including a row written before
 rows carried a source) stay in the destination, outside every manifest, and the run logs a WARN naming them.
-The removal runs before the new run opens its row, and the dead row is closed only after it. A dead row closed without a removal (by a `time_window` or `cdc` run, by a run into another destination, by `rivet state finish-run`, or by a run that failed, also because the destination was away) is not forgotten: every next run of a mode that removes parts, into the destination the dead run wrote to, looks for them until one of those runs succeeds. The parts of a run that recorded its own failure before its manifest was written (the destination went away during the run, or a run that took over a killed one and failed) are looked for in the same way, under the same mark. A failed run that did write its manifest published its parts: they stay, and the next run names them in one WARN. A run that succeeds into an empty folder in place of an unmounted disk counts too, so check the mount first. The v40 migration only adds the column, and the
+The removal runs before the new run opens its row, and the dead row is closed only after it. A dead row closed without a removal (by a `time_window` or `cdc` run, by a run into another destination, by `rivet state finish-run`, or by a run that failed, also because the destination was away) is not forgotten: every next run of a mode that removes parts, into the destination the dead run wrote to, looks for them until one of those runs succeeds. The parts of a run that recorded its own failure are looked for in the same way, under the same mark, also when the run wrote a manifest: a manifest with the status `failed` delivers nothing. The parts of a run that `--resume` goes on with stay. A run that succeeds into an empty folder in place of an unmounted disk counts too, so check the mount first. The v40 migration only adds the column, and the
 rows it finds keep no value. The copy it leaves behind restores v39, and the previous release refuses a
 v40 state until that copy is put back ("Rolling back an upgrade").
 
@@ -134,15 +134,14 @@ confirmed. A stream without a `checkpoint:` whose slot stands past that position
 accepts the loss. The v43 migration only adds the table, empty. The copy it leaves behind restores v42, and
 the previous release refuses a v43 state until that copy is put back ("Rolling back an upgrade").
 
-## The newest row of the last load (v45)
+## What a load leaves in its table (v45)
 
-`load_run.last_row` holds the column and the value of the newest row a load wrote: the cursor of an
-`incremental`, `keyset_incremental` or MongoDB `resume` export, and `__pos` of a change log. The next
-`rivet load` looks for that value in the table and warns with `RIVET_LOAD_TABLE_OLDER` when it is not there.
-It is emptied when a load begins to write. The value is a value of your source, as the cursor in
-`export_state` is. The v45 migration only adds the column, empty, so the first warning can come after one load
-by this release. The copy it leaves behind restores v44, and the previous release refuses a v45 state until
-that copy is put back ("Rolling back an upgrade").
+`load_run.held` holds the number of rows a load or a compaction left in the table, and, where the warehouse
+removes rows by itself, the id of that table (ClickHouse `uuid`, BigQuery `creationTime`). The next `rivet load`
+that has rows to write compares it with the table and warns with `RIVET_LOAD_TABLE_OLDER`. The v45 migration only
+adds the column, empty, so the first warning can come after the second load by this release. The copy it leaves
+behind restores v44, and the previous release refuses a v45 state until that copy is put back ("Rolling back an
+upgrade").
 
 ## An upgrade beside a live run of the older release
 
