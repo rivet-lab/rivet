@@ -10,6 +10,7 @@ pub(crate) mod compact;
 pub(crate) mod held_types;
 pub(crate) mod key_change;
 pub(crate) mod ledger;
+pub(crate) mod looks;
 pub(crate) mod lost_column;
 pub(crate) mod merge;
 pub(crate) mod missing_tables;
@@ -195,6 +196,9 @@ pub trait TargetLoader {
 
     /// The names of the columns of `table`; none when it is absent or no table.
     fn column_names(&self, table: &str) -> Result<Vec<String>>;
+
+    /// What `table` is and, for a table, the names of its columns, in as few questions as the warehouse needs.
+    fn look_at(&self, table: &str) -> Result<looks::Look>;
 
     /// Whether the warehouse takes both for one column.
     fn same_column(&self, a: &str, b: &str) -> bool;

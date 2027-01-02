@@ -368,6 +368,10 @@ impl TargetLoader for IcebergLoader {
         }))
     }
 
+    fn look_at(&self, table: &str) -> Result<crate::load::looks::Look> {
+        crate::load::looks::Look::by_columns(self, table)
+    }
+
     fn same_column(&self, a: &str, b: &str) -> bool {
         one_name(a, b)
     }
