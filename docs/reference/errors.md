@@ -112,7 +112,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE` | refusal | 5 | the warehouse type cannot hold this value; declare a wider type (e.g. String) for the column, or fix the source value |
 | `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the counts the message names with the run's manifest before re-running; the source is kept |
 | `RIVET_LOAD_LEASE_LOST_DURING_WRITE` | integrity | 3 | compare the warehouse table with the source before relying on it: another load or compact may have written it at the same time; the next `rivet load` loads the same runs again |
-| `RIVET_LOAD_ADOPTION_COLUMN_MISMATCH` | refusal | 5 | add the export's new columns to the table (`ALTER TABLE … ADD COLUMN`) and re-run; do not rename it aside |
+| `RIVET_LOAD_ADOPTION_COLUMN_MISMATCH` | refusal | 5 | give the table the columns the message names (its old name back to a renamed one, or `ALTER TABLE … ADD COLUMN`) and re-run; do not rename the table aside |
 | `RIVET_LOAD_TARGET_NOT_RIVETS` | refusal | 5 | the warehouse object exists and this state DB has no record of a successful rivet load into it: run `rivet state move-target` when its server has a new address, else drop it, or rename it when it is a table, or load into another table |
 | `RIVET_LOAD_IDENTIFIER_UNSAFE` | usage | 1 | rename the column or table in the source, or alias it in the export's `query:`, to a plain identifier ([A-Za-z_][A-Za-z0-9_]*) |
 | `RIVET_LOAD_KEY_COLUMN_INVALID` | usage | 1 | name only columns the export delivers, in a type and number the target takes, under `pk:` / `cluster_by:` / `partition:` in the export's `load:` block (or add the column to the export's SELECT), as the message names |
@@ -120,7 +120,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_PRIMARY_KEY_MISSING` | usage | 1 | declare the key under the export's `load:` block, e.g. `pk: [id]` |
 | `RIVET_LOAD_RESERVED_COLUMN` | usage | 1 | rename or exclude the column in the export's query, or load the table with `mode: full` |
 | `RIVET_LOAD_LOOKALIKE_COLUMN` | usage | 1 | rename the column with Cyrillic look-alike letters in the source to Latin letters, as the message names |
-| `RIVET_LOAD_TARGET_COLLISION` | usage | 1 | give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own |
+| `RIVET_LOAD_TARGET_COLLISION` | usage | 1 | give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own; of two columns with one name, rename one in the source or in a `query:` |
 | `RIVET_LOAD_STAGING_PREFIX_INVALID` | usage | 1 | set a non-empty `destination.prefix` with no `{date}` or `{run_id}` above `{partition}`, and a literal segment before `{partition}` |
 | `RIVET_LOAD_DESTINATION_TYPE_UNSUPPORTED` | usage | 1 | stage the export to a destination the target reads (GCS; ClickHouse also S3 and Azure), or drop the `load:` block |
 | `RIVET_LOAD_PARTITION_BUDGET_EXCEEDED` | usage | 1 | partition by a coarser `granularity`, or export a narrower range per run, as the message names |
@@ -225,7 +225,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_SOURCE_CDC_SPILL_UNWRITABLE` | environment | 2 if its cause is transient, else 1 | free space on the spill directory's filesystem (RIVET_CDC_SPILL_DIR, else beside the checkpoint) and check its write permission, then re-run |
 | `RIVET_INTERNAL_SOURCE_INVARIANT` | internal | 6 | a source reader invariant did not hold — a bug; report it with the message |
 | `RIVET_SOURCE_KEYSET_KEY_UNORDERED` | refusal | 5 | remove `page_size`, `resume` and `parallel` so the collection is read in one ordered scan, or fix the `_id` values the message names |
-| `RIVET_SOURCE_ID_TYPES_MIXED` | refusal | 5 | load the collection with `mode: full`, or make its `_id` values one BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a fresh snapshot (loading mixed-type `_id` under a keyed load is tracked in #926) |
+| `RIVET_SOURCE_ID_TYPES_MIXED` | refusal | 5 | re-baseline the stream as the message says, so that its rows carry the type of each `_id` and its load keys on it, or load the collection with `mode: full` under a `destination.prefix` of its own |
 | `RIVET_CLI_VALUE_INVALID` | usage | 1 | pass the option a value in the form the message names |
 | `RIVET_CLI_RUN_ID_UNKNOWN` | usage | 1 | pass a run id `rivet state runs -c <config>` lists |
 | `RIVET_CLI_PREFLIGHT_FAILED` | usage | 1 | fix each check the output above names, then run the command again |

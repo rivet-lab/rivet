@@ -525,3 +525,12 @@ scenarios:
     what: "PostgreSQL: a range probe whose non-NULL value the adapter cannot read is refused naming the type; over an empty table the same config is an empty success."
     varies: none
     cell: { test: a_probe_value_of_an_unreadable_type_is_refused_by_name_postgres }
+
+  - id: a_key_the_server_does_not_hold_stops_the_pages
+    what: "`chunk_by_key` over a table of every `TableShape` (tests/common/shaped.rs) in pages of one row: a key the server enforces over every row delivers them all; one it has switched off, never validated or enforces in a parent table alone, a partial, prefix or expression index, one that holds NULL and the first part of a wider one are refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE, exit 1, and `mode: full` delivers every row"
+    code: [RIVET_PLAN_CHUNK_KEY_UNUSABLE]
+    needs: [mode_chunked]
+    postgres: { test: a_key_the_server_does_not_hold_stops_the_pages_postgres }
+    mysql: { test: a_key_the_server_does_not_hold_stops_the_pages_mysql }
+    mssql: { test: a_key_the_server_does_not_hold_stops_the_pages_mssql }
+    oracle: { test: a_key_the_server_does_not_hold_stops_the_pages_oracle }

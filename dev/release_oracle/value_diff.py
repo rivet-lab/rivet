@@ -801,16 +801,29 @@ def mongo_id_text(v: object) -> str:
     return json_util.dumps(v, json_options=_mongo_json(json_mode=json_util.JSONMode.RELAXED), separators=(",", ":"))
 
 
-def mongo_table(ids: list, documents: list[str]):
-    """The Arrow table of a collection: `_id` as BIGINT when every one is an integer, else as `mongo_id_text`; `document` in `mongo_form`."""
+def mongo_id_type(v: object) -> str:
+    """The BSON type of one `_id` as rivet's `_id_type` column names it: MongoDB's `$type` alias, one name for every number."""
+    import uuid
+
+    from bson import Binary, Code, Decimal128, MaxKey, MinKey, ObjectId, Regex, Timestamp
+    from bson.datetime_ms import DatetimeMS
+
+    named = ((Code, "other"), (bool, "bool"), ((int, float, Decimal128), "number"), (str, "string"), (dict, "object"), ((bytes, Binary, uuid.UUID), "binData"),
+             (ObjectId, "objectId"), ((dt.datetime, DatetimeMS), "date"), (Timestamp, "timestamp"), (Regex, "regex"), (type(None), "null"), (MinKey, "minKey"), (MaxKey, "maxKey"))
+    return next((name for kind, name in named if isinstance(v, kind)), "other")
+
+
+def mongo_table(ids: list, documents: list[str], typed: bool = False):
+    """The Arrow table of a collection: `_id` as BIGINT when every one is an integer, else as `mongo_id_text`; `document` in `mongo_form`; when `typed`, `_id_type` too."""
     import pyarrow as pa
 
     number = bool(ids) and all(isinstance(v, int) and not isinstance(v, bool) for v in ids)
     shown = pa.array([int(v) for v in ids], pa.int64()) if number else pa.array([mongo_id_text(v) for v in ids], pa.string())
-    return pa.table({"_id": shown, "document": pa.array(documents, pa.string())})
+    types = {"_id_type": pa.array([mongo_id_type(v) for v in ids], pa.string())} if typed else {}
+    return pa.table({"_id": shown, **types, "document": pa.array(documents, pa.string())})
 
 
-def mongo_source(ora, url: str, database: str, collection: str, grants: bool = False, name: str = "mongo_source_rows") -> str:
+def mongo_source(ora, url: str, database: str, collection: str, grants: bool = False, name: str = "mongo_source_rows", typed: bool = False) -> str:
     """Every document of `collection` (with `grants`, as the only view over it shows it), read by pymongo, as the relation `name` of `_id` and `document` (`mongo_table`); an absent collection is an error."""
     import pymongo
 
@@ -821,7 +834,7 @@ def mongo_source(ora, url: str, database: str, collection: str, grants: bool = F
         rows = [(d["_id"], mongo_form(d)) for d in client[database][collection].find({})]
         if not rows and collection not in client[database].list_collection_names():
             raise LookupError(f"collection {database}.{collection} does not exist")
-    ora.db.register(name, mongo_table([i for i, _ in rows], [d for _, d in rows]))
+    ora.db.register(name, mongo_table([i for i, _ in rows], [d for _, d in rows], typed))
     return name
 
 

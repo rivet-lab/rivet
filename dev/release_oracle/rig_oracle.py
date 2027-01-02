@@ -65,6 +65,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 
 from ..pytools import registry
 from ..pytools.engines import on_a_server
@@ -744,6 +745,10 @@ class Side(PerEngine):
         """The source side of a warehouse comparison."""
         return src
 
+    def id_typed(self, delivered: list[str], columns: Callable[[str], list[str]]) -> list[str]:
+        """Those of `delivered` whose `columns` name the type of each row's key beside it."""
+        return []
+
 
 class PostgresSide(Side):
     """PostgreSQL; the binary COPY of the scanner would drop char(n) padding."""
@@ -1027,7 +1032,9 @@ class MongoSide(Side):
 
         if not spec["database"]:
             raise Unreachable(f"the mongodb URL names no database, so the collection `{leaf}` cannot be read")
-        return mongo_source(ora, spec["url"], spec["database"], leaf, spec.get("columns_from") == "grants"), ["_id"], {}
+        typed = bool(spec.get("id_types"))
+        rel = mongo_source(ora, spec["url"], spec["database"], leaf, spec.get("columns_from") == "grants", typed=typed)
+        return rel, ["_id", "_id_type"] if typed else ["_id"], {}
 
     def attach(self, spec: dict) -> dict:
         """No scanner."""
@@ -1045,6 +1052,10 @@ class MongoSide(Side):
             return src, dst
         dst = mongo_delivered(ora, src, dst)
         return mongo_either(src, were, dst) if were else src, dst
+
+    def id_typed(self, delivered: list[str], columns: Callable[[str], list[str]]) -> list[str]:
+        """Those a stream over `_id` values of several BSON types wrote."""
+        return [d for d in delivered if "_id_type" in columns(d)]
 
     def loaded(self, ora, src: str, types: dict, partial: list[str]) -> str:
         """The documents where the warehouse holds them as a string, else the keys alone."""
@@ -1955,6 +1966,11 @@ def grade(spec: dict) -> dict:
         if fmt == "ndjson":
             # `rivet cdc` without `--output` prints its changes: every line this stream printed, kept by the harness.
             changes = [spec["ndjson"]] if os.path.isfile(spec["ndjson"]) and os.path.getsize(spec["ndjson"]) else []
+        elif typed := Side.of(engine).id_typed(changes + snaps, lambda p: [c for c, _ in _columns(ora, _parts(ora, [p], fmt))]):
+            # A stream over `_id` values of several BSON types names the type in every row and keys on both; only a new baseline adds the
+            # column, and it delivers again what the files without it hold.
+            spec = {**spec, "id_types": True}
+            changes, snaps = [p for p in changes if p in typed], [p for p in snaps if p in typed]
         try:
             src, key, native = _source(ora, spec, renders)
             # One read of the source: each later DESCRIBE or scan would open fresh scanner connections (mongoc opened ~2k per test).
@@ -2556,9 +2572,15 @@ def grade_load(spec: dict) -> dict:
             return {"failures": [f"WAREHOUSE: no successful load_run row for export `{spec['export']}` ({mine})"], "notes": notes}
         fq = loaded[0][0]
         leaf = fq.split(".")[-1]
-        src, key, native = _source(ora, spec, renders)
+
+        def held(spec: dict) -> tuple[list[str], dict]:
+            """Read the source once into `source_rows`; its key and native types."""
+            src, key, native = _source(ora, spec, renders)
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
+            return key, native
+
+        key, native = held(spec)
         key = spec.get("key") or key or projected_key(ora, spec, renders)
-        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         src = "source_rows"
         n_src = ora.scalar("SELECT count(*) FROM source_rows")
         found = store.landed(Loaded(ora, spec, load, fq, leaf, n_src, notes, rows, native))
@@ -2592,6 +2614,8 @@ def grade_load(spec: dict) -> dict:
                 sql = f"SELECT * FROM `{fq}` WHERE `{c}` IS NULL OR `{c}` >= TIMESTAMP('0001-01-01')"
                 ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh_all AS SELECT * FROM bigquery_query('bq', {_lit(sql)})")
         have = [c for c, _ in _columns(ora, "wh_all")]
+        if Side.of(engine).id_typed(["wh_all"], lambda _: have):
+            key, native = held({**spec, "id_types": True})
         for name, latin in store.renamed([c for c, _ in _columns(ora, "source_rows")], set(have)).items():
             ora.db.sql(f"ALTER TABLE source_rows RENAME COLUMN {_qi(name)} TO {_qi(latin)}")
             native = {latin if c == name else c: t for c, t in native.items()}
@@ -3539,7 +3563,7 @@ def _mongo_document_self_test() -> None:
     """A MongoDB document is graded whole: every value, BSON type and key order rivet's relaxed and canonical forms show passes, any other delivery is a difference."""
     import datetime
 
-    from bson import Binary, Decimal128, MaxKey, ObjectId, Regex, Timestamp, json_util
+    from bson import Binary, Code, Decimal128, MaxKey, MinKey, ObjectId, Regex, Timestamp, json_util
     from bson.datetime_ms import DatetimeMS
     from bson.int64 import Int64
 
@@ -3575,6 +3599,18 @@ def _mongo_document_self_test() -> None:
         assert row != good[-1], f"no `{was}` in {good[-1]}"
         assert diff(good[:-1] + [row]) == (1, 1), f"`{was}` delivered as `{now}` is a difference"
     assert diff(good[:2] + [("zzy", good[2][1])] + good[3:]) == (1, 1), "an `_id` column that does not show the document's `_id`"
+    from .value_diff import mongo_id_type
+
+    ids = [1, 1.5, Decimal128("1"), "1", True, oid, Binary(b"1"), None, {"a": 1}, whole["t"], DatetimeMS(-1), Timestamp(7, 1), Regex("^x"), MinKey(), MaxKey(), Code("f")]
+    want = ["number"] * 3 + ["string", "bool", "objectId", "binData", "null", "object", "date", "date", "timestamp", "regex", "minKey", "maxKey", "other"]
+    assert [mongo_id_type(v) for v in ids] == want
+    pair = ([1, "1"], [mongo_form({"_id": 1}), mongo_form({"_id": "1"})])
+    with _Mem() as ora:
+        ora.db.register("held", mongo_table(*pair, True))
+        for swap, differ in ((False, 0), (True, 2)):
+            ora.db.register("parts", mongo_table(pair[0][:: -1 if swap else 1], pair[1], True))
+            f = compare(ora, "held", mongo_delivered(ora, "held", "parts"), key=["_id", "_id_type"], verbatim=Side.of("mongo").exact)
+            assert (f["only_src"], f["only_dst"]) == (differ, differ), f"the type named beside `_id` is the document's: {f}"
     with _Mem() as ora:
         for name, v in (("now", "b"), ("were", "a")):
             ora.db.register(name, mongo_table([1, 2, 3], [mongo_form({"_id": i, "v": v}) for i in (1, 2, 3)]))

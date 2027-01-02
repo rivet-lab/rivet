@@ -141,7 +141,7 @@ fn create_sql(name: &str, shape: &str) -> String {
 }
 
 /// The statement that removes the table `name`.
-fn drop_table_sql(name: &str) -> String {
+pub fn drop_table_sql(name: &str) -> String {
     format!("DROP TABLE {name}")
 }
 
@@ -329,7 +329,7 @@ impl SqlEngine {
     }
 
     /// The statement that creates the schema `name`; SQL Server takes it only as a batch of its own.
-    fn create_schema_sql(self, name: &str) -> String {
+    pub fn create_schema_sql(self, name: &str) -> String {
         let create = format!("CREATE SCHEMA {name}");
         if matches!(self, SqlEngine::Mssql) {
             return format!("EXEC('{create}')");
@@ -632,6 +632,18 @@ impl SqlEngine {
         });
     }
 
+    /// Give `column` of `table` the name `to`, both spelled exactly.
+    pub fn rename_column(self, table: &str, column: &str, to: &str) {
+        let (from, quoted) = (self.quoted(column), self.quoted(to));
+        let rename = || format!("ALTER TABLE {table} RENAME COLUMN {from} TO {quoted}");
+        self.exec(&match self {
+            SqlEngine::Mssql => format!("EXEC sp_rename '{table}.{from}', '{to}', 'COLUMN'"),
+            SqlEngine::Mysql | SqlEngine::Pg => rename(),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => rename(),
+        });
+    }
+
     /// Drop `table` under the guard that made it.
     pub fn drop_table(self, table: &str) {
         self.exec(&format!("DROP TABLE {table}"));
@@ -865,6 +877,7 @@ impl SqlEngine {
             "cursor_column",
             "time_column",
             "cursor_fallback_column",
+            "partition_by",
         ];
         let lines: Vec<String> = lines
             .iter()

@@ -19,8 +19,8 @@ pub mod config {
     };
     pub mod capability {
         pub use crate::config::capability::{
-            Answer, Capability, EngineCapabilities, KeysetRules, ProgressIdentity,
-            RunnerCapabilities, TableNames, table_names,
+            Answer, Capability, EngineCapabilities, KeyForm, KeysetRules, ProgressIdentity,
+            RunnerCapabilities, TableNames, UnorderedKey, table_names,
         };
     }
     pub mod capability_cells {
@@ -32,7 +32,8 @@ pub mod config {
         pub use crate::config::credential_file::google_key;
     }
     pub mod destination {
-        pub use crate::config::destination::{Placeholder, anchors, literal_parts};
+        pub use crate::config::destination::Placeholder;
+        pub use crate::config::place::{continues_at, named_place};
     }
     pub mod dial {
         pub use crate::config::dial::{
@@ -69,6 +70,12 @@ pub mod config {
     }
     pub mod snowflake_account {
         pub use crate::config::snowflake_account::Account;
+    }
+    pub mod unit_name {
+        pub use crate::config::unit_name::{
+            NULL_BUCKET_LABEL, SNAPSHOT_LEG_INFIX, is_child_label, partition_label,
+            snapshot_family, split_giant,
+        };
     }
     pub mod url {
         pub use crate::config::url::{
