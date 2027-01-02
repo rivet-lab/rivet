@@ -476,6 +476,12 @@ scenarios:
     oracle: { gap: "no cell loses the redo itself: the image ships no rman, and removing the archived logs by hand inside a throwaway container was never run; closes with an image that has rman, or a person running that step once. Seen 2026-10-08: such a container is ready in 26 s, the anchor run and one changes run exit 0, and three log switches leave 4 archived logs. The forged-position twin is oracle_cdc_log_gone_before_the_first_changes_run_is_refused" }
     mongo: { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo }
 
+  - id: late_publication_is_one_verdict
+    what: "2027-01-01 finding: a PostgreSQL `pgoutput` slot whose publication was made after it, with a change of any table written in between: `check` and `doctor` said good and `run` refused by RIVET_SOURCE_CDC_LOG_GAP (exit 5); all now give that refusal, and the re-baseline over a new slot delivers the source. Walked on the others: SQL Server refuses a capture instance made again after the checkpoint in every command; MySQL and Oracle meet the rows logged while a setting was off only when the run reads them"
+    code: [RIVET_SOURCE_CDC_LOG_GAP]
+    varies: none
+    cell: { test: a_publication_made_after_its_slot_is_one_verdict_for_every_command }
+
   - id: refusal_state_url_tls_required
     what: "RIVET_STATE_URL_TLS_REQUIRED: a PostgreSQL state URL for a remote host that names no `sslmode`"
     code: [RIVET_STATE_URL_TLS_REQUIRED]

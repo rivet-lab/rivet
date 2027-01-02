@@ -7,7 +7,7 @@ use crate::source::cdc::PriorRun;
 use crate::source::engine_interface::SourceLink;
 use crate::source::postgres::pgoutput_stream::SlotRef;
 use crate::source::postgres::table_names::TableNames;
-use crate::source::postgres::{pgoutput_stream, publication};
+use crate::source::postgres::{late_publication, pgoutput_stream, publication};
 use postgres::Client;
 use postgres::types::Type;
 
@@ -210,9 +210,19 @@ pub(crate) fn slot_action(slot: &str, exists: bool, prior: PriorRun) -> SlotActi
 
 /// Refuse a slot the first run cannot create or read, and one whose publication cannot carry a captured table; writes nothing on the server.
 pub(crate) fn refuse_an_unpublished_table(source: SourceLink<'_>, at: SlotRef<'_>) -> Result<()> {
-    crate::source::postgres::PostgresSource::asked(source, |client| {
-        refuse_an_unpublished_table_on(client, at)
-    })
+    let in_doubt = crate::source::postgres::PostgresSource::asked(source, |client| {
+        refuse_an_unpublished_table_on(client, at)?;
+        late_publication::in_doubt(client, at)
+    })?;
+    if in_doubt {
+        seeded!(
+            "check-blind-to-a-late-publication",
+            Ok(()),
+            late_publication::refuse_an_older_change(source, at)
+        )
+    } else {
+        Ok(())
+    }
 }
 
 /// [`refuse_an_unpublished_table`] asked on `client`.
