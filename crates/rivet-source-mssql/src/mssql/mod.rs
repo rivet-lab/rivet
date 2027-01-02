@@ -847,21 +847,22 @@ impl Catalog for MssqlSource {
         query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
-        let told = seeded!(
-            "mssql-check-describes-a-derived-table",
-            None,
-            StatementTold::ask(self, query).ok()
-        );
-        match told {
-            Some(StatementTold::Columns(columns)) => {
+        if seeded!("mssql-check-describes-a-derived-table", true, false) {
+            return self.type_mappings(query, column_overrides);
+        }
+        let (columns, rows) = answer_of(self, &derived_or_told_sql(query))?;
+        if columns.first().is_none_or(|c| c.name() != TOLD) {
+            return mappings_of(self, (columns, rows), query, column_overrides);
+        }
+        match StatementTold::of(&rows.map_err(query_failed)?)? {
+            StatementTold::Columns(columns) => {
                 mappings_of_empty(self, &typed_empty_sql(&columns), query, column_overrides)
             }
-            Some(StatementTold::NoResultSet) => Err(no_result_set()),
-            Some(StatementTold::UnknownUntilItRuns(why)) => {
+            StatementTold::NoResultSet => Err(no_result_set()),
+            StatementTold::UnknownUntilItRuns(why) => {
                 Err(crate::source::StatementNotDescribed::new(format!("SQL Server: {why}")).into())
             }
-            Some(StatementTold::Refused) => Err(StatementTold::refusal(self, query)),
-            None => self.type_mappings(query, column_overrides),
+            StatementTold::Refused => Err(StatementTold::refusal(self, query)),
         }
     }
 
@@ -1512,15 +1513,32 @@ pub(crate) enum StatementTold {
     Refused,
 }
 
-/// The mappings of the columns `probe` returns, a read of no rows with the columns of `query`.
-fn mappings_of_empty(
-    conn: &mut MssqlSource,
-    probe: &str,
-    query: &str,
-    column_overrides: &ColumnOverrides,
-) -> Result<Vec<TypeMapping>> {
-    let catalog_hints = conn.mssql_catalog_hints_opt(query);
-    let overrides = column_overrides.clone();
+/// The first column of an answer that describes a statement, which tells it from an empty read of it.
+const TOLD: &str = "_rivet_told";
+
+/// What the server says of the first result of the statement `query`, under the name `TOLD`.
+fn told_sql(query: &str) -> String {
+    format!(
+        "SELECT name AS {TOLD}, system_type_name, is_nullable, error_number, error_message \
+         FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) ORDER BY column_ordinal",
+        query.replace('\'', "''")
+    )
+}
+
+/// One request for an empty read of `query` as a derived table, and where the server takes none, for its description.
+fn derived_or_told_sql(query: &str) -> String {
+    let derived = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0").replace('\'', "''");
+    format!(
+        "BEGIN TRY EXEC (N'{derived}') END TRY BEGIN CATCH {} END CATCH",
+        told_sql(query)
+    )
+}
+
+/// The columns of a probe's first result, and its rows or what ended them.
+type EmptyRead = (Vec<tiberius::Column>, tiberius::Result<Vec<tiberius::Row>>);
+
+/// The columns and the rows of the first result of `probe`.
+fn answer_of(conn: &mut MssqlSource, probe: &str) -> Result<EmptyRead> {
     conn.answer_within(conn.limits.statement_timeout_s, async |client| {
         let mut stream = client.query(probe, &[]).await.map_err(|e| {
             crate::error::coded_driver(
@@ -1543,22 +1561,37 @@ fn mappings_of_empty(
             })?
             .map(<[_]>::to_vec)
             .unwrap_or_default();
-        crate::error::best_effort(
-            "mssql: reading a type probe to its end",
-            stream.into_first_result().await,
-        );
-        arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
+        Ok((columns, stream.into_first_result().await))
     })
+}
+
+/// The mappings of `columns`, those of `query`, whose empty read ended as `read` says.
+fn mappings_of(
+    conn: &mut MssqlSource,
+    (columns, read): EmptyRead,
+    query: &str,
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<TypeMapping>> {
+    crate::error::best_effort("mssql: reading a type probe to its end", read);
+    let catalog_hints = conn.mssql_catalog_hints_opt(query);
+    arrow_convert::mssql_type_mappings(&columns, column_overrides, catalog_hints.as_deref())
+}
+
+/// The mappings of the columns `probe` returns, a read of no rows with the columns of `query`.
+fn mappings_of_empty(
+    conn: &mut MssqlSource,
+    probe: &str,
+    query: &str,
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<TypeMapping>> {
+    let read = answer_of(conn, probe)?;
+    mappings_of(conn, read, query, column_overrides)
 }
 
 impl StatementTold {
     /// What the server says of the first result of the statement `query`; it analyses the statement and runs nothing.
     pub(crate) fn ask(conn: &mut MssqlSource, query: &str) -> Result<Self> {
-        let sql = format!(
-            "SELECT name, system_type_name, is_nullable, error_number, error_message \
-             FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) ORDER BY column_ordinal",
-            query.replace('\'', "''")
-        );
+        let sql = told_sql(query);
         conn.answer_within(conn.limits.statement_timeout_s, async |client| {
             let answer = client
                 .query(sql.as_str(), &[])
@@ -2911,7 +2944,7 @@ mod tests {
 #[cfg(test)]
 mod key_probe_sql_tests {
     use crate::mssql::{
-        StatementColumn, StatementTold, describe_error_sql, describe_refusal,
+        StatementColumn, StatementTold, derived_or_told_sql, describe_error_sql, describe_refusal,
         finer_than_microsecond_in_query_sql, finer_than_microsecond_sql, finer_time_sql,
         keyset_keys_sql, object_id, row_count_sql, schemas_of_sql, single_int_pk_sql, split_char31,
         typed_empty_sql,
@@ -2989,6 +3022,23 @@ mod key_probe_sql_tests {
         ] {
             assert_eq!(told(refused), StatementTold::Refused, "{refused:?}");
         }
+    }
+
+    /// The empty read and the description go out as one request, each with its quotes doubled.
+    #[test]
+    fn a_derived_read_falls_back_to_the_description_in_one_request() {
+        let sql = derived_or_told_sql("SELECT 'a'");
+        assert!(
+            sql.starts_with(
+                "BEGIN TRY EXEC (N'SELECT * FROM (SELECT ''a'') AS _rivet_q WHERE 1 = 0') END TRY \
+                 BEGIN CATCH SELECT name AS _rivet_told, "
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("dm_exec_describe_first_result_set(N'SELECT ''a''', NULL, 0)"),
+            "{sql}"
+        );
     }
 
     /// The stand-in read keeps each column's name, type and NOT NULL, and names a CLR column, which has no system type.
