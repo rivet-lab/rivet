@@ -749,6 +749,58 @@ fn a_crash_before_the_ack_is_read_again(kind: SourceType) {
     assert_eq!(delivered(kind, &out), [2, 3], "read by the second reader");
 }
 
+/// A run stalled past its lease with a part written and not declared. Where another run delivered its changes meanwhile it stops with the lost lease, declares nothing, leaves no file and keeps the position; where nobody took the lease (`alone`) it goes on. An idle run then adds nothing.
+fn a_stream_stalled_past_its_lease(kind: SourceType, alone: bool) {
+    needs_stream::<PostgresState>(kind);
+    let mut scn = stream(kind, "lost_lease", 0, &|rig| rig.cdc("rollover: 1"));
+    let db = ScratchStateDb::new("cdc_lease_lost");
+    let url = db.url();
+    let state = [("RIVET_STATE_URL", url.as_str())];
+    let run = |scn: &CdcScenario| {
+        let ran = scn.rig.run_args_env(&[], &state);
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{said}");
+    };
+    run(&scn);
+    scn.insert(1);
+    scn.insert(2);
+    scn.settle();
+    let (held, is_held) = scn.rig.held_with_a_part_unacknowledged(400);
+    let mut envs: Vec<(&str, &str)> = held.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    envs.extend([state[0], ("RIVET_STATE_LEASE_TTL_S", "3")]);
+    let mut stalled = scn.rig.spawn_mid_run(&envs, is_held);
+    let stopped = crate::common::Held::stop(stalled.id());
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    if !alone {
+        run(&scn);
+    }
+    drop(stopped);
+    let status = std::process::Child::wait(&mut stalled).expect("reap the stalled run");
+    let said = stalled.reaped_beside_a_delivery(status);
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    let lost = said.contains("RIVET_STATE_RUN_LEASE_LOST");
+    let ends = if alone { 0 } else { 2 };
+    assert_eq!((status.code(), lost), (Some(ends), !alone), "{said}");
+    let out = scn.rig.out_dir();
+    assert_eq!(
+        on_disk(&out).len(),
+        2,
+        "the parts of the run that delivered"
+    );
+    run(&scn);
+    assert_eq!(delivered(kind, &out), [1, 2], "every change once");
+}
+
+/// [`a_stream_stalled_past_its_lease`] while another run delivers.
+fn a_stream_that_lost_its_lease_stops(kind: SourceType) {
+    a_stream_stalled_past_its_lease(kind, false);
+}
+
+/// [`a_stream_stalled_past_its_lease`] with no other run.
+fn a_stream_whose_lease_nobody_took_goes_on(kind: SourceType) {
+    a_stream_stalled_past_its_lease(kind, true);
+}
+
 /// A bounded run ends at the position the source had when it opened though rows keep coming, and the next run delivers the rest; a row written once the run is open, with no other behind it, is delivered once.
 fn a_bounded_run_ends_while_rows_keep_coming(kind: SourceType) {
     needs_stream::<()>(kind);
@@ -1296,6 +1348,78 @@ fn oracle_cdc_crash_before_the_ack_is_reread_on_resume() {
 fn mongo_cdc_crash_before_the_ack_is_reread_on_resume() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_crash_before_the_ack_is_read_again(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_that_lost_its_lease_stops(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_that_lost_its_lease_stops(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_that_lost_its_lease_stops(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_that_lost_its_lease_stops(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_that_lost_its_lease_stops(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Mongo)
 }
 
 #[test]

@@ -198,7 +198,7 @@ impl MysqlSource {
         Ok(told)
     }
 
-    /// Run `read`, given the statement limit in seconds, on a connection under the lock limit, or as the pool hands it out when there are none.
+    /// Run `read`, given the statement limit in seconds, on a connection under the limits, or as the pool hands it out when there are none.
     fn within_limits<T>(
         &self,
         read: impl FnOnce(&mut mysql::PooledConn, u64) -> Result<T>,
@@ -208,8 +208,7 @@ impl MysqlSource {
             if limits == crate::tuning::StatementLimits::default() {
                 return read(conn, 0);
             }
-            let lock = self.session.limits_within(0);
-            let mut guard = MysqlSessionGuard::apply(conn, &self.session, lock)?;
+            let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits.for_questions())?;
             read(guard.conn(), limits.statement_timeout_s)
                 .map_err(|e| timed_out(e, limits.statement_timeout_s))
         })
@@ -221,10 +220,10 @@ impl MysqlSource {
         let row: Option<mysql::Row> = self.ask(|conn| {
             let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits)?;
             guard.conn().query_first(sql).map_err(|e| {
-                timed_out(
+                crate::StatementDurationTimeout::of_a_question(timed_out(
                     anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
                     statement_timeout_s,
-                )
+                ))
             })
         })?;
         match row {
@@ -578,7 +577,7 @@ fn mysql_keyset_columns(rows: Vec<(String, String, String)>) -> Vec<(String, boo
 
 fn build_mysql_ssl_opts(cfg: &TlsConfig) -> SslOpts {
     let mut ssl = SslOpts::default();
-    if let Some(path) = &cfg.ca_file {
+    if let Some(path) = cfg.ca_file.as_ref().filter(|_| cfg.checks_certificate()) {
         ssl = ssl.with_root_cert_path(Some(std::path::PathBuf::from(path)));
     }
     match cfg.mode {
@@ -958,6 +957,7 @@ mod session_set_tests {
         let asked = crate::tuning::StatementLimits {
             statement_timeout_s,
             lock_timeout_s,
+            ..Default::default()
         };
         SessionLimits::of(asked, SERVER)
     }
@@ -1210,7 +1210,7 @@ impl Catalog for MysqlSource {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
         let cols: Vec<String> = self.ask(|conn| {
-            let limits = self.session.limits_within(0);
+            let limits = self.session.limits().for_questions();
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
             let verbatim = guard.conn().no_backslash_escape();
             let written = |name: Option<&str>| mysql::Value::from(name).as_sql(verbatim);
@@ -1416,7 +1416,7 @@ impl crate::Source for MysqlSource {
     }
 
     fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
-        self.scalar_within(sql, 0)
+        self.scalar_within(sql, self.session.limits().question_timeout_s)
     }
 
     fn query_scalar_within(
@@ -1458,7 +1458,7 @@ impl crate::Source for MysqlSource {
     fn server_context(&mut self) -> Option<String> {
         let rows: Vec<(String, String)> = self
             .ask(|conn| {
-                let limits = self.session.limits_within(0);
+                let limits = self.session.limits().for_questions();
                 let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
                 guard.conn().query(
                 "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version', 'max_execution_time', \
@@ -1578,6 +1578,7 @@ mod tests {
         let told = StatementLimits {
             statement_timeout_s: 7,
             lock_timeout_s: 3,
+            ..Default::default()
         };
         let plan = crate::mysql::SessionPlan {
             limits: std::sync::Mutex::new(told),
@@ -1732,6 +1733,7 @@ mod tests {
             let asked = crate::tuning::StatementLimits {
                 statement_timeout_s,
                 lock_timeout_s: 0,
+                ..Default::default()
             };
             crate::mysql::SessionLimits::of(asked, crate::mysql::SessionLimits::default())
                 .max_exec_ms
@@ -1784,6 +1786,14 @@ mod tests {
                 ..mode(TlsMode::VerifyFull)
             }),
             (false, false, Some("/etc/ca.pem".to_string()))
+        );
+        assert_eq!(
+            opts(TlsConfig {
+                ca_file: Some("/etc/ca.pem".into()),
+                ..mode(TlsMode::Require)
+            }),
+            (true, true, None),
+            "a file nothing is checked against is not read"
         );
         assert_eq!(
             opts(TlsConfig {

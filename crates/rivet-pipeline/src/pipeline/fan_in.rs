@@ -19,11 +19,29 @@ use crate::state::StateStore;
 #[derive(Default)]
 pub(crate) struct FanIn {
     parts: Mutex<Vec<(UnitId, PartRecord)>>,
+    debris: Mutex<Vec<(UnitId, PartRecord)>>,
     observed: Mutex<Observations>,
     kept: Mutex<UnitColumns>,
     committed: Mutex<Vec<(UnitId, UnitChecksums)>>,
-    errors: Mutex<Vec<(String, anyhow::Error)>>,
+    errors: Mutex<Vec<(FailedAt, anyhow::Error)>>,
     finished: AtomicUsize,
+}
+
+/// What failed in a parallel run: a unit, or a step beside one.
+#[derive(Debug)]
+enum FailedAt {
+    Unit(UnitId),
+    Step(String),
+}
+
+impl std::fmt::Display for FailedAt {
+    /// The label of the failure in the log and in the run's error.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unit(unit) => unit.fmt(f),
+            Self::Step(step) => f.write_str(step),
+        }
+    }
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -43,6 +61,11 @@ impl FanIn {
     /// A part is durable at the destination: it is recorded even if its unit later fails.
     pub(crate) fn part(&self, unit: UnitId, rec: PartRecord) {
         locked(&self.parts).push((unit, rec));
+    }
+
+    /// A part an attempt of `unit` left durable before it failed: recorded, and never journaled as a finished unit.
+    pub(crate) fn debris(&self, unit: UnitId, rec: PartRecord) {
+        locked(&self.debris).push((unit, rec));
     }
 
     /// What a worker SAW (ADR-0029): applied on the failure path too.
@@ -68,24 +91,34 @@ impl FanIn {
         locked(&self.committed).push((unit, c));
     }
 
-    /// A unit failed; the run fails after the drain, kept typed so its code and class survive.
-    pub(crate) fn fail(&self, label: &str, err: anyhow::Error) {
-        log::error!("{label} failed: {err:#}");
-        locked(&self.errors).push((label.to_string(), err));
+    /// `unit` failed: the drain journals it and fails the run, kept typed so its code and class survive.
+    pub(crate) fn fail_unit(&self, unit: UnitId, err: anyhow::Error) {
+        self.record_failure(FailedAt::Unit(unit), err);
     }
 
-    /// Record `result`'s error as a unit failure instead of dropping it.
+    /// A step beside the units failed, and the run fails with it after the drain.
+    pub(crate) fn fail(&self, step: &str, err: anyhow::Error) {
+        self.record_failure(FailedAt::Step(step.to_string()), err);
+    }
+
+    /// Log a failure and keep it for the drain.
+    fn record_failure(&self, at: FailedAt, err: anyhow::Error) {
+        log::error!("{at} failed: {err:#}");
+        locked(&self.errors).push((at, err));
+    }
+
+    /// Record `result`'s error as a step failure instead of dropping it.
     pub(crate) fn fail_on_err<T>(&self, label: &str, result: anyhow::Result<T>) {
         if let Err(e) = result {
             self.fail(label, e);
         }
     }
 
-    /// Run `body` on a scoped thread: counted as finished on every exit, an `Err` or a panic recorded as a failure.
+    /// Run `body` of `unit` on a scoped thread: counted as finished on every exit, an `Err` or a panic recorded as the unit's failure.
     pub(crate) fn spawn<'s>(
         &'s self,
         scope: &'s Scope<'s, '_>,
-        label: String,
+        unit: UnitId,
         body: impl FnOnce() -> Result<()> + Send + 's,
     ) {
         scope.spawn(move || {
@@ -97,9 +130,9 @@ impl FanIn {
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
             match caught {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => self.fail(&label, e),
-                Err(payload) => self.fail(
-                    &label,
+                Ok(Err(e)) => self.fail_unit(unit, e),
+                Err(payload) => self.fail_unit(
+                    unit,
                     crate::error::coded(
                         crate::error::codes::INTERNAL_RUN_INVARIANT,
                         format!("worker panicked: {}", panic_text(&*payload)),
@@ -144,16 +177,20 @@ impl FanIn {
             kind,
             inner(self.committed),
         );
+        record_debris(plan, summary, file_log, inner(self.debris));
         inner(self.errors)
             .into_iter()
-            .map(|(label, e)| {
+            .map(|(at, e)| {
                 let e = crate::source::code_a_missing_relation(
                     e,
                     &plan.export_name,
                     plan.source_table.as_deref(),
                     Some(&plan.base_query),
                 );
-                (label, e)
+                if let FailedAt::Unit(unit) = at {
+                    journal_failed_unit(summary, unit, &e);
+                }
+                (at.to_string(), e)
             })
             .collect()
     }
@@ -237,22 +274,25 @@ pub(crate) fn commit_unit(
         }),
         None => outcome,
     };
-    let (committed, failed) = match outcome {
-        Ok(c) => (Some((unit, c)), None),
-        Err(e) => (None, Some(e)),
+    let parts = parts.into_iter().map(|p| (unit, p));
+    let sums = match outcome {
+        Ok(sums) => sums,
+        Err(e) => {
+            summary.ledger.observe(observed);
+            record_debris(plan, summary, file_log, parts);
+            journal_failed_unit(summary, unit, &e);
+            return Err(e);
+        }
     };
     record_units(
         plan,
         summary,
         file_log,
         observed,
-        parts.into_iter().map(|p| (unit, p)),
+        parts,
         |i, _| kind(i),
-        committed,
+        Some((unit, sums)),
     );
-    if let Some(e) = failed {
-        return Err(e);
-    }
     if !empty {
         mark_validated(plan, summary);
     } else if let UnitId::Chunk(chunk_index) = unit {
@@ -282,6 +322,36 @@ fn record_units(
     for (unit, c) in committed {
         summary.ledger.contribute(unit, c);
     }
+}
+
+/// Record the parts failed units left durable as files of the run that finish no unit.
+fn record_debris(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    file_log: Option<&StateStore>,
+    debris: impl IntoIterator<Item = (UnitId, PartRecord)>,
+) {
+    for (part_index, (unit, rec)) in debris.into_iter().enumerate() {
+        let kind = PartKind::File { part_index };
+        record_part(plan, summary, file_log, &rec, kind, unit);
+    }
+}
+
+/// Journal that `unit` failed with `err`, counting the times it failed in this run; a run of one unit has its own end to say so.
+fn journal_failed_unit(summary: &mut RunSummary, unit: UnitId, err: &anyhow::Error) {
+    let chunk_index = match unit {
+        UnitId::Run => return,
+        UnitId::Chunk(i) | UnitId::Page(i) | UnitId::Range(i) => i,
+    };
+    if seeded!("failed-unit-not-journaled", true, false) {
+        return;
+    }
+    let failed_before = summary.journal.failures_of_chunk(chunk_index);
+    summary.journal.record(RunEvent::ChunkFailed {
+        chunk_index,
+        error: crate::redact::redact_error(err),
+        attempt: failed_before + 1,
+    });
 }
 
 /// Under `validate`, record the pass once: the verdict and its journal entry.
@@ -330,7 +400,7 @@ mod tests {
         let fan = FanIn::default();
         let part = synthetic_parts(1).remove(0);
         std::thread::scope(|s| {
-            fan.spawn(s, "chunk 0".into(), || {
+            fan.spawn(s, UnitId::Chunk(0), || {
                 fan.part(UnitId::Chunk(0), part);
                 test_bail!("boom")
             });
@@ -368,13 +438,13 @@ mod tests {
         let mut summary = test_summary(&plan);
         let fan = FanIn::default();
         std::thread::scope(|s| {
-            fan.spawn(s, "range 1".into(), || {
+            fan.spawn(s, UnitId::Range(1), || {
                 Err(crate::error::coded(
                     crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                     "pg: timestamp infinity has no reading",
                 ))
             });
-            fan.spawn(s, "range 0".into(), || test_bail!("connection refused"));
+            fan.spawn(s, UnitId::Range(0), || test_bail!("connection refused"));
         });
         let err = fan
             .finish(&plan, &mut summary, None, None, chunk_kind, |errs| {
@@ -395,8 +465,8 @@ mod tests {
         let plan = test_plan();
         let mut summary = test_summary(&plan);
         let fan = FanIn::default();
-        fan.fail(
-            "range 3",
+        fan.fail_unit(
+            UnitId::Range(3),
             crate::error::coded(
                 crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
                 "page 2: t",
@@ -415,16 +485,16 @@ mod tests {
         let plan = test_plan();
         let mut summary = test_summary(&plan);
         let fan = FanIn::default();
-        fan.fail(
-            "chunk 0",
+        fan.fail_unit(
+            UnitId::Chunk(0),
             crate::error::coded(crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE, "r"),
         );
-        fan.fail(
-            "chunk 1",
+        fan.fail_unit(
+            UnitId::Chunk(1),
             crate::error::coded(crate::error::codes::DEST_PART_ROWS_MISMATCH, "i"),
         );
-        fan.fail(
-            "chunk 2",
+        fan.fail_unit(
+            UnitId::Chunk(2),
             crate::error::coded(crate::error::codes::INTERNAL_RUN_INVARIANT, "x"),
         );
         let err = fan
@@ -439,8 +509,8 @@ mod tests {
         let plan = test_plan();
         let mut summary = test_summary(&plan);
         let fan = FanIn::default();
-        fan.fail("chunk 1", test_anyhow!("bang"));
-        fan.fail("chunk 0", test_anyhow!("boom"));
+        fan.fail_unit(UnitId::Chunk(1), test_anyhow!("bang"));
+        fan.fail_unit(UnitId::Chunk(0), test_anyhow!("boom"));
         let err = fan
             .finish(&plan, &mut summary, None, None, chunk_kind, |errs| {
                 crate::error::coded(crate::error::codes::RUN_UNITS_FAILED, errs.join("; "))
@@ -457,11 +527,11 @@ mod tests {
         let fan = FanIn::default();
         let part = synthetic_parts(1).remove(0);
         std::thread::scope(|s| {
-            fan.spawn(s, "range 1".into(), || {
+            fan.spawn(s, UnitId::Range(1), || {
                 fan.part(UnitId::Chunk(1), part);
                 panic!("kaput")
             });
-            fan.spawn(s, "range 2".into(), || Ok(()));
+            fan.spawn(s, UnitId::Range(2), || Ok(()));
         });
         assert_eq!(
             fan.finished().load(Ordering::Relaxed),
@@ -490,7 +560,7 @@ mod tests {
         let mut o = Observations::default();
         o.column_max_bytes.insert("name".into(), 42);
         fan.observe(o);
-        fan.fail("chunk 3", test_anyhow!("boom"));
+        fan.fail_unit(UnitId::Chunk(3), test_anyhow!("boom"));
         assert!(
             fan.finish(&plan, &mut summary, None, None, chunk_kind, bail)
                 .is_err()
@@ -528,7 +598,7 @@ mod tests {
         let mut summary = test_summary(&plan);
         let fan = FanIn::default();
         fan.part(UnitId::Chunk(0), synthetic_parts(1).remove(0));
-        fan.fail("chunk 1", test_anyhow!("part validation failed"));
+        fan.fail_unit(UnitId::Chunk(1), test_anyhow!("part validation failed"));
         assert!(
             fan.finish(&plan, &mut summary, None, None, chunk_kind, bail)
                 .is_err()

@@ -563,13 +563,7 @@ scenarios:
     cell: { test: an_unseekable_id_span_and_an_undecodable_cursor_token_are_refused_by_code }
 
   - id: refusal_source_id_types_mixed
-    what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`"
-    code: [RIVET_SOURCE_ID_TYPES_MIXED]
-    varies: none
-    cell: { test: a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write }
-
-  - id: refusal_source_id_types_mixed__a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type
-    what: "the condition of row `refusal_source_id_types_mixed`, graded by this body."
+    what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change"
     code: [RIVET_SOURCE_ID_TYPES_MIXED]
     varies: none
     cell: { test: a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type }
@@ -579,12 +573,6 @@ scenarios:
     code: [RIVET_SOURCE_ID_TYPES_MIXED]
     varies: none
     cell: { test: a_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes }
-
-  - id: refusal_source_id_types_mixed__a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write
-    what: "the condition of row `refusal_source_id_types_mixed`, graded by this body."
-    code: [RIVET_SOURCE_ID_TYPES_MIXED]
-    varies: none
-    cell: { test: a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write }
 
   - id: refusal_source_id_types_mixed__a_default_pk_mongo_cdc_stream_refuses_an_event_of_a_second_id_type
     what: "the condition of row `refusal_source_id_types_mixed`, graded by this body."
@@ -1190,7 +1178,7 @@ scenarios:
     mongo: { test: a_stream_load_into_another_database_mongo }
 
   - id: refusal_load_column_unit_changed
-    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"
+    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round"
     code: [RIVET_LOAD_COLUMN_UNIT_CHANGED]
     varies: none
     cell: { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }

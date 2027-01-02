@@ -320,15 +320,15 @@ impl LoadSpecs<'_> {
         }))
     }
 
-    /// The key recorded by the run last loaded into `target`, of the runs of this unit that recorded one.
-    pub fn last_loaded_key(
+    /// What the run last loaded into `target` recorded, of the runs of this unit that recorded a key.
+    pub fn last_loaded(
         &self,
         export_name: &str,
         unit: Option<&str>,
         target: &TargetTable,
-    ) -> Result<Option<Vec<String>>> {
-        let key = self.store.db.query_opt(
-            "SELECT v.primary_key_json FROM loaded_source_run l
+    ) -> Result<Option<LoadSpec>> {
+        let run = self.store.db.query_opt(
+            "SELECT r.run_id FROM loaded_source_run l
              JOIN export_load_spec_run r ON r.run_id = l.source_run_id
              JOIN load_spec_version v ON v.spec_id = r.spec_id
              WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
@@ -342,12 +342,10 @@ impl LoadSpecs<'_> {
             ],
             |r| r.text(0),
         )?;
-        key.map(|json| {
-            serde_json::from_str(&json)
-                .or_code(&codes::STATE_RECORD_UNREADABLE)
-                .with_context(|| format!("export '{export_name}': unreadable loaded primary key"))
-        })
-        .transpose()
+        match run {
+            Some(run) => self.load_spec_of_run(export_name, unit, &run),
+            None => Ok(None),
+        }
     }
 
     /// The key the run last loaded into `target` was read by, of the runs of this unit that recorded their columns.
@@ -771,8 +769,8 @@ mod tests {
                 table: "db.t".into(),
                 server: "one".into(),
             };
-            let key = s.load_specs().last_loaded_key("t", unit, &target).unwrap();
-            key.map(|k| k.join(","))
+            let spec = s.load_specs().last_loaded("t", unit, &target).unwrap();
+            spec.and_then(|s| s.primary_key).map(|k| k.join(","))
         };
         spec("t", None, "waiting", Some("z"), "9");
         assert_eq!(last(None), None, "nothing loaded");

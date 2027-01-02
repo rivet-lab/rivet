@@ -33,7 +33,7 @@ pub mod plan {
         pub use crate::plan::build::{
             build_plan_on, cdc_partition_rollover, chunk_column_not_integer,
             chunked_without_table_error, connect_source, expand_destination_templates,
-            export_as_planned, parse_column_overrides_pub, project_table_read,
+            export_as_planned, parse_column_overrides_pub, project_table_read, question_limits,
         };
         pub use rivet_load::facade::load_settings::continued_key;
     }

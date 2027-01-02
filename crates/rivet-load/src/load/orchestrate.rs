@@ -79,7 +79,6 @@ impl TableLoads<'_> {
         match plan.mode {
             load::plan::LoadMode::Cdc => {
                 let pk = require_pk(plan, "cdc")?;
-                refuse_unloadable_checkpoint_keys(args.engines, self.cfg, plan, &args.config)?;
                 let engine = cdc_engine(self.engine, plan)?;
                 match load_one_cdc(run, pk, engine)? {
                     Some(report) => {
@@ -717,28 +716,6 @@ pub(crate) fn lease_still_held(held: bool, target_fqtn: &str, written: bool) -> 
     }
 }
 
-/// Refuse a keyed CDC table whose checkpoint records keys its engine cannot dedup as one, before any append.
-pub fn refuse_unloadable_checkpoint_keys(
-    engines: fn(
-        crate::config::SourceType,
-    ) -> &'static dyn crate::source::engine_interface::EngineInterface,
-    cfg: &crate::config::Config,
-    plan: &load::plan::LoadPlan,
-    config_path: &str,
-) -> Result<()> {
-    let Some(export) = cfg.exports.iter().find(|e| e.name == plan.export_name) else {
-        return Ok(());
-    };
-    let Some(collection) = plan.unit.as_deref().or(export.table.as_deref()) else {
-        return Ok(());
-    };
-    let dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let checkpoint = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref());
-    engines(cfg.source.source_type).refuse_unloadable_checkpoint_keys(checkpoint, dir, collection)
-}
-
 /// The resolved dedup key for an append mode (`cdc` / `incremental`).
 pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a [String]> {
     if plan.pk.is_empty() {
@@ -1361,6 +1338,9 @@ fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
                     inputs.ownership.clone(),
                 ))
             )
+        })
+        .and_then(|()| {
+            load::held_types::refuse_held_clash(loader, job.plan, &inputs.specs, &inputs.renames)
         })
         .and_then(|()| {
             load::before_write(parts_fit_target(

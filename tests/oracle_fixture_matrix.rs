@@ -168,7 +168,7 @@ fn warehouse_cell_smoke_batch_pg_snowflake() {
             WarehouseOracle::RowCount,
             WarehouseOracle::DistinctId,
             WarehouseOracle::NullProfile,
-            // Guards the timestamptz UTC fix + jsonb→VARIANT + int-vs-decimal split.
+            // Guards the timestamptz UTC fix + jsonb as text + int-vs-decimal split.
             WarehouseOracle::TypeFidelity,
         ])
         .expect("pipeline"),

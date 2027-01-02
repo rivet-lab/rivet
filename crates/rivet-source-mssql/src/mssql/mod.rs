@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
+use chrono::Timelike as _;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::runtime::Runtime;
 use tokio_util::compat::Compat;
@@ -34,7 +35,7 @@ use tokio_util::compat::Compat;
 use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::answer::Answer;
-use crate::config::{TlsConfig, TlsMode};
+use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::{Catalog, Declared, HoldsNull, declared_nullability, nullability};
@@ -68,8 +69,8 @@ pub struct MssqlSource {
     proxy_kind: MssqlProxyKind,
     /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
     lock_timeout_applied: bool,
-    /// The limit on the statements that describe an export's query (0 = none), from [`Source::limit_statements`].
-    statement_timeout_s: u64,
+    /// The limits [`Source::limit_statements`] put on the statements outside an export.
+    limits: crate::tuning::StatementLimits,
     /// Whether an incremental read switched this session to `SNAPSHOT`, so `Drop` resets it.
     snapshot_applied: bool,
     /// Whether the locking-read warning was already emitted on this connection.
@@ -203,7 +204,7 @@ pub(crate) fn tiberius_config(
     user: &str,
     password: &crate::secret::Secret,
     tls: Option<&TlsConfig>,
-) -> Config {
+) -> Result<Config> {
     let mut config = Config::new();
     config.host(host);
     config.port(port);
@@ -215,6 +216,7 @@ pub(crate) fn tiberius_config(
     match tls {
         Some(cfg) if mssql_trusts_cert_without_verify(cfg) => config.trust_cert(),
         Some(cfg) => {
+            crate::source::require_readable_ca(Some(cfg))?;
             if let Some(ca) = cfg.ca_file.as_deref() {
                 config.trust_cert_ca(ca);
             }
@@ -233,12 +235,12 @@ pub(crate) fn tiberius_config(
             config.trust_cert();
         }
     }
-    config
+    Ok(config)
 }
 
 /// Does this TLS posture mean "encrypt, but do NOT verify the certificate"?
 pub(crate) fn mssql_trusts_cert_without_verify(cfg: &TlsConfig) -> bool {
-    cfg.mode == TlsMode::Disable || cfg.mode == TlsMode::Require || cfg.accept_invalid_certs
+    !cfg.checks_certificate()
 }
 
 pub(crate) fn parse_mssql_url(url: &str) -> Result<MssqlUrl> {
@@ -326,7 +328,7 @@ impl MssqlSource {
             &parts.user,
             &parts.password,
             tls,
-        );
+        )?;
 
         let rt = crate::source::driver_runtime(
             "mssql",
@@ -343,7 +345,7 @@ impl MssqlSource {
             config,
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
-            statement_timeout_s: 0,
+            limits: Default::default(),
             snapshot_applied: false,
             locking_read_warned: false,
             server_counters: None,
@@ -419,12 +421,13 @@ impl MssqlSource {
         self.snapshot_applied = false;
     }
 
-    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 leaves it as it is.
+    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 takes back the one it was given.
     fn apply_lock_timeout(&mut self, seconds: u64) -> Result<()> {
-        if seconds == 0 {
-            return Ok(());
-        }
-        let set = format!("SET LOCK_TIMEOUT {}", seconds * 1000);
+        let set = match (seconds, self.lock_timeout_applied) {
+            (0, false) => return Ok(()),
+            (0, true) => "SET LOCK_TIMEOUT -1".to_string(),
+            _ => format!("SET LOCK_TIMEOUT {}", seconds * 1000),
+        };
         let (rt, client) = self.session()?;
         rt.block_on(session_set(client, &set)).map_err(|e| {
             crate::error::coded_driver(
@@ -434,7 +437,7 @@ impl MssqlSource {
                 e,
             )
         })?;
-        self.lock_timeout_applied = true;
+        self.lock_timeout_applied = seconds > 0;
         Ok(())
     }
 
@@ -512,9 +515,17 @@ impl MssqlSource {
         Ok(answer)
     }
 
-    /// The first value `sql` answers with, as text.
+    /// The first value `sql` answers with, as text, within the limit of a question.
     fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
-        self.answer_within(0, async |client| scalar_on(client, sql).await)
+        self.scalar_within(sql, self.limits.question_timeout_s)
+    }
+
+    /// The first value `sql` answers with, as text, within `statement_timeout_s` (0 = no limit).
+    fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
+        self.answer_within(statement_timeout_s, async |client| {
+            scalar_on(client, sql).await
+        })
+        .map_err(crate::source::StatementDurationTimeout::of_a_question)
     }
 
     /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
@@ -831,7 +842,7 @@ impl Catalog for MssqlSource {
         let catalog_hints = self.mssql_catalog_hints_opt(query);
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
-        self.answer_within(self.statement_timeout_s, async |client| {
+        self.answer_within(self.limits.statement_timeout_s, async |client| {
             let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
@@ -1028,7 +1039,7 @@ impl Source for MssqlSource {
     }
 
     fn renew(&mut self, ask: bool) -> bool {
-        self.statement_timeout_s = 0;
+        self.limits = Default::default();
         self.told_once = ToldOnce::default();
         self.locking_read_warned = false;
         match self.undo().or(ask.then_some("SELECT 1")) {
@@ -1129,13 +1140,11 @@ impl Source for MssqlSource {
         sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
-        self.answer_within(statement_timeout_s, async |client| {
-            scalar_on(client, sql).await
-        })
+        self.scalar_within(sql, statement_timeout_s)
     }
 
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
-        self.statement_timeout_s = limits.statement_timeout_s;
+        self.limits = limits;
         self.apply_lock_timeout(limits.lock_timeout_s)
     }
 
@@ -1506,6 +1515,8 @@ struct BatchRead<'r, 's> {
     schema: Option<SchemaRef>,
     /// The first batch is held by its row count, because a column's type is read from its values.
     types_wait: bool,
+    /// A batch of this read ended on a cursor value finer than its column delivers.
+    cursor_is_cut: bool,
 }
 
 impl<'r, 's> BatchRead<'r, 's> {
@@ -1526,6 +1537,7 @@ impl<'r, 's> BatchRead<'r, 's> {
             ctl,
             schema: None,
             types_wait: false,
+            cursor_is_cut: false,
         }
     }
 
@@ -1587,14 +1599,41 @@ impl<'r, 's> BatchRead<'r, 's> {
 
     /// The held rows as one batch in the sink.
     fn emit(&mut self) -> Result<Option<FirstBatch>> {
-        emit_mssql_batch(
+        let first = emit_mssql_batch(
             (self.request, &self.uuid_keys),
             &self.columns,
             self.hints.as_deref(),
             &mut self.schema,
             self.held.rows(),
             self.sink,
-        )
+        )?;
+        self.tell_cut_cursor()?;
+        Ok(first)
+    }
+
+    /// Tell the sink the cursor with the digits its microsecond column cuts, for every batch from the first that cuts one.
+    fn tell_cut_cursor(&mut self) -> Result<()> {
+        let (Some(walks), Some(schema)) = (self.request.incremental, &self.schema) else {
+            return Ok(());
+        };
+        if seeded!(
+            "fine-cursor-cut-with-its-column",
+            true,
+            !self.request.key_rest.is_empty()
+        ) {
+            return Ok(());
+        }
+        let column = walks.column_for_storage_extract();
+        let overrides = self.request.column_overrides;
+        let last = arrow_convert::last_instant(schema, self.held.rows(), column, overrides)?;
+        if let Some(dt) = last {
+            self.cursor_is_cut |= dt.nanosecond() % 1_000 != 0;
+            if self.cursor_is_cut {
+                let text = crate::types::iso_timestamp_nanos(dt, false);
+                self.sink.set_source_cursor(text);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2027,6 +2066,82 @@ mod tls_posture_tests {
 mod tests {
     use crate::error::Result;
     use crate::mssql::{declared_sql, is_set, rows_of_the_relation, time_limit, within};
+
+    /// Keeps the cursors a read tells its sink.
+    #[derive(Default)]
+    struct ToldCursors(Vec<String>);
+
+    impl crate::source::BatchSink for ToldCursors {
+        fn on_schema(&mut self, _: arrow::datatypes::SchemaRef) -> Result<()> {
+            Ok(())
+        }
+        fn on_batch(&mut self, _: &arrow::record_batch::RecordBatch) -> Result<()> {
+            Ok(())
+        }
+        fn set_source_cursor(&mut self, token: String) {
+            self.0.push(token);
+        }
+        fn note_nulled(&mut self, _: &str, _: u64) {}
+    }
+
+    /// The cursors an incremental read over `ticks` (100 ns steps past midnight, one batch each) of a `datetime2` tells, its column declared `declared`.
+    fn cursors_told(
+        ticks: &[Option<u64>],
+        declared: Option<crate::types::TimeUnit>,
+        key_rest: &[String],
+    ) -> Vec<String> {
+        use tiberius::time::{Date, DateTime2, Time};
+        use tiberius::{Column, ColumnData, ColumnType, Row};
+        let walks = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "at".into(),
+            fallback_column: None,
+            mode: Default::default(),
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let overrides = declared
+            .map(|unit| {
+                let timezone = None;
+                (
+                    "at".to_string(),
+                    crate::types::RivetType::Timestamp { unit, timezone },
+                )
+            })
+            .into_iter()
+            .collect();
+        let query = crate::sql::Statement::in_test("SELECT at FROM t");
+        let mut request = crate::source::ExportRequest::unwrapped(&query, &tuning, &overrides)
+            .with_incremental(Some(&walks));
+        request.key_rest = key_rest;
+        let mut told = ToldCursors::default();
+        let mut read = crate::mssql::BatchRead::of((&request, Vec::new()), None, &mut told);
+        read.describe(vec![Column::new("at".into(), ColumnType::Datetime2)])
+            .unwrap();
+        for t in ticks {
+            let at = t.map(|t| DateTime2::new(Date::new(730_119), Time::new(t, 7)));
+            let row = Row::builder()
+                .column("at", ColumnType::Datetime2, ColumnData::DateTime2(at))
+                .build();
+            read.push(row).unwrap();
+            read.emit().unwrap();
+            read.held.clear();
+        }
+        told.0
+    }
+
+    /// A cursor cut by its microsecond column is told with every digit, from the batch that cuts one to the last.
+    #[test]
+    fn a_cut_cursor_is_told_with_the_digits_of_the_server() {
+        use crate::types::TimeUnit::{Microsecond, Nanosecond};
+        let at = |fraction: &str| format!("2000-01-01T00:00:00.{fraction}");
+        let ticks = [Some(10), Some(21), Some(30), None];
+        let cut = [at("000002100"), at("000003000")];
+        assert_eq!(cursors_told(&ticks, None, &[]), cut);
+        assert_eq!(cursors_told(&ticks, Some(Microsecond), &[]), cut);
+        assert!(cursors_told(&ticks, Some(Nanosecond), &[]).is_empty());
+        assert!(cursors_told(&ticks, None, &["id".to_string()]).is_empty());
+        assert!(cursors_told(&[Some(10), Some(20)], None, &[]).is_empty());
+    }
 
     /// A row whose uuid cursor the server sorts apart from the uuid is refused; the spaces a CHAR is filled with are not part of its text.
     #[test]

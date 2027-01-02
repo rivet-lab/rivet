@@ -153,6 +153,21 @@ Resolver **must** consider `rivet.logical_type` when physical type is `Utf8` / `
 ⚠ Autoload diverges from native, `cast_sql` only where lossless: BQ `Json` autoloads as `BYTES` — recover native JSON with `PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(col))`; BQ `Uuid` as 16-byte `BYTES` — `TO_HEX(col)`; BQ `UInt64` autoloads as `INT64`, which overflows past `i64::MAX` unrecoverably (`cast_sql` `None`) — map the column to `decimal(20,0)` via a source override; BQ naive `Timestamp` autoloads as `TIMESTAMP` (an instant — BigQuery ignores Parquet `isAdjustedToUTC=false`) — recover the wall-clock with `DATETIME(col)` after load.  
 § The resolver reports DuckDB `INTERVAL`/`INTERVAL` ok, but `mapping.rs` still exports PG `interval` as ISO `Utf8` — the DuckDB autoload claim itself warrants a code-side check.
 
+### Amendment: a JSON column is text where the warehouse's JSON type loses digits (2027-01-01)
+
+The `Json` row above names the type a warehouse has for the value, not the type `rivet load` builds.
+BigQuery `JSON` holds a number as a 64-bit integer or a double and Snowflake `VARIANT` at about 38 digits or
+as a double, so a table built that way holds other numbers than the source. The owner decided: the load
+builds `STRING` in BigQuery and `VARCHAR(134217728)` in Snowflake by default, as it already builds `String`
+in ClickHouse and `string` in Iceberg, and builds `JSON` or `VARIANT` only where the operator declares the column
+`json` under `columns:`, at the operator's own risk. The declaration reaches the resolver as
+`TargetInput.declared_json`; `ExportTarget::resolve_declared` is the one place that reads it.
+
+A table built before the change holds the other type, and one column cannot take both. A load that adds rows
+compares the type each column has in the warehouse (`TargetLoader::held_types`) with the one it writes and
+stops with `RIVET_LOAD_TARGET_OBJECT_CONFLICT` before any write, naming both ways on. A whole-table load
+replaces the table and asks nothing.
+
 ### Example L5 — DuckDB view over Rivet Parquet
 
 ```sql
