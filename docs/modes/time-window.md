@@ -47,11 +47,18 @@ rivet run --config events.yaml --validate
 4. No cursor is stored -- each run re-evaluates the window
 
 A text `time_column` is compared as text, so its days must be written `YYYY-MM-DD`. Before the run rivet
-looks below the window for a text with digits that starts with no such day, and refuses the export with
-`RIVET_CONFIG_MODE_SETTING_INVALID` when it finds one: a day or a month written first (`01/12/2026`) is
-found in every column. Keep an index on the column: with one the look is one or two seeks, without one it
-is one more scan. It does not find a stray form that sorts inside the years of a column that is otherwise
-`YYYY-MM-DD`, such as `20261230`; a text that is no day (`n/a`, an empty one) does not stop the run.
+looks below the window for a text that means a day but sorts on the wrong side of it, and refuses the
+export with `RIVET_CONFIG_MODE_SETTING_INVALID` when it finds one: a day or a month written first
+(`01/12/2026`), a day behind a space, seconds since 1970, or a column of `2026/12/05` where the server
+sorts that below `2026-12-01`, or a column of months (`2026-12`). One old stray (`01/01/1900`), a zero date (`0000-00-00`) and a text that is
+no day (`n/a`, `-`, `0`, an empty one) do not stop the run.
+
+Keep an index on the column: with one the look is one or two seeks. Without one it is one more scan of the
+source, two when the column holds days of two centuries, and never more than five; all of it together is
+bound by `statement_timeout_s`. When the scans or the seconds run out, the run goes on with a warning.
+
+It does not find a stray such as `2026 12 30`, `2026/12/30` or `2026-12` in a column that is otherwise
+`YYYY-MM-DD`: such a text can sort below the window and is then left out.
 Oracle reads the text as a time in its own format and stops on any other.
 
 Unlike `incremental`, this mode produces overlapping data across runs (the last 30 days always overlap with yesterday's last 30 days).
@@ -94,7 +101,7 @@ exports:
 | `timestamp` (default) | `DATE`, `TIMESTAMP` / `DATETIME`, or text that starts with `YYYY-MM-DD` | `WHERE col >= '2026-03-07'` (SQL Server reads the day through the type of the column; Oracle: `TIMESTAMP '2026-03-07 00:00:00'`) |
 | `unix` | `INT` / `BIGINT` | `WHERE col >= 1741305600` |
 
-A column the window cannot be compared with (a number under `timestamp`, a date under `unix`, a time of day, an interval) is refused before the run with `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1). A text column is compared as text on PostgreSQL, MySQL and SQL Server, so each run first looks for a value that does not start with `YYYY-MM-DD` (`31/12/2026`): with one the export is refused before a row is read, with the same code, because such a date lands on the wrong side of the window; read the column as a date through `query:`. The search reads the column once and is bounded by `statement_timeout_s`; when that runs out, the export is warned about and runs. `chunk_by_days` and `partition_by` over text are checked the same way, on Oracle too. Oracle reads the text of a `time_column` as a timestamp in the session's format and stops with `RIVET_SOURCE_QUERY_FAILED` on a text in another one.
+A column the window cannot be compared with (a number under `timestamp`, a date under `unix`, a time of day, an interval) is refused before the run with `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1). A text column is compared as text on PostgreSQL, MySQL and SQL Server and is checked before the run, see [What happens](#what-happens). `chunk_by_days` and `partition_by` over text, on Oracle too, refuse a lowest or highest day that does not start with `YYYY-MM-DD`. Oracle reads the text of a `time_column` as a timestamp in the session's format and stops with `RIVET_SOURCE_QUERY_FAILED` on a text in another one.
 
 ## Common options
 

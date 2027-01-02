@@ -5,9 +5,10 @@
   `RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED`. On MySQL, SQL Server and Oracle a type Rivet does not know is
   refused the same way. **What to do:** use another `cursor_column:`.
 - **`time_window` over a text column no longer leaves out a day written day or month first.** Such a text
-  (`01/12/2026`) sorts below the window whatever day it means, exit 0. **Now** the run looks for one
-  with one or two index seeks and refuses the export with `RIVET_CONFIG_MODE_SETTING_INVALID`. Without an
-  index on the column the look is one more scan. `chunk_by_days` and `partition_by` over text refuse a
+  (`01/12/2026`) sorts below the window whatever day it means, exit 0; seconds since 1970 kept as text do
+  too. **Now** the run looks for one with one or two index seeks and refuses the export with
+  `RIVET_CONFIG_MODE_SETTING_INVALID`. One old stray such as `01/01/1900` does not stop it. Without an
+  index on the column the look is one more scan, at most five. `chunk_by_days` and `partition_by` over text refuse a
   lowest or highest day without its zeros (`2026-12-5`), whose rows they left out. **What to do:** read
   the column as a date through `query:`.
 - **A parallel read by a uuid key no longer stops with an internal error** when the highest key is

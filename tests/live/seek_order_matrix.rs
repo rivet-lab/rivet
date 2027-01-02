@@ -475,6 +475,15 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
         let keys = texts(&["0001-01-01", "20/12/2999"]);
         day_column("VARCHAR(50)", &keys, &[], &[Days::Window])
     };
+    let strays = || DayColumn {
+        before: 4,
+        ..day_column(
+            "VARCHAR(60)",
+            &texts(&["-", "0", "0000-00-00", "01/01/1900"]),
+            &[Days::Window],
+            &[],
+        )
+    };
     let between = ["2024-12-30", "20241231", "2025 01 01", "2025-01-02"].map(|t| format!("'{t}'"));
     let between = |text_type| day_column(text_type, &between, &[Days::Chunks], &[]);
     let zoned = |keyword: &str| -> Vec<String> {
@@ -490,6 +499,7 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
     match engine {
         SqlEngine::Pg => vec![
             hidden(),
+            strays(),
             between("VARCHAR(70)"),
             day_column("TEXT", &text, ALL_DAYS, &[]),
             day_column("VARCHAR(40)", &other, &[], ALL_DAYS),
@@ -497,6 +507,7 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
         ],
         SqlEngine::Mysql => vec![
             hidden(),
+            strays(),
             between("VARCHAR(70)"),
             day_column("VARCHAR(40)", &text, ALL_DAYS, &[]),
             day_column("CHAR(40)", &other, &[], ALL_DAYS),
@@ -509,6 +520,7 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
                 .into();
             vec![
                 hidden(),
+                strays(),
                 between("VARCHAR(70)"),
                 day_column("VARCHAR(40)", &text, ALL_DAYS, &[]),
                 day_column("NVARCHAR(40)", &text, ALL_DAYS, &[]),
