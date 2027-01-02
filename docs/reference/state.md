@@ -181,7 +181,9 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   reason a name put back over a local folder goes on from its own position when the state is in PostgreSQL.
   On a PostgreSQL source the slot no longer holds those changes, so the run is refused,
   `RIVET_SOURCE_CDC_LOG_GAP` (exit 5), and names the other place: move its files, then run `rivet state
-  reset`.
+  reset`. The `endpoint` and the `account_name` are part of the place, so another address of the same
+  store that is taken back counts as another place too. A second place begins where the first one stands,
+  also on SQL Server, where 0.35 gave it every retained change.
 - **Streams joined, split and told apart.** On PostgreSQL each slot has its own log, so a changes-only
   stream that joins streams of several slots is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5): put the
   earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is
