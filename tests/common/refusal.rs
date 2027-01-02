@@ -84,6 +84,8 @@ enum Tag {
     Marker,
     SuccessManifest,
     FailedManifest,
+    /// A file only manifests of failed runs name: the next run that reads its rows again removes it.
+    FailedRunPart,
     Other,
 }
 
@@ -152,7 +154,7 @@ fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Print>, String> {
             root.display()
         ));
     }
-    Ok(files
+    let mut prints: BTreeMap<PathBuf, Print> = files
         .into_iter()
         .filter(|p| {
             !p.file_name()
@@ -162,7 +164,32 @@ fn tree(root: &Path) -> Result<BTreeMap<PathBuf, Print>, String> {
             let fp = print(&p);
             (p, fp)
         })
-        .collect())
+        .collect();
+    let published = named_by(&prints, Tag::SuccessManifest);
+    for p in named_by(&prints, Tag::FailedManifest).difference(&published) {
+        if let Some(f) = prints.get_mut(p).filter(|f| f.2 == Tag::Other) {
+            f.2 = Tag::FailedRunPart;
+        }
+    }
+    Ok(prints)
+}
+
+/// The files the manifests tagged `tag` name as their parts.
+fn named_by(prints: &BTreeMap<PathBuf, Print>, tag: Tag) -> BTreeSet<PathBuf> {
+    prints
+        .iter()
+        .filter(|(_, f)| f.2 == tag)
+        .filter_map(|(p, _)| {
+            let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(p).ok()?).ok()?;
+            Some((p.parent()?.to_path_buf(), doc))
+        })
+        .flat_map(|(dir, doc)| {
+            let parts = doc["parts"].as_array().cloned().unwrap_or_default();
+            parts
+                .into_iter()
+                .filter_map(move |part| Some(dir.join(part["path"].as_str()?)))
+        })
+        .collect()
 }
 
 /// One file's fingerprint.
@@ -359,7 +386,7 @@ fn file_changes(
     let mut out = Vec::new();
     for (p, now) in after {
         let was = before.get(p);
-        if was == Some(now) {
+        if was.is_some_and(|w| (w.0, w.1) == (now.0, now.1)) {
             continue;
         }
         // The canonical manifest may turn non-success only while a per-run copy keeps the success it replaces.
@@ -388,14 +415,17 @@ fn file_changes(
             }
             (_, None, Tag::SuccessManifest) if cdc && per_run_manifest(p) => Leftover::CdcFlush,
             (_, _, Tag::SuccessManifest) => Leftover::SuccessManifest,
-            (_, None, Tag::Other) => Leftover::OrphanPart,
+            (_, None, Tag::Other | Tag::FailedRunPart) => Leftover::OrphanPart,
             (_, Some(_), _) => Leftover::ChangedFile,
         };
         let verb = if was.is_some() { "rewritten" } else { "added" };
         out.push((kind, format!("{} {verb} ({} bytes)", shown(p), now.0)));
     }
     let gone = |p: &Path| !after.contains_key(p) && !staging_of_a_writer(p);
-    for (p, was) in before.iter().filter(|(p, _)| gone(p)) {
+    for (p, was) in before
+        .iter()
+        .filter(|(p, f)| gone(p) && f.2 != Tag::FailedRunPart)
+    {
         // A `_SUCCESS` is withdrawn only together with a canonical manifest that now says the run failed.
         let withdrawn = was.2 == Tag::Marker
             && p.parent()
@@ -526,10 +556,18 @@ fn state_changes(
         };
         for row in a.difference(b) {
             let status = field(row, "status");
+            let closes_a_dead_load = field(row, "load_id").is_some_and(|id| {
+                b.iter().any(|w| {
+                    field(w, "load_id").as_deref() == Some(&id)
+                        && field(w, "status").as_deref() == Some("writing")
+                })
+            });
             let kind = match (journal, status.as_deref()) {
                 (false, _) => table_kind(row),
                 (true, Some("success")) => Leftover::SuccessRecord,
-                (true, Some("failed")) if t == "load_run" => Leftover::LoadAttempt,
+                (true, Some("failed")) if t == "load_run" && !closes_a_dead_load => {
+                    Leftover::LoadAttempt
+                }
                 (true, Some(s)) if NOT_SUCCESS.contains(&s) => Leftover::FailureRecord,
                 (true, Some("running")) => Leftover::UnfinishedRecord,
                 (true, _) => Leftover::UnknownStatus,
@@ -1008,6 +1046,26 @@ mod tests {
         );
     }
 
+    /// A run may remove a part only failed manifests name, and never one a successful manifest names too.
+    #[test]
+    fn a_removed_part_of_a_failed_run_is_no_leftover_unless_a_success_names_it() {
+        let removed = |kept_by: &str| {
+            let (dir, scope) = fixture();
+            let out = dir.path().join("out");
+            let named = |status: &str| {
+                format!(r#"{{"status":"{status}","parts":[{{"path":"part-0.parquet"}}]}}"#)
+            };
+            std::fs::write(out.join("manifest.json"), named("failed")).unwrap();
+            std::fs::write(out.join("manifest-r1.json"), named(kept_by)).unwrap();
+            let before = Snapshot::take(&scope);
+            std::fs::remove_file(out.join("part-0.parquet")).unwrap();
+            let (found, _) = diff(&scope, &before, &Snapshot::take(&scope));
+            found.iter().map(|f| f.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(removed("failed"), Vec::new());
+        assert_eq!(removed("success"), vec![Leftover::ChangedFile]);
+    }
+
     #[test]
     fn each_other_leftover_is_its_own_kind() {
         let (kinds, _) = kinds_after(|d| {
@@ -1427,6 +1485,25 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, Leftover::FailureRecord);
         assert!(found[0].what.contains("(was: "), "{}", found[0].what);
+    }
+
+    #[test]
+    fn a_dead_loads_row_closed_as_failed_is_a_record_and_a_new_failed_row_an_attempt() {
+        let rows = |row: &str| {
+            BTreeMap::from([("load_run".to_string(), BTreeSet::from([row.to_string()]))])
+        };
+        let kind = |was: &str| {
+            let now = rows(r#"{"export_name":"e","load_id":"l1","status":"failed"}"#);
+            state_changes(&rows(was), &now)[0].kind
+        };
+        assert_eq!(
+            kind(r#"{"export_name":"e","load_id":"l1","status":"writing"}"#),
+            Leftover::FailureRecord
+        );
+        assert_eq!(
+            kind(r#"{"export_name":"e","load_id":"l0","status":"writing"}"#),
+            Leftover::LoadAttempt
+        );
     }
 
     #[test]

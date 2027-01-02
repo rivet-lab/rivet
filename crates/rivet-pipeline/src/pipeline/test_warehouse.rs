@@ -5,7 +5,7 @@ use anyhow::Result;
 use crate::config::DestinationType;
 use crate::config::load::{LoadTargetKind, PartitionSpec};
 use crate::load::plan::{LoadMode, PartitionKey};
-use crate::load::target::{CaseTwins, Warehouse, Warehouses};
+use crate::load::target::{TypeClash, Warehouse, Warehouses};
 use crate::types::target::{TargetType, TemporalKind, ValueRange};
 
 /// A warehouse of the answers the pipeline reads.
@@ -117,10 +117,6 @@ impl Warehouse for Answers {
         unreachable!("no pipeline code asks a warehouse this")
     }
 
-    fn case_twins(&self) -> CaseTwins {
-        unreachable!("no pipeline code asks a warehouse this")
-    }
-
     fn dedups_within_a_partition_only(&self) -> bool {
         unreachable!("no pipeline code asks a warehouse this")
     }
@@ -146,6 +142,10 @@ impl Warehouse for Answers {
     }
 
     fn table_identity(&self, _table: &str) -> String {
+        unreachable!("no pipeline code asks a warehouse this")
+    }
+
+    fn type_clash(&self, _writes: &TargetType, _held: &TargetType) -> Option<TypeClash> {
         unreachable!("no pipeline code asks a warehouse this")
     }
 

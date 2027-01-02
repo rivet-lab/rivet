@@ -312,7 +312,6 @@ impl LoadPlan {
             self.reserved_column_refusal()?;
         }
         crate::load::admit_column_names(&self.table, &self.specs)?;
-        self.refuse_case_twins()?;
         crate::key_admission::admit_load_keys(
             &self.export_name,
             self.mode,
@@ -320,51 +319,6 @@ impl LoadPlan {
             &self.pk,
             &self.landings,
         )
-    }
-
-    /// The first two columns whose names differ only by letter case.
-    fn case_twins(&self) -> Option<(&str, &str)> {
-        let mut seen = std::collections::HashMap::new();
-        self.specs.iter().find_map(|s| {
-            let name = s.column_name.as_str();
-            let twin = seen.insert(name.to_lowercase(), name)?;
-            Some((twin, name))
-        })
-    }
-
-    /// Refuses two columns a warehouse that ignores letter case takes for one.
-    fn refuse_case_twins(&self) -> Result<()> {
-        let warehouse = self.targets.warehouse_of(&self.load.target);
-        if let (Some((a, b)), target::CaseTwins::OneColumn) =
-            (self.case_twins(), warehouse.case_twins())
-            && seeded!("load-admits-case-twins-as-two-columns", false, true)
-        {
-            crate::rivet_bail!(
-                crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
-                "cannot load `{}`: columns `{a}` and `{b}` differ only by letter case, and {} takes \
-                 them for one. Rename one of them in the source, or alias it in the export's `query:` \
-                 (a CDC export has no query to alias it in)",
-                self.table,
-                warehouse.label()
-            );
-        }
-        Ok(())
-    }
-
-    /// Warns of two columns the table holds and some of its readers mix up.
-    fn warn_of_case_twins(&self) {
-        let warehouse = self.targets.warehouse_of(&self.load.target);
-        if let (Some((a, b)), target::CaseTwins::HeldNotRead(readers)) =
-            (self.case_twins(), warehouse.case_twins())
-        {
-            log::warn!(
-                "export '{}': columns `{a}` and `{b}` differ only by letter case. The table holds both, \
-                 but not every reader of {} tells them apart: {readers}. Rename one of them in the source, or alias it in the export's `query:` \
-                 (a CDC export has no query to alias it in)",
-                self.export_name,
-                warehouse.label()
-            );
-        }
     }
 
     /// Refuses a source column named like one rivet owns in a delta load's changelog and base tables.
@@ -632,6 +586,7 @@ fn push_meta_columns(
                 rivet_type,
                 arrow_type: None,
                 fidelity: crate::types::TypeFidelity::Exact,
+                declared_json: false,
             }));
         }
     }
@@ -751,6 +706,8 @@ fn build_plan_of(
     };
 
     let landings = crate::key_admission::landings(&report.columns);
+    let eff_load = overlay(load, export, unit.as_deref());
+    let typed = with_typed_key(&eff_load, &report.columns);
     let mut specs: Vec<TargetColumnSpec> = report
         .columns
         .into_iter()
@@ -762,25 +719,23 @@ fn build_plan_of(
         rename_note(cfg.source.source_type, export, source_table, (file, latin))
     });
     let mut refusal = fold.as_ref().err().map(|e| format!("{e:#}"));
-    let (renames, rename_warnings) = fold.unwrap_or_default();
+    let (renames, mut rename_warnings) = fold.unwrap_or_default();
 
     push_meta_columns(export, load, &mut specs)?;
 
     let mode = load_mode_of(cfg, export);
     note_time_window(export);
-    let eff_load = overlay(load, export, unit.as_deref());
     let recorded_pk: Option<Vec<String>> = keys
         .get(&(export.name.clone(), unit))
         .map(|k| k.iter().map(|c| folded(c)).collect());
     let (pk, mut cluster_by) = resolve_keys(
         &export.name,
-        &eff_load,
+        &typed,
         recorded_pk.as_deref(),
         &specs,
         fit,
         targets.as_ref(),
     )?;
-    let mut rename_warnings = rename_warnings;
     if matches!(eff_load.cluster_by, KeyColumns::Auto) {
         for col in unclustered_renames(&mut cluster_by, &renames) {
             rename_warnings.push(format!(
@@ -865,7 +820,6 @@ pub fn admit_load_shape(
         .iter()
         .try_for_each(|plan| {
             plan.refused()?;
-            plan.warn_of_case_twins();
             crate::load::admit_column_types(&plan.table, &plan.specs)
         })
 }
@@ -1042,6 +996,7 @@ pub fn retype_plan(
         export,
         plan.unit.clone(),
         mappings,
+        &crate::config::declared_types(export, &cfg.exports, plan.unit.as_deref())?,
         &crate::types::policy::TypePolicy::warn_only(),
         Some(target),
         &spec.finer_than_microsecond_columns(),
@@ -1129,6 +1084,34 @@ pub fn build_plans(
         SpecFit::Strict,
         targets,
     )
+}
+
+/// The written key `pk` with the column that types one of its columns, of `columns` given as (name, native type).
+pub(crate) fn key_with_types<'a>(
+    pk: &KeyColumns,
+    columns: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> KeyColumns {
+    match pk {
+        KeyColumns::Columns(written) => {
+            let written = written.iter().map(|c| folded(c)).collect();
+            KeyColumns::Columns(crate::types::with_key_types(written, columns))
+        }
+        KeyColumns::Auto | KeyColumns::None => pk.clone(),
+    }
+}
+
+/// `load` with its written key completed by [`key_with_types`] over the delivered `columns`.
+fn with_typed_key(
+    load: &LoadSection,
+    columns: &[crate::type_report::TypeReportRow],
+) -> LoadSection {
+    let named: Vec<_> = (columns.iter())
+        .map(|c| (folded(&c.column), c.source_type.as_str()))
+        .collect();
+    LoadSection {
+        pk: key_with_types(&load.pk, named.iter().map(|(name, t)| (name.as_str(), *t))),
+        ..load.clone()
+    }
 }
 
 /// Resolve `pk` and `cluster_by` for one export from its `load:` block, the key `rivet run` recorded, and the warehouse column types.

@@ -344,6 +344,33 @@ fn roast_uncaptured_collection_drop_does_not_wedge_capture() {
     );
 }
 
+/// Under writes to other collections every first baseline still starts from a position, so the changes made while it is read are in the stream.
+fn assert_a_baseline_under_writes_has_a_position(db: &str) {
+    let m = MongoTest::connect(mongo_rs_port(), db);
+    let _others: Vec<BgWriter> = (0..6)
+        .map(|k| {
+            let w = MongoTest::connect(mongo_rs_port(), db);
+            BgWriter::spawn(move |stop| {
+                let mut i = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    i += 1;
+                    w.append_one(&format!("other{k}"), i, "x");
+                }
+            })
+        })
+        .collect();
+    for round in 0..10 {
+        let coll = format!("t{round}");
+        m.seed_int_id(&coll, 5);
+        let rig = cdc(db, &coll).cdc("initial: snapshot");
+        rig.run_ok();
+        assert!(
+            dir_parquet_has_column(&rig.out_dir().join("snapshot"), "__pos"),
+            "round {round}: the baseline rows carry no position"
+        );
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
@@ -368,6 +395,7 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
         ckpt_after_pin, ckpt_after_run,
         "the checkpoint must advance past uncaptured-only traffic, not stall"
     );
+    assert_a_baseline_under_writes_has_a_position(&db);
 }
 
 /// Updates of 9 MB fields and replaced 9 MB documents, in a captured collection and in one no export names, pass the 16 MB limit of an event.
@@ -1213,4 +1241,58 @@ fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
         "_id",
         &mut |t, op| mongo_churn(&m, t, op),
     );
+}
+
+/// A captured document with a text that is not UTF-8 stops the stream by code, by its field and by its `_id`, and the document corrected at the source alone does not lift it, because the oplog keeps the old one; the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    use mongodb::bson::doc;
+    let db = unique_name("cdc_badtext");
+    let _guard = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    let mongo = MongoTest::connect(mongo_rs_port(), &db);
+    mongo.append_one("t", 1_i64, "a");
+    let mut rig = Rig::mongo_cdc("t")
+        .source_url(&MongoTest::url(mongo_rs_port(), &db))
+        .cdc("initial: snapshot");
+    rig.run_ok();
+    let ids = |rig: &Rig| walkdir_parquet_ids(&rig.out_dir(), "");
+    mongo.store_broken("t", doc! { "_id": 7_i64, "v": "ZZ" });
+    mongo.delete_one("t", 7);
+    mongo.append_one("t", 7_i64, "x");
+    let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        same,
+        vec![
+            Remedy::wrong(
+                "corrects the document and runs again",
+                Then::Refuses(same),
+                |_| {},
+            ),
+            Remedy::new(
+                "Re-baseline the stream in one run",
+                Then::DeliversTheSource,
+                |r| apply_rebaseline_remedy(r, true),
+            ),
+        ],
+    );
+    assert!(
+        said.contains("document _id=7 of collection `t`: field `v` holds"),
+        "{said}"
+    );
+    assert_eq!(ids(&rig), ["1", "7"].map(String::from).into());
+    mongo.store_broken("t", doc! { "_id": "ZZ" });
+    let deleted =
+        doc! { "delete": "t", "deletes": [{ "q": { "_id": { "$type": "string" } }, "limit": 1 }] };
+    mongo.run_command_on(&db, deleted).expect("the delete");
+    let out = rig.run();
+    assert_refused(&out, same);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("collection `t`: field `_id` holds"), "{said}");
 }

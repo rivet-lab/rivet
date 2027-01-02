@@ -121,6 +121,9 @@ except ImportError:  # `python3 dev/pytools/legacy_stand.py`
     import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import SomeEngines  # noqa: E402
+
 ROOT = shell.ROOT
 Fail = shell.Fail
 Proc = shell.Proc
@@ -181,13 +184,32 @@ def _binary(env: str, default: Path) -> Path:
     return path
 
 
-def _seed_argv(kind: str, url: str) -> list[str]:
+class Legacy(SomeEngines):
+    """What the legacy matrix asks of an engine: its config, and whether that config has a time window export."""
+
+    config: str
+    time_window = False
+
+
+class LegacyPg(Legacy):
+    """PostgreSQL."""
+
+    engine, config, time_window = "postgres", "pg_legacy.yaml", True
+
+
+class LegacyMy(Legacy):
+    """MySQL."""
+
+    engine, config = "mysql", "mysql_legacy.yaml"
+
+
+def _seed_argv(engine: str, url: str) -> list[str]:
     """DEVIATION 5: an unknown kind is fatal. `run_full_matrix.sh`'s
     `case "$seed_kind"` had arms for `pg` and `mysql` and NO default, so any
     other value skipped seeding entirely and the script then printed
     "seed: ok" and ran the whole e2e suite against whatever was in the DB."""
-    if kind not in ("pg", "postgres", "mysql"):
-        raise Fail(f"unknown seed kind '{kind}' (expected pg|mysql)", code=2)
+    if engine not in Legacy.keys():
+        raise Fail(f"no legacy seed for '{engine}' (expected {'|'.join(Legacy.keys())})", code=2)
     return [sys.executable, "-m", "dev.pytools.seed_fixture", "--yes", "--url", url, *SEED_SHAPE]
 
 
@@ -325,17 +347,13 @@ def legacy_matrix(target_names: Sequence[str]) -> int:
                 )
                 continue
 
-            if target.kind == "postgres":
-                cfg = LEGACY_DIR / "pg_legacy.yaml"
-                seed_kind = "pg"
-            else:
-                cfg = LEGACY_DIR / "mysql_legacy.yaml"
-                seed_kind = "mysql"
+            legacy = Legacy.of(target.kind)
+            cfg = LEGACY_DIR / legacy.config
 
             # One fresh seed per target so incremental cursors start clean.
             if not led.verdict(
                 f"{target.name}: seed",
-                run(_seed_argv(seed_kind, target.url), timeout=None, cwd=ROOT),
+                run(_seed_argv(target.kind, target.url), timeout=None, cwd=ROOT),
             ):
                 continue
 
@@ -374,7 +392,7 @@ def legacy_matrix(target_names: Sequence[str]) -> int:
                 rivet_run("run", "--config", str(cfg), "--export", "legacy_orders_incremental"),
             )
 
-            if target.kind == "postgres":
+            if legacy.time_window:
                 led.verdict(
                     f"{target.name}: events time_window",
                     rivet_run("run", "--config", str(cfg), "--export", "legacy_events_timewindow"),
@@ -424,7 +442,7 @@ class MatrixTarget:
     name: str
     pg_url: str
     my_url: str
-    seed_kind: str  # pg | mysql
+    engine: str  # postgres | mysql
     seed_url: str
 
 
@@ -437,11 +455,11 @@ def _pg(port: int) -> str:
 # primary PG stays on 5432 so the PG-only sections have a working server and the
 # MySQL version is the only variable.
 FULL_TARGETS: dict[str, MatrixTarget] = {
-    "pg-12": MatrixTarget("pg-12", _pg(5412), PRIMARY_MY_URL, "pg", _pg(5412)),
-    "pg-13": MatrixTarget("pg-13", _pg(5413), PRIMARY_MY_URL, "pg", _pg(5413)),
-    "pg-14": MatrixTarget("pg-14", _pg(5414), PRIMARY_MY_URL, "pg", _pg(5414)),
-    "pg-15": MatrixTarget("pg-15", _pg(5415), PRIMARY_MY_URL, "pg", _pg(5415)),
-    "pg-16": MatrixTarget("pg-16", PRIMARY_PG_URL, PRIMARY_MY_URL, "pg", PRIMARY_PG_URL),
+    "pg-12": MatrixTarget("pg-12", _pg(5412), PRIMARY_MY_URL, "postgres", _pg(5412)),
+    "pg-13": MatrixTarget("pg-13", _pg(5413), PRIMARY_MY_URL, "postgres", _pg(5413)),
+    "pg-14": MatrixTarget("pg-14", _pg(5414), PRIMARY_MY_URL, "postgres", _pg(5414)),
+    "pg-15": MatrixTarget("pg-15", _pg(5415), PRIMARY_MY_URL, "postgres", _pg(5415)),
+    "pg-16": MatrixTarget("pg-16", PRIMARY_PG_URL, PRIMARY_MY_URL, "postgres", PRIMARY_PG_URL),
     "mysql-57": MatrixTarget("mysql-57", PRIMARY_PG_URL, LEGACY_MY_URL, "mysql", LEGACY_MY_URL),
     "mysql-80": MatrixTarget("mysql-80", PRIMARY_PG_URL, PRIMARY_MY_URL, "mysql", PRIMARY_MY_URL),
 }
@@ -567,10 +585,9 @@ def full_matrix(target_names: Sequence[str]) -> int:
 
         # Seed the target DB fresh so incremental cursors and file counts are
         # deterministic for each matrix pass.
-        seeded = run(_seed_argv(target.seed_kind, target.seed_url), timeout=None, cwd=ROOT)
+        seeded = run(_seed_argv(target.engine, target.seed_url), timeout=None, cwd=ROOT)
         if not seeded.ok:
-            kind = "pg" if target.seed_kind in ("pg", "postgres") else "mysql"
-            say(f"  FAIL: seed ({kind}: {target.seed_url}) — {_tail(seeded)}")
+            say(f"  FAIL: seed ({registry.short(target.engine)}: {target.seed_url}) — {_tail(seeded)}")
             summary.append(f"{target.name}: FAIL (seed)")
             overall_exit = 1
             continue
@@ -866,18 +883,40 @@ def check_group(name: str, cells: Sequence[Cell], pattern: re.Pattern[str]) -> b
     return True
 
 
-def _stand_client(engine: str) -> tuple[str, re.Pattern[str], Callable[[str, int], Cell]]:
-    """(group title, tuple pattern, reader) of a seeded engine; an engine with no reader is refused."""
-    match engine:
-        case "postgres":
-            return "one seed SQL (postgres, mysql)", SQL_TUPLE, pg_tuple
-        case "mysql":
-            return "one seed SQL (postgres, mysql)", SQL_TUPLE, mysql_tuple
-        case "mssql":
-            return "mssql seed", SQL_TUPLE, mssql_tuple
-        case "mongo":
-            return "{role} Mongo (orders|events doc counts)", MONGO_TUPLE, mongo_counts
-    raise shell.Fail(f"the stand seeds `{engine}` and this check has no reader for it")
+class Seeded(SomeEngines):
+    """How a seeded server of one engine is read: the title of the group whose tuples must be equal, the tuple's form and the reader."""
+
+    title = "one seed SQL (postgres, mysql)"
+    pattern = SQL_TUPLE
+    read: Callable[[str, int], Cell]
+
+
+class SeededPg(Seeded):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    read = staticmethod(pg_tuple)
+
+
+class SeededMy(Seeded):
+    """MySQL."""
+
+    engine = "mysql"
+    read = staticmethod(mysql_tuple)
+
+
+class SeededMs(Seeded):
+    """SQL Server."""
+
+    engine, title = "mssql", "mssql seed"
+    read = staticmethod(mssql_tuple)
+
+
+class SeededMongo(Seeded):
+    """MongoDB."""
+
+    engine, title, pattern = "mongo", "{role} Mongo (orders|events doc counts)", MONGO_TUPLE
+    read = staticmethod(mongo_counts)
 
 
 STAND_COMPOSE = "dev/stand/docker-compose.yaml"
@@ -890,8 +929,10 @@ def _stand_groups() -> dict[str, tuple[re.Pattern[str], list[Cell]]]:
         if e["file"] != STAND_COMPOSE or not (e["seed"] or {}).get("files"):
             continue
         engine, port = e["subject"]["engine"], registry.port_of(e)
-        title, pattern, client = _stand_client(engine)
-        groups.setdefault(title.format(role=e["role"]), (pattern, []))[1].append(client(f"{service}:{port}", port))
+        if engine not in Seeded.keys():
+            raise shell.Fail(f"the stand seeds `{engine}` and this check has no reader for it")
+        seeded = Seeded.of(engine)
+        groups.setdefault(seeded.title.format(role=e["role"]), (seeded.pattern, []))[1].append(seeded.read(f"{service}:{port}", port))
     return groups
 
 

@@ -297,7 +297,19 @@ per-page files.
 **The key must be index-backed.** This is the load-bearing safety property: an
 `ORDER BY` on a non-indexed column degrades to a full-scan + `filesort` — worse
 than the snapshot it replaces. Rivet **refuses** a `chunk_by_key` that is not a
-single-column, NOT NULL, `UNIQUE`/`PRIMARY` key rather than emit such a query:
+single-column, NOT NULL, `UNIQUE`/`PRIMARY` key rather than emit such a query.
+
+**The key must hold over every row the table gives.** A page seeks past the last key, so a
+second row with that key would be skipped. These keys are refused, alone and in a list: one the
+server has switched off (Oracle `DISABLE`, SQL Server `ALTER INDEX ... DISABLE`), one it never
+checked over the rows it already held (Oracle `NOVALIDATE`, a PostgreSQL index that is not
+valid, a column whose `NOT NULL` is `NOT VALID`), the key of a PostgreSQL parent table with
+`INHERITS` children, which the children do not share (a declaratively partitioned table and a
+TimescaleDB hypertable are not among these), and the key of a MySQL `ENGINE=MERGE` table. Switch the key on with its
+check, export each child as its own table, read by ranges of an integer `chunk_column:`, or use
+`mode: full`.
+
+The refusal names the cause:
 
 ```
 export 'events': chunk_by_key 'payload' is not a usable keyset key on app.events — it must be a
@@ -321,11 +333,14 @@ The cause is named after the column. Refused: `decimal`/`numeric` on PostgreSQL,
 MySQL and SQL Server, binary, boolean (`TINYINT(1)`, `BIT(1)`), a time of day,
 an interval, an array, JSON (a PostgreSQL `jsonb` key a seek: the server orders
 and compares it by its own btree order on both sides of the cursor), a MySQL
-`ENUM`/`SET` (it sorts by member position, not by the label the cursor binds), a
-column delivered as text (the one exception is an Oracle `NUMBER`, delivered as
+`ENUM`/`SET` (it sorts by member position, not by the label the cursor binds)
+and `BIT` (its bytes are compared with the digits of the cursor), a SQL Server
+`SQL_VARIANT` or CLR type, a column that `columns:` declares a type the server does
+not sort it by (text declared a date or a number, binary declared `uuid`, and outside SQL Server
+text declared `uuid`), a column delivered as text (the one exception is an Oracle `NUMBER`, delivered as
 exact `decimal_plain` text), and a SQL Server `datetime2`/`datetimeoffset` finer
-than a microsecond declared `timestamp` / `timestamp_tz` (the default delivers it
-in nanoseconds, and a nanosecond key is admitted). On Oracle the catalog decides, not the delivered
+than a microsecond, which is delivered in microseconds unless `columns:` declares it
+`timestamp_ns` / `timestamp_tz_ns` (a nanosecond key is admitted). On Oracle the catalog decides, not the delivered
 type: a bare `NUMBER` and an integer `NUMBER(p)` key a seek; a `NUMBER` with a
 scale (`NUMBER(12,2)`, `NUMBER(5,-2)`, `NUMBER(*,2)`, `NUMBER(38,39)`), a `FLOAT`
 and a `TIMESTAMP(7)` to `TIMESTAMP(9)` are refused as a single key whatever

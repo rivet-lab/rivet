@@ -1,5 +1,6 @@
 //! **Layer: Execution** — MSSQL / SQL Server source engine.
 
+mod added_columns;
 mod arrow_convert;
 mod capture_lag;
 pub(crate) mod cdc;
@@ -14,7 +15,7 @@ mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
-use crate::mssql::errors::{MSSQL, Ms as _};
+use crate::mssql::errors::{MSSQL, Ms as _, rows_failed};
 use crate::scalar::count_u64;
 pub use interface::MssqlEngine;
 mod proxy;
@@ -27,18 +28,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
+use chrono::Timelike as _;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::runtime::Runtime;
 use tokio_util::compat::Compat;
 
 use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
-use crate::config::{TlsConfig, TlsMode};
+use crate::answer::Answer;
+use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, Declared, HoldsNull, declared_nullability, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::engine_interface::SourceLink;
+use crate::source::keyset_key::{UuidKey, uuid_keys};
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
@@ -66,16 +70,25 @@ pub struct MssqlSource {
     proxy_kind: MssqlProxyKind,
     /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
     lock_timeout_applied: bool,
-    /// The limit on the statements that describe an export's query (0 = none), from [`Source::limit_statements`].
-    statement_timeout_s: u64,
+    /// The limits [`Source::limit_statements`] put on the statements outside an export.
+    limits: crate::tuning::StatementLimits,
     /// Whether an incremental read switched this session to `SNAPSHOT`, so `Drop` resets it.
     snapshot_applied: bool,
     /// Whether the locking-read warning was already emitted on this connection.
     locking_read_warned: bool,
     /// Whether this login may read the server's DMVs, asked once; see [`MssqlSource::server_counters_readable`].
     server_counters: Option<bool>,
-    /// Catalog hints read once per relation on this connection, kept only when every lookup succeeded.
+    /// What the server said about the columns of this export.
+    told_once: ToldOnce,
+}
+
+/// What the server said about the columns of an export, asked once over its pages.
+#[derive(Default)]
+struct ToldOnce {
+    /// Catalog hints by relation, kept only when every lookup succeeded.
     catalog_hints: HashMap<String, Arc<arrow_convert::CatalogHints>>,
+    /// The answers about uuid text keys, by question.
+    uuid_answers: HashMap<String, Option<String>>,
 }
 
 /// How an incremental read can see one transaction-consistent state on this database.
@@ -192,7 +205,7 @@ pub(crate) fn tiberius_config(
     user: &str,
     password: &crate::secret::Secret,
     tls: Option<&TlsConfig>,
-) -> Config {
+) -> Result<Config> {
     let mut config = Config::new();
     config.host(host);
     config.port(port);
@@ -204,6 +217,7 @@ pub(crate) fn tiberius_config(
     match tls {
         Some(cfg) if mssql_trusts_cert_without_verify(cfg) => config.trust_cert(),
         Some(cfg) => {
+            crate::source::require_readable_ca(Some(cfg))?;
             if let Some(ca) = cfg.ca_file.as_deref() {
                 config.trust_cert_ca(ca);
             }
@@ -222,12 +236,12 @@ pub(crate) fn tiberius_config(
             config.trust_cert();
         }
     }
-    config
+    Ok(config)
 }
 
 /// Does this TLS posture mean "encrypt, but do NOT verify the certificate"?
 pub(crate) fn mssql_trusts_cert_without_verify(cfg: &TlsConfig) -> bool {
-    cfg.mode == TlsMode::Disable || cfg.mode == TlsMode::Require || cfg.accept_invalid_certs
+    !cfg.checks_certificate()
 }
 
 pub(crate) fn parse_mssql_url(url: &str) -> Result<MssqlUrl> {
@@ -315,7 +329,7 @@ impl MssqlSource {
             &parts.user,
             &parts.password,
             tls,
-        );
+        )?;
 
         let rt = crate::source::driver_runtime(
             "mssql",
@@ -332,13 +346,13 @@ impl MssqlSource {
             config,
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
-            statement_timeout_s: 0,
+            limits: Default::default(),
             snapshot_applied: false,
             locking_read_warned: false,
             server_counters: None,
-            catalog_hints: HashMap::new(),
+            told_once: ToldOnce::default(),
         };
-        src.query_scalar("SELECT 1")?;
+        src.scalar_read("SELECT 1")?;
         let (rt, client) = src.session()?;
         let kind = detect_mssql_proxy_kind(rt, client);
         warn_proxy_kind(kind);
@@ -408,12 +422,13 @@ impl MssqlSource {
         self.snapshot_applied = false;
     }
 
-    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 leaves it as it is.
+    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 takes back the one it was given.
     fn apply_lock_timeout(&mut self, seconds: u64) -> Result<()> {
-        if seconds == 0 {
-            return Ok(());
-        }
-        let set = format!("SET LOCK_TIMEOUT {}", seconds * 1000);
+        let set = match (seconds, self.lock_timeout_applied) {
+            (0, false) => return Ok(()),
+            (0, true) => "SET LOCK_TIMEOUT -1".to_string(),
+            _ => format!("SET LOCK_TIMEOUT {}", seconds * 1000),
+        };
         let (rt, client) = self.session()?;
         rt.block_on(session_set(client, &set)).map_err(|e| {
             crate::error::coded_driver(
@@ -423,7 +438,7 @@ impl MssqlSource {
                 e,
             )
         })?;
-        self.lock_timeout_applied = true;
+        self.lock_timeout_applied = seconds > 0;
         Ok(())
     }
 
@@ -489,13 +504,38 @@ impl MssqlSource {
         }
     }
 
+    /// The server's answer to `sql`, a question about a uuid text key, asked once in an export.
+    fn uuid_answer(&mut self, sql: &str) -> Result<Option<String>> {
+        if let Some(known) = self.told_once.uuid_answers.get(sql) {
+            return Ok(known.clone());
+        }
+        let answer = self.scalar_read(sql)?;
+        self.told_once
+            .uuid_answers
+            .insert(sql.to_string(), answer.clone());
+        Ok(answer)
+    }
+
+    /// The first value `sql` answers with, as text, within the limit of a question.
+    fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
+        self.scalar_within(sql, self.limits.question_timeout_s)
+    }
+
+    /// The first value `sql` answers with, as text, within `statement_timeout_s` (0 = no limit).
+    fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
+        self.answer_within(statement_timeout_s, async |client| {
+            scalar_on(client, sql).await
+        })
+        .map_err(crate::source::StatementDurationTimeout::of_a_question)
+    }
+
     /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
     fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<Arc<arrow_convert::CatalogHints>> {
         let table = self.table_catalog_hints(query);
         if catalog_types_every_column(table.is_some(), query) {
             return table;
         }
-        if let Some(hints) = self.catalog_hints.get(query) {
+        if let Some(hints) = self.told_once.catalog_hints.get(query) {
             return Some(Arc::clone(hints));
         }
         let described = match self.described_result_columns(query) {
@@ -508,7 +548,8 @@ impl MssqlSource {
         };
         let decimals = table.map(|t| t.decimals.clone()).unwrap_or_default();
         let hints = Arc::new(arrow_convert::CatalogHints::described(decimals, &described));
-        self.catalog_hints
+        self.told_once
+            .catalog_hints
             .insert(query.to_string(), Arc::clone(&hints));
         Some(hints)
     }
@@ -552,19 +593,21 @@ impl MssqlSource {
         let cached = seeded!(
             "mssql-catalog-hints-per-chunk",
             None,
-            self.catalog_hints.get(&table)
+            self.told_once.catalog_hints.get(&table)
         );
         if let Some(hints) = cached {
             return Some(Arc::clone(hints));
         }
         if let Some(hints) = self.table_hints_at_once(&table) {
             let hints = Arc::new(hints);
-            self.catalog_hints.insert(table, Arc::clone(&hints));
+            self.told_once
+                .catalog_hints
+                .insert(table, Arc::clone(&hints));
             return Some(hints);
         }
         let mut complete = true;
-        let decimals = match self.fetch_mssql_decimal_catalog_hints(&table) {
-            Ok(m) => m.unwrap_or_default(),
+        let (numbers, decimals) = match self.fetch_column_facts(&table) {
+            Ok(facts) => facts,
             Err(e) => {
                 complete = false;
                 log::warn!(target: "rivet::source::mssql",
@@ -572,7 +615,7 @@ impl MssqlSource {
                      will fall back to first-batch inference (declare it with a `columns:` \
                      override if an all-NULL first batch truncates it): {e}"
                 );
-                HashMap::new()
+                Default::default()
             }
         };
         let fine_timestamps = match finer_than_microsecond_columns(self, TableName::written(&table))
@@ -587,7 +630,7 @@ impl MssqlSource {
                 std::collections::HashSet::new()
             }
         };
-        let fine_times = match self.query_scalar(&finer_time_sql(TableName::written(&table))) {
+        let fine_times = match self.scalar_read(&finer_time_sql(TableName::written(&table))) {
             Ok(v) => v
                 .map(|s| split_char31(&s))
                 .unwrap_or_default()
@@ -607,11 +650,14 @@ impl MssqlSource {
             scales: HashMap::new(),
             fine_timestamps,
             fine_times,
+            numbers,
             from_statement: false,
             complete,
         });
         if seeded!("mssql-catalog-hints-failed-lookup-cached", true, complete) {
-            self.catalog_hints.insert(table, Arc::clone(&hints));
+            self.told_once
+                .catalog_hints
+                .insert(table, Arc::clone(&hints));
         }
         Some(hints)
     }
@@ -621,7 +667,7 @@ impl MssqlSource {
         let name = TableName::written(table);
         let asked = format!(
             "{}; {}; {}",
-            decimal_digits_sql(name),
+            column_facts_sql(name),
             finer_than_microsecond_sql(name),
             finer_time_sql(name)
         );
@@ -635,11 +681,13 @@ impl MssqlSource {
                 .await
                 .ok()
         })?;
-        let [decimals, timestamps, times] = told.as_slice() else {
+        let [facts, timestamps, times] = told.as_slice() else {
             return None;
         };
+        let (numbers, decimals) = column_facts_of(facts).ok()?;
         Some(arrow_convert::CatalogHints {
-            decimals: decimals_of(decimals).ok()?,
+            numbers,
+            decimals,
             scales: HashMap::new(),
             fine_timestamps: joined_columns(timestamps).ok()?,
             fine_times: joined_columns(times).ok()?,
@@ -648,12 +696,9 @@ impl MssqlSource {
         })
     }
 
-    /// Probe `sys.columns` for each `decimal`/`numeric` column's declared `(precision, scale)`.
-    fn fetch_mssql_decimal_catalog_hints(
-        &mut self,
-        table: &str,
-    ) -> Result<Option<HashMap<String, (u8, i8)>>> {
-        let sql = decimal_digits_sql(TableName::written(table));
+    /// Probe `sys.columns` for what [`column_facts_sql`] tells of each column.
+    fn fetch_column_facts(&mut self, table: &str) -> Result<ColumnFacts> {
+        let sql = column_facts_sql(TableName::written(table));
         let (rt, client) = self.session()?;
         let rows = rt.block_on(async {
             client
@@ -679,8 +724,7 @@ impl MssqlSource {
                 })
         })?;
 
-        let map = decimals_of(&rows).ms()?;
-        Ok((!map.is_empty()).then_some(map))
+        column_facts_of(&rows).ms()
     }
 }
 
@@ -700,6 +744,29 @@ fn parse_mssql_simple_from_table(query: &str) -> Option<String> {
     let parts = crate::sql::single_relation(query, false)?;
     let written = parts.rchunks(2).next()?;
     (parts.len() <= 3).then(|| bracketed(written.iter().map(|part| part.name.as_str())))
+}
+
+/// The catalog read of what the relation `query` reads declares of the column that `column` is a bare reference to, in the form of [`Declared::read`]; `None` for an expression, or a query of more.
+fn declared_sql(query: &str, column: &str) -> Option<String> {
+    let table = parse_mssql_simple_from_table(query)?;
+    let base = seeded!(
+        "cursor-nullability-not-traced-to-its-source-column",
+        Some(column.to_string()),
+        crate::sql::bare_column_source(query, column).map(|part| part.name)
+    )?;
+    Some(format!(
+        "SELECT CASE c.is_nullable WHEN 1 THEN 'Y' ELSE 'N' END + CASE o.type WHEN 'U' THEN 'T' ELSE '' END \
+         FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id \
+         WHERE c.object_id = {} AND c.name = N'{}'",
+        object_id(TableName::written(&table)),
+        base.replace('\'', "''")
+    ))
+}
+
+/// Whether each row of `query` is a row of the relation it names, in a catalog the session can read.
+fn rows_of_the_relation(query: &str) -> bool {
+    let named = crate::sql::single_relation(query, false).map_or(3, |name| name.len());
+    crate::sql::rows_of_one_relation(query) && named <= 2
 }
 
 /// `parts` bracketed and joined by dots.
@@ -743,14 +810,7 @@ async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>
         })?
         .into_row()
         .await
-        .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                "mssql: reading scalar row failed",
-                e,
-            )
-        })?;
+        .map_err(|e| rows_failed("mssql: reading scalar row failed", e))?;
     Ok(row.and_then(|r| scalar_to_string(&r)))
 }
 
@@ -776,33 +836,34 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
 impl Catalog for MssqlSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
-        self.mappings_of_empty(&wrapped, query, column_overrides)
+        mappings_of_empty(self, &wrapped, query, column_overrides)
     }
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
-        let told = seeded!(
-            "mssql-check-describes-a-derived-table",
-            None,
-            self.told_of_statement(query).ok()
-        );
-        match told {
-            Some(StatementTold::Columns(columns)) => {
-                self.mappings_of_empty(&typed_empty_sql(&columns), query, column_overrides)
+        if seeded!("mssql-check-describes-a-derived-table", true, false) {
+            return self.type_mappings(query, column_overrides);
+        }
+        let (columns, rows) = answer_of(self, &derived_or_told_sql(query))?;
+        if columns.first().is_none_or(|c| c.name() != TOLD) {
+            return mappings_of(self, (columns, rows), query, column_overrides);
+        }
+        match StatementTold::of(&rows.map_err(query_failed)?)? {
+            StatementTold::Columns(columns) => {
+                mappings_of_empty(self, &typed_empty_sql(&columns), query, column_overrides)
             }
-            Some(StatementTold::NoResultSet) => Err(no_result_set()),
-            Some(StatementTold::UnknownUntilItRuns(why)) => {
+            StatementTold::NoResultSet => Err(no_result_set()),
+            StatementTold::UnknownUntilItRuns(why) => {
                 Err(crate::source::StatementNotDescribed::new(format!("SQL Server: {why}")).into())
             }
-            Some(StatementTold::Refused) => Err(self.refusal_of_statement(query)),
-            None => self.type_mappings(query, column_overrides),
+            StatementTold::Refused => Err(StatementTold::refusal(self, query)),
         }
     }
 
@@ -812,10 +873,11 @@ impl Catalog for MssqlSource {
              FROM sys.indexes i \
              JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
              JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
-             WHERE i.is_primary_key = 1 AND i.object_id = {}",
+             WHERE i.is_primary_key = 1 AND {} AND i.object_id = {}",
+            seeded!("unheld-key-told-as-a-key", "1 = 1", "i.is_disabled = 0"),
             object_id(table)
         );
-        Ok(crate::source::split_key_list(self.query_scalar(&sql)?))
+        Ok(crate::source::split_key_list(self.scalar_read(&sql)?))
     }
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
@@ -824,8 +886,26 @@ impl Catalog for MssqlSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        self.described_nullable(query, column)
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
+        if seeded!(
+            "cursor-nullability-claimed-without-the-table-catalog",
+            true,
+            false
+        ) {
+            return Ok(nullability(self.described_nullable(query, column)?));
+        }
+        let declared = match declared_sql(query, column) {
+            Some(sql) => self.query_scalar(&crate::sql::Statement::spelled_by_owner(sql))?,
+            None => None,
+        };
+        let declared = Declared::read(declared.as_deref());
+        declared_nullability(declared, rows_of_the_relation(query), || {
+            self.described_nullable(query, column)
+        })
     }
 
     fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>> {
@@ -835,17 +915,20 @@ impl Catalog for MssqlSource {
             .collect())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
-        describe_refusal(self.query_scalar(&describe_error_sql(query))?)?;
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
+        describe_refusal(self.scalar_read(&describe_error_sql(query))?)?;
         Ok(self
-            .query_scalar(&finer_than_microsecond_in_query_sql(query))?
+            .scalar_read(&finer_than_microsecond_in_query_sql(query))?
             .map(|s| split_char31(&s))
             .unwrap_or_default())
     }
 
     fn refuse_read(
         &mut self,
-        _query: &str,
+        _query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         Ok(())
@@ -862,6 +945,14 @@ impl Catalog for MssqlSource {
         _under_grants: bool,
     ) -> Result<Vec<crate::source::catalog::Filled>> {
         Ok(Vec::new())
+    }
+
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        added_columns::held_by_older_rows(self, table, added)
     }
 
     fn column_marks(
@@ -885,7 +976,7 @@ impl Catalog for MssqlSource {
         let Some(sql) = schemas_of_sql(relations) else {
             return Ok(Vec::new());
         };
-        let found = self.query_scalar(&sql)?.unwrap_or_default();
+        let found = self.scalar_read(&sql)?.unwrap_or_default();
         Ok(crate::sql::answers_of(&found))
     }
 
@@ -898,78 +989,6 @@ impl Catalog for MssqlSource {
 }
 
 impl MssqlSource {
-    /// The mappings of the columns `probe` returns, a read of no rows with the columns of `query`.
-    fn mappings_of_empty(
-        &mut self,
-        probe: &str,
-        query: &str,
-        column_overrides: &ColumnOverrides,
-    ) -> Result<Vec<TypeMapping>> {
-        let catalog_hints = self.mssql_catalog_hints_opt(query);
-        let overrides = column_overrides.clone();
-        self.answer_within(self.statement_timeout_s, async |client| {
-            let mut stream = client.query(probe, &[]).await.map_err(|e| {
-                crate::error::coded_driver(
-                    crate::error::codes::SOURCE_QUERY_FAILED,
-                    &MSSQL,
-                    "mssql: type-probe query failed",
-                    e,
-                )
-            })?;
-            let columns = stream
-                .columns()
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        &MSSQL,
-                        "mssql: type-probe metadata failed",
-                        e,
-                    )
-                })?
-                .map(<[_]>::to_vec)
-                .unwrap_or_default();
-            crate::error::best_effort(
-                "mssql: reading a type probe to its end",
-                stream.into_first_result().await,
-            );
-            arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
-        })
-    }
-
-    /// What the server says of the first result of the statement `query`; it analyses the statement and runs nothing.
-    pub(crate) fn told_of_statement(&mut self, query: &str) -> Result<StatementTold> {
-        let sql = format!(
-            "SELECT name, system_type_name, is_nullable, error_number, error_message \
-             FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) ORDER BY column_ordinal",
-            query.replace('\'', "''")
-        );
-        self.answer_within(self.statement_timeout_s, async |client| {
-            let answer = client
-                .query(sql.as_str(), &[])
-                .await
-                .map_err(query_failed)?;
-            let rows = answer.into_first_result().await.map_err(query_failed)?;
-            StatementTold::of(&rows)
-        })
-    }
-
-    /// The error the server meets over the statement `query` as it analyses it, which a run of it ends with.
-    pub(crate) fn refusal_of_statement(&mut self, query: &str) -> anyhow::Error {
-        let describe = format!(
-            "EXEC sp_describe_first_result_set @tsql = N'{}'",
-            query.replace('\'', "''")
-        );
-        let asked = self.answer_within(self.statement_timeout_s, async |client| {
-            let answer = client
-                .query(describe.as_str(), &[])
-                .await
-                .map_err(query_failed)?;
-            answer.into_first_result().await.map_err(query_failed)
-        });
-        asked.err().unwrap_or_else(no_result_set)
-    }
-
     /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
     fn described_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
         let describe = format!(
@@ -999,59 +1018,10 @@ impl MssqlSource {
                         e,
                     )
                 })?;
-            let described = rows
+            Ok(rows
                 .iter()
                 .find(|r| r.get::<&str, _>("name") == Some(column))
-                .and_then(|r| r.get::<bool, _>("is_nullable"));
-            if seeded!(
-                "cursor-nullability-claimed-without-the-table-catalog",
-                true,
-                described != Some(true)
-            ) {
-                return Ok(described);
-            }
-            let Some(table) = parse_mssql_simple_from_table(query) else {
-                return Ok(None);
-            };
-            let base = match crate::sql::bare_column_source(query, column) {
-                _ if seeded!(
-                    "cursor-nullability-not-traced-to-its-source-column",
-                    true,
-                    false
-                ) =>
-                {
-                    column.to_string()
-                }
-                Some(part) => part.name,
-                None => return Ok(None),
-            };
-            let catalog = format!(
-                "SELECT c.is_nullable FROM sys.columns c WHERE c.object_id = {} AND c.name = N'{}'",
-                object_id(TableName::written(&table)),
-                base.replace('\'', "''")
-            );
-            let row = client
-                .query(catalog.as_str(), &[])
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        &MSSQL,
-                        "mssql: column catalog read failed",
-                        e,
-                    )
-                })?
-                .into_row()
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        &MSSQL,
-                        "mssql: reading the column catalog failed",
-                        e,
-                    )
-                })?;
-            Ok(row.and_then(|r| r.get::<bool, _>(0)))
+                .and_then(|r| r.get::<bool, _>("is_nullable")))
         })
     }
 }
@@ -1064,8 +1034,8 @@ impl Source for MssqlSource {
     }
 
     fn renew(&mut self, ask: bool) -> bool {
-        self.statement_timeout_s = 0;
-        self.catalog_hints.clear();
+        self.limits = Default::default();
+        self.told_once = ToldOnce::default();
         self.locking_read_warned = false;
         match self.undo().or(ask.then_some("SELECT 1")) {
             Some(question) => self.told(question),
@@ -1107,6 +1077,7 @@ impl Source for MssqlSource {
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
         let catalog_hints = self.mssql_catalog_hints_opt(hint_query);
+        let uuid_keys = uuid_keys(SqlEngine::Mssql, request, |sql| self.uuid_answer(sql))?;
 
         let snapshot_read = request.incremental.is_some()
             && self.prepare_incremental_isolation(request.edge.is_none())?;
@@ -1127,7 +1098,7 @@ impl Source for MssqlSource {
             })?;
         }
 
-        let read = BatchRead::of(request, catalog_hints, sink);
+        let read = BatchRead::of((request, uuid_keys), catalog_hints, sink);
         let (rt, client) = self.session()?;
         match rows_into(rt, client, &sql, time_limit(statement_timeout_s), read) {
             RowsEnd::Answered(answer) => self.finished(statement_timeout_s, answer)?,
@@ -1155,22 +1126,20 @@ impl Source for MssqlSource {
         Ok(())
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.answer_within(0, async |client| scalar_on(client, sql).await)
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
+        self.scalar_read(sql)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
-        self.answer_within(statement_timeout_s, async |client| {
-            scalar_on(client, sql).await
-        })
+        self.scalar_within(sql, statement_timeout_s)
     }
 
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
-        self.statement_timeout_s = limits.statement_timeout_s;
+        self.limits = limits;
         self.apply_lock_timeout(limits.lock_timeout_s)
     }
 
@@ -1192,7 +1161,7 @@ impl Source for MssqlSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let told = self.query_scalar(SERVER_CONTEXT_SQL).unwrap_or_default();
+        let told = self.scalar_read(SERVER_CONTEXT_SQL).unwrap_or_default();
         Some(settings_told(told.as_deref().unwrap_or_default()).to_string())
     }
 }
@@ -1245,7 +1214,7 @@ impl MssqlSource {
             return known;
         }
         let readable = self
-            .query_scalar(SERVER_COUNTERS_GRANTED)
+            .scalar_read(SERVER_COUNTERS_GRANTED)
             .ok()
             .flatten()
             .is_some_and(|v| {
@@ -1509,17 +1478,14 @@ fn rows_into(
     }
     let left = limit.map(|limit| limit.checked_sub(started.elapsed()).unwrap_or_default());
     RowsEnd::Answered(rt.block_on(within(left, async {
-        while let Some(item) = stream.try_next().await.map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                "mssql: streaming rows failed",
-                e,
-            )
-        })? {
+        while let Some(item) = stream
+            .try_next()
+            .await
+            .map_err(|e| rows_failed("mssql: streaming rows failed", e))?
+        {
             match item {
                 tiberius::QueryItem::Row(row) => read.push(row)?,
-                tiberius::QueryItem::Metadata(next) => read.next_result(next.columns()),
+                tiberius::QueryItem::Metadata(next) => read.results.next(next.columns()),
             }
         }
         read.finish()
@@ -1556,7 +1522,111 @@ pub(crate) enum StatementTold {
     Refused,
 }
 
+/// The first column of an answer that describes a statement, which tells it from an empty read of it.
+const TOLD: &str = "_rivet_told";
+
+/// What the server says of the first result of the statement `query`, under the name `TOLD`.
+fn told_sql(query: &str) -> String {
+    format!(
+        "SELECT name AS {TOLD}, system_type_name, is_nullable, error_number, error_message \
+         FROM sys.dm_exec_describe_first_result_set(N'{}', NULL, 0) ORDER BY column_ordinal",
+        query.replace('\'', "''")
+    )
+}
+
+/// One request for an empty read of `query` as a derived table, and where the server takes none, for its description.
+fn derived_or_told_sql(query: &str) -> String {
+    let derived = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0").replace('\'', "''");
+    format!(
+        "BEGIN TRY EXEC (N'{derived}') END TRY BEGIN CATCH {} END CATCH",
+        told_sql(query)
+    )
+}
+
+/// The columns of a probe's first result, and its rows or what ended them.
+type EmptyRead = (Vec<tiberius::Column>, tiberius::Result<Vec<tiberius::Row>>);
+
+/// The columns and the rows of the first result of `probe`.
+fn answer_of(conn: &mut MssqlSource, probe: &str) -> Result<EmptyRead> {
+    conn.answer_within(conn.limits.statement_timeout_s, async |client| {
+        let mut stream = client.query(probe, &[]).await.map_err(|e| {
+            crate::error::coded_driver(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
+                "mssql: type-probe query failed",
+                e,
+            )
+        })?;
+        let columns = stream
+            .columns()
+            .await
+            .map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
+                    "mssql: type-probe metadata failed",
+                    e,
+                )
+            })?
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        Ok((columns, stream.into_first_result().await))
+    })
+}
+
+/// The mappings of `columns`, those of `query`, whose empty read ended as `read` says.
+fn mappings_of(
+    conn: &mut MssqlSource,
+    (columns, read): EmptyRead,
+    query: &str,
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<TypeMapping>> {
+    crate::error::best_effort("mssql: reading a type probe to its end", read);
+    let catalog_hints = conn.mssql_catalog_hints_opt(query);
+    arrow_convert::mssql_type_mappings(&columns, column_overrides, catalog_hints.as_deref())
+}
+
+/// The mappings of the columns `probe` returns, a read of no rows with the columns of `query`.
+fn mappings_of_empty(
+    conn: &mut MssqlSource,
+    probe: &str,
+    query: &str,
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<TypeMapping>> {
+    let read = answer_of(conn, probe)?;
+    mappings_of(conn, read, query, column_overrides)
+}
+
 impl StatementTold {
+    /// What the server says of the first result of the statement `query`; it analyses the statement and runs nothing.
+    pub(crate) fn ask(conn: &mut MssqlSource, query: &str) -> Result<Self> {
+        let sql = told_sql(query);
+        conn.answer_within(conn.limits.statement_timeout_s, async |client| {
+            let answer = client
+                .query(sql.as_str(), &[])
+                .await
+                .map_err(query_failed)?;
+            let rows = answer.into_first_result().await.map_err(query_failed)?;
+            Self::of(&rows)
+        })
+    }
+
+    /// The error the server meets over the statement `query` as it analyses it, which a run of it ends with.
+    pub(crate) fn refusal(conn: &mut MssqlSource, query: &str) -> anyhow::Error {
+        let describe = format!(
+            "EXEC sp_describe_first_result_set @tsql = N'{}'",
+            query.replace('\'', "''")
+        );
+        let asked = conn.answer_within(conn.limits.statement_timeout_s, async |client| {
+            let answer = client
+                .query(describe.as_str(), &[])
+                .await
+                .map_err(query_failed)?;
+            answer.into_first_result().await.map_err(query_failed)
+        });
+        asked.err().unwrap_or_else(no_result_set)
+    }
+
     /// The answer in the `rows` of a description: columns, or the errors that took their place.
     fn of(rows: &[tiberius::Row]) -> Result<Self> {
         let text = |row: &tiberius::Row, at: usize| {
@@ -1647,55 +1717,80 @@ fn query_failed(e: tiberius::error::Error) -> anyhow::Error {
     )
 }
 
+/// The columns an export describes, which are those of its first result.
+#[derive(Default)]
+struct ResultColumns {
+    first: Vec<tiberius::Column>,
+    /// Why the rows of the result being read are no rows of the first one.
+    other: Option<String>,
+}
+
+impl ResultColumns {
+    /// Hold the columns of the next result against those of the first, whose rows alone the export describes.
+    fn next(&mut self, columns: &[tiberius::Column]) {
+        self.other = seeded!(
+            "mssql-later-result-read-under-the-first-columns",
+            None,
+            arrow_convert::other_result(&self.first, columns)
+        );
+    }
+
+    /// Refuse a row of a result whose columns are not those of the first.
+    fn refuse_other(&self) -> Result<()> {
+        let Some(why) = &self.other else {
+            return Ok(());
+        };
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_QUERY_FAILED,
+            "mssql: the query returns a later result set whose columns are not those of the first: {why}. \
+             One export delivers one set of columns: make the query return one result set, or results \
+             with the same names and types in the same order"
+        );
+    }
+}
+
 /// The rows of one export on their way to its sink.
 struct BatchRead<'r, 's> {
     request: &'r ExportRequest<'r>,
+    uuid_keys: Vec<UuidKey>,
     hints: Option<Arc<arrow_convert::CatalogHints>>,
     sink: &'s mut dyn BatchSink,
     ctl: AdaptiveBatchController,
-    columns: Vec<tiberius::Column>,
+    results: ResultColumns,
     held: Held<tiberius::Row>,
     schema: Option<SchemaRef>,
     /// The first batch is held by its row count, because a column's type is read from its values.
     types_wait: bool,
-    /// Why the rows of the result being read are no rows of the first one.
-    other_columns: Option<String>,
+    /// A batch of this read ended on a cursor value finer than its column delivers.
+    cursor_is_cut: bool,
 }
 
 impl<'r, 's> BatchRead<'r, 's> {
     /// Nothing read yet.
     fn of(
-        request: &'r ExportRequest<'r>,
+        (request, uuid_keys): (&'r ExportRequest<'r>, Vec<UuidKey>),
         hints: Option<Arc<arrow_convert::CatalogHints>>,
         sink: &'s mut dyn BatchSink,
     ) -> Self {
         let ctl = AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
         Self {
             request,
+            uuid_keys,
             hints,
             sink,
-            columns: Vec::new(),
+            results: ResultColumns::default(),
             held: Held::default(),
             ctl,
             schema: None,
             types_wait: false,
-            other_columns: None,
+            cursor_is_cut: false,
         }
-    }
-
-    /// Hold the columns of the next result against those of the first, whose rows alone the export describes.
-    fn next_result(&mut self, columns: &[tiberius::Column]) {
-        self.other_columns = seeded!(
-            "mssql-later-result-read-under-the-first-columns",
-            None,
-            arrow_convert::other_result(&self.columns, columns)
-        );
     }
 
     /// Take the columns of the first result, and the batch size their width allows.
     fn describe(&mut self, columns: Vec<tiberius::Column>) -> Result<()> {
-        self.columns = columns;
-        let columns = self.columns.as_slice();
+        self.results.first = columns;
+        let columns = self.results.first.as_slice();
         self.types_wait = arrow_convert::types_wait_for_values(
             columns,
             self.request.column_overrides,
@@ -1707,7 +1802,7 @@ impl<'r, 's> BatchRead<'r, 's> {
             hints.and_then(arrow_convert::CatalogHints::finer),
         )?;
         if let Ok((provisional, _)) = arrow_convert::mssql_columns_to_schema(
-            &self.columns,
+            &self.results.first,
             self.request.column_overrides,
             &[],
             self.hints.as_deref(),
@@ -1721,14 +1816,7 @@ impl<'r, 's> BatchRead<'r, 's> {
 
     /// Hold one row, and hand a full batch to the sink.
     fn push(&mut self, row: tiberius::Row) -> Result<()> {
-        if let Some(why) = &self.other_columns {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                "mssql: the query returns a later result set whose columns are not those of the first: {why}. \
-                 One export delivers one set of columns: make the query return one result set, or results \
-                 with the same names and types in the same order"
-            );
-        }
+        self.results.refuse_other()?;
         let bytes = if self.types_wait {
             0
         } else {
@@ -1758,28 +1846,70 @@ impl<'r, 's> BatchRead<'r, 's> {
 
     /// The held rows as one batch in the sink.
     fn emit(&mut self) -> Result<Option<FirstBatch>> {
-        emit_mssql_batch(
-            &self.columns,
-            self.request.column_overrides,
+        let first = emit_mssql_batch(
+            (self.request, &self.uuid_keys),
+            &self.results.first,
             self.hints.as_deref(),
             &mut self.schema,
             self.held.rows(),
             self.sink,
-            self.request.tuning.max_value_bytes(),
-        )
+        )?;
+        self.tell_cut_cursor()?;
+        Ok(first)
     }
+
+    /// Tell the sink the cursor with the digits its microsecond column cuts, for every batch from the first that cuts one.
+    fn tell_cut_cursor(&mut self) -> Result<()> {
+        let (Some(walks), Some(schema)) = (self.request.incremental, &self.schema) else {
+            return Ok(());
+        };
+        if seeded!(
+            "fine-cursor-cut-with-its-column",
+            true,
+            !self.request.key_rest.is_empty()
+        ) {
+            return Ok(());
+        }
+        let column = walks.column_for_storage_extract();
+        let overrides = self.request.column_overrides;
+        let last = arrow_convert::last_instant(schema, self.held.rows(), column, overrides)?;
+        if let Some(dt) = last {
+            self.cursor_is_cut |= dt.nanosecond() % 1_000 != 0;
+            if self.cursor_is_cut {
+                let text = crate::types::iso_timestamp_nanos(dt, false);
+                self.sink.set_source_cursor(text);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Refuses uuid text in the `keys` of `rows` that the server does not sort as the uuid.
+fn refuse_unsorted_uuids(
+    schema: &SchemaRef,
+    keys: &[UuidKey],
+    rows: &[tiberius::Row],
+) -> Result<()> {
+    for (key, at) in keys.iter().filter_map(|k| Some((k, k.place(schema)?))) {
+        for row in rows {
+            if let Ok(Some(text)) = row.try_get::<&str, _>(at) {
+                key.refuse_unsorted(text.trim_end_matches(' ').as_bytes())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Emit one Arrow batch from `rows`, building (and emitting) the schema on the first call and reusing it thereafter.
 fn emit_mssql_batch(
+    (request, uuid_keys): (&ExportRequest<'_>, &[UuidKey]),
     columns: &[tiberius::Column],
-    overrides: &ColumnOverrides,
     hints: Option<&arrow_convert::CatalogHints>,
     schema: &mut Option<SchemaRef>,
     rows: &[tiberius::Row],
     sink: &mut dyn BatchSink,
-    max_value_bytes: Option<usize>,
 ) -> Result<Option<FirstBatch>> {
+    let overrides = request.column_overrides;
     let schema_ref = match schema {
         Some(s) => s.clone(),
         None => {
@@ -1792,10 +1922,11 @@ fn emit_mssql_batch(
         }
     };
     if !rows.is_empty() {
+        refuse_unsorted_uuids(&schema_ref, uuid_keys, rows)?;
         let batch = arrow_convert::mssql_rows_to_record_batch(
             &schema_ref,
             rows,
-            max_value_bytes,
+            request.tuning.max_value_bytes(),
             overrides,
         )?;
         let first = FirstBatch::of(&batch);
@@ -1846,7 +1977,13 @@ fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
             chrono::NaiveDateTime::from_sql(cell)
                 .ok()
                 .flatten()
-                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S%.f").to_string())
+                .map(|dt| crate::types::iso_timestamp_nanos(dt, false))
+        }
+        ColumnData::DateTimeOffset(Some(v))
+            if seeded!("mssql-bound-in-its-own-offset", false, true) =>
+        {
+            let utc = tiberius::time::DateTimeOffset::new(v.datetime2(), 0);
+            arrow_convert::cell_text(&ColumnData::DateTimeOffset(Some(utc)))
         }
         other => seeded!(
             "mssql-scalar-text-debug-dump",
@@ -1942,7 +2079,7 @@ pub fn finer_than_microsecond_columns(
     table: TableName<'_>,
 ) -> Result<Vec<(String, crate::source::keyset_key::Wider)>> {
     Ok(src
-        .query_scalar(&finer_than_microsecond_sql(table))?
+        .scalar_read(&finer_than_microsecond_sql(table))?
         .map(|s| split_char31(&s))
         .unwrap_or_default()
         .into_iter()
@@ -1966,31 +2103,35 @@ fn settings_told(told: &str) -> serde_json::Value {
     })
 }
 
-/// SQL for the declared digits of each `decimal` / `numeric` column of `table`.
-fn decimal_digits_sql(table: TableName<'_>) -> String {
+/// The `column_id` of each column of a table, and the declared digits of its `decimal` / `numeric` ones.
+type ColumnFacts = (HashMap<String, i64>, HashMap<String, (u8, i8)>);
+
+/// SQL for the number of each column of `table`, and the declared digits of a `decimal` / `numeric` one.
+fn column_facts_sql(table: TableName<'_>) -> String {
     format!(
-        "SELECT c.name, c.precision, c.scale \
+        "SELECT c.name, c.column_id, CASE WHEN t.name IN ('decimal', 'numeric') THEN c.precision END, c.scale \
          FROM sys.columns c \
          JOIN sys.types t ON t.user_type_id = c.user_type_id \
-         WHERE c.object_id = {} \
-         AND t.name IN ('decimal', 'numeric')",
+         WHERE c.object_id = {}",
         object_id(table)
     )
 }
 
-/// The digits in the rows of [`decimal_digits_sql`], by column.
-fn decimals_of(rows: &[tiberius::Row]) -> tiberius::Result<HashMap<String, (u8, i8)>> {
-    let mut told = HashMap::new();
+/// The facts in the rows of [`column_facts_sql`].
+fn column_facts_of(rows: &[tiberius::Row]) -> tiberius::Result<ColumnFacts> {
+    let mut told = ColumnFacts::default();
     for row in rows {
-        let cells = (
-            row.try_get::<&str, _>(0)?,
-            row.try_get::<u8, _>(1)?,
-            row.try_get::<u8, _>(2)?,
-        );
-        if let (Some(name), Some(precision), Some(scale)) = cells
+        let Some(name) = row.try_get::<&str, _>(0)? else {
+            continue;
+        };
+        if let Some(number) = row.try_get::<i32, _>(1)? {
+            told.0.insert(name.to_string(), i64::from(number));
+        }
+        let digits = (row.try_get::<u8, _>(2)?, row.try_get::<u8, _>(3)?);
+        if let (Some(precision), Some(scale)) = digits
             && let Some(digits) = catalog_decimal_to_params(precision, scale)
         {
-            told.insert(name.to_string(), digits);
+            told.1.insert(name.to_string(), digits);
         }
     }
     Ok(told)
@@ -2044,18 +2185,18 @@ fn row_count_sql(table: TableName<'_>) -> String {
 /// Probe `sys.*` for the stats chunked-mode planning needs (ADR-0015 seam).
 fn introspect_mssql_on(src: &mut MssqlSource, table: TableName<'_>) -> Result<TableIntrospection> {
     let row_estimate = src
-        .query_scalar(&row_count_sql(table))?
+        .scalar_read(&row_count_sql(table))?
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
 
     let keyset_keys: Vec<String> = src
-        .query_scalar(&keyset_keys_sql(table))?
+        .scalar_read(&keyset_keys_sql(table))?
         .map(|s| split_char31(&s))
         .unwrap_or_default();
 
     let finer_than_microsecond = finer_than_microsecond_columns(src, table)?;
 
-    let single_int_pk = src.query_scalar(&single_int_pk_sql(table))?;
+    let single_int_pk = src.scalar_read(&single_int_pk_sql(table))?;
 
     let int_sql = format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), c.name), CHAR(31)) FROM sys.columns c \
@@ -2065,7 +2206,7 @@ fn introspect_mssql_on(src: &mut MssqlSource, table: TableName<'_>) -> Result<Ta
         object_id(table)
     );
     let int_columns: Vec<String> = src
-        .query_scalar(&int_sql)?
+        .scalar_read(&int_sql)?
         .map(|s| {
             s.split('\u{1f}')
                 .filter(|c| !c.is_empty())
@@ -2175,7 +2316,122 @@ mod tls_posture_tests {
 #[cfg(test)]
 mod tests {
     use crate::error::Result;
-    use crate::mssql::{is_set, time_limit, within};
+    use crate::mssql::{declared_sql, is_set, rows_of_the_relation, time_limit, within};
+
+    /// Keeps the cursors a read tells its sink.
+    #[derive(Default)]
+    struct ToldCursors(Vec<String>);
+
+    impl crate::source::BatchSink for ToldCursors {
+        fn on_schema(&mut self, _: arrow::datatypes::SchemaRef) -> Result<()> {
+            Ok(())
+        }
+        fn on_batch(&mut self, _: &arrow::record_batch::RecordBatch) -> Result<()> {
+            Ok(())
+        }
+        fn set_source_cursor(&mut self, token: String) {
+            self.0.push(token);
+        }
+        fn note_nulled(&mut self, _: &str, _: u64) {}
+    }
+
+    /// The cursors an incremental read over `ticks` (100 ns steps past midnight, one batch each) of a `datetime2` tells, its column declared `declared`.
+    fn cursors_told(
+        ticks: &[Option<u64>],
+        declared: Option<crate::types::TimeUnit>,
+        key_rest: &[String],
+    ) -> Vec<String> {
+        use tiberius::time::{Date, DateTime2, Time};
+        use tiberius::{Column, ColumnData, ColumnType, Row};
+        let walks = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "at".into(),
+            fallback_column: None,
+            mode: Default::default(),
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let overrides = declared
+            .map(|unit| {
+                let timezone = None;
+                (
+                    "at".to_string(),
+                    crate::types::RivetType::Timestamp { unit, timezone },
+                )
+            })
+            .into_iter()
+            .collect();
+        let query = crate::sql::Statement::in_test("SELECT at FROM t");
+        let mut request = crate::source::ExportRequest::unwrapped(&query, &tuning, &overrides)
+            .with_incremental(Some(&walks));
+        request.key_rest = key_rest;
+        let mut told = ToldCursors::default();
+        let mut read = crate::mssql::BatchRead::of((&request, Vec::new()), None, &mut told);
+        read.describe(vec![Column::new("at".into(), ColumnType::Datetime2)])
+            .unwrap();
+        for t in ticks {
+            let at = t.map(|t| DateTime2::new(Date::new(730_119), Time::new(t, 7)));
+            let row = Row::builder()
+                .column("at", ColumnType::Datetime2, ColumnData::DateTime2(at))
+                .build();
+            read.push(row).unwrap();
+            read.emit().unwrap();
+            read.held.clear();
+        }
+        told.0
+    }
+
+    /// A cursor cut by its microsecond column is told with every digit, from the batch that cuts one to the last.
+    #[test]
+    fn a_cut_cursor_is_told_with_the_digits_of_the_server() {
+        use crate::types::TimeUnit::{Microsecond, Nanosecond};
+        let at = |fraction: &str| format!("2000-01-01T00:00:00.{fraction}");
+        let ticks = [Some(10), Some(21), Some(30), None];
+        let cut = [at("000002100"), at("000003000")];
+        assert_eq!(cursors_told(&ticks, None, &[]), cut);
+        assert_eq!(cursors_told(&ticks, Some(Microsecond), &[]), cut);
+        assert!(cursors_told(&ticks, Some(Nanosecond), &[]).is_empty());
+        assert!(cursors_told(&ticks, None, &["id".to_string()]).is_empty());
+        assert!(cursors_told(&[Some(10), Some(20)], None, &[]).is_empty());
+    }
+
+    /// A row whose uuid cursor the server sorts apart from the uuid is refused; the spaces a CHAR is filled with are not part of its text.
+    #[test]
+    fn a_uuid_cursor_in_upper_case_stops_a_case_sensitive_read() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        use tiberius::{ColumnData, ColumnType, Row};
+        let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "k".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let declared = [("k".to_string(), crate::types::RivetType::Uuid)].into();
+        let asked = crate::sql::Statement::in_test("q");
+        let request = crate::source::ExportRequest {
+            incremental: Some(&plan),
+            ..crate::source::ExportRequest::unwrapped(&asked, &tuning, &declared)
+        };
+        let no = |_: &str| Ok(Some("no".to_string()));
+        let keys = crate::source::keyset_key::uuid_keys(
+            crate::sql::dialect::SqlEngine::Mssql,
+            &request,
+            no,
+        );
+        let field = Field::new("k", DataType::FixedSizeBinary(16), true);
+        let schema = std::sync::Arc::new(Schema::new(vec![field]));
+        let read = |text: String| {
+            let text = ColumnData::String(Some(text.into()));
+            let rows = [Row::builder()
+                .column("k", ColumnType::NVarchar, text)
+                .build()];
+            crate::mssql::refuse_unsorted_uuids(&schema, keys.as_ref().unwrap(), &rows)
+        };
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert!(read(format!("{id}    ")).is_ok());
+        let err = read(id.to_uppercase()).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
 
     #[test]
     fn a_flag_is_set_only_by_a_one() {
@@ -2200,6 +2456,26 @@ mod tests {
         assert_eq!(answer.unwrap().unwrap(), 7);
         let answer = rt.block_on(within(time_limit(60), async { Ok(8) }));
         assert_eq!(answer.unwrap().unwrap(), 8);
+    }
+
+    /// The catalog is asked about the column behind a bare reference, of the relation the query names, and about no other; only a query of one relation in a readable catalog returns its rows.
+    #[test]
+    fn the_declaration_read_is_of_the_column_behind_a_bare_reference() {
+        let sql = declared_sql("SELECT a AS c FROM s.t'x", "c");
+        assert_eq!(sql, None);
+        let sql = declared_sql("SELECT a AS c FROM s.t", "c").expect("a bare reference");
+        assert!(sql.contains("OBJECT_ID(N'[s].[t]')"), "{sql}");
+        assert!(sql.ends_with("c.name = N'a'"), "{sql}");
+        for (query, asked, same_rows) in [
+            ("SELECT a + 1 AS c FROM t", false, true),
+            ("SELECT a AS c FROM t JOIN u ON 1 = 1", false, false),
+            ("SELECT a AS c FROM s.t WHERE a > 1", true, true),
+            ("SELECT a AS c FROM d.s.t", true, false),
+            ("SELECT a AS c FROM t GROUP BY ROLLUP(a)", true, false),
+        ] {
+            assert_eq!(declared_sql(query, "c").is_some(), asked, "{query}");
+            assert_eq!(rows_of_the_relation(query), same_rows, "{query}");
+        }
     }
 
     /// A password holding every URL delimiter survives fields -> URL -> `parse_mssql_url`.
@@ -2323,21 +2599,21 @@ mod tests {
             (ColumnData::Date(Some(Date::new(693_595))), "1900-01-01"),
             (
                 ColumnData::DateTime2(Some(dt2(693_595, 452_961_234_567, 7))),
-                "1900-01-01 12:34:56.123456700",
+                "1900-01-01T12:34:56.123456700",
             ),
             (
                 ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
                     dt2(693_595, 36_000_000_000, 6),
                     330,
                 ))),
-                "1900-01-01 15:30:00.000000 +05:30",
+                "1900-01-01 10:00:00.000000 +00:00",
             ),
             (
                 ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
                     dt2(693_595, 123_456, 6),
                     -480,
                 ))),
-                "1899-12-31 16:00:00.123456 -08:00",
+                "1900-01-01 00:00:00.123456 +00:00",
             ),
             (ColumnData::Time(Some(Time::new(1_500, 3))), "00:00:01.500"),
             (ColumnData::Binary(Some(vec![0xDE, 0xAD].into())), "dead"),
@@ -2694,7 +2970,7 @@ mod tests {
 #[cfg(test)]
 mod key_probe_sql_tests {
     use crate::mssql::{
-        StatementColumn, StatementTold, describe_error_sql, describe_refusal,
+        StatementColumn, StatementTold, derived_or_told_sql, describe_error_sql, describe_refusal,
         finer_than_microsecond_in_query_sql, finer_than_microsecond_sql, finer_time_sql,
         keyset_keys_sql, object_id, row_count_sql, schemas_of_sql, single_int_pk_sql, split_char31,
         typed_empty_sql,
@@ -2772,6 +3048,23 @@ mod key_probe_sql_tests {
         ] {
             assert_eq!(told(refused), StatementTold::Refused, "{refused:?}");
         }
+    }
+
+    /// The empty read and the description go out as one request, each with its quotes doubled.
+    #[test]
+    fn a_derived_read_falls_back_to_the_description_in_one_request() {
+        let sql = derived_or_told_sql("SELECT 'a'");
+        assert!(
+            sql.starts_with(
+                "BEGIN TRY EXEC (N'SELECT * FROM (SELECT ''a'') AS _rivet_q WHERE 1 = 0') END TRY \
+                 BEGIN CATCH SELECT name AS _rivet_told, "
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("dm_exec_describe_first_result_set(N'SELECT ''a''', NULL, 0)"),
+            "{sql}"
+        );
     }
 
     /// The stand-in read keeps each column's name, type and NOT NULL, and names a CLR column, which has no system type.

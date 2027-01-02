@@ -1877,6 +1877,25 @@ fn a_replaced_or_rewritten_column_stops(scn: CdcScenario, on: Moving<'_>) {
     stops_until_accepted_or_re_baselined(scn, on.exec, unlogged);
 }
 
+/// MySQL: a type change after which the server holds another value in the rows already delivered stops the stream, twice: the members of a SET in another order, and digits cut, by an ALTER in what it shows and by the copy of a schema-change tool in what it holds.
+fn a_value_the_new_type_spells_anew_stops(exec: &dyn Fn(&str)) {
+    for (from, value, to) in [
+        ("SET('a','b')", "'a,b'", "SET('b','a')"),
+        ("DOUBLE", "1.234", "DOUBLE(5,1)"),
+    ] {
+        let cols = format!("id BIGINT PRIMARY KEY, v BIGINT, w {from}");
+        let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
+        let mut scn = CdcScenario::mysql_with("mv_spell", &cols, baselined);
+        let t = scn.table.clone();
+        exec(&insert_into(&t, "id, v, w", &format!("1, 1, {value}")));
+        scn.rig.run_ok();
+        exec(&format!("ALTER TABLE {t} MODIFY w {to}"));
+        scn.insert(2);
+        scn.rig
+            .refuses_twice_then(&["run"], &[], NOT_LOGGED, vec![]);
+    }
+}
+
 /// Run `q` on the CDC PostgreSQL server.
 fn pg_exec(q: &str) {
     postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
@@ -1923,25 +1942,29 @@ fn columns_move_on(kind: SourceType, db: &Db, slot: fn(CdcScenario) -> CdcScenar
             scn: &|label, cols, shape| slot(CdcScenario::pg_with(label, cols, shape)),
             stays_open: true,
         }),
-        LiveSource::Sql(SqlEngine::Mysql) => a_moved_column_is_carried_or_stops(Moving {
-            db,
-            exec: &|q| {
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            let exec = |q: &str| {
                 for q in q.split("; ") {
                     cdc_conn().query_drop(q).expect(q);
                 }
-            },
-            rows: &|q| {
-                let mut conn = cdc_conn();
-                conn.query_drop("SET sql_mode = 'PIPES_AS_CONCAT'")
-                    .and_then(|()| conn.query(q))
-                    .expect(q)
-            },
-            text: "CHAR",
-            cols: COLS,
-            rewrite: "MODIFY COLUMN w CHAR(16)",
-            scn: &|label, cols, shape| CdcScenario::mysql_with(label, cols, shape),
-            stays_open: true,
-        }),
+            };
+            a_value_the_new_type_spells_anew_stops(&exec);
+            a_moved_column_is_carried_or_stops(Moving {
+                db,
+                exec: &exec,
+                rows: &|q| {
+                    let mut conn = cdc_conn();
+                    conn.query_drop("SET sql_mode = 'PIPES_AS_CONCAT'")
+                        .and_then(|()| conn.query(q))
+                        .expect(q)
+                },
+                text: "CHAR",
+                cols: COLS,
+                rewrite: "MODIFY COLUMN w CHAR(16)",
+                scn: &|label, cols, shape| CdcScenario::mysql_with(label, cols, shape),
+                stays_open: true,
+            })
+        }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => a_moved_column_is_carried_or_stops(Moving {
             db,
@@ -1985,15 +2008,15 @@ fn an_interval_reaches_the_earlier_rows_and_widens(mut scn: CdcScenario, db: &Db
     delivered(1, "");
     let (y, s) = (
         "INTERVAL '-12-3' YEAR TO MONTH",
-        "INTERVAL '-5 04:03:02.5' DAY TO SECOND",
+        "INTERVAL '-5 04:03:02.500000005' DAY TO SECOND(9)",
     );
     delivered(
         2,
         &format!(
-            "ADD (y INTERVAL YEAR TO MONTH DEFAULT {y}, s INTERVAL DAY TO SECOND DEFAULT {s})"
+            "ADD (y INTERVAL YEAR TO MONTH DEFAULT {y}, s INTERVAL DAY TO SECOND(9) DEFAULT {s})"
         ),
     );
-    let filled = "P-12Y-3M P-5DT-4H-3M-2.500000S";
+    let filled = "P-12Y-3M P-5DT-4H-3M-2.500000005S";
     let [one, two, three] = [1, 2, 3].map(|id| format!("{id} {filled}"));
     held(&[&one, &two]);
     delivered(
@@ -2003,7 +2026,7 @@ fn an_interval_reaches_the_earlier_rows_and_widens(mut scn: CdcScenario, db: &Db
     held(&[&one, &two, &three]);
 }
 
-/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`. Fix cell of #1951 (postgres, mysql, mssql).
+/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`. Fix cell of #1951 (postgres, mysql, mssql). Fix cell of #2233 (mysql).
 fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
     const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
     let add = |name: &str, filled: bool| {

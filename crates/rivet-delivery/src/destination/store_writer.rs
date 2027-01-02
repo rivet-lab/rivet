@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anyhow::{OrCode as _, Result};
 
 use crate::destination::gcs::GcsStore;
+use crate::destination::uploads::Upload;
 use crate::error::codes;
 
 /// Bytes of a remote object held in memory until they are sent as one part.
@@ -20,7 +21,7 @@ enum Sink {
         tmp: PathBuf,
         target: PathBuf,
     },
-    Remote(opendal::blocking::StdWriter),
+    Remote(Upload),
 }
 
 /// An object being written; dropped before [`StoreWriter::close`] it never appears under its name.
@@ -56,7 +57,7 @@ impl StoreWriter {
     pub fn close(mut self) -> Result<u64> {
         match &mut self.sink {
             Sink::Local { file, tmp, target } => crate::durable::publish(file, tmp, target),
-            Sink::Remote(writer) => writer.close(),
+            Sink::Remote(upload) => upload.close().map_err(Into::into),
         }
         .or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(self.bytes)
@@ -67,7 +68,7 @@ impl Write for StoreWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let taken = match &mut self.sink {
             Sink::Local { file, .. } => file.write(bytes),
-            Sink::Remote(writer) => writer.write(bytes),
+            Sink::Remote(upload) => upload.write(bytes),
         }?;
         self.bytes += crate::scalar::to_u64(taken);
         Ok(taken)

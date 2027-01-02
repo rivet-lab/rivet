@@ -5,7 +5,7 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::load::renamed::{HeldColumn, RenameControl};
-use crate::load::target::Warehouse as _;
+use crate::load::target::{TypeClash, Warehouse as _};
 use crate::scalar::to_usize;
 use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};
@@ -32,8 +32,8 @@ use row_policies::{any_policy, build_hold_sql};
 use shape::{
     TableProps, TableShape, changelog_options_sql, changelog_partition, check_cluster_columns,
     classify_drift, clustering_patch, creation_options, keeps_own_clustering, options_drift,
-    parse_columns, parse_table_props, parse_table_shape, rebuild_policy_refusal, shape_conflict,
-    staging_options, table_clustering, table_props_options, unwanted_expiry,
+    parse_columns, parse_held_types, parse_table_props, parse_table_shape, rebuild_policy_refusal,
+    shape_conflict, staging_options, table_clustering, table_props_options, unwanted_expiry,
 };
 
 /// Maximum clustering columns BigQuery allows.
@@ -325,6 +325,24 @@ impl TargetLoader for BigQueryLoader {
             api.run_query_scalar(&total, &labels)?,
             api.run_query_scalar(&matched, &labels)?,
         ))
+    }
+
+    fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        let mut held = Vec::new();
+        for name in names {
+            let meta = self.api()?.table_metadata(&self.dataset, name)?;
+            held.extend(meta.iter().flat_map(|m| parse_held_types(name, m)));
+        }
+        Ok(held)
+    }
+
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        let held = self.held_columns(table)?;
+        Ok(held.into_iter().map(|c| c.name).collect())
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
     }
 
     fn row_count(&self, table: &str) -> Result<u64> {
@@ -757,10 +775,6 @@ impl RenameControl for BigQueryLoader {
             None => Ok(()),
         }
     }
-
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a.eq_ignore_ascii_case(b)
-    }
 }
 
 impl crate::load::ShapeControl for BigQueryLoader {
@@ -1141,10 +1155,6 @@ impl crate::load::target::Warehouse for BigQuery {
         )
     }
 
-    fn case_twins(&self) -> crate::load::target::CaseTwins {
-        crate::load::target::CaseTwins::OneColumn
-    }
-
     fn dedups_within_a_partition_only(&self) -> bool {
         false
     }
@@ -1186,6 +1196,22 @@ impl crate::load::target::Warehouse for BigQuery {
 
     fn table_identity(&self, table: &str) -> String {
         table.to_string()
+    }
+
+    fn type_clash(&self, writes: &TargetType, held: &TargetType) -> Option<TypeClash> {
+        let (TargetType::BigQuery(writes), TargetType::BigQuery(held)) = (writes, held) else {
+            return None;
+        };
+        match (writes, held) {
+            (BqType::String, BqType::Json) => Some(TypeClash::TextIntoJson),
+            (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
+            (BqType::Array(writes), BqType::Array(held)) => match (&**writes, &**held) {
+                (BqType::String, BqType::Json) => Some(TypeClash::TextsIntoJsonList),
+                (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {

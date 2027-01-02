@@ -6,7 +6,7 @@ use crate::config::load::PartitionSpec;
 use crate::config::{DestinationType, SourceType};
 use crate::iceberg::table::HINT;
 use crate::load::plan::{LoadMode, PartitionKey};
-use crate::load::target::Warehouse;
+use crate::load::target::{TypeClash, Warehouse};
 use crate::types::target::{IceType, TargetType, TemporalKind, ValueRange};
 
 /// The start of the names, under a table's location, of the files `rivet compact` writes.
@@ -84,12 +84,6 @@ impl Warehouse for Iceberg {
         None
     }
 
-    fn case_twins(&self) -> crate::load::target::CaseTwins {
-        crate::load::target::CaseTwins::HeldNotRead(
-            "DuckDB reads NULL for the first and its value for the second; Spark names either only with `spark.sql.caseSensitive=true`",
-        )
-    }
-
     fn dedups_within_a_partition_only(&self) -> bool {
         false
     }
@@ -116,6 +110,10 @@ impl Warehouse for Iceberg {
 
     fn table_identity(&self, table: &str) -> String {
         table.to_string()
+    }
+
+    fn type_clash(&self, _writes: &TargetType, _held: &TargetType) -> Option<TypeClash> {
+        None
     }
 
     fn place(&self, _names: &[&str]) -> String {

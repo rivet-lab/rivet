@@ -1,8 +1,10 @@
 //! The CDC capture: open the change stream, resolve each table, drive the file sink.
 
+mod hold;
 pub(crate) mod sink;
 
 use crate::error::Result;
+pub use crate::pipeline::cdc::hold::Hold;
 use crate::source::catalog::{CapturedTable, ColumnMark};
 use crate::source::cdc::{
     CdcConfig, CdcSchemaResolver, PeekBound, RowImage, create_change_stream, partition_guard,
@@ -46,6 +48,8 @@ pub struct CdcCapture<'a> {
     pub export_name: String,
     pub cdc_cfg: CdcConfig,
     pub outputs: Vec<CaptureOutput<'a>>,
+    /// The `columns:` of the export as declared, before each table takes its own.
+    pub overrides: crate::types::ColumnOverrides,
     pub format: crate::config::FormatType,
     pub max_events: Option<usize>,
     pub rollover: usize,
@@ -65,6 +69,8 @@ pub struct CdcCapture<'a> {
     pub meta: CaptureMeta<'a>,
     /// The type policy each table's resolved columns pass before any change is read.
     pub policy: crate::types::policy::TypePolicy,
+    /// What the run may still do as the holder of its export lease.
+    pub hold: Hold<'a>,
 }
 
 impl CdcCapture<'_> {
@@ -232,6 +238,12 @@ fn resolved_outputs<'a>(
                 )?,
             },
         };
+        let key = crate::types::with_key_types(
+            key,
+            columns
+                .iter()
+                .map(crate::types::TypeMapping::name_and_native),
+        );
         if let Some(w) =
             sink::unbudgetable_partition_warning(&o.table, o.partition.as_ref(), &columns)
         {
@@ -285,6 +297,10 @@ pub fn run_capture(
             Ok(resolved) => resolved,
             Err(e) => return (Vec::new(), Err(e)),
         };
+    let read = outputs.iter().map(|o| (o.table.as_str(), &o.columns));
+    if let Err(e) = crate::pipeline::cdc_admission::refuse_overrides_outside(&cap.overrides, read) {
+        return (Vec::new(), Err(e));
+    }
     let (policy, schema_gate, export_name) =
         (&cap.policy, cap.schema_gate, cap.export_name.clone());
     let reschema: sink::Reschema<'_> = Box::new(move |table: &str| {
@@ -327,6 +343,7 @@ pub fn run_capture(
         read_bytes: std::sync::Arc::clone(read_bytes),
         reschema: Some(reschema),
         columns_settled: cap.cdc_cfg.drain.is_bounded(),
+        hold: cap.hold,
     };
     let captured = sink::run_to_files(stream.as_mut(), sink_cfg);
     if captured.1.is_ok()

@@ -1,7 +1,7 @@
 //! The answers ClickHouse gives shared load code: its SQL spelling, its limits and its partition rules.
 
 use crate::load::cdc;
-use crate::load::target::Warehouse;
+use crate::load::target::{TypeClash, Warehouse};
 use crate::types::target::{ChType, TargetType};
 use anyhow::Result;
 
@@ -178,10 +178,6 @@ impl Warehouse for ClickHouse {
         None
     }
 
-    fn case_twins(&self) -> crate::load::target::CaseTwins {
-        crate::load::target::CaseTwins::Held
-    }
-
     fn dedups_within_a_partition_only(&self) -> bool {
         true
     }
@@ -210,6 +206,10 @@ impl Warehouse for ClickHouse {
 
     fn table_identity(&self, table: &str) -> String {
         table.to_string()
+    }
+
+    fn type_clash(&self, _writes: &TargetType, _held: &TargetType) -> Option<TypeClash> {
+        None
     }
 
     fn scratch_tables(&self, table: &str, _: crate::load::plan::LoadMode) -> Vec<String> {
@@ -323,7 +323,17 @@ pub fn clickhouse_final_view(view_fqtn: &str, changes_fqtn: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::clickhouse::warehouse::literal;
+    use crate::clickhouse::warehouse::{ClickHouse, literal};
+    use crate::load::target::Warehouse as _;
+    use crate::types::target::ChType;
+
+    /// A document is a `String` here, so no column holds it in another form.
+    #[test]
+    fn no_clickhouse_column_clashes_with_a_document() {
+        let (json, text) = (ChType::Json.into(), ChType::String.into());
+        assert_eq!(ClickHouse.type_clash(&json, &text), None);
+        assert_eq!(ClickHouse.type_clash(&text, &json), None);
+    }
 
     #[test]
     fn a_literal_cannot_break_out_of_its_quotes() {
