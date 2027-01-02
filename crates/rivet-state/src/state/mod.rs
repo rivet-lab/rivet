@@ -14,8 +14,9 @@ mod keyset_range;
 mod lite;
 mod load_journal_store;
 mod load_lease;
+pub use crate::config::unit_name::split_giant;
 pub use cdc_snapshot_store::joins_capture;
-pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source, split_giant};
+pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source};
 pub use cursor::{FoundTable, incarnation_of_tables, population_of};
 pub use load_lease::{LoadLease, NOTHING_DONE, file_token, lock_wait_s, set_lock_wait};
 mod load_spec_store;
@@ -199,8 +200,22 @@ pub(super) fn pg_failed(what: &str, e: &postgres::Error) -> anyhow::Error {
 
 pub(crate) const SQLITE_BUSY_TIMEOUT_MS: i64 = 10_000;
 
+/// Create the state file that is not there yet for its owner alone; SQLite gives its `-wal` and `-shm` the same rights, and names why a file cannot be made.
+fn make_private(db_path: &std::path::Path) {
+    if db_path.to_string_lossy() == ":memory:" || db_path.exists() {
+        return;
+    }
+    match crate::private_file::create_new(db_path) {
+        Ok(_empty) => {}
+        Err(e) => {
+            log::debug!(target: "rivet::state", "state: {} is left for SQLite to make ({e})", db_path.display())
+        }
+    }
+}
+
 pub(crate) fn open_connection(db_path: &std::path::Path) -> Result<Connection> {
     copied::refuse_a_copied_state(db_path)?;
+    make_private(db_path);
     let conn = Connection::open(db_path).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::STATE_NOT_WRITABLE,
@@ -884,6 +899,25 @@ mod empty_state_path_guard {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::{make_private, open_connection};
+    /// A new state file is its owner's alone, one that is there keeps its rights, and the in-memory name makes no file.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_state_file_is_its_owners_and_memory_makes_none() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.db");
+        let mode = || std::fs::metadata(&db).unwrap().permissions().mode() & 0o777;
+        drop(open_connection(&db).unwrap());
+        assert_eq!(mode(), 0o600);
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o640)).unwrap();
+        drop(open_connection(&db).unwrap());
+        assert_eq!(mode(), 0o640);
+        let memory = std::path::Path::new(":memory:");
+        make_private(memory);
+        assert!(!memory.exists());
+    }
+
     /// A reader's open creates no SQLite file, returns `None` while none exists in an existing directory, refuses a missing directory, and opens the file that does exist.
     #[test]
     fn open_if_present_creates_nothing_and_opens_what_exists() {

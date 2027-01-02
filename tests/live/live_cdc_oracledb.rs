@@ -591,7 +591,8 @@ pub(crate) fn type_table() -> OracleTable {
          n_big NUMBER(18), bf BINARY_FLOAT, bd BINARY_DOUBLE, d DATE, ts TIMESTAMP(6), \
          ts9 TIMESTAMP(9), tstz TIMESTAMP(6) WITH TIME ZONE, \
          tsltz TIMESTAMP(6) WITH LOCAL TIME ZONE, vc VARCHAR2(100 CHAR), nvc NVARCHAR2(50), \
-         ch CHAR(5 CHAR), rw RAW(16)",
+         ch CHAR(5 CHAR), rw RAW(16), ym INTERVAL YEAR(9) TO MONTH, \
+         ids INTERVAL DAY(9) TO SECOND(9), rid ROWID",
     )
 }
 
@@ -603,17 +604,21 @@ pub(crate) fn seed_types(table: &str) {
          TO_TIMESTAMP('2024-02-29 13:14:15.123456789','YYYY-MM-DD HH24:MI:SS.FF'), \
          TO_TIMESTAMP_TZ('2024-02-29 10:00:00.5 +02:00','YYYY-MM-DD HH24:MI:SS.FF TZH:TZM'), \
          TO_TIMESTAMP_TZ('2024-02-29 10:00:00 -03:00','YYYY-MM-DD HH24:MI:SS TZH:TZM'), \
-         'it''s, \"q\"', N'unicode ✓', 'ab', HEXTORAW('00FF10')",
+         'it''s, \"q\"', N'unicode ✓', 'ab', HEXTORAW('00FF10'), \
+         INTERVAL '-1200-3' YEAR(4) TO MONTH, \
+         INTERVAL '-5 04:03:02.123456' DAY(4) TO SECOND(9), CHARTOROWID('AAAR3sAAEAAAACXA+/')",
         "2, 12345678901234567890.123456789, 1234567890123456789012345678.0123456789, \
          -999999999, -999999999999999999, BINARY_FLOAT_NAN, BINARY_DOUBLE_INFINITY, \
          TO_DATE('0001-01-01','YYYY-MM-DD'), \
          TO_TIMESTAMP('9999-12-31 23:59:59.999999','YYYY-MM-DD HH24:MI:SS.FF'), NULL, \
          TO_TIMESTAMP_TZ('2024-07-01 10:00:00 Europe/Berlin','YYYY-MM-DD HH24:MI:SS TZR'), \
-         NULL, '   ', NULL, 'x', HEXTORAW('01')",
+         NULL, '   ', NULL, 'x', HEXTORAW('01'), INTERVAL '0-0' YEAR TO MONTH, \
+         INTERVAL '0 00:00:00' DAY TO SECOND, CHARTOROWID('0000000F.0003.0001')",
         "3, 1E124, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '', N'日本語', \
-         NULL, NULL",
+         NULL, NULL, NULL, NULL, NULL",
         "4, -0.000000000000000000000000000000000000001, 0.5, 0, 0, -0.1, 0.1, NULL, NULL, \
-         NULL, NULL, NULL, NULL, NULL, NULL, NULL",
+         NULL, NULL, NULL, NULL, NULL, NULL, NULL, INTERVAL '-0-1' YEAR TO MONTH, \
+         INTERVAL '-1 02:03:04.000000005' DAY TO SECOND(9), CHARTOROWID('12ABCDEF.0123.03FF')",
     ];
     add_each(table, &rows);
 }
@@ -668,7 +673,13 @@ fn oracle_cdc_non_utc_session_matches_batch() {
         .run_ok();
     seed_types(t.name());
     let cdc_out = d.path().join("cdc");
-    rig(&t, &ckpt, &cdc_out).export_line(declared).run_ok();
+    let ran = rig(&t, &ckpt, &cdc_out).export_line(declared).run();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    assert!(
+        !said.contains(UNREAD_TEXT),
+        "every captured type is read from the printed text: {said}"
+    );
     let batch = Rig::oracle_batch(t.name()).export_line(declared);
     batch.run_ok();
     let cdc = duckdb_run_sql_json(&cells_sql(&cdc_out, true));
@@ -1281,7 +1292,7 @@ fn oracle_cdc_initial_snapshot_is_refused_before_any_write() {
     assert_refused_before_any_write(&out, &ckpt);
 }
 
-/// A NUMBER infinity in the stream stops the run by code and names its column, on a retry too.
+/// A NUMBER infinity in the stream stops the run by the batch export's code and names its column, on a retry too.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_number_infinity_is_refused_by_code() {
@@ -1293,8 +1304,10 @@ fn oracle_cdc_a_number_infinity_is_refused_by_code() {
     s.rig.run_ok();
     s.insert(1);
     s.rig.run_ok();
-    let (t, infinity) = (s.table.clone(), "UTL_RAW.CAST_TO_NUMBER('FF65')");
-    s.sql(&format!("UPDATE {t} SET f = {infinity} WHERE id = 1"));
+    let t = s.table.clone();
+    s.sql(&format!(
+        "UPDATE {t} SET f = UTL_RAW.CAST_TO_NUMBER('FF65') WHERE id = 1"
+    ));
     for _ in 0..2 {
         let err = s.rig.run_expect_fail();
         assert!(
@@ -1303,7 +1316,44 @@ fn oracle_cdc_a_number_infinity_is_refused_by_code() {
         );
     }
     s.rig
-        .assert_complete("ID", 1, "only the finite row is delivered");
+        .assert_complete("ID", 1, "only the row both modes can write is delivered");
+}
+
+/// A captured text with half of a surrogate pair stops the stream by code and column, never delivered with a replaced character, and the value corrected at the source does not lift it; the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let mut s = graded(
+        "ora_half",
+        "id NUMBER(18) PRIMARY KEY, v NUMBER(18), n NVARCHAR2(20)",
+    );
+    s.rig.run_ok();
+    s.insert(1);
+    s.rig.run_ok();
+    let (t, half) = (s.table.clone(), "UTL_RAW.CAST_TO_NVARCHAR2('D83D0078')");
+    s.sql(&format!("UPDATE {t} SET n = {half} WHERE id = 1"));
+    s.sql(&format!("UPDATE {t} SET n = N'x' WHERE id = 1"));
+    let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let said = s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        same,
+        vec![
+            Remedy::wrong(
+                "corrects the value and runs again",
+                Then::Refuses(same),
+                |_| {},
+            ),
+            Remedy::new(
+                "Re-baseline the stream in one run",
+                Then::DeliversTheSource,
+                |r| apply_rebaseline_remedy(r, false),
+            ),
+        ],
+    );
+    assert!(said.contains(".N holds a text with half"), "{said}");
+    run_and_assert_complete(&s.rig, 1, "the re-baselined stream goes on with the row");
 }
 
 #[test]
@@ -1311,16 +1361,16 @@ fn oracle_cdc_a_number_infinity_is_refused_by_code() {
 fn oracle_cdc_a_lob_column_is_refused_by_name() {
     let _oracle = needs::<InTurn<Oracle>>();
     let d = tempfile::tempdir().unwrap();
-    let t = cdc_table("ora_clob", "id NUMBER(18) PRIMARY KEY, body CLOB");
+    let t = cdc_table("ora_clob", "id NUMBER(18) PRIMARY KEY, body CLOB, u UROWID");
     let rig = rig(&t, &d.path().join("cdc.ckpt"), &d.path().join("out"));
     let checked = rig.cli(&["check"]);
     let said = String::from_utf8_lossy(&checked.stderr);
     assert!(
-        !checked.status.success() && said.contains("BODY CLOB"),
+        !checked.status.success() && said.contains("BODY CLOB, U UROWID"),
         "check names the column before a run does: {said}"
     );
     let err = rig.run_expect_fail();
-    assert!(err.contains("BODY CLOB"), "{err}");
+    assert!(err.contains("BODY CLOB, U UROWID"), "{err}");
 }
 
 #[test]

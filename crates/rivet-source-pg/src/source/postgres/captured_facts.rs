@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::source::catalog::{CapturedFacts, CapturedTable, ColumnMark};
 use crate::source::postgres::arrow_convert::pg_type_mapping;
 use crate::source::postgres::{catalog_numeric_to_decimal_params, prepare_fresh};
-use crate::source::postgres::{mark_columns, mark_of};
+use crate::source::postgres::{key_columns, key_holds, mark_columns, mark_of};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, TypeMapping};
 use postgres::Client;
@@ -17,7 +17,9 @@ const FACTS_SQL: &str = concat!(
     "SELECT t.at, ",
     mark_columns!(),
     ", \
-            pg_catalog.array_position(k.indkey::pg_catalog.int2[], a.attnum), a.atttypid, \
+            pg_catalog.array_position(",
+    key_columns!("k"),
+    ", a.attnum), a.atttypid, \
             CASE WHEN d.shown THEN information_schema._pg_numeric_precision(1700, d.typmod)::pg_catalog.int4 END, \
             CASE WHEN d.shown THEN information_schema._pg_numeric_scale(1700, d.typmod)::pg_catalog.int4 END \
        FROM unnest($1::pg_catalog.int4[], $2::pg_catalog.text[]) AS t(at, name) \
@@ -32,7 +34,9 @@ const FACTS_SQL: &str = concat!(
                                   AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
                                        OR pg_catalog.has_column_privilege(c.oid, a.attnum, \
                                           'SELECT, INSERT, UPDATE, REFERENCES')) AS shown) d \
-       LEFT JOIN pg_catalog.pg_index k ON k.indrelid = c.oid AND k.indisprimary \
+       LEFT JOIN pg_catalog.pg_index k ON k.indrelid = c.oid AND k.indisprimary AND ",
+    key_holds!("k"),
+    " \
       ORDER BY t.at, a.attnum"
 );
 
@@ -113,7 +117,7 @@ pub(super) fn described(
 }
 
 /// The read the stream's schema is resolved from: the readable columns, else the whole table.
-fn select_of(table: &CapturedTable) -> String {
+fn select_of(table: &CapturedTable) -> crate::sql::Statement {
     match &table.readable {
         Some(readable) => readable.select.clone(),
         None => TableName::written(&table.relation).select_all(),
@@ -234,7 +238,10 @@ mod tests {
             relation: table.into(),
             readable: readable.map(|columns| ReadableColumns {
                 columns: columns.iter().map(|c| c.to_string()).collect(),
-                select: format!("SELECT {} FROM {table}", columns.join(", ")),
+                select: crate::sql::Statement::in_test(format!(
+                    "SELECT {} FROM {table}",
+                    columns.join(", ")
+                )),
                 unreadable: Vec::new(),
             }),
         }

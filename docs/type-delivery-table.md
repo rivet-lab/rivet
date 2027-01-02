@@ -224,8 +224,8 @@ No cell is empty.
 | mssql | `BIT` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
 | mssql | `VARCHAR(50)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `NVARCHAR(50)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mssql | `DATETIME2` | `Timestamp(ns)` | `exact` | `Nullable(DateTime64(9, 'UTC'))` | `INT64` | `TIMESTAMP_NTZ` |
-| mssql | `DATETIMEOFFSET` | `Timestamp(ns, "UTC")` | `exact` | `Nullable(DateTime64(9, 'UTC'))` | `INT64` | `TIMESTAMP_TZ` |
+| mssql | `DATETIME2` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mssql | `DATETIMEOFFSET` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
 | mssql | `DATE` | `Date32` | `exact` | `Nullable(Date32)` | `DATE` | `DATE` |
 | mssql | `TIME` | `Time64(ns)` | `exact` | `Nullable(Decimal(18, 9))` | `INT64` | `TIME` |
 | mssql | `UNIQUEIDENTIFIER` | `arrow.uuid` | `exact` | `Nullable(UUID)` | `BYTES` | `TEXT` |
@@ -327,11 +327,11 @@ No cell is empty.
 | oracle | `TIMESTAMP(9) WITH TIME ZONE` | `iso_timestamp_nanos` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `TIMESTAMP(0) WITH LOCAL TIME ZONE` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
 | oracle | `TIMESTAMP(9) WITH LOCAL TIME ZONE` | `iso_timestamp_nanos` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `INTERVAL YEAR(9) TO MONTH` | `iso8601_duration` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `INTERVAL YEAR(2) TO MONTH` | `iso8601_duration` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `INTERVAL DAY(9) TO SECOND(9)` | `iso8601_duration` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `INTERVAL DAY(2) TO SECOND(0)` | `iso8601_duration` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `ROWID` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `INTERVAL YEAR(9) TO MONTH` | `iso8601_duration` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `INTERVAL YEAR(2) TO MONTH` | `iso8601_duration` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `INTERVAL DAY(9) TO SECOND(9)` | `iso8601_duration` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `INTERVAL DAY(2) TO SECOND(0)` | `iso8601_duration` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `ROWID` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `UROWID(4000)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `JSON` | `arrow.json` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `JSON` | `VARIANT` |
 | oracle | `XMLTYPE` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
@@ -347,7 +347,7 @@ No cell is empty.
 | oracle | `NUMBER(20)` | `Decimal128(20, 0)` | `exact` | `Nullable(Decimal(20, 0))` | `NUMERIC` | `NUMBER(20,0)` |
 | oracle | `NUMBER(18,2)` | `Decimal128(18, 2)` | `exact` | `Nullable(Decimal(18, 2))` | `NUMERIC` | `NUMBER(18,2)` |
 | oracle | `NUMBER(20,6)` | `Decimal128(20, 6)` | `exact` | `Nullable(Decimal(20, 6))` | `NUMERIC` | `NUMBER(20,6)` |
-| oracle | `INTERVAL DAY(0) TO SECOND(6)` | `iso8601_duration` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `INTERVAL DAY(0) TO SECOND(6)` | `iso8601_duration` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `VARCHAR2(1)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `VARCHAR2(5)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `VARCHAR2(36)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |

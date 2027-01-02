@@ -2,15 +2,15 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::scalar::{count_usize, to_i64};
-use crate::sql::TableName;
+use crate::sql::{Statement, TableName, UNHELD_KEY};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::capability::Capability;
-use crate::config::{Config, ExportConfig, ExportMode, SourceType};
+use crate::config::{Config, ExportConfig, ExportMode, SourceConfig, SourceType};
 use crate::error::Result;
 use crate::sql::dialect::{SqlEngine, default_batch_rows};
-use crate::tuning::SourceTuning;
+use crate::tuning::{SourceTuning, StatementLimits};
 
 use crate::plan::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
@@ -166,13 +166,21 @@ fn cdc_has_no_batch_plan(export: &str) -> anyhow::Error {
     )
 }
 
-/// The settings of a batch read, whose batch is the engine's own default where the config names none.
-fn batch_tuning(config: &Config, merged: Option<&crate::tuning::TuningConfig>) -> SourceTuning {
+/// The settings of a batch read, whose batch is the engine's own default where the config names none; a read of whole documents has no time limit then.
+pub(super) fn batch_tuning(
+    source: &SourceConfig,
+    merged: Option<&crate::tuning::TuningConfig>,
+) -> SourceTuning {
     let tuning = SourceTuning::from_config(merged);
-    match SqlEngine::try_from(config.source.source_type) {
+    match SqlEngine::try_from(source.source_type) {
         Ok(engine) => tuning.with_default_rows(merged, default_batch_rows(engine)),
-        Err(_) => tuning,
+        Err(_) => tuning.without_a_default_limit(merged),
     }
+}
+
+/// The limits of every question asked of `source` for `export` outside the read of its rows.
+pub fn question_limits(source: &SourceConfig, export: &ExportConfig) -> StatementLimits {
+    batch_tuning(source, source.tuning_of(export).as_ref()).question_limits()
 }
 
 /// The refusal of a `mode` that needs a setting the export does not have.
@@ -250,19 +258,23 @@ pub fn build_plan_on(
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     refuse_cdc_plan(export)?;
+    let tuning = batch_tuning(&config.source, config.source.tuning_of(export).as_ref());
+    if let Some(src) = probe.as_deref_mut() {
+        src.limit_statements(tuning.question_limits())?;
+    }
     let projected = project_table_read(probe.as_deref_mut(), engines, &config.source, export)?;
     let export = projected.as_ref().unwrap_or(export);
     let (resolved, written) = export.resolve_query_and_template(config_dir, params)?;
-    let bounded = |q: String| bound_query(config, export, q);
+    let bounded = |q: Statement| bound_query(config, export, q);
     let query_template = written
         .filter(|w| *w != resolved)
         .map(bounded)
-        .transpose()?;
+        .transpose()?
+        .map(Statement::into_text);
     let catalog_query =
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
     let base_query = bounded(resolved)?;
 
-    let tuning = batch_tuning(config, config.source.tuning_of(export).as_ref());
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(tuning.probe_limits())?;
     }
@@ -319,6 +331,7 @@ pub fn build_plan_on(
         compression,
         compression_level,
         max_file_size_bytes: export.max_file_size_bytes(),
+        upload_parallelism: export.upload_parallelism,
         skip_empty: export.skip_empty,
         meta_columns: export.meta_columns.clone(),
         destination,
@@ -397,16 +410,12 @@ fn full_strategy(config: &Config, export: &ExportConfig) -> ExtractionStrategy {
 }
 
 /// `q` narrowed to the export's key range and partition window; a source with no SQL dialect refuses either.
-fn bound_query(config: &Config, export: &ExportConfig, q: String) -> Result<String> {
+fn bound_query(config: &Config, export: &ExportConfig, q: Statement) -> Result<Statement> {
     let engine = SqlEngine::try_from(config.source.source_type);
     let q = match &export.split {
-        Some(s) => crate::source::query::wrap_key_range(
-            &q,
-            &s.key_column,
-            s.lo.as_deref(),
-            s.hi.as_deref(),
-            engine?,
-        ),
+        Some(s) => {
+            crate::sql::key_window_sql(engine?, q, &s.key_column, s.lo.as_deref(), s.hi.as_deref())
+        }
         None => q,
     };
     Ok(match &export.partition_window {
@@ -470,10 +479,15 @@ fn introspect_table(
             && source_type.keyset_rules().pages_unique_key_without_int_pk);
     if !composite && pages_by_key && !introspection.keyset_keys.is_empty() {
         let overrides = parse_column_overrides(&export.columns, &export.name)?;
-        let mappings = src
-            .catalog()
-            .type_mappings(&key_base_query(export, table), &overrides)?;
-        introspection.admit_keyset_keys(source_type, &mappings);
+        let base = key_base_query(export, table);
+        let mappings = src.catalog().type_mappings(&base, &overrides)?;
+        let keys: Vec<&str> = introspection
+            .keyset_keys
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let stored = crate::source::stored_mappings(src, &base, &overrides, &keys)?;
+        introspection.admit_keyset_keys(source_type, &mappings, &stored);
     }
     if composite {
         let overrides = parse_column_overrides(&export.columns, &export.name)?;
@@ -606,7 +620,7 @@ fn confirm_one_chunk_estimate(
 }
 
 /// The query whose delivered columns a keyset key is checked against.
-fn key_base_query(export: &ExportConfig, table: TableName<'_>) -> String {
+fn key_base_query(export: &ExportConfig, table: TableName<'_>) -> Statement {
     export
         .table_select
         .clone()
@@ -915,6 +929,9 @@ fn validated_implicit_key<'a>(
         }
         Some(key) => Ok(key),
         None => {
+            for (key, _) in &introspection.refused_keyset_keys {
+                refuse_mysql_uuid_keyset_key(source_type, export, key)?;
+            }
             let refused: String = introspection
                 .refused_keyset_keys
                 .iter()
@@ -985,7 +1002,7 @@ fn check_chunk_by_key(
                 "export '{}': chunk_by_key {} is not a usable composite keyset key on {} — a \
                  list must be the table's PRIMARY KEY columns in key order (the primary key is \
                  [{}]), each of an integer / string / date / timestamp without time zone / uuid \
-                 type. Name the primary key's columns in order, key on a single unique column, \
+                 type. {UNHELD_KEY}. Name the primary key's columns in order, key on a single unique column, \
                  or use `mode: full`.",
                 export.name,
                 chunk_key,
@@ -997,7 +1014,7 @@ fn check_chunk_by_key(
         let cause = introspection
             .refused_keyset_key(key)
             .map(|c| format!(" Column '{key}' {c}."))
-            .unwrap_or_default();
+            .unwrap_or_else(|| format!(" {UNHELD_KEY}."));
         crate::rivet_bail!(
             crate::error::codes::PLAN_CHUNK_KEY_UNUSABLE,
             "export '{}': chunk_by_key '{}' is not a usable keyset key on {} — it must be a \
@@ -1053,6 +1070,9 @@ fn chunked_strategy_from_introspection(
     }
 
     if let Some(chunk_key) = export.chunk_by_key.as_ref() {
+        for column in chunk_key.columns() {
+            refuse_mysql_uuid_keyset_key(source_type, export, column)?;
+        }
         check_chunk_by_key(source_type, export, tbl, chunk_key, introspection)?;
         log::info!(target: "rivet::plan::build",
             "export '{}': keyset (seek) pagination on '{}' (chunk_size={})",
@@ -1060,9 +1080,6 @@ fn chunked_strategy_from_introspection(
             chunk_key,
             chunk_size
         );
-        for column in chunk_key.columns() {
-            refuse_mysql_uuid_keyset_key(source_type, export, column)?;
-        }
         let rest = chunk_key.rest().to_vec();
         return Ok((
             keyset_plan(export, chunk_key.lead(), rest, chunk_size),
@@ -1424,7 +1441,7 @@ mod tests {
         assert!(template.contains("'${region}'"), "{template}");
         assert_eq!(
             template.replace("${region}", "eu"),
-            plan.base_query,
+            &*plan.base_query,
             "the template is the bounded query with its placeholder in place"
         );
         assert_ne!(
@@ -1856,13 +1873,43 @@ mod tests {
         assert_eq!(queries, vec!["SELECT * FROM t".to_string()]);
 
         let mut selected = chunked_by(Some(&["k"]), None);
-        selected.table_select = Some("SELECT k FROM t WHERE live".into());
+        selected.table_select = Some(crate::sql::Statement::in_test("SELECT k FROM t WHERE live"));
         let (_, queries) = keys_after_probe(
             SourceType::Postgres,
             KeyedCatalog::of(RivetType::Int64, 10),
             &selected,
         );
         assert_eq!(queries, vec!["SELECT k FROM t WHERE live".to_string()]);
+    }
+
+    /// A key `columns:` declares a type it is not sorted by is no candidate, and is asked about under its own type too.
+    #[test]
+    fn a_key_declared_out_of_its_own_order_is_no_candidate() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let introspection = crate::source::TableIntrospection {
+            keyset_keys: vec!["k".into()],
+            row_estimate: 10,
+            ..Default::default()
+        };
+        let mut export = chunked_by(Some(&["k"]), None);
+        export.columns = [("k".to_string(), "int64".to_string())].into();
+        let catalog = ScriptedCatalog::default().mapping_with(|_, declared| {
+            let held = declared.get("k").cloned().unwrap_or(RivetType::Text);
+            let column = SourceColumn::simple("k", "varchar", false);
+            Ok(vec![TypeMapping::from_source(&column, held)])
+        });
+        let mut src = ScriptedSource::over(catalog)
+            .introspect_with(move |_| Ok(introspection.clone()))
+            .scalar_with(|_| Ok(Some("1".into())));
+        let table = crate::sql::TableName::written("t");
+        let got = introspect_table(&mut src, SourceType::Mysql, table, &export).unwrap();
+        assert!(got.keyset_keys.is_empty());
+        assert!(
+            got.refused_keyset_key("k")
+                .unwrap()
+                .starts_with("holds text")
+        );
+        assert_eq!(src.catalog.seen_queries.len(), 2);
     }
 
     /// A composite key reads the primary key and the columns a tuple cursor can advance.
@@ -1902,7 +1949,6 @@ mod tests {
         let unusable = [
             (SourceType::Mysql, RivetType::Binary, "is binary"),
             (SourceType::Mysql, RivetType::Bool, "is a boolean"),
-            (SourceType::Mysql, RivetType::Enum, "is an ENUM or SET"),
             (
                 SourceType::Mysql,
                 RivetType::Time {
@@ -1958,6 +2004,7 @@ mod tests {
                 &crate::types::SourceColumn::simple("payload", "bytea", false),
                 RivetType::Binary,
             )],
+            &[],
         );
         let mut export = minimal_export();
         export.name = "events".into();
@@ -2346,6 +2393,7 @@ mod tests {
         .unwrap();
         let limits = crate::tuning::StatementLimits {
             statement_timeout_s: 7,
+            question_timeout_s: 7,
             lock_timeout_s: 3,
         };
         assert_eq!(probe.seen_limits, Some(limits));
@@ -2669,6 +2717,15 @@ mod tests {
             ),
             "PostgreSQL casts the literal to uuid, so its keyset stays"
         );
+        let mut refused = intro(None, &[], 1_000_000, Some(100), &[]);
+        refused.refused_keyset_keys = vec![("id".into(), "holds bytes")];
+        for key in [Some("id".into()), None] {
+            e.chunk_by_key = key;
+            let err = chunked_strategy_from_introspection(SourceType::Mysql, &e, "t", 3, &refused)
+                .unwrap_err();
+            let code = crate::error::error_code(&err);
+            assert_eq!(code, Some("RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE"), "{err}");
+        }
     }
 
     fn intro(
@@ -3480,7 +3537,7 @@ mod tests {
             "orders",
             crate::source::cdc::ReadableColumns {
                 columns: vec!["id".into(), "name".into()],
-                select: "SELECT `id`, `name` FROM `orders`".into(),
+                select: crate::sql::Statement::in_test("SELECT `id`, `name` FROM `orders`"),
                 unreadable: Vec::new(),
             },
         );

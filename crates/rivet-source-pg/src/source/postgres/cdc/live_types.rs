@@ -931,7 +931,7 @@ mod tests {
         assert_eq!(diverged, Vec::<String>::new());
     }
 
-    /// Live: a value written under a type no catalog type bears now is a refusal naming the column and the label, never the type's text read as another type's bytes; a NULL under it is delivered.
+    /// Live: a value written under a type no catalog type bears now is read as its column's type when the column never changed, and is otherwise a refusal naming the column and the label, never the type's text read as another type's bytes; a NULL under it is delivered.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_a_value_under_a_type_the_catalog_no_longer_bears_is_refused_not_read_as_text() {
@@ -943,59 +943,71 @@ mod tests {
         );
         let int_dom =
             format!("CREATE DOMAIN d_i AS int; CREATE TABLE t (id int PRIMARY KEY, b d_i); {RF}");
-        let scenarios: [(&str, &String, &str, Option<&str>); 6] = [
+        let list = format!(
+            "CREATE DOMAIN d_l AS text[]; CREATE TABLE t (id int PRIMARY KEY, b d_l); {RF}"
+        );
+        let scenarios: [(&str, &String, &str, Result<RivetValue, &str>); 7] = [
+            (
+                "list_renamed",
+                &list,
+                "INSERT INTO t VALUES (1, '{a,NULL}'); ALTER DOMAIN d_l RENAME TO d_l2; INSERT INTO t VALUES (2, '{b}')",
+                Ok(RivetValue::Array(vec![
+                    RivetValue::Bytes(b"a".to_vec()),
+                    RivetValue::Null,
+                ])),
+            ),
             (
                 "int_renamed",
                 &int_dom,
                 "INSERT INTO t VALUES (1, 7); ALTER DOMAIN d_i RENAME TO d_i2; INSERT INTO t VALUES (2, 8)",
-                Some("b (type d_i)"),
+                Ok(RivetValue::Int(7)),
             ),
             (
                 "renamed",
                 &dom,
                 "INSERT INTO t VALUES (1, '\\x0102ff'); ALTER DOMAIN d_bin RENAME TO d_bin2; INSERT INTO t VALUES (2, '\\x03')",
-                Some("b (type d_bin)"),
+                Ok(RivetValue::Bytes(vec![1, 2, 255])),
             ),
             (
                 "moved",
                 &dom,
                 "CREATE SCHEMA s; INSERT INTO t VALUES (1, '\\x0102ff'); ALTER DOMAIN d_bin SET SCHEMA s; INSERT INTO t VALUES (2, '\\x03')",
-                Some("b (type d_bin)"),
+                Ok(RivetValue::Bytes(vec![1, 2, 255])),
             ),
             (
                 "dropped",
                 &dom,
                 "INSERT INTO t VALUES (1, '\\x0102ff'); ALTER TABLE t ALTER COLUMN b TYPE bytea; DROP DOMAIN d_bin; INSERT INTO t VALUES (2, '\\x03')",
-                Some("b (type d_bin)"),
+                Err("b (type d_bin)"),
             ),
             (
                 "array_dropped",
                 &arr,
                 "INSERT INTO t VALUES (1, ARRAY['\\x0102ff'::d_bin]); ALTER TABLE t ALTER COLUMN b TYPE bytea[] USING b::bytea[]; DROP DOMAIN d_bin; INSERT INTO t VALUES (2, ARRAY['\\x03'::bytea])",
-                Some("b (type d_bin[])"),
+                Err("b (type d_bin[])"),
             ),
             (
                 "null",
                 &dom,
                 "INSERT INTO t VALUES (1, NULL); ALTER TABLE t ALTER COLUMN b TYPE bytea; DROP DOMAIN d_bin; INSERT INTO t VALUES (2, '\\x03')",
-                None,
+                Ok(RivetValue::Null),
             ),
         ];
         let mut diverged = Vec::new();
-        for (tag, setup, after, refused) in scenarios {
+        for (tag, setup, after, want) in scenarios {
             let got = events_after(tag, "", setup, after);
             let first = got.first().map(|e| (e.poison.clone(), last_cell(e)));
             let ok = got.len() == 2
-                && match (refused, &first) {
-                    (Some(want), Some((Some(why), _))) => {
+                && match (&want, &first) {
+                    (Err(want), Some((Some(why), _))) => {
                         why.contains(want) && why.contains("public.t")
                     }
-                    (None, Some((None, RivetValue::Null))) => true,
+                    (Ok(want), Some((None, cell))) => cell == want,
                     _ => false,
                 };
             if !ok {
                 diverged.push(format!(
-                    "{tag}: want {refused:?}, got {first:?} of {} events",
+                    "{tag}: want {want:?}, got {first:?} of {} events",
                     got.len()
                 ));
             }
@@ -1007,7 +1019,7 @@ mod tests {
         assert_eq!(diverged, Vec::<String>::new());
     }
 
-    /// Live: a value written under a domain name another domain now bears is the server's text under a text column and refused under any other, never read by the new domain; a real boolean column and a real bytea column are delivered as before.
+    /// Live: a value written under a domain name another domain now bears is read as its column's type when the column never changed, as the server's text under a text column and refused under any other, never read by the new domain; a real boolean column and a real bytea column are delivered as before.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_a_value_under_a_domain_name_another_domain_took_is_never_read_by_the_new_one() {
@@ -1052,10 +1064,18 @@ mod tests {
             (
                 "date_bool",
                 taken("date", "'2024-01-02'", "boolean", ""),
-                None,
+                date_as_time(),
             ),
-            ("int_bool", taken("int", "42", "boolean", ""), None),
-            ("bytea_text", taken("bytea", bytes, "text", ""), None),
+            (
+                "int_bool",
+                taken("int", "42", "boolean", ""),
+                Some(RivetValue::Int(42)),
+            ),
+            (
+                "bytea_text",
+                taken("bytea", bytes, "text", ""),
+                Some(RivetValue::Bytes(vec![1, 2, 255])),
+            ),
             (
                 "int_bigint",
                 taken("int", "42", "bigint", ""),
@@ -1087,7 +1107,21 @@ mod tests {
                 retyped("text", "'42'", "int USING b::int"),
                 Some(RivetValue::Int(42)),
             ),
-            ("bytea_enum", by_enum("bytea", bytes), None),
+            (
+                "bytea_enum",
+                by_enum("bytea", bytes),
+                Some(RivetValue::Bytes(vec![1, 2, 255])),
+            ),
+            (
+                "date_moved_bool",
+                taken(
+                    "date",
+                    "'2024-01-02'",
+                    "boolean",
+                    "ALTER TABLE t ALTER COLUMN b TYPE date",
+                ),
+                None,
+            ),
             (
                 "bytea_list",
                 listed("bytea", r"ARRAY['\x0102ff'::bytea]::d[]", "text"),
@@ -1301,7 +1335,7 @@ mod tests {
         assert_eq!(diverged, Vec::<String>::new());
     }
 
-    /// Live: an array under a label no type bears, whose column now holds an array the server prints as text, is delivered as the server's text; a domain over a list column still refuses.
+    /// Live: an array under a label no type bears, whose column now holds an array the server prints as text, is delivered as the server's text, and a renamed domain over a list as the list it is.
     #[test]
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_an_array_under_a_label_no_type_bears_is_delivered_as_the_server_text_under_a_text_array_column()
@@ -1317,57 +1351,50 @@ mod tests {
         let citext_dom = table("dc", "citext", "dc[]");
         let list_dom = table("d_ta", "text[]", "d_ta");
         let bytea_dom = table("d_bin", "bytea", "d_bin[]");
-        let scenarios: [(&str, &String, &str, Option<&[u8]>); 6] = [
+        let text = |t: &str| RivetValue::Bytes(t.as_bytes().to_vec());
+        let scenarios: [(&str, &String, &str, RivetValue); 6] = [
             (
                 "n_dom_text_arr_renamed",
                 &text_dom,
                 "INSERT INTO t VALUES (1, ARRAY['a',NULL,'b']::d_t[]); ALTER DOMAIN d_t RENAME TO d_t2; INSERT INTO t VALUES (2, ARRAY['z']::d_t2[])",
-                Some(b"{a,NULL,b}"),
+                text("{a,NULL,b}"),
             ),
             (
                 "n_dom_varchar_arr_renamed",
                 &varchar_dom,
                 "INSERT INTO t VALUES (1, ARRAY['ab',NULL,'c,d']::d_v[]); ALTER DOMAIN d_v RENAME TO d_v2; INSERT INTO t VALUES (2, ARRAY['z']::d_v2[])",
-                Some(b"{ab,NULL,\"c,d\"}"),
+                text("{ab,NULL,\"c,d\"}"),
             ),
             (
                 "n_dom_int_arr_renamed",
                 &int_dom,
                 "INSERT INTO t VALUES (1, ARRAY[1,NULL,2]::d_i[]); ALTER DOMAIN d_i RENAME TO d_i2; INSERT INTO t VALUES (2, ARRAY[3]::d_i2[])",
-                Some(b"{1,NULL,2}"),
+                text("{1,NULL,2}"),
             ),
             (
                 "n_dom_citext_arr_dropped_citextarr",
                 &citext_dom,
                 "INSERT INTO t VALUES (1, ARRAY['Ab','x,y']::dc[]); ALTER TABLE t ALTER COLUMN m TYPE citext[] USING m::citext[]; DROP DOMAIN dc; INSERT INTO t VALUES (2, ARRAY['q']::citext[])",
-                Some(b"{Ab,\"x,y\"}"),
+                text("{Ab,\"x,y\"}"),
             ),
             (
                 "n_dom_bytea_arr_renamed",
                 &bytea_dom,
                 "INSERT INTO t VALUES (1, ARRAY['\\x0102ff'::d_bin]); ALTER DOMAIN d_bin RENAME TO d_bin2; INSERT INTO t VALUES (2, ARRAY['\\x03'::d_bin2])",
-                Some(b"{\"\\\\x0102ff\"}"),
+                text("{\"\\\\x0102ff\"}"),
             ),
             (
                 "vf_dom_over_textarr_renamed",
                 &list_dom,
                 "INSERT INTO t VALUES (1, ARRAY['a','b']::d_ta); ALTER DOMAIN d_ta RENAME TO d_ta2; INSERT INTO t VALUES (2, ARRAY['z']::d_ta2)",
-                None,
+                RivetValue::Array(vec![text("a"), text("b")]),
             ),
         ];
         let mut diverged = Vec::new();
         for (tag, setup, after, want) in scenarios {
             let got = events_after(tag, "", setup, after);
             let first = got.first().map(|e| (e.poison.is_some(), last_cell(e)));
-            let ok = got.len() == 2
-                && match (want, &first) {
-                    (Some(bytes), Some((false, cell))) => {
-                        *cell == RivetValue::Bytes(bytes.to_vec())
-                    }
-                    (None, Some((refused, _))) => *refused,
-                    _ => false,
-                };
-            if !ok {
+            if got.len() != 2 || first != Some((false, want.clone())) {
                 diverged.push(format!(
                     "{tag}: want {want:?}, got {first:?} of {} events",
                     got.len()

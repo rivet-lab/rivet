@@ -493,9 +493,9 @@ scenarios:
     mongo: { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_mongo }
 
   - id: cdc_value_under_a_type_no_catalog_bears
-    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type"
+    what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column has since moved to a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type"
     varies: none
-    cell: { test: a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres }
+    cell: { test: a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres }
 
   - id: cdc_value_under_a_type_no_catalog_bears_rebaselined_before_the_slot_drop
     what: "a PostgreSQL CDC re-baseline run before the slot was dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it is refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5); the printed recovery (those files moved out and those rows deleted again) delivers the source. PostgreSQL only, as row `cdc_value_under_a_type_no_catalog_bears` says"
@@ -842,6 +842,14 @@ scenarios:
     mssql: { test: a_split_export_of_an_unchanged_table_reads_no_drift_mssql }
     oracle: { test: a_split_export_of_an_unchanged_table_reads_no_drift_oracle }
 
+  - id: split_export_loads_the_columns_it_delivered
+    what: "2027-01-01 finding: `rivet load` after `apply --pool --split`: an export with no whole run behind it refused every load (RIVET_LOAD_SPEC_MISSING), and a column the source gained since the last whole run was left out with exit 0; into ClickHouse and Iceberg the load now holds the columns the split run delivered"
+    needs: [mode_chunked]
+    postgres: { test: a_split_export_loads_the_columns_it_delivered_postgres }
+    mysql: { test: a_split_export_loads_the_columns_it_delivered_mysql }
+    mssql: { test: a_split_export_loads_the_columns_it_delivered_mssql }
+    oracle: { test: a_split_export_loads_the_columns_it_delivered_oracle }
+
   - id: stream_drift_is_one_verdict
     what: "2026-12-26 finding: a change stream under `on_schema_drift: fail` whose table gained a column since the last run: `check` and `doctor` said good and `run` refused; over a column list it could not read `run` said good; `check`, `doctor` and `run` now give one refusal"
     code: [RIVET_RUN_SCHEMA_DRIFT, RIVET_STATE_RECORD_UNREADABLE]
@@ -862,8 +870,8 @@ scenarios:
     mongo: { test: a_source_dropped_since_the_last_run_is_refused_by_every_command_mongo }
 
   - id: override_key_case_is_one_verdict
-    what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written"
-    code: [RIVET_CONFIG_COLUMN_OVERRIDE_CASE]
+    what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written; a key that names no column at all is refused the same way"
+    code: [RIVET_CONFIG_COLUMN_OVERRIDE_CASE, RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN]
     postgres: { test: an_override_key_in_another_case_is_refused_by_every_command_postgres }
     mysql: { test: an_override_key_in_another_case_is_refused_by_every_command_mysql }
     mssql: { test: an_override_key_in_another_case_is_refused_by_every_command_mssql }
@@ -1005,6 +1013,77 @@ scenarios:
     oracle: { test: a_stream_load_into_a_replicated_database_oracle }
     mongo: { test: a_stream_load_into_a_replicated_database_mongo }
 
+  - id: column_type_changed_into_clickhouse
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into ClickHouse and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_clickhouse_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_clickhouse_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_clickhouse_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_clickhouse_oracle }
+
+  - id: column_type_changed_into_bigquery
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into BigQuery and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_bigquery_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_bigquery_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_bigquery_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_bigquery_oracle }
+
+  - id: stream_column_type_changed_into_bigquery
+    what: "2027-01-01 finding: a change stream declares the bytes it loaded into BigQuery as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
+    needs: [mode_cdc, mode_time_window, cdc_load_bigquery]
+    postgres: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_postgres }
+    mysql: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_mysql }
+    mssql: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_mssql }
+    oracle: { test: bytes_declared_text_stop_a_stream_load_into_bigquery_oracle }
+
+  - id: column_type_changed_into_snowflake
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into Snowflake and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_snowflake_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_snowflake_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_snowflake_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_snowflake_oracle }
+
+  - id: stream_column_type_changed_into_snowflake
+    what: "2027-01-01 finding: a change stream declares the bytes it loaded into Snowflake as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
+    needs: [mode_cdc, mode_time_window, cdc_load_snowflake]
+    postgres: { test: bytes_declared_text_stop_a_stream_load_into_snowflake_postgres }
+    mysql: { test: bytes_declared_text_stop_a_stream_load_into_snowflake_mysql }
+    mssql: { test: bytes_declared_text_stop_a_stream_load_into_snowflake_mssql }
+
+  - id: column_type_changed_into_iceberg
+    what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into an Iceberg table and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text"
+    needs: [mode_incremental]
+    postgres: { test: columns_turned_text_stop_a_load_into_iceberg_postgres }
+    mysql: { test: columns_turned_text_stop_a_load_into_iceberg_mysql }
+    mssql: { test: columns_turned_text_stop_a_load_into_iceberg_mssql }
+    oracle: { test: columns_turned_text_stop_a_load_into_iceberg_oracle }
+
+  - id: column_named_in_another_case_into_iceberg
+    what: "2027-01-01 finding: a source column gets the same name in another letter case between two runs of an incremental export into an Iceberg table, whose readers match names in any case: every row keeps its value under the newest name, after the name is given back and after `rivet compact` too"
+    needs: [mode_incremental]
+    postgres: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_postgres }
+    mysql: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_mysql }
+    mssql: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_mssql }
+    oracle: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_oracle }
+
+  - id: column_renamed_in_the_iceberg_table
+    what: "2027-01-01 finding: another writer renames a column of an Iceberg table an incremental export fills: every row keeps its value under the new name after `rivet compact`, after a load of a source that took the new name too, and once the name is given back; a source that has both names as two columns is refused twice with RIVET_LOAD_ADOPTION_COLUMN_MISMATCH, exit 5, and the whole table delivered again under a new prefix has both"
+    needs: [mode_incremental]
+    postgres: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_postgres }
+    mysql: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mysql }
+    mssql: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql }
+    oracle: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle }
+
+  - id: stream_column_type_changed_into_iceberg
+    what: "2027-01-01 finding: a change stream declares the bytes it loaded into an Iceberg table as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
+    needs: [mode_cdc, mode_time_window, cdc_load_iceberg]
+    postgres: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_postgres }
+    mysql: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_mysql }
+    mssql: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_mssql }
+    oracle: { test: bytes_declared_text_stop_a_stream_load_into_iceberg_oracle }
+
   - id: reserved_source_column_bigquery
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows; on Oracle the column exists only as a quoted identifier"
     needs: [mode_incremental]
@@ -1022,7 +1101,7 @@ scenarios:
     oracle: { test: reserved_column_is_refused_into_snowflake_oracle }
 
   - id: load_primary_key_landing_finer_than_microsecond
-    what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond"
+    what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond"
     needs: [mode_incremental]
     postgres: { test: a_sub_microsecond_key_is_refused_into_clickhouse_postgres }
     mysql: { test: a_sub_microsecond_key_is_refused_into_clickhouse_mysql }
@@ -1030,12 +1109,12 @@ scenarios:
     oracle: { test: a_sub_microsecond_key_is_refused_into_clickhouse_oracle }
 
   - id: load_key_landing_check_agrees_with_load_on_cdc
-    what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing"
+    what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared a SQL Server one lands at microseconds too, and declared `timestamp_ns` both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing"
     varies: none
     cell: { test: an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse }
 
   - id: load_key_landing_of_a_query_export
-    what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query"
+    what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query"
     postgres: { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_postgres }
     mysql: { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_mysql }
     mssql: { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql }
@@ -1112,7 +1191,7 @@ scenarios:
     cell: { test: a_clickhouse_load_to_an_unresolvable_host_exits_retryable }
 
   - id: a_destination_connect_that_reaches_no_server_keeps_its_exit
-    what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key"
+    what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key; a server or proxy that answers HTTP 429, 502, 503 or 504 exits 2 under RIVET_LOAD_WAREHOUSE_UNAVAILABLE"
     varies: none
     cell: { test: a_clickhouse_load_that_reaches_no_server_keeps_its_exit }
 
@@ -1127,9 +1206,9 @@ scenarios:
     cell: { test: an_mssql_read_blocked_past_its_lock_timeout_exits_retryable }
 
   - id: time_limits_hold_for_every_statement
-    what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither"
-    needs: [mode_chunked]
+    what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. The same query chunked by a column stops as its `MIN` and `MAX` are asked, in `run` and in `check`; no engine timed that question. With neither setting written, the days of a `partition_by` wait for a lock past the default 30 s and the run delivers. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read"
     postgres: { test: time_limits_hold_for_every_statement_postgres }
     mysql: { test: time_limits_hold_for_every_statement_mysql }
     mssql: { test: time_limits_hold_for_every_statement_mssql }
     oracle: { test: time_limits_hold_for_every_statement_oracle }
+    mongo: { test: time_limits_hold_for_every_statement_mongo }

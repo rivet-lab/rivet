@@ -214,26 +214,67 @@ fn a_relative_destination_path_follows_the_config() {
 #[test]
 #[ignore = "live: requires docker compose postgres and RIVET_PREV_RELEASE_BIN"]
 fn a_relative_destination_path_moved_by_the_upgrade_is_refused_until_the_files_follow() {
-    relative_path_moved_from(Rig::as_previous_release, false);
+    relative_path_moved_from(
+        Rig::as_previous_release,
+        false,
+        "./out",
+        &["cursor_column: id"],
+    );
 }
 
 /// The same upgrade from the pinned release before 0.32 (`RIVET_MIGRATION_CARRIER_BIN`), so the move and its refusal are graded every gate.
 #[test]
 #[ignore = "live: requires docker compose postgres and RIVET_MIGRATION_CARRIER_BIN"]
 fn a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow() {
-    relative_path_moved_from(Rig::as_migration_carrier, true);
+    relative_path_moved_from(
+        Rig::as_migration_carrier,
+        true,
+        "./out",
+        &["cursor_column: id"],
+    );
+}
+
+/// The same upgrade of a `partition_by` export, whose files name the partition they are of and lie a directory deeper under `{date}`. Fix cell of #2207.
+#[test]
+#[ignore = "live: requires docker compose stand and RIVET_MIGRATION_CARRIER_BIN"]
+fn a_relative_path_of_partitions_moved_by_the_upgrade_is_refused_until_the_files_follow() {
+    let by_month = [
+        "cursor_column: id",
+        "partition_by: server_time",
+        "partition_granularity: month",
+    ];
+    for path in ["./out/{partition}", "./out/{date}/{partition}"] {
+        relative_path_moved_from(Rig::as_migration_carrier, true, path, &by_month);
+    }
+}
+
+/// The sorted ids of every part in `root` and the directories below it.
+fn ids_under(root: &std::path::Path) -> Vec<i64> {
+    let parts = files_under(root).into_iter();
+    let dirs: std::collections::BTreeSet<_> = parts
+        .filter(|part| part.extension().is_some_and(|x| x == "parquet"))
+        .filter_map(|part| part.parent().map(std::path::Path::to_path_buf))
+        .collect();
+    let mut ids: Vec<i64> = dirs.iter().flat_map(|dir| read_ids(dir)).collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// The P-27 walk from the release `as_old` resolves; one that already anchors the path skips, or fails when it is the `pinned` carrier.
-fn relative_path_moved_from(as_old: fn(&Rig) -> Option<Rig>, pinned: bool) {
+fn relative_path_moved_from(
+    as_old: fn(&Rig) -> Option<Rig>,
+    pinned: bool,
+    path: &str,
+    lines: &[&str],
+) {
     let e = SqlEngine::Pg;
     e.alive();
     let (table, _guard) = e.table("dest_rel_upgrade");
     e.insert(&table, 1..=10, 180, Some(10));
     let rig = e
         .rig(&table)
-        .restage("incremental", &["cursor_column: id"])
-        .unwritable_dest_path(std::path::PathBuf::from("./out"));
+        .restage("incremental", lines)
+        .unwritable_dest_path(std::path::PathBuf::from(path));
     let beside = rig.config_path().parent().unwrap().join("out");
     // Directory A under the rig's own, so the remedy's move is one rename.
     let a = tempfile::tempdir_in(beside.parent().unwrap()).unwrap();
@@ -268,7 +309,7 @@ fn relative_path_moved_from(as_old: fn(&Rig) -> Option<Rig>, pinned: bool) {
     }
     let first = (1..=10).collect::<Vec<_>>();
     assert_eq!(
-        read_ids(&under_cwd),
+        ids_under(&under_cwd),
         first,
         "the previous release delivers under the working directory"
     );
@@ -293,7 +334,7 @@ fn relative_path_moved_from(as_old: fn(&Rig) -> Option<Rig>, pinned: bool) {
                 |_| {
                     assert!(!beside.exists(), "nothing written beside the config");
                     assert_eq!(
-                        read_ids(&under_cwd),
+                        ids_under(&under_cwd),
                         first,
                         "nothing written under the working directory"
                     );
@@ -308,7 +349,7 @@ fn relative_path_moved_from(as_old: fn(&Rig) -> Option<Rig>, pinned: bool) {
         "the refusal names the working-directory place:\n{text}"
     );
     assert_eq!(
-        read_ids(&beside),
+        ids_under(&beside),
         (1..=13).collect::<Vec<_>>(),
         "the destination holds every source row once"
     );

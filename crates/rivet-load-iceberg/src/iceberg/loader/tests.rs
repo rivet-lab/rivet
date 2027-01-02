@@ -41,6 +41,17 @@ fn a_table_is_made_only_of_the_rows_its_runs_declare() {
     assert_eq!(loader.row_count("t").unwrap(), 3);
 }
 
+/// A table tells its columns by name once it stands, and only its own.
+#[test]
+fn a_table_tells_its_columns() {
+    let (_dir, loader, files) = three_rows();
+    assert!(loader.column_names("t").unwrap().is_empty());
+    loader.materialize("t", &[], &files, Some(3)).unwrap();
+    assert_eq!(loader.column_names("t").unwrap(), ["id"]);
+    assert!(loader.column_names("t__changes").unwrap().is_empty());
+    assert!(loader.same_column("id", "ID") && !loader.same_column("id", "v"));
+}
+
 #[test]
 fn a_table_says_that_rivet_made_it() {
     let (dir, loader, files) = three_rows();

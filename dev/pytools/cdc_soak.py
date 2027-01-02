@@ -53,8 +53,8 @@ WHAT IS DELIBERATELY DIFFERENT FROM THE BASH:
 5. The pin run's failure is loud, with the MySQL CDC prerequisites named. Under
    `set -e` the bash aborted on it with its output redirected to /dev/null, i.e.
    a silent exit 1.
-6. A `SHOW MASTER STATUS` that returns nothing (binary logging off, or MySQL
-   ≥8.4 where it is renamed) is a `Fail` in the parity sweep. The bash wrote
+6. A MySQL that names no binlog position (binary logging off) is a `Fail` in the
+   parity sweep, which asks by the 8.4 statement first and the older one next. The bash wrote
    `{"file":"","pos":}` — invalid JSON — into the checkpoint and reported the
    resulting failure as a generic "rivet FAILED".
 
@@ -464,13 +464,12 @@ def _sweep_mysql(t: Tally, rivet: Path, out: Path) -> None:
         # MySQL has no server-side anchor, so the checkpoint is written BY HAND
         # from the current coordinates before the seed: that is the pin, and
         # without it the capture would start after the rows it is meant to read.
-        status = my("SHOW MASTER STATUS").stdout
+        status = my("SHOW BINARY LOG STATUS").stdout.strip() or my("SHOW MASTER STATUS").stdout
         fields = status.split()
         if len(fields) < 2:
             raise shell.Fail(
-                "mysql-cdc: SHOW MASTER STATUS returned nothing — cannot pin the binlog anchor",
-                hint="binary logging must be on (log_bin=ON, binlog_format=ROW); on MySQL "
-                     "8.4+ the statement is SHOW BINARY LOG STATUS",
+                "mysql-cdc: neither SHOW BINARY LOG STATUS nor SHOW MASTER STATUS names a position — cannot pin the binlog anchor",
+                hint="binary logging must be on (log_bin=ON, binlog_format=ROW)",
             )
         binlog_file, binlog_pos = fields[0], fields[1]
         ckpt = out / "myckpt"

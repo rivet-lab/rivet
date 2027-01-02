@@ -9,7 +9,7 @@ use crate::iceberg::avro::{ManifestFile, read_manifest, read_manifest_list};
 use crate::iceberg::commit::{MAIN, REMOVED, forget, metadata_key};
 use crate::iceberg::metadata::{History, Snapshot};
 use crate::iceberg::table::{Held, Place};
-use crate::load::COMPACTED_PREFIX;
+use crate::iceberg::warehouse::COMPACTED_PREFIX;
 use crate::load::merge::{Exported, Swept};
 
 /// The snapshots that stay: the ones that were current after `before_ms`, and all that lead to another branch or a tag.

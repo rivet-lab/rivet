@@ -3,6 +3,7 @@
 use crate::common::MysqlCdcTable as Table;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_axis::delivered;
 use crate::live_cdc_batch_values::ungraded;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
@@ -1180,6 +1181,57 @@ fn cdc_initial_snapshot_leg_drops_batch_meta_columns_for_load_parity() {
     );
 }
 
+/// A captured text that a SQL_ASCII database stored with bytes that are not UTF-8 stops the stream of either output plugin by code and by its column; the value corrected at the source alone does not lift it, because the log keeps the old one, and the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_captured_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined() {
+    let (_postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
+    for plugin in ["pgoutput", "test_decoding"] {
+        let slot = unique_name("rivet_badtext_slot");
+        let db = SqlEngine::encoded_database("SQL_ASCII");
+        let guard = Slot::on(&db.url(), slot.clone());
+        let mut c = postgres::Client::connect(&db.url(), postgres::NoTls).expect("connect");
+        if plugin == "test_decoding" {
+            text_slot(&mut c, &slot);
+        }
+        let mut rig = Rig::pg_cdc("t", &slot)
+            .source_url(&db.url())
+            .cdc("initial: snapshot");
+        rig.run_ok();
+        db.exec("UPDATE t SET note = 'b' WHERE id = 1");
+        db.exec(r"UPDATE t SET note = E'\x81', c = E'\x81' WHERE id = 2");
+        db.exec("UPDATE t SET note = 'x', c = 'x' WHERE id = 2");
+        let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        let said = rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                Remedy::wrong(
+                    "corrects the value and runs again",
+                    Then::Refuses(same),
+                    |_| {},
+                ),
+                Remedy::new("drop the stream's slot", Then::DeliversTheSource, |r| {
+                    db.exec(&format!("SELECT pg_drop_replication_slot('{slot}')"));
+                    apply_rebaseline_remedy(r, true);
+                }),
+            ],
+        );
+        assert!(
+            said.contains("column(s) [note, c] hold a text that is not valid UTF-8"),
+            "{plugin}: {said}"
+        );
+        let rows: i64 = c.query_one("SELECT count(*) FROM t", &[]).unwrap().get(0);
+        assert_eq!(
+            manifest_rows(&rig.out_dir().join("snapshot")),
+            rows,
+            "{plugin}: the re-baselined rows"
+        );
+        drop((c, guard));
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_initial_snapshot_vanished_slot_fails_loudly_not_recreates() {
@@ -1281,18 +1333,15 @@ fn pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    use postgres::NoTls;
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let cdc_db = CdcDb::new("cdc_trrb");
     let tbl = unique_name("cdc_trrb");
     let slot = unique_name("rivet_trrb");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
-    ))
-    .unwrap();
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    let mut rig = Rig::pg_cdc(&tbl, &slot);
+    let mut c = cdc_db.connect();
+    c.batch_execute(&format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
+        .unwrap();
+    let mut rig = Rig::pg_cdc(&tbl, &slot).source_url(cdc_db.url());
     rig.run_ok();
     c.execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"), &[])
         .unwrap();
@@ -1326,24 +1375,20 @@ fn pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
 fn pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skipped() {
-    let postgres_cdc = needs::<PostgresCdc>();
-    use postgres::NoTls;
+    let _postgres_cdc = needs::<PostgresCdc>();
+    let cdc_db = CdcDb::new("cdc_mtr");
     let (ta, tb) = (unique_name("cdc_mtr_a"), unique_name("cdc_mtr_b"));
     let slot = unique_name("rivet_mtr_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
+    let mut c = cdc_db.connect();
     for t in [&ta, &tb] {
         c.batch_execute(&format!(
-            "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT); \
-             INSERT INTO {t} VALUES (1, 10)"
+            "CREATE TABLE {t} (id INT PRIMARY KEY, v INT); INSERT INTO {t} VALUES (1, 10)"
         ))
         .unwrap();
     }
-    let _guards = (
-        PgTable::adopt_on(&postgres_cdc.url(), ta.clone()),
-        PgTable::adopt_on(&postgres_cdc.url(), tb.clone()),
-    );
     let mut rig = Rig::pg_cdc(&ta, &slot)
+        .source_url(cdc_db.url())
         .tables(&[&ta, &tb])
         .cdc_line("initial: snapshot");
     rig.run_ok();
@@ -3890,50 +3935,6 @@ fn roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_r
     );
 }
 
-struct CdcDb {
-    name: String,
-    url: String,
-}
-impl CdcDb {
-    fn new(label: &str) -> Self {
-        let name = unique_name(label).to_lowercase();
-        let mut admin = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
-            .expect("connect cdc admin");
-        admin
-            .batch_execute(&format!("CREATE DATABASE {name}"))
-            .expect("create dedicated cdc db");
-        let base = postgres_cdc_url()
-            .rsplit_once('/')
-            .expect("cdc url has a /db path")
-            .0;
-        Self {
-            url: format!("{base}/{name}"),
-            name,
-        }
-    }
-    fn url(&self) -> &str {
-        &self.url
-    }
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn connect(&self) -> postgres::Client {
-        postgres::Client::connect(&self.url, postgres::NoTls).expect("connect dedicated cdc db")
-    }
-}
-impl Drop for CdcDb {
-    fn drop(&mut self) {
-        if let Ok(mut admin) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
-            let _ = admin.batch_execute(&format!(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-                 WHERE datname = '{}' AND pid <> pg_backend_pid()",
-                self.name
-            ));
-            let _ = admin.batch_execute(&format!("DROP DATABASE IF EXISTS {}", self.name));
-        }
-    }
-}
-
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_pg_cdc_reaches_open_bound_past_a_large_empty_ddl_span() {
@@ -4894,6 +4895,55 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
     );
 }
 
+/// A stream whose destination names `{date}` goes on after its baseline, and what the state keeps of it is under the destination as written, so the next day finds it. Fix cell of #2207.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_a_dated_destination_goes_on_from_what_the_state_kept_of_it() {
+    let records = [
+        ("cdc_slot_position", "destination"),
+        ("export_schema", "export_name"),
+    ];
+    a_dated_stream_goes_on(|_| None, &records);
+}
+
+/// The same stream whose first run was of the previous release, which kept its position under the day. Fix cell of #2207.
+#[test]
+#[ignore = "live: requires docker compose stand and RIVET_PREV_RELEASE_BIN"]
+fn a_dated_stream_of_the_previous_release_goes_on_after_the_upgrade() {
+    a_dated_stream_goes_on(
+        Rig::as_previous_release,
+        &[("cdc_slot_position", "destination")],
+    );
+}
+
+/// A PostgreSQL stream with a baseline under `{date}` delivers each change of three runs, the first one of the release `first` resolves, and the `records` (table, column) of the state name no day.
+fn a_dated_stream_goes_on(first: fn(&Rig) -> Option<Rig>, records: &[(&str, &str)]) {
+    let kind = SourceType::Postgres;
+    needs_stream::<()>(kind);
+    let out = tempfile::tempdir().unwrap();
+    let dated = out.path().join("{date}");
+    let mut scn = CdcScenario::seeded(kind, "cdc_dated", 1, &|rig, _| {
+        rig.cdc_line("initial: snapshot").dest_path(dated.clone())
+    });
+    first(&scn.rig).as_ref().unwrap_or(&scn.rig).run_ok();
+    for id in 2..=3 {
+        scn.insert(id);
+        scn.rig.run_ok();
+    }
+    let today = out
+        .path()
+        .join(chrono::Utc::now().format("%Y-%m-%d").to_string());
+    assert_eq!(delivered(kind, &today.join("snapshot")), [1]);
+    assert_eq!(delivered(kind, &today), [2, 3], "each change once");
+    let state = scn.rig.state_db(&[]);
+    for (table, column) in records {
+        let day = format!("%{}%", today.display());
+        let sql = format!("SELECT {column} FROM {table} WHERE {column} LIKE ?1");
+        let of_the_day = state.rows(&sql, &[&day]);
+        assert!(of_the_day.is_empty(), "{table} keeps a record of one day");
+    }
+}
+
 /// The binlog-compression guard, live.
 #[test]
 #[ignore = "live+exclusive: flips a :3306 GLOBAL every new session inherits — set RIVET_TEST_EXCLUSIVE=1"]
@@ -5374,101 +5424,82 @@ fn mysql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     assert_eq!(rest, (4..=6).collect(), "the next run delivers tx2");
 }
 
-/// A PARTIAL_JSON binlog must be REFUSED, not silently skipped.
+/// A partial JSON update is delivered as the whole document after it, in the text a second client reads from the server after the same statement.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
-    let mysql_cdc = needs::<MysqlCdc>();
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_pj");
-    let root_url = mysql_cdc.url().replace("rivet:rivet@", "root:rivet@");
-    let mut writer = mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()).unwrap();
-    use mysql::prelude::Queryable as _;
-    writer
-        .query_drop("SET SESSION binlog_row_value_options = 'PARTIAL_JSON'")
-        .expect("set partial json on this session only");
+fn mysql_cdc_delivers_a_partial_json_update_as_the_whole_document() {
+    needs::<MysqlCdc>();
+    let cols = "id INT PRIMARY KEY, v INT, doc JSON, side JSON";
+    let mut scn = CdcScenario::mysql("cdc_pj", cols);
+    scn.sql("SET SESSION binlog_row_value_options = 'PARTIAL_JSON'");
+    let t = scn.table.clone();
+    scn.sql(&format!(
+        "INSERT INTO {t} VALUES (1, 0, JSON_OBJECT('a', JSON_ARRAY(1, CAST(2.50 AS DECIMAL(5,2)), 3), \
+         'bbb', 1, 'k k', JSON_OBJECT('d', DATE'2024-02-29'), 'pad', REPEAT('x', 400)), '[1, 2]')"
+    ));
+    let changes = [
+        "doc = JSON_SET(doc, '$.a[0]', CAST(-0.10 AS DECIMAL(5,2)))",
+        "doc = JSON_SET(doc, '$.a[last]', TIME'10:11:12.5')",
+        "doc = JSON_SET(doc, '$.a[last-1]', NULL)",
+        "doc = JSON_SET(doc, '$.a[9]', 'end')",
+        "doc = JSON_SET(doc, '$.a[last-9]', 'start')",
+        "doc = JSON_SET(doc, '$.zz', 1, '$.\"q r\"', 2, '$.\u{e9}', 3, '$.\"a.b[0]\"', 4)",
+        "doc = JSON_SET(doc, '$.\"k k\".e', JSON_ARRAY(TRUE, 1e19), '$.\"k k\".d', 1.0e0)",
+        "doc = JSON_SET(doc, '$.bbb[1]', 2)",
+        "doc = JSON_REMOVE(doc, '$.a[last]', '$.a[0]', '$.\"k k\".d')",
+        "doc = JSON_REPLACE(doc, '$.a', JSON_OBJECT()), side = JSON_SET(side, '$[1]', 'two')",
+        "side = JSON_SET(side, '$[0]', CAST(x'00ff' AS BINARY))",
+        "doc = JSON_SET(doc, '$', 7)",
+    ];
+    let mut want = std::collections::BTreeSet::new();
+    for (at, change) in changes.iter().enumerate() {
+        scn.sql(&format!("UPDATE {t} SET v = {}, {change}", at + 1));
+        want.extend(json_texts(&t, "CONCAT(v, '|', doc, '|', side)"));
+    }
+    scn.rig.run_ok();
+    let mut got = delivered_texts(&read_all_parts(&scn.rig.out_dir()), &["v", "doc", "side"]);
+    got.retain(|row| !row.starts_with("0|"));
+    assert_eq!(want.len(), changes.len());
+    assert_eq!(got, want);
+    let mut other = CdcScenario::mysql("cdc_pj_other", cols);
+    other.insert(1);
+    let other_t = other.table.clone();
+    other.sql(&format!("UPDATE {other_t} SET side = '[1, 2, 3, 4, 5]'"));
+    scn.sql("SET SESSION binlog_row_image = 'MINIMAL'");
+    let change = "SET side = JSON_SET(side, '$[0]', 2)";
+    scn.sql(&format!("UPDATE {other_t} {change}"));
+    scn.rig.run_ok();
+    scn.sql(&format!("UPDATE {t} {change}, id = 2, v = 9, doc = '8'"));
+    let said = scn.rig.run_expect_fail();
+    assert!(said.contains("RIVET_SOURCE_CDC_PREREQUISITE"), "{said}");
+    assert!(said.contains("binlog_row_image"), "{said}");
+}
 
-    writer
-        .query_drop(format!("DROP TABLE IF EXISTS {tbl}"))
-        .unwrap();
-    writer
-        .query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, doc JSON)"))
-        .unwrap();
-    let _guard = Table(tbl.clone());
-    writer
-        .query_drop(format!(
-            "INSERT INTO {tbl} VALUES (1, JSON_OBJECT('a', 1, 'pad', REPEAT('x', 400)))"
-        ))
-        .unwrap();
-
-    let ck = d.path().join("pj.ckpt");
-    let rig = || {
-        Rig::mysql_cdc(&tbl)
-            .checkpoint_path(ck.clone())
-            .dest_path(d.path().join("out"))
+/// The delivered rows, each as the texts of `columns` with a bar between them.
+fn delivered_texts(
+    parts: &[arrow::array::RecordBatch],
+    columns: &[&str],
+) -> std::collections::BTreeSet<String> {
+    let text = |part: &arrow::array::RecordBatch, row: usize| {
+        let cell = |name: &&str| {
+            let column = part.column_by_name(name).expect("a delivered column");
+            arrow::util::display::array_value_to_string(column, row).expect("a printable cell")
+        };
+        columns.iter().map(cell).collect::<Vec<_>>().join("|")
     };
-    rig().run_ok();
-
-    writer
-        .query_drop(format!(
-            "UPDATE {tbl} SET doc = JSON_SET(doc, '$.a', 2) WHERE id = 1"
-        ))
-        .unwrap();
-
-    let msg = rig().run_expect_fail();
-    assert!(
-        msg.contains("partial-JSON"),
-        "the run must REFUSE and name the shape it met. Silently skipping the diff \
-         loses the update while the checkpoint advances past it — a subset loss no \
-         count check can see. Got: {msg}"
-    );
-    assert!(
-        msg.contains("binlog_row_value_options"),
-        "the message must name the SETTING to change — it is the only remediation an \
-         operator gets: {msg}"
-    );
-    assert!(
-        msg.contains("re-read"),
-        "the message must say the un-acked span is re-read; an operator who believes \
-         the data is already gone has no reason to fix the source and re-run: {msg}"
-    );
-
-    let other = unique_name("cdc_pj_other");
-    writer
-        .query_drop(format!("DROP TABLE IF EXISTS {other}"))
-        .unwrap();
-    writer
-        .query_drop(format!("CREATE TABLE {other} (id INT PRIMARY KEY, v INT)"))
-        .unwrap();
-    let _other_guard = Table(other.clone());
-    let other_ck = d.path().join("other.ckpt");
-    let other_rig = || {
-        Rig::mysql_cdc(&other)
-            .checkpoint_path(other_ck.clone())
-            .dest_path(d.path().join("out_other"))
-    };
-    other_rig().run_ok();
-
-    writer
-        .query_drop(format!(
-            "UPDATE {tbl} SET doc = JSON_SET(doc, '$.a', 3) WHERE id = 1"
-        ))
-        .unwrap();
-    writer
-        .query_drop(format!("INSERT INTO {other} VALUES (7, 70)"))
-        .unwrap();
-
-    let rows: usize = other_rig()
-        .run_and_read()
+    parts
         .iter()
-        .map(|b| b.num_rows())
-        .sum();
-    assert_eq!(
-        rows, 1,
-        "an export that does NOT capture the partial-JSON table must complete and \
-         capture its own change — the undecodable event belongs to another table, \
-         and the routing filter would have dropped it anyway"
-    );
+        .flat_map(|part| (0..part.num_rows()).map(move |row| text(part, row)))
+        .collect()
+}
+
+/// The server's own text of `what` over the rows of `table`.
+fn json_texts(table: &str, what: &str) -> std::collections::BTreeSet<String> {
+    conn()
+        .query::<String, _>(format!("SELECT {what} FROM {table}"))
+        .expect("the server's text")
+        .into_iter()
+        .collect()
 }
 
 /// Sets a global MySQL variable on the server at `root_url` and restores the prior value on drop.
@@ -6604,6 +6635,42 @@ fn a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory() {
     );
 }
 
+/// A stream with a relative destination, upgraded from the pinned release before 0.32 and started in the same other directory, is refused until its files are moved beside the config; then every change is in one place. Fix cell of #2207.
+#[test]
+#[ignore = "live: requires docker compose stand and RIVET_MIGRATION_CARRIER_BIN"]
+fn a_relative_destination_of_a_stream_moved_by_the_upgrade_is_refused_until_the_files_follow() {
+    let kind = SourceType::Mysql;
+    needs_stream::<()>(kind);
+    let mut scn = CdcScenario::seeded(kind, "cdc_reldest", 0, &|rig, _| {
+        let rig = rig
+            .export_named(&unique_name("stream"))
+            .unwritable_dest_path("./out".into());
+        let beside = rig.config_path().parent().unwrap().join("elsewhere");
+        std::fs::create_dir(&beside).unwrap();
+        rig.in_dir(&beside)
+    });
+    let beside = scn.rig.config_path().parent().unwrap().join("out");
+    let under_cwd = beside.with_file_name("elsewhere").join("out");
+    let Some(old) = scn.rig.as_migration_carrier() else {
+        return;
+    };
+    let ids = |dir: &std::path::Path| delivered(kind, dir);
+    old.run_ok();
+    scn.insert(1);
+    old.run_ok();
+    assert_eq!(ids(&under_cwd), [1], "fixture: the old release wrote here");
+    scn.insert(2);
+    for command in ["run", "run", "validate"] {
+        let out = scn.rig.cli(&[command]);
+        assert_refused(&out, Refused::by_code("RIVET_DEST_RELATIVE_PATH_MOVED", 5));
+        assert!(!beside.exists(), "{command} wrote beside the config");
+    }
+    std::fs::rename(&under_cwd, &beside).unwrap();
+    scn.rig.run_ok();
+    assert_eq!(ids(&beside), [1, 2]);
+    assert!(!under_cwd.exists(), "nothing lands there again");
+}
+
 /// The re-anchor warning must name the place rivet actually looked.
 #[test]
 #[ignore = "live: requires docker compose stand"]
@@ -7375,60 +7442,40 @@ fn an_existing_working_directory_checkpoint_is_not_stranded_by_the_new_resolutio
     );
 }
 
-/// One opaque leaf must not discard the whole JSON document.
+/// Every kind of value inside a JSON document is delivered by an insert, an update and a delete as the server prints it.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_json_opaque_leaf_is_refused_loudly_and_only_for_the_captured_table() {
-    let _mysql_cdc = needs::<MysqlCdc>();
-    let mut c = conn();
-    let tbl = unique_name("rivet_jsop").to_lowercase();
-    let bystander = format!("{tbl}_other");
-    c.query_drop(format!(
-        "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, doc JSON); \
-         DROP TABLE IF EXISTS {bystander}; \
-         CREATE TABLE {bystander} (id BIGINT PRIMARY KEY, doc JSON)"
-    ))
-    .expect("create tables");
-    let _t = MysqlCdcTable(tbl.clone());
-    let _b = MysqlCdcTable(bystander.clone());
-
-    let out = tempfile::tempdir().expect("out dir");
-    let rig = Rig::mysql_cdc(&tbl).dest_path(out.path().to_path_buf());
-    rig.run_ok();
-
-    c.query_drop(format!(
-        "INSERT INTO {bystander} VALUES (1, JSON_OBJECT('amt', CAST(1.50 AS DECIMAL(10,2)))); \
-         INSERT INTO {tbl} VALUES (1, '{{\"sku\": \"A1\"}}')"
-    ))
-    .expect("seed");
-    rig.run_ok();
-    let delivered: usize = read_all_parts(out.path())
-        .iter()
-        .map(|b| b.num_rows())
-        .sum();
-    assert_eq!(
-        delivered, 1,
-        "an opaque leaf in an UNCAPTURED table must not affect this run — the binlog \
-         dump is server-wide, so a refusal there would wedge capture of every table \
-         that merely shares the stream"
-    );
-
-    c.query_drop(format!(
-        "INSERT INTO {tbl} VALUES (2, JSON_OBJECT('amt', CAST(9.99 AS DECIMAL(10,2))))"
-    ))
-    .expect("seed opaque");
-    let said = rig.run_expect_fail();
-    assert!(
-        said.contains("doc"),
-        "the refusal must name the COLUMN — an operator cannot act on 'some JSON \
-         somewhere'. Got:\n{said}"
-    );
-    assert!(
-        said.contains(REBASELINE_REMEDY),
-        "and hand over what actually works: the server renders this document \
-         correctly for a snapshot read, so the stream's re-baseline is the way out. \
-         Got:\n{said}"
-    );
+fn a_json_document_of_every_leaf_is_delivered_as_the_server_prints_it() {
+    needs::<MysqlCdc>();
+    let mut scn = CdcScenario::mysql("rivet_jsop", "id BIGINT PRIMARY KEY, doc JSON");
+    let t = scn.table.clone();
+    let leaves = [
+        "CAST(9.90 AS DECIMAL(10,2)), CAST(-0.05 AS DECIMAL(10,2)), CAST(0 AS DECIMAL(9,3)), CAST(REPEAT('9', 35) AS DECIMAL(65,30))",
+        "DATE'0001-01-01', DATE'9999-12-31', TIMESTAMP'2024-01-02 03:04:05.6', TIMESTAMP'1000-01-01 00:00:00'",
+        "TIME'10:11:12', TIME'-00:00:00.5', TIME'31:59:59.999999'",
+        "CAST(x'' AS BINARY), CAST(REPEAT(x'61', 57) AS BINARY), CAST(REPEAT(x'61', 58) AS BINARY), CAST(REPEAT(x'ff', 200) AS BINARY)",
+        "ST_GeomFromText('POINT(1 2)'), JSON_OBJECT('zz', 1, 'a', NULL, '\u{e9}', TRUE, '', FALSE), JSON_ARRAY(), JSON_OBJECT()",
+        r#"-32769, 32768, 4294967296, 18446744073709551615, 1e15, -0.0e0, 5e-324, 'a\\\\b"c\nd'"#,
+        "REPEAT('y', 70000), CAST(1.50 AS DECIMAL(3,2)), 70000, -70000, JSON_OBJECT('k', DATE'2024-02-29')",
+    ];
+    for (id, leaf) in leaves.iter().enumerate() {
+        scn.sql(&format!(
+            "INSERT INTO {t} VALUES ({id}, JSON_ARRAY({leaf}))"
+        ));
+    }
+    scn.sql(&format!(
+        "INSERT INTO {t} VALUES (90, CAST(CAST(1.50 AS DECIMAL(3,2)) AS JSON))"
+    ));
+    let inserted = json_texts(&t, "doc");
+    let delivered = |scn: &CdcScenario| -> std::collections::BTreeSet<String> {
+        scn.rig.run_ok();
+        delivered_texts(&read_all_parts(&scn.rig.out_dir()), &["doc"])
+    };
+    assert_eq!(delivered(&scn), inserted);
+    scn.sql(&format!("UPDATE {t} SET doc = JSON_OBJECT('now', doc)"));
+    let updated = json_texts(&t, "doc");
+    scn.sql(&format!("DELETE FROM {t}"));
+    assert_eq!(delivered(&scn), &inserted | &updated);
 }
 
 /// An idle cycle must not blind `validate --depth full`.

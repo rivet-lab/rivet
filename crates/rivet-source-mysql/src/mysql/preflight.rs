@@ -3,8 +3,8 @@
 use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::error::codes;
-use crate::mysql::MysqlSource;
 use crate::mysql::errors::MYSQL;
+use crate::mysql::{MysqlSessionGuard, MysqlSource};
 use crate::scalar::to_i64;
 use crate::source::Source;
 use crate::source::preflight::{
@@ -12,6 +12,8 @@ use crate::source::preflight::{
     incremental_key_expr, index_probe_target, preflight_base_table, preflight_range_col_resolved,
     resolve_preflight_base_query,
 };
+use crate::sql::Statement;
+use crate::tuning::StatementLimits;
 
 /// MySQL's preflight probe: one connection and the server's connection cap, read once.
 struct MysqlProbe {
@@ -32,9 +34,16 @@ pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
 }
 
 impl ExportProbe for MysqlProbe {
-    fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
-        self.src
-            .ask(|conn| facts_mysql(conn, export, self.db_max_connections, self.grants))
+    fn facts(&mut self, export: &ExportConfig, limits: StatementLimits) -> Result<ProbeFacts> {
+        self.src.limit_statements(limits)?;
+        self.src.ask(|conn| {
+            let mut within = MysqlSessionGuard::apply_for_catalog(
+                conn,
+                &self.src.session,
+                limits.for_questions(),
+            )?;
+            facts_mysql(within.conn(), export, self.db_max_connections, self.grants)
+        })
     }
 
     fn into_source(self: Box<Self>) -> Option<Box<dyn Source>> {
@@ -75,7 +84,7 @@ fn grants_projection(
     conn: &mut mysql::PooledConn,
     export: &ExportConfig,
     grants: bool,
-) -> Result<Option<String>> {
+) -> Result<Option<Statement>> {
     let Some(table) = export.table.as_ref().filter(|_| grants) else {
         return Ok(None);
     };
@@ -132,7 +141,7 @@ fn facts_mysql(
         Some(select) => select,
         None => resolve_preflight_base_query(export),
     };
-    let base_query = base_query.as_str();
+    let base_query = &base_query;
     let base_table_owned =
         preflight_base_table(crate::sql::dialect::SqlEngine::Mysql, export, base_query);
     let base_table = base_table_owned.as_deref();

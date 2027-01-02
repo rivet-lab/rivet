@@ -9,7 +9,7 @@ use crate::pipeline::aggregate;
 use crate::pipeline::load_spec;
 use crate::pipeline::run;
 use crate::pipeline::summary;
-use crate::plan::{PlanArtifact, ResolvedRunPlan, StalenessCheck};
+use crate::plan::{ExtractionStrategy, PlanArtifact, ResolvedRunPlan, StalenessCheck};
 use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
 
 use crate::pipeline::chunked::ChunkSource;
@@ -126,6 +126,8 @@ pub fn run_apply_command(
 
     admit_cursor(&artifact, &state, force, &mut force_bypassed)?;
 
+    readmit_sealed(engines, &artifact)?;
+
     let apply_context = ApplyContext {
         plan_id: artifact.plan_id.clone(),
         forced: force,
@@ -135,9 +137,9 @@ pub fn run_apply_command(
     plan.resolve_destination(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
-    let config = admitted_config(engines, &artifact, &state, plan_dir, &plan)?;
+    let config = admitted_config(opts.assembly(), &artifact, &state, plan_dir, &plan)?;
     let (result, summary) = crate::pipeline::run_export_job_with_chunk_source(
-        engines,
+        opts.assembly(),
         &plan,
         &state,
         planned_chunks(&artifact),
@@ -292,7 +294,7 @@ fn admit_cursor(
 
 /// The plan's config, once the units recorded for its export still match what the source delivers.
 fn admitted_config(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     artifact: &PlanArtifact,
     state: &StateStore,
     plan_dir: &Path,
@@ -309,21 +311,21 @@ fn admitted_config(
                 .iter()
                 .find(|e| e.name == artifact.export_name)
             {
-                load_spec::refuse_recorded_microseconds(
-                    engines, &config, export, state, plan_dir, None, overrides,
+                load_spec::refuse_recorded_unit(
+                    assembly, &config, export, state, plan_dir, None, overrides,
                 )?;
             }
             Ok(Some(config))
         }
         Err(why) => {
-            load_spec::refuse_unchecked_microseconds(
-                &plan.source,
-                &artifact.export_name,
+            load_spec::refuse_unchecked_unit(
+                assembly.warehouses,
+                (&plan.source, &artifact.export_name),
                 state,
                 overrides,
                 path,
                 || {
-                    let mut src = engines.create_source(&plan.source)?;
+                    let mut src = plan.connect(assembly.engines)?;
                     crate::plan::type_probe::probe_mappings(
                         src.as_mut(),
                         crate::plan::type_probe::ReadAs::by(plan),
@@ -367,9 +369,35 @@ fn applied_by(artifact: &PlanArtifact, state: &StateStore) -> Result<Option<Stri
     ))
 }
 
+/// Whether another version of rivet made the plan, which may have admitted a key or counted days as this one does not.
+fn sealed_elsewhere(artifact: &PlanArtifact) -> bool {
+    seeded!(
+        "sealed-plan-seek-unchecked",
+        false,
+        artifact.rivet_version != env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// Judges the key of a plan another version made against the source, before the run.
+fn readmit_sealed(
+    engines: crate::source::engine_interface::Engines,
+    artifact: &PlanArtifact,
+) -> Result<()> {
+    if !sealed_elsewhere(artifact) {
+        return Ok(());
+    }
+    let mut src = engines.create_source(&artifact.resolved_plan.source)?;
+    crate::plan::cursor_admission::readmit_sealed_seek(
+        src.as_mut(),
+        &artifact.resolved_plan,
+        &artifact.rivet_version,
+    )
+}
+
 /// The chunks the plan was sealed with, detected again when it holds none.
 fn planned_chunks(artifact: &PlanArtifact) -> ChunkSource {
-    if artifact.computed.chunk_ranges.is_empty() {
+    let days = matches!(&artifact.resolved_plan.strategy, ExtractionStrategy::Chunked(c) if c.by_days.is_some());
+    if artifact.computed.chunk_ranges.is_empty() || days && sealed_elsewhere(artifact) {
         ChunkSource::Detect
     } else {
         ChunkSource::Precomputed(artifact.computed.chunk_ranges.clone())
@@ -552,7 +580,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         assert!(
             admitted_config(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &artifact,
                 &state,
                 dir.path(),
@@ -571,6 +599,7 @@ mod tests {
             nullable: false,
             warnings: Vec::new(),
             finer_than_microsecond: false,
+            in_read_key: false,
         }];
         let key = plan.source.state_key();
         state
@@ -578,7 +607,7 @@ mod tests {
             .record_load_spec(&artifact.export_name, None, &key, &columns, None, "run-1")
             .unwrap();
         admitted_config(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &artifact,
             &state,
             dir.path(),
@@ -588,7 +617,7 @@ mod tests {
         std::fs::write(&path, yaml).unwrap();
         assert!(
             admitted_config(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &artifact,
                 &state,
                 dir.path(),
@@ -610,7 +639,7 @@ mod tests {
         artifact.config_path = Some(path.to_string_lossy().into_owned());
         let plan = unreachable_plan();
         admitted_config(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &artifact,
             &state,
             dir.path(),
@@ -660,6 +689,24 @@ mod tests {
         let json = artifact.to_json_pretty().expect("serialize");
         std::fs::write(&path, json).expect("write plan.json");
         path.to_str().unwrap().to_string()
+    }
+
+    /// The file `plan` writes is the one `apply` reads, and it is its owner's alone.
+    #[test]
+    fn a_written_plan_file_is_its_owners_and_reads_back() {
+        use crate::pipeline::plan_cmd::{PlanOutputFormat, emit_artifacts};
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plan.json").to_str().unwrap().to_string();
+        let to_file = PlanOutputFormat::Json(Some(path.clone()));
+        let wave_of = std::collections::HashMap::new();
+        emit_artifacts(&[fresh_artifact()], &to_file, false, "rivet.yaml", &wave_of).unwrap();
+        assert_eq!(
+            PlanArtifact::from_file(&path).unwrap().export_name,
+            "orders"
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
@@ -752,7 +799,7 @@ mod tests {
             let path = write_artifact(&dir, &artifact);
             let err = run_apply_command(
                 &path,
-                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
                 false,
                 None,
                 false,
@@ -778,7 +825,7 @@ mod tests {
 
         let err = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -872,7 +919,11 @@ mod tests {
                 let summary = dir.path().join(format!("replay-{cycle}.json"));
                 run_apply_command(
                     &path,
-                    crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+                    crate::pipeline::RunOptions::apply(
+                        crate::pipeline::TEST_ASSEMBLY,
+                        false,
+                        false,
+                    ),
                     false,
                     None,
                     false,
@@ -1011,7 +1062,11 @@ mod tests {
             for cycle in 1..=2 {
                 let err = run_apply_command(
                     &path,
-                    crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+                    crate::pipeline::RunOptions::apply(
+                        crate::pipeline::TEST_ASSEMBLY,
+                        false,
+                        false,
+                    ),
                     false,
                     None,
                     false,
@@ -1052,7 +1107,7 @@ mod tests {
             }
             let err = run_apply_command(
                 &path,
-                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
                 false,
                 None,
                 false,
@@ -1093,6 +1148,52 @@ mod tests {
         )
     }
 
+    /// The day chunks a plan of another rivet holds are read again from the source, and its key is judged before the run; a plan of this rivet keeps both.
+    #[test]
+    fn a_plan_of_another_rivet_reads_its_day_chunks_again() {
+        use crate::pipeline::chunked::ChunkSource;
+        let chunked = |by_days| {
+            let mut artifact = validation_refused_artifact_of(ExtractionStrategy::Chunked(
+                crate::plan::ChunkedPlan {
+                    column: "at".into(),
+                    chunk_size: 10,
+                    chunk_count: None,
+                    parallel: 1,
+                    by_days,
+                    checkpoint: false,
+                    max_attempts: 1,
+                },
+            ));
+            artifact.computed.chunk_ranges = vec![(1, 2)];
+            artifact
+        };
+        for (by_days, version, again) in [
+            (Some(1), "0.35.0-older", true),
+            (Some(1), env!("CARGO_PKG_VERSION"), false),
+            (None, "0.35.0-older", false),
+        ] {
+            let mut artifact = chunked(by_days);
+            artifact.rivet_version = version.into();
+            let detects = matches!(
+                crate::pipeline::apply_cmd::planned_chunks(&artifact),
+                ChunkSource::Detect
+            );
+            assert_eq!(detects, again, "{by_days:?} {version}");
+        }
+        for (version, asked) in [("0.35.0-older", true), (env!("CARGO_PKG_VERSION"), false)] {
+            let mut artifact = validation_refused_artifact();
+            artifact.rivet_version = version.into();
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = write_artifact(&dir, &artifact);
+            let options =
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false);
+            let err =
+                run_apply_command(&path, options, false, None, false, None, false).unwrap_err();
+            let ran = format!("{err:#}").contains("max_file_size cannot be used with stdout");
+            assert_eq!(ran, !asked, "{version}: {err:#}");
+        }
+    }
+
     /// A plan whose run did not exit 0, another plan's run, and `--force` still run the plan.
     #[test]
     fn only_an_exit_zero_apply_of_the_same_plan_answers_a_replay() {
@@ -1114,7 +1215,7 @@ mod tests {
             applied_state(&dir, &artifact, status, exit0);
             let err = run_apply_command(
                 &path,
-                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, force, false),
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, force, false),
                 false,
                 None,
                 false,
@@ -1129,7 +1230,7 @@ mod tests {
         applied_state(&dir, &validation_refused_artifact(), "success", true);
         let err = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -1204,7 +1305,7 @@ mod tests {
     fn missing_plan_file_returns_error() {
         let err = run_apply_command(
             "/tmp/rivet_nonexistent_xyzxyz.json",
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -1226,7 +1327,7 @@ mod tests {
         std::fs::write(&path, b"not valid json at all").unwrap();
         let err = run_apply_command(
             path.to_str().unwrap(),
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -1258,7 +1359,7 @@ mod tests {
 
         let err = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
             false,
@@ -1274,7 +1375,7 @@ mod tests {
 
         let err_forced = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, true, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, true, false),
             false,
             None,
             false,
@@ -1306,7 +1407,7 @@ mod tests {
         let path = write_artifact(&dir, &fresh_artifact());
         let err = run_apply_command(
             &path,
-            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             Some(2),
             false,

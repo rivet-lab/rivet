@@ -643,11 +643,11 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "mssql DATETIME2(0): bigquery=declared clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
     "mssql DATETIME2(3): bigquery=declared clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
     "mssql DATETIME2(6): bigquery=declared clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
-    "mssql DATETIME2: bigquery=caveat clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
+    "mssql DATETIME2: bigquery=declared clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
     "mssql DATETIME: bigquery=declared clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
     "mssql DATETIMEOFFSET(0): bigquery=exact clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
     "mssql DATETIMEOFFSET(6): bigquery=exact clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
-    "mssql DATETIMEOFFSET: bigquery=caveat clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
+    "mssql DATETIMEOFFSET: bigquery=exact clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
     "mssql DECIMAL(38,38): bigquery=exact clickhouse=exact duckdb=exact iceberg=exact snowflake=refused",
     "mssql GEOGRAPHY: text:hex_bytes",
     "mssql GEOMETRY: text:hex_bytes",
@@ -1581,7 +1581,7 @@ fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_deci
         }
     }
     assert_eq!(
-        deciding, 31,
-        "twenty-six PostgreSQL rows, three MySQL wide decimals, DATETIME2, DATETIMEOFFSET"
+        deciding, 29,
+        "twenty-six PostgreSQL rows, three MySQL wide decimals"
     );
 }

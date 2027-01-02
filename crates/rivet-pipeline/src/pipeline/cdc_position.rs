@@ -2,6 +2,7 @@
 
 use crate::config::{Config, DestinationType, ExportConfig};
 use crate::error::Result;
+use crate::source::cdc::Position;
 use crate::source::engine_interface::{Engines, KeptSlotPosition, SlotPosition};
 use crate::state::{RunScope, SlotStream, StateStore};
 
@@ -48,19 +49,20 @@ impl<S: std::borrow::Borrow<StateStore>> StatePosition<S> {
 }
 
 impl<S: std::borrow::Borrow<StateStore>> SlotPosition for StatePosition<S> {
-    fn confirmed(&self) -> Result<Option<String>> {
+    fn confirmed(&self) -> Result<Vec<Position>> {
         if self.anew {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let state = self.state.borrow();
-        state.slot_positions().confirmed(&self.stream, &self.slot)
+        let kept = state.slot_positions().confirmed(&self.stream, &self.slot)?;
+        Ok(kept.into_iter().map(Position::of_text).collect())
     }
 
-    fn record(&self, position: &str) -> Result<()> {
+    fn record(&self, position: &Position) -> Result<()> {
         let state = self.state.borrow();
         state
             .slot_positions()
-            .record(&self.stream, &self.slot, position)
+            .record(&self.stream, &self.slot, position.text()?)
     }
 }
 
@@ -72,7 +74,8 @@ impl Unrecorded {
     pub(super) fn of(config: &Config, export: &ExportConfig, state: &StateStore) -> Self {
         let stream = stream_of(config, export);
         let slot = crate::config::cdc_slot(export);
-        let none = matches!(state.slot_positions().confirmed(&stream, slot), Ok(None));
+        let held = state.slot_positions().confirmed(&stream, slot);
+        let none = held.is_ok_and(|positions| positions.is_empty());
         Self(none.then_some(stream))
     }
 
@@ -119,6 +122,7 @@ mod tests {
     use crate::config::{Config, ExportConfig};
     use crate::pipeline::TEST_ENGINES as ENGINES;
     use crate::pipeline::cdc_position::{StatePosition, Unrecorded, kept_by_a_stream, stream_of};
+    use crate::source::cdc::Position;
     use crate::source::engine_interface::SlotPosition;
     use crate::state::StateStore;
 
@@ -134,16 +138,23 @@ mod tests {
         (config, export)
     }
 
-    /// A stream's record is read back unless the run takes every baseline anew, and is kept for an engine with slots only.
+    /// A stream's record is read back unless the run takes every baseline anew, its row holds the engine's text and nothing else, and it is kept for an engine with slots only.
     #[test]
     fn a_position_is_kept_per_stream_and_read_unless_the_stream_starts_anew() {
         let state = StateStore::open_in_memory().unwrap();
         let (config, export) = stream("postgres", "type: local, path: ./out");
         let of = |anew| StatePosition::of(ENGINES, &config, &export, &state, anew).unwrap();
-        assert_eq!(of(false).confirmed().unwrap(), None);
-        of(true).record("0/10").unwrap();
-        assert_eq!(of(false).confirmed().unwrap().as_deref(), Some("0/10"));
-        assert_eq!(of(true).confirmed().unwrap(), None);
+        assert_eq!(of(false).confirmed().unwrap(), []);
+        of(true).record(&Position::of_text("0/10")).unwrap();
+        assert_eq!(of(false).confirmed().unwrap(), [Position::of_text("0/10")]);
+        assert_eq!(of(true).confirmed().unwrap(), []);
+        let row = state
+            .slot_positions()
+            .confirmed(&stream_of(&config, &export), "s_o");
+        assert_eq!(row.unwrap(), ["0/10"]);
+        let json = Position::new(serde_json::json!({ "at": 1 }));
+        let refused = of(false).record(&json).unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
         let (config, export) = stream("mysql", "type: local, path: ./out");
         assert!(StatePosition::of(ENGINES, &config, &export, &state, false).is_none());
         assert!(
@@ -160,9 +171,9 @@ mod tests {
         let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
         let (config, export) = stream("postgres", "type: local, path: ./out");
         let kept = kept_by_a_stream(ENGINES, &config, &export, &state).unwrap();
-        kept.unwrap().0.record("0/10").unwrap();
+        kept.unwrap().0.record(&Position::of_text("0/10")).unwrap();
         let read = StatePosition::of(ENGINES, &config, &export, &state, false).unwrap();
-        assert_eq!(read.confirmed().unwrap().as_deref(), Some("0/10"));
+        assert_eq!(read.confirmed().unwrap(), [Position::of_text("0/10")]);
     }
 
     /// A stop forgets the position its own run recorded, unless the stream delivered or held one before; a success keeps it.
@@ -179,10 +190,10 @@ mod tests {
             let (config, export) = stream("postgres", "type: local, path: ./out");
             let at = StatePosition::of(ENGINES, &config, &export, &state, false).unwrap();
             if before {
-                at.record("0/10").unwrap();
+                at.record(&Position::of_text("0/10")).unwrap();
             }
             let unrecorded = Unrecorded::of(&config, &export, &state);
-            at.record("0/20").unwrap();
+            at.record(&Position::of_text("0/20")).unwrap();
             if delivered {
                 state
                     .baselines()
@@ -191,7 +202,7 @@ mod tests {
             }
             unrecorded.forget_after(&state, &outcome);
             assert_eq!(
-                at.confirmed().unwrap().is_some(),
+                !at.confirmed().unwrap().is_empty(),
                 kept,
                 "before {before}, delivered {delivered}, {outcome:?}"
             );

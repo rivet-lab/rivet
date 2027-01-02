@@ -191,6 +191,21 @@ pub struct StatementDurationTimeout {
 }
 
 impl StatementDurationTimeout {
+    /// `error`, whose advice is the one for a question about the rows, where it is a stop at the statement limit: `mode: chunked` splits no such question.
+    pub fn of_a_question(error: anyhow::Error) -> anyhow::Error {
+        let stop = match error.downcast::<Self>() {
+            Ok(stop) => stop,
+            Err(other) => return other,
+        };
+        let met = stop.message.split(" — ").next().unwrap_or_default();
+        let message = format!(
+            "{met} — a question about the rows, such as the MIN and MAX of a key, cannot be \
+             answered within the budget; index the column it asks about, or raise \
+             `tuning.statement_timeout_s` (0 = no limit)"
+        );
+        Self { message }.into()
+    }
+
     /// MSSQL client-side statement-duration timeout (no server-side `SET`).
     pub fn mssql(seconds: u64) -> Self {
         Self {
@@ -210,6 +225,18 @@ impl StatementDurationTimeout {
                 "postgres: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
                  this query cannot finish within the budget; split it with `mode: chunked` \
                  (per-chunk statements stay under the limit) or raise \
+                 `tuning.statement_timeout_s`"
+            ),
+        }
+    }
+
+    /// MongoDB server-side `maxTimeMS` (error 50) on a read rivet bounded by `tuning.statement_timeout_s`.
+    pub fn mongo(seconds: u64) -> Self {
+        Self {
+            message: format!(
+                "mongodb: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
+                 the server worked on this read longer than that; read the collection in pages \
+                 with `source.mongo.page_size` (each page is a read of its own) or raise \
                  `tuning.statement_timeout_s`"
             ),
         }
@@ -260,14 +287,22 @@ impl Coded for StatementDurationTimeout {
     }
 }
 
+/// What became of a warehouse job whose wait ran out.
+#[derive(Debug)]
+pub enum JobLeft {
+    /// The warehouse says it ended as cancelled.
+    Cancelled,
+    /// The cancellation was refused, unanswered or not seen to take effect, for this reason.
+    MayStillRun(String),
+}
+
 /// A warehouse job rivet stopped WAITING for, having waited out its budget.
 ///
 /// Deliberately NOT a [`Refused`]: that one means "stopped before touching the
-/// warehouse", and this is the opposite — the statement was submitted and may well
-/// still be running server-side. The type is what the retry classifier keys off
-/// ([`retry::classify_error`]), so the permanence of a deterministic
-/// timeout cannot be undone by rewording its message; retrying a wait that already
-/// expired only doubles the wait.
+/// warehouse", and this is the opposite: the statement was submitted. The type is what
+/// the retry classifier keys off ([`retry::classify_error`]), so the permanence of a
+/// deterministic timeout cannot be undone by rewording its message; retrying a wait
+/// that already expired only doubles the wait.
 #[derive(Debug)]
 pub struct JobWaitTimeout {
     message: String,
@@ -275,29 +310,44 @@ pub struct JobWaitTimeout {
 
 impl JobWaitTimeout {
     /// The BigQuery poll loop gave up on `job_id` after `seconds`.
-    pub fn bigquery(job_id: &str, seconds: u64) -> Self {
-        Self {
-            message: format!(
-                "bigquery: stopped waiting for job `{job_id}` after {seconds}s — the job may \
-                 still be RUNNING in BigQuery, so check it there before re-running: \
-                 SELECT state, error_result FROM `region-<your dataset's region>`.\
-                 INFORMATION_SCHEMA.JOBS WHERE job_id = '{job_id}'. An append mode that \
-                 re-consumes the same runs would double them"
-            ),
-        }
+    pub fn bigquery(job_id: &str, seconds: u64, left: JobLeft) -> Self {
+        let check = format!(
+            "SELECT state, error_result FROM `region-<your dataset's region>`.\
+             INFORMATION_SCHEMA.JOBS WHERE job_id = '{job_id}'"
+        );
+        Self::said(("bigquery", "job"), job_id, seconds, left, &check)
     }
 
     /// The Snowflake poll loop gave up on statement `handle` after `seconds`.
-    pub fn snowflake(handle: &str, seconds: u64) -> Self {
-        Self {
-            message: format!(
-                "snowflake: stopped waiting for statement `{handle}` after {seconds}s — the \
-                 statement may still be RUNNING in Snowflake, so check it there before \
-                 re-running: SELECT execution_status, error_message FROM \
-                 TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER()) WHERE query_id = '{handle}'. \
-                 An append mode that re-consumes the same runs would double them"
+    pub fn snowflake(handle: &str, seconds: u64, left: JobLeft) -> Self {
+        let check = format!(
+            "SELECT execution_status, error_message FROM \
+             TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER()) WHERE query_id = '{handle}'"
+        );
+        Self::said(("snowflake", "statement"), handle, seconds, left, &check)
+    }
+
+    /// The message: which job, how long, and whether it can still write.
+    fn said(
+        (warehouse, what): (&str, &str),
+        id: &str,
+        seconds: u64,
+        left: JobLeft,
+        check: &str,
+    ) -> Self {
+        let message = match left {
+            JobLeft::Cancelled => format!(
+                "{warehouse}: {what} `{id}` did not end within {seconds}s, so rivet cancelled it: \
+                 it writes nothing more, and the same command can be run again"
             ),
-        }
+            JobLeft::MayStillRun(why) => format!(
+                "{warehouse}: stopped waiting for {what} `{id}` after {seconds}s, and could \
+                 not see it cancelled ({why}): the {what} may still be RUNNING, so check it there \
+                 before re-running: {check}. An append mode that re-consumes the same runs would \
+                 double them"
+            ),
+        };
+        Self { message }
     }
 }
 
@@ -896,6 +946,11 @@ pub(crate) mod codes {
             "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
             "spell the `columns:` key exactly as the result set names the column",
         );
+        /// A `columns:` override key names no column of any table it applies to.
+        pub const CONFIG_COLUMN_OVERRIDE_UNKNOWN: Code = usage(
+            "RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN",
+            "correct the `columns:` key to a column the message lists, or remove it when the column is gone",
+        );
         /// The config file is missing or cannot be read.
         pub const CONFIG_FILE_UNREADABLE: Code = environment(
             "RIVET_CONFIG_FILE_UNREADABLE",
@@ -1313,7 +1368,7 @@ pub(crate) mod codes {
         );
         pub const LOAD_ADOPTION_COLUMN_MISMATCH: Code = refusal(
             "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH",
-            "add the export's new columns to the table (`ALTER TABLE … ADD COLUMN`) and re-run; do not rename it aside",
+            "give the table the columns the message names (its old name back to a renamed one, or `ALTER TABLE … ADD COLUMN`) and re-run; do not rename the table aside",
         );
         pub const LOAD_TARGET_NOT_RIVETS: Code = refusal(
             "RIVET_LOAD_TARGET_NOT_RIVETS",
@@ -1349,10 +1404,10 @@ pub(crate) mod codes {
             "RIVET_LOAD_LOOKALIKE_COLUMN",
             "rename the column with Cyrillic look-alike letters in the source to Latin letters, as the message names",
         );
-        /// Two exports of one config resolve to the same warehouse object.
+        /// Two exports of one config resolve to the same warehouse object, or two columns of one export to the same column.
         pub const LOAD_TARGET_COLLISION: Code = usage(
             "RIVET_LOAD_TARGET_COLLISION",
-            "give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own",
+            "give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own; of two columns with one name, rename one in the source or in a `query:`",
         );
         /// A `destination.prefix` the load cannot list the way the export wrote it.
         pub const LOAD_STAGING_PREFIX_INVALID: Code = usage(
@@ -1389,7 +1444,7 @@ pub(crate) mod codes {
             "RIVET_LOAD_EMPTY_RUN_UNSUPPORTED",
             "TRUNCATE the warehouse table by hand, or keep its previous rows knowingly; nothing was written",
         );
-        /// The runs to load are not complete under the prefix: no Success manifest, or parts gone.
+        /// The runs to load are not complete under the prefix: no Success manifest, or parts gone or changed since the run.
         pub const LOAD_RUN_NOT_LOADABLE: Code = refusal(
             "RIVET_LOAD_RUN_NOT_LOADABLE",
             "follow the remedy the message prints for the export's mode, so that a complete run (a Success manifest and every part it declares) is under the prefix the load reads, then load",
@@ -1409,10 +1464,15 @@ pub(crate) mod codes {
             "RIVET_LOAD_COLUMN_RESPELLED",
             "load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged",
         );
-        /// A column recorded at microseconds for the warehouse is now delivered at nanoseconds.
+        /// A time column recorded for the warehouse at microseconds or nanoseconds is now delivered at the other unit.
         pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
             "RIVET_LOAD_COLUMN_UNIT_CHANGED",
-            "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+            "declare the columns the message names under the export's `columns:` with the type it prints for each; nothing was written",
+        );
+        /// A column of one table is held under two types whose values do not read equal.
+        pub const LOAD_COLUMN_TYPE_CHANGED: Code = refusal(
+            "RIVET_LOAD_COLUMN_TYPE_CHANGED",
+            "drop the tables the message names where they exist and deliver the whole table again under a new `destination.prefix`, as the message describes; nothing was written",
         );
         /// The warehouse object at the target name is not what this load writes.
         pub const LOAD_TARGET_OBJECT_CONFLICT: Code = refusal(
@@ -1509,7 +1569,7 @@ pub(crate) mod codes {
         pub const LOAD_WAREHOUSE_WAIT_EXPIRED: Code = environment(
             "RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED",
             Retry::Never,
-            "check the job the message names in the warehouse before running again: it may still be running, and an append would land twice",
+            "check the job the message names in the warehouse before running again, unless the message says rivet cancelled it: it may still be running, and an append would land twice",
         );
         /// The warehouse kept answering with a transient failure, or a job failed with a reason it documents as retryable.
         pub const LOAD_WAREHOUSE_UNAVAILABLE: Code = transient(
@@ -1646,7 +1706,7 @@ pub(crate) mod codes {
         /// An incremental `cursor_column` that can hold NULL, whose NULL rows the cursor would deliver once and never again.
         pub const PLAN_CURSOR_NULLABLE: Code = refusal(
             "RIVET_PLAN_CURSOR_NULLABLE",
-            "make the cursor column NOT NULL, or set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` and run `rivet state reset -c <config> --export <name>` once",
+            "make the cursor column NOT NULL, leave its NULL rows out as the message says, or set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` that grows together with the cursor and run `rivet state reset -c <config> --export <name>` once",
         );
         /// An incremental `cursor_column` of a type the cursor cannot render, so it could never advance.
         pub const PLAN_CURSOR_TYPE_UNSUPPORTED: Code = refusal(
@@ -1897,7 +1957,7 @@ pub(crate) mod codes {
         /// A MongoDB collection under a keyed load holds `_id` values of more than one BSON type.
         pub const SOURCE_ID_TYPES_MIXED: Code = refusal(
             "RIVET_SOURCE_ID_TYPES_MIXED",
-            "load the collection with `mode: full`, or make its `_id` values one BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a fresh snapshot (loading mixed-type `_id` under a keyed load is tracked in #926)",
+            "re-baseline the stream as the message says, so that its rows carry the type of each `_id` and its load keys on it, or load the collection with `mode: full` under a `destination.prefix` of its own",
         );
         /// An option given a value in a form it does not take (`--format`, `--mode`, `--date`, `--param`).
         pub const CLI_VALUE_INVALID: Code = usage(
@@ -2025,7 +2085,7 @@ pub(crate) mod codes {
         /// A `rivet load` export with no column types recorded in the state DB.
         pub const LOAD_SPEC_MISSING: Code = refusal(
             "RIVET_LOAD_SPEC_MISSING",
-            "run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first",
+            "run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first; when `rivet apply --pool --split` wrote the export's destination prefix, empty the prefix before the run",
         );
         /// A JSON-RPC request the MCP server does not understand: an unknown method or tool, or missing params.
         pub const MCP_REQUEST_INVALID: Code = usage(
@@ -2888,10 +2948,24 @@ mod stop_marker_tests {
 
     #[test]
     fn a_job_wait_timeout_names_the_job_and_how_long_it_waited() {
-        let shown = JobWaitTimeout::bigquery("job_42", 900).to_string();
+        let shown = JobWaitTimeout::bigquery(
+            "job_42",
+            900,
+            crate::error::JobLeft::MayStillRun("no answer".into()),
+        )
+        .to_string();
+        assert!(
+            shown.starts_with(
+                "bigquery: stopped waiting for job `job_42` after 900s, and could not see it \
+                 cancelled (no answer): the job may still be RUNNING"
+            ),
+            "{shown}"
+        );
+        let shown = JobWaitTimeout::snowflake("hh", 900, crate::error::JobLeft::Cancelled);
         assert_eq!(
-            shown.split(" \u{2014} ").next(),
-            Some("bigquery: stopped waiting for job `job_42` after 900s")
+            shown.to_string(),
+            "snowflake: statement `hh` did not end within 900s, so rivet cancelled it: it writes \
+             nothing more, and the same command can be run again"
         );
     }
 

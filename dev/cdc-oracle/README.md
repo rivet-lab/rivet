@@ -99,6 +99,11 @@ catch.
     mongo       AGREE*  na           AGREE 75/75   AGREE     (* delete excluded, see below)
     oracle      AGREE   AGREE        AGREE 75/75   AGREE     (added 2026-12-24)
 
+`mid-run` (added 2027-01-01) is the one scenario whose source is written while a rivet run is open: one change is
+owed, a second is committed while the run is held just after its open, and the source is then quiet. That run and the
+next must deliver both. All five engines AGREE on 0.35.0 but MongoDB, which loses the second change there
+(`debezium-only|insert|2|late`) and AGREEs on 0.34.0.
+
 **Every cell above compares VALUES, not just (op, key)** — re-measured 2026-08-25
 after `--value` was fixed and turned on by default. The earlier version of this
 table was (op, key) only, which is blind to cell corruption: a parquet with 100%

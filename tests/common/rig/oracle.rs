@@ -289,6 +289,12 @@ impl Rig {
         )
     }
 
+    /// The runs of this export hold `columns` under more than one type: the oracle grades every other column and fails where the files hold them under one; none ends it.
+    pub fn retyped(mut self, columns: &[&str]) -> Self {
+        self.retyped = columns.iter().map(ToString::to_string).collect();
+        self
+    }
+
     /// The documents change while a run reads them, and `collection` holds them as they were: each is owed as it was or as it is.
     pub fn documents_were(mut self, collection: &str) -> Self {
         self.documents_were = Some(collection.to_string());

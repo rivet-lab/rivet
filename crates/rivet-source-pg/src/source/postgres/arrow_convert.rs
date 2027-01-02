@@ -122,8 +122,8 @@ fn pg_undecodable(
         format!(
             "postgres: column `{col}` ({wire}) holds a value that is not valid UTF-8 ({cause}) — \
              the server stored the bytes unchecked (a SQL_ASCII database does). rivet refuses \
-             rather than aborting or writing NULL. CAST the column to bytea in the export's \
-             `query:` (e.g. `{col}::bytea`), or convert the database to a UTF-8 server encoding."
+             rather than aborting or writing NULL. {}",
+            crate::source::postgres::broken_text::remedy(col)
         )
     } else {
         format!(
@@ -361,11 +361,11 @@ fn pg_type_to_rivet(t: &Type) -> RivetType {
             },
             Kind::Composite(_) => RivetType::Unsupported {
                 native_type: t.name().to_string(),
-                reason: crate::types::override_table::PG_COMPOSITE_REASON.into(),
+                reason: crate::source::postgres::engine_types::PG_COMPOSITE_REASON.into(),
             },
             _ => RivetType::Unsupported {
                 native_type: t.name().to_string(),
-                reason: crate::types::override_table::PG_UNMAPPED_REASON.into(),
+                reason: crate::source::postgres::engine_types::PG_UNMAPPED_REASON.into(),
             },
         },
     }
@@ -575,7 +575,7 @@ pub(super) fn pg_delivery(mapping: TypeMapping, overridden: bool) -> TypeMapping
 
 /// The refusal line of a column with no Arrow field: the mapping's own reason, else the generic unmapped one.
 fn unmapped_column_line(name: &str, pg_type: &str, why: Option<&str>) -> String {
-    let reason = why.unwrap_or(crate::types::override_table::PG_UNMAPPED_REASON);
+    let reason = why.unwrap_or(crate::source::postgres::engine_types::PG_UNMAPPED_REASON);
     format!("  • {name} (PG type '{pg_type}'): {reason}")
 }
 
@@ -1048,7 +1048,7 @@ fn build_pg_text_array(
         }
         Type::JSON | Type::JSONB => {
             for row in rows {
-                match row.try_get::<_, Option<PgJsonRawText<'_>>>(col_idx).pg()? {
+                match pg_cell::<PgJsonRawText<'_>>(row, col_idx, "string")? {
                     None => b.append_null(),
                     Some(PgJsonRawText(text)) => {
                         value_within_ceiling(column, text.len(), max_value_bytes)?;
@@ -1649,7 +1649,7 @@ mod cell_refusal_tests {
         );
     }
 
-    /// Invalid UTF-8 from either decoder is a named value refusal with the bytea remedy.
+    /// Invalid UTF-8 from either decoder is a named value refusal with the remedy that delivers the bytes.
     #[test]
     fn invalid_utf8_is_refused_by_name_not_as_an_override() {
         let bytes: &[u8] = b"caf\xe9";
@@ -1665,7 +1665,9 @@ mod cell_refusal_tests {
                 "{m}"
             );
             assert!(
-                m.contains("`name::bytea`") && !m.contains("override"),
+                m.contains(
+                    r#"`convert_to(CAST("name" AS text), getdatabaseencoding()) AS "name"`"#
+                ) && !m.contains("override"),
                 "{m}"
             );
         }
@@ -2060,13 +2062,15 @@ mod type_table;
 
 #[cfg(test)]
 mod type_map_tests {
+    use crate::source::postgres::PostgresEngine;
     use crate::source::postgres::arrow_convert;
     use crate::source::postgres::arrow_convert::{
         bare_numeric, pg_column_rivet_type, pg_common_kind, pg_type_to_rivet, unmapped_column_line,
     };
+    use crate::types::EngineTypes as _;
     use crate::types::kind::CommonKind;
     use crate::types::{RivetType, TimeUnit as RivetTimeUnit};
-    use postgres::types::Type;
+    use postgres::types::{Kind, Type};
     use std::collections::HashMap;
 
     /// Every arm of `pg_type_to_rivet`, in one table.
@@ -2158,6 +2162,16 @@ mod type_map_tests {
         );
     }
 
+    /// A composite keeps its own reason, so its text is never read as JSON even under a name whose text can be a document.
+    #[test]
+    fn a_composite_named_as_a_type_with_json_text_is_never_json() {
+        let named = |kind| Type::new("citext".into(), 90_202, kind, "public".into());
+        let composite = pg_type_to_rivet(&named(Kind::Composite(vec![])));
+        let plain = pg_type_to_rivet(&named(Kind::Simple));
+        assert!(PostgresEngine.is_never_json_unmapped(&composite));
+        assert!(!PostgresEngine.is_never_json_unmapped(&plain));
+    }
+
     /// A catalog hint types a `numeric` column of that name and nothing else.
     #[test]
     fn a_numeric_hint_types_only_the_numeric_column_it_names() {
@@ -2228,7 +2242,7 @@ mod type_map_tests {
     /// A refused column names the mapping's own reason, not the generic unmapped one; a mapping without a reason takes the generic one.
     #[test]
     fn refusal_line_carries_the_mappings_own_reason() {
-        let generic = crate::types::override_table::PG_UNMAPPED_REASON;
+        let generic = crate::source::postgres::engine_types::PG_UNMAPPED_REASON;
         let own = "precision/scale unavailable from query metadata";
         let line = unmapped_column_line("amount", "numeric", Some(own));
         assert_eq!(

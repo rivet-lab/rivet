@@ -383,12 +383,32 @@ impl Rig {
         envs: &[(&str, &str)],
         timeout: std::time::Duration,
     ) -> Option<std::process::Output> {
+        self.bounded(&self.run_argv(&[]), envs, timeout)
+    }
+
+    /// [`Rig::run_with_envs_bounded`] for any subcommand.
+    pub fn cli_bounded(
+        &self,
+        args: &[&str],
+        envs: &[(&str, &str)],
+        timeout: std::time::Duration,
+    ) -> Option<std::process::Output> {
+        self.bounded(&self.cli_argv(args), envs, timeout)
+    }
+
+    /// The output of `argv`, or `None` when it was killed at `timeout`.
+    fn bounded(
+        &self,
+        argv: &[String],
+        envs: &[(&str, &str)],
+        timeout: std::time::Duration,
+    ) -> Option<std::process::Output> {
         let out_path = self.dir.path().join("bounded.stdout");
         let err_path = self.dir.path().join("bounded.stderr");
-        let mut cmd = self.signalable_command(&self.run_argv(&[]), envs);
+        let mut cmd = self.signalable_command(argv, envs);
         cmd.stdout(std::fs::File::create(&out_path).expect("bounded stdout file"))
             .stderr(std::fs::File::create(&err_path).expect("bounded stderr file"));
-        let case = self.oracle_begin(&self.run_argv(&[]), envs, None);
+        let case = self.oracle_begin(argv, envs, None);
         let mut child = cmd.spawn().expect("spawn rivet binary");
         let start = std::time::Instant::now();
         loop {

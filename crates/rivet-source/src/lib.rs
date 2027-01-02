@@ -36,8 +36,10 @@ mod source;
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_config::facade::tuning;
+pub(crate) use rivet_core::facade::answer;
 pub(crate) use rivet_core::facade::durable;
 pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::private_file;
 pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]

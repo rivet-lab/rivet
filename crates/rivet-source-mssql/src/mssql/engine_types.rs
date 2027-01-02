@@ -20,6 +20,10 @@ impl EngineTypes for MssqlEngine {
         arrow_convert::common_kinds()
     }
 
+    fn declares_types(&self) -> bool {
+        true
+    }
+
     fn native_types(&self) -> Vec<String> {
         arrow_convert::native_types()
     }
@@ -52,6 +56,10 @@ impl EngineTypes for MssqlEngine {
     }
 
     fn is_never_json_bytes(&self, _native: &str, _t: &RivetType) -> bool {
+        false
+    }
+
+    fn is_never_json_unmapped(&self, _t: &RivetType) -> bool {
         false
     }
 
@@ -133,7 +141,7 @@ fn mssql_reads(native: &str, src: Kind, tgt: Kind) -> bool {
         Naive if seeded!("mssql-text-over-datetime-refused", true, false) => STAMPS_NS,
         Utc if seeded!("mssql-text-over-datetime-refused", true, false) => STAMPS,
         Naive => &[Naive, Utc, NaiveNs, UtcNs, Text],
-        Utc => &[Naive, Utc, Text],
+        Utc => &[Naive, Utc, UtcNs, Text],
         Bool | U64 | F32 | F64 | Date | Time | NaiveNs | UtcNs | Json | Enum | Interval | Uuid
         | Binary | List | Unsupported => &[],
     };

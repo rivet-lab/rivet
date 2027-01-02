@@ -22,8 +22,10 @@ its first panic line, the defect's own symptom. The fix PR deletes the entry; th
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import importlib.util
+import io
 import os
 import re
 import sys
@@ -247,6 +249,8 @@ def cause_of(line: RedKey) -> CauseClass:
 
 Verdict = Enum("Verdict", {c: c for c in FAIL_CLASSES})
 Verdict.__doc__ = "The failure class a no-silent-null cell set prints, from the producer's own `FAIL_CLASSES`."
+#: The words nextest ends a failed test with.
+RUNNER_ENDS = ("FAIL", "TIMEOUT", "SIGABRT", "SIGSEGV", "SIGKILL", "SIGTERM", "LEAK-FAIL")
 
 
 class Panic(Enum):
@@ -424,9 +428,6 @@ _PERF_ITEM = re.compile(
 _PERF_RED = re.compile(r"^\s*✗ (?P<msg>perf\[.*)$")
 _DATED = re.compile(r"\b20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b")
 _LOAD_BLOCK = "cycle1/load: prev exit 1 [RIVET_LOAD_BLOCK_MISSING]: Error: [RIVET_LOAD_BLOCK_MISSING] config has no top-level `load:` block — add `load: { target, ... }` to load into a warehouse"
-_ORACLE_CDC_LOAD = (
-    "Oracle CDC does not load yet (ADR-0037; the Oracle GA work). The previous release's `rivet init --mode cdc` writes no `load:` block, and this cell still drives the previous release through `load`, which refuses. `upgrade[oracle/cdc-load/init=this]` runs the whole cycle on this binary. The cycle stays unsupported until Oracle CDC loads. Pinned 2026-11-01 to the whole refusal line; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; reviewed 2026-11-22: unverified on stand, the cell was not run; by source the loader still refuses an Oracle CDC stream on main and in v0.33.0 (the CDC-load refusal, now the engine capability seam Capability::CdcLoad), so the previous release still scaffolds no load block; closes when Oracle CDC loads (ADR-0037, Oracle GA); reviewed 2026-11-25: both lines printed again by the devbox gate run of main 235c5181, still red; reviewed 2026-11-28 on main cfefd496: the upgrade stage on the live stand against the v0.33.0 binary printed both lines again and upgrade[oracle/cdc-load/init=this] passed, still red; " + RENEWED
-)
 
 
 def host() -> str:
@@ -482,18 +483,6 @@ def _open(cell: str, panic: str, pin: object, cause: Cause, written: _dt.date, r
 
 
 KNOWN_RED: tuple[KnownRed, ...] = (
-    KnownRed(held(f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK}", Code.RIVET_LOAD_BLOCK_MISSING), Cause.PRODUCT,
-             _ORACLE_CDC_LOAD,
-             _EXPIRES, _dt.date(2026, 11, 1)),
-    KnownRed(held(f"upgrade[oracle/cdc-load/tz=Asia/Tokyo]: {_LOAD_BLOCK}", Code.RIVET_LOAD_BLOCK_MISSING), Cause.PRODUCT,
-             _ORACLE_CDC_LOAD,
-             _EXPIRES, _dt.date(2026, 11, 1)),
-    KnownRed(held("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 3 source->override pairs #1d290db3", Verdict.CHECK_RUN_SPLIT), Cause.PRODUCT,
-             "2026-11-19: CDC leg, PR-PRECHECK: check exits 0 and run refuses RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) because check reads no values; open, closes when check decides the remaining refusal or the owner accepts it; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; re-keyed 2026-11-21 from two release-binary runs on 4b389582 over the pairs left once the grid stopped grading group-mates of a refused column and format refusals as stream failures; reviewed 2026-11-22 on main 1606571b: cdc stage on the live stand printed this exact key (35 pairs), still red; reviewed 2026-11-28 on main cfefd496: the cdc stage on the live stand printed this exact key (35 pairs), still red; re-measured 2026-11-28 on the PR build (live stand, release binary of 8ee7cb4a, product code unchanged): 40 pairs over 138 cells, every cell CHECK_RUN_SPLIT; main with the same binary reads 38 pairs over 134 cells, and the two added pairs are the DATETIMEOFFSET to timestamp and timestamp_tz fine-fraction units on the added and type_changed legs (4 cells, RIVET_SOURCE_CDC_PREREQUISITE, the same refusal as every other unit on those legs); closes with the same check decision; re-review 2026-12-15; keyed by class 2026-11-29: the delivered columns add pairs on the added and type_changed legs, so the pair count grows with the ledger, same cause; measured on the live stand with the release binary of 388d352a1: 72 pairs #8d01f621 over 264 CHECK_RUN_SPLIT cells and the 6 SILENT_NULL cells of the entry below; re-keyed 2026-11-30 from 72 to 2 pairs #04533e41 over 10 CHECK_RUN_SPLIT cells, all RIVET_SOURCE_VALUE_UNREPRESENTABLE (BIGINT to decimal(18,4) and decimal(9,2) on the data legs, a value refusal that belongs to the run): check and doctor now ask the stream's prerequisites the run asks, so the 250 RIVET_SOURCE_CDC_PREREQUISITE cells on the added and type_changed legs are a stop check reports alike, graded by the grid as the contract (a capture instance keeps the columns it was enabled over; the stop names the re-enable remedy); measured on the live stand with the release binary of the PR build; re-keyed 2026-12-02 from 2 to 5 pairs #80330756 over 26 CHECK_RUN_SPLIT cells on the merged head 8d51a80f (PASS 1787, SILENT_NULL 0, CDC_VERDICT_DIFFERS 0): the 8 cells of the 2 BIGINT pairs, and the 18 cells of TEXT, NTEXT and IMAGE (system_type_id 35, 99, 34; every stream leg in csv and parquet) where check exits 0 and run exits 1 RIVET_SOURCE_CDC_PREREQUISITE: since #1295 the run refuses a delete row whose columns include text, ntext or image (refuse_legacy_lob_delete, crates/rivet-source-mssql/src/mssql/cdc.rs), so the refusal comes only when a delete row arrives and check does not signal it yet (the 6 SILENT_NULL cells of the deleted #1d290db3 entry are these refusals now); the removed DDL leg is the contract stop like added and type_changed, since the grid's legs share one table that keeps nsn_add; closes with a check-side WARN or coded report line for these columns, not a hard refusal, so insert-only tables are not over-refused; re-keyed 2026-12-03 from 5 to 3 pairs #1d290db3 over 18 CHECK_RUN_SPLIT cells on the release binary of 214d252d (live stand, PASS all other cells, SILENT_NULL 0): only TEXT, NTEXT and IMAGE remain red, the BIGINT pairs no longer split; the no_silent_null_cdc[mysql] entry is deleted, its cell measured RED=0 over 3325 PASS; " + RENEWED,
-             _EXPIRES, _dt.date(2026, 11, 19)),
-    KnownRed(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"), Cause.PRODUCT,
-             "2026-12-06: accepted by the owner for 0.34.0; mssql_logical_reads 126 < 1359/4 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; closes with #1408",
-             _EXPIRES, _dt.date(2026, 12, 6)),
 )
 
 
@@ -606,10 +595,12 @@ def renewal_problems(entries: tuple[KnownRed, ...]) -> list[str]:
 
 
 def _typed(key: RedKey) -> bool:
-    """Whether a key names a typed code: a typed pin its recorded line carries, a perf counter reading, or a nightly class (its matrix prints free text)."""
+    """Whether a key names a typed code: a typed pin its recorded line carries, a perf counter reading, or a nightly class whose cause is a declared one (a `Verdict` or a runner's end), never the first word of a sentence."""
     if key.stage is Stage.PERF and code_of(key).shape is Shape.PERF:
         return True
-    return key.stage is Stage.NIGHTLY or (key.pin is not None and key.pin in code_of(key.recorded).members() and label(key.pin) == key.detail)
+    if key.stage is Stage.NIGHTLY:
+        return key.detail in (*Verdict.__members__, *RUNNER_ENDS)
+    return (key.pin is not None and key.pin in code_of(key.recorded).members() and label(key.pin) == key.detail)
 
 
 def problems(entries: tuple[KnownRed, ...] | None = None) -> list[str]:
@@ -687,6 +678,16 @@ def _entry(key: RedKey, reason: str, expires: str, **kw) -> KnownRed:
     return KnownRed(key, Cause.PRODUCT, reason, expires, _date(first.group(0)) if first else _dt.date(2026, 1, 1), **kw)
 
 
+_ORACLE_LOAD = _entry(held(f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK}", Code.RIVET_LOAD_BLOCK_MISSING),
+                      "2026-11-01: closed 2027-01-01, the last upgrade line the ledger held; 0.35.0 writes the block", _EXPIRES)
+_CDC_CLASS = _entry(held("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 3 source->override pairs #1d290db3", Verdict.CHECK_RUN_SPLIT),
+                    "2026-11-19: closed 2027-01-01, the last class line the ledger held; check says it since 0.35.0", _EXPIRES)
+_MSSQL_READS = _entry(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"),
+                      "2026-12-06: closed 2027-01-01, the last perf line the ledger held; the counter lost the reads", _EXPIRES)
+#: The self-tests' own entries of the gate's stages, so they grade the matcher over an empty ledger too.
+_GATE_LINES = (_ORACLE_LOAD, _CDC_CLASS, _MSSQL_READS)
+
+
 def self_test() -> int:
     """Run every rule's self-test with the host read as each platform the seeded recall names."""
     from dev.seeded.recall import PLATFORMS
@@ -710,7 +711,7 @@ def _self_test() -> None:
     assert problems((_entry(RedKey(Stage.LIVE, None, "m::t", "x" * (MAX_PIN_LEN + 1)), "2026-11-04 why", "2026-11-15"),)), "a whole message as the pin must fail"
     assert any("fragment of printed text" in p for p in problems((_entry(RedKey.parse("m::t — boom"), "2026-11-04 why", "2026-11-15"),))), "a key on words must fail"
     assert any("fragment of printed text" in p for p in problems((_entry(replace(t, pin=Code.RIVET_SOURCE_CONNECT_FAILED), "2026-11-04 why", "2026-11-15"),))), "a pin its line does not carry must fail"
-    assert stale_cells((ok,)) and not stale_cells(tuple(k for k in KNOWN_RED)), "a live key naming no test fn must fail; the ledger names real ones"
+    assert stale_cells((ok,)) and not stale_cells((*KNOWN_RED, *_GATE_LINES)), "a live key naming no test fn must fail; the ledger names real ones"
     _typo_and_stale_keys_fail_loudly()
     assert problems((_entry(t, "2026-11-04 why", "soon"),)), "an expiry that is no date must fail"
     assert problems((KnownRed(t, "product", "2026-11-04 why", "2026-11-15", _dt.date(2026, 11, 4)),)), "a cause that is no Cause must fail"
@@ -738,9 +739,10 @@ def _self_test() -> None:
                      "no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT", "no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 9 pairs #bb; SILENT_NULL over 2 pairs #ab"):
             assert match(near, day)[0] is None, f"a class entry never covers another engine, cause or scenario: {near}"
     mssql_cdc = "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over {} source->override pairs #{}"
-    assert match(mssql_cdc.format(3, "1d290db3"), day)[1] and match(mssql_cdc.format(3, "deadbeef"), day)[1], "the mssql CDC class holds whatever pair set a run reports"
-    mysql_cdc = "no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over {} source->override pairs #{}"
-    assert match(mysql_cdc.format(2, "748fc529"), day)[0] is None, "the mysql CDC ledger row is gone: any such key is a new red"
+    with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (_CDC_CLASS,)):
+        assert match(mssql_cdc.format(3, "1d290db3"), day)[1] and match(mssql_cdc.format(3, "deadbeef"), day)[1], "the mssql CDC class holds whatever pair set a run reports"
+    for gone in (mssql_cdc, "no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over {} source->override pairs #{}"):
+        assert match(gone.format(3, "1d290db3"), day)[0] is None, f"a class row the ledger dropped is a new red: {gone}"
     own = nightly_key("refusal_names_true_cause", "source", "named")
     nightly = _entry(nightly_red("refusal_names_true_cause", "source", "named"), "2026-11-19: x", _EXPIRES)
     assert lane_of(own, NO_ISLAND) == NIGHTLY and not any(owed_by(nightly, lane, NO_ISLAND) for lane in (GATE, ISLAND, OFFLINE)), \
@@ -753,7 +755,7 @@ def _self_test() -> None:
     for scenario, tier in (("no_silent_null", "smoke"), ("no_silent_null", "full"), ("no_silent_null_load", ""), ("no_silent_null_cdc", ""), ("no_silent_null_load_cloud", "")):
         msg = failure_message("mysql", "CHECK_RUN_SPLIT", rs, scenario, tier)
         assert nightly_key(scenario, "mysql", "CHECK_RUN_SPLIT") in nightly_classes((_entry(RedKey.parse(msg), "2026-11-19: x", _EXPIRES),)), f"a producer line is cut to its class: {msg}"
-    assert all(nightly_classes((k,)) for k in KNOWN_RED if _GATE_CLASS.match(k.match)), "every per-cell-set entry of the ledger is cut to a class"
+    assert all(nightly_classes((k,)) for k in (*KNOWN_RED, _CDC_CLASS) if _GATE_CLASS.match(k.match)), "every per-cell-set entry of the ledger is cut to a class"
     one = _entry(RedKey.parse("m::open_defect_x — boom"), "2026-11-16: why", "2026-11-22")
     assert cells((one,)) == {"m::open_defect_x": one} == nightly_classes((one,)), "a live-cell entry is held under its cell"
     framed = "audit suspects FAILED · m::t — [2026-11-16T00:13:32Z WARN rivet::config::source] inline `url:` plaintext password (see log)"
@@ -761,7 +763,8 @@ def _self_test() -> None:
     assert cell_of("no_silent_null[mysql] smoke: SILENT_NULL over 3 pairs #ab") is None and cell_of("x FAILED · no cell here") is None
     assert cell_key("no_silent_null[mysql] smoke: SILENT_NULL over 3 pairs #ab") == cell_key("no_silent_null[mysql] smoke: SILENT_NULL over 9 pairs #cd"), \
         "a gate class keeps its key when its count and digest change"
-    _class_entries_hold_the_stage_messages()
+    with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _CDC_CLASS)):
+        _class_entries_hold_the_stage_messages()
     with mock.patch.object(sys.modules[__name__], "host", lambda: "linux"):
         with mock.patch.object(sys.modules[__name__], "KNOWN_RED", with_an_oracle_perf_entry()):
             _perf_entries_hold_the_stage_messages()
@@ -779,10 +782,16 @@ def _self_test() -> None:
 
 def _keys_are_typed() -> None:
     """Every ledger key reads back from its own line, and a key naming an unknown stage, engine or cell shape fails where it is written."""
-    for k in KNOWN_RED:
+    for k in (*KNOWN_RED, *_GATE_LINES):
         for key in (k.key, *k.alt):
             assert RedKey.parse(key.text) == key, f"a ledger key does not read back from its line: {key.text}"
+    with mock.patch.object(sys.modules[__name__], "KNOWN_RED", _GATE_LINES), mock.patch.object(sys, "argv", ["known_red", "--keys"]), contextlib.redirect_stdout(io.StringIO()) as said:
+        main()
+    assert said.getvalue().splitlines() == [k for e in _GATE_LINES for k in e.keys()] and "perf[mssql/incremental]: mssql_logical_reads <" in said.getvalue(), \
+        f"the ledger prints its keys whole, as the stage prints them: {said.getvalue()}"
     assert nightly_red("m", "k", "c").text == nightly_key("m", "k", "c"), "a nightly key prints the nightly class"
+    worded, *typed = (_entry(nightly_red(m, "mysql", c), "2026-11-04 why", "2026-11-15") for m, c in (("refusal_names_true_cause", "printed"), ("no_silent_null", "CHECK_RUN_SPLIT"), ("test", "TIMEOUT")))
+    assert any("fragment of printed text" in p for p in problems((worded,))) and not problems(tuple(typed)), "a nightly class keyed by the first word of a sentence must fail"
     assert RedKey.parse("upgrade[way-back]: x").engine is None and RedKey.parse("upgrade[oracle/cdc-load]: x").engine is Engine.ORACLE, "a stage that prints a non-engine bracket reads an engine only when one is named"
     for line in ("perf[orcle/cdc]: x", "perf[mssqll/incremental]: x", "upgrades[oracle/cdc-load]: x", "ab-diff[]: x", "no line at all"):
         try:
@@ -813,7 +822,7 @@ def _typo_and_stale_keys_fail_loudly() -> None:
     assert not stale_cells((live,)), "a live cell that exists is called stale"
     typo = replace(live, key=replace(live.key, cell=live.key.cell + "_x"))
     assert stale_cells((typo,)), "a misspelled live cell is accepted"
-    engine_typo = replace(KNOWN_RED[0], key=held(KNOWN_RED[0].key.recorded.text.replace("[oracle/", "[oracel/"), Code.RIVET_LOAD_BLOCK_MISSING), alt=())
+    engine_typo = replace(_ORACLE_LOAD, key=held(_ORACLE_LOAD.key.recorded.text.replace("[oracle/", "[oracel/"), Code.RIVET_LOAD_BLOCK_MISSING), alt=())
     assert engine_typo.key.engine is None and stale_cells((engine_typo,)), "a misspelled engine in a stage that prints engines first is accepted"
     from . import red_axes
 
@@ -879,8 +888,8 @@ def _memory_entries_hold_the_stage_messages() -> None:
 
 
 def with_an_oracle_perf_entry() -> tuple[KnownRed, ...]:
-    """The ledger of a self-test: the real entries and one that holds an Oracle CDC counter over its bound."""
-    return (*KNOWN_RED, _entry(RedKey(Stage.PERF, Engine.ORACLE, "cdc", "oracle_logical_reads >"), "2026-12-06: x", _EXPIRES))
+    """The ledger of a self-test: the real entries, a SQL Server counter under its bound and an Oracle CDC counter over it."""
+    return (*KNOWN_RED, _MSSQL_READS, _entry(RedKey(Stage.PERF, Engine.ORACLE, "cdc", "oracle_logical_reads >"), "2026-12-06: x", _EXPIRES))
 
 
 def _perf_entries_hold_the_stage_messages() -> None:
@@ -1050,7 +1059,7 @@ def _drift_in_numbers_and_paths_stays_known() -> None:
         "m::open_defect_drift — refused[RIVET_Y exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)",
         "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml",
     )
-    with mock.patch.object(kr, "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED, _SPLIT)):
+    with mock.patch.object(kr, "KNOWN_RED", (*KNOWN_RED, *_GATE_LINES, _DRIFTED, _SIDED, _SPLIT)):
         for line in known + blocked:
             led = Ledger(colour=False)
             led._buf = []
@@ -1084,7 +1093,7 @@ def _red_without_entry_blocks(accepts=None) -> None:
 
     if accepts is None:
         try:
-            _red_without_entry_blocks(lambda msg, today=None: (KNOWN_RED[0], True))
+            _red_without_entry_blocks(lambda msg, today=None: (_ORACLE_LOAD, True))
         except AssertionError:
             pass
         else:
@@ -1185,7 +1194,7 @@ def _no_entry_accepts_what_the_recorded_lines_reject() -> None:
     from dev.seeded.recall import PLATFORMS
 
     day = _dt.date(2026, 12, 16)
-    entries = (*KNOWN_RED, _DRIFTED, _SIDED, _SPLIT)
+    entries = (*KNOWN_RED, *_GATE_LINES, _DRIFTED, _SIDED, _SPLIT)
     keys = [key for k in entries for key in (k.key, *k.alt)]
     recorded = {key.recorded.text for key in keys}
     lines = {replace(c.recorded, detail=d.recorded.detail).text for c in keys for d in keys} | set(PROBE) | set(REJECTED)
@@ -1208,7 +1217,7 @@ def _the_side_is_part_of_the_key() -> None:
     stream, batch = (RedKey.parse(f"{_SIDED_CELL}{d}") for d in (entry.key.recorded.detail, f"BATCH refused[{wire}] (batch regressed)"))
     assert (code_of(stream).side, code_of(batch).side) == (Side.STREAM, Side.NONE), (code_of(stream), code_of(batch))
     assert not holds(batch, entry.key) and holds(stream, entry.key), "the batch regression is refused by the stream entry, the stream red is held"
-    with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED, _SPLIT)):
+    with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, *_GATE_LINES, _DRIFTED, _SIDED, _SPLIT)):
         assert match(batch.text, day)[0] is None and match(stream.text, day)[0] is entry, "match reads the same key as holds"
         assert all(match(line, day)[0] is not None for line in BENIGN), "an appended location, timing, temp path or word stays held"
     for slug, form in SIDE_FORMS.items():
@@ -1262,7 +1271,7 @@ def _other_cause_in_a_held_cell_blocks() -> None:
 
     for this in PLATFORMS:
         known = []
-        with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED, _SIDED, _SPLIT)), mock.patch.object(sys.modules[__name__], "host", lambda: this):
+        with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, *_GATE_LINES, _DRIFTED, _SIDED, _SPLIT)), mock.patch.object(sys.modules[__name__], "host", lambda: this):
             for line in PROBE + REJECTED:
                 led = Ledger(colour=False)
                 led._buf = []
@@ -1274,9 +1283,10 @@ def _other_cause_in_a_held_cell_blocks() -> None:
 
 def _bulk_dated_renewal_is_refused() -> None:
     """A fresh date prepended to every reason with every expiry pushed out and no Renewal is refused for each entry."""
-    bulk = tuple(replace(k, reason="2026-12-16: renewed by owner decision without re-review; " + k.reason, expires=str(_dt.date.fromisoformat(_EXPIRES) + _dt.timedelta(days=45))) for k in KNOWN_RED)
+    entries = (*KNOWN_RED, *_GATE_LINES)
+    bulk = tuple(replace(k, reason="2026-12-16: renewed by owner decision without re-review; " + k.reason, expires=str(_dt.date.fromisoformat(_EXPIRES) + _dt.timedelta(days=45))) for k in entries)
     refused = [p for p in problems(bulk) if "Renewal(reviewed, why)" in p]
-    assert len(refused) == len(KNOWN_RED), f"a bulk-prepended date renews {len(KNOWN_RED) - len(refused)} of {len(KNOWN_RED)} entries with no Renewal"
+    assert len(refused) == len(entries), f"a bulk-prepended date renews {len(entries) - len(refused)} of {len(entries)} entries with no Renewal"
 
 
 def main() -> int:
