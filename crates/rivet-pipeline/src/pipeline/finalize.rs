@@ -15,12 +15,15 @@ use anyhow::OrCode as _;
 use crate::pipeline::manifest_writer::{Commit, Delivery, Lack, Marker, write_manifest_as};
 use crate::pipeline::quality_readback::{SplitQuality, measure_parts};
 use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
+use crate::pipeline::unit_columns::record_unit_columns;
+use crate::types::policy::TypePolicy;
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
 pub(super) fn finalize_export(
     plan: &ResolvedRunPlan,
     state: Option<&StateStore>,
     split: Option<&SplitQuality>,
+    policy: &TypePolicy,
     summary: &mut RunSummary,
 ) -> Result<()> {
     let ledger = std::mem::take(&mut summary.ledger);
@@ -44,6 +47,7 @@ pub(super) fn finalize_export(
         )?;
     }
 
+    record_unit_columns((plan, state), policy, ledger.observed.columns, summary)?;
     if let Some(st) = state {
         changed_columns::hold_for_the_next(plan, st, summary);
     }
@@ -1183,6 +1187,7 @@ pub(crate) mod tests {
     use crate::pipeline::finalize;
     use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::plan::test_support::test_plan;
+    use crate::types::policy::TypePolicy;
 
     /// A single export names its report on stderr; one of several, and one whose report was not written, do not.
     #[test]
@@ -1454,7 +1459,8 @@ pub(crate) mod tests {
             Some("id".into()),
         );
 
-        finalize_export(&plan, None, None, &mut summary).expect("state-free seam must succeed");
+        finalize_export(&plan, None, None, &TypePolicy::warn_only(), &mut summary)
+            .expect("state-free seam must succeed");
 
         assert_eq!(
             summary
@@ -1471,7 +1477,8 @@ pub(crate) mod tests {
             "the seam must TAKE the ledger — a second application must find nothing"
         );
 
-        finalize_export(&plan, None, None, &mut summary).expect("idempotent on an empty ledger");
+        finalize_export(&plan, None, None, &TypePolicy::warn_only(), &mut summary)
+            .expect("idempotent on an empty ledger");
         assert_eq!(summary.column_checksums.len(), 1);
     }
 
@@ -1505,7 +1512,14 @@ pub(crate) mod tests {
                 column_max_bytes: shape_of(100),
                 ..Default::default()
             });
-        finalize_export(&plan, Some(&state), None, &mut summary).unwrap();
+        finalize_export(
+            &plan,
+            Some(&state),
+            None,
+            &TypePolicy::warn_only(),
+            &mut summary,
+        )
+        .unwrap();
         assert!(
             warned(&summary),
             "a 10× column growth with warn_factor 2.0 must journal a shape_drift warning"
@@ -1520,7 +1534,14 @@ pub(crate) mod tests {
                 column_max_bytes: shape_of(100_000),
                 ..Default::default()
             });
-        finalize_export(&plan, Some(&state), None, &mut summary).unwrap();
+        finalize_export(
+            &plan,
+            Some(&state),
+            None,
+            &TypePolicy::warn_only(),
+            &mut summary,
+        )
+        .unwrap();
         assert!(
             !warned(&summary),
             "shape_drift_warn_factor 0.0 means DISABLED — the seam must not warn"
@@ -1568,7 +1589,7 @@ pub(crate) mod tests {
             total_rows: 3,
             ..Default::default()
         };
-        finalize_export(&plan, None, None, &mut summary).unwrap();
+        finalize_export(&plan, None, None, &TypePolicy::warn_only(), &mut summary).unwrap();
         assert_eq!(summary.quality_passed, None, "no rules, no verdict");
 
         let mut plan = fin_plan(dir.path());
@@ -1577,12 +1598,13 @@ pub(crate) mod tests {
             total_rows: 3,
             ..Default::default()
         };
-        finalize_export(&plan, None, None, &mut summary).unwrap();
+        finalize_export(&plan, None, None, &TypePolicy::warn_only(), &mut summary).unwrap();
         assert_eq!(summary.quality_passed, Some(true));
 
         plan.quality = Some(quality(Some(100), &[], &[]));
         let mut summary = RunSummary::default();
-        let err = finalize_export(&plan, None, None, &mut summary).expect_err("3 < 100 must fail");
+        let err = finalize_export(&plan, None, None, &TypePolicy::warn_only(), &mut summary)
+            .expect_err("3 < 100 must fail");
         assert!(
             crate::error::code_of(&err) == Some(crate::error::codes::RUN_QUALITY_FAILED),
             "a quality failure is a typed data-integrity error"
@@ -1620,7 +1642,13 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             summary.ledger.observe(measured(0, &[7, 8]));
-            let graded = finalize_export(&plan, None, Some(&split), &mut summary);
+            let graded = finalize_export(
+                &plan,
+                None,
+                Some(&split),
+                &TypePolicy::warn_only(),
+                &mut summary,
+            );
             (graded, summary.quality_passed)
         };
         let (first, verdict) = finish("orders#0");
@@ -1649,7 +1677,8 @@ pub(crate) mod tests {
         };
         summary.ledger.observe(measured(1, &[7, 8]));
         summary.ledger.observe(measured(2, &[7, 9]));
-        let err = finalize_export(&plan, None, None, &mut summary).expect_err("merged must fail");
+        let err = finalize_export(&plan, None, None, &TypePolicy::warn_only(), &mut summary)
+            .expect_err("merged must fail");
         let msg = err.to_string();
         assert!(
             msg.contains("2 quality check(s) failed:\n  - column 'name': null ratio 0.7500 exceeds threshold 0.5000\n  - column 'id': 1 duplicate values out of 4 rows"),
@@ -1663,7 +1692,7 @@ pub(crate) mod tests {
         let mut capped = measured(0, &[1, 2, 3, 4]);
         capped.quality.unique_capped.insert("id".into());
         summary.ledger.observe(capped);
-        finalize_export(&plan, None, None, &mut summary).unwrap();
+        finalize_export(&plan, None, None, &TypePolicy::warn_only(), &mut summary).unwrap();
         assert_eq!(summary.quality_passed, Some(true));
         assert!(
             summary.journal.quality_issues().iter().any(|e| matches!(

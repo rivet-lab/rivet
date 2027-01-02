@@ -219,6 +219,15 @@ pub fn described_mappings(
     })
 }
 
+/// The mappings one page or chunk of a run described, a column no Arrow type carries refused.
+pub fn unit_mappings(
+    described: &source::Described<'_>,
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<crate::types::TypeMapping>> {
+    let mappings = (described.typed)(column_overrides)?;
+    Ok(mappings.into_iter().map(refuse_unmapped).collect())
+}
+
 /// A batch column no Arrow type carries is refused, under every policy, with the reason its mapping names.
 fn refuse_unmapped(m: crate::types::TypeMapping) -> crate::types::TypeMapping {
     if m.arrow_type.is_some() || m.refusal.is_some() {

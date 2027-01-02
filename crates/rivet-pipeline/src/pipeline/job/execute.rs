@@ -38,6 +38,7 @@ use crate::pipeline::unit_driver::runner_of;
 use crate::pipeline::{BatchRunner, RunOptions, chunked, finalize, frame, incarnation, run};
 use crate::plan::ResolvedRunPlan;
 use crate::state::{ProgressClaim, StateStore};
+use crate::types::policy::TypePolicy;
 
 /// What a caller of [`execute_resolved_plan`] decides about the run around the read (ADR-0028).
 pub(super) struct TailPolicy<'a> {
@@ -420,7 +421,7 @@ pub(super) fn execute_resolved_plan(
     let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
     let harm = HarmBracket::open_on(meta.get());
-    let run = &tail.run;
+    let (run, policy) = (&tail.run, TypePolicy::from_strict(tail.run.strict));
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
     let judging = (run.strict, meta.engines());
@@ -432,7 +433,9 @@ pub(super) fn execute_resolved_plan(
     let data_complete = result.is_ok();
     let result = result
         .map_err(|e| failed_read(e, plan, run.cdc_leg, &meta, &mut summary))
-        .and_then(|()| finalize_export(plan, Some(state), run.split_quality, &mut summary));
+        .and_then(|()| {
+            finalize_export(plan, Some(state), run.split_quality, &policy, &mut summary)
+        });
 
     meter.record_on(plan, &mut summary);
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);

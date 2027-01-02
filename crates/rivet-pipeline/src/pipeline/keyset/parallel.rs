@@ -11,6 +11,7 @@ use crate::pipeline::keyset::ranges::{
     KeyBounds, StoredRange, highest_range_max, lead_bounds, lo_hi_pairs, partition_ranges,
     ranges_to_resume, record_range_max, rows_past, seeded_range_max, stored_ranges,
 };
+use crate::pipeline::unit_columns::UnitColumns;
 use crate::pipeline::unit_driver::{PageSpec, read_page, seal_page};
 use crate::pipeline::{RunSummary, chunked, commit, fan_in, frame, summary};
 use crate::plan::{IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
@@ -80,9 +81,9 @@ fn commit_range_checkpoint(
     sref: &crate::state::StateRef,
     run_id: &str,
     plan: &ResolvedRunPlan,
-    ridx: usize,
-    max_key: Option<&str>,
+    (ridx, max_key): (usize, Option<&str>),
     parts: &[crate::state::KeysetRangePart],
+    keep_columns: impl FnOnce(&StateStore) -> Result<()>,
 ) -> Result<()> {
     let state_err = |e: anyhow::Error| {
         crate::error::recoded(
@@ -92,6 +93,7 @@ fn commit_range_checkpoint(
         )
     };
     let st = crate::state::StateStore::open_at_ref(sref).map_err(state_err)?;
+    keep_columns(&st).map_err(state_err)?;
     let range_index = i64::try_from(ridx).map_err(|e| {
         state_err(anyhow::Error::surfaced(
             &crate::error::codes::INTERNAL_RUN_INVARIANT,
@@ -164,6 +166,7 @@ impl RangeWorker<'_> {
         let mut max_key: Option<String> = None;
         let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
         let mut checksums: Vec<commit::UnitChecksums> = Vec::new();
+        let mut columns = UnitColumns::default();
         loop {
             let _permit = crate::pipeline::governor::TaskPermit::acquire(self.permits);
             crate::test_hook::maybe_error_at_index("keyset_parallel_worker", nth)?;
@@ -173,6 +176,7 @@ impl RangeWorker<'_> {
             let bounds = (cursor.as_deref(), hi.as_deref());
             let page = self.page(&mut held, (ridx, nth, pages), bounds, &mut range_parts)?;
             let Some(page) = page else { break };
+            columns.merge(&page.observed.columns);
             self.fan.observe(page.observed);
             max_key = page.next_cursor.clone().or(max_key);
             if ridx == 0 {
@@ -201,8 +205,9 @@ impl RangeWorker<'_> {
             self.idle.give(src);
         }
         if let Some((state_ref, run_id)) = self.checkpoint {
-            let max_key = max_key.as_deref();
-            commit_range_checkpoint(state_ref, run_id, plan, ridx, max_key, &range_parts)?;
+            let keep = |st: &_| self.fan.keep_columns(&columns, plan, (st, run_id));
+            let range = (ridx, max_key.as_deref());
+            commit_range_checkpoint(state_ref, run_id, plan, range, &range_parts, keep)?;
         }
         crate::test_hook::maybe_exit_at_index("keyset_parallel_range_committed", nth);
         record_range_max(self.max_keys, ridx, max_key)?;
@@ -677,7 +682,8 @@ mod tests {
             content_fingerprint: String::new(),
             content_md5: String::new(),
         };
-        commit_range_checkpoint(st.state_ref(), "r1", &plan, 0, Some("9"), &[part]).unwrap();
+        let range = (0, Some("9"));
+        commit_range_checkpoint(st.state_ref(), "r1", &plan, range, &[part], |_| Ok(())).unwrap();
         let ranges = st
             .keyset_ranges()
             .load_keyset_ranges(&plan.export_name, "r1", "id")

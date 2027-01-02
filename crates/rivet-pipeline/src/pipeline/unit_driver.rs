@@ -4,6 +4,7 @@ use crate::pipeline::commit;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::open_columns::TypesFrom;
 use crate::pipeline::summary;
+use crate::pipeline::unit_columns::UnitColumns;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 
@@ -188,18 +189,35 @@ fn read_into_sink(
         Feed::Chunk((handle, streamed)) => {
             let mut sink =
                 ExportSink::new(plan)?.with_row_progress(handle.clone(), Arc::clone(streamed));
-            let export_result = source::read_export(src, request, &mut sink);
+            let export_result = read_described(src, plan, request, &mut sink);
             export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
             rest_the_source(plan, &sink);
             Ok(sink)
         }
         Feed::Page => {
             let mut sink = ExportSink::new(plan)?;
-            source::read_export(src, request, &mut sink)?;
+            read_described(src, plan, request, &mut sink)?;
             rest_the_source(plan, &sink);
             Ok(sink)
         }
     }
+}
+
+/// Read one page or chunk into `sink`, with the columns the read described of itself.
+fn read_described(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    request: &source::ExportRequest<'_>,
+    sink: &mut ExportSink,
+) -> Result<()> {
+    let columns = std::cell::RefCell::default();
+    let hear = |described: source::Described<'_>| {
+        columns.replace(UnitColumns::of(&described, plan)?);
+        Ok(())
+    };
+    source::read_export(src, &request.judged_by(&hear), sink)?;
+    sink.columns = columns.into_inner();
+    Ok(())
 }
 
 /// Pause for `tuning.throttle_ms` after a chunk or page, once its read is closed at the source.
@@ -631,6 +649,11 @@ impl SealedChunk {
 }
 
 impl Landed {
+    /// The columns the chunk read.
+    pub(super) fn columns(&self) -> &UnitColumns {
+        &self.shape.columns
+    }
+
     /// The durable parts, in write order.
     pub(super) fn parts(&self) -> &[PartRecord] {
         &self.parts

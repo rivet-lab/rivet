@@ -178,8 +178,15 @@ pub(crate) fn record_run_schema_fingerprint(
     if summary.schema_fingerprint.is_some() {
         return;
     }
-    let columns = crate::state::arrow_schema_to_columns(dest_schema);
-    summary.schema_fingerprint = Some(crate::state::schema_fingerprint(&columns));
+    record_run_columns_fingerprint(summary, &crate::state::arrow_schema_to_columns(dest_schema));
+}
+
+/// Capture the fingerprint of `columns` as the run's.
+pub(crate) fn record_run_columns_fingerprint(
+    summary: &mut crate::pipeline::summary::RunSummary,
+    columns: &[crate::state::SchemaColumn],
+) {
+    summary.schema_fingerprint = Some(crate::state::schema_fingerprint(columns));
 }
 
 /// What [`record_committed_part_with_fingerprint`] did to the manifest.

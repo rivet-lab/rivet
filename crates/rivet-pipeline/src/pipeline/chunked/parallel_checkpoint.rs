@@ -175,7 +175,10 @@ impl Worker<'_> {
             };
             let mut debris: Vec<PartRecord> = Vec::new();
             match self.export(chunk_index, window, &mut debris) {
-                Ok(landed) => self.complete(&st, chunk_index, landed),
+                Ok(landed) => match self.keep_columns(&st, &landed) {
+                    Ok(()) => self.complete(&st, chunk_index, landed),
+                    Err(e) => self.give_up(&st, chunk_index, landed.into_parts(), e),
+                },
                 Err(e) => self.give_up(&st, chunk_index, debris, e),
             }
         }
@@ -265,6 +268,12 @@ impl Worker<'_> {
             content_fingerprint: "",
             content_md5: "",
         }
+    }
+
+    /// Keep the columns a landed chunk read for a process that continues the run.
+    fn keep_columns(&self, st: &StateStore, landed: &Landed) -> Result<()> {
+        let ChunkRun { run_id, plan, .. } = self.run;
+        self.fan.keep_columns(landed.columns(), plan, (st, run_id))
     }
 
     /// Record a chunk that landed: its parts, then the chunk itself.
@@ -398,5 +407,88 @@ mod tests {
             )
         };
         assert_eq!(got, [logged("a.parquet", 3), logged("b.parquet", 4)]);
+    }
+
+    /// A worker keeps the columns of the chunk it read, and a chunk whose columns cannot be kept is not completed.
+    #[test]
+    fn a_worker_keeps_the_columns_of_its_chunk() {
+        use crate::plan::{ChunkedPlan, ExtractionStrategy};
+        let d = tempfile::tempdir().unwrap();
+        let cfg = d.path().join("rivet.yaml");
+        let store = crate::state::StateStore::open(cfg.to_str().unwrap()).unwrap();
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.destination.path = Some(d.path().to_string_lossy().into_owned());
+        let cp = ChunkedPlan {
+            column: "id".into(),
+            chunk_size: 10,
+            chunk_count: None,
+            parallel: 1,
+            by_days: None,
+            checkpoint: true,
+            max_attempts: 1,
+        };
+        plan.strategy = ExtractionStrategy::Chunked(cp.clone());
+        let (dest, _) = crate::pipeline::frame::RunnerFrame::open_shared(&plan).unwrap();
+        let left = |run_id: &str, kept: Option<&str>| {
+            let runs = store.chunk_runs();
+            runs.open_chunk_run(&plan.progress_key(), run_id, "h", 1, &[(1, 9)])
+                .unwrap();
+            let columns = || crate::state::ReadColumns::of_run(&store, run_id).unwrap();
+            if let Some(kept) = kept {
+                columns().keep(&store, kept).unwrap();
+            }
+            let idle = crate::pipeline::chunked::IdleSources::new(crate::pipeline::TEST_ENGINES);
+            idle.give(Box::new(three_ids()));
+            let fan = crate::pipeline::fan_in::FanIn::default();
+            let progress = crate::pipeline::progress::ChunkProgress::new("orders", 1);
+            parallel_checkpoint::Worker {
+                run: parallel_checkpoint::ChunkRun {
+                    state_ref: store.state_ref(),
+                    run_id,
+                    plan: &plan,
+                    cp: &cp,
+                },
+                dest: &**dest,
+                tally: &Default::default(),
+                idle_sources: &idle,
+                fan: &fan,
+                fingerprint: &Default::default(),
+                streamed_rows: &Default::default(),
+                pb: progress.handle(),
+                semaphore: &crate::resource::Semaphore::new(1),
+            }
+            .work();
+            let tasks = store
+                .chunk_tasks()
+                .list_chunk_tasks_for_run(run_id)
+                .unwrap();
+            runs.finalize_chunk_run_completed(run_id).unwrap();
+            (tasks[0].status.clone(), columns().kept.unwrap())
+        };
+        let (status, kept) = left("r1", None);
+        assert_eq!(status, "completed");
+        assert!(kept.contains("\"id\""), "{kept}");
+        let (status, kept) = left("r2", Some("no columns"));
+        assert_ne!(status, "completed");
+        assert_eq!(kept, "no columns");
+    }
+
+    /// A source that streams three `id` rows whatever the query.
+    fn three_ids() -> crate::source::catalog::scripted::ScriptedSource {
+        use arrow::datatypes::{DataType, Field, Schema};
+        crate::source::catalog::scripted::ScriptedSource::default().export_with(|request, sink| {
+            let column = crate::types::SourceColumn::simple("id", "bigint", false);
+            let int = crate::types::RivetType::Int64;
+            let read = [crate::types::TypeMapping::from_source(&column, int)];
+            request.tell(&|_| Ok(read.to_vec()), None)?;
+            let id = Field::new("id", DataType::Int64, false);
+            let schema = std::sync::Arc::new(Schema::new(vec![id]));
+            sink.on_schema(schema.clone())?;
+            let ids = arrow::array::Int64Array::from(vec![1, 2, 3]);
+            sink.on_batch(
+                &arrow::record_batch::RecordBatch::try_new(schema, vec![std::sync::Arc::new(ids)])
+                    .map_err(anyhow::Error::uncoded)?,
+            )
+        })
     }
 }

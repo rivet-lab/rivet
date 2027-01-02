@@ -74,6 +74,7 @@ mod stored_progress;
 mod summary;
 #[cfg(test)]
 mod test_warehouse;
+mod unit_columns;
 mod unit_driver;
 pub use rivet_core::facade::runner::{BatchRunner, UnitPhase};
 pub(crate) mod validate;

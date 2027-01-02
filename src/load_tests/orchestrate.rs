@@ -2250,6 +2250,59 @@ mod load_ledger_tests {
         }
     }
 
+    /// A full load joins every part of its split: parts read under two types stop it, their columns recorded under the export or, by 0.35.0, under the part, and parts of one type do not.
+    #[test]
+    fn a_split_of_two_types_stops_the_full_load_that_joins_it() {
+        use crate::types::RivetType::{Date, Text};
+        const TABLE: &str = "type_split";
+        let cycles = |recorded: fn(&str) -> String, types: [Typed; 2]| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let way = (
+                load::plan::LoadMode::Full,
+                load::plan::CdcLayout::LogAndView,
+            );
+            let plan = retyped_plan(&dir, TABLE, way, "r-2");
+            for (i, of) in types.into_iter().enumerate() {
+                let (run, unit) = (format!("r-{}", i + 1), format!("{}#{i}", plan.export_name));
+                stage_ended(&dir, &run, "batch", u32::try_from(i).unwrap(), None);
+                split_part(&dir, &run, &unit, i == 0);
+                let mut of_the_part = plan.clone();
+                of_the_part.export_name = recorded(&unit);
+                typed(&state, &of_the_part, &run, of);
+            }
+            ["L1", "L2"].map(|id| cycle(&dir, &state, &plan, id, crate::load_tests::fake_loader(2)))
+        };
+        let parent = |unit: &str| unit.split('#').next().unwrap().to_string();
+        let said = "run r-1 wrote column `v` as date (date), now it is text (text)";
+        let (day, text) = (v("date", Date), v("text", Text));
+        for recorded in [parent, str::to_string] {
+            for seen in cycles(recorded, [day.clone(), text.clone()]) {
+                assert_eq!(not_stopped(&seen, said), None);
+                let told = seen.refusal.unwrap();
+                assert!(told.contains("without `--resume`"), "{told}");
+            }
+            for seen in cycles(recorded, [text.clone(), text.clone()]) {
+                assert!(!seen.refusal.unwrap_or_default().contains("wrote column"));
+            }
+        }
+    }
+
+    /// The staged run `run` read the part `unit` of a split, the first one below key 500 or the last one from it.
+    fn split_part(dir: &tempfile::TempDir, run: &str, unit: &str, first: bool) {
+        let at = format!("p/manifest-{run}.json");
+        let held = std::fs::read(dir.path().join(&at)).unwrap();
+        let mut m: crate::manifest::RunManifest = serde_json::from_slice(&held).unwrap();
+        m.export_name = unit.into();
+        let bound = Some("500".to_string());
+        m.split_window = Some(crate::manifest::SplitWindow {
+            key_column: "id".into(),
+            lo: bound.clone().filter(|_| !first),
+            hi: bound.filter(|_| first),
+        });
+        live_only_decisions::write_at(dir, &at, &serde_json::to_vec(&m).unwrap());
+    }
+
     /// What came before the load under test.
     enum Before {
         /// A load that filled these columns.
@@ -2744,6 +2797,25 @@ mod load_ledger_tests {
         for loaded in [false, true] {
             assert!(stopped(true, loaded), "declared, loaded: {loaded}");
             assert!(!stopped(false, loaded), "told by values, loaded: {loaded}");
+        }
+    }
+
+    /// A column only two older waiting runs hold, under types that do not read equal, stops the load as one of the newest run does.
+    #[test]
+    fn a_column_gone_from_the_newest_run_is_compared_between_the_older_ones() {
+        use crate::types::RivetType::{Date, Int64, Text};
+        use load::plan::{CdcLayout::LogAndView, LoadMode::Incremental};
+        let gone = |source, of| Some(("gone", source, of));
+        let cycles = |runs: &[Typed]| {
+            cycles_after_a_type_change("type_gone", (Incremental, LogAndView), None, [0, 0], runs)
+        };
+        let said = "run r-1 wrote column `gone` as date (date), now it is text (text)";
+        let now = v("int8", Int64);
+        for seen in cycles(&[gone("date", Date), gone("text", Text), now.clone()]) {
+            assert_eq!(not_stopped(&seen, said), None);
+        }
+        for seen in cycles(&[gone("date", Date), gone("date", Date), now]) {
+            assert!(!seen.refusal.unwrap_or_default().contains("wrote column"));
         }
     }
 
@@ -5010,8 +5082,8 @@ mod live_only_decisions {
     use crate::load::ledger::{closing_status, ledger_load_id, ledger_status};
     use crate::load::partition_budget::budgeted_uris;
     use crate::load::pin::{
-        late_runs_refusal, late_runs_stop, respelled_refusal, respelled_stop,
-        runs_loaded_with_the_pin, runs_older_than, skipped_runs_note,
+        keep_columns_of_older_runs, late_runs_refusal, late_runs_stop, respelled_refusal,
+        respelled_stop, runs_loaded_with_the_pin, runs_older_than, skipped_runs_note,
     };
     use crate::load::staging::{
         CleanupVerdict, cleanup_target, cleanup_target_leased, cleanup_verdict, ledger_says_active,
@@ -5432,31 +5504,70 @@ mod live_only_decisions {
 
     #[test]
     fn only_unloaded_runs_of_an_append_load_are_compared_with_the_pin() {
-        use load::plan::LoadMode;
         let runs: Vec<(String, String)> = ["r3", "r2", "r1"]
             .iter()
             .map(|r| (String::new(), r.to_string()))
             .collect();
         let loaded: std::collections::HashSet<String> = ["r1".to_string()].into();
         assert_eq!(
-            runs_loaded_with_the_pin("load", LoadMode::Incremental, &runs, "r3", &loaded),
+            runs_loaded_with_the_pin("load", &runs, "r3", &loaded),
             ["r2"],
             "r1 already landed: its spelling cannot load NULL any more"
         );
         assert_eq!(
-            runs_loaded_with_the_pin("load", LoadMode::Cdc, &runs, "r3", &Default::default()),
+            runs_loaded_with_the_pin("load", &runs, "r3", &Default::default()),
             ["r2", "r1"]
         );
         assert!(
-            runs_loaded_with_the_pin("load", LoadMode::Full, &runs, "r3", &Default::default())
-                .is_empty(),
-            "a full load reads only the newest run"
-        );
-        assert!(
-            runs_loaded_with_the_pin("compact", LoadMode::Cdc, &runs, "r3", &Default::default())
-                .is_empty(),
+            runs_loaded_with_the_pin("compact", &runs, "r3", &Default::default()).is_empty(),
             "compact merges the landed buffer and reads no pending run"
         );
+    }
+
+    /// A load takes each column an older waiting run recorded, the newest record of it first and NULL allowed, and neither one the pinned run spells in another case nor one a run renamed.
+    #[test]
+    fn a_load_takes_the_columns_only_an_older_run_recorded() {
+        use crate::state::{LoadSpec, LoadSpecColumn};
+        use crate::types::RivetType::{self, Int32, Int64};
+        let spec = |columns: &[(&str, RivetType)]| LoadSpec {
+            export_name: "orders".into(),
+            unit: None,
+            columns: columns
+                .iter()
+                .map(|(name, of)| LoadSpecColumn {
+                    name: name.to_string(),
+                    source_type: "native".into(),
+                    rivet_type: of.clone(),
+                    fidelity: crate::types::TypeFidelity::Exact,
+                    nullable: false,
+                    warnings: Vec::new(),
+                    finer_than_microsecond: false,
+                    in_read_key: false,
+                })
+                .collect(),
+            primary_key: None,
+            run_id: None,
+            origin: String::new(),
+            captured_at: String::new(),
+        };
+        let mut pinned = spec(&[("id", Int64)]);
+        let older = vec![
+            ("r2", spec(&[("ID", Int32), ("c2", Int64), ("was", Int64)])),
+            ("r1", spec(&[("c2", Int32), ("c1", Int32)])),
+        ];
+        keep_columns_of_older_runs(&mut pinned, older, &["was".to_string()]);
+        let held: Vec<_> = pinned
+            .columns
+            .into_iter()
+            .map(|c| (c.name, c.rivet_type, c.nullable))
+            .collect();
+        let want = [
+            ("id", Int64, false),
+            ("c2", Int64, true),
+            ("c1", Int32, true),
+        ]
+        .map(|(name, of, nullable)| (name.to_string(), of, nullable));
+        assert_eq!(held, want);
     }
 
     #[test]

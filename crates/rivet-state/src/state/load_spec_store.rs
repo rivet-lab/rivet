@@ -279,7 +279,7 @@ impl LoadSpecs<'_> {
         Ok(())
     }
 
-    /// The spec `run_id` recorded for one unit — `None` for a run that predates the per-run table or recorded nothing.
+    /// The spec `run_id` recorded for one unit, under the export's name or, by an older rivet, under that of a part of its split — `None` for a run that predates the per-run table or recorded nothing.
     pub fn load_spec_of_run(
         &self,
         export_name: &str,
@@ -289,7 +289,9 @@ impl LoadSpecs<'_> {
         let row = self.store.db.query_opt(
             "SELECT v.columns_json, v.primary_key_json, r.captured_at
              FROM export_load_spec_run r JOIN load_spec_version v ON v.spec_id = r.spec_id
-             WHERE r.export_name = ?1 AND r.unit = ?2 AND r.run_id = ?3",
+             WHERE r.unit = ?2 AND r.run_id = ?3
+               AND (r.export_name = ?1
+                    OR substr(r.export_name, 1, length(?1) + 1) = ?1 || '#')",
             &[export_name.into(), unit.unwrap_or("").into(), run_id.into()],
             |r| (r.text(0), r.opt_text(1), r.text(2)),
         )?;
@@ -1353,6 +1355,32 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// What 0.35.0 recorded under a part of a split is found by the export of the split, and by no other export, in both state databases.
+    #[test]
+    fn a_run_recorded_under_a_part_of_a_split_is_found_by_its_export() {
+        let run = format!("r{}", std::process::id());
+        let lite = StateStore::open_in_memory().unwrap();
+        for s in [Some(lite), StateStore::postgres_for_test()]
+            .iter()
+            .flatten()
+        {
+            let specs = s.load_specs();
+            let columns = [col("x", RivetType::Int32)];
+            specs
+                .record_load_spec("o_ders#1", None, "", &columns, None, &run)
+                .unwrap();
+            for (name, want) in [
+                ("o_ders", true),
+                ("o_ders#1", true),
+                ("orders", false),
+                ("o_der", false),
+            ] {
+                let found = specs.load_spec_of_run(name, None, &run).unwrap();
+                assert_eq!(found.is_some(), want, "{name}");
+            }
+        }
     }
 
     #[test]

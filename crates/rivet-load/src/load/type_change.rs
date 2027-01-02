@@ -70,12 +70,17 @@ fn renamed(mut columns: Vec<LoadSpecColumn>, name: impl Fn(&str) -> String) -> V
 /// The refusal text: each column with both types, what would go wrong, and the way on.
 fn refusal(fqtn: &str, plan: &LoadPlan, changes: &[Retyped]) -> String {
     let told: Vec<String> = changes.iter().map(Retyped::told).collect();
+    let again = match plan.mode {
+        LoadMode::Full => "let the change at the source finish, then run the split again without \
+             `--resume`, so that every part of it is read again, then `rivet load`"
+            .to_string(),
+        LoadMode::Incremental | LoadMode::Cdc => whole_table_again(fqtn, plan),
+    };
     format!(
         "`{fqtn}`: {}. Values written under the older type are not the same values under the new \
          one, so the table would hold wrong or differently written values beside right ones. \
-         Nothing was written. To go on, {}",
-        told.join("; "),
-        whole_table_again(fqtn, plan)
+         Nothing was written. To go on, {again}",
+        told.join("; ")
     )
 }
 
@@ -93,7 +98,7 @@ fn still_held(plan: &LoadPlan, loader: &dyn TargetLoader, column: &str) -> Resul
     Ok(false)
 }
 
-/// Refuse to build one table from values of two types: of the `runs` to load that wrote a row (a run that recorded no columns, such as a baseline, is of the next one that did), and of the newest loaded one that has the column where the warehouse holds its rows, whether or not its own types would take both.
+/// Refuse to build one table from values of two types, a split a full load joins included: of the `runs` to load that wrote a row (a run that recorded no columns, such as a baseline, is of the next one that did), and of the newest loaded one that has the column where the warehouse holds its rows, whether or not its own types would take both.
 pub(crate) fn refuse_retyped_columns(
     plan: &LoadPlan,
     state: &StateStore,
@@ -103,7 +108,7 @@ pub(crate) fn refuse_retyped_columns(
     let Some((pinned, _)) = &plan.pinned_run else {
         return Ok(());
     };
-    if plan.mode == LoadMode::Full || seeded!("load-over-a-changed-type", true, false) {
+    if seeded!("load-over-a-changed-type", true, false) {
         return Ok(());
     }
     let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
@@ -115,7 +120,7 @@ pub(crate) fn refuse_retyped_columns(
             None => s.columns,
         }))
     };
-    let Some(now) = columns_of(pinned)? else {
+    let Some(mut now) = columns_of(pinned)? else {
         return Ok(());
     };
     let observed = |was: &LoadSpecColumn, now: &LoadSpecColumn| {
@@ -125,24 +130,31 @@ pub(crate) fn refuse_retyped_columns(
         |was: &LoadSpecColumn, now: &LoadSpecColumn| observed(was, now) || was.reads_equal_as(now);
     let mut changes = Vec::new();
     let mut wrote = false;
+    let mut waiting = Vec::new();
     for (_, run) in before_write(oldest_first(runs))? {
         wrote |= run.row_count > 0;
         let Some(older) = columns_of(&run.run_id)? else {
             continue;
         };
         if std::mem::take(&mut wrote) && run.run_id != *pinned {
-            changes.extend(retyped(
-                loader,
-                Some(&run.run_id),
-                &older,
-                &now,
-                reads_equal,
-            ));
+            waiting.push((run.run_id.clone(), older));
         }
+    }
+    for (run, older) in waiting.into_iter().rev() {
+        changes.extend(retyped(loader, Some(&run), &older, &now, reads_equal));
+        let gone =
+            |was: &LoadSpecColumn| !now.iter().any(|n| loader.same_column(&n.name, &was.name));
+        let gone: Vec<_> = older.into_iter().filter(gone).collect();
+        now.extend(gone);
     }
     let mut held = Vec::new();
     let mut compared = BTreeSet::new();
-    let loaded = before_write(specs.loaded_columns(&plan.export_name, unit, target))?;
+    let loaded = match plan.mode {
+        LoadMode::Full => Vec::new(),
+        LoadMode::Incremental | LoadMode::Cdc => {
+            before_write(specs.loaded_columns(&plan.export_name, unit, target))?
+        }
+    };
     for (older_loads, columns) in loaded.into_iter().enumerate() {
         let mut columns = renamed(columns, |name| renames.name_of_loaded(name));
         columns.retain(|c| compared.insert(c.name.clone()));

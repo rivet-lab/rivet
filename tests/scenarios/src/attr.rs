@@ -1674,6 +1674,30 @@ define_scenarios! {
             test: "the_chunked_gate_judges_the_catalog_mappings_against_the_stored_baseline",
         }),
     };
+    RunColumnTypeChanged => {
+        matrix: FailLoud,
+        id: "run_column_type_changed",
+        what: "RIVET_RUN_COLUMN_TYPE_CHANGED: a column of times becomes one of numbers while a `keyset_incremental` run is held after its first page: the run exits 4, and the next run and load deliver the source under the new type",
+        codes: &[codes::RUN_COLUMN_TYPE_CHANGED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_retyped_while_a_run_reads_stops_it", stem: "a_column_retyped_while_a_run_reads_stops_it" }),
+    };
+    RunColumnTypeChangedAfterACrash => {
+        matrix: FailLoud,
+        id: "run_column_type_changed__after_a_crash",
+        what: "a chunked run with a checkpoint dies after its first chunk and a column of times becomes one of numbers: `run --resume` exits 4, and the next run and load deliver the source under the new type into ClickHouse",
+        codes: &[codes::RUN_COLUMN_TYPE_CHANGED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_retyped_after_a_crash_stops_the_resumed_run", stem: "a_column_retyped_after_a_crash_stops_the_resumed_run" }),
+    };
+    RunColumnTypeChangedBeforeARepair => {
+        matrix: FailLoud,
+        id: "run_column_type_changed__before_a_repair",
+        what: "a column of times becomes one of numbers after a chunked run ended, and a row moved between its chunks: `repair --execute` exits 4 and leaves the manifest as it was, and the next run and load deliver the source under the new type into ClickHouse",
+        codes: &[codes::RUN_COLUMN_TYPE_CHANGED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_retyped_after_a_run_stops_its_repair", stem: "a_column_retyped_after_a_run_stops_its_repair" }),
+    };
     RefusalPlanArtifactStale => {
         matrix: FailLoud,
         id: "refusal_plan_artifact_stale",
@@ -7023,6 +7047,18 @@ define_scenarios! {
             stem: "a_split_export_of_an_unchanged_table_reads_no_drift",
         }),
     };
+    ContractSplitContinuedOverAChangedColumn => {
+        matrix: OperatorContract,
+        id: "split_continued_over_a_changed_column",
+        what: "2027-01-01 finding: a part of `apply --pool --split` died, a column changed its type, and `--resume` read that part again beside the one that had ended: the load joined both under the newer type, exit 0, and left out a column the source had dropped; now RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads into ClickHouse and Iceberg, exit 5, the split run again without `--resume` delivers the source, and a dropped column keeps the values read before",
+        codes: &[codes::LOAD_COLUMN_TYPE_CHANGED, codes::RUN_COLUMN_TYPE_CHANGED],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_refusals.rs",
+            body: "a_split_continued_over_a_changed_column",
+            stem: "a_split_continued_over_a_changed_column",
+        }),
+    };
     ContractSplitExportLoadsItsColumns => {
         matrix: OperatorContract,
         id: "split_export_loads_the_columns_it_delivered",
@@ -9649,6 +9685,33 @@ define_scenarios! {
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_changed_source_key_stops_a_stream_load", stem: "a_changed_source_key_stops_a_stream_load" }),
+    };
+    SabotageRunChangedColumnAdded => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "column_added_while_a_run_reads",
+        what: "a column is added at the source and filled while a `keyset_incremental` run is held after its first page: the run exits 0 and records the column, and `rivet load` delivers its values into ClickHouse, for that run and for the next one",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_added_while_a_run_reads_is_loaded", stem: "a_column_added_while_a_run_reads_is_loaded" }),
+    };
+    SabotageRunChangedColumnDropped => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "column_dropped_while_a_run_reads",
+        what: "a column is dropped at the source while a `keyset_incremental` run is held after its first page: the run exits 0 and names the column as removed, and `rivet load` delivers the values its first page read into ClickHouse",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_dropped_while_a_run_reads_is_told", stem: "a_column_dropped_while_a_run_reads_is_told" }),
+    };
+    SabotageRunChangedColumnOlder => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "column_only_an_older_waiting_run_read",
+        what: "a column one run read is dropped at the source, and another run ends before the load of both: `rivet load` delivers the values of the older run into ClickHouse",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_run_changed_columns.rs", body: "a_column_only_an_older_waiting_run_read_is_loaded", stem: "a_column_only_an_older_waiting_run_read_is_loaded" }),
     };
     SabotageRefusalLoadColumnTypeChangedIncremental => {
         matrix: Sabotage,

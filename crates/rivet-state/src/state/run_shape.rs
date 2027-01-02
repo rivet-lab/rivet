@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::error::Result;
 
+use crate::state::StateStore;
 use crate::state::cursor::Progress;
 
 /// What the shape field of a table's number in the source's catalog is named with, before the table.
@@ -21,6 +22,9 @@ pub fn source_table_field(table: &str) -> String {
 pub(super) fn table_of_field(name: &str) -> Option<&str> {
     name.strip_prefix(SOURCE_TABLE)
 }
+
+/// The field that holds what the units of an unfinished run read; no plan has a setting of this name, so it is never compared.
+const READ_COLUMNS: &str = "read_columns";
 
 /// What shapes the bytes a run writes, one digest per field by the config key that sets it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,11 +56,12 @@ impl RunShape {
         self.0.keys().cloned().collect()
     }
 
-    /// The shape as recorded for a run this rivet opens: how it seeks is marked, and never compared.
+    /// The shape as recorded for a run this rivet opens: how it seeks and that it keeps the columns it reads are marked, and never compared.
     pub(super) fn opened(&self) -> RunShape {
         let mut fields = self.0.clone();
         if !fields.is_empty() {
             fields.insert(KEY_TYPED_SEEK.into(), "1".into());
+            fields.insert(READ_COLUMNS.into(), String::new());
         }
         Self(fields)
     }
@@ -145,10 +150,47 @@ impl Progress<'_> {
     }
 }
 
+/// What the units of one unfinished run read, kept beside its shape for a process that continues it: asked of the state once, then known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadColumns {
+    run_id: String,
+    shape: Option<RunShape>,
+    /// The columns [`Self::keep`] kept, empty before the first; `None` for a run an older version opened.
+    pub kept: Option<String>,
+}
+
+impl ReadColumns {
+    /// Those of the run `run_id`.
+    pub fn of_run(store: &StateStore, run_id: &str) -> Result<Self> {
+        let shape = store.progress().stored_run_shape(run_id)?;
+        let kept = |RunShape(fields): &RunShape| fields.get(READ_COLUMNS).cloned();
+        Ok(Self {
+            run_id: run_id.to_string(),
+            kept: shape.as_ref().and_then(kept),
+            shape,
+        })
+    }
+
+    /// Keep `columns`; a run without a shape is never continued and keeps none.
+    pub fn keep(&mut self, store: &StateStore, columns: &str) -> Result<()> {
+        let Some(RunShape(fields)) = &mut self.shape else {
+            return Ok(());
+        };
+        self.kept = Some(columns.to_string());
+        fields.insert(READ_COLUMNS.to_string(), columns.to_string());
+        let shape = RunShape(fields.clone()).to_json();
+        store.db.execute(
+            "UPDATE run_shape SET shape_json = ?2 WHERE run_id = ?1",
+            &[self.run_id.as_str().into(), shape.into()],
+        )?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::state::StateStore;
-    use crate::state::run_shape::RunShape;
+    use crate::state::run_shape::{ReadColumns, RunShape};
 
     fn shape(fields: &[(&str, &str)]) -> RunShape {
         RunShape::new(
@@ -157,6 +199,41 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         )
+    }
+
+    /// The columns a run read are kept beside its shape, are no change of it, and go with it.
+    #[test]
+    fn a_run_opened_here_is_told_from_one_of_an_older_rivet() {
+        let s = StateStore::open_in_memory().expect("in-memory state");
+        let (progress, now) = (s.progress(), shape(&[("compression", "zstd")]));
+        progress.record_run_shape("here", &now.opened()).unwrap();
+        progress.record_run_shape("older", &now).unwrap();
+        let of_run = |run| ReadColumns::of_run(&s, run).unwrap();
+        assert_eq!(of_run("here").kept.as_deref(), Some(""));
+        assert_eq!(of_run("older").kept.as_deref(), None);
+        let changes = progress.run_shape_changes("e", "here", &now).unwrap();
+        assert!(changes.is_empty(), "{changes:?}");
+        assert!(RunShape::default().opened().is_empty());
+    }
+
+    #[test]
+    fn the_columns_a_run_read_are_kept_with_its_shape() {
+        let s = StateStore::open_in_memory().expect("in-memory state");
+        let progress = s.progress();
+        let of_run = || ReadColumns::of_run(&s, "r1").unwrap();
+        of_run().keep(&s, "[1]").unwrap();
+        assert_eq!(of_run().kept.as_deref(), None);
+        let opened = shape(&[("compression", "zstd")]);
+        progress.record_run_shape("r1", &opened).unwrap();
+        for kept in ["[1]", "[1,2]"] {
+            let mut told = of_run();
+            told.keep(&s, kept).unwrap();
+            assert_eq!((told.kept.as_deref(), &told), (Some(kept), &of_run()));
+        }
+        let changes = progress.run_shape_changes("e", "r1", &opened).unwrap();
+        assert!(changes.is_empty(), "{changes:?}");
+        progress.forget_run_shape("r1").unwrap();
+        assert_eq!(of_run().kept.as_deref(), None);
     }
 
     #[test]

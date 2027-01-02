@@ -2,6 +2,8 @@
 
 use crate::common::*;
 use crate::live_load_missing_table::{Feed, Served};
+use crate::live_run_changed_columns::run_beside;
+use crate::live_state_reset_live_run::LeavesPagesBesideAReleasedClaim as _;
 use rivet::config::SourceType;
 
 const REPLACED: Refused<'_> = Refused::by_code("RIVET_RUN_COLUMN_REPLACED", 4);
@@ -88,12 +90,16 @@ impl Changing {
         ));
     }
 
-    /// The run over a column renamed `from` `to` warns with both names and the way out, which is then walked.
-    fn is_told_of_a_rename_and_resets(&mut self, from: &str, to: &str) {
+    /// `run` over a column renamed `from` `to` warns with both names and the way out, which is then walked.
+    fn is_told_of_a_rename_and_resets(
+        &mut self,
+        (from, to): (&str, &str),
+        run: impl FnOnce(&Self) -> String,
+    ) {
         let (from, to) = (self.name(from), self.name(to));
+        self.s.export_rig_mut().rebuilt(|r| r.retyped(&[&to]));
+        let said = run(self);
         let rig = self.s.export_rig_mut();
-        rig.rebuilt(|r| r.retyped(&[&to]));
-        let said = rig.run_ok_capture();
         for told in [
             format!("column `{to}` stands where `{from}` stood"),
             format!(
@@ -194,12 +200,56 @@ fn a_changed_column_keeps_its_rows(served: Option<Served>) {
     c.rename("a", "c");
     c.round("c", "b");
     if !c.e.numbers_columns() {
-        c.is_told_of_a_rename_and_resets("a", "c");
+        c.is_told_of_a_rename_and_resets(("a", "c"), |c| c.s.export_rig().run_ok_capture());
     }
     for _ in 0..2 {
         c.delivers();
         assert_eq!(c.others("c = id") + c.others("b = -id"), 0);
         assert_eq!(c.others("d = 7") + c.others("e = 8"), 0);
+        c.round("c", "b");
+    }
+}
+
+/// A column added with a default while a run reads has the value in the rows read before it, of that run and of earlier ones. One renamed stops the run where the server numbers columns, and the next run delivers it; elsewhere a warning names both, and its `state reset` brings the values.
+fn a_column_changed_within_a_run_keeps_its_rows(served: Option<Served>) {
+    let Some(s) = served else { return };
+    let mut login = None;
+    let mut c = Changing::of(s, |e, table| {
+        let login = login.insert(e.second_login(table));
+        login.may_read_kept_defaults();
+        Some(login.url().to_string())
+    });
+    for _ in 0..2 {
+        c.round("a", "b");
+        c.delivers();
+    }
+    c.round("a", "b");
+    let run = run_beside(&c.s, || c.add_with_a_default("d = 7"));
+    assert_eq!(run.status.code(), Some(0), "the run that met it: {run:?}");
+    c.s.w.load(c.s.export_rig());
+    assert_eq!(c.others("d = 7"), 0, "the run that met it");
+    c.round("a", "b");
+    c.delivers();
+    assert_eq!(c.others("d = 7"), 0, "the run after it");
+
+    c.round("a", "b");
+    if c.e.numbers_columns() {
+        c.s.export_rig_mut()
+            .rebuilt(|r| r.leaving_its_pages_beside_a_released_claim());
+        assert_refused(&run_beside(&c.s, || c.rename("a", "c")), REPLACED);
+    } else {
+        c.is_told_of_a_rename_and_resets(("a", "c"), |c| {
+            let run = run_beside(&c.s, || c.rename("a", "c"));
+            assert_eq!(run.status.code(), Some(0), "the run that met it: {run:?}");
+            String::from_utf8_lossy(&run.stderr).into_owned()
+        });
+    }
+    for _ in 0..2 {
+        c.delivers();
+        assert_eq!(
+            c.others("c = id") + c.others("b = -id") + c.others("d = 7"),
+            0
+        );
         c.round("c", "b");
     }
 }
@@ -222,6 +272,7 @@ fn a_changed_column_keeps_the_rows_of_an_incremental_export(kind: SourceType) {
 /// A `keyset_incremental` export.
 fn a_changed_column_keeps_the_rows_of_a_keyset_export(kind: SourceType) {
     a_changed_column_keeps_its_rows(Served::keyset_export(kind, "parallel: 1"));
+    a_column_changed_within_a_run_keeps_its_rows(Served::keyset_export(kind, "parallel: 1"));
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix

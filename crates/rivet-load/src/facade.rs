@@ -81,8 +81,9 @@ pub mod load {
     }
     pub mod pin {
         pub use crate::load::pin::{
-            late_runs_refusal, late_runs_stop, listing_pin, pin_plan_to_its_run, respelled_refusal,
-            respelled_stop, runs_loaded_with_the_pin, runs_older_than, skipped_runs_note,
+            keep_columns_of_older_runs, late_runs_refusal, late_runs_stop, listing_pin,
+            pin_plan_to_its_run, respelled_refusal, respelled_stop, runs_loaded_with_the_pin,
+            runs_older_than, skipped_runs_note,
         };
     }
     pub mod plan {

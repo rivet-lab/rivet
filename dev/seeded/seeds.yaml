@@ -14373,6 +14373,143 @@ seeds:
       mongo:
         na: "the key is always `_id`, which no update can change; a_changed_source_key_stops_a_stream_load_mongo asserts it"
 
+  - name: run-records-the-first-page-only
+    class: "a run records the columns of its first page alone: a column a later page brings is left out by `rivet load`, and one a later page reads wider is loaded as its first type"
+    history: "2027-01-01 - the first bug hunt of 0.36: a column added while a `keyset_incremental` run read stayed NULL for good, exit 0, on the four SQL engines (0.35.0 does it too); an int made a bigint loaded 9999999117 as 1410064525"
+    scope: source
+    switch: run-records-the-first-page-only
+    engines:
+      postgres:
+        cells:
+          - a_column_added_while_a_run_reads_is_loaded_postgres
+          - "lib:the_run_records_the_columns_its_later_pages_read"
+      mysql:
+        cells:
+          - a_column_added_while_a_run_reads_is_loaded_mysql
+      mssql:
+        cells:
+          - a_column_added_while_a_run_reads_is_loaded_mssql
+      oracle:
+        cells:
+          - a_column_added_while_a_run_reads_is_loaded_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
+
+  - name: run-over-a-retyped-column
+    class: "a run whose pages read one column as two types is recorded as delivered, and `rivet load` reads the values of one type as the other"
+    history: "2027-01-01 - beside run-records-the-first-page-only: an int column made a date while the run read loaded 2026-01-02 as 20455, exit 0"
+    scope: source
+    switch: run-over-a-retyped-column
+    engines:
+      postgres:
+        cells:
+          - a_column_retyped_while_a_run_reads_stops_it_postgres
+          - "lib:a_column_read_as_two_types_stops_the_run"
+      mysql:
+        cells:
+          - a_column_retyped_while_a_run_reads_stops_it_mysql
+      mssql:
+        cells:
+          - a_column_retyped_while_a_run_reads_stops_it_mssql
+      oracle:
+        cells:
+          - a_column_retyped_while_a_run_reads_stops_it_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
+
+  - name: resume-forgets-the-columns-it-takes-over
+    class: "a run that continues after a crash judges only the columns its own process read: pages from before the crash hold another type and are loaded as the later one, exit 0"
+    history: "2027-01-01 - beside run-over-a-retyped-column: an int column made a date after a crash, then `--resume`, loaded the ints of the first pages as dates of 1970 (0.35.0 does it too)"
+    scope: source
+    switch: resume-forgets-the-columns-it-takes-over
+    engines:
+      postgres:
+        cells:
+          - a_column_retyped_after_a_crash_stops_the_resumed_run_postgres
+          - "lib:a_continued_run_counts_the_columns_read_before_it_stopped"
+          - "lib:a_run_of_an_older_rivet_is_judged_by_the_last_finished_run"
+      mysql:
+        cells:
+          - a_column_retyped_after_a_crash_stops_the_resumed_run_mysql
+      mssql:
+        cells:
+          - a_column_retyped_after_a_crash_stops_the_resumed_run_mssql
+      oracle:
+        cells:
+          - a_column_retyped_after_a_crash_stops_the_resumed_run_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
+
+  - name: repair-puts-other-columns-into-a-run
+    class: "`rivet repair --execute` puts chunks with other columns into a finished run: `rivet load` reads a retyped column as its first type and leaves a new one out, exit 0"
+    history: "2027-01-01 - beside run-over-a-retyped-column: an int made a bigint after the run loaded 9999999057 as 1410064465 from the repaired chunk, a date as 20455"
+    scope: source
+    switch: repair-puts-other-columns-into-a-run
+    engines:
+      postgres:
+        cells:
+          - a_column_retyped_after_a_run_stops_its_repair_postgres
+          - "lib:a_repair_of_other_columns_is_refused"
+      mysql:
+        cells:
+          - a_column_retyped_after_a_run_stops_its_repair_mysql
+      mssql:
+        cells:
+          - a_column_retyped_after_a_run_stops_its_repair_mssql
+      oracle:
+        cells:
+          - a_column_retyped_after_a_run_stops_its_repair_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
+
+  - name: run-hides-a-column-dropped-under-it
+    class: "a column dropped at the source while a run reads is not told: the run says its schema is unchanged and `on_schema_drift: fail` lets it pass, exit 0"
+    history: "2027-01-01 - the hint walk of 0.36: a column dropped between two chunks left parts of two column sets under `schema: unchanged` on the four SQL engines (0.35.0 does it too)"
+    scope: source
+    switch: run-hides-a-column-dropped-under-it
+    engines:
+      postgres:
+        cells:
+          - a_column_dropped_while_a_run_reads_is_told_postgres
+          - "lib:a_column_dropped_while_the_run_read_is_told"
+      mysql:
+        cells:
+          - a_column_dropped_while_a_run_reads_is_told_mysql
+      mssql:
+        cells:
+          - a_column_dropped_while_a_run_reads_is_told_mssql
+      oracle:
+        cells:
+          - a_column_dropped_while_a_run_reads_is_told_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
+
+  - name: load-omits-a-column-of-an-older-run
+    class: "`rivet load` of several waiting runs takes its columns from the newest one, so a column only an older run read is left out of the warehouse, exit 0"
+    history: "2027-01-01 - beside run-records-the-first-page-only: a column dropped at the source between two runs that waited for one load left its values in the staged files alone"
+    scope: source
+    switch: load-omits-a-column-of-an-older-run
+    engines:
+      postgres:
+        cells:
+          - a_split_continued_over_a_changed_column_postgres
+          - a_column_only_an_older_waiting_run_read_is_loaded_postgres
+          - "lib:a_load_takes_the_columns_only_an_older_run_recorded"
+      mysql:
+        cells:
+          - a_split_continued_over_a_changed_column_mysql
+          - a_column_only_an_older_waiting_run_read_is_loaded_mysql
+      mssql:
+        cells:
+          - a_split_continued_over_a_changed_column_mssql
+          - a_column_only_an_older_waiting_run_read_is_loaded_mssql
+      oracle:
+        cells:
+          - a_split_continued_over_a_changed_column_oracle
+          - a_column_only_an_older_waiting_run_read_is_loaded_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whatever fields its documents have"
+
   - name: load-by-a-key-the-runs-did-not-read
     class: "`load.pk` of a change stream is given one more column by hand, and the rows read by the narrower key are merged by the wider one, so an old version of a row stays beside the new one, exit 0"
     history: "2027-01-01 - #1094, recount of the backlog: an UPDATE of a column, then `pk: [id]` to `pk: [id, code]`, then run and load; both versions served on the local Snowflake stand-in, and by ClickHouse when all the runs wait for one load"
@@ -14448,14 +14585,17 @@ seeds:
     engines:
       postgres:
         cells:
+          - a_split_continued_over_a_changed_column_postgres
           - a_changed_column_type_stops_an_incremental_load_postgres
           - a_changed_column_type_stops_a_stream_load_postgres
           - columns_turned_text_stop_a_load_into_clickhouse_postgres
           - columns_turned_text_stop_a_load_into_iceberg_postgres
           - bytes_declared_text_stop_a_stream_load_into_iceberg_postgres
           - "lib:a_changed_column_type_stops_a_load_on_every_cycle"
+          - "lib:a_split_of_two_types_stops_the_full_load_that_joins_it"
       mysql:
         cells:
+          - a_split_continued_over_a_changed_column_mysql
           - a_changed_column_type_stops_an_incremental_load_mysql
           - a_changed_column_type_stops_a_stream_load_mysql
           - columns_turned_text_stop_a_load_into_clickhouse_mysql
@@ -14463,6 +14603,7 @@ seeds:
           - bytes_declared_text_stop_a_stream_load_into_iceberg_mysql
       mssql:
         cells:
+          - a_split_continued_over_a_changed_column_mssql
           - a_changed_column_type_stops_an_incremental_load_mssql
           - a_changed_column_type_stops_a_stream_load_mssql
           - columns_turned_text_stop_a_load_into_clickhouse_mssql
@@ -14470,6 +14611,7 @@ seeds:
           - bytes_declared_text_stop_a_stream_load_into_iceberg_mssql
       oracle:
         cells:
+          - a_split_continued_over_a_changed_column_oracle
           - a_changed_column_type_stops_an_incremental_load_oracle
           - a_changed_column_type_stops_a_stream_load_oracle
           - columns_turned_text_stop_a_load_into_clickhouse_oracle

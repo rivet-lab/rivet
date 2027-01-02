@@ -299,6 +299,16 @@ impl SqlEngine {
         self.source_type() == SourceType::Oracle
     }
 
+    /// The end of an `ADD` that puts the new column right after `column`; empty where a new column always stands last.
+    pub fn standing_after(self, column: &str) -> String {
+        match self {
+            SqlEngine::Mysql => format!(" AFTER {column}"),
+            SqlEngine::Pg | SqlEngine::Mssql => String::new(),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => String::new(),
+        }
+    }
+
     /// The batch stand's source URL.
     pub fn url(self) -> &'static str {
         self.drove();

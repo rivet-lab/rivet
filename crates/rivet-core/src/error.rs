@@ -1496,7 +1496,7 @@ pub(crate) mod codes {
         /// A column of one table is held under two types whose values do not read equal.
         pub const LOAD_COLUMN_TYPE_CHANGED: Code = refusal(
             "RIVET_LOAD_COLUMN_TYPE_CHANGED",
-            "drop the tables the message names where they exist and deliver the whole table again under a new `destination.prefix`, as the message describes; nothing was written",
+            "deliver the whole table again as the message describes: a split runs again without `--resume`, another export goes under a new `destination.prefix` with the tables the message names dropped; nothing was written",
         );
         /// The warehouse object at the target name is not what this load writes.
         pub const LOAD_TARGET_OBJECT_CONFLICT: Code = refusal(
@@ -1875,6 +1875,11 @@ pub(crate) mod codes {
         pub const RUN_SCHEMA_DRIFT: Code = drift(
             "RIVET_RUN_SCHEMA_DRIFT",
             "review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back",
+        );
+        /// One run read a column of the source as two types whose values do not read equal, or a repair read columns its run did not record.
+        pub const RUN_COLUMN_TYPE_CHANGED: Code = drift(
+            "RIVET_RUN_COLUMN_TYPE_CHANGED",
+            "let the change at the source finish, then run the export again, a split without `--resume`: it reads the rows again under the types the columns have then; `rivet load` does not read the failed run, and a refused `rivet repair` changes nothing in the run it was to repair",
         );
         /// A name of the table stands for another column than in the rows delivered before, which an incremental run does not read again.
         pub const RUN_COLUMN_REPLACED: Code = drift(

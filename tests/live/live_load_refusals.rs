@@ -4,6 +4,7 @@ use crate::common::need::{ClickHouse, DuckDb, FakeGcs, Postgres, needs};
 use crate::common::*;
 use crate::live_load_missing_part::{Pipeline, into_a_new_prefix};
 use crate::live_load_missing_table::{Served, key_of, run_beside};
+use crate::live_sabotage::stopped_mid_run;
 use rivet::config::SourceType;
 use std::rc::Rc;
 
@@ -399,14 +400,20 @@ fn splittable(e: SqlEngine, w: &Warehouse, table: &str, small: &str) -> Rig {
     w.shape(rig, key_of(e))
 }
 
-/// `apply --pool 2 --split` of `rig`, its export recorded as sixty times the small one, which must split it and end well.
-fn split_in_two(rig: &Rig, small: &str) {
-    let config = rig.config_path();
-    let db = StateDb::next_to_config(&config);
+/// The state of `rig`, its export recorded as sixty times the small one, so that a pool splits it.
+fn outlasting(rig: &Rig, small: &str) -> StateDb {
+    let db = StateDb::next_to_config(&rig.config_path());
     for (name, ms) in [(rig.export_name(), 60_000), (small, 1_000)] {
         let sql = format!("UPDATE export_metrics SET duration_ms = {ms} WHERE export_name = $1");
         assert!(db.execute(&sql, &[name]) > 0, "fixture: no run of {name}");
     }
+    db
+}
+
+/// `apply --pool 2 --split` of `rig`, its export recorded as sixty times the small one, which must split it and end well.
+fn split_in_two(rig: &Rig, small: &str) {
+    let config = rig.config_path();
+    outlasting(rig, small);
     let out = rig.apply_env(&config, &["--pool", "2", "--split"], &[]);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "the split run:\n{said}");
@@ -470,6 +477,151 @@ fn a_split_export_loads_the_columns_it_delivered(kind: SourceType) {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The export of `rig` split in two beside one that fails, its second part ended and its first dead before its last chunk, `change` made at the source, then continued; what the continuation said.
+fn split_over(
+    at: WarehouseKind,
+    e: SqlEngine,
+    rig: &Rig,
+    small: &str,
+    change: &[String],
+) -> std::process::Output {
+    let config = rig.config_path();
+    let first = rig.apply_env(&config, &["--pool", "2"], &[]);
+    assert!(first.status.success(), "fixture: {first:?}");
+    let db = outlasting(rig, small);
+    match at == WarehouseKind::Iceberg {
+        true => std::fs::remove_dir_all(rig.out_dir()).expect("the whole run"),
+        false => assert!(rig.empty_fake_gcs_destination() > 0, "the whole run"),
+    }
+    e.exec(&format!("ALTER TABLE {small} DROP COLUMN mark"));
+    let split = ["--pool", "2", "--split"];
+    let died = rig.apply_env(
+        &config,
+        &split,
+        &[("RIVET_TEST_ERROR_AT", "chunk_export:3")],
+    );
+    assert!(!died.status.success(), "fixture: no part died");
+    let said = String::from_utf8_lossy(&died.stderr);
+    assert_eq!(ended_parts(&db, rig), ["#1"], "fixture:\n{said}");
+    for sql in change {
+        e.exec(sql);
+    }
+    rig.apply_env(&config, &[&split[..], &["--resume"]].concat(), &[])
+}
+
+/// The parts of the split export of `rig` that ended well.
+fn ended_parts(db: &StateDb, rig: &Rig) -> Vec<String> {
+    let sql = "SELECT export_name FROM export_metrics WHERE export_name LIKE $1 AND status = 'success' ORDER BY export_name";
+    let name = rig.export_name();
+    let ended = db.rows(sql, &[&format!("{name}#%")]);
+    ended
+        .iter()
+        .map(|row| row.get::<String>(0).replace(name, ""))
+        .collect()
+}
+
+/// The parts of one split read before and after a column changed make no table of two types, and one of them still holds the column the other lost.
+fn a_split_continued_over_a_changed_column(kind: SourceType) {
+    const STOPPED: Refused<'_> = Refused::by_code("RIVET_RUN_COLUMN_TYPE_CHANGED", 4);
+    const RETYPED: Refused<'_> = Refused::by_code("RIVET_LOAD_COLUMN_TYPE_CHANGED", 5);
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        unreachable!("the capability seam refuses chunked mode on {kind:?}")
+    };
+    for warehouse in [WarehouseKind::ClickHouse, WarehouseKind::Iceberg] {
+        warehouse.needs_source::<(FakeGcs, DuckDb)>(kind);
+        for retyped in [true, false] {
+            let at = format!("{warehouse:?}, retyped: {retyped}");
+            let w = Warehouse::of(warehouse, "splitover").expect("a local warehouse");
+            let (table, _guard) = e.range_table("splitover");
+            for ids in [1..=1000, 1001..=2000, 5001..=5100] {
+                e.insert(&table, ids, 10, Some(1));
+            }
+            let noon = e.timestamp_literal("2026-01-02 12:00:00.000001");
+            let (was, held) = match retyped {
+                true => (e.timestamp(), noon.as_str()),
+                false => ("VARCHAR(9)", "'was'"),
+            };
+            e.exec(&format!("ALTER TABLE {table} ADD c2 {was}"));
+            e.exec(&format!("UPDATE {table} SET c2 = {held}"));
+            let mut change = vec![format!("ALTER TABLE {table} DROP COLUMN c2")];
+            if retyped {
+                change.push(format!("ALTER TABLE {table} ADD c2 {}", e.int64()));
+                change.push(format!("UPDATE {table} SET c2 = id * 7"));
+            }
+            let (small, _small) = e.range_table("splitover_small");
+            e.insert(&small, 1..=10, 10, Some(1));
+            let marked = format!("ALTER TABLE {small} ADD mark {} NULL", e.int64());
+            e.exec(&marked);
+            let lines = ["chunk_column: id", "chunk_size: 500", "parallel_safe: true"];
+            let rig = e
+                .staged(e.rig(&table), "chunked", &lines)
+                .also_export(&small, &format!("SELECT id, mark FROM {small}"))
+                .also_export_line("parallel_safe: true");
+            let rig = stopped_mid_run(rig, &[Leftover::ResumePoint]);
+            let mut rig = w.shape(rig, key_of(e));
+            let continued = split_over(warehouse, e, &rig, &small, &change);
+            let split = |r: &Rig, extra: &[&str]| {
+                let argv = [&["--pool", "2", "--split"], extra].concat();
+                r.apply_env(&r.config_path(), &argv, &[])
+            };
+            let whole = |r: &Rig, out: std::process::Output| {
+                let db = StateDb::next_to_config(&r.config_path());
+                assert_eq!(ended_parts(&db, r), ["#0", "#1"], "{at}: {out:?}");
+            };
+            if retyped {
+                assert_refused(&continued, STOPPED);
+                whole(&rig, split(&rig, &["--resume"]));
+                rig.refuses_twice_and_walks_out(
+                    &["load"],
+                    &w.load_envs(),
+                    RETYPED,
+                    vec![
+                        Remedy::wrong("continues the split again", Then::Refuses(RETYPED), |r| {
+                            whole(r, split(r, &["--resume"]))
+                        }),
+                        Remedy::new("without `--resume`", Then::DeliversTheSource, |r| {
+                            e.exec(&marked);
+                            let out = split(r, &[]);
+                            assert!(out.status.success(), "{at}: {out:?}");
+                        })
+                        .in_place(),
+                    ],
+                );
+            } else {
+                whole(&rig, continued);
+                for _ in 0..2 {
+                    let out = rig.load_args_env(&["--export", rig.export_name()], &w.load_envs());
+                    assert!(out.status.success(), "{at}: {out:?}");
+                }
+            }
+            let c2 = if e.folds_upper() { "C2" } else { "c2" };
+            let keys = (1..=2000).chain(5001..=5100);
+            if retyped {
+                let source: Vec<(i64, i64)> = keys.map(|i| (i, i * 7)).collect();
+                let held = w.pairs(&rig, &table, key_of(e), c2, false, false);
+                assert_eq!(held, source, "{at}");
+            } else {
+                let held = w.landed_texts(&rig, &table, key_of(e), c2);
+                assert!(held.iter().map(|(key, _)| *key).eq(keys), "{at}: {held:?}");
+                let lost = |(key, c2): &(i64, Option<String>)| {
+                    c2.is_none()
+                        .then_some(*key)
+                        .ok_or(c2.as_deref() == Some("was"))
+                };
+                let read_after: Vec<i64> = held.iter().filter_map(|row| lost(row).ok()).collect();
+                assert!(
+                    held.iter().all(|row| lost(row) != Err(false)),
+                    "{at}: {held:?}"
+                );
+                assert!(
+                    read_after.into_iter().eq(1501..=2000),
+                    "{at}: the chunk read after the drop"
+                );
+            }
+        }
+    }
 }
 
 /// A load of a split prefix whose state database is lost is refused; with the prefix emptied before the next run it delivers the source.
@@ -645,6 +797,35 @@ fn a_load_whose_warehouse_goes_away_fails_and_the_next_one_delivers() {
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_continued_over_a_changed_column_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_split_continued_over_a_changed_column(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_continued_over_a_changed_column_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_split_continued_over_a_changed_column(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_continued_over_a_changed_column_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_split_continued_over_a_changed_column(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_split_continued_over_a_changed_column_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_split_continued_over_a_changed_column(SourceType::Oracle)
+}
 
 #[test]
 #[ignore = "live: requires docker compose stand"]

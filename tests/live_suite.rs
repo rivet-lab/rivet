@@ -353,6 +353,8 @@ mod live_resume_identity;
 mod live_retry_and_faults;
 #[path = "live/live_rig_seams.rs"]
 mod live_rig_seams;
+#[path = "live/live_run_changed_columns.rs"]
+mod live_run_changed_columns;
 #[path = "live/live_sabotage.rs"]
 mod live_sabotage;
 #[path = "live/live_sabotage_ops.rs"]
