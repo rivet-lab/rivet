@@ -96,6 +96,7 @@ fn reports_through(
                 export,
                 unit.table,
                 mappings,
+                &overrides,
                 policy,
                 target,
                 &[],
@@ -172,10 +173,13 @@ pub(crate) fn refuse_unloadable_shape(
             if let Some(pk) = unit.primary_key {
                 keys.insert((export.name.clone(), unit.table.clone()), pk);
             }
+            let declared =
+                crate::config::declared_types(export, &config.exports, unit.table.as_deref())?;
             reports.push(report_from_mappings(
                 export,
                 unit.table,
                 unit.mappings,
+                &declared,
                 &TypePolicy::warn_only(),
                 target,
                 &unit.finer_than_microsecond,
@@ -369,6 +373,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }
     }
 
@@ -1219,9 +1224,8 @@ exports:
         assert_eq!(
             reason,
             "the source column holds more than 6 fraction digits of a second and this override keeps 6 \
-             — the finer digits are truncated at run; this is lossy, not exact. To keep them, drop the \
-             override on SQL Server (`time(7)`, `datetime2(7)` and `datetimeoffset(7)` keep nanoseconds by default) \
-             or declare `timestamp_ns` / `timestamp_tz_ns` on Oracle"
+             — the finer digits are truncated at run; this is lossy, not exact. To keep them, declare \
+             `timestamp_ns` / `timestamp_tz_ns`, or `time_ns` for a SQL Server `time(7)`"
         );
         for kept in [
             timestamp(Nanosecond, false),
@@ -1293,7 +1297,7 @@ exports:
         assert_eq!(got[0].warnings.len(), 1, "{:?}", got[0].warnings);
         assert!(got[0].warnings[0].contains("describe refused"));
         assert!(
-            got[0].warnings[0].contains("To keep every digit, drop the override on SQL Server"),
+            got[0].warnings[0].contains("To keep every digit, declare `timestamp_ns`"),
             "{:?}",
             got[0].warnings
         );
@@ -1313,7 +1317,7 @@ exports:
         .unwrap();
         assert_eq!(got[0].fidelity, TypeFidelity::Lossy, "stream");
         assert!(
-            got[0].warnings[0].contains("To keep every digit, drop the override on SQL Server"),
+            got[0].warnings[0].contains("To keep every digit, declare `timestamp_ns`"),
             "{:?}",
             got[0].warnings
         );

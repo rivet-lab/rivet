@@ -5,6 +5,8 @@ use crate::bigquery::{
     sql_string,
 };
 
+use crate::types::target::BqType;
+
 /// Milliseconds in a day, the unit `tables.get` reports partition expiry in.
 pub(super) const DAY_MS: u64 = 86_400_000;
 
@@ -262,6 +264,44 @@ pub(super) fn parse_columns(meta: &serde_json::Value) -> Vec<HeldColumn> {
     };
     let names = fields.into_iter().flatten().filter_map(name);
     names.map(column).collect()
+}
+
+/// The columns of `table` a `tables.get` resource describes, each with its type; one of a type rivet never writes is left out.
+pub(super) fn parse_held_types(
+    table: &str,
+    meta: &serde_json::Value,
+) -> Vec<crate::load::HeldType> {
+    let fields = meta
+        .pointer("/schema/fields")
+        .and_then(serde_json::Value::as_array);
+    let column = |field: &serde_json::Value| {
+        Some(crate::load::HeldType {
+            table: table.to_string(),
+            column: field.get("name")?.as_str()?.to_string(),
+            held: field_type(field)?.into(),
+        })
+    };
+    fields.into_iter().flatten().filter_map(column).collect()
+}
+
+/// The type of one schema field, under the legacy name `tables.get` answers with or the SQL one.
+fn field_type(field: &serde_json::Value) -> Option<BqType> {
+    Some(match field.get("type")?.as_str()? {
+        "BOOLEAN" | "BOOL" => BqType::Bool,
+        "INTEGER" | "INT64" => BqType::Int64,
+        "FLOAT" | "FLOAT64" => BqType::Float64,
+        "NUMERIC" => BqType::Numeric,
+        "BIGNUMERIC" => BqType::BigNumeric,
+        "DATE" => BqType::Date,
+        "TIME" => BqType::Time,
+        "DATETIME" => BqType::DateTime,
+        "TIMESTAMP" => BqType::Timestamp,
+        "STRING" => BqType::String,
+        "BYTES" => BqType::Bytes,
+        "JSON" => BqType::Json,
+        "RECORD" | "STRUCT" => BqType::Array(Box::new(field_type(field.pointer("/fields/0")?)?)),
+        _ => return None,
+    })
 }
 
 /// The shape a `tables.get` resource describes (`timePartitioning`, `rangePartitioning`, `clustering`, `requirePartitionFilter`).

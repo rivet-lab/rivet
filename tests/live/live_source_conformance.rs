@@ -12,6 +12,9 @@ use arrow::record_batch::RecordBatch;
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use crate::kept_types::kept_types_keep_values;
+use crate::server_truth::{
+    a_hypertable_keeps_its_key, named_keys_hold, the_primary_key_tells_rows_apart,
+};
 use rivet::config::{IncrementalCursorMode, SourceType};
 use rivet::source::catalog::{
     CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled, HoldsNull, nullability,
@@ -360,10 +363,16 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
                 names_the_error_of_a_probe_of_a_user_type(s, engine);
             }
         }
-        SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
+        SourceMethod::LimitStatements => {
+            crate::live_keyset_parallel::assert_a_question_keeps_the_limit_on(engine, s);
+            stops_at_the_lock_limit(s, engine);
+        }
         SourceMethod::Renew => renews_without_the_last_limits(s, engine),
         SourceMethod::ReplicationSlotExists => tells_a_slot(s, engine),
-        SourceMethod::IntrospectForChunking => introspects(s, engine, table),
+        SourceMethod::IntrospectForChunking => {
+            introspects(s, engine, table);
+            named_keys_hold(s, engine);
+        }
         SourceMethod::RefuseUnstreamable => refuses_what_no_stream_captures(s, engine, table),
         SourceMethod::SampleGovernorPressure => samples_the_servers_counter(s, engine),
         SourceMethod::HarmCounters => counters_are_the_engines_own(s, way.counters),
@@ -379,7 +388,13 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
             });
             types_a_literal_as_the_read_delivers_it(s, table);
         }
-        SourceMethod::PrimaryKey => answers_the_key_in_key_order(s, engine, table),
+        SourceMethod::PrimaryKey => {
+            answers_the_key_in_key_order(s, engine, table);
+            the_primary_key_tells_rows_apart(s, engine);
+            if matches!(engine, SqlEngine::Pg) {
+                a_hypertable_keeps_its_key();
+            }
+        }
         SourceMethod::ReadableColumns => reads_every_column(s, engine, table),
         SourceMethod::ColumnNullable => {
             tells_nullable_columns(s, engine, table);
@@ -404,6 +419,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::RefuseRead => refuses_the_read_it_cannot_carry(s, engine, table),
         SourceMethod::NativeColumnTypes => adds_native_types(s, way, table),
         SourceMethod::FilledWithoutAChange => names_what_the_server_fills(s, engine, table),
+        SourceMethod::HeldByOlderRows => names_what_the_older_rows_hold(s, engine, table),
         SourceMethod::ColumnMarks => marks_columns(s, engine, table),
         SourceMethod::CapturedRelations => resolves_captured_names(s, engine, table),
         SourceMethod::SchemasOf => finds_schemas(s, way, table),
@@ -415,6 +431,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
 /// A lock limit of one second.
 const LOCK_LIMIT: StatementLimits = StatementLimits {
     statement_timeout_s: 0,
+    question_timeout_s: 0,
     lock_timeout_s: 1,
 };
 
@@ -445,6 +462,11 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
                 .query_scalar(&Statement::in_test("SELECT @@LOCK_TIMEOUT"))
                 .unwrap();
             assert_eq!(set.as_deref(), Some("1000"), "the session's limit");
+            s.limit_statements(Default::default()).unwrap();
+            let set = s
+                .query_scalar(&Statement::in_test("SELECT @@LOCK_TIMEOUT"))
+                .unwrap();
+            assert_eq!(set.as_deref(), Some("-1"), "no limit of the export before");
         } else {
             assert!(waited >= 500, "waited {waited} ms");
         }
@@ -819,6 +841,53 @@ fn filled_text(filled: &Filled) -> String {
         Some(RivetValue::Bytes(b)) => format!("{column}={}", String::from_utf8_lossy(b)),
         Some(_) => format!("{column}=held"),
     }
+}
+
+/// A column added with a default over rows already there is named, one without never, also once the default is gone; PostgreSQL and SQL Server tell the value too, SQL Server only to a login that may read its own tables, MySQL and Oracle to none of the logins here.
+fn names_what_the_older_rows_hold(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let int = engine.int64();
+    let gone = unique_name("df_gone");
+    let (added, dropped) = match engine {
+        SqlEngine::Mssql => (
+            format!("ADD gone {int} NULL CONSTRAINT {gone} DEFAULT 7 WITH VALUES"),
+            format!("DROP CONSTRAINT {gone}"),
+        ),
+        SqlEngine::Pg | SqlEngine::Mysql => (
+            format!("ADD gone {int} DEFAULT 7"),
+            "ALTER COLUMN gone DROP DEFAULT".to_string(),
+        ),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => (
+            format!("ADD gone {int} DEFAULT 7"),
+            "MODIFY gone DEFAULT NULL".to_string(),
+        ),
+    };
+    for change in [
+        format!("ADD plain {int}"),
+        format!("ADD dflt {int} DEFAULT 7 NOT NULL"),
+        added,
+        dropped,
+    ] {
+        engine.exec(&format!("ALTER TABLE {table} {change}"));
+    }
+    let held = |s: &mut Noted| -> Vec<String> {
+        let held = s.catalog().held_by_older_rows(
+            TableName::written(table),
+            &columns(engine, &["plain", "dflt", "gone"]),
+        );
+        held.unwrap().iter().map(filled_text).collect()
+    };
+    let (owner, reader): (&[&str], &[&str]) = match engine {
+        SqlEngine::Pg => (&["dflt=7", "gone=7"], &["dflt=7", "gone=7"]),
+        SqlEngine::Mssql => (&["dflt=7", "gone=7"], &["dflt"]),
+        SqlEngine::Mysql => (&["dflt", "gone"], &["dflt", "gone"]),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => (&["dflt", "gone"], &["dflt", "gone"]),
+    };
+    assert_eq!(held(s), owner);
+    let login = engine.reader(table);
+    let mut limited = Noted::connect(ways(engine).source_type, login.url());
+    assert_eq!(held(&mut limited), reader, "a login that may only read");
 }
 
 /// Columns added over rows already there: each one the server fills without logging it is named, a nullable one without a default never; PostgreSQL tells the value too, MySQL and Oracle do not, since the logins here may not read it.
@@ -1230,6 +1299,12 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
                     .as_deref(),
                 Some("40")
             );
+            crate::live_stop_class::slow_view(&m, &db);
+            crate::live_keyset_parallel::assert_a_question_keeps_the_standing_limit(
+                s,
+                "SELECT COUNT(*) FROM slow",
+                (count, "40"),
+            );
         }
         SourceMethod::Renew => {
             m.create_empty_collection("none");
@@ -1320,6 +1395,12 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
                 .native_column_types(TableName::written("t"))
                 .unwrap(),
             Vec::<(String, String)>::new()
+        ),
+        SourceMethod::HeldByOlderRows => assert_eq!(
+            s.catalog()
+                .held_by_older_rows(TableName::written("t"), &["document".to_string()])
+                .unwrap(),
+            vec![]
         ),
         SourceMethod::FilledWithoutAChange => assert_eq!(
             s.catalog()
@@ -2276,6 +2357,42 @@ fn source_filled_without_a_change_oracle() {
 fn source_filled_without_a_change_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::FilledWithoutAChange)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::HeldByOlderRows)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::HeldByOlderRows)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::HeldByOlderRows)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::HeldByOlderRows)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_held_by_older_rows_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::HeldByOlderRows)
 }
 
 #[test]

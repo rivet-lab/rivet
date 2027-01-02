@@ -1266,6 +1266,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
                     rivet_type: &ty,
                     arrow_type: None,
                     fidelity: crate::types::TypeFidelity::Exact,
+                    declared_json: false,
                 },
             )
         })
@@ -2320,4 +2321,85 @@ fn a_column_is_renamed_unless_the_table_is_laid_out_by_it() {
     let loader: &dyn TargetLoader = &loader;
     assert!(loader.same_column("Name", "name") && !loader.same_column("a", "b"));
     assert_eq!(loader.column_names("t").unwrap().len(), held.len());
+}
+
+/// The columns of the tables that exist, an array by its element, come typed from metadata without a query.
+#[test]
+fn the_type_of_each_held_column_is_read_from_the_metadata() {
+    const VIEW: &str = r#"{"type":"VIEW","schema":{"fields":[{"name":"doc","type":"JSON"}]}}"#;
+    let plain = [
+        ("BOOLEAN", "BOOL"),
+        ("INTEGER", "INT64"),
+        ("FLOAT", "FLOAT64"),
+        ("NUMERIC", "NUMERIC"),
+        ("BIGNUMERIC", "BIGNUMERIC"),
+        ("DATE", "DATE"),
+        ("TIME", "TIME"),
+        ("DATETIME", "DATETIME"),
+        ("TIMESTAMP", "TIMESTAMP"),
+        ("STRING", "STRING"),
+        ("BYTES", "BYTES"),
+        ("JSON", "JSON"),
+    ];
+    let array = |item: &str| {
+        serde_json::json!({"name": format!("{item}s"), "type": "RECORD", "mode": "REPEATED",
+                           "fields": [{"name": "item", "type": item}]})
+    };
+    let mut fields: Vec<_> = plain
+        .iter()
+        .map(|(said, _)| serde_json::json!({"name": said, "type": said}))
+        .collect();
+    fields.extend(["JSON", "STRING"].map(array));
+    fields.push(serde_json::json!({"name": "place", "type": "GEOGRAPHY"}));
+    let table = serde_json::json!({"type": "TABLE", "schema": {"fields": fields}}).to_string();
+    let tables = [("t__changes", &*table.leak()), ("t", VIEW)]
+        .to_vec()
+        .leak();
+    let stand = world(tables, |_| Job::Scalar(0));
+    let names = ["t__changes", "gone", "t"].map(String::from);
+    let held = on(&stand).held_types(&names).unwrap();
+    assert!(held.iter().all(|h| h.table == "t__changes"), "{held:?}");
+    let held: Vec<_> = held
+        .into_iter()
+        .map(|h| (h.column, h.held.to_string()))
+        .collect();
+    let mut want: Vec<_> = plain
+        .map(|(said, ty)| (said.to_string(), ty.to_string()))
+        .into();
+    for item in ["JSON", "STRING"] {
+        want.push((format!("{item}s"), format!("ARRAY<STRUCT<item {item}>>")));
+    }
+    assert_eq!(held, want);
+    assert!(statements(&stand).is_empty());
+}
+
+/// Text and JSON clash in both directions, inside a list too, and nothing else does.
+#[test]
+fn text_and_json_cannot_share_a_bigquery_column() {
+    use crate::load::target::TypeClash::{JsonIntoText, TextIntoJson, TextsIntoJsonList};
+    use crate::load::target::Warehouse as _;
+    use crate::types::target::{SfType, TargetType};
+    let list = |t: BqType| BqType::Array(Box::new(t));
+    let (texts, docs) = (list(BqType::String), list(BqType::Json));
+    for (writes, held, want) in [
+        (BqType::String, BqType::Json, Some(TextIntoJson)),
+        (BqType::Json, BqType::String, Some(JsonIntoText)),
+        (texts.clone(), docs.clone(), Some(TextsIntoJsonList)),
+        (docs.clone(), texts.clone(), Some(JsonIntoText)),
+        (BqType::String, BqType::String, None),
+        (BqType::Json, BqType::Json, None),
+        (texts.clone(), texts.clone(), None),
+        (docs.clone(), docs.clone(), None),
+        (texts, BqType::Json, None),
+        (BqType::String, docs, None),
+        (BqType::Int64, BqType::Json, None),
+        (BqType::String, BqType::Int64, None),
+    ] {
+        let said = format!("{writes:?} into {held:?}");
+        let (writes, held) = (TargetType::from(writes), TargetType::from(held));
+        let got = crate::bigquery::BigQuery.type_clash(&writes, &held);
+        assert_eq!(got, want, "{said}");
+    }
+    let (text, foreign) = (BqType::String.into(), SfType::Variant.into());
+    assert_eq!(crate::bigquery::BigQuery.type_clash(&text, &foreign), None);
 }

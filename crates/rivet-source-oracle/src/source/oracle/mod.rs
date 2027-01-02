@@ -130,7 +130,8 @@ fn failure_of_class(
     let stop = crate::error::CodedError::new(code, text)
         .over(class)
         .naming(number.and_then(errors::oracle_absent))
-        .refusing_value(number.is_some_and(errors::oracle_refuses_a_value));
+        .refusing_value(number.is_some_and(errors::oracle_refuses_a_value))
+        .in_group(number.and_then(errors::oracle_group));
     match number {
         Some(number) => stop.ruled(OraNumber(number)),
         None => stop,
@@ -546,6 +547,8 @@ impl Projection {
 pub struct OracleSource {
     conn: Connection,
     described: crate::source::catalog::LastDescribed<(Projection, Vec<Metadata>)>,
+    /// The limit of a question asked outside an export (0 = no limit).
+    question_timeout_s: u64,
 }
 
 /// The described columns finer than a microsecond by name.
@@ -587,6 +590,7 @@ impl OracleSource {
         Ok(Self {
             described: Default::default(),
             conn: connect(url, tls)?,
+            question_timeout_s: 0,
         })
     }
 
@@ -845,8 +849,14 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
 }
 
 impl OracleSource {
-    /// The first cell of `sql`'s first row.
+    /// The first cell of `sql`'s first row, within the limit of a question.
     fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
+        let asked = crate::sql::Statement::spelled_by_owner(sql);
+        self.query_scalar_within(&asked, self.question_timeout_s)
+    }
+
+    /// The first cell of `sql`'s first row, under the call timeout the connection has.
+    fn first_cell(&mut self, sql: &str) -> Result<Option<String>> {
         let sql = self.projected(sql)?.sql;
         let mut cursor = self.conn.query(&sql, &[]).ora()?;
         match cursor.next() {
@@ -1132,7 +1142,9 @@ fn text_rows(cursor: oracledb::Cursor) -> Result<TextRows> {
 const KEYS_SQL: &str = "SELECT c.constraint_type, cc.column_name \
      FROM all_constraints c JOIN all_cons_columns cc \
        ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name \
-     WHERE c.constraint_type IN ('P', 'R') AND c.table_name = :tab \
+     WHERE (c.constraint_type = 'R' \
+            OR c.constraint_type = 'P' AND c.status = 'ENABLED' AND c.validated = 'VALIDATED') \
+       AND c.table_name = :tab \
        AND c.owner = NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) \
      ORDER BY cc.position";
 
@@ -1250,7 +1262,15 @@ impl Catalog for OracleSource {
         let Some((owner, name)) = owner_and_table(&captured_relation(table.as_written())) else {
             return Ok(None);
         };
-        let keys = rows_about(&self.conn, KEYS_SQL, owner.as_deref(), &name)?;
+        let sql = seeded!(
+            "unheld-key-told-as-a-key",
+            &KEYS_SQL.replace(
+                " AND c.status = 'ENABLED' AND c.validated = 'VALIDATED'",
+                ""
+            ),
+            KEYS_SQL
+        );
+        let keys = rows_about(&self.conn, sql, owner.as_deref(), &name)?;
         Ok(crate::source::non_empty_keys(columns_of_kind("P", &keys)))
     }
 
@@ -1338,6 +1358,14 @@ impl Catalog for OracleSource {
         added_columns::filled_without_a_change(self, table, added)
     }
 
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        self.filled_without_a_change(table, added, false)
+    }
+
     fn column_marks(
         &mut self,
         table: TableName<'_>,
@@ -1381,8 +1409,9 @@ impl Catalog for OracleSource {
 }
 
 impl Source for OracleSource {
-    /// Nothing to limit: Oracle describes a query without running it, and a read waits for no table lock.
-    fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
+    /// Only the time of a question is limited: a read waits for no table lock.
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
+        self.question_timeout_s = limits.question_timeout_s;
         Ok(())
     }
 
@@ -1393,6 +1422,7 @@ impl Source for OracleSource {
     }
 
     fn renew(&mut self, ask: bool) -> bool {
+        self.question_timeout_s = 0;
         !ask || self.conn.ping().is_ok()
     }
 
@@ -1434,14 +1464,15 @@ impl Source for OracleSource {
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         if statement_timeout_s == 0 {
-            return self.scalar_read(sql);
+            return self.first_cell(sql);
         }
         let budget = std::time::Duration::from_secs(statement_timeout_s);
         self.conn.set_call_timeout(Some(budget)).ora()?;
         let started = std::time::Instant::now();
-        let read = self.scalar_read(sql).map_err(|e| {
+        let read = self.first_cell(sql).map_err(|e| {
             if budget_spent(started.elapsed(), budget) {
-                crate::source::StatementDurationTimeout::oracle(statement_timeout_s).into()
+                let stop = crate::source::StatementDurationTimeout::oracle(statement_timeout_s);
+                crate::source::StatementDurationTimeout::of_a_question(stop.into())
             } else {
                 e
             }

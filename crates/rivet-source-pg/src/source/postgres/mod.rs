@@ -77,15 +77,56 @@ pub fn pg_in_recovery(source_url: &str, tls: Option<&TlsConfig>) -> bool {
     )
 }
 
+/// Whether the index `i` tells every row read from its table apart: it is built, and no child table that inherits its table holds rows beside it; the chunks of a TimescaleDB hypertable do not, as each key of one holds the columns it is cut by.
+macro_rules! key_holds {
+    ($index:literal) => {
+        concat!(
+            $index,
+            ".indisvalid AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h \
+               JOIN pg_catalog.pg_class p ON p.oid = h.inhparent \
+               JOIN pg_catalog.pg_namespace s ON s.oid = p.relnamespace \
+              WHERE h.inhparent = ",
+            $index,
+            ".indrelid AND p.relkind <> 'p' \
+                AND CASE WHEN pg_catalog.to_regclass('_timescaledb_catalog.hypertable') IS NULL THEN TRUE \
+                    ELSE pg_catalog.strpos(pg_catalog.query_to_xml(pg_catalog.format( \
+                         'SELECT 1 FROM _timescaledb_catalog.hypertable WHERE schema_name = %L AND table_name = %L', \
+                         s.nspname, p.relname), FALSE, FALSE, '')::pg_catalog.text, '<row>') = 0 END)"
+        )
+    };
+}
+pub(crate) use key_holds;
+
+/// The columns the index `i` is unique over, in its order, without the ones it only carries.
+macro_rules! key_columns {
+    ($index:literal) => {
+        concat!(
+            "(",
+            $index,
+            ".indkey::pg_catalog.int2[])[0:",
+            $index,
+            ".indnkeyatts - 1]"
+        )
+    };
+}
+pub(crate) use key_columns;
+
+/// [`key_columns`] of the index `i`.
+const KEY_COLUMNS: &str = key_columns!("i");
+
+/// [`key_holds`] of the index `i`.
+pub(crate) const KEY_HOLDS: &str = key_holds!("i");
+
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
 pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord) \
          FROM pg_index i \
-         CROSS JOIN LATERAL unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, ord) \
+         CROSS JOIN LATERAL unnest({KEY_COLUMNS}) WITH ORDINALITY AS k(attnum, ord) \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
-         WHERE i.indrelid = to_regclass('{}') AND i.indisprimary",
-        table.as_written().replace('\'', "''")
+         WHERE i.indrelid = to_regclass('{}') AND i.indisprimary AND {}",
+        table.as_written().replace('\'', "''"),
+        seeded!("unheld-key-told-as-a-key", "TRUE", KEY_HOLDS)
     )
 }
 
@@ -343,10 +384,10 @@ impl PostgresSource {
             client.query(&probe, &[])
         })
         .map_err(|e| {
-            timed_out(
+            crate::source::StatementDurationTimeout::of_a_question(timed_out(
                 anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e),
                 statement_timeout_s,
-            )
+            ))
         })?;
         let Some(row) = rows.first() else {
             return Ok(None);
@@ -651,7 +692,7 @@ pub(crate) fn single_int_pk_on(
     let pk_sql = format!(
         "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
          FROM pg_index i \
-         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY({KEY_COLUMNS}) \
          JOIN pg_type t ON t.oid = a.atttypid \
          WHERE i.indrelid = {NAMED_RELATION} \
            AND i.indisprimary"
@@ -707,7 +748,10 @@ fn introspect_pg_on(
              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
              WHERE i.indrelid = {NAMED_RELATION} \
                AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
-               AND i.indpred IS NULL AND i.indisvalid"
+               AND i.indpred IS NULL AND {KEY_HOLDS} \
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint n \
+                                WHERE n.conrelid = a.attrelid AND n.contype = 'n' \
+                                  AND NOT n.convalidated AND a.attnum = ANY(n.conkey))"
             ),
             &[&table],
         )
@@ -1079,6 +1123,14 @@ impl Catalog for PostgresSource {
             .collect())
     }
 
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        self.filled_without_a_change(table, added, false)
+    }
+
     fn column_marks(
         &mut self,
         table: TableName<'_>,
@@ -1237,7 +1289,7 @@ impl crate::source::Source for PostgresSource {
     }
 
     fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
-        self.scalar_within(sql, 0)
+        self.scalar_within(sql, self.limits.question_timeout_s)
     }
 
     fn query_scalar_within(
@@ -1582,6 +1634,7 @@ mod tests {
         source.limits = crate::tuning::StatementLimits {
             statement_timeout_s: 7,
             lock_timeout_s: 2,
+            ..Default::default()
         };
         let context = source.server_context().unwrap();
         assert!(
@@ -1695,6 +1748,7 @@ mod tests {
         source.limits = crate::tuning::StatementLimits {
             statement_timeout_s: 5,
             lock_timeout_s: 2,
+            ..Default::default()
         };
         source.server_context();
         drop(source);

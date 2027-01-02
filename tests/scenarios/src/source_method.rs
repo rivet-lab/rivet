@@ -26,7 +26,7 @@ macro_rules! source_methods {
                     => fn query_scalar(&mut self, sql: &Statement) -> Result<Option<String>>;
                 QueryScalarWithin: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value (MongoDB: the reconcile count, which is no timed statement)"
                     => fn query_scalar_within(&mut self, sql: &Statement, statement_timeout_s: u64) -> Result<Option<String>>;
-                LimitStatements: "limit_statements makes the read of a locked table's columns stop at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: accepted and without effect, their column reads wait for no lock)"
+                LimitStatements: "limit_statements makes a slow query_scalar stop at the statement limit and the read of a locked table's columns at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: the lock limit is without effect, their column reads wait for no lock)"
                     => fn limit_statements(&mut self, limits: StatementLimits) -> Result<()>;
                 Renew: "renew tells that the connection can be used again, asked or not, and leaves none of the limits of the export before (MongoDB: a pinned collection incarnation is forgotten)"
                     => fn renew(&mut self, ask: bool) -> bool;
@@ -64,6 +64,8 @@ macro_rules! source_methods {
                     => fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
                 FilledWithoutAChange: "the catalog's filled_without_a_change names the added columns the server gives earlier rows a value of without logging it, each with that value when the server tells one for all of them (PostgreSQL, MySQL and Oracle: a default, NOT NULL, an identity, a generated value), never a nullable one without a default; none where the capture stops at the column or logs it (SQL Server, MongoDB, MySQL under `columns_from: grants`)"
                     => fn filled_without_a_change(&mut self, table: TableName<'_>, added: &[String], under_grants: bool) -> Result<Vec<Filled>>;
+                HeldByOlderRows: "the catalog's held_by_older_rows names the added columns a batch export's older rows hold a value of, each with that value when the server tells one for all of them, never a nullable one without a default (MongoDB: none)"
+                    => fn held_by_older_rows(&mut self, table: TableName<'_>, added: &[String]) -> Result<Vec<Filled>>;
                 ColumnMarks: "the catalog's column_marks numbers every column of a table so that a renamed one keeps its number and one added again under its name gets another, and tells a type change that wrote the rows anew by both its marks (MySQL, SQL Server, Oracle and MongoDB: an empty list)"
                     => fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
                 CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"

@@ -22,6 +22,7 @@ use crate::load::type_change::refuse_retyped_columns;
 use crate::state::LoadStatus;
 use crate::state::{LoadRecord, StateRef, StateStore, TargetTable};
 use anyhow::{Context as _, OrCode as _};
+use rivet_core::facade::sql::UNHELD_KEY;
 
 pub struct LoadArgs {
     pub config: String,
@@ -78,7 +79,6 @@ impl TableLoads<'_> {
         match plan.mode {
             load::plan::LoadMode::Cdc => {
                 let pk = require_pk(plan, "cdc")?;
-                refuse_unloadable_checkpoint_keys(args.engines, self.cfg, plan, &args.config)?;
                 let engine = cdc_engine(self.engine, plan)?;
                 match load_one_cdc(run, pk, engine)? {
                     Some(report) => {
@@ -343,13 +343,14 @@ fn buffered_rows_are_gone(
         && loader.object_kind(&format!("{}__changes", plan.table))? == load::ObjectKind::Absent)
 }
 
-/// The columns of a base-and-buffer base: the plan's, and the delete flag when the base carries it.
+/// The columns of the table a whole pass builds: `specs`, and the delete flag when it is a base that carries one.
 fn base_specs(
-    plan: &load::plan::LoadPlan,
+    specs: &[crate::types::target::TargetColumnSpec],
+    (base, plan): (bool, &load::plan::LoadPlan),
     loader: &dyn load::TargetLoader,
 ) -> Vec<crate::types::target::TargetColumnSpec> {
-    let mut specs = plan.specs.clone();
-    if load::plan::base_carries_delete_flag(true, plan.deleted_flag) {
+    let mut specs = specs.to_vec();
+    if load::plan::base_carries_delete_flag(base, plan.deleted_flag) {
         specs.push(load::cdc::flag_spec(loader.warehouse()));
     }
     specs
@@ -368,7 +369,7 @@ pub fn build_missing_base(
     load::run_load(
         loader,
         &plan.table,
-        &base_specs(plan, loader),
+        &base_specs(&plan.specs, (true, plan), loader),
         &[],
         Some(0),
         load::Ownership::Own,
@@ -406,7 +407,7 @@ fn append_of<'a>(
     load::Append {
         loader,
         table: &plan.table,
-        specs: &plan.specs,
+        specs: &inputs.specs,
         uris,
         pk,
         expected_delta: Some(expected_delta),
@@ -423,17 +424,14 @@ fn append_of_inputs<'a>(
     inputs: &'a LoadInputs,
     pk: &'a [String],
 ) -> load::Append<'a> {
-    load::Append {
-        specs: &inputs.specs,
-        ..append_of(
-            loader,
-            plan,
-            &inputs.uris,
-            pk,
-            inputs.integrity.file_rows,
-            inputs,
-        )
-    }
+    append_of(
+        loader,
+        plan,
+        &inputs.uris,
+        pk,
+        inputs.integrity.file_rows,
+        inputs,
+    )
 }
 
 /// The plan's columns with the values `runs` say their earlier rows hold, or the refusal of a warehouse that cannot show them.
@@ -459,6 +457,19 @@ pub fn filled_specs(
         }
     }
     if unshown.is_empty() {
+        return Ok(specs);
+    }
+    if plan.mode == load::plan::LoadMode::Incremental {
+        let columns: Vec<String> = unshown.into_iter().collect();
+        log::warn!(
+            target: "rivet::load::orchestrate",
+            "`{}`: new column(s) `{}` hold a value in every older row of the source, and a load \
+             into {} cannot show it in the rows it already loaded, so they stay NULL there. \
+             `rivet state reset` and a run read the whole table again",
+            plan.table,
+            columns.join("`, `"),
+            plan.load.target.name()
+        );
         return Ok(specs);
     }
     Err(load::refused(
@@ -716,28 +727,6 @@ pub(crate) fn lease_still_held(held: bool, target_fqtn: &str, written: bool) -> 
     }
 }
 
-/// Refuse a keyed CDC table whose checkpoint records keys its engine cannot dedup as one, before any append.
-pub fn refuse_unloadable_checkpoint_keys(
-    engines: fn(
-        crate::config::SourceType,
-    ) -> &'static dyn crate::source::engine_interface::EngineInterface,
-    cfg: &crate::config::Config,
-    plan: &load::plan::LoadPlan,
-    config_path: &str,
-) -> Result<()> {
-    let Some(export) = cfg.exports.iter().find(|e| e.name == plan.export_name) else {
-        return Ok(());
-    };
-    let Some(collection) = plan.unit.as_deref().or(export.table.as_deref()) else {
-        return Ok(());
-    };
-    let dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let checkpoint = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref());
-    engines(cfg.source.source_type).refuse_unloadable_checkpoint_keys(checkpoint, dir, collection)
-}
-
 /// The resolved dedup key for an append mode (`cdc` / `incremental`).
 pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a [String]> {
     if plan.pk.is_empty() {
@@ -752,13 +741,14 @@ pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a 
                 "its `load:` block sets `pk: none`, so name the key there instead (e.g. `pk: [id]`)"
             }
             load::plan::KeyColumns::Auto | load::plan::KeyColumns::Columns(_) => {
-                "`rivet run` recorded none (a `query:` export, or a table without one), so \
-                 declare it in the export's `load:` block (e.g. `pk: [id]`)"
+                "`rivet run` recorded none (a `query:` export, or a table without a key that \
+                 holds over every row), so declare the columns that tell its rows apart in the \
+                 export's `load:` block (e.g. `pk: [id]`)"
             }
         };
         crate::rivet_bail!(
             crate::error::codes::LOAD_PRIMARY_KEY_MISSING,
-            "export `{}` {what} but has no primary key for the current-state dedup view — {why}",
+            "export `{}` {what} but has no primary key for the current-state dedup view — {why}. {UNHELD_KEY}",
             plan.export_name
         );
     }
@@ -1361,6 +1351,9 @@ fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
             )
         })
         .and_then(|()| {
+            load::held_types::refuse_held_clash(loader, job.plan, &inputs.specs, &inputs.renames)
+        })
+        .and_then(|()| {
             load::before_write(parts_fit_target(
                 &job.store,
                 job.plan,
@@ -1508,7 +1501,7 @@ fn land_baseline(
     let manifests: Vec<_> = baseline.iter().map(|(_, m)| m.clone()).collect();
     let integrity = load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
     load::refuse_stale_buffer(loader, &plan.table, true)?;
-    let specs = base_specs(plan, loader);
+    let specs = base_specs(&inputs.specs, (true, plan), loader);
     let groups = inputs.renames.groups(&specs, &uris)?;
     let one = load::before_write(renamed::only_group(&plan.table, groups))?;
     let r = load::run_load(
@@ -2334,7 +2327,10 @@ fn load_one_incremental(
         loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
-        view_order: None,
+        view_order: Some(load::cdc::CompactOrder::Cursor(load::cdc::CursorKey::of(
+            &cursor,
+            &plan.specs,
+        ))),
     };
     let target = target_of(&*job.loader, state, &plan.table)?;
     let fqtn = &target.table;
@@ -2388,14 +2384,13 @@ fn land_first_pass(
     );
     let base_and_buffer = plan.layout.log_is_disposable();
     load::refuse_stale_buffer(loader, &plan.table, base_and_buffer)?;
-    let mut base_specs = plan.specs.clone();
-    if load::plan::base_carries_delete_flag(base_and_buffer, plan.deleted_flag) {
-        base_specs.push(load::cdc::flag_spec(loader.warehouse()));
-    }
+    let specs = base_specs(&inputs.specs, (base_and_buffer, plan), loader);
+    let groups = inputs.renames.groups(&specs, &uris)?;
+    let one = load::before_write(renamed::only_group(&plan.table, groups))?;
     let r = load::run_load(
         loader,
         &plan.table,
-        &base_specs,
+        one.as_ref().map_or(&specs, |g| &g.specs),
         &uris,
         Some(integrity.file_rows),
         inputs.ownership.clone(),

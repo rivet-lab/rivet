@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::error::{Result, coded, codes};
 use crate::load::TargetLoader;
 use crate::load::cdc::CompactOrder;
+use crate::load::missing_tables::{is_whole_pass, remedy};
 use crate::load::plan::{LoadMode, LoadPlan, Rename, file_name, folded};
 use crate::load::reconcile::resolve_parts;
 use crate::manifest::RunManifest;
@@ -86,11 +87,22 @@ fn name_before(steps: &[Rename], name: &str) -> Option<String> {
         })
 }
 
+/// The start of the run after which the renames of `runs` count: a warehouse that renames no column goes by the latest whole pass, which brings every row again under the names of its own columns.
+fn renames_count_after(plan: &LoadPlan, runs: &[(String, RunManifest)]) -> Option<String> {
+    if plan.mode != LoadMode::Incremental || plan.warehouse().renames_a_column() {
+        return None;
+    }
+    let passes = runs.iter().filter(|(_, m)| is_whole_pass(m));
+    passes.map(|(_, m)| m.started_at.clone()).max()
+}
+
 impl Renames {
     /// The renames `runs` state of the table `plan` loads.
     pub fn of(plan: &LoadPlan, runs: &[(String, RunManifest)]) -> Result<Self> {
-        let states = |(_, m): &(String, RunManifest)| m.renamed_columns.is_some();
-        if plan.mode != LoadMode::Cdc
+        let after = renames_count_after(plan, runs);
+        let counts = |m: &RunManifest| after.as_ref().is_none_or(|pass| m.started_at > *pass);
+        let states = |(_, m): &(String, RunManifest)| m.renamed_columns.is_some() && counts(m);
+        if plan.mode == LoadMode::Full
             || !runs.iter().any(states)
             || seeded!("load-leaves-a-renamed-column", true, false)
         {
@@ -102,7 +114,8 @@ impl Renames {
         };
         let mut before_part = Vec::new();
         for (key, m) in oldest_first(runs)? {
-            let own = m.renamed_columns.as_deref().unwrap_or_default();
+            let own = m.renamed_columns.as_deref().filter(|_| counts(m));
+            let own = own.unwrap_or_default();
             for (i, part) in resolve_parts(key, m).enumerate() {
                 let written = own.iter().filter(|r| r.parts_before.unwrap_or(0) <= i);
                 before_part.push((part, all.steps.len() + written.count()));
@@ -188,14 +201,18 @@ impl Renames {
             return Ok(Vec::new());
         }
         let Some(control) = loader.renames() else {
-            return Err(refusal(
-                plan,
-                &format!(
-                    "the source renamed column(s) {}, and a {} load cannot rename a column yet",
-                    self.listed(),
-                    plan.load.target.name()
-                ),
-            ));
+            let untaken = self.untaken(plan, loader)?;
+            return match untaken.is_empty() {
+                true => Ok(Vec::new()),
+                false => Err(refusal(
+                    plan,
+                    &format!(
+                        "the source renamed column(s) {}, and a {} load cannot rename a column yet",
+                        listed(&untaken),
+                        plan.load.target.name()
+                    ),
+                )),
+            };
         };
         let mut owed = Vec::new();
         for table in control.tables_with_rows(&plan.table) {
@@ -210,11 +227,24 @@ impl Renames {
         Ok(owed)
     }
 
-    /// Every rename, as a message lists them.
-    fn listed(&self) -> String {
-        let step = |(from, to): &Rename| format!("`{from}` to `{to}`");
-        self.steps.iter().map(step).collect::<Vec<_>>().join(", ")
+    /// The renames a warehouse that gives none to its tables is without: to another name of its own, while the loaded table or a part to load holds the older one.
+    fn untaken(&self, plan: &LoadPlan, loader: &dyn TargetLoader) -> Result<Vec<&Rename>> {
+        let mut held = loader.column_names(&plan.table)?;
+        held.extend(loader.column_names(&format!("{}__changes", plan.table))?);
+        let owed = |(at, (from, to)): &(usize, &Rename)| {
+            let in_table = held.iter().any(|name| loader.same_column(name, from));
+            let in_part = self.older_parts.values().any(|since| since <= at);
+            !loader.same_column(from, to) && (in_table || in_part)
+        };
+        let steps = self.steps.iter().enumerate().filter(owed);
+        Ok(steps.map(|(_, step)| step).collect())
     }
+}
+
+/// `steps` as a message lists them.
+fn listed(steps: &[&Rename]) -> String {
+    let step = |(from, to): &&Rename| format!("`{from}` to `{to}`");
+    steps.iter().map(step).collect::<Vec<_>>().join(", ")
 }
 
 /// Take `step` in the columns `held` of the table `fqtn`; whether the table still owes it.
@@ -284,16 +314,32 @@ pub fn name_taken_over(column: &str) -> anyhow::Error {
         format!(
             "column `{column}` came to the source after another column gave up the name, and this \
              warehouse's load cannot tell the two apart in the parts written before. None of those \
-             parts was loaded. {RECOVER}"
+             parts was loaded. An incremental export delivers its whole table again after `rivet \
+             state reset` and a run. For a change stream: {RECOVER}"
         ),
     )
+}
+
+/// How the table of `plan` gets its columns under their names of now.
+fn way_out(plan: &LoadPlan) -> String {
+    match plan.mode {
+        LoadMode::Cdc => RECOVER.to_string(),
+        LoadMode::Full | LoadMode::Incremental => format!(
+            "To deliver the whole table under its names of now, {}",
+            remedy(plan.mode, &plan.export_name)
+        ),
+    }
 }
 
 /// The refusal of a rename the loaded tables cannot take, for the reason `why`.
 fn refusal(plan: &LoadPlan, why: &str) -> anyhow::Error {
     crate::load::refused(
         codes::LOAD_TARGET_OBJECT_CONFLICT,
-        format!("`{}`: {why}. Nothing was written. {RECOVER}", plan.table),
+        format!(
+            "`{}`: {why}. Nothing was written. {}",
+            plan.table,
+            way_out(plan)
+        ),
     )
 }
 
@@ -331,8 +377,8 @@ pub(crate) fn only_group(table: &str, groups: Vec<PartGroup>) -> Result<Option<P
         (_, Some(_)) => Err(coded(
             codes::LOAD_RUN_NOT_LOADABLE,
             format!(
-                "`{table}`: the parts of its baseline name a column differently. Nothing was \
-                 written. {RECOVER}"
+                "`{table}`: the parts of its whole-table pass name a column differently. Nothing \
+                 was written. {RECOVER}"
             ),
         )),
     }

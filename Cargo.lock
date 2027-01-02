@@ -4207,7 +4207,9 @@ dependencies = [
  "opendal-executor-tokio",
  "opendal-http-transport-reqwest",
  "parquet",
+ "quick-xml",
  "reqsign",
+ "reqsign-command-execute-tokio",
  "reqwest",
  "rivet-cli-config",
  "rivet-cli-core",
@@ -4376,7 +4378,6 @@ dependencies = [
 name = "rivet-cli-plan"
 version = "0.35.0"
 dependencies = [
- "arrow",
  "chrono",
  "log",
  "proptest",

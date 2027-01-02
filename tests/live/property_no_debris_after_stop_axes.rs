@@ -77,6 +77,18 @@ impl Kind {
         }
     }
 
+    /// Whether the fault kills the process, so the run has no end to report.
+    pub fn kills(self) -> bool {
+        match self {
+            Kind::PanicAt | Kind::PanicAtChunk | Kind::ExitAtIndex => true,
+            Kind::FailAt
+            | Kind::ErrorAtIndex
+            | Kind::TransientOnce
+            | Kind::PauseAt
+            | Kind::BlockAt => false,
+        }
+    }
+
     /// Whether the run waits there, so a test can send a real signal at the point.
     pub fn parks(self) -> bool {
         !self.faults()
@@ -896,6 +908,9 @@ pub const POINTS: [(&str, Stop); 4] = [
     ("after_chunk_file", Stop::Fault),
 ];
 
+/// The stop a run reports itself: a part write that returns an error.
+pub const REPORTED_STOP: (&str, Stop) = ("sink_part_write", Stop::Fault);
+
 /// An axis the base cells hold fixed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Axis {
@@ -1011,10 +1026,10 @@ impl Axis {
                 _ => Some("no trigger is built for this busy code in this matrix"),
             },
             Axis::RunEnd => match value {
-                "failure_webhook" if cell.stop == Stop::Fault => None,
-                "failure_webhook" => {
-                    Some("a killed process sends no webhook; only a fault ends in one")
+                "failure_webhook" if parked || cell.hook.kind.kills() => {
+                    Some("a killed process sends no webhook; only a returned error ends in one")
                 }
+                "failure_webhook" => None,
                 _ => Some("no run-end leg is built for this value"),
             },
             Axis::Entry => match value {
@@ -1113,11 +1128,14 @@ pub fn warehouse_variants(base: &[Cell]) -> Vec<Variant> {
     out
 }
 
-/// The runnable base cells at the [`POINTS`].
-pub fn points(base: &[Cell]) -> Vec<&Cell> {
+/// The runnable base cells at the [`POINTS`], and at the [`REPORTED_STOP`] for the axis that reads the report.
+pub fn points(base: &[Cell], axis: Axis) -> Vec<&Cell> {
     base.iter()
         .filter(|c| c.not_graded().is_none())
-        .filter(|c| POINTS.contains(&(c.hook.name.as_str(), c.stop)))
+        .filter(|c| {
+            let at = (c.hook.name.as_str(), c.stop);
+            POINTS.contains(&at) || (axis == Axis::RunEnd && at == REPORTED_STOP)
+        })
         .collect()
 }
 
@@ -1126,7 +1144,7 @@ pub fn variants(root: &Path, base: &[Cell]) -> Vec<Variant> {
     let mut out = warehouse_variants(base);
     for axis in Axis::AT_POINTS {
         let values = axis.values(root);
-        for cell in points(base) {
+        for cell in points(base, axis) {
             for value in &values {
                 out.push(Variant {
                     base: cell.clone(),
@@ -1270,73 +1288,7 @@ pub struct KnownRed {
 }
 
 /// The accepted REDs of this matrix; a RED no entry covers fails the matrix, and so does an entry no RED meets in a whole run.
-pub const KNOWN_RED: &[KnownRed] = &[
-    KnownRed {
-        keys: "pg/*",
-        finding: "run_end:success_rows_exceed_clean_exits",
-        reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
-    },
-    KnownRed {
-        keys: "mysql/*",
-        finding: "run_end:success_rows_exceed_clean_exits",
-        reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
-    },
-    KnownRed {
-        keys: "mssql/*",
-        finding: "run_end:success_rows_exceed_clean_exits",
-        reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
-    },
-    KnownRed {
-        keys: "oracle/*",
-        finding: "run_end:success_rows_exceed_clean_exits",
-        reason: "2026-11-10: PR-RUN-END NODEBRIS-SUCCESS-ROWS (HS-C4, EP-3), the state holds more success run_status rows than invocations that exited 0; closes when only an exit-0 run is recorded success.",
-    },
-    KnownRed {
-        keys: "pg/*@state=second_state_db",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run (#1448).",
-    },
-    KnownRed {
-        keys: "pg/*/after_file_write/fault@run_end=failure_webhook",
-        finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
-    },
-    KnownRed {
-        keys: "mysql/*@state=second_state_db",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run (#1448).",
-    },
-    KnownRed {
-        keys: "mysql/*/after_file_write/fault@run_end=failure_webhook",
-        finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
-    },
-    KnownRed {
-        keys: "mssql/*@state=second_state_db",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run (#1448).",
-    },
-    KnownRed {
-        keys: "mssql/*/after_file_write/fault@run_end=failure_webhook",
-        finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
-    },
-    KnownRed {
-        keys: "oracle/*@state=second_state_db",
-        finding: "rows:duplicate",
-        reason: "2026-12-08: a re-run on a second state database cannot see the dead run, so the parts it left are not removed; before this date a broader entry hid it; closes when the removal of a dead run's parts no longer depends on the state that recorded the run (#1448).",
-    },
-    KnownRed {
-        keys: "oracle/*/after_file_write/fault@run_end=failure_webhook",
-        finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
-    },
-    KnownRed {
-        keys: "mongo/*/after_file_write/fault@run_end=failure_webhook",
-        finding: "no failure webhook within 10s",
-        reason: "2026-12-08: a fault exit at after_file_write sends no failure webhook; before this date a rows:duplicate entry hid it; closes when a run that ends by a fault reports its failure (#1446).",
-    },
-];
+pub const KNOWN_RED: &[KnownRed] = &[];
 
 /// Whether `key` matches `pattern`, where `*` matches any run of characters.
 pub fn glob(pattern: &str, key: &str) -> bool {
