@@ -1580,6 +1580,11 @@ scenarios:
     varies: none
     cell: { test: a_run_whose_state_server_falls_silent_stops_and_runs_again }
 
+  - id: takeaway_postgres_state_of_a_load
+    what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows"
+    varies: none
+    cell: { test: a_load_that_loses_its_state_writes_nothing }
+
   - id: hostile_key_with_a_nul_in_the_state
     what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state"
     postgres: { test: a_key_with_a_nul_is_kept_in_the_state_postgres }
