@@ -9455,6 +9455,23 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "a_changed_column_type_stops_an_incremental_load", stem: "a_changed_column_type_stops_an_incremental_load" }),
     };
+    KeysHeldPagingDeliversOrStops => {
+        matrix: Chunking,
+        id: "a_key_the_server_does_not_hold_stops_the_pages",
+        what: "`chunk_by_key` over a table of every `TableShape` (tests/common/shaped.rs) in pages of one row: a key the server enforces over every row delivers them all; one it has switched off, never validated or enforces in a parent table alone, a partial, prefix or expression index, one that holds NULL and the first part of a wider one are refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE, exit 1, and `mode: full` delivers every row",
+        codes: &[codes::PLAN_CHUNK_KEY_UNUSABLE],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/server_truth.rs", body: "a_key_the_server_does_not_hold_stops_the_pages", stem: "a_key_the_server_does_not_hold_stops_the_pages" }),
+    };
+    KeysHeldLoadServesOrStops => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_primary_key_missing__unheld",
+        what: "RIVET_LOAD_PRIMARY_KEY_MISSING into ClickHouse: an incremental export with no `pk:` over a table of every `TableShape` (tests/common/shaped.rs): a primary key the server enforces over every row merges two cycles without losing a row; over one it has switched off, never validated or enforces in a parent table alone, and over no key, two loads are refused, exit 1, and `pk:` naming the columns that tell the rows apart serves every row",
+        codes: &[codes::LOAD_PRIMARY_KEY_MISSING],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/server_truth.rs", body: "a_key_the_server_does_not_hold_stops_the_load", stem: "a_key_the_server_does_not_hold_stops_the_load" }),
+    };
     SabotageRefusalLoadColumnTypeChangedCdc => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],

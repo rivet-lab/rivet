@@ -1228,6 +1228,15 @@ scenarios:
     mssql: { test: a_changed_column_type_stops_an_incremental_load_mssql }
     oracle: { test: a_changed_column_type_stops_an_incremental_load_oracle }
 
+  - id: refusal_load_primary_key_missing__unheld
+    what: "RIVET_LOAD_PRIMARY_KEY_MISSING into ClickHouse: an incremental export with no `pk:` over a table of every `TableShape` (tests/common/shaped.rs): a primary key the server enforces over every row merges two cycles without losing a row; over one it has switched off, never validated or enforces in a parent table alone, and over no key, two loads are refused, exit 1, and `pk:` naming the columns that tell the rows apart serves every row"
+    code: [RIVET_LOAD_PRIMARY_KEY_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: a_key_the_server_does_not_hold_stops_the_load_postgres }
+    mysql: { test: a_key_the_server_does_not_hold_stops_the_load_mysql }
+    mssql: { test: a_key_the_server_does_not_hold_stops_the_load_mssql }
+    oracle: { test: a_key_the_server_does_not_hold_stops_the_load_oracle }
+
   - id: refusal_load_column_type_changed__cdc
     what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of a change stream that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers; MongoDB has one document column, which is text under every type it may declare"
     code: [RIVET_LOAD_COLUMN_TYPE_CHANGED]

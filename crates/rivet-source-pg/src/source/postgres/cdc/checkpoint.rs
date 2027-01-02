@@ -6,7 +6,7 @@ use crate::source::engine_interface::{CdcAnchor, SlotPosition, SourceLink};
 use crate::source::postgres::cdc::slot::{
     FoundSlot, SlotAction, refuse_a_foreign_slot_plugin, slot_action, slot_on,
 };
-use crate::source::postgres::cdc::window::parse_lsn;
+use crate::source::postgres::cdc::window::{later_lsn, parse_lsn};
 use crate::source::postgres::pgoutput_stream::SlotRef;
 use crate::source::postgres::slot_move;
 use postgres::Client;
@@ -101,18 +101,25 @@ fn refuse_a_slot_another_reader_advanced(
     let recorded = seeded!(
         "pg-foreign-advance-unseen-without-a-checkpoint",
         None,
-        kept.position
-            .map(SlotPosition::confirmed)
-            .transpose()?
-            .flatten()
+        furthest(kept.position)?
     );
     let Some(own) = recorded else {
         return Ok(());
     };
-    match slot_advanced_by_another(at.slot, own.text()?, confirmed, KeptIn::State(at)) {
+    match slot_advanced_by_another(at.slot, &own, confirmed, KeptIn::State(at)) {
         Some(why) => Err(crate::source::cdc::checkpoint_identity::log_gap(why)),
         None => Ok(()),
     }
+}
+
+/// The furthest of the positions recorded in `position`, `None` when it holds none.
+fn furthest(position: Option<&dyn SlotPosition>) -> Result<Option<String>> {
+    let recorded = position.map(SlotPosition::confirmed).transpose()?;
+    let mut last = None;
+    for at in recorded.into_iter().flatten() {
+        last = Some(later_lsn(last, at.text()?.to_string()));
+    }
+    Ok(last)
 }
 
 /// Record where `slot` stands as the stream opens it, so a later advance that is not rivet's shows; the server is asked only for a slot this run made.
@@ -131,7 +138,7 @@ pub(super) fn settle_the_position(
     }
     .map(Position::of_text);
     match confirmed {
-        Some(at) if position.confirmed()?.as_ref() != Some(&at) => position.record(&at),
+        Some(at) if position.confirmed()? != [at.clone()] => position.record(&at),
         _ => Ok(()),
     }
 }
@@ -392,25 +399,25 @@ mod tests {
 
     /// The state's record of a slot, in memory.
     #[derive(Default)]
-    struct Recorded(std::cell::RefCell<Option<Position>>, std::cell::Cell<usize>);
+    struct Recorded(std::cell::RefCell<Vec<Position>>, std::cell::Cell<usize>);
 
     impl Recorded {
         /// A record that holds `own` and was written by nobody yet.
-        fn holding(own: Option<&str>) -> Self {
+        fn holding<'a>(own: impl IntoIterator<Item = &'a str>) -> Self {
             Self(
-                std::cell::RefCell::new(own.map(Position::of_text)),
+                std::cell::RefCell::new(own.into_iter().map(Position::of_text).collect()),
                 std::cell::Cell::new(0),
             )
         }
     }
 
     impl SlotPosition for Recorded {
-        fn confirmed(&self) -> crate::error::Result<Option<Position>> {
+        fn confirmed(&self) -> crate::error::Result<Vec<Position>> {
             Ok(self.0.borrow().clone())
         }
 
         fn record(&self, position: &Position) -> crate::error::Result<()> {
-            *self.0.borrow_mut() = Some(position.clone());
+            *self.0.borrow_mut() = vec![position.clone()];
             self.1.set(self.1.get() + 1);
             Ok(())
         }
@@ -440,18 +447,25 @@ mod tests {
             export_args,
             ..SlotRef::from("s")
         };
-        let verdict = |own: Option<&str>, args, checkpoint| {
-            let position = Recorded::holding(own);
+        let verdict = |own: &[&str], args, checkpoint| {
+            let position = Recorded::holding(own.iter().copied());
             let kept = Confirmed {
                 checkpoint,
                 position: Some(&position),
             };
             refuse_a_slot_another_reader_advanced(at(args), Some("0/20"), kept)
         };
-        for own in [None, Some("0/20"), Some("0/30")] {
+        for own in [
+            &[][..],
+            &["0/20"],
+            &["0/30"],
+            &["0/9", "0/20"],
+            &["0/20", "0/9"],
+        ] {
             verdict(own, None, Some(&file)).unwrap();
         }
-        let refused = verdict(Some("0/10"), Some("-c rivet.yaml -e o"), Some(&file)).unwrap_err();
+        let refused =
+            verdict(&["0/10", "0/9"], Some("-c rivet.yaml -e o"), Some(&file)).unwrap_err();
         crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_LOG_GAP", 5);
         let said = refused.to_string();
         assert!(
@@ -461,14 +475,14 @@ mod tests {
                 && said.contains("Otherwise give every config its own slot"),
             "{said}"
         );
-        let said = verdict(Some("0/10"), None, None).unwrap_err().to_string();
+        let said = verdict(&["0/10"], None, None).unwrap_err().to_string();
         assert!(
             said.contains("lost to this stream. Give every config its own slot")
                 && !said.contains("state reset"),
             "{said}"
         );
         std::fs::write(&file, r#"{"lsn":"0/20","confirmed_first":true}"#).unwrap();
-        verdict(Some("0/10"), None, Some(&file)).unwrap();
+        verdict(&["0/10"], None, Some(&file)).unwrap();
     }
 
     /// The checkpoint and the state's record of an anchor are both asked; a stream that keeps no state has its checkpoint alone.
@@ -495,7 +509,7 @@ mod tests {
         });
         assert_eq!(anchored.checkpoint, Some(file));
         let read = anchored.position.unwrap().confirmed().unwrap();
-        assert_eq!(read, Some(Position::of_text("0/10")));
+        assert_eq!(read, [Position::of_text("0/10")]);
         let alone = Confirmed::from(Some(file));
         assert_eq!(alone.checkpoint, Some(file));
         assert!(alone.position.is_none());
@@ -504,20 +518,21 @@ mod tests {
     /// The open records where the slot stands, behind or ahead of the record it finds, and writes nothing where they agree; a slot the run found is not asked for again.
     #[test]
     fn an_opened_stream_records_where_its_slot_stands() {
-        for (own, writes) in [(None, 1), (Some("0/20"), 0), (Some("0/30"), 1)] {
+        for (own, writes) in [
+            (&[][..], 1),
+            (&["0/20"], 0),
+            (&["0/30"], 1),
+            (&["0/20", "0/30"], 1),
+        ] {
             let found = FoundSlot {
                 plugin: SlotPlugin::Pgoutput,
                 confirmed: Some("0/20".to_string()),
             };
             for (resumed, on_the_server) in [(None, "0/20"), (Some(&found), "0/99")] {
-                let position = Recorded::holding(own);
+                let position = Recorded::holding(own.iter().copied());
                 let mut client = confirmed_at(on_the_server);
                 settle_the_position(&mut client, "s", resumed, Some(&position)).unwrap();
-                assert_eq!(
-                    *position.0.borrow(),
-                    Some(Position::of_text("0/20")),
-                    "{own:?}"
-                );
+                assert_eq!(*position.0.borrow(), [Position::of_text("0/20")], "{own:?}");
                 assert_eq!(position.1.get(), writes, "{own:?}");
             }
         }
