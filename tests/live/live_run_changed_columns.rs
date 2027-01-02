@@ -61,7 +61,8 @@ fn a_column_added_while_a_run_reads_is_loaded(kind: SourceType) {
     };
     let table = s.table.clone();
     let fill = format!("UPDATE {table} SET c2 = id * 7 WHERE id > {FIRST_PAGE}");
-    let add = format!("ALTER TABLE {table} ADD c2 {}", e.int64());
+    let (type_, place) = (e.int64(), e.standing_after("id"));
+    let add = format!("ALTER TABLE {table} ADD c2 {type_}{place}");
     let run = run_over(&s, e, &[add, fill.clone()]);
     assert_eq!(run.status.code(), Some(0), "the run that met it: {run:?}");
     s.w.load(s.export_rig());

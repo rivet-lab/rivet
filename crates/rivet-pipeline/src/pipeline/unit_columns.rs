@@ -67,8 +67,9 @@ impl UnitColumns {
         for name in &other.partial {
             grew |= self.partial.insert(name.clone());
         }
-        for new in &other.read {
-            grew |= self.take(new.clone());
+        let mut place = self.read.len();
+        for new in other.read.iter().rev() {
+            grew |= self.take(new.clone(), &mut place);
         }
         for name in &other.finer {
             grew |= self.finer.insert(name.clone());
@@ -80,16 +81,14 @@ impl UnitColumns {
         grew
     }
 
-    /// Take in one column; whether it told anything new.
-    fn take(&mut self, new: TypeMapping) -> bool {
-        let held = self
-            .read
-            .iter_mut()
-            .find(|m| m.column_name == new.column_name);
-        let Some(held) = held else {
-            self.read.push(new);
+    /// Take in one column, a new one at `place`, which then is where the column stands; whether it told anything new.
+    fn take(&mut self, new: TypeMapping, place: &mut usize) -> bool {
+        let mut held = self.read.iter_mut().enumerate();
+        let Some((at, held)) = held.find(|(_, m)| m.column_name == new.column_name) else {
+            self.read.insert(*place, new);
             return true;
         };
+        *place = at;
         let [was, now] = [&*held, &new].map(LoadSpecColumn::from_mapping);
         if now.reads_equal_as(&was) {
             return false;
@@ -325,6 +324,8 @@ pub(super) fn record_unit_columns(
     };
     let gone = own.gone(open, &units);
     let finer = units.finer.clone();
+    let names = units.read.iter().map(|m| m.column_name.clone());
+    let places: BTreeMap<String, usize> = names.zip(0..).collect();
     let later = units.beyond(open);
     if seeded!("run-records-the-first-page-only", true, false) {
         return Ok(());
@@ -333,6 +334,11 @@ pub(super) fn record_unit_columns(
     let later = crate::types::plan_columns(later, policy, &subject)?;
     let delivered = schema_drift::delivered_columns(&later);
     let named = |name: &String| holds(&later, name);
+    if let Some(columns) = &mut summary.earlier_rows.columns {
+        columns.extend(delivered.iter().cloned());
+        columns.sort_by_key(|c| places.get(&c.name));
+        columns.dedup_by_key(|c| c.name.clone());
+    }
     let as_opened = later.is_empty() && gone.is_empty();
     put(
         &mut summary.open_finer_than_microsecond,
@@ -518,6 +524,32 @@ mod tests {
                 let print = known.then(|| crate::state::schema_fingerprint(&delivered));
                 assert_eq!(summary.schema_fingerprint, print);
             }
+        }
+    }
+
+    /// A column that came during the run stands for the next one where the source has it, in any order of the pages, and the others keep the number the catalog gave them.
+    #[test]
+    fn the_next_run_is_judged_by_the_columns_in_the_order_of_the_source() {
+        let plan = test_plan();
+        let [id, came, v] = ["id", "came", "v"].map(|n| column(n, RivetType::Int64, true));
+        let first = page(&plan, &[id.clone(), v.clone()], &[]);
+        let later = page(&plan, &[id.clone(), came, v.clone()], &[]);
+        for pages in [[first.clone(), later.clone()], [later, first]] {
+            let state = StateStore::open_in_memory().unwrap();
+            let mut summary = RunSummary::new(&plan);
+            let open = vec![id.clone(), v.clone()];
+            let mut columns = crate::pipeline::schema_drift::delivered_columns(&open);
+            for (column, number) in columns.iter_mut().zip(1..) {
+                column.mark = Some(crate::state::CatalogMark::numbered(number));
+            }
+            summary.earlier_rows.columns = Some(columns);
+            summary.open_mappings = Some(open);
+            let (run, policy) = ((&plan, Some(&state)), TypePolicy::warn_only());
+            record_unit_columns(run, &policy, joined(pages.into()), &mut summary).unwrap();
+            let judged = summary.earlier_rows.columns.unwrap().into_iter();
+            let judged: Vec<_> = judged.map(|c| (c.name, c.mark.map(|m| m.number))).collect();
+            let want = [("id", Some(1)), ("came", None), ("v", Some(2))];
+            assert_eq!(judged, want.map(|(n, mark)| (n.to_string(), mark)));
         }
     }
 

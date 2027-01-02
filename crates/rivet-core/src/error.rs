@@ -1881,6 +1881,11 @@ pub(crate) mod codes {
             "RIVET_RUN_COLUMN_TYPE_CHANGED",
             "let the change at the source finish, then run the export again, a split without `--resume`: it reads the rows again under the types the columns have then; `rivet load` does not read the failed run, and a refused `rivet repair` changes nothing in the run it was to repair",
         );
+        /// A name of the table stands for another column than in the rows delivered before, which an incremental run does not read again.
+        pub const RUN_COLUMN_REPLACED: Code = drift(
+            "RIVET_RUN_COLUMN_REPLACED",
+            "run `rivet state accept` when the rows delivered before are right as they are, or `rivet state reset` to read the whole table again",
+        );
         /// `run --reconcile` could not obtain the source count to compare.
         pub const RUN_RECONCILE_UNVERIFIED: Code = environment(
             "RIVET_RUN_RECONCILE_UNVERIFIED",
