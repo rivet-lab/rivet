@@ -1,5 +1,6 @@
 //! Which table each name of a CDC stream stood for on its last run, by the catalog's own number (#1356).
 
+use crate::access::RunSessions;
 use std::collections::BTreeMap;
 
 use crate::config::capability::EngineCapabilities as _;
@@ -8,7 +9,7 @@ use crate::error::Result;
 use crate::pipeline::{cdc_added, cdc_release};
 use crate::source::Source;
 use crate::source::catalog::ColumnMark;
-use crate::source::engine_interface::{Engines, ReplacedTable};
+use crate::source::engine_interface::ReplacedTable;
 use crate::sql::TableName;
 use crate::state::{ProgressKey, StateStore};
 
@@ -66,7 +67,7 @@ fn numbers_of(source: &mut dyn Source, captured: &[String]) -> Result<Vec<Option
 impl CapturedNumbers {
     /// The numbers of the tables `export` captures as the last run recorded them and as the catalog gives them now, asked over `meta`, or over a connection of its own when a run recorded some, with the column marks of the tables whose baseline is `pending`.
     pub(super) fn read(
-        engines: Engines,
+        sessions: &RunSessions,
         config: &Config,
         export: &ExportConfig,
         state: &StateStore,
@@ -78,7 +79,7 @@ impl CapturedNumbers {
             .baselines()
             .captured_numbers(&unasked.key, &unasked.destination)?;
         let mut own = match (&meta, was.is_empty()) {
-            (None, false) => Some(engines.create_source(&config.source)?),
+            (None, false) => Some(sessions.open(&config.source)?),
             _ => None,
         };
         let now = Self::ask(config, export, meta.or(own.as_deref_mut()), pending)?;
@@ -152,7 +153,7 @@ impl CapturedNumbers {
     /// Take the tables the names stand for now as the stream's own; what changed, or `None`. Refused where the log names an old change by the table's name of today, so the changes of the two tables cannot be told apart, and where the slot does not read the new table.
     pub(super) fn accept(
         &self,
-        engines: Engines,
+        sessions: &RunSessions,
         was: &BTreeMap<String, String>,
         config: &Config,
         export: &ExportConfig,
@@ -162,7 +163,7 @@ impl CapturedNumbers {
         let Some(moved) = replaced(was, &self.now, |_| false) else {
             return Ok(None);
         };
-        let way = WayOut::of(engines, config, export)?;
+        let way = WayOut::of(sessions, config, export)?;
         if !matches!(way, WayOut::Accept { .. }) {
             return Err(refusal(config, export, config_path, &moved, &way));
         }
@@ -177,7 +178,7 @@ impl CapturedNumbers {
 
 /// Refuse a run whose captured name stands for another table than on the last run, else the tables it would read; writes nothing.
 pub(super) fn refuse_replaced_tables(
-    engines: Engines,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -189,12 +190,12 @@ pub(super) fn refuse_replaced_tables(
         .iter()
         .filter_map(|leg| leg.snapshot_label.as_deref())
         .collect();
-    let (was, numbers) = CapturedNumbers::read(engines, config, export, state, meta, &pending)?;
+    let (was, numbers) = CapturedNumbers::read(sessions, config, export, state, meta, &pending)?;
     let taken_again = |table: &str| pending.contains(&table);
     if let Some(moved) = replaced(&was, &numbers.now, taken_again)
         && seeded!("cdc-replaced-table-read-on", false, true)
     {
-        let way = WayOut::of(engines, config, export)?;
+        let way = WayOut::of(sessions, config, export)?;
         return Err(refusal(config, export, config_path, &moved, &way));
     }
     Ok(numbers)
@@ -216,8 +217,8 @@ enum WayOut {
 
 impl WayOut {
     /// The way out of `export`, its slot asked on the server where it has one.
-    fn of(engines: Engines, config: &Config, export: &ExportConfig) -> Result<Self> {
-        let Some(slots) = cdc_release::EngineSlots::of(engines, config)? else {
+    fn of(sessions: &RunSessions, config: &Config, export: &ExportConfig) -> Result<Self> {
+        let Some(slots) = cdc_release::EngineSlots::of(sessions, config)? else {
             return Ok(Self::Rebaseline);
         };
         let slot = crate::config::cdc_slot(export);
@@ -267,10 +268,10 @@ fn refusal(
 mod tests {
     use crate::config::{Config, ExportConfig};
     use crate::error::Result;
-    use crate::pipeline::TEST_ENGINES;
     use crate::pipeline::cdc_tables::{
         CapturedNumbers, Replaced, WayOut, refusal, refuse_replaced_tables,
     };
+    use crate::pipeline::test_sessions;
     use crate::source::Source;
     use crate::source::catalog::ColumnMark;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
@@ -332,7 +333,7 @@ mod tests {
         let export = &config.exports[0];
         let meta: &mut (dyn Source + 'static) = &mut source;
         let numbers = refuse_replaced_tables(
-            TEST_ENGINES,
+            test_sessions(),
             config,
             export,
             state,
@@ -463,7 +464,7 @@ mod tests {
     fn a_run_with_recorded_numbers_and_no_open_connection_asks_over_its_own() {
         let s = postgres();
         let export = &s.0.exports[0];
-        let read = || CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, None, &[]);
+        let read = || CapturedNumbers::read(test_sessions(), &s.0, export, &s.1, None, &[]);
         read().expect("nothing recorded, so the source is not asked");
         start(&s, [Some("1"), Some("2")], &[])
             .unwrap()
@@ -485,9 +486,9 @@ mod tests {
                 let mut source = ScriptedSource::over(ScriptedCatalog::default().numbers(&numbers));
                 let meta: &mut (dyn Source + 'static) = &mut source;
                 let (was, now) =
-                    CapturedNumbers::read(TEST_ENGINES, &s.0, export, &s.1, Some(meta), &[])
+                    CapturedNumbers::read(test_sessions(), &s.0, export, &s.1, Some(meta), &[])
                         .unwrap();
-                now.accept(TEST_ENGINES, &was, &s.0, export, &s.1, "c.yaml")
+                now.accept(test_sessions(), &was, &s.0, export, &s.1, "c.yaml")
             };
             assert_eq!(accept([Some("1"), Some("2")]).unwrap(), None);
             let moved = accept([Some("9"), Some("2")]);

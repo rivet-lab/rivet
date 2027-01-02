@@ -31,7 +31,8 @@ fn mongo_cdc_run(
     let config_path = path.display().to_string();
     let config = crate::config::Config::load(&config_path).unwrap();
     let state = crate::state::StateStore::open_in_memory().unwrap();
-    let mut opts = RunOptions::apply(crate::targets::ASSEMBLY, false, false);
+    let sessions = crate::engines::sessions();
+    let mut opts = RunOptions::apply(crate::targets::assembly(&sessions), false, false);
     opts.validate = validate;
     opts.reconcile = reconcile;
     run_export_job_inner(
@@ -79,7 +80,7 @@ fn the_harm_snapshot_is_the_sources_named_counters_and_nothing_when_it_cannot_co
         url: Some("postgresql://nobody@127.0.0.1:1/x".into()),
         ..test_plan().source
     };
-    assert_eq!(harm_snapshot(crate::engines::ENGINES, &source), None);
+    assert_eq!(harm_snapshot(&crate::engines::sessions(), &source), None);
     source.url = Some(url.into());
     let counters: Vec<(String, i64)> = [
         ("pg_blks_read", 11),
@@ -97,7 +98,7 @@ fn the_harm_snapshot_is_the_sources_named_counters_and_nothing_when_it_cannot_co
     .map(|(name, value)| (name.to_string(), value))
     .collect();
     assert_eq!(
-        harm_snapshot(crate::engines::ENGINES, &source),
+        harm_snapshot(&crate::engines::sessions(), &source),
         Some(counters)
     );
 }

@@ -16,6 +16,7 @@ anyhow = { workspace = true }
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 rand = "0.10"
+rivet-access = { workspace = true }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-delivery = { workspace = true }
@@ -28,6 +29,7 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]
 proptest = "1"
+rivet-access = { workspace = true, features = ["testkit"] }
 rivet-config = { workspace = true, features = ["testkit"] }
 rivet-core = { workspace = true, features = ["testkit"] }
 rivet-delivery = { workspace = true, features = ["testkit"] }
@@ -38,8 +40,8 @@ serde_yaml_ng = "0.10"
 tempfile = "3"
 
 [features]
-seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-source/seeded", "rivet-state/seeded"]
-testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-delivery/testkit", "rivet-load/testkit", "rivet-source/testkit", "rivet-state/testkit"]
+seeded = ["rivet-access/seeded", "rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-source/seeded", "rivet-state/seeded"]
+testkit = ["rivet-access/testkit", "rivet-config/testkit", "rivet-core/testkit", "rivet-delivery/testkit", "rivet-load/testkit", "rivet-source/testkit", "rivet-state/testkit"]
 
 [lints]
 workspace = true

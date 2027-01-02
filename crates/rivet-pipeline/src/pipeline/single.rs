@@ -1,5 +1,6 @@
 //! **Layer: Execution** (with bounded persistence writes)
 
+use crate::access::{Another, RunSessions};
 use std::time::Duration;
 
 use crate::error::codes::STATE_BACKEND_FAILED;
@@ -71,7 +72,7 @@ pub(crate) fn run_with_reconnect(
     chunk_source: chunked::ChunkSource,
 ) -> Result<()> {
     let assembly = meta.assembly();
-    let engines = assembly.engines;
+    let sessions = assembly.sessions;
     let mut last_err: Option<anyhow::Error> = None;
     let before_first_attempt = summary.clone();
 
@@ -85,7 +86,7 @@ pub(crate) fn run_with_reconnect(
 
         let opened = match attempt {
             0 => meta.lend_to_read(),
-            _ => engines.create_source(&plan.source),
+            _ => sessions.another(&plan.source, Another::Retry),
         };
         let mut src = match opened.and_then(|src| bound_to(plan, src)) {
             Ok(s) => s,
@@ -228,7 +229,7 @@ fn decide_export_retry(
 
 /// The run's held reader and the assembly that opens a fresh one.
 pub(crate) struct Reader<'a> {
-    pub(crate) assembly: crate::pipeline::Assembly,
+    pub(crate) assembly: crate::pipeline::Assembly<'a>,
     pub(crate) src: &'a mut Box<dyn Source>,
     pub(crate) types: TypesFrom<'a>,
 }
@@ -245,7 +246,7 @@ impl Reader<'_> {
         if summary.files_committed_here() == 0 {
             return read(&mut **self.src);
         }
-        let engines = self.assembly.engines;
+        let sessions = self.assembly.sessions;
         let src = std::cell::RefCell::new(&mut *self.src);
         let tally = attempt::RetryTally::default();
         let unit = attempt::run_with_retries(
@@ -254,7 +255,7 @@ impl Reader<'_> {
             &tally,
             |attempt| {
                 if !attempt::reuses_idle_connection(attempt) {
-                    **src.borrow_mut() = fresh_source(engines, plan)?;
+                    **src.borrow_mut() = fresh_source(sessions, plan)?;
                 }
                 Ok(())
             },
@@ -267,11 +268,8 @@ impl Reader<'_> {
 }
 
 /// A new connection to the source of `plan`, which reads its collection under the UUID the plan is bound to.
-fn fresh_source(
-    engines: crate::source::engine_interface::Engines,
-    plan: &ResolvedRunPlan,
-) -> Result<Box<dyn Source>> {
-    bound_to(plan, engines.create_source(&plan.source)?)
+fn fresh_source(sessions: &RunSessions, plan: &ResolvedRunPlan) -> Result<Box<dyn Source>> {
+    bound_to(plan, sessions.another(&plan.source, Another::Retry)?)
 }
 
 /// `src` under the limits of `plan`, reading its collection under the UUID the plan is bound to.
@@ -352,7 +350,7 @@ pub(crate) fn run_export(
         }
         BatchRunner::KeysetParallel => {
             return keyset::parallel::run_keyset_parallel(
-                assembly.engines,
+                assembly.sessions,
                 &mut **src,
                 plan,
                 summary,
@@ -783,7 +781,7 @@ mod tests {
             let reset =
                 || crate::test_stub::socket_failed(std::io::ErrorKind::ConnectionReset, "reset");
             let out: Result<()> = Reader {
-                assembly: crate::pipeline::TEST_ASSEMBLY,
+                assembly: crate::pipeline::test_assembly(),
                 src: &mut src,
                 types: TypesFrom::Question,
             }

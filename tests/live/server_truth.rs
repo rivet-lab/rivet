@@ -102,7 +102,9 @@ pub fn a_hypertable_keeps_its_key() {
            INTO _timescaledb_catalog.hypertable",
     );
     let key = || {
-        let mut s = rivet::engines::connect(SourceType::Postgres, &db.url(), None, None).unwrap();
+        let mut s = rivet::engines::sessions()
+            .open_at(SourceType::Postgres, &db.url(), None)
+            .unwrap();
         s.catalog().primary_key(TableName::written("cut")).unwrap()
     };
     assert_eq!(key(), None, "a parent the extension does not cut");

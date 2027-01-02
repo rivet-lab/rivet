@@ -87,13 +87,3 @@ pub(crate) fn describing(
     };
     ScriptedSource::over(catalog).exports_nothing()
 }
-
-/// The engines of a unit test that holds no probe: an engine that answers its identity and refuses every read.
-#[cfg(test)]
-pub(crate) fn engines(
-    source_type: crate::config::SourceType,
-) -> &'static dyn crate::source::engine_interface::EngineInterface {
-    Box::leak(Box::new(crate::source::engine_interface::ReadsNothing(
-        crate::types::UnreadTypes(source_type),
-    )))
-}

@@ -2,7 +2,7 @@
 
 use crate::config::ExportConfig;
 use crate::destination::dest_for_table;
-use crate::engines::ENGINES;
+use crate::engines::sessions;
 use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream, pending_legs};
 use crate::pipeline::cdc_job::{refuse_mixed_id_types, resolve_grants};
 use crate::state::StateStore;
@@ -43,7 +43,13 @@ fn stream<'a>(
     export: &'a ExportConfig,
     config_path: &'a str,
 ) -> Stream<'a> {
-    Stream::alone(crate::targets::ASSEMBLY, config, export, config_path)
+    let sessions = Box::leak(Box::new(crate::engines::sessions()));
+    Stream::alone(
+        crate::targets::assembly(sessions),
+        config,
+        export,
+        config_path,
+    )
 }
 
 /// The baseline legs a run takes after its admission.
@@ -182,7 +188,7 @@ fn a_keyed_mongo_table_with_a_baseline_is_asked_for_a_second_id_type() {
     let (config, export) = keyed_cdc(dir.path(), "mongo", DEAD_MONGO, "pk: [_id]");
     write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0]}}));
     let ask = |config: &_, export: &_, owed: &[String]| {
-        refuse_mixed_id_types(ENGINES, config, export, dir.path(), owed)
+        refuse_mixed_id_types(&sessions(), config, export, dir.path(), owed)
     };
     let err = ask(&config, &export, &[]).unwrap_err();
     assert_eq!(
@@ -206,7 +212,7 @@ fn a_keyed_export_of_another_engine_is_not_asked_for_id_types() {
         "pk: [id]",
     );
     write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
-    refuse_mixed_id_types(ENGINES, &config, &export, dir.path(), &[]).unwrap();
+    refuse_mixed_id_types(&sessions(), &config, &export, dir.path(), &[]).unwrap();
 }
 
 /// A postgres `mode: cdc` config over `orders` with `cdc_lines` under `cdc:`, writing to `out`.
@@ -271,7 +277,7 @@ fn dead(
 fn a_mongo_run_resolves_its_grants_through_the_mongo_reader_only_with_the_policy() {
     let (config, export) = dead("mongo", DEAD_MONGO, "  columns_from: grants\n");
     let err = resolve_grants(Stream::alone(
-        crate::targets::ASSEMBLY,
+        crate::targets::assembly(&crate::engines::sessions()),
         &config,
         &export,
         "r.yaml",
@@ -282,7 +288,7 @@ fn a_mongo_run_resolves_its_grants_through_the_mongo_reader_only_with_the_policy
     let (config, export) = dead("mongo", DEAD_MONGO, "");
     assert!(
         resolve_grants(Stream::alone(
-            crate::targets::ASSEMBLY,
+            crate::targets::assembly(&crate::engines::sessions()),
             &config,
             &export,
             "r.yaml"

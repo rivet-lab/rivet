@@ -2661,6 +2661,7 @@ mod stream_answer_tests {
     #[test]
     fn the_open_hands_on_the_schema_of_what_it_asked() {
         use crate::source::cdc::CdcSchemaResolver;
+        use crate::source::engine_interface::Dial;
         let overrides = crate::types::ColumnOverrides::new();
         for (ids, native) in [
             (vec![], "objectid"),
@@ -2673,8 +2674,8 @@ mod stream_answer_tests {
             let facts = stream.opened_keys().facts("t").unwrap().clone();
             assert!(stream.opened_keys().facts("other").is_none());
             let engine = &crate::source::mongo::MongoEngine;
-            let mut resolver =
-                CdcSchemaResolver::connect_as(engine, &[], &fake.url("shop"), None).unwrap();
+            let src = engine.dial(&fake.url("shop"), None, None).unwrap();
+            let mut resolver = CdcSchemaResolver::over(engine, &[], src);
             resolver.tell("t", facts);
             let told = resolver.resolve("t", &overrides, None).unwrap();
             assert_eq!(fake.shelf.lock().unwrap().finds, asked, "{native}");

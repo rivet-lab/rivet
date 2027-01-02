@@ -1,5 +1,6 @@
 //! The source-side counters read around a run, and what their growth says.
 
+use crate::access::RunSessions;
 use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::run;
 use crate::pipeline::summary::RunSummary;
@@ -140,10 +141,13 @@ fn pg_temp_bytes_warning(
 
 /// Snapshot the broader source-harm counters for the run's source engine.
 pub fn harm_snapshot(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     source: &crate::config::SourceConfig,
 ) -> Option<Vec<(String, i64)>> {
-    engines.create_source(source).ok()?.harm_counters()
+    let mut src = sessions.open(source).ok()?;
+    let counters = src.harm_counters();
+    sessions.keep(src);
+    counters
 }
 
 /// Per-metric delta (`after - before`, floored at 0) for counters present in both snapshots.

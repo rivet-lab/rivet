@@ -16,7 +16,7 @@ fn a_split_over_a_missing_relation_is_not_found() {
     ))
     .unwrap();
     let err = probe_and_synthesize(
-        crate::engines::ENGINES,
+        &crate::engines::sessions(),
         &cfg,
         &cfg.exports[0],
         dir.path(),

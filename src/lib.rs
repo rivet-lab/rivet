@@ -53,6 +53,7 @@ extern crate rivet_core;
 pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
+pub use rivet_access::facade::access;
 pub use rivet_config::facade::config;
 pub use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::scalar;

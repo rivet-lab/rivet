@@ -44,11 +44,13 @@ impl Targets for Assembly {
 pub const WAREHOUSES: crate::load::target::Warehouses =
     crate::load::target::Warehouses { of: warehouse_of };
 
-/// Both assemblies, as the pipeline takes them.
-pub const ASSEMBLY: crate::pipeline::Assembly = crate::pipeline::Assembly {
-    engines: crate::engines::ENGINES,
-    warehouses: WAREHOUSES,
-};
+/// What a command hands to the pipeline (ADR-0044 rule 7): the owner of its source connections, and every warehouse.
+pub const fn assembly(sessions: &crate::access::RunSessions) -> crate::pipeline::Assembly<'_> {
+    crate::pipeline::Assembly {
+        sessions,
+        warehouses: WAREHOUSES,
+    }
+}
 
 /// The warehouse of `kind`.
 fn warehouse_of(kind: LoadTargetKind) -> &'static dyn Warehouse {

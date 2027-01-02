@@ -1,5 +1,6 @@
 //! Range sub-export synthesis for `apply --pool --split` (#167).
 
+use crate::access::RunSessions;
 use crate::config::capability::EngineCapabilities as _;
 use crate::pipeline::keyset;
 use crate::pipeline::planning;
@@ -96,7 +97,7 @@ fn probes_null_keys(giant: &ExportConfig) -> bool {
 
 /// Probe the giant's key span and realize the split into `n` range sub-exports.
 pub fn probe_and_synthesize(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &Config,
     giant: &ExportConfig,
     config_dir: &Path,
@@ -117,8 +118,8 @@ pub fn probe_and_synthesize(
     let Some(key) = splittable_key(giant) else {
         return Ok(None);
     };
-    let plan = planning::build_plan_coded(engines, config, giant, config_dir, None)?;
-    let mut src = plan.connect(engines)?;
+    let plan = planning::build_plan_coded(sessions, config, giant, config_dir, None)?;
+    let mut src = plan.connect(sessions)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
         if src.as_mut().query_scalar(&probe)?.is_some() {
@@ -442,7 +443,7 @@ fn reserved_unit_name(clash: &str, giant: &str) -> anyhow::Error {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn realize(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     giant: &str,
     n: usize,
     broken: f64,
@@ -479,7 +480,7 @@ pub(crate) fn realize(
             Some(u)
         }
         None => {
-            let fresh = probe_and_synthesize(engines, config, &base, config_dir, n)?;
+            let fresh = probe_and_synthesize(sessions, config, &base, config_dir, n)?;
             if let Some(units) = &fresh {
                 forget_stale_unit_checkpoints(state, &config.source.state_key(), units, true)?;
             }
@@ -1671,7 +1672,7 @@ mod tests {
         let mut effective = vec![users, giant];
 
         let r = realize(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             "daily",
             4,
             100.0,
@@ -1709,7 +1710,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut effective = vec![sample_export("users")];
         let refused = realize(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             "daily",
             4,
             100.0,
@@ -1888,7 +1889,7 @@ mod tests {
             .unwrap();
             cfg.source.source_type = engine;
             let got = probe_and_synthesize(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::test_sessions(),
                 &cfg,
                 &cfg.exports[0],
                 dir.path(),

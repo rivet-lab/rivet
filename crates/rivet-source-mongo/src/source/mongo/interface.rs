@@ -13,7 +13,7 @@ use crate::source::cdc::{
     resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, RecordedKeyTypes, SourceLink,
+    CdcAnchor, CdcSlots, ColumnGrants, Dial, EngineInterface, RecordedKeyTypes, SourceLink,
     UnresolvedCapture,
 };
 use crate::source::mongo;
@@ -28,6 +28,17 @@ use crate::source::preflight::{ExportProbe, ProbedSource};
 /// The MongoDB engine, as the shared source code asks it.
 pub struct MongoEngine;
 
+impl Dial for MongoEngine {
+    fn dial(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>> {
+        Ok(Box::new(mongo::MongoSource::connect(url, tls, mongo)?))
+    }
+}
+
 impl EngineInterface for MongoEngine {
     fn source_type(&self) -> SourceType {
         SourceType::Mongo
@@ -39,15 +50,6 @@ impl EngineInterface for MongoEngine {
 
     fn init(&self) -> crate::source::init::InitEngine {
         init::answers()
-    }
-
-    fn connect(
-        &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
-        mongo: Option<&MongoConfig>,
-    ) -> Result<Box<dyn Source>> {
-        Ok(Box::new(mongo::MongoSource::connect(url, tls, mongo)?))
     }
 
     fn server_stats(

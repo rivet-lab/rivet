@@ -1,5 +1,6 @@
 //! What a run holds to be true of its columns as it opens, and who tells it: a question before the read, or the read itself.
 
+use crate::access::RunSessions;
 use std::cell::RefCell;
 
 use crate::config::IncrementalCursorMode;
@@ -13,7 +14,6 @@ use crate::pipeline::unit_driver::runner_of;
 use crate::pipeline::{BatchRunner, RunSummary, changed_columns, schema_drift};
 use crate::plan::type_probe::{ReadAs, described_mappings};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::source::engine_interface::Engines;
 use crate::source::{Described, ExportRequest};
 use crate::state::StateStore;
 use crate::types::TypeMapping;
@@ -23,7 +23,7 @@ use crate::types::TypeMapping;
 pub(crate) struct Judging<'a> {
     state: &'a StateStore,
     strict: bool,
-    engines: Engines,
+    sessions: &'a RunSessions,
 }
 
 /// Where a run has the types of its columns from.
@@ -60,11 +60,11 @@ pub(super) fn read_tells_types(plan: &ResolvedRunPlan) -> bool {
 
 impl<'a> TypesFrom<'a> {
     /// The read of `plan`, judged under `strict`.
-    pub(super) fn the_read(state: &'a StateStore, strict: bool, engines: Engines) -> Self {
+    pub(super) fn the_read(state: &'a StateStore, strict: bool, sessions: &'a RunSessions) -> Self {
         Self::Read(Judging {
             state,
             strict,
-            engines,
+            sessions,
         })
     }
 }
@@ -117,7 +117,7 @@ pub(super) fn judge_open_columns(
     plan: &ResolvedRunPlan,
     state: &StateStore,
     summary: &mut RunSummary,
-    (strict, engines): (bool, Engines),
+    (strict, sessions): (bool, &RunSessions),
     unresolved: Option<anyhow::Error>,
 ) -> Result<()> {
     warn_then_check_settle(plan, summary.open_mappings.as_deref())?;
@@ -126,7 +126,7 @@ pub(super) fn judge_open_columns(
         return Ok(());
     };
     let said = schema_drift::refuse_open_drift(state, plan, &open, summary)
-        .and_then(|()| changed_columns::settle(plan, state, engines, &open, summary));
+        .and_then(|()| changed_columns::settle(plan, state, sessions, &open, summary));
     summary.open_mappings = Some(open);
     said
 }
@@ -155,7 +155,7 @@ impl Judging<'_> {
             plan,
             self.state,
             summary,
-            (self.strict, self.engines),
+            (self.strict, self.sessions),
             unresolved,
         )
     }
@@ -226,7 +226,7 @@ mod tests {
         let asked = crate::sql::Statement::in_test("q");
         let request = ExportRequest::unwrapped(&asked, &plan.tuning, &plan.column_overrides);
         let TypesFrom::Read(judging) =
-            TypesFrom::the_read(&state, strict, crate::pipeline::TEST_ENGINES)
+            TypesFrom::the_read(&state, strict, crate::pipeline::test_sessions())
         else {
             unreachable!("the read tells them")
         };

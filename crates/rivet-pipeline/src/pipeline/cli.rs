@@ -1,5 +1,6 @@
 //! **Layer: Observability**
 
+use crate::access::RunSessions;
 use crate::config::Config;
 use crate::error::Result;
 use crate::error::codes;
@@ -465,12 +466,12 @@ fn acceptance(journal: &crate::journal::RunJournal) -> Option<&str> {
 
 /// `rivet state accept`: keep the stored progress of one export under the stream it reads now, and journal that the operator said so.
 pub fn accept_state(
-    assembly: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly<'_>,
     config_path: &str,
     export_name: &str,
     params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<()> {
-    let engines = assembly.engines;
+    let sessions = assembly.sessions;
     let config = Config::load_with_params(config_path, params)?;
     require_known_export(&config, config_path, export_name)?;
     let partitioned = match owner_of(&config, export_name) {
@@ -479,7 +480,7 @@ pub fn accept_state(
         _ => None,
     };
     if let Some(parent) = partitioned.filter(|e| e.mode != crate::config::ExportMode::Full) {
-        if move_partitions(engines, &config, &parent, export_name, config_path, params)? > 0 {
+        if move_partitions(sessions, &config, &parent, export_name, config_path, params)? > 0 {
             return Ok(());
         }
         crate::rivet_bail!(
@@ -496,11 +497,11 @@ pub fn accept_state(
     let source = source_to_accept_on(&config, export_name)?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
-    let plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
+    let plan = planning::build_plan_coded(sessions, &config, export, config_dir, params)?;
     let state = StateStore::open(config_path)?;
     let _held =
         chunked::claim_export_progress(&state, export_name, &source, "accept its edited query")?;
-    let bound = incarnation::bound_to_source(engines, &plan)?;
+    let bound = incarnation::bound_to_source(sessions, &plan)?;
     let key = bound.as_ref().unwrap_or(&plan).progress_key();
     if let Some(message) = renamed::accept_renamed(&config, &state, &key)? {
         return journal_acceptance(&state, export_name, message);
@@ -523,7 +524,7 @@ pub fn accept_state(
             None
         }
         crate::state::Accepted::Unchanged => {
-            let moved = accept_table_as_it_is(&state, &plan, &key, engines)?;
+            let moved = accept_table_as_it_is(&state, &plan, &key, sessions)?;
             if moved.is_none() {
                 println!(
                     "The stored progress of export '{export_name}' already belongs to what it reads now; nothing changed."
@@ -544,7 +545,7 @@ pub fn accept_state(
             if !recreated {
                 return Ok(());
             }
-            accept_table_as_it_is(&state, &plan, &key, engines)?
+            accept_table_as_it_is(&state, &plan, &key, sessions)?
         }
         crate::state::Accepted::Rekeyed { held, from } => Some(moved_onto(&held, &from, &source)),
     };
@@ -559,10 +560,10 @@ fn accept_table_as_it_is(
     state: &StateStore,
     plan: &crate::plan::ResolvedRunPlan,
     key: &crate::state::ProgressKey,
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
 ) -> Result<Option<String>> {
-    let columns = changed_columns::accept(plan, state, engines)?;
-    let newest = refilled::accept_the_newest_row(state, plan, key, engines)?;
+    let columns = changed_columns::accept(plan, state, sessions)?;
+    let newest = refilled::accept_the_newest_row(state, plan, key, sessions)?;
     Ok(columns
         .into_iter()
         .chain(newest)
@@ -586,7 +587,7 @@ fn source_to_accept_on(config: &Config, export_name: &str) -> Result<String> {
 
 /// Move onto the config's source the progress that the partitions of `parent` (or the one named `export_name`) hold on another spelling of it; how many were moved.
 fn move_partitions(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &Config,
     parent: &crate::config::ExportConfig,
     export_name: &str,
@@ -606,7 +607,7 @@ fn move_partitions(
         .filter_map(|name| partition_expand::child_named(parent, name));
     let mut moved = 0;
     for child in children {
-        let plan = planning::build_plan_coded(engines, config, &child, config_dir, params)?;
+        let plan = planning::build_plan_coded(sessions, config, &child, config_dir, params)?;
         let key = plan.progress_key();
         let Some(from) = state.progress().source_to_move_from(&key)? else {
             continue;
@@ -643,19 +644,19 @@ fn moved_onto(held: &str, from: &str, source: &str) -> String {
 
 /// Keep a CDC stream whose captured name now stands for another table; its log position is not touched.
 fn accept_captured_tables(
-    assembly: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly<'_>,
     config: &Config,
     export: &crate::config::ExportConfig,
     config_path: &str,
 ) -> Result<()> {
-    let engines = assembly.engines;
+    let sessions = assembly.sessions;
     let state = StateStore::open(config_path)?;
     let source = config.source.state_key();
     let what = "accept its replaced table or changed columns";
     let _held = chunked::claim_export_progress(&state, &export.name, &source, what)?;
     let (was, tables) =
-        cdc_tables::CapturedNumbers::read(engines, config, export, &state, None, &[])?;
-    let replaced = tables.accept(engines, &was, config, export, &state, config_path)?;
+        cdc_tables::CapturedNumbers::read(sessions, config, export, &state, None, &[])?;
+    let replaced = tables.accept(sessions, &was, config, export, &state, config_path)?;
     let added = crate::pipeline::cdc_added::accept(
         crate::pipeline::cdc_admission::Stream::alone(assembly, config, export, config_path),
         &state,
@@ -2301,8 +2302,8 @@ exports:
     fn accept_of_a_partitioned_export_or_its_child_is_refused_by_code() {
         let (_dir, config_path, state) = partition_setup(&["a__2026-01-01"]);
         for name in ["a", "a__2026-01-01"] {
-            let err =
-                accept_state(crate::pipeline::TEST_ASSEMBLY, &config_path, name, None).unwrap_err();
+            let err = accept_state(crate::pipeline::test_assembly(), &config_path, name, None)
+                .unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_STATE_ACCEPT_PARTITIONED"),
@@ -2337,16 +2338,17 @@ exports:
                     panic!("{name} is a partition");
                 };
                 let child = partition_expand::child_named(&parent, name).unwrap();
-                let engines = crate::pipeline::TEST_ENGINES;
-                let plan =
-                    planning::build_plan_coded(engines, &config, &child, dir.path(), None).unwrap();
+                let sessions = crate::pipeline::test_sessions();
+                let plan = planning::build_plan_coded(sessions, &config, &child, dir.path(), None)
+                    .unwrap();
                 let key = crate::state::ProgressKey {
                     source: LOOPBACK.into(),
                     ..plan.progress_key()
                 };
                 state.cursors().update_with_column(&key, "7").unwrap();
             }
-            let accept = || accept_state(crate::pipeline::TEST_ASSEMBLY, &config_path, asked, None);
+            let accept =
+                || accept_state(crate::pipeline::test_assembly(), &config_path, asked, None);
             let run = state
                 .leases()
                 .try_load_lease(&chunked::run_lease_key(NULL, LOOPBACK))
@@ -2405,7 +2407,7 @@ exports:
         let by = [("cursor".to_string(), "id".to_string())].into();
         let accept = || {
             accept_state(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config_path,
                 "changes",
                 Some(&by),
@@ -2475,7 +2477,7 @@ exports:
             let export = &config.exports[0];
             let params = by(column);
             crate::plan::build_plan(
-                crate::pipeline::TEST_ENGINES.of,
+                crate::pipeline::test_sessions(),
                 &config,
                 export,
                 dir.path(),
@@ -2516,12 +2518,17 @@ exports:
             assert_eq!(acceptances(&state), [], "{want}");
         };
         stopped(
-            accept_state(crate::pipeline::TEST_ASSEMBLY, &config_path, "orders", None),
+            accept_state(
+                crate::pipeline::test_assembly(),
+                &config_path,
+                "orders",
+                None,
+            ),
             "'${cursor}' in the config is unresolved",
         );
         stopped(
             accept_state(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config_path,
                 "ghost",
                 Some(&by("id")),
@@ -2529,7 +2536,7 @@ exports:
             "export 'ghost' is not defined",
         );
         accept_state(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &config_path,
             "changes",
             Some(&by("id")),
@@ -2546,7 +2553,7 @@ exports:
         );
         stopped(
             accept_state(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config_path,
                 "orders",
                 Some(&by("updated_at")),
@@ -2556,7 +2563,7 @@ exports:
         write_accept_config(&config_path, "url_env: RIVET_ACC_UNSET_URL", "spent = 0");
         stopped(
             accept_state(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config_path,
                 "orders",
                 Some(&by("id")),
@@ -2573,7 +2580,7 @@ exports:
             .expect("a live run's lease");
         for _cycle in 1..=2 {
             let refused = accept_state(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config_path,
                 "orders",
                 Some(&by("id")),
@@ -2588,7 +2595,7 @@ exports:
         drop(held);
 
         accept_state(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &config_path,
             "orders",
             Some(&by("id")),
@@ -2607,7 +2614,7 @@ exports:
              kept for `orders (from ? where spent = 0)` by `rivet state accept`"
         );
         let again = accept_state(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &config_path,
             "orders",
             Some(&by("id")),
@@ -2639,7 +2646,7 @@ exports:
         std::fs::write(&config_path, postgres).unwrap();
         let by_id = [("cursor".to_string(), "id".to_string())].into();
         let refused = accept_state(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &config_path,
             "orders",
             Some(&by_id),

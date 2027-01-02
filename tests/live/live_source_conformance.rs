@@ -40,7 +40,9 @@ impl Noted {
     /// The source of `kind` at `url`, nothing asked yet.
     fn connect(kind: SourceType, url: &str) -> Noted {
         Noted {
-            source: rivet::engines::connect(kind, url, None, None).expect("connect"),
+            source: rivet::engines::sessions()
+                .open_at(kind, url, None)
+                .expect("connect"),
             asked: RefCell::default(),
         }
     }

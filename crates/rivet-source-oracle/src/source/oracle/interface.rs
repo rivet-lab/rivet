@@ -13,8 +13,8 @@ use crate::source::cdc::{
     resumes_from, spill_dir_unless_off, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
-    UnresolvedCapture,
+    CdcAnchor, CdcSlots, ColumnGrants, Dial, EngineInterface, NoKeyTypes, RecordedKeyTypes,
+    SourceLink, UnresolvedCapture,
 };
 use crate::source::oracle;
 use crate::source::oracle::cdc;
@@ -27,6 +27,17 @@ use crate::source::preflight::{ExportProbe, ProbedSource};
 /// The Oracle engine, as the shared source code asks it.
 pub struct OracleEngine;
 
+impl Dial for OracleEngine {
+    fn dial(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        _mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>> {
+        Ok(Box::new(oracle::OracleSource::connect_with_tls(url, tls)?))
+    }
+}
+
 impl EngineInterface for OracleEngine {
     fn source_type(&self) -> SourceType {
         SourceType::Oracle
@@ -38,15 +49,6 @@ impl EngineInterface for OracleEngine {
 
     fn init(&self) -> crate::source::init::InitEngine {
         init::answers()
-    }
-
-    fn connect(
-        &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
-        _mongo: Option<&MongoConfig>,
-    ) -> Result<Box<dyn Source>> {
-        Ok(Box::new(oracle::OracleSource::connect_with_tls(url, tls)?))
     }
 
     fn server_stats(

@@ -59,14 +59,14 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
 
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let tally = attempt::RetryTally::default();
-    let idle_sources = chunked::IdleSources::new(meta.engines());
+    let idle_sources = chunked::IdleSources::new(meta.sessions());
     let fan = crate::pipeline::fan_in::FanIn::default();
     let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
     let (shared_destination, _frame_ext) = crate::pipeline::frame::RunnerFrame::open_shared(plan)?;
 
     let semaphore = resource::Semaphore::new(parallel.max(1));
-    let governor = crate::pipeline::governor::GovernorHarness::arm(meta.engines(), plan, parallel);
+    let governor = crate::pipeline::governor::GovernorHarness::arm(meta.sessions(), plan, parallel);
 
     std::thread::scope(|s| {
         governor.spawn_into(s, &semaphore, fan.finished(), parallel, &plan.export_name);
@@ -139,7 +139,7 @@ struct Worker<'a> {
     run: ChunkRun<'a>,
     dest: &'a dyn crate::destination::Destination,
     tally: &'a attempt::RetryTally,
-    idle_sources: &'a chunked::IdleSources,
+    idle_sources: &'a chunked::IdleSources<'a>,
     fan: &'a crate::pipeline::fan_in::FanIn,
     fingerprint: &'a std::sync::OnceLock<String>,
     streamed_rows: &'a std::sync::Arc<std::sync::atomic::AtomicI64>,

@@ -1,5 +1,6 @@
 //! The incremental cursor admission seam: which `cursor_column` the cursor can advance past without losing a row.
 
+use crate::access::RunSessions;
 use std::path::Path;
 
 use crate::answer::No;
@@ -10,7 +11,6 @@ use crate::plan::build;
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::source::Source;
 use crate::source::catalog::HoldsNull;
-use crate::source::engine_interface::EngineInterface;
 use crate::source::keyset_key::{CursorRefusal, Held, KeyShape, column_refusal, cursor_refusal};
 use crate::sql::Statement;
 use crate::sql::dialect::{SqlEngine, bytes_as_hex, unquoted};
@@ -41,14 +41,14 @@ pub enum Admission {
 /// Refuse the export when its primary cursor column can hold NULL or has a type the cursor cannot render.
 pub(crate) fn admit_incremental_cursor(
     probe: Option<&mut (dyn Source + '_)>,
-    engines: fn(SourceType) -> &'static dyn EngineInterface,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
     query: &Statement,
     column: &str,
 ) -> Result<()> {
     if let Admission::Unverified(warning) =
-        admission(probe, engines, config, export, query, column)?
+        admission(probe, sessions, config, export, query, column)?
     {
         log::warn!(target: "rivet::plan::cursor_admission", "{warning}");
     }
@@ -91,7 +91,7 @@ fn refuse_text_declared_temporal(
 /// The verdict on the primary cursor `column` of `query`.
 pub(crate) fn admission(
     probe: Option<&mut (dyn Source + '_)>,
-    engines: fn(SourceType) -> &'static dyn EngineInterface,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
     query: &Statement,
@@ -108,7 +108,7 @@ pub(crate) fn admission(
     let mut owned: Box<dyn Source>;
     let src: &mut dyn Source = match probe {
         Some(src) => src,
-        None => match build::connect_source(engines, &config.source) {
+        None => match build::connect_source(sessions, &config.source) {
             Ok(conn) => {
                 owned = conn;
                 owned.as_mut()
@@ -127,7 +127,7 @@ pub(crate) fn admission(
     let Some(mapping) = mappings.iter().find(|m| m.column_name == column) else {
         return Ok(Admission::Admitted);
     };
-    let types = engines(config.source.source_type).types();
+    let types = sessions.engine(config.source.source_type).types();
     let source = config.source.source_type;
     let fallback = export.cursor_fallback_column.as_deref();
     let keys: Vec<&str> = std::iter::once(column).chain(fallback).collect();
@@ -303,7 +303,7 @@ pub struct ExportAdmission {
 
 /// The verdict on the cursor of each incremental export in `exports`, over one source connection and the query `run` reads.
 pub fn admit_exports(
-    engines: fn(SourceType) -> &'static dyn EngineInterface,
+    sessions: &RunSessions,
     config: &Config,
     exports: &[ExportConfig],
     config_dir: &Path,
@@ -317,10 +317,15 @@ pub fn admit_exports(
         let verdict = match export.resolve_query_and_template(config_dir, None) {
             Err(e) => Ok(unverified(export, &column, &e)),
             Ok((query, _)) => {
-                match conn.get_or_insert_with(|| build::connect_source(engines, &config.source)) {
-                    Ok(src) => {
-                        admission(Some(src.as_mut()), engines, config, export, &query, &column)
-                    }
+                match conn.get_or_insert_with(|| build::connect_source(sessions, &config.source)) {
+                    Ok(src) => admission(
+                        Some(src.as_mut()),
+                        sessions,
+                        config,
+                        export,
+                        &query,
+                        &column,
+                    ),
                     Err(e) => Ok(unverified(export, &column, e)),
                 }
             }
@@ -344,12 +349,12 @@ fn unverified(export: &ExportConfig, column: &str, cause: &anyhow::Error) -> Adm
 
 #[cfg(test)]
 mod tests {
+    use crate::access::no_sessions;
     use crate::config::{Config, IncrementalCursorMode, SourceType};
     use crate::error::Result;
     use crate::plan::cursor_admission::{
         Admission, admission, admit_exports, admit_incremental_cursor, readmit_sealed_seek,
     };
-    use crate::plan::test_support::engines;
     use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
     use crate::source::keyset_key::{CursorRefusal, cursor_refusal, cursor_renders};
     use crate::types::RivetType;
@@ -415,7 +420,7 @@ mod tests {
             (mode == IncrementalCursorMode::Coalesce).then(|| "d".to_string());
         admission(
             Some(probe),
-            engines,
+            &no_sessions(),
             config,
             &export,
             &crate::sql::Statement::in_test("SELECT k FROM t"),
@@ -524,7 +529,7 @@ mod tests {
         let run = |probe: &mut ScriptedSource| {
             admit_incremental_cursor(
                 Some(probe),
-                engines,
+                &no_sessions(),
                 &config,
                 &export,
                 &crate::sql::Statement::in_test("SELECT k FROM t"),
@@ -585,7 +590,7 @@ mod tests {
     #[test]
     fn admit_exports_names_only_the_incremental_exports() {
         let config = exports_config(UNREACHABLE, &format!("{FULL_EXPORT}{INCREMENTAL_EXPORT}"));
-        let got = admit_exports(engines, &config, &config.exports, Path::new("."));
+        let got = admit_exports(&no_sessions(), &config, &config.exports, Path::new("."));
         let names: Vec<_> = got
             .iter()
             .map(|a| (a.export.as_str(), a.column.as_str()))
@@ -597,7 +602,7 @@ mod tests {
     #[test]
     fn admit_exports_leaves_an_unreachable_source_unverified() {
         let config = exports_config(UNREACHABLE, INCREMENTAL_EXPORT);
-        let got = admit_exports(engines, &config, &config.exports, Path::new("."));
+        let got = admit_exports(&no_sessions(), &config, &config.exports, Path::new("."));
         match &got[0].verdict {
             Ok(Admission::Unverified(w)) => assert!(
                 w.starts_with("export 'orders': cursor_column 'k' was not checked for NULLs or a renderable type: "),
@@ -613,7 +618,7 @@ mod tests {
         let export = "  - name: orders\n    query_file: absent/orders.sql\n    mode: incremental\n    cursor_column: k\n    format: parquet\n    destination: { type: local, path: ./out }\n";
         let config = exports_config(UNREACHABLE, export);
         let got = admit_exports(
-            engines,
+            &no_sessions(),
             &config,
             &config.exports,
             Path::new("/nonexistent-dir"),
@@ -675,7 +680,7 @@ mod tests {
             let query = "SELECT k, f FROM t";
             let got = admission(
                 Some(&mut probe),
-                engines,
+                &no_sessions(),
                 &config,
                 &export,
                 &crate::sql::Statement::in_test(query),
@@ -736,7 +741,7 @@ mod tests {
             let mut probe = stored_as(RivetType::Text);
             let err = admission(
                 Some(&mut probe),
-                engines,
+                &no_sessions(),
                 &config,
                 &export,
                 &crate::sql::Statement::in_test("q"),
@@ -756,7 +761,7 @@ mod tests {
         let mut plain = stored_as(RivetType::Text);
         let got = admission(
             Some(&mut plain),
-            engines,
+            &no_sessions(),
             &config,
             &export,
             &crate::sql::Statement::in_test("q"),
@@ -781,7 +786,7 @@ mod tests {
             let mut probe = stored_as(RivetType::Binary);
             let err = admission(
                 Some(&mut probe),
-                engines,
+                &no_sessions(),
                 &config,
                 &export,
                 &crate::sql::Statement::in_test("q"),
@@ -816,7 +821,7 @@ mod tests {
         );
         let err = admission(
             Some(&mut probe),
-            engines,
+            &no_sessions(),
             &config,
             &export,
             &crate::sql::Statement::in_test("q"),

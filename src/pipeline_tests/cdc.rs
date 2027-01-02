@@ -70,11 +70,10 @@ fn a_denial_any_server_raised_is_coded_on_every_source_type() {
                 unreadable: Vec::new(),
             };
             let moved = schema_resolver(
-                crate::engines::ENGINES,
+                &crate::engines::sessions(),
                 CaptureMeta::Lent(&mut src),
-                (crate::engines::ENGINES.of)(t),
-                &crate::secret::Secret::new(""),
-                None,
+                crate::engines::of(t),
+                (&crate::secret::Secret::new(""), None),
             )
             .and_then(|mut r| {
                 r.resolve(

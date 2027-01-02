@@ -1,5 +1,6 @@
 //! **`rivet plan`** — build and display a `PlanArtifact` without executing.
 
+use crate::access::RunSessions;
 use crate::pipeline::flow_item::FlowItem;
 use anyhow::OrCode as _;
 use std::collections::{BTreeMap, HashMap};
@@ -166,7 +167,7 @@ fn annotate(
 }
 
 pub fn run_plan_command(
-    assembly: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly<'_>,
     config_path: &str,
     export_name: Option<&str>,
     params: Option<&BTreeMap<String, String>>,
@@ -187,7 +188,7 @@ pub fn run_plan_command(
 
     let exports = plannable_exports(&config, export_name)?;
 
-    let engines = assembly.engines;
+    let sessions = assembly.sessions;
     refuse_what_run_refuses(assembly, &config, config_path, export_name, params)?;
 
     let state_path = config_dir.join(".rivet_state.db");
@@ -197,7 +198,7 @@ pub fn run_plan_command(
 
     for export in &exports {
         built.push(build_plan_artifact(
-            engines,
+            sessions,
             &config,
             export,
             config_path,
@@ -320,7 +321,7 @@ fn source_unreadable(export: &str, cause: anyhow::Error) -> anyhow::Error {
 
 /// Stop with the first refusal `rivet run` would raise for the selected exports.
 fn refuse_what_run_refuses(
-    assembly: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly<'_>,
     config: &Config,
     config_path: &str,
     export_name: Option<&str>,
@@ -381,7 +382,7 @@ fn admitted_warnings(plan: &crate::plan::ResolvedRunPlan) -> Result<Vec<String>>
 
 /// The plan's data and diagnostics when the preflight could not read the source.
 fn blind_plan_data(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &crate::plan::ResolvedRunPlan,
     state: &StateStore,
     e: &anyhow::Error,
@@ -392,7 +393,7 @@ fn blind_plan_data(
         plan.export_name,
         e
     );
-    let computed = compute_plan_data(engines, plan, None, false, state)?;
+    let computed = compute_plan_data(sessions, plan, None, false, state)?;
     let mut warnings = vec!["preflight diagnostics unavailable".into()];
     warnings.extend(validate_warnings);
     let plan_diagnostics = PlanDiagnostics {
@@ -429,7 +430,7 @@ fn run_history(
 
 #[allow(clippy::too_many_arguments)]
 fn build_plan_artifact(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &Config,
     export: &crate::config::ExportConfig,
     config_path: &str,
@@ -439,7 +440,7 @@ fn build_plan_artifact(
     date: Option<chrono::NaiveDate>,
     sealing: bool,
 ) -> Result<(PlanArtifact, PrioritizationInputs, ExportRecommendation)> {
-    let mut plan = planning::build_plan_coded(engines, config, export, config_dir, params)?;
+    let mut plan = planning::build_plan_coded(sessions, config, export, config_dir, params)?;
     if sealing && export.partition_by.is_some() {
         planning::refuse_to_seal(&plan)?;
     }
@@ -450,47 +451,48 @@ fn build_plan_artifact(
     let validate_warnings = admitted_warnings(&plan)?;
 
     let planned = crate::plan::build::export_as_planned(export, &plan.strategy);
-    let (computed, plan_diagnostics, hints) = match get_export_diagnostic(engines, config, &planned)
-    {
-        Ok(mut diag) => {
-            crate::plan::analysis::overlay_measured_rows(
-                &mut diag,
-                &planned,
-                config.source.source_type,
-                &config.source.state_key(),
-                state,
-            );
-            let mut warnings: Vec<String> =
-                diag.warnings.iter().map(|w| w.message.clone()).collect();
-            warnings.extend(validate_warnings);
-            if warnings.is_empty() {
-                warnings.extend(unexplained_verdict(
-                    diag.verdict,
-                    diag.suggestion.as_deref(),
-                ));
+    let (computed, plan_diagnostics, hints) =
+        match get_export_diagnostic(sessions, config, &planned) {
+            Ok(mut diag) => {
+                crate::plan::analysis::overlay_measured_rows(
+                    &mut diag,
+                    &planned,
+                    config.source.source_type,
+                    &config.source.state_key(),
+                    state,
+                );
+                let mut warnings: Vec<String> =
+                    diag.warnings.iter().map(|w| w.message.clone()).collect();
+                warnings.extend(validate_warnings);
+                if warnings.is_empty() {
+                    warnings.extend(unexplained_verdict(
+                        diag.verdict,
+                        diag.suggestion.as_deref(),
+                    ));
+                }
+                let strategy_rationale =
+                    crate::plan::explain_strategy(&diag, &plan.strategy, export);
+                let plan_diagnostics = PlanDiagnostics {
+                    verdict: diag.verdict.to_string(),
+                    warnings,
+                    strategy_rationale,
+                };
+                let row_is_measured = matches!(diag.row_source, Some(RowSource::Measured(_)));
+                let computed =
+                    compute_plan_data(sessions, &plan, diag.row_estimate, row_is_measured, state)?;
+                let hints = PrioritizationHints {
+                    incremental_uses_index: diag.uses_index,
+                    cursor_range_observed: diag.cursor_min.is_some() && diag.cursor_max.is_some(),
+                    sparse_range: diag.warnings.iter().any(|w| w.by == WarnedBy::SparseRange),
+                    verdict: Some(diag.verdict),
+                };
+                (computed, plan_diagnostics, hints)
             }
-            let strategy_rationale = crate::plan::explain_strategy(&diag, &plan.strategy, export);
-            let plan_diagnostics = PlanDiagnostics {
-                verdict: diag.verdict.to_string(),
-                warnings,
-                strategy_rationale,
-            };
-            let row_is_measured = matches!(diag.row_source, Some(RowSource::Measured(_)));
-            let computed =
-                compute_plan_data(engines, &plan, diag.row_estimate, row_is_measured, state)?;
-            let hints = PrioritizationHints {
-                incremental_uses_index: diag.uses_index,
-                cursor_range_observed: diag.cursor_min.is_some() && diag.cursor_max.is_some(),
-                sparse_range: diag.warnings.iter().any(|w| w.by == WarnedBy::SparseRange),
-                verdict: Some(diag.verdict),
-            };
-            (computed, plan_diagnostics, hints)
-        }
-        Err(e) if seeded!("plan-sealed-over-unreadable-source", false, true) => {
-            return Err(source_unreadable(&export.name, e));
-        }
-        Err(e) => blind_plan_data(engines, &plan, state, &e, validate_warnings)?,
-    };
+            Err(e) if seeded!("plan-sealed-over-unreadable-source", false, true) => {
+                return Err(source_unreadable(&export.name, e));
+            }
+            Err(e) => blind_plan_data(sessions, &plan, state, &e, validate_warnings)?,
+        };
 
     let fingerprint = plan_fingerprint(&plan.base_query, &plan.strategy);
 
@@ -557,7 +559,7 @@ fn chunked_key_span(first_lo: i64, last_hi: i64) -> i64 {
 
 /// Compute the `ComputedPlanData` portion of the artifact.
 fn compute_plan_data(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &crate::plan::ResolvedRunPlan,
     row_estimate: Option<i64>,
     row_is_measured: bool,
@@ -565,7 +567,7 @@ fn compute_plan_data(
 ) -> Result<ComputedPlanData> {
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => {
-            let mut src = plan.connect(engines)?;
+            let mut src = plan.connect(sessions)?;
             let chunk_ranges = chunk_windows(&mut *src, plan, cp)?;
             let chunk_count = chunk_ranges.len();
             let chunked_estimate = chunk_ranges
@@ -1184,7 +1186,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("state");
         let build = |i: usize, sealing: bool| {
             plan_cmd::build_plan_artifact(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::test_sessions(),
                 &cfg,
                 &cfg.exports[i],
                 "rivet.yaml",
@@ -1534,7 +1536,7 @@ mod tests {
     #[test]
     fn annotate_waves_refuses_to_be_scoped_to_one_export() {
         let err = plan_cmd::run_plan_command(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             "/nonexistent/rivet.yaml",
             Some("just_me"),
             None,
@@ -2141,7 +2143,7 @@ mod tests {
         };
         let refuse = |cfg: &crate::config::Config| {
             plan_cmd::refuse_what_run_refuses(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 cfg,
                 "rivet.yaml",
                 None,

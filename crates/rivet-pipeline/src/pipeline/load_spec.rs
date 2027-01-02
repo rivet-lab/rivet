@@ -1,3 +1,4 @@
+use crate::access::RunSessions;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -6,7 +7,6 @@ use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
 use crate::load::target::Warehouses;
 use crate::pipeline::summary::RunSummary;
-use crate::source::engine_interface::NothingKept;
 use crate::state::{LoadSpecColumn, StateStore};
 use crate::types::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
 
@@ -80,9 +80,9 @@ impl Recorded {
 /// Refuses, before anything is written, a run that delivers a time column at another unit than an earlier run recorded for a table that keeps it.
 pub(crate) fn refuse_recorded_unit(
     crate::pipeline::Assembly {
-        engines,
+        sessions,
         warehouses,
-    }: crate::pipeline::Assembly,
+    }: crate::pipeline::Assembly<'_>,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -109,13 +109,7 @@ pub(crate) fn refuse_recorded_unit(
         return Ok(());
     }
     let probed = crate::plan::type_probe::capture_load_units(
-        engines.of,
-        config,
-        export,
-        overrides,
-        config_dir,
-        params,
-        &NothingKept,
+        sessions, config, export, overrides, config_dir, params,
     )?;
     let changed: Vec<&Recorded> = recorded
         .iter()
@@ -356,7 +350,7 @@ pub(crate) fn declared_overrides(
 
 /// Record what `rivet load` plans from after a successful run of an export in a any run.
 pub(super) fn record_after_run(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -379,7 +373,7 @@ pub(super) fn record_after_run(
         ),
         None if config.load.is_none() => return,
         None => capture_and_record(
-            engines,
+            sessions,
             config,
             export,
             state,
@@ -457,7 +451,7 @@ fn record_from_run(
 }
 
 fn capture_and_record(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
@@ -467,13 +461,7 @@ fn capture_and_record(
 ) -> Result<()> {
     let overrides = declared_overrides(config, export)?;
     let units = crate::plan::type_probe::capture_load_units(
-        engines.of,
-        config,
-        export,
-        &overrides,
-        config_dir,
-        params,
-        &NothingKept,
+        sessions, config, export, &overrides, config_dir, params,
     )?;
     for unit in units {
         let key = read_key(
@@ -537,7 +525,7 @@ pub(crate) mod tests {
             )]);
             summary.open_primary_key = Some(vec![column.to_string()]);
             record_after_run(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::test_sessions(),
                 &config,
                 &config.exports[0],
                 &state,
@@ -586,7 +574,7 @@ pub(crate) mod tests {
             ]);
             summary.open_primary_key = Some(vec!["id".to_string()]);
             record_after_run(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::test_sessions(),
                 &config,
                 &config.exports[0],
                 &state,
@@ -628,7 +616,7 @@ pub(crate) mod tests {
                 RivetType::Int64,
             )]);
             record_after_run(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::test_sessions(),
                 &config,
                 unit,
                 &state,
@@ -656,7 +644,7 @@ pub(crate) mod tests {
         let (_, config, state) = kept_microseconds();
         for unit in crate::pipeline::split::synthesize(&config.exports[0], "id", &["5".into()]) {
             let err = refuse_recorded_unit(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config,
                 &unit,
                 &state,
@@ -723,7 +711,7 @@ pub(crate) mod tests {
             let config = Config::from_yaml(&yaml).unwrap();
             let summary = RunSummary::stub_for_testing("run-1", name);
             record_after_run(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::test_sessions(),
                 &config,
                 &config.exports[0],
                 &state,
@@ -784,7 +772,7 @@ pub(crate) mod tests {
         let state = state_recording(config, &[column]);
         let overrides = declared_overrides(config, export)?;
         refuse_recorded_unit(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             config,
             export,
             &state,
@@ -1029,7 +1017,7 @@ pub(crate) mod tests {
             let probe = || Ok(vec![delivered("at", now), delivered("dt", us)]);
             let why = crate::error::coded(crate::error::codes::CONFIG_FILE_UNREADABLE, "why");
             refuse_unchecked_unit(
-                crate::pipeline::TEST_ASSEMBLY.warehouses,
+                crate::pipeline::test_assembly().warehouses,
                 (&source, "orders"),
                 &state,
                 &overrides,

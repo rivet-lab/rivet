@@ -35,6 +35,7 @@ pub mod facade;
 mod notify;
 mod pipeline;
 
+pub(crate) use rivet_access::facade::access;
 pub(crate) use rivet_config::facade::{config, enrich, journal, quality, tuning};
 #[cfg(feature = "seeded")]
 pub(crate) use rivet_core::facade::seeded;

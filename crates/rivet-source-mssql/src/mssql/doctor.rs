@@ -6,7 +6,7 @@ use crate::config::{Config, ExportConfig, MongoConfig, TlsConfig};
 use crate::error::Result;
 use crate::mssql::InstanceState;
 use crate::mssql::cdc;
-use crate::source::engine_interface::EngineInterface;
+use crate::source::engine_interface::Dial;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, restore_or_recover};
 
 impl EngineDoctor for crate::mssql::MssqlEngine {
@@ -16,7 +16,7 @@ impl EngineDoctor for crate::mssql::MssqlEngine {
         tls: Option<&TlsConfig>,
         mongo: Option<&MongoConfig>,
     ) -> Result<()> {
-        self.connect(url, tls, mongo).map(drop)
+        self.dial(url, tls, mongo).map(drop)
     }
 
     fn harm_permission_note(&self) -> Option<HarmNote> {

@@ -460,6 +460,7 @@ pub(crate) fn init(
     yaml_destination: InitYamlDestination,
     mode_override: Option<&str>,
     tls: Option<&crate::config::TlsConfig>,
+    sessions: &crate::access::RunSessions,
     warehouses: crate::load::target::Warehouses,
 ) -> Result<()> {
     yaml_destination.validate()?;
@@ -482,6 +483,7 @@ pub(crate) fn init(
             scope,
             &yaml_destination,
             mode_override,
+            sessions,
             warehouses,
         )?,
         InitFormat::DiscoveryJson => {
@@ -524,7 +526,7 @@ pub(crate) fn init(
             refuse_cdc_names_taken(path, &text)?;
             write_config_output(path, &text)?;
             record_strategy_snapshots(path, &snapshots);
-            record_primary_keys(path, engine, source_url, tls, &snapshots);
+            record_primary_keys(sessions, path, engine, source_url, tls, &snapshots);
             let label_written = match format {
                 InitFormat::Yaml => "Config",
                 InitFormat::DiscoveryJson => "Discovery artifact",
@@ -838,6 +840,7 @@ fn init_yaml(
     scope: InitScope<'_>,
     dest: &InitYamlDestination,
     mode_override: Option<&str>,
+    sessions: &crate::access::RunSessions,
     warehouses: crate::load::target::Warehouses,
 ) -> Result<(yaml_scaffold::Scaffold, Vec<crate::state::StrategySnapshot>)> {
     let InitScope {
@@ -860,7 +863,7 @@ fn init_yaml(
             st,
             dest,
             mode_override,
-            |kind| crate::engines::connect(kind, source_url, tls, None),
+            |kind| sessions.open_at(kind, source_url, tls),
         );
         if let Some(guess) = guess {
             guess.mark(std::slice::from_mut(&mut info), warehouses);
@@ -883,7 +886,7 @@ fn init_yaml(
         return Err(no_tables_error(filter));
     }
     read_source_keys(&mut infos, st, dest, mode_override, |kind| {
-        crate::engines::connect(kind, source_url, tls, None)
+        sessions.open_at(kind, source_url, tls)
     });
     if let Some(guess) = guess {
         guess.mark(&mut infos, warehouses);
@@ -1161,6 +1164,7 @@ fn record_strategy_snapshots(config_path: &str, snapshots: &[crate::state::Strat
 
 /// Record each scaffolded export's source primary key in key order, so `rivet load` has one for a `query:` export, which `rivet run` cannot read a key from.
 fn record_primary_keys(
+    sessions: &crate::access::RunSessions,
     config_path: &str,
     engine: Option<crate::config::SourceType>,
     source_url: &str,
@@ -1184,7 +1188,7 @@ fn record_primary_keys(
             return;
         }
     };
-    let mut src = match crate::engines::connect(kind, source_url, tls, None) {
+    let mut src = match sessions.open_at(kind, source_url, tls) {
         Ok(s) => s,
         Err(e) => {
             log::warn!("init: source primary keys not recorded (source unreachable): {e:#}");
@@ -1508,7 +1512,7 @@ mod tests {
              from the URL (`source_type_of`), as everywhere else in init."
         );
         assert!(
-            body.contains("crate::engines::connect("),
+            body.contains("sessions.open_at("),
             "it should take the source by TYPE, not by a config it had to load"
         );
         assert!(

@@ -1,3 +1,4 @@
+use crate::access::RunSessions;
 use crate::config::{Config, DestinationType};
 use crate::destination::fault::{StoreFault, fault_of};
 pub(super) use crate::destination::trim_probe_error;
@@ -185,7 +186,12 @@ fn config_check(config_path: &str, json: bool, checks: &mut Vec<DoctorCheck>) ->
     }
 }
 
-pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Result<()> {
+pub fn doctor(
+    sessions: &RunSessions,
+    config_path: &str,
+    json: bool,
+    run_plan: RunPlanProbe<'_>,
+) -> Result<()> {
     if !json {
         println!("rivet doctor: verifying auth for config '{}'", config_path);
         println!();
@@ -242,7 +248,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
 
     let mut cursor_refusal = None;
     if source_ok && seeded!("doctor-skips-cursor-admission", false, true) {
-        cursor_refusal = cursor_checks(&config, config_dir, json, &mut checks)?;
+        cursor_refusal = cursor_checks(sessions, &config, config_dir, json, &mut checks)?;
         all_ok &= cursor_refusal.is_none();
     }
 
@@ -288,6 +294,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
 
 /// Check the cursor of every incremental export; the first refusal when one is refused.
 fn cursor_checks(
+    sessions: &RunSessions,
     config: &Config,
     config_dir: &std::path::Path,
     json: bool,
@@ -295,7 +302,7 @@ fn cursor_checks(
 ) -> Result<Option<anyhow::Error>> {
     let mut cursor_refusal: Option<anyhow::Error> = None;
     let declared = crate::config::declared_exports(config, None)?;
-    for a in admit_exports(crate::engines::of, config, &declared, config_dir) {
+    for a in admit_exports(sessions, config, &declared, config_dir) {
         let (ok, detail) = match &a.verdict {
             Ok(crate::plan::cursor_admission::Admission::Admitted) => (true, None),
             Ok(crate::plan::cursor_admission::Admission::Unverified(w)) => (true, Some(w.clone())),
@@ -852,9 +859,12 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_CLI_PREFLIGHT_FAILED", 1);
         let err = doctor_failure_error(Some(transient_probe("connection refused (os error 61)")));
         crate::error::assert_coded(&err, "RIVET_CLI_PREFLIGHT_UNVERIFIED", 2);
-        let err = doctor("/nonexistent/rivet-doctor-test.yaml", false, &|_, _| {
-            Ok(vec![])
-        })
+        let err = doctor(
+            &crate::engines::sessions(),
+            "/nonexistent/rivet-doctor-test.yaml",
+            false,
+            &|_, _| Ok(vec![]),
+        )
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_FILE_UNREADABLE", 1);
     }
@@ -908,8 +918,13 @@ exports:
         let config_path = config_dir.path().join("rivet.yaml");
         std::fs::write(&config_path, yaml).unwrap();
 
-        let err = doctor(config_path.to_str().unwrap(), false, &|_, _| Ok(vec![]))
-            .expect_err("an unresolvable source must fail doctor, not pass it");
+        let err = doctor(
+            &crate::engines::sessions(),
+            config_path.to_str().unwrap(),
+            false,
+            &|_, _| Ok(vec![]),
+        )
+        .expect_err("an unresolvable source must fail doctor, not pass it");
         crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
 
         let probe = crate::manifest::DOCTOR_PROBE_FILENAME;
@@ -1326,8 +1341,13 @@ exports:
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("rivet.yaml");
         std::fs::write(&cfg, "source: not-a-mapping\n").unwrap();
-        let err = doctor(cfg.to_str().unwrap(), false, &|_, _| Ok(vec![]))
-            .expect_err("doctor must return Err when the config fails to load");
+        let err = doctor(
+            &crate::engines::sessions(),
+            cfg.to_str().unwrap(),
+            false,
+            &|_, _| Ok(vec![]),
+        )
+        .expect_err("doctor must return Err when the config fails to load");
         let msg = err.to_string();
         assert!(
             msg.contains("doctor: config check failed") && msg.contains("see output above"),
@@ -1373,8 +1393,13 @@ exports:
         let config_path = dir.path().join("rivet.yaml");
         std::fs::write(&config_path, yaml).unwrap();
 
-        let err = doctor(config_path.to_str().unwrap(), true, &|_, _| Ok(vec![]))
-            .expect_err("a directory under a regular file cannot be written");
+        let err = doctor(
+            &crate::engines::sessions(),
+            config_path.to_str().unwrap(),
+            true,
+            &|_, _| Ok(vec![]),
+        )
+        .expect_err("a directory under a regular file cannot be written");
         crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
         let config = Config::load(config_path.to_str().unwrap()).expect("the config loads");
         let (mut checks, mut transient) = (Vec::new(), None);
@@ -1421,8 +1446,13 @@ exports:
             "fixture: a failed CDC health check with a detail: {cdc:?}"
         );
 
-        let err = doctor(config_path.to_str().unwrap(), true, &|_, _| Ok(vec![]))
-            .expect_err("the source URL is not set");
+        let err = doctor(
+            &crate::engines::sessions(),
+            config_path.to_str().unwrap(),
+            true,
+            &|_, _| Ok(vec![]),
+        )
+        .expect_err("the source URL is not set");
         crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
     }
 
@@ -1447,7 +1477,12 @@ exports:
         );
         let config_path = dir.path().join("rivet.yaml");
         std::fs::write(&config_path, yaml).unwrap();
-        let refused = doctor(config_path.to_str().unwrap(), true, &|_, _| Ok(vec![]));
+        let refused = doctor(
+            &crate::engines::sessions(),
+            config_path.to_str().unwrap(),
+            true,
+            &|_, _| Ok(vec![]),
+        );
         assert!(refused.is_err(), "nothing listens on 127.0.0.1:1");
     }
 }

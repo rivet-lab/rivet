@@ -569,7 +569,7 @@ fn look_ahead(
     mut each: impl FnMut(Ahead) -> Result<()>,
 ) -> Result<()> {
     let Stream {
-        engines,
+        sessions,
         config,
         export,
         ..
@@ -589,11 +589,11 @@ fn look_ahead(
     let grants = resolve_grants(stream)?;
     let declared = crate::config::effective_columns(export, &config.exports);
     let overrides = crate::plan::build::parse_column_overrides_pub(&declared, &export.name)?;
+    let open = sessions.engine(config.source.source_type);
     let url = config.source.resolve_url()?;
-    let open = (engines.of)(config.source.source_type);
-    let tls = config.source.tls.as_ref();
-    let meta = CaptureMeta::Open(open);
-    let mut resolver = crate::pipeline::cdc::schema_resolver(engines, meta, open, &url, tls)?;
+    let at = (&url, config.source.tls.as_ref());
+    let mut resolver =
+        crate::pipeline::cdc::schema_resolver(sessions, CaptureMeta::Open, open, at)?;
     let mut held = PendingBaselines::default();
     for (_, target) in (0..).zip(targets).filter(|(i, _)| !pending.contains(i)) {
         let readable = grants.as_ref().and_then(|g| g.get(&target.label));
@@ -788,7 +788,7 @@ mod tests {
         .unwrap();
         let state = StateStore::open_in_memory().unwrap();
         let stream = Stream::alone(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &config,
             &config.exports[0],
             "c.yaml",
@@ -861,7 +861,9 @@ mod tests {
             overrides,
             alters: &|| Ok(Vec::new()),
             types: types(),
-            warehouse: crate::pipeline::TEST_ASSEMBLY.warehouses.of_config(&config),
+            warehouse: crate::pipeline::test_assembly()
+                .warehouses
+                .of_config(&config),
             marks: None,
         };
         let settled = asked.settle(&mut catalog, &known(state, now), now).unwrap();
@@ -870,7 +872,9 @@ mod tests {
 
     /// The types of the test engine, which keeps a value only under the type it has.
     fn types() -> &'static dyn EngineTypes {
-        (crate::pipeline::TEST_ENGINES.of)(crate::config::SourceType::Mysql).types()
+        crate::pipeline::test_sessions()
+            .engine(crate::config::SourceType::Mysql)
+            .types()
     }
 
     fn streamed(columns: &[&str]) -> StateStore {
@@ -1012,7 +1016,9 @@ mod tests {
             overrides: &ColumnOverrides::new(),
             alters: &|| Ok(alters.to_vec()),
             types: types(),
-            warehouse: crate::pipeline::TEST_ASSEMBLY.warehouses.of_config(&config),
+            warehouse: crate::pipeline::test_assembly()
+                .warehouses
+                .of_config(&config),
             marks: None,
         };
         let mut catalog = ScriptedCatalog::default().marks(marks);

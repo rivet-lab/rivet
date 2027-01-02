@@ -32,6 +32,7 @@ pub mod facade;
 
 mod plan;
 
+pub(crate) use rivet_access::facade::access;
 pub(crate) use rivet_config::facade::config;
 pub(crate) use rivet_config::facade::tuning;
 pub(crate) use rivet_core::facade::answer;

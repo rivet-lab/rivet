@@ -216,12 +216,23 @@ pub enum ExtractionStrategy {
 }
 
 impl ResolvedRunPlan {
-    /// A new connection to the source of this plan, whose every question keeps the plan's limits.
+    /// A connection to the source of this plan that the run kept, or a new one; its every question keeps the plan's limits.
     pub fn connect(
         &self,
-        engines: crate::source::engine_interface::Engines,
+        sessions: &crate::access::RunSessions,
     ) -> crate::error::Result<Box<dyn crate::source::Source>> {
-        let mut src = engines.create_source(&self.source)?;
+        let mut src = sessions.open(&self.source)?;
+        src.limit_statements(self.tuning.question_limits())?;
+        Ok(src)
+    }
+
+    /// A new connection beside the ones the run keeps, for the reason `why`, within the plan's limits.
+    pub fn connect_another(
+        &self,
+        sessions: &crate::access::RunSessions,
+        why: crate::access::Another,
+    ) -> crate::error::Result<Box<dyn crate::source::Source>> {
+        let mut src = sessions.another(&self.source, why)?;
         src.limit_statements(self.tuning.question_limits())?;
         Ok(src)
     }

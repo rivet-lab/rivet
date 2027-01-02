@@ -261,6 +261,46 @@ fn batch_run_opens(engine: SqlEngine, lines: &[&str]) -> i64 {
     }
 }
 
+/// The most source connections three slow exports of `engine` hold at once, each in a process of its own, under `run` and under `apply`.
+fn held_by_exports_in_processes(engine: SqlEngine, slow: &str) -> [usize; 2] {
+    engine.alive();
+    let query = format!("SELECT 1 AS id, {slow} AS waited");
+    [false, true].map(|apply| {
+        let (rig, forward) = engine
+            .rig(&unique_name("child_conns"))
+            .query(&query)
+            .also_export("second", &query)
+            .also_export("third", &query)
+            .behind_a_forward();
+        let in_processes = ["--parallel-export-processes"];
+        let out = if apply {
+            rig.apply_env(&rig.config_path(), &in_processes, &[])
+        } else {
+            rig.run_args(&in_processes)
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        forward.most_at_once()
+    })
+}
+
+/// A run whose exports read in processes of their own holds no connection beside theirs.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parent_of_child_processes_holds_no_source_connection() {
+    let _stands = needs::<(Postgres, Mysql)>();
+    for (engine, slow) in [
+        (SqlEngine::Pg, "pg_sleep(1)::text"),
+        (SqlEngine::Mysql, "SLEEP(1)"),
+    ] {
+        let held = held_by_exports_in_processes(engine, slow);
+        assert!(held[0] <= 3 && held[1] <= 1, "{engine:?}: {held:?}");
+    }
+}
+
 #[test]
 #[ignore = "live+exclusive: requires postgres; counts server-wide sessions"]
 fn a_postgres_batch_run_opens_one_source_connection() {

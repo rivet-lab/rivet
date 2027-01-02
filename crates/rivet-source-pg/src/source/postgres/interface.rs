@@ -13,8 +13,8 @@ use crate::source::cdc::{
     with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SlotPosition,
-    SourceLink, UnresolvedCapture,
+    CdcAnchor, CdcSlots, ColumnGrants, Dial, EngineInterface, NoKeyTypes, RecordedKeyTypes,
+    SlotPosition, SourceLink, UnresolvedCapture,
 };
 use crate::source::postgres;
 use crate::source::postgres::cdc;
@@ -40,6 +40,19 @@ pub(super) fn slot_of<'a>(at: &CdcAnchor<'a>) -> pgoutput_stream::SlotRef<'a> {
     }
 }
 
+impl Dial for PostgresEngine {
+    fn dial(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        _mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>> {
+        Ok(Box::new(postgres::PostgresSource::connect_with_tls(
+            url, tls,
+        )?))
+    }
+}
+
 impl EngineInterface for PostgresEngine {
     fn source_type(&self) -> SourceType {
         SourceType::Postgres
@@ -51,17 +64,6 @@ impl EngineInterface for PostgresEngine {
 
     fn init(&self) -> crate::source::init::InitEngine {
         init::answers()
-    }
-
-    fn connect(
-        &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
-        _mongo: Option<&MongoConfig>,
-    ) -> Result<Box<dyn Source>> {
-        Ok(Box::new(postgres::PostgresSource::connect_with_tls(
-            url, tls,
-        )?))
     }
 
     fn server_stats(

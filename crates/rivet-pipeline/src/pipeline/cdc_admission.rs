@@ -1,5 +1,6 @@
 //! What a CDC stream is refused before its first write, asked in one order by `run`, `check`, `doctor` and `plan`.
 
+use crate::access::RunSessions;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::load::target::Warehouses;
@@ -16,15 +17,15 @@ use crate::pipeline::planning;
 use crate::pipeline::prefix_gate;
 use crate::source::cdc::PriorRun;
 use crate::source::engine_interface::{
-    CdcAnchor, EngineInterface, Engines, KeptConnections, NoKeyTypes, NothingKept,
-    RecordedKeyTypes, SlotPosition,
+    CdcAnchor, EngineInterface, KeptConnections, NoKeyTypes, NothingKept, RecordedKeyTypes,
+    SlotPosition,
 };
 use crate::state::{ProgressKey, StateStore};
 
 /// One CDC export and what its admission is asked against.
 #[derive(Clone, Copy)]
 pub struct Stream<'a> {
-    pub engines: Engines,
+    pub sessions: &'a RunSessions,
     pub warehouses: Warehouses,
     pub config: &'a Config,
     pub export: &'a ExportConfig,
@@ -36,13 +37,13 @@ pub struct Stream<'a> {
 impl<'a> Stream<'a> {
     /// The stream of `export`, asked about outside a run.
     pub fn alone(
-        assembly: crate::pipeline::Assembly,
+        assembly: crate::pipeline::Assembly<'a>,
         config: &'a Config,
         export: &'a ExportConfig,
         config_path: &'a str,
     ) -> Self {
         Self {
-            engines: assembly.engines,
+            sessions: assembly.sessions,
             warehouses: assembly.warehouses,
             config,
             export,
@@ -92,7 +93,7 @@ impl<'a> AdmittedStream<'a> {
         asker: Asker,
     ) -> Result<Self> {
         let Stream {
-            engines,
+            sessions,
             config,
             export,
             config_path,
@@ -106,7 +107,7 @@ impl<'a> AdmittedStream<'a> {
         }
         if baseline_first {
             let owed = admitted.owed()?;
-            refuse_mixed_id_types(engines, config, export, dir_of(config_path), &owed)?;
+            refuse_mixed_id_types(sessions, config, export, dir_of(config_path), &owed)?;
         }
         admitted.opens_at_once = asker != Asker::Rehearsal && !baseline_first;
         if !admitted.opens_at_once {
@@ -115,7 +116,7 @@ impl<'a> AdmittedStream<'a> {
         if let Some(state) = state {
             let captured =
                 refuse_lost_file_anchor(config, export, state, config_path).and_then(|()| {
-                    refuse_replaced_tables(engines, config, export, state, config_path, src, &legs)
+                    refuse_replaced_tables(sessions, config, export, state, config_path, src, &legs)
                 });
             admitted.captured = Some(captured.map_err(|e| admitted.first_refusal(Some(state), e))?);
         }
@@ -200,7 +201,7 @@ impl<'a> AdmittedStream<'a> {
     /// Refuse a `columns:` key no captured table has, as the run refuses it once it has read them all; a table whose columns cannot be read is left to the step that reads it.
     fn refuse_override_of_no_column(&self) -> Result<()> {
         let Stream {
-            engines,
+            sessions,
             config,
             export,
             ..
@@ -210,11 +211,11 @@ impl<'a> AdmittedStream<'a> {
             return Ok(());
         }
         let (tables, multi) = cdc_tables(export)?;
+        let open = sessions.engine(config.source.source_type);
         let url = config.source.resolve_url()?;
-        let open = (engines.of)(config.source.source_type);
-        let meta = crate::pipeline::cdc::CaptureMeta::Open(open);
-        let tls = config.source.tls.as_ref();
-        let mut resolver = crate::pipeline::cdc::schema_resolver(engines, meta, open, &url, tls)?;
+        let at = (&url, config.source.tls.as_ref());
+        let meta = crate::pipeline::cdc::CaptureMeta::Open;
+        let mut resolver = crate::pipeline::cdc::schema_resolver(sessions, meta, open, at)?;
         let mut read = Vec::with_capacity(tables.len());
         for target in snapshot_targets(self.stream, &tables, multi)? {
             let readable = self.grants.as_ref().and_then(|g| g.get(&target.label));
@@ -298,13 +299,15 @@ impl<'a> AdmittedStream<'a> {
     /// The tables among the [`Self::owed`] whose change keys the engine guards.
     fn keys_owed(&self) -> Result<Vec<String>> {
         let Stream {
-            engines,
+            sessions,
             config,
             export,
             ..
         } = self.stream;
         let mut owed = self.owed()?;
-        let keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
+        let keyed = sessions
+            .engine(config.source.source_type)
+            .cdc_keyed_tables(config, export);
         owed.retain(|table| keyed.contains(table));
         Ok(owed)
     }
@@ -312,13 +315,13 @@ impl<'a> AdmittedStream<'a> {
     /// The key types this stream's checkpoint records, to be asked of the source for the `keyed` tables.
     fn recorded_key_types(&self, keyed: &[String]) -> Result<Box<dyn RecordedKeyTypes>> {
         let Stream {
-            engines,
+            sessions,
             config,
             export,
             config_path,
             ..
         } = self.stream;
-        recorded_key_types(engines, config, export, dir_of(config_path), keyed)
+        recorded_key_types(sessions, config, export, dir_of(config_path), keyed)
     }
 
     /// The target of the captured table at place `i`, which owes a baseline.
@@ -366,13 +369,13 @@ impl<'a> AdmittedStream<'a> {
         what: impl FnOnce(&dyn EngineInterface, &CdcAnchor<'_>) -> Result<T>,
     ) -> Result<T> {
         let Stream {
-            engines,
+            sessions,
             config,
             export,
             ..
         } = self.stream;
         let position = state.and_then(|state| {
-            StatePosition::of(engines, config, export, state, self.takes_every_baseline())
+            StatePosition::of(sessions, config, export, state, self.takes_every_baseline())
         });
         let position = position.as_ref().map(|p| -> &dyn SlotPosition { p });
         at_the_anchor(self.stream, self.prior, position, what)
@@ -381,12 +384,13 @@ impl<'a> AdmittedStream<'a> {
     /// Whether no row this stream read before is left anywhere: no checkpoint, no baseline taken or to be resumed, no file at the destination.
     fn starts_over(&self, state: &StateStore) -> Result<bool> {
         let Stream {
-            engines,
+            sessions,
             config,
             export,
             ..
         } = self.stream;
-        let keeps_a_slot = (engines.of)(config.source.source_type)
+        let keeps_a_slot = sessions
+            .engine(config.source.source_type)
             .cdc_slots()
             .is_some();
         if !keeps_a_slot || self.prior.checkpoint || !self.takes_every_baseline() {
@@ -613,11 +617,11 @@ fn mark_an_unmarked_baseline(
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
-    use crate::pipeline::TEST_ENGINES as ENGINES;
     use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Baselines, Stream};
     use crate::pipeline::cdc_job::SnapshotTarget;
     use crate::pipeline::cdc_position::StatePosition;
     use crate::pipeline::connecting_engine::Connecting;
+    use crate::pipeline::test_sessions;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::source::cdc::{Position, PriorRun};
     use crate::source::engine_interface::{Engines, SlotPosition};
@@ -643,7 +647,7 @@ mod tests {
         let path = dir.path().join("rivet.yaml").display().to_string();
         let admitted = AdmittedStream {
             stream: Stream::alone(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config,
                 &config.exports[0],
                 &path,
@@ -698,11 +702,11 @@ mod tests {
         .unwrap();
         let export = &config.exports[0];
         let state = StateStore::open_in_memory().unwrap();
-        let kept = StatePosition::of(ENGINES, &config, export, &state, false).unwrap();
+        let kept = StatePosition::of(test_sessions(), &config, export, &state, false).unwrap();
         kept.record(&Position::of_text("0/10")).unwrap();
         let path = dir.path().join("rivet.yaml").display().to_string();
         let admitted = AdmittedStream {
-            stream: Stream::alone(crate::pipeline::TEST_ASSEMBLY, &config, export, &path),
+            stream: Stream::alone(crate::pipeline::test_assembly(), &config, export, &path),
             baselines: Baselines::default(),
             pending: Vec::new(),
             prior: PriorRun {
@@ -757,7 +761,7 @@ mod tests {
         std::fs::write(dir.path().join("cp.json"), "{\"a\": 2}").unwrap();
         let path = dir.path().join("rivet.yaml").display().to_string();
         let stream = Stream::alone(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &config,
             &config.exports[0],
             &path,
@@ -824,12 +828,14 @@ mod tests {
         std::fs::write(&path, yaml).unwrap();
         let path = path.display().to_string();
         let config = Config::load(&path).unwrap();
+        let engines = Engines {
+            of: |_| &TABLES,
+            all: || &[&TABLES],
+        };
+        let sessions = crate::access::RunSessions::of_command(engines, |_| &TABLES);
         let assembly = crate::pipeline::Assembly {
-            engines: Engines {
-                of: |_| &TABLES,
-                all: || &[&TABLES],
-            },
-            ..crate::pipeline::TEST_ASSEMBLY
+            sessions: &sessions,
+            ..crate::pipeline::test_assembly()
         };
         let stream = Stream::alone(assembly, &config, &config.exports[0], &path);
         let admitted = AdmittedStream::of(stream, None, None, asker);

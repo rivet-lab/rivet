@@ -618,16 +618,6 @@ pub fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
     (!cols.is_empty()).then_some(cols)
 }
 
-/// A reader of the source `config` names, its URL resolved, connected through `engine`.
-pub(crate) fn create_source(
-    engine: &dyn engine_interface::EngineInterface,
-    config: &SourceConfig,
-) -> Result<Box<dyn Source>> {
-    let url = config.resolve_url()?;
-    warn_if_tls_disabled(config);
-    engine.connect(url.expose(), config.tls.as_ref(), config.mongo.as_ref())
-}
-
 /// The marker a [`FirstBatchProbe`] ends the export with once a batch has been built.
 #[derive(Debug)]
 struct ProbeDone;

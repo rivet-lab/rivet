@@ -127,7 +127,7 @@ fn validate_today_misses_yesterdays_prefix() {
     let out = dir.path().join("validate_today.json");
 
     run_validate_command(
-        rivet::targets::ASSEMBLY,
+        rivet::targets::assembly(&rivet::engines::sessions()),
         cfg.to_str().unwrap(),
         Some("orders"),
         ValidateOutputFormat::Json(Some(out.to_string_lossy().into_owned())),
@@ -165,7 +165,7 @@ fn validate_with_date_finds_yesterdays_manifest() {
     let out = dir.path().join("validate_yesterday.json");
 
     run_validate_command(
-        rivet::targets::ASSEMBLY,
+        rivet::targets::assembly(&rivet::engines::sessions()),
         cfg.to_str().unwrap(),
         Some("orders"),
         ValidateOutputFormat::Json(Some(out.to_string_lossy().into_owned())),
@@ -201,7 +201,7 @@ fn validate_with_prefix_override_bypasses_placeholder_resolution() {
     let out = dir.path().join("validate_prefix.json");
 
     run_validate_command(
-        rivet::targets::ASSEMBLY,
+        rivet::targets::assembly(&rivet::engines::sessions()),
         cfg.to_str().unwrap(),
         Some("orders"),
         ValidateOutputFormat::Json(Some(out.to_string_lossy().into_owned())),
@@ -237,7 +237,7 @@ fn validate_prefix_requires_single_export() {
     std::fs::write(&cfg, yaml).unwrap();
 
     let err = run_validate_command(
-        rivet::targets::ASSEMBLY,
+        rivet::targets::assembly(&rivet::engines::sessions()),
         cfg.to_str().unwrap(),
         None,
         ValidateOutputFormat::Json(None),

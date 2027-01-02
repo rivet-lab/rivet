@@ -1,16 +1,17 @@
 //! `rivet state move-slot`: a CDC export's server-side slot moved to the plugin a new slot gets.
 
+use crate::access::RunSessions;
 use crate::config::{Config, ExportMode};
 use crate::error::Result;
 use crate::pipeline::cdc_job;
 use crate::pipeline::cdc_release;
 use crate::pipeline::chunked;
 use crate::pipeline::cli;
-use crate::source::engine_interface::{Engines, SlotMove};
+use crate::source::engine_interface::SlotMove;
 use crate::state::StateStore;
 
 /// Move the slot of `export_name` under its run lease and print what became of it.
-pub fn move_slot(engines: Engines, config_path: &str, export_name: &str) -> Result<()> {
+pub fn move_slot(sessions: &RunSessions, config_path: &str, export_name: &str) -> Result<()> {
     let config = Config::load_with_params(config_path, None)?;
     cli::require_known_export(&config, config_path, export_name)?;
     let state = StateStore::open(config_path)?;
@@ -24,7 +25,7 @@ pub fn move_slot(engines: Engines, config_path: &str, export_name: &str) -> Resu
     let cdc = export.cdc.clone().unwrap_or_default();
     let slot = crate::config::cdc_slot(export);
     let (tables, _) = cdc_job::cdc_tables(export)?;
-    let slots = cdc_release::EngineSlots::of(engines, &config)?;
+    let slots = cdc_release::EngineSlots::of(sessions, &config)?;
     let source = config.source.state_key();
     let _lease = chunked::claim_export_progress(&state, export_name, &source, "move its slot")?;
     let moved = match &slots {
@@ -85,7 +86,7 @@ mod tests {
         )
         .unwrap();
         let err = move_slot(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             path.to_str().unwrap(),
             "orders",
         )

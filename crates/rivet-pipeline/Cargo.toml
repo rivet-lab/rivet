@@ -26,6 +26,7 @@ log = "0.4"
 md-5 = "0.11"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 rand = "0.10"
+rivet-access = { workspace = true }
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }
@@ -44,6 +45,7 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 tempfile = "3"
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 proptest = "1"
+rivet-access = { workspace = true, features = ["testkit"] }
 rivet-config = { workspace = true, features = ["testkit"] }
 rivet-core = { workspace = true, features = ["testkit"] }
 rivet-env = { workspace = true, features = ["testkit"] }
@@ -56,8 +58,8 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 serde_yaml_ng = "0.10"
 
 [features]
-seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-state/seeded"]
-testkit = ["dep:tempfile", "rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit", "rivet-delivery/testkit", "rivet-load/testkit", "rivet-plan/testkit", "rivet-source/testkit", "rivet-state/testkit"]
+seeded = ["rivet-access/seeded", "rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-state/seeded"]
+testkit = ["dep:tempfile", "rivet-access/testkit", "rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit", "rivet-delivery/testkit", "rivet-load/testkit", "rivet-plan/testkit", "rivet-source/testkit", "rivet-state/testkit"]
 
 [lints]
 workspace = true

@@ -49,7 +49,7 @@ source, use the config-driven `rivet run` path with a `source.tls:` block (see
 
 The engine is chosen from the URL scheme (`mysql://` / `postgresql://` /
 `sqlserver://` / `mongodb://`) by `create_change_stream`, the CDC sibling of the batch
-`create_source`. With `--output`, each part goes through the same commit
+`RunSessions::open`. With `--output`, each part goes through the same commit
 path the batch export uses (ADR-0004) and a `manifest.json` + `_SUCCESS` is
 written at clean end — but the CLI's `--output` is a **local directory only**
 (it is wired to the local destination; a `gs://…`/`s3://…` string would be

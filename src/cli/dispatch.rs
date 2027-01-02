@@ -11,10 +11,10 @@ use crate::cli::params::{parse_params, resolve_init_source};
 use crate::cli::roles;
 use crate::cli::validate::validate_cli;
 use crate::config::Config;
-use crate::engines::ENGINES;
+use crate::engines::sessions;
 use crate::error::Result;
 use crate::state::StateStore;
-use crate::targets::{ASSEMBLY, WAREHOUSES};
+use crate::targets::{WAREHOUSES, assembly};
 use crate::{init, load, pipeline, preflight};
 
 /// Does a `rivet cdc` run stop at the OPEN-TIME snapshot, or tail forever?
@@ -65,6 +65,7 @@ fn load_report(json: bool, summary_output: Option<String>) -> load::result::Repo
 
 /// What `run` would plan for each batch export and the stream of each CDC export of `config`, as the verdicts `doctor` reports.
 fn doctor_run_plan(
+    sessions: &crate::access::RunSessions,
     config: &crate::config::Config,
     config_path: &str,
 ) -> Result<Vec<(String, Result<()>)>> {
@@ -72,7 +73,7 @@ fn doctor_run_plan(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
     let mut verdicts: Vec<(String, Result<()>)> = crate::pipeline::planning::plan_run(
-        ASSEMBLY,
+        assembly(sessions),
         config,
         config_path,
         None,
@@ -87,12 +88,7 @@ fn doctor_run_plan(
         config,
         |export, overrides| {
             crate::preflight::type_report::refuse_override_wire_mismatch(
-                config,
-                export,
-                overrides,
-                dir,
-                None,
-                &crate::source::engine_interface::NothingKept,
+                config, export, overrides, dir, None, sessions,
             )
         },
     ));
@@ -117,7 +113,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             json,
             target,
         } => dispatch_check(config, export, params, type_report, strict, json, target),
-        Commands::Doctor { config, json } => preflight::doctor(&config, json, &doctor_run_plan),
+        Commands::Doctor { config, json } => dispatch_doctor(&config, json),
         Commands::Cdc(args) => dispatch_cdc(args),
         Commands::Load {
             config,
@@ -165,7 +161,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             json,
         } => pipeline::run_apply_command(
             &plan_file,
-            pipeline::RunOptions::apply(ASSEMBLY, force, resume),
+            pipeline::RunOptions::apply(assembly(&sessions()), force, resume),
             parallel_export_processes,
             pool,
             split,
@@ -262,6 +258,12 @@ fn cdc_file_format(name: &str) -> Result<crate::config::FormatType> {
     }
 }
 
+fn dispatch_doctor(config: &str, json: bool) -> Result<()> {
+    let sessions = sessions();
+    let plan = |c: &Config, path: &str| doctor_run_plan(&sessions, c, path);
+    preflight::doctor(&sessions, config, json, &plan)
+}
+
 fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     let rollover = seeded!(
         "cdc-rollover-flag-unrouted",
@@ -326,7 +328,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     let __cdc_read_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     crate::pipeline::cdc::run_capture(
-        ENGINES,
+        &sessions(),
         crate::pipeline::cdc::CdcCapture {
             export_name: a.table.join("+"),
             cdc_cfg,
@@ -352,7 +354,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             schema_gate: None,
             refused_open: None,
             policy: crate::types::policy::TypePolicy::warn_only(),
-            meta: crate::pipeline::cdc::CaptureMeta::Open(crate::engines::of(source_type)),
+            meta: crate::pipeline::cdc::CaptureMeta::Open,
             hold: crate::pipeline::cdc::Hold::FREE,
         },
         &__cdc_read_bytes,
@@ -381,7 +383,8 @@ fn dispatch_run(args: crate::cli::args::RunArgs) -> Result<()> {
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
     let summary_output_path = summary_output.as_ref().map(std::path::PathBuf::from);
-    let mut asked = pipeline::RunOptions::apply(ASSEMBLY, force, resume);
+    let sessions = sessions();
+    let mut asked = pipeline::RunOptions::apply(assembly(&sessions), force, resume);
     asked.validate = validate;
     asked.reconcile = reconcile;
     asked.params = p.as_ref();
@@ -410,7 +413,7 @@ fn dispatch_check(
     if let Some(name) = export.as_deref() {
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
-    let sessions = crate::pipeline::sessions::RunSessions::of_questions(ASSEMBLY);
+    let sessions = crate::engines::sessions().for_questions();
     let plans = batch_plans(&sessions, &config, export.as_deref(), p.as_ref(), strict)?;
     let checked = preflight::check(
         &config,
@@ -514,7 +517,7 @@ type BatchPlan = (String, Result<crate::pipeline::planning::AdmittedExport>);
 
 /// Every selected batch export planned by the function `run` executes, `--strict` as given.
 fn batch_plans(
-    sessions: &crate::pipeline::sessions::RunSessions,
+    sessions: &crate::access::RunSessions,
     config_path: &str,
     export_name: Option<&str>,
     params: Option<&std::collections::BTreeMap<String, String>>,
@@ -522,7 +525,7 @@ fn batch_plans(
 ) -> Result<Vec<BatchPlan>> {
     let config = Config::load_with_params(config_path, params)?;
     crate::pipeline::planning::plan_run_over(
-        sessions,
+        crate::targets::assembly(sessions),
         &config,
         config_path,
         export_name,
@@ -772,6 +775,7 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
         yaml_dest,
         a.mode.as_deref(),
         tls_config.as_ref(),
+        &sessions(),
         crate::targets::WAREHOUSES,
     )
     .map_err(|e| {
@@ -837,7 +841,7 @@ fn dispatch_plan(args: crate::cli::args::PlanArgs) -> Result<()> {
         PlanFormat::Json => pipeline::PlanOutputFormat::Json(output),
     };
     pipeline::run_plan_command(
-        ASSEMBLY,
+        assembly(&sessions()),
         &config,
         export.as_deref(),
         p.as_ref(),
@@ -882,7 +886,13 @@ fn dispatch_validate(args: crate::cli::args::ValidateArgs) -> Result<()> {
         prefix_override: prefix,
         depth,
     };
-    pipeline::run_validate_command(ASSEMBLY, &config, export.as_deref(), fmt, target)
+    pipeline::run_validate_command(
+        assembly(&sessions()),
+        &config,
+        export.as_deref(),
+        fmt,
+        target,
+    )
 }
 
 fn dispatch_reconcile(
@@ -902,7 +912,7 @@ fn dispatch_reconcile(
         ReconcileFormat::Pretty => pipeline::ReconcileOutputFormat::Pretty,
         ReconcileFormat::Json => pipeline::ReconcileOutputFormat::Json(output),
     };
-    pipeline::run_reconcile_command(ENGINES, &config, &export, p.as_ref(), fmt)
+    pipeline::run_reconcile_command(&sessions(), &config, &export, p.as_ref(), fmt)
 }
 
 fn dispatch_repair(args: crate::cli::args::RepairArgs) -> Result<()> {
@@ -929,7 +939,15 @@ fn dispatch_repair(args: crate::cli::args::RepairArgs) -> Result<()> {
         ReconcileFormat::Pretty => pipeline::RepairOutputFormat::Pretty,
         ReconcileFormat::Json => pipeline::RepairOutputFormat::Json(output),
     };
-    pipeline::run_repair_command(ASSEMBLY, &config, &export, p.as_ref(), source, execute, fmt)
+    pipeline::run_repair_command(
+        assembly(&sessions()),
+        &config,
+        &export,
+        p.as_ref(),
+        source,
+        execute,
+        fmt,
+    )
 }
 
 fn dispatch_state(action: StateAction) -> Result<()> {
@@ -943,9 +961,11 @@ fn dispatch_state(action: StateAction) -> Result<()> {
         } => {
             let p = parse_params(&params)?;
             let p = if p.is_empty() { None } else { Some(p) };
-            pipeline::accept_state(ASSEMBLY, &config, &export, p.as_ref())
+            pipeline::accept_state(assembly(&sessions()), &config, &export, p.as_ref())
         }
-        StateAction::MoveSlot { config, export } => pipeline::move_slot(ENGINES, &config, &export),
+        StateAction::MoveSlot { config, export } => {
+            pipeline::move_slot(&sessions(), &config, &export)
+        }
         StateAction::MoveTarget { config, from, to } => {
             for line in crate::load::move_target::move_target(WAREHOUSES, &config, &from, &to)? {
                 println!("{line}");
@@ -1345,7 +1365,7 @@ mod check_plan_compatibility_tests {
         )
         .unwrap();
         let plans = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
+            &crate::engines::sessions().for_questions(),
             cfg.to_str().unwrap(),
             None,
             None,
@@ -1464,7 +1484,7 @@ mod subcommand_error_tests {
         .unwrap();
         let path = cfg.to_str().unwrap();
         let plans = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
+            &crate::engines::sessions().for_questions(),
             path,
             None,
             None,
@@ -1486,7 +1506,7 @@ mod subcommand_error_tests {
         let refused = dispatch::report_plan_compatibility(plans, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let one = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
+            &crate::engines::sessions().for_questions(),
             path,
             Some("whole"),
             None,
@@ -1514,7 +1534,7 @@ mod subcommand_error_tests {
         .unwrap();
         let built = |name: &str| {
             let plans = dispatch::batch_plans(
-                &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
+                &crate::engines::sessions().for_questions(),
                 cfg.to_str().unwrap(),
                 Some(name),
                 None,
@@ -1557,7 +1577,7 @@ mod subcommand_error_tests {
             plans.iter().map(|(n, _)| n.clone()).collect()
         };
         let whole = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
+            &crate::engines::sessions().for_questions(),
             path,
             None,
             None,
@@ -1568,7 +1588,7 @@ mod subcommand_error_tests {
         let refused = dispatch::report_plan_compatibility(whole, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let named = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
+            &crate::engines::sessions().for_questions(),
             path,
             Some("base"),
             None,
@@ -1601,7 +1621,7 @@ mod subcommand_error_tests {
         };
         let pending = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "a.yaml");
         let plans = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
+            &crate::engines::sessions().for_questions(),
             &pending,
             None,
             None,
@@ -1611,7 +1631,7 @@ mod subcommand_error_tests {
         assert_eq!(names(&plans), ["s"]);
         let config = crate::config::Config::load_with_params(&pending, None).unwrap();
         let none = crate::pipeline::planning::plan_run(
-            crate::targets::ASSEMBLY,
+            crate::targets::assembly(&crate::engines::sessions()),
             &config,
             &pending,
             None,
@@ -1623,7 +1643,7 @@ mod subcommand_error_tests {
         assert!(none.is_empty());
         let stream_only = write("{ slot: s, checkpoint: ./c.ckpt }", "b.yaml");
         let asked = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
+            &crate::engines::sessions().for_questions(),
             &stream_only,
             None,
             None,
@@ -1635,7 +1655,7 @@ mod subcommand_error_tests {
         std::fs::write(dir.path().join("out/snapshot/_SUCCESS"), b"{}").unwrap();
         let done = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "c.yaml");
         let asked = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
+            &crate::engines::sessions().for_questions(),
             &done,
             None,
             None,
@@ -1870,7 +1890,8 @@ mod doctor_run_plan_tests {
              \x20   destination: {{ type: local, path: {out:?} }}\n"
         ))
         .unwrap();
-        let verdicts = dispatch::doctor_run_plan(&config, "rivet.yaml").unwrap();
+        let verdicts =
+            dispatch::doctor_run_plan(&crate::engines::sessions(), &config, "rivet.yaml").unwrap();
         let seen: Vec<_> = verdicts
             .iter()
             .map(|(n, v)| (n.as_str(), v.is_ok()))

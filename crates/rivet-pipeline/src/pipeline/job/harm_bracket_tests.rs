@@ -1,5 +1,6 @@
 //! The run-window bracket over an engine whose temp-file counter grows.
 
+use crate::access::RunSessions;
 use crate::pipeline::connecting_engine::Connecting;
 use crate::pipeline::run::{HarmWindow, RunHarmBracket};
 use crate::source::catalog::scripted::ScriptedSource;
@@ -23,6 +24,7 @@ fn closing_the_bracket_warns_the_spills_of_its_window() {
         of: |_| &SPILLING,
         all: || &[&SPILLING],
     };
+    let sessions = RunSessions::of_command(engines, |_| &SPILLING);
     let config = crate::config::Config::from_yaml(
         "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\n\
          exports:\n\
@@ -30,7 +32,7 @@ fn closing_the_bracket_warns_the_spills_of_its_window() {
          \x20   destination: { type: local, path: ./out }\n",
     )
     .expect("the fixture config loads");
-    let (bracket, _) = RunHarmBracket::open(engines, &config.source);
+    let (bracket, _) = RunHarmBracket::open(&sessions, &config.source);
     bracket.close_and_warn(HarmWindow::Pool {
         exports: 4242,
         slots: 7,

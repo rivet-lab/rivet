@@ -47,7 +47,7 @@ pub(super) fn capture_open_forensics(
     want_key: bool,
     meta: &mut MetaConn<'_>,
 ) -> Option<anyhow::Error> {
-    let sessions = meta.sessions;
+    let sessions = meta.sessions();
     let Some(src) = meta.get() else {
         log::debug!(target: "rivet_pipeline::pipeline::job",
             "open-forensics: no source connection for '{}'",
@@ -181,7 +181,7 @@ fn refuse_absent_declared_columns(
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::job::meta_conn::{MetaConn, test_sessions};
+    use crate::pipeline::job::meta_conn::MetaConn;
     use crate::pipeline::job::open_columns_check::{
         capture_open_forensics, key_descriptor_json, plan_open_columns, strategy_key_column,
     };
@@ -225,8 +225,11 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         let state = StateStore::open_in_memory().unwrap();
         let mut summary = RunSummary::stub_for_testing("run-open", "orders");
-        let mut meta = MetaConn::open(test_sessions(), &plan.source);
-        let refused = test_sessions().open(&plan.source).map(drop).unwrap_err();
+        let mut meta = MetaConn::open(crate::pipeline::test_assembly(), &plan.source);
+        let refused = crate::pipeline::test_sessions()
+            .open(&plan.source)
+            .map(drop)
+            .unwrap_err();
         let cause = capture_open_forensics(&plan, &state, &mut summary, false, &mut meta);
         assert_eq!(
             cause.map(|e| format!("{e:#}")),
@@ -409,7 +412,7 @@ mod tests {
             let state = StateStore::open_in_memory().unwrap();
             let mut summary = RunSummary::stub_for_testing("run-open", "orders");
             let mut meta = MetaConn {
-                sessions: test_sessions(),
+                assembly: crate::pipeline::test_assembly(),
                 cfg: &plan.source,
                 src: Some(Box::new(finer_source())),
                 failed: None,

@@ -98,6 +98,14 @@ const LAYERS: &[(&str, &str)] = &[
     ("mssql", "the SQL Server source engine crate"),
     ("mysql", "the MySQL source engine crate"),
     (
+        "testkit",
+        "the engines of a unit test, which open no source",
+    ),
+    (
+        "sessions",
+        "the one owner of a command's source connections",
+    ),
+    (
         "engines",
         "the engine assembly: the one place a SourceType becomes its engine",
     ),
