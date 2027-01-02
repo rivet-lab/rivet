@@ -43,7 +43,11 @@ pub fn ask_receiver(
 ) -> Result<Told> {
     match question {
         ReceiverQuestion::Loads => of_plans(path, targets, LOADS, |plan, state, answer| {
-            answer.rows.push(load_row(plan, state)?);
+            let row = load_row(plan, state)?;
+            if answer.rows.is_empty() {
+                answer.notes.push(UNSEEN_LOSS.into());
+            }
+            answer.rows.push(row);
             Ok(())
         }),
         ReceiverQuestion::Warehouse => warehouse(path, targets),
@@ -155,6 +159,9 @@ const LOADS: &[&str] = &[
     "waiting_since",
     "running_runs",
 ];
+
+/// What the columns of a waiting run cannot tell.
+const UNSEEN_LOSS: &str = "waiting runs are found by the manifests in the store: a finished run whose files were removed before a load took them is not counted, and whether the files of a waiting run still exist was not checked";
 
 /// Whether `load` ended without an error.
 fn ended_well(load: &LoadRecord) -> bool {

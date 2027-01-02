@@ -173,13 +173,22 @@ fn a_run_waits_until_a_load_that_ended_well_takes_it() {
     let none = Holding::default();
     let row = |site: &Site| {
         let (rows, note) = site.ask(ReceiverQuestion::Loads, &none);
-        assert_eq!((rows.len(), note.as_str()), (1, ""));
+        assert_eq!(rows.len(), 1);
+        for limit in [
+            "a finished run whose files were removed before a load took them is not counted",
+            "whether the files of a waiting run still exist was not checked",
+        ] {
+            assert!(note.contains(limit), "{note}");
+        }
         rows[0][3..].join(" ")
     };
     assert_eq!(row(&site), "- - - - 0 0 - 0");
     site.stage("r1");
     let waits = row(&site);
     assert!(waits.starts_with("- - - - 1 1 2026-"), "{waits}");
+    std::fs::remove_dir_all(site.dir.path().join("out/orders")).unwrap();
+    assert_eq!(row(&site), "- - - - 0 0 - 0");
+    site.stage("r1");
     site.load(&["r1"], "failed", 1);
     let failed = row(&site);
     assert!(

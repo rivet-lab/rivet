@@ -299,7 +299,7 @@ fn receiver_tool(question: ReceiverQuestion) -> Tool {
     let (name, description) = match question {
         ReceiverQuestion::Loads => (
             "load_status",
-            "Did the data reach the warehouse: for every table `rivet load` fills, when the last load that succeeded ended and how many rows that load alone wrote (change records for a captured table, not the size of the table), how the last attempt ended (success, failed, refused, or writing when it runs or died), and the finished exports that still wait for a load (waiting_runs, waiting_rows, waiting_since). running_runs counts exports that may still be writing files. An export that failed is not told here. Read from rivet's state and the manifests beside the files. The ledger keeps the outcome of a load, not its error text.",
+            "Did the data reach the warehouse: for every table `rivet load` fills, when the last load that succeeded ended and how many rows that load alone wrote (change records for a captured table, not the size of the table), how the last attempt ended (success, failed, refused, or writing when it runs or died), and the finished exports that still wait for a load (waiting_runs, waiting_rows, waiting_since). running_runs counts exports that may still be writing files. An export that failed is not told here, nor is a finished one whose files were removed from the store before a load took them; whether the files of a waiting run still exist is not checked. Read from rivet's state and the manifests beside the files. The ledger keeps the outcome of a load, not its error text.",
         ),
         ReceiverQuestion::Warehouse => (
             "warehouse_status",

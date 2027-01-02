@@ -86,6 +86,7 @@ The three tools use the logins of the config: the credentials of `load:` for the
 
 - `load_status` reads rivet's state and the manifests beside the files. `waiting_rows` are in finished exports no load has taken. The state keeps how a load ended, not the text of its error; that is in the output of `rivet load`.
 - An export that failed is not in the answer: `waiting_rows` counts what finished exports left. The exit code and the output of `rivet run` tell of a failed one.
+- A finished export whose files were removed from the store before a load took them is not in the answer either, and `load_status` does not check that the files of a waiting export still exist. Each answer says so. `store_status` shows what lies there.
 - `loaded_rows` is what the last successful load wrote, not the size of the table. For change capture it counts change records, and so does `waiting_rows`.
 - An attempt that says `writing` is running now, or died; `success, nothing new` found no export to take.
 - `warehouse_status` counts rows in the warehouse. A table filled by change capture keeps the rows deleted in the source, with `__is_deleted` true, so its count is higher than the source's by those.
