@@ -1123,7 +1123,7 @@ mod tests {
     fn bare_names_looked_up_together_take_their_own_databases() {
         let url = crate::mysql::fake_server::scripted(&[(
             "SELECT 1, TABLE_SCHEMA",
-            Ok(&["1", "shop", "b", "BASE TABLE"]),
+            Ok(&["1", "shop", "b", "BASE TABLE", "InnoDB"]),
         )]);
         let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
         let names = ["a", "b"].map(String::from);

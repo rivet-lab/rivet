@@ -34,11 +34,12 @@ import shutil
 from pathlib import Path
 
 try:
-    from .core import Ledger, SkipCause, have, rivet, run
+    from .core import Ledger, SkipCause, have, rivet
     from .duck import Oracle
-    from .engines import SQL_SOURCES
+    from .engines import SQL_SOURCES, CommandProbe
     from .scenarios import NO_TIMEOUT, _declared_read, _failed, _passed, _skipped, Scope, cell_export, work_dir
     from ..pytools import registry
+    from ..pytools.engines import Engine
     from ..pytools.duckcli import ARGV as DUCKDB
 except ImportError:  # pragma: no cover - depends on how the driver is invoked
     from core import Ledger, SkipCause, have, rivet, run  # type: ignore
@@ -72,11 +73,10 @@ def _export(engine: str, url: str, table: str, dest: Path) -> Path | None:
     yaml_path = work_dir() / f"corrupt_{os.getpid()}_{dest.name}.yaml"
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True, exist_ok=True)
-    tls = "\n  tls: {accept_invalid_certs: true}" if engine == "mssql" else ""
     yaml_path.write_text(
         f"source:\n"
         f"  type: {engine}\n"
-        f"  url_env: ORACLE_URL{tls}\n"
+        f"  url_env: ORACLE_URL{Engine.of(engine).tls_yaml}\n"
         f"exports:\n"
         f"  - name: {cell_export(yaml_path)}\n"
         f"    table: {table}\n"
@@ -295,7 +295,7 @@ def verify_cdc_corruption_is_detected(led: Ledger, engine: str, tag: str, url: s
 
 
 def _cdc_corruption_locked(led: Ledger, engine: str, tag: str, url: str, cdc_mod) -> None:
-    spec = cdc_mod._ENGINES.get(engine)
+    spec = cdc_mod.CdcStand.every().get(engine)
     uvar = f"RIVET_CDC_{engine.upper()}_URL"
     cdc_url = os.environ.get(uvar, "")
     if spec is None or not cdc_url:
@@ -315,12 +315,11 @@ def _cdc_corruption_locked(led: Ledger, engine: str, tag: str, url: str, cdc_mod
         return
 
     out = work / "out"
-    tls = "\n  tls: { accept_invalid_certs: true }" if engine == "mssql" else ""
     cfg = work / "cdc_local.yaml"
     cfg.write_text(
         "source:\n"
         f"  type: {engine}\n"
-        f'  url: "{cdc_url}"{tls}\n'
+        f'  url: "{cdc_url}"{Engine.of(engine).tls_yaml}\n'
         "exports:\n"
         f"  - name: {cell_export(cfg)}\n"
         "    table: orc_cdc_probe\n"
@@ -514,7 +513,8 @@ def _cdc_corruption_locked(led: Ledger, engine: str, tag: str, url: str, cdc_mod
 
 
 def verify_reconcile_and_validate_cover_both_sides(led: Ledger, engine: str, tag: str, url: str) -> None:
-    if engine != "postgres":
+    probe = CommandProbe.every().get(engine)
+    if probe is None:
         _skipped(
             led, engine, tag, "reconcile_and_validate_cover_both_sides", "-",
             f"reconcile-coverage: runs on postgres only — the property is command-level, not "
@@ -531,7 +531,7 @@ def verify_reconcile_and_validate_cover_both_sides(led: Ledger, engine: str, tag
     name = Scope(engine, tag).name("recon_probe")
     cfg = work / "recon.yaml"
     cfg.write_text(
-        f"source:\n  type: postgres\n  url_env: ORACLE_URL\n"
+        f"source:\n  type: {engine}\n  url_env: ORACLE_URL\n"
         f"exports:\n"
         # Per version: concurrent versions share the Postgres state, where one export
         # name is one lease — the second version's run was refused.
@@ -547,9 +547,8 @@ def verify_reconcile_and_validate_cover_both_sides(led: Ledger, engine: str, tag
     env = {"ORACLE_URL": url}
 
     def psql(sql: str) -> bool:
-        from .core import run  # local import: only this cell shells to psql
-
-        return run(["psql", url, "-v", "ON_ERROR_STOP=1", "-c", sql], timeout=120).ok
+        """Whether the probe's client ran `sql`."""
+        return probe.ran(url, sql)
 
     if not psql(
         "DROP TABLE IF EXISTS recon_probe; "
