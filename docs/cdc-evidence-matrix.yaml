@@ -2093,3 +2093,19 @@ defects:
     mssql: { caught_by: ["change_data_capture_off_for_the_database_is_named_as_that"] }
     oracle: { na: "capture instances and the cdc schema are SQL Server objects" }
     mongo: { na: "capture instances and the cdc schema are SQL Server objects" }
+
+  - id: stalled-stream-publishes
+    what: "a cdc run that lost its export lease publishes its manifest and moves the position, so the changes of the run that took over are delivered again, or on PostgreSQL the next run asks for a new baseline"
+    postgres: { caught_by: ["postgres_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mysql: { caught_by: ["mysql_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mssql: { caught_by: ["mssql_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    oracle: { caught_by: ["oracle_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mongo: { caught_by: ["mongo_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+
+  - id: expired-lease-not-taken-again
+    what: "a cdc run that slept longer than its lease stops although no other run took the lease, so a healthy stream ends with exit 2"
+    postgres: { caught_by: ["postgres_cdc_whose_lease_nobody_took_goes_on"] }
+    mysql: { caught_by: ["mysql_cdc_whose_lease_nobody_took_goes_on"] }
+    mssql: { caught_by: ["mssql_cdc_whose_lease_nobody_took_goes_on"] }
+    oracle: { caught_by: ["oracle_cdc_whose_lease_nobody_took_goes_on"] }
+    mongo: { caught_by: ["mongo_cdc_whose_lease_nobody_took_goes_on"] }

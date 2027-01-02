@@ -1800,7 +1800,8 @@ fn naive_time_to_nanos(t: NaiveTime) -> i64 {
     i64::from(t.num_seconds_from_midnight()) * 1_000_000_000 + i64::from(t.nanosecond())
 }
 
-fn cell_to_rivet(row: &Row, idx: usize, data: &ColumnData<'_>) -> Result<RivetValue> {
+/// The typed value of cell `idx` of `row`, whose raw data is `data`.
+pub(super) fn cell_to_rivet(row: &Row, idx: usize, data: &ColumnData<'_>) -> Result<RivetValue> {
     if let Some(v) = cell_from_data(data) {
         return Ok(v);
     }
