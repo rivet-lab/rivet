@@ -284,15 +284,26 @@ next resume and the orphan eventually gets moved.
 - **Object lifecycle policies** — Rivet does not configure
   retention, lifecycle transitions, encryption-at-rest, or replication
   rules on the destination.  Manage those out-of-band (Terraform, console).
-- **Incomplete multipart uploads are not aborted on failure** — when a
-  streamed (large-part) upload fails mid-transfer, the multipart upload is
-  left open: its already-uploaded parts are billed but invisible to
-  listings, and Rivet currently has no abort call on that error path (a
-  crash could never run one anyway). **Configure an
-  abort-incomplete-multipart-upload lifecycle rule on every destination
-  bucket** (S3: `AbortIncompleteMultipartUpload`, e.g. 7 days; GCS/Azure:
-  the equivalent incomplete-upload cleanup) — this is load-bearing
-  hygiene, not an optimization.
+- **Unfinished multipart uploads** — a large part is sent in pieces, and the
+  pieces of an upload that was not finished are billed but shown by no
+  listing. An upload that fails is aborted at once. One that a killed run
+  left is aborted by the next run of the same export, which looks under the
+  prefix that run wrote to and takes only uploads whose name carries the id
+  of a run that is over; it says how many it aborted. The identity needs
+  `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload` on S3, or
+  `storage.multipartUploads.list` and `storage.multipartUploads.abort` on GCS;
+  without them the run warns and goes on. Azure has nothing to abort: it drops
+  uncommitted blocks [after a week](https://learn.microsoft.com/en-us/rest/api/storageservices/put-block).
+  **Keep an abort-incomplete-multipart-upload lifecycle rule on every S3 and
+  GCS bucket** (`AbortIncompleteMultipartUpload`, e.g. 7 days): an export that
+  never runs again, and a killed `rivet load` or `rivet compact`, have no next
+  run to clean up after them, and MinIO lists such uploads only by their exact
+  name.
+  The rule is also how to remove old uploads, such as those of earlier
+  releases that no run takes: it covers uploads begun before it was set, and
+  their age counts from the day they began. On S3,
+  `aws s3api list-multipart-uploads --bucket <bucket> --prefix <prefix>` shows
+  them first.
 - **Azure SAS expiry** — SAS tokens are short-lived by design.  Rivet
   reads the env var once at process start; a long-running export whose
   token expires mid-flight will fail at the next write.  Pair short SAS

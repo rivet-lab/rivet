@@ -19,7 +19,7 @@ use crate::plan::ResolvedRunPlan;
 use crate::resource;
 use crate::state::StateStore;
 
-/// The label of this runner's failures, the one `summary::compact_error` and `job::error_class::classify_error_message` read.
+/// The label of this runner's failures, the one `summary::compact_error` reads.
 const RUNNER: &str = "parallel checkpoint worker";
 
 /// Read the chunks of a checkpointed run on several workers and publish what they landed.
@@ -35,7 +35,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     summary.state_backed = true;
     let cp = chunked_plan(plan)?;
 
-    let chunks = chunks_of(meta, state, plan, summary, chunk_source)?;
+    let chunks = chunked::planned_ranges(meta, plan, state, summary, &chunk_source)?;
     let run_id =
         ensure_chunk_checkpoint_plan(state, plan, cp, summary, &chunks, config_path, progress)?;
 
@@ -127,32 +127,6 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     Ok(())
 }
 
-/// The chunks this run reads: a resumed run's own, the plan's, or those detected now.
-fn chunks_of(
-    meta: &mut crate::pipeline::job::meta_conn::MetaConn<'_>,
-    state: &StateStore,
-    plan: &ResolvedRunPlan,
-    summary: &mut RunSummary,
-    chunk_source: ChunkSource,
-) -> Result<Vec<(i64, i64)>> {
-    if plan.resume {
-        chunked::resumed_chunk_plan(meta.require()?, plan, state, summary, &chunk_source)
-    } else {
-        match chunk_source {
-            ChunkSource::Detect => {
-                chunked::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)
-            }
-            ChunkSource::Precomputed(ranges) => {
-                summary.chunks_precomputed = true;
-                if chunked::precomputed_ranges_need_the_drift_gate(&ranges) {
-                    chunked::check_drift_only(meta.require()?, plan, Some(state), summary)?;
-                }
-                Ok(ranges)
-            }
-        }
-    }
-}
-
 /// The checkpointed run the workers take chunks of.
 struct ChunkRun<'a> {
     state_ref: &'a crate::state::StateRef,
@@ -231,7 +205,7 @@ impl Worker<'_> {
                 false,
             ),
         );
-        self.fan.fail(&format!("chunk {chunk_index}"), e);
+        self.fan.fail_unit(UnitId::Chunk(chunk_index), e);
         None
     }
 
@@ -325,7 +299,7 @@ impl Worker<'_> {
         let msg = crate::redact::redact_error(&e);
         record_durable_parts(st, self.part_row(), &debris);
         for rec in debris {
-            self.fan.part(UnitId::Chunk(chunk_index), rec);
+            self.fan.debris(UnitId::Chunk(chunk_index), rec);
         }
         let retryable = crate::pipeline::retry::is_transient(&e);
         self.fan.fail_on_err(
@@ -333,7 +307,7 @@ impl Worker<'_> {
             st.chunk_tasks()
                 .fail_chunk_task(self.run.run_id, chunk_index, &msg, retryable),
         );
-        self.fan.fail(&format!("chunk {chunk_index}"), e);
+        self.fan.fail_unit(UnitId::Chunk(chunk_index), e);
     }
 }
 

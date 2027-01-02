@@ -36,11 +36,12 @@ rivet-source = { workspace = true }
 rivet-state = { workspace = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-tempfile = "3"
+tempfile = { version = "3", optional = true }
 uuid = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]
+tempfile = "3"
 arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 proptest = "1"
 rivet-config = { workspace = true, features = ["testkit"] }
@@ -56,7 +57,7 @@ serde_yaml_ng = "0.10"
 
 [features]
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-plan/seeded", "rivet-source/seeded", "rivet-state/seeded"]
-testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit", "rivet-delivery/testkit", "rivet-load/testkit", "rivet-plan/testkit", "rivet-source/testkit", "rivet-state/testkit"]
+testkit = ["dep:tempfile", "rivet-config/testkit", "rivet-core/testkit", "rivet-env/testkit", "rivet-delivery/testkit", "rivet-load/testkit", "rivet-plan/testkit", "rivet-source/testkit", "rivet-state/testkit"]
 
 [lints]
 workspace = true

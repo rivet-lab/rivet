@@ -157,10 +157,10 @@ fn reconcile_source_count(
         plan.export_name
     );
 
-    let counted = match meta.get().map(|s| s.query_scalar(&count_sql)) {
+    let counted = match meta.get().map(|s| s.query_scalar_within(&count_sql, 0)) {
         Some(Ok(v)) => Ok(v),
         _ => match meta.reopen() {
-            Ok(s) => s.query_scalar(&count_sql),
+            Ok(s) => s.query_scalar_within(&count_sql, 0),
             Err(e) => {
                 log::warn!(target: "rivet_pipeline::pipeline::job", "reconcile: could not connect to source: {e:#}");
                 return Some(format!(

@@ -67,7 +67,7 @@ fn fresh_range_source(
     plan: &ResolvedRunPlan,
     incarnation: Option<&str>,
 ) -> Result<Box<dyn Source>> {
-    let mut fresh = engines.create_source(&plan.source)?;
+    let mut fresh = plan.connect(engines)?;
     if let Some(incarnation) = seeded!("mongo-parallel-worker-pins-its-own-uuid", None, incarnation)
     {
         fresh.pin_incarnation(sampled_relation(plan)?, incarnation);
@@ -251,9 +251,13 @@ impl RangeWorker<'_> {
             |src| *held = Some(src),
         );
         let (parts, read) = seal_page(read, p.plan, p.dest, &base);
+        let unit = commit::UnitId::Range(nth);
         for part in parts {
             range_parts.push(part.range_part());
-            self.fan.part(commit::UnitId::Range(nth), part);
+            match read {
+                Ok(_) => self.fan.part(unit, part),
+                Err(_) => self.fan.debris(unit, part),
+            }
         }
         read.map_err(|e| {
             crate::error::recoded(
@@ -417,8 +421,8 @@ fn read_ranges(
                 permits: &semaphore,
                 slots: &slots,
             };
-            let label = format!("range {ridx}");
-            fan.spawn(scope, label, move || worker.read(ridx, (lo, hi)));
+            let unit = commit::UnitId::Range(to_i64(ridx));
+            fan.spawn(scope, unit, move || worker.read(ridx, (lo, hi)));
         }
     });
 

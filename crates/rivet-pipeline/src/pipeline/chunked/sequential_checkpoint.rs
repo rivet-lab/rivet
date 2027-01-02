@@ -67,11 +67,6 @@ fn give_up(
         chunk_index,
         msg
     );
-    summary.journal.record(RunEvent::ChunkFailed {
-        chunk_index,
-        error: msg.clone(),
-        attempt: 1,
-    });
     let failed = commit_debris(plan, summary, Some(state), chunk_index, debris, e);
     state
         .chunk_tasks()

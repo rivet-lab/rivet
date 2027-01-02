@@ -13,6 +13,7 @@ use opendal::blocking;
 use opendal::layers::RetryLayer;
 
 use crate::config::DestinationConfig;
+use crate::destination::uploads::{Upload, Uploads};
 use crate::error::Result;
 
 /// Process-wide count of transient destination-side retry ATTEMPTS the [`RetryLayer`] scheduled.
@@ -156,12 +157,16 @@ pub(crate) trait CloudBackend {
 
     /// The error kinds a listing ends with when the bucket or container itself is absent.
     const ABSENT_CONTAINER: &'static [opendal::ErrorKind] = &[opendal::ErrorKind::NotFound];
+
+    /// The unfinished uploads of the bucket of `config`, or `None` where the store drops them itself.
+    fn uploads(config: &DestinationConfig) -> Result<Option<Uploads>>;
 }
 
 /// OpenDAL-backed object-store destination, generic over the backend `B`.
 pub(crate) struct CloudDestination<B: CloudBackend> {
     _runtime: Arc<tokio::runtime::Runtime>,
     op: blocking::Operator,
+    config: DestinationConfig,
     prefix: String,
     /// The bucket or container, as the config names it.
     container: String,
@@ -250,6 +255,7 @@ impl<B: CloudBackend> CloudDestination<B> {
         Ok(Self {
             _runtime: runtime,
             op,
+            config: config.clone(),
             prefix,
             container: config.bucket.clone().unwrap_or_default(),
             container_answered: std::sync::OnceLock::new(),
@@ -355,11 +361,11 @@ impl<B: CloudBackend> CloudDestination<B> {
                 concurrent: in_flight,
                 ..Default::default()
             };
-            let mut dst = self
+            let writer = self
                 .op
                 .writer_options(&key, options)
-                .or_code(&codes::DEST_REQUEST_FAILED)?
-                .into_std_write();
+                .or_code(&codes::DEST_REQUEST_FAILED)?;
+            let mut dst = Upload::new(writer);
             std::io::copy(&mut src, &mut dst).or_code(&codes::DEST_REQUEST_FAILED)?;
             dst.close().or_code(&codes::DEST_REQUEST_FAILED)?;
             crate::destination::WriteOutcome::opaque()
@@ -469,6 +475,13 @@ impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
             .delete(&from_full)
             .or_code(&codes::DEST_REQUEST_FAILED)?;
         Ok(())
+    }
+
+    fn abort_unfinished_uploads(&self, owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+        match B::uploads(&self.config)? {
+            Some(uploads) => uploads.abort(&self.prefix, owned),
+            None => Ok(0),
+        }
     }
 
     fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {

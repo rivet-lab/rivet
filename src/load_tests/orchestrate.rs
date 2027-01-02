@@ -140,9 +140,12 @@ mod load_ledger_tests {
         keyless.load.pk = load::plan::KeyColumns::None;
         assert_eq!(
             require_pk(&keyless, "incremental").unwrap_err().to_string(),
-            "export `c1` loads by append (each run carries only the keys past the last one) but \
-             has no primary key for the current-state dedup view — its `load:` block sets \
-             `pk: none`, so name the key there instead (e.g. `pk: [id]`)"
+            format!(
+                "export `c1` loads by append (each run carries only the keys past the last one) but \
+                 has no primary key for the current-state dedup view — its `load:` block sets \
+                 `pk: none`, so name the key there instead (e.g. `pk: [id]`). {}",
+                crate::sql::UNHELD_KEY
+            )
         );
     }
 
@@ -1801,10 +1804,25 @@ mod load_ledger_tests {
     /// Record `key` as the source key run `run` of `plan` read under.
     fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
         let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());
+        let columns = ["id", "code", "tag"].map(|name| recorded(name, "text"));
         state
             .load_specs()
-            .record_load_spec(&plan.export_name, None, "", &[], key.as_deref(), run)
+            .record_load_spec(&plan.export_name, None, "", &columns, key.as_deref(), run)
             .unwrap();
+    }
+
+    /// A text column `name` of the source type `native` as a run records it.
+    fn recorded(name: &str, native: &str) -> crate::state::LoadSpecColumn {
+        crate::state::LoadSpecColumn {
+            finer_than_microsecond: false,
+            in_read_key: false,
+            name: name.into(),
+            source_type: native.into(),
+            rivet_type: crate::types::RivetType::String,
+            fidelity: crate::types::TypeFidelity::Exact,
+            nullable: false,
+            warnings: Vec::new(),
+        }
     }
 
     /// Record that run `run` of `plan` told its rows apart by `key`, of the columns `id`, `code` and `tag`.
@@ -2166,6 +2184,430 @@ mod load_ledger_tests {
             let seen = cycles_after_a_type_change(TABLE, (Full, LogAndView), loaded, rows, runs);
             assert!(!stopped(seen), "a full export loads its newest run alone");
         }
+    }
+
+    /// What came before the load under test.
+    enum Before {
+        /// A load that filled these columns.
+        Filled(&'static [&'static str]),
+        /// A load of a run that recorded no columns.
+        Unrecorded,
+        /// A load that carried no row, of a run that recorded these columns.
+        Empty(&'static [&'static str]),
+        Compacted,
+    }
+
+    /// The columns `names`, all text.
+    fn texts(names: &[&str]) -> Vec<crate::state::LoadSpecColumn> {
+        let text = |name: &&str| crate::state::LoadSpecColumn {
+            in_read_key: false,
+            finer_than_microsecond: false,
+            name: (*name).into(),
+            source_type: "text".into(),
+            fidelity: crate::types::TypeFidelity::Exact,
+            rivet_type: crate::types::RivetType::Text,
+            nullable: true,
+            warnings: Vec::new(),
+        };
+        names.iter().map(text).collect()
+    }
+
+    /// Two cycles of a load of `(id, v)` after `before`, over a log and a base that hold these columns, each `rows` rows.
+    fn cycles_over_held_columns(
+        (mode, layout): (load::plan::LoadMode, load::plan::CdcLayout),
+        before: &[Before],
+        (log, base): (&[&str], &[&str]),
+        rows: u64,
+        merges: bool,
+    ) -> Vec<Cycle> {
+        const TABLE: &str = "lost";
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut plan = retyped_plan(&dir, TABLE, (mode, layout), "r-new");
+        let mut v = plan.specs[0].clone();
+        v.column_name = "v".into();
+        plan.specs.push(v);
+        let specs = state.load_specs();
+        let record = |run: &str, names: &[&str]| {
+            specs
+                .record_load_spec(&plan.export_name, None, "", &texts(names), None, run)
+                .unwrap();
+        };
+        let target = format!("db.{TABLE}");
+        for (i, step) in before.iter().enumerate() {
+            let run = format!("r-{i}");
+            let deliver =
+                |rows| delivered_before(&state, &plan, &target, &run, mode.ledger_str(), rows);
+            match step {
+                Before::Filled(names) => {
+                    record(&run, names);
+                    deliver(6);
+                }
+                Before::Unrecorded => deliver(6),
+                Before::Empty(names) => {
+                    record(&run, names);
+                    deliver(0);
+                }
+                Before::Compacted => state
+                    .loads()
+                    .store_load(&crate::state::LoadRecord {
+                        load_id: run,
+                        export_name: TABLE.into(),
+                        target: target.as_str().into(),
+                        warehouse: "bigquery".into(),
+                        mode: "compact".into(),
+                        source_run_ids: Vec::new(),
+                        source_ident: String::new(),
+                        rows_loaded: 6,
+                        status: "success".into(),
+                        finished_at: chrono::Utc::now().to_rfc3339(),
+                    })
+                    .unwrap(),
+            }
+        }
+        stage_ended(&dir, "r-new", mode.ledger_str(), 0, None);
+        record("r-new", &["id", "v"]);
+        let held = |names: &[&str]| {
+            let column = |name: &&str| load::renamed::HeldColumn {
+                name: (*name).into(),
+                lays_out: false,
+            };
+            names.iter().map(column).collect::<Vec<_>>()
+        };
+        let changes = format!("{TABLE}__changes");
+        let based = merges || layout.compacts();
+        let served = match based {
+            true => load::ObjectKind::Table,
+            false => load::ObjectKind::View,
+        };
+        let one = |id: &str| {
+            let mut fake = crate::load_tests::fake_loader(1)
+                .with_kind(TABLE, served)
+                .with_columns(&changes, held(log))
+                .with_columns(TABLE, held(base))
+                .holding(&changes, rows)
+                .holding(TABLE, rows);
+            if !log.is_empty() {
+                fake = fake.with_kind(&changes, load::ObjectKind::Table);
+            }
+            if merges {
+                fake = fake.that_merges();
+            }
+            match layout.compacts() && mode == load::plan::LoadMode::Cdc {
+                true => cdc_base_cycle(&dir, &state, &plan, id, fake),
+                false => cycle(&dir, &state, &plan, id, fake),
+            }
+        };
+        vec![one("L1"), one("L2")]
+    }
+
+    /// A name, the mode and layout, the loads before, the columns of the log and the base, their rows, whether the target merges, and the start of the refusal.
+    type LostCase<'a> = (
+        &'a str,
+        (load::plan::LoadMode, load::plan::CdcLayout),
+        &'a [Before],
+        (&'a [&'a str], &'a [&'a str]),
+        u64,
+        bool,
+        Option<&'a str>,
+    );
+
+    /// A table that lost a column an earlier load filled stops the load on every cycle with the column named and nothing written; one that never had it, holds no row, or is not known to have had it does not.
+    #[test]
+    fn a_table_that_lost_a_loaded_column_stops_the_load_on_every_cycle() {
+        use Before::{Compacted, Empty, Filled, Unrecorded};
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        use load::plan::LoadMode::{Cdc, Full, Incremental};
+        const BOTH: &[&str] = &["id", "v"];
+        const ID: &[&str] = &["id"];
+        const LOG: Option<&str> = Some("`db.lost__changes` has no column `v` any more");
+        const BASE: Option<&str> = Some("`db.lost` has no column `v` any more");
+        let log = |mode| (mode, LogAndView);
+        let buffer = (Cdc, BaseAndBuffer);
+        let cases: &[LostCase<'_>] = &[
+            (
+                "dropped",
+                log(Incremental),
+                &[Filled(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                LOG,
+            ),
+            (
+                "dropped",
+                log(Cdc),
+                &[Filled(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                LOG,
+            ),
+            (
+                "filled by the later load",
+                log(Cdc),
+                &[Filled(ID), Filled(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                LOG,
+            ),
+            (
+                "held",
+                log(Cdc),
+                &[Filled(BOTH)],
+                (BOTH, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "new in the source",
+                log(Cdc),
+                &[Filled(ID)],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "gone from the source, then back",
+                log(Cdc),
+                &[Filled(BOTH), Filled(ID)],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "no row in the log",
+                log(Cdc),
+                &[Filled(BOTH)],
+                (ID, &[]),
+                0,
+                false,
+                None,
+            ),
+            (
+                "no log",
+                log(Cdc),
+                &[Filled(BOTH)],
+                (&[], &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "loaded by a run without a row",
+                log(Cdc),
+                &[Filled(ID), Empty(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "no columns recorded",
+                log(Cdc),
+                &[Filled(BOTH), Unrecorded],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "a full export",
+                log(Full),
+                &[Filled(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            ("buffer", buffer, &[Filled(BOTH)], (ID, BOTH), 3, false, LOG),
+            ("base", buffer, &[Filled(BOTH)], (BOTH, ID), 3, false, BASE),
+            (
+                "base, no buffer",
+                buffer,
+                &[Filled(BOTH), Compacted],
+                (&[], ID),
+                3,
+                false,
+                BASE,
+            ),
+            (
+                "new since the base",
+                buffer,
+                &[Filled(ID), Filled(BOTH)],
+                (BOTH, ID),
+                3,
+                false,
+                None,
+            ),
+            (
+                "new and merged",
+                buffer,
+                &[Filled(ID), Filled(BOTH), Compacted],
+                (&[], ID),
+                3,
+                false,
+                BASE,
+            ),
+            (
+                "new since the merge",
+                buffer,
+                &[Filled(ID), Compacted, Filled(BOTH)],
+                (BOTH, ID),
+                3,
+                false,
+                None,
+            ),
+            (
+                "base of an unknown load",
+                buffer,
+                &[Unrecorded, Filled(BOTH)],
+                (BOTH, ID),
+                3,
+                false,
+                None,
+            ),
+            (
+                "a table that merges",
+                log(Incremental),
+                &[Filled(BOTH)],
+                (&[], ID),
+                3,
+                true,
+                BASE,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (why, way, before, held, rows, merges, want) in cases {
+            for seen in cycles_over_held_columns(*way, before, *held, *rows, *merges) {
+                let lost = Some((5, Some("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH")));
+                let fits = match want {
+                    Some(said) => {
+                        seen.exit == lost
+                            && seen.writes.is_empty()
+                            && seen.ledger[0] == "refused"
+                            && seen.refusal.as_ref().is_some_and(|r| r.contains(said))
+                    }
+                    None => seen.exit != lost,
+                };
+                if !fits {
+                    wrong.push(format!("{way:?} {why}: {seen:?}"));
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// A pass over the whole table fills a column its log lost, so it is no stop.
+    #[test]
+    fn a_whole_pass_over_a_table_that_lost_a_column_is_not_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mode = load::plan::LoadMode::Cdc;
+        let layout = load::plan::CdcLayout::LogAndView;
+        let mut plan = retyped_plan(&dir, "lost_whole", (mode, layout), "r-2");
+        plan.specs[0].column_name = "v".into();
+        delivered_before(&state, &plan, "db.lost_whole", "r-1", "cdc", 6);
+        typed(
+            &state,
+            &plan,
+            "r-1",
+            v("text", crate::types::RivetType::Text),
+        );
+        typed(
+            &state,
+            &plan,
+            "r-2",
+            v("text", crate::types::RivetType::Text),
+        );
+        for (leg, want) in [("cdc", true), ("snapshot", false)] {
+            stage_ended(&dir, "r-2", leg, 0, None);
+            let id = load::renamed::HeldColumn {
+                name: "id".into(),
+                lays_out: false,
+            };
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("lost_whole", load::ObjectKind::View)
+                .with_kind("lost_whole__changes", load::ObjectKind::Table)
+                .with_columns("lost_whole__changes", vec![id])
+                .holding("lost_whole__changes", 3);
+            let (_, code) = cycle(&dir, &state, &plan, leg, fake).exit.unzip();
+            let stopped = code.flatten() == Some("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH");
+            assert_eq!(stopped, want, "{leg}");
+        }
+    }
+
+    /// Two columns the target takes for one stop every load with nothing written, also when only a waiting older run has both; a target that tells them apart takes them.
+    #[test]
+    fn two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one() {
+        const TABLE: &str = "one_name";
+        const BOTH: &[&str] = &["id", "v", "V"];
+        let seen = |folds: bool, planned: &[&str], waiting: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (mode, layout) = (
+                load::plan::LoadMode::Incremental,
+                load::plan::CdcLayout::LogAndView,
+            );
+            let mut plan = retyped_plan(&dir, TABLE, (mode, layout), "r-2");
+            let spec = plan.specs[0].clone();
+            plan.specs = planned
+                .iter()
+                .map(|name| {
+                    let mut spec = spec.clone();
+                    spec.column_name = (*name).into();
+                    spec
+                })
+                .collect();
+            for (i, (run, names)) in [("r-1", waiting), ("r-2", planned)].iter().enumerate() {
+                stage_ended(
+                    &dir,
+                    run,
+                    mode.ledger_str(),
+                    u32::try_from(i).unwrap(),
+                    None,
+                );
+                state
+                    .load_specs()
+                    .record_load_spec(&plan.export_name, None, "", &texts(names), None, run)
+                    .unwrap();
+            }
+            ["L1", "L2"].map(|id| {
+                let fake = crate::load_tests::fake_loader(1);
+                let fake = match folds {
+                    true => fake.that_folds_column_names(),
+                    false => fake,
+                };
+                cycle(&dir, &state, &plan, id, fake)
+            })
+        };
+        for (planned, waiting) in [(BOTH, BOTH), (&["id", "v"][..], BOTH)] {
+            for c in seen(true, planned, waiting) {
+                let (exit, code) = c.exit.unwrap();
+                assert_eq!((exit, code), (1, Some("RIVET_LOAD_TARGET_COLLISION")));
+                let said = c.refusal.unwrap();
+                assert!(
+                    said.contains("the columns `v` and `V`, which are one column in `db.one_name`"),
+                    "{said}"
+                );
+                assert!(said.contains("set a new `destination.prefix`"), "{said}");
+                assert!(c.writes.is_empty(), "{:?}", c.writes);
+            }
+        }
+        let collides = |c: &Cycle| {
+            let code = c.exit.as_ref().and_then(|(_, code)| *code);
+            code == Some("RIVET_LOAD_TARGET_COLLISION")
+        };
+        assert!(!seen(false, BOTH, BOTH).iter().any(collides), "told apart");
+        let apart: &[&str] = &["id", "v"];
+        assert!(
+            !seen(true, apart, &["id", "V"]).iter().any(collides),
+            "renamed"
+        );
     }
 
     /// A column the last load did not have is compared with the newest load that had it, while a table of the warehouse still has the column or the warehouse does not say.
@@ -2621,6 +3063,137 @@ mod load_ledger_tests {
         );
         plan.pk = vec!["ID".into()];
         assert_eq!(refused(&plan, &state), None, "the key they were read by");
+    }
+
+    /// A key written in the config changes too once the rows carry the type of one of its columns: the load and the merge stop.
+    #[test]
+    fn a_written_key_that_gains_the_type_of_its_column_is_a_changed_key() {
+        let id = recorded("_id", "number");
+        let typed = [
+            recorded("_id", "mixed"),
+            recorded("_id_type", "type of _id"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut plan = plan_of(
+            &dir,
+            "typed_key",
+            load::plan::LoadMode::Cdc,
+            load::plan::CdcLayout::BaseAndBuffer,
+        );
+        plan.load.pk = load::plan::KeyColumns::Columns(vec!["_id".into()]);
+        plan.pk = vec!["_id".into()];
+        let export = plan.export_name.clone();
+        let ran = |run: &str, columns: &[crate::state::LoadSpecColumn]| {
+            let key = Some(&["_id".to_string()][..]);
+            let specs = state.load_specs();
+            specs
+                .record_load_spec(&export, None, "", columns, key, run)
+                .unwrap();
+        };
+        let target = crate::state::TargetTable::from("db.typed_key");
+        let merge = |plan: &load::plan::LoadPlan| {
+            let out = load::key_change::refuse_merge_by_another_key(plan, &state, &target);
+            out.err().map(|e| format!("{e:#}"))
+        };
+        delivered_before(&state, &plan, "db.typed_key", "r-0", "full", 6);
+        ran("r-0", std::slice::from_ref(&id));
+        assert_eq!(merge(&plan), None);
+        stage_ended(&dir, "r-1", "cdc", 1, None);
+        ran("r-1", &typed);
+        plan.pk = vec!["_id".into(), "_id_type".into()];
+        let merged = merge(&plan).expect("another key");
+        assert!(
+            merged.contains("under the key (_id), and the merge would be keyed by (_id, _id_type)"),
+            "{merged}"
+        );
+        let fake = crate::load_tests::fake_loader(1)
+            .with_kind("typed_key", load::ObjectKind::Table)
+            .with_kind("typed_key__changes", load::ObjectKind::Table)
+            .holding("typed_key", 3);
+        let said = cycle(&dir, &state, &plan, "L1", fake).refusal;
+        let said = said.unwrap_or_default();
+        assert!(
+            said.contains("changed from (_id) to (_id, _id_type)"),
+            "{said}"
+        );
+    }
+
+    /// A new baseline cannot flag the rows of a base that has no column of the new key: the load stops before it writes, and again on the next cycle.
+    #[test]
+    fn a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = load::plan::LoadPlan {
+            deleted_flag: true,
+            ..rekeyed(load::plan::CdcLayout::BaseAndBuffer)(&dir)
+        };
+        let ran = |run: &str, key: &[&str]| {
+            let columns: Vec<_> = key.iter().map(|name| recorded(name, "text")).collect();
+            let key: Vec<_> = key.iter().map(ToString::to_string).collect();
+            let (export, specs) = (&plan.export_name, state.load_specs());
+            specs
+                .record_load_spec(export, None, "", &columns, Some(&key), run)
+                .unwrap();
+        };
+        delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
+        ran("r-0", &["id"]);
+        stage_ended(&dir, "r-1", "full", 1, None);
+        ran("r-1", &["id", "code"]);
+        for load_id in ["L1", "L2"] {
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("rekeyed", load::ObjectKind::Table)
+                .with_kind("rekeyed__changes", load::ObjectKind::Table)
+                .holding("rekeyed", 3);
+            let seen = cdc_base_cycle(&dir, &state, &plan, load_id, fake);
+            let coded = Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")));
+            assert_eq!(seen.exit, coded, "{load_id}: {seen:?}");
+            assert!(seen.writes.is_empty(), "{load_id}: {seen:?}");
+        }
+    }
+
+    /// Rows delivered while no load was keyed hold `_id` values of many types untold: a load keyed on it stops for waiting and for loaded ones, and goes on under `pk: none`, over empty tables and beside the column that tells them apart.
+    #[test]
+    fn a_load_keyed_on_a_column_of_many_types_is_stopped() {
+        use load::plan::KeyColumns::{self, Auto, Columns};
+        let (many, one) = (recorded("_id", "mixed"), recorded("_id", "string"));
+        let typed = vec![many.clone(), recorded("_id_type", "type of _id")];
+        let stopped = |pk: KeyColumns, loaded: &[_], waiting: &[_], rows: u64| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut plan = rekeyed(load::plan::CdcLayout::LogAndView)(&dir);
+            plan.load.pk = pk;
+            let ran = |run: &str, columns: &[crate::state::LoadSpecColumn]| {
+                let key = Some(&["_id".to_string()][..]);
+                let (export, specs) = (&plan.export_name, state.load_specs());
+                specs
+                    .record_load_spec(export, None, "", columns, key, run)
+                    .unwrap();
+            };
+            delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
+            ran("r-0", loaded);
+            stage_ended(&dir, "r-1", "cdc", 1, None);
+            ran("r-1", waiting);
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("rekeyed", load::ObjectKind::View)
+                .with_kind("rekeyed__changes", load::ObjectKind::Table)
+                .holding("rekeyed__changes", rows);
+            let seen = cycle(&dir, &state, &plan, "L1", fake);
+            let said =
+                "keeps one row per `_id`, and the rows to merge were delivered while no load";
+            let told = seen.refusal.is_some_and(|r| r.contains(said));
+            assert!(!told || seen.writes.is_empty() && seen.exit.is_some_and(|e| e.0 == 5));
+            told
+        };
+        let (many, one) = (vec![many], vec![one]);
+        let written = || Columns(vec!["_id".into()]);
+        assert!(stopped(written(), &one, &many, 3), "waiting");
+        assert!(stopped(Auto, &one, &many, 3), "waiting, a recorded key");
+        assert!(stopped(written(), &many, &one, 3), "loaded");
+        assert!(!stopped(written(), &many, &one, 0), "loaded and emptied");
+        assert!(!stopped(KeyColumns::None, &many, &many, 3), "no key");
+        assert!(!stopped(written(), &typed, &typed, 3), "told apart");
+        assert!(!stopped(written(), &one, &one, 3), "one type");
     }
 
     /// The first pass or baseline that delivers the table again, a table that is there, and earlier runs still staged beside the new one are all loaded.
@@ -6361,92 +6934,6 @@ mod address_tests {
             address(&base, "r", "compacted"),
             at("p.d.orders", Some("p.d.orders__changes"))
         );
-    }
-}
-
-mod checkpoint_keys_tests {
-    use crate::load;
-    use rivet_load::facade::load::orchestrate::refuse_unloadable_checkpoint_keys;
-
-    /// A config with one CDC export `orders` of `source_type`, its checkpoint `./o.ckpt` holding `idt`.
-    fn cfg_with_ckpt(
-        dir: &std::path::Path,
-        source_type: &str,
-        idt: serde_json::Value,
-    ) -> (crate::config::Config, String) {
-        let yaml = format!(
-            "source:\n  type: {source_type}\n  url: \"{source_type}://u:p@127.0.0.1:1/app\"\n\
-             exports:\n  - name: orders\n    table: orders\n    mode: cdc\n    format: parquet\n    \
-             cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
-        );
-        let path = dir.join("rivet.yaml");
-        std::fs::write(&path, yaml).unwrap();
-        crate::source::cdc::Position::new(serde_json::json!({ "idt": idt }))
-            .save(&dir.join("o.ckpt"))
-            .unwrap();
-        let path = path.display().to_string();
-        (crate::config::Config::load(&path).unwrap(), path)
-    }
-
-    fn plan(export: &str, unit: Option<&str>) -> load::plan::LoadPlan {
-        let mut plan = crate::load_tests::test_plan(load::plan::LoadMode::Cdc, "gs://b/p/");
-        plan.export_name = export.into();
-        plan.unit = unit.map(str::to_string);
-        plan
-    }
-
-    /// A MongoDB CDC load whose checkpoint records two `_id` types is refused by code before any append.
-    #[test]
-    fn a_mongo_load_over_a_mixed_checkpoint_is_refused_by_code() {
-        let dir = tempfile::tempdir().unwrap();
-        let (cfg, path) = cfg_with_ckpt(dir.path(), "mongo", serde_json::json!({"orders": [0, 2]}));
-        let err = refuse_unloadable_checkpoint_keys(
-            crate::engines::of,
-            &cfg,
-            &plan("orders", None),
-            &path,
-        )
-        .unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
-    }
-
-    /// A uniform checkpoint, another source, an unknown export and another unit's collection all load.
-    #[test]
-    fn a_uniform_foreign_or_unmatched_load_is_not_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mongo, path) = cfg_with_ckpt(dir.path(), "mongo", serde_json::json!({"orders": [0]}));
-        refuse_unloadable_checkpoint_keys(crate::engines::of, &mongo, &plan("orders", None), &path)
-            .unwrap();
-
-        let (mixed, path) =
-            cfg_with_ckpt(dir.path(), "mongo", serde_json::json!({"orders": [0, 2]}));
-        refuse_unloadable_checkpoint_keys(
-            crate::engines::of,
-            &mixed,
-            &plan("elsewhere", None),
-            &path,
-        )
-        .unwrap();
-        refuse_unloadable_checkpoint_keys(
-            crate::engines::of,
-            &mixed,
-            &plan("orders", Some("other")),
-            &path,
-        )
-        .unwrap();
-        let err = refuse_unloadable_checkpoint_keys(
-            crate::engines::of,
-            &mixed,
-            &plan("orders", Some("orders")),
-            &path,
-        )
-        .unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
-
-        let (mysql, path) =
-            cfg_with_ckpt(dir.path(), "mysql", serde_json::json!({"orders": [0, 2]}));
-        refuse_unloadable_checkpoint_keys(crate::engines::of, &mysql, &plan("orders", None), &path)
-            .unwrap();
     }
 }
 

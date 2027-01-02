@@ -10,6 +10,7 @@ use crate::state::{FileRecord, RunScope, StateStore};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueRun {
     pub run_id: String,
+    pub export: String,
     /// The destination it recorded.
     pub prefix: String,
     pub started_at: String,
@@ -59,7 +60,11 @@ struct Baseline {
 fn drop_rebased(run: &mut DueRun, baselines: &[Baseline]) {
     let here: Vec<&Baseline> = baselines
         .iter()
-        .filter(|b| b.prefix.as_ref().is_none_or(|p| is_within(p, &run.prefix)))
+        .filter(|b| {
+            b.prefix
+                .as_ref()
+                .is_none_or(|p| is_within(p, &run.prefix, &run.export))
+        })
         .collect();
     let finished = run.finished_at.as_str();
     run.files.retain(|file| {
@@ -72,8 +77,8 @@ fn drop_rebased(run: &mut DueRun, baselines: &[Baseline]) {
 }
 
 /// Whether `prefix` is `uri` or a folder under it.
-fn is_within(prefix: &str, uri: &str) -> bool {
-    is_at(prefix, uri) || prefix.starts_with(&format!("{}/", uri.trim_end_matches('/')))
+fn is_within(prefix: &str, uri: &str, export: &str) -> bool {
+    is_at(prefix, uri, export) || prefix.starts_with(&format!("{}/", uri.trim_end_matches('/')))
 }
 
 /// The name every first page of a keyset read from the first key carries.
@@ -149,12 +154,12 @@ fn standing(newest_first: Vec<Recorded>) -> Vec<Recorded> {
 impl DueRun {
     /// Whether the run delivered to `uri` itself.
     pub fn is_at(&self, uri: &str) -> bool {
-        is_at(&self.prefix, uri)
+        is_at(&self.prefix, uri, &self.export)
     }
 
     /// Whether the run delivered to `uri` or to a folder under it.
     pub fn is_within(&self, uri: &str) -> bool {
-        is_within(&self.prefix, uri)
+        is_within(&self.prefix, uri, &self.export)
     }
 }
 
@@ -256,6 +261,7 @@ impl History<'_> {
             |r| Recorded {
                 run: DueRun {
                     run_id: r.text(0),
+                    export: self.scope.export.to_string(),
                     prefix: r.text(3),
                     started_at: r.text(1),
                     finished_at: r.opt_text(2).unwrap_or_default(),

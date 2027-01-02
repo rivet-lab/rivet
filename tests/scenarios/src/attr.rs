@@ -1757,17 +1757,7 @@ define_scenarios! {
     RefusalSourceIdTypesMixed => {
         matrix: FailLoud,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`",
-        codes: &[codes::SOURCE_ID_TYPES_MIXED],
-        body: Body::External(External {
-            file: "tests/live/live_clickhouse_load.rs",
-            test: "a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
-        }),
-    };
-    RefusalSourceIdTypesMixedAKeyedMongoCdcStreamRefusesAnEventOfASecondIdType => {
-        matrix: FailLoud,
-        id: "refusal_source_id_types_mixed__a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type",
-        what: "the condition of row `refusal_source_id_types_mixed`, graded by this body.",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
@@ -1782,16 +1772,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
             test: "a_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes",
-        }),
-    };
-    RefusalSourceIdTypesMixedADefaultPkMongoCdcSnapshotOfMixedIdTypesIsRefusedBeforeAnyWrite => {
-        matrix: FailLoud,
-        id: "refusal_source_id_types_mixed__a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
-        what: "the condition of row `refusal_source_id_types_mixed`, graded by this body.",
-        codes: &[codes::SOURCE_ID_TYPES_MIXED],
-        body: Body::External(External {
-            file: "tests/live/live_clickhouse_load.rs",
-            test: "a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
         }),
     };
     RefusalSourceIdTypesMixedADefaultPkMongoCdcStreamRefusesAnEventOfASecondIdType => {
@@ -2865,7 +2845,7 @@ define_scenarios! {
     ChunkingKeysetSubMicrosecondKeyMssqlDatetime27 => {
         matrix: Chunking,
         id: "keyset_sub_microsecond_key__mssql_datetime2_7",
-        what: "A SQL Server datetime2(7) key declared `timestamp`, a tick past each microsecond, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no part written.",
+        what: "A SQL Server datetime2(7) key, undeclared or declared `timestamp`, a tick past each microsecond, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no part written.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_keyset_key_type.rs",
@@ -2975,11 +2955,11 @@ define_scenarios! {
     ChunkingKeysetKeyInitScaffoldMssql => {
         matrix: Chunking,
         id: "keyset_key_init_scaffold__mssql",
-        what: "SQL Server `rivet init --mode chunked` writes `chunk_by_key` for a primary key of an alias type over datetime2(7) and none for a time one; both written configs run.",
+        what: "SQL Server `rivet init --mode chunked` writes `chunk_by_key` for a primary key of an alias type over datetime2(6) and none for one over datetime2(7), which lands at microseconds; both written configs run.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_keyset_key_type.rs",
-            test: "init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql",
+            test: "init_scaffolds_a_keyset_key_for_an_alias_of_datetime2_6_and_none_for_one_of_datetime2_7_mssql",
         }),
     };
     ChunkingKeysetUnusableKeyOnAOneChunkTablePostgres => {
@@ -6103,13 +6083,49 @@ define_scenarios! {
     ContractFailedAfterAPart => {
         matrix: OperatorContract,
         id: "failed_after_a_part",
-        what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay",
+        what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay, and the journal names the unit that failed",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
             body: "a_run_that_failed_after_a_part_withdraws_the_marker",
             stem: "a_run_that_failed_after_a_part_withdraws_the_marker",
+        }),
+    };
+    ContractSourceLostAfterAFile => {
+        matrix: OperatorContract,
+        id: "source_lost_after_a_file",
+        what: "a checkpointed run whose source is lost for good after its first file ends by the lost connection (RIVET_SOURCE_CONNECT_FAILED, exit 2), not as a retry that would duplicate; `--resume` then delivers every row once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_run_that_lost_its_source_after_a_file_keeps_the_cause",
+            stem: "a_run_that_lost_its_source_after_a_file_keeps_the_cause",
+        }),
+    };
+    ContractFailedRunPartsGo => {
+        matrix: OperatorContract,
+        id: "failed_run_parts_go",
+        what: "the parts of a run that failed, named by its failed manifest, are removed by the next run that reads their rows again, so the files hold each row once",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_parts_of_a_failed_run_go_with_the_next_run",
+            stem: "the_parts_of_a_failed_run_go_with_the_next_run",
+        }),
+    };
+    ContractTempFilesOfAKilledRun => {
+        matrix: OperatorContract,
+        id: "temp_files_of_a_killed_run",
+        what: "the temp files a run killed while it read left in `TMPDIR` are removed by the next run",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "the_temp_files_of_a_killed_run_go_with_the_next_run",
+            stem: "the_temp_files_of_a_killed_run_go_with_the_next_run",
         }),
     };
     ContractResumeFailedBeforeFirstWrite => {
@@ -6188,7 +6204,7 @@ define_scenarios! {
         matrix: OperatorContract,
         also: &[Matrix::Sabotage],
         id: "resume_force_remedy",
-        what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal",
+        what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, `state reset-chunks` leaves the refusal, and `apply --resume` skips the finished export while `apply --resume --force` runs it",
         codes: &[codes::DEST_ALREADY_COMPLETE],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -7238,6 +7254,22 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_iceberg" }, ExportTarget::Iceberg),
     };
+    ContractColumnNamedInAnotherCaseIntoIceberg => {
+        matrix: OperatorContract,
+        id: "column_named_in_another_case_into_iceberg",
+        what: "2027-01-01 finding: a source column gets the same name in another letter case between two runs of an incremental export into an Iceberg table, whose readers match names in any case: every row keeps its value under the newest name, after the name is given back and after `rivet compact` too",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_column_case.rs", body: "a_column_named_in_another_case_keeps_its_values", stem: "a_column_named_in_another_case_keeps_its_values_in_iceberg" }, ExportTarget::Iceberg),
+    };
+    ContractColumnRenamedInTheIcebergTable => {
+        matrix: OperatorContract,
+        id: "column_renamed_in_the_iceberg_table",
+        what: "2027-01-01 finding: another writer renames a column of an Iceberg table an incremental export fills: every row keeps its value under the new name after `rivet compact`, after a load of a source that took the new name too, and once the name is given back; a source that has both names as two columns is refused twice with RIVET_LOAD_ADOPTION_COLUMN_MISMATCH, exit 5, and the whole table delivered again under a new prefix has both",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_column_case.rs", body: "a_column_renamed_in_the_table_keeps_its_values", stem: "a_column_renamed_in_the_table_keeps_its_values_in_iceberg" }, ExportTarget::Iceberg),
+    };
     ContractStreamColumnTypeChangedIntoIceberg => {
         matrix: OperatorContract,
         id: "stream_column_type_changed_into_iceberg",
@@ -7273,7 +7305,7 @@ define_scenarios! {
     ContractLoadPrimaryKeyLandingFinerThanMicrosecond => {
         matrix: OperatorContract,
         id: "load_primary_key_landing_finer_than_microsecond",
-        what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond",
+        what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
@@ -7285,7 +7317,7 @@ define_scenarios! {
     ContractLoadKeyLandingCheckAgreesWithLoadOnCdc => {
         matrix: OperatorContract,
         id: "load_key_landing_check_agrees_with_load_on_cdc",
-        what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing",
+        what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared a SQL Server one lands at microseconds too, and declared `timestamp_ns` both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing",
         codes: &[],
         needs: &[],
         body: Body::External(External {
@@ -7296,7 +7328,7 @@ define_scenarios! {
     ContractLoadKeyLandingOfAQueryExport => {
         matrix: OperatorContract,
         id: "load_key_landing_of_a_query_export",
-        what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query",
+        what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -7448,7 +7480,7 @@ define_scenarios! {
     ContractTimeLimitsHoldForEveryStatement => {
         matrix: OperatorContract,
         id: "time_limits_hold_for_every_statement",
-        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. The same query chunked by a column stops as its `MIN` and `MAX` are asked, in `run` and in `check`; no engine timed that question. With neither setting written, the days of a `partition_by` wait for a lock past the default 30 s and the run delivers. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -8965,6 +8997,41 @@ define_scenarios! {
         codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
         body: Body::External(External { file: "tests/live/live_load_refusals.rs", test: "a_change_log_over_a_table_without_a_new_column_is_refused_and_walked_out" }),
     };
+    SabotageWarehouseColumnLostIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_column_lost__incremental",
+        what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of an incremental export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_column.rs", body: "a_lost_column_stops_an_incremental_load", stem: "a_lost_column_stops_an_incremental_load" }),
+    };
+    SabotageWarehouseColumnLostKeyset => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_column_lost__keyset_incremental",
+        what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a `keyset_incremental` export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_column.rs", body: "a_lost_column_stops_a_keyset_load", stem: "a_lost_column_stops_a_keyset_load" }),
+    };
+    SabotageWarehouseColumnLostResume => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_column_lost__resume",
+        what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a MongoDB `resume: true` export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        body: Body::External(External { file: "tests/live/live_load_lost_column.rs", test: "a_lost_column_stops_a_resume_load" }),
+    };
+    SabotageWarehouseColumnLostCdc => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_column_lost__cdc",
+        what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a change stream is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_column.rs", body: "a_lost_column_stops_a_stream_load", stem: "a_lost_column_stops_a_stream_load" }),
+    };
     SabotageWarehouseTableDroppedIncremental => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -9291,7 +9358,7 @@ define_scenarios! {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
         id: "refusal_load_column_unit_changed",
-        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds",
+        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round",
         codes: &[codes::LOAD_COLUMN_UNIT_CHANGED],
         body: Body::External(External { file: "tests/live/live_load_unit_upgrade.rs", test: "mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery" }),
     };
@@ -9340,6 +9407,23 @@ define_scenarios! {
         codes: &[codes::LOAD_COLUMN_TYPE_CHANGED],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "a_changed_column_type_stops_an_incremental_load", stem: "a_changed_column_type_stops_an_incremental_load" }),
+    };
+    KeysHeldPagingDeliversOrStops => {
+        matrix: Chunking,
+        id: "a_key_the_server_does_not_hold_stops_the_pages",
+        what: "`chunk_by_key` over a table of every `TableShape` (tests/common/shaped.rs) in pages of one row: a key the server enforces over every row delivers them all; one it has switched off, never validated or enforces in a parent table alone, a partial, prefix or expression index, one that holds NULL and the first part of a wider one are refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE, exit 1, and `mode: full` delivers every row",
+        codes: &[codes::PLAN_CHUNK_KEY_UNUSABLE],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/server_truth.rs", body: "a_key_the_server_does_not_hold_stops_the_pages", stem: "a_key_the_server_does_not_hold_stops_the_pages" }),
+    };
+    KeysHeldLoadServesOrStops => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_primary_key_missing__unheld",
+        what: "RIVET_LOAD_PRIMARY_KEY_MISSING into ClickHouse: an incremental export with no `pk:` over a table of every `TableShape` (tests/common/shaped.rs): a primary key the server enforces over every row merges two cycles without losing a row; over one it has switched off, never validated or enforces in a parent table alone, and over no key, two loads are refused, exit 1, and `pk:` naming the columns that tell the rows apart serves every row",
+        codes: &[codes::LOAD_PRIMARY_KEY_MISSING],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/server_truth.rs", body: "a_key_the_server_does_not_hold_stops_the_load", stem: "a_key_the_server_does_not_hold_stops_the_load" }),
     };
     SabotageRefusalLoadColumnTypeChangedCdc => {
         matrix: Sabotage,
@@ -9599,6 +9683,27 @@ define_scenarios! {
         what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
+    };
+    SabotageKilledExportUpload => {
+        matrix: Sabotage,
+        id: "killed_export_upload",
+        what: "a batch run of each mode killed with SIGKILL while it sends a part in pieces, in S3 and, for `mode: full`, in GCS: a run started beside it takes nothing from it, the next run aborts every upload the killed one left and none of another name, and each row is delivered once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_unfinished_upload.rs", body: "a_killed_export_leaves_no_upload", stem: "a_killed_export_leaves_no_upload" }),
+    };
+    SabotageKilledStreamUpload => {
+        matrix: Sabotage,
+        id: "killed_stream_upload",
+        what: "a `mode: cdc` run killed with SIGKILL while it sends a part in pieces to S3: the next run aborts the upload and none of another name, and each change is delivered once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_unfinished_upload.rs", body: "a_killed_stream_leaves_no_upload", stem: "a_killed_stream_leaves_no_upload" }),
+    };
+    SabotageLiveRunUpload => {
+        matrix: Sabotage,
+        id: "live_run_upload",
+        what: "an export started a second time while its first run sends a part in pieces: the second run is refused and aborts nothing, the first one delivers every row",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_unfinished_upload.rs", test: "a_live_run_keeps_its_upload_and_delivers" }),
     };
     SabotageLoadLosesItsState => {
         matrix: Sabotage,
@@ -10118,7 +10223,7 @@ define_scenarios! {
     SabotageRefusalSourceIdTypesMixed => {
         matrix: Sabotage,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External { file: "tests/live/live_clickhouse_load.rs", test: "a_stream_of_two_id_types_is_refused_and_walked_out" }),
     };
@@ -11892,11 +11997,11 @@ define_scenarios! {
     CsvMssqlDatetimeTextUnchanged => {
         matrix: CsvFidelity,
         id: "mssql_datetime_text_unchanged",
-        what: "SQL Server: the date and time columns the previous release wrote keep its text, and `datetime2(7)` and `datetimeoffset(7)` have their seventh digit",
+        what: "SQL Server: the date and time columns have six fraction digits, `datetime2(7)` and `datetimeoffset(7)` among them, and nine under a `timestamp_ns` / `timestamp_tz_ns` declaration",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/check_override_wire.rs",
-            test: "a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the_seventh_digit_mssql",
+            test: "a_csv_export_of_a_datetime_table_writes_six_digits_and_nine_under_a_nanosecond_declaration_mssql",
         }),
     };
     CsvTemporalOutOfChronoRange => {
