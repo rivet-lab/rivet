@@ -176,7 +176,8 @@ fn config_check(config_path: &str, json: bool, checks: &mut Vec<DoctorCheck>) ->
             }
             Err(crate::error::recoded(
                 &e,
-                crate::error::codes::CLI_PREFLIGHT_FAILED,
+                crate::error::registered_code(&e)
+                    .unwrap_or(crate::error::codes::CLI_PREFLIGHT_FAILED),
                 "doctor: config check failed (see output above)",
             ))
         }
@@ -249,7 +250,9 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
         .flatten();
     all_ok &= run_refusal.is_none();
 
-    all_ok &= destination_checks(&config, json, &mut checks, &mut transient)?;
+    let (stores_ok, store_refusal) =
+        destination_checks(&config, json, &mut checks, &mut transient)?;
+    all_ok &= stores_ok;
 
     let (cdc_checks, cdc_probe) = cdc_health::collect(&config, config_dir);
     transient = transient.or(cdc_probe.filter(|(_, class)| class.is_transient()));
@@ -271,7 +274,8 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
             println!("Some checks failed. Fix the issues above before running exports.");
         }
     }
-    if let Some(refusal) = source_refusal.or(cursor_refusal).or(run_refusal) {
+    let refusals = [source_refusal, cursor_refusal, run_refusal, store_refusal];
+    if let Some(refusal) = refusals.into_iter().flatten().next() {
         return Err(refusal);
     }
     if all_ok {
@@ -313,13 +317,14 @@ fn cursor_checks(
     Ok(cursor_refusal)
 }
 
-/// Check each destination of the exports once; false when one is refused.
+/// Check each destination of the exports once; false when one is refused, with the first refusal of the config itself.
 fn destination_checks(
     config: &Config,
     json: bool,
     checks: &mut Vec<DoctorCheck>,
     transient: &mut Option<Transient>,
-) -> Result<bool> {
+) -> Result<(bool, Option<anyhow::Error>)> {
+    let mut refusal = None;
     let mut all_ok = true;
     let mut seen_destinations: Vec<String> = Vec::new();
     let doctored = if seeded!("check-reads-declared-list-not-run-set", true, false) {
@@ -397,10 +402,13 @@ fn destination_checks(
                         hint,
                     },
                 );
+                if refusal.is_none() {
+                    refusal = Some(e).filter(crate::error::is_config_fault);
+                }
             }
         }
     }
-    Ok(all_ok)
+    Ok((all_ok, refusal))
 }
 
 /// The doctor's terminal error when a check failed: retryable only when a probe's typed verdict was transient.
@@ -1487,6 +1495,20 @@ exports:
              config error); got {msg:?}"
         );
     }
+    /// A destination whose named secret is unset is kept as the refusal of the config, which `run` ends with.
+    #[test]
+    fn a_destination_secret_that_is_unset_is_the_refusal_of_the_config() {
+        let config = Config::from_yaml(
+            "source: { type: postgres, url: 'postgresql://u@localhost/d' }\nexports:\n  - { name: t, \
+             query: 'SELECT 1', format: csv, destination: { type: s3, bucket: b, region: r, \
+             access_key_env: RIVET_DOCTOR_UNSET_KEY, secret_key_env: RIVET_DOCTOR_UNSET_KEY } }\n",
+        )
+        .unwrap();
+        let (ok, refusal) = destination_checks(&config, true, &mut Vec::new(), &mut None).unwrap();
+        assert!(!ok);
+        crate::error::assert_coded(&refusal.unwrap(), "RIVET_CONFIG_SECRET_UNSET", 1);
+    }
+
     /// A destination that fails for good, behind a source that failed for good, is not reported as worth a retry.
     #[test]
     fn a_permanent_destination_failure_is_not_reported_as_transient() {
@@ -1516,8 +1538,11 @@ exports:
         crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
         let config = Config::load(config_path.to_str().unwrap()).expect("the config loads");
         let (mut checks, mut transient) = (Vec::new(), None);
-        let ok = destination_checks(&config, true, &mut checks, &mut transient).unwrap();
-        assert!(!ok && transient.is_none(), "{checks:?}");
+        let (ok, refusal) = destination_checks(&config, true, &mut checks, &mut transient).unwrap();
+        assert!(
+            !ok && transient.is_none() && refusal.is_none(),
+            "{checks:?}"
+        );
         crate::error::assert_coded(
             &doctor_failure_error(transient),
             "RIVET_CLI_PREFLIGHT_FAILED",
@@ -1559,5 +1584,30 @@ exports:
         let err = doctor(config_path.to_str().unwrap(), true, &|_, _| Ok(vec![]))
             .expect_err("the source URL is not set");
         crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
+    }
+
+    /// A source that does not answer fails the doctor, also where the destination after it is fine.
+    #[test]
+    fn a_destination_that_answers_does_not_hide_a_source_that_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = format!(
+            r#"
+source:
+  type: postgres
+  url: "postgresql://u:p@127.0.0.1:1/db"
+exports:
+  - name: t
+    query: "SELECT 1"
+    format: csv
+    destination:
+      type: local
+      path: "{}"
+"#,
+            dir.path().join("out").display(),
+        );
+        let config_path = dir.path().join("rivet.yaml");
+        std::fs::write(&config_path, yaml).unwrap();
+        let refused = doctor(config_path.to_str().unwrap(), true, &|_, _| Ok(vec![]));
+        assert!(refused.is_err(), "nothing listens on 127.0.0.1:1");
     }
 }

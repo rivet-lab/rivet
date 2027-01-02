@@ -322,6 +322,9 @@ test(=live_three_cycles::cdc_into_duckdb_three_cycles_mssql) or
 test(=live_three_cycles::cdc_into_iceberg_three_cycles_mssql) or
 test(=live_three_cycles::cdc_into_snowflake_three_cycles_mssql) or
 test(=live_unfinished_upload::a_killed_stream_leaves_no_upload_mssql) or
+test(=live_way_out::an_unusable_spill_directory_is_named_with_its_variable_mssql) or
+test(=live_way_out::change_data_capture_off_for_the_database_is_named_as_that) or
+test(=live_way_out::validate_says_how_a_stream_delivers_lost_rows_again_mssql) or
 test(=property_check_equals_run::the_live_matrix_agrees) or
 test(=soak_spill::soak_spill_mssql)
 '''
@@ -632,7 +635,10 @@ test(=live_three_cycles::cdc_into_duckdb_three_cycles_oracle) or
 test(=live_three_cycles::cdc_into_iceberg_three_cycles_oracle) or
 test(=live_three_cycles::cdc_into_snowflake_three_cycles_oracle) or
 test(=live_type_policy::oracle_cdc_timestamp9_is_delivered_as_text_undeclared_and_a_declared_timestamp_delivers_the_row) or
-test(=live_unfinished_upload::a_killed_stream_leaves_no_upload_oracle)
+test(=live_unfinished_upload::a_killed_stream_leaves_no_upload_oracle) or
+test(=live_way_out::a_stream_over_a_bfile_is_exported_in_batch_without_it) or
+test(=live_way_out::an_unusable_spill_directory_is_named_with_its_variable_oracle) or
+test(=live_way_out::validate_says_how_a_stream_delivers_lost_rows_again_oracle)
 '''
 test-group = 'oracle-queue'
 

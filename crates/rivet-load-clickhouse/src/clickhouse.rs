@@ -564,6 +564,10 @@ impl TargetLoader for ClickhouseLoader {
         })
     }
 
+    fn held_types(&self, _names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        Ok(Vec::new())
+    }
+
     fn column_names(&self, table: &str) -> Result<Vec<String>> {
         let held = self.held_columns(table)?;
         Ok(held.into_iter().map(|c| c.name).collect())
