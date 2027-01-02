@@ -2007,7 +2007,7 @@ defects:
     mongo: { caught_by: ["mongo_cdc_refuses_a_configured_collection_that_does_not_exist"] }
 
   - id: cdc-object-logged-elsewhere-passes
-    what: "a change stream opens over an object whose changes the log names otherwise or not at all (an Oracle view, external or temporary table; a MySQL MERGE, FEDERATED or performance_schema table) and every run succeeds without them"
+    what: "a change stream opens over an object whose changes the log names otherwise or not at all (an Oracle view, external or temporary table; a MySQL MERGE, FEDERATED, performance_schema or server log table, an information_schema view) and every run succeeds without them"
     postgres: { na: "PostgreSQL judges every kind of relation in one place, which the seed cdc-table-not-checked-at-open turns off" }
     mysql: { caught_by: ["roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table"] }
     mssql: { na: "the server enables capture on a table only: sp_cdc_enable_table refuses a view, a synonym and a temporal history table (measured 2027-01-01)" }
