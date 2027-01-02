@@ -2,7 +2,7 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::scalar::{count_usize, to_i64};
-use crate::sql::TableName;
+use crate::sql::{Statement, TableName};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -167,7 +167,10 @@ fn cdc_has_no_batch_plan(export: &str) -> anyhow::Error {
 }
 
 /// The settings of a batch read, whose batch is the engine's own default where the config names none; a read of whole documents has no time limit then.
-fn batch_tuning(config: &Config, merged: Option<&crate::tuning::TuningConfig>) -> SourceTuning {
+pub(super) fn batch_tuning(
+    config: &Config,
+    merged: Option<&crate::tuning::TuningConfig>,
+) -> SourceTuning {
     let tuning = SourceTuning::from_config(merged);
     match SqlEngine::try_from(config.source.source_type) {
         Ok(engine) => tuning.with_default_rows(merged, default_batch_rows(engine)),
@@ -253,11 +256,12 @@ pub fn build_plan_on(
     let projected = project_table_read(probe.as_deref_mut(), engines, &config.source, export)?;
     let export = projected.as_ref().unwrap_or(export);
     let (resolved, written) = export.resolve_query_and_template(config_dir, params)?;
-    let bounded = |q: String| bound_query(config, export, q);
+    let bounded = |q: Statement| bound_query(config, export, q);
     let query_template = written
         .filter(|w| *w != resolved)
         .map(bounded)
-        .transpose()?;
+        .transpose()?
+        .map(Statement::into_text);
     let catalog_query =
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
     let base_query = bounded(resolved)?;
@@ -398,16 +402,12 @@ fn full_strategy(config: &Config, export: &ExportConfig) -> ExtractionStrategy {
 }
 
 /// `q` narrowed to the export's key range and partition window; a source with no SQL dialect refuses either.
-fn bound_query(config: &Config, export: &ExportConfig, q: String) -> Result<String> {
+fn bound_query(config: &Config, export: &ExportConfig, q: Statement) -> Result<Statement> {
     let engine = SqlEngine::try_from(config.source.source_type);
     let q = match &export.split {
-        Some(s) => crate::source::query::wrap_key_range(
-            &q,
-            &s.key_column,
-            s.lo.as_deref(),
-            s.hi.as_deref(),
-            engine?,
-        ),
+        Some(s) => {
+            crate::sql::key_window_sql(engine?, q, &s.key_column, s.lo.as_deref(), s.hi.as_deref())
+        }
         None => q,
     };
     Ok(match &export.partition_window {
@@ -607,7 +607,7 @@ fn confirm_one_chunk_estimate(
 }
 
 /// The query whose delivered columns a keyset key is checked against.
-fn key_base_query(export: &ExportConfig, table: TableName<'_>) -> String {
+fn key_base_query(export: &ExportConfig, table: TableName<'_>) -> Statement {
     export
         .table_select
         .clone()
@@ -1425,7 +1425,7 @@ mod tests {
         assert!(template.contains("'${region}'"), "{template}");
         assert_eq!(
             template.replace("${region}", "eu"),
-            plan.base_query,
+            &*plan.base_query,
             "the template is the bounded query with its placeholder in place"
         );
         assert_ne!(
@@ -1857,7 +1857,7 @@ mod tests {
         assert_eq!(queries, vec!["SELECT * FROM t".to_string()]);
 
         let mut selected = chunked_by(Some(&["k"]), None);
-        selected.table_select = Some("SELECT k FROM t WHERE live".into());
+        selected.table_select = Some(crate::sql::Statement::in_test("SELECT k FROM t WHERE live"));
         let (_, queries) = keys_after_probe(
             SourceType::Postgres,
             KeyedCatalog::of(RivetType::Int64, 10),
@@ -3481,7 +3481,7 @@ mod tests {
             "orders",
             crate::source::cdc::ReadableColumns {
                 columns: vec!["id".into(), "name".into()],
-                select: "SELECT `id`, `name` FROM `orders`".into(),
+                select: crate::sql::Statement::in_test("SELECT `id`, `name` FROM `orders`"),
                 unreadable: Vec::new(),
             },
         );

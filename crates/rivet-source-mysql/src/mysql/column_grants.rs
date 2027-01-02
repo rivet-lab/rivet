@@ -62,7 +62,7 @@ pub(crate) fn readable_columns(
             table,
             std::slice::from_ref(&name),
         );
-        match conn.prep(&sql) {
+        match conn.prep(&*sql) {
             Ok(stmt) => {
                 conn.close(stmt).my()?;
                 readable.push(name);
@@ -172,7 +172,7 @@ impl KeyCatalog for MysqlKeys<'_> {
                 message: "x".into(),
                 code: 1143
             })),
-            self.conn.prep(&sql)
+            self.conn.prep(&*sql)
         ) {
             Ok(stmt) => {
                 self.conn.close(stmt).my()?;

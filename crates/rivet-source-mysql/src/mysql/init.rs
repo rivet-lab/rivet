@@ -104,7 +104,7 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
         &mut columns,
         crate::mysql::type_mappings_on(
             conn,
-            &init::select_all(crate::sql::dialect::SqlEngine::Mysql, &[table]),
+            &crate::sql::select_all_of(crate::sql::dialect::SqlEngine::Mysql, &[table]),
             &ColumnOverrides::default(),
             0,
         ),
