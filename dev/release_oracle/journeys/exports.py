@@ -59,7 +59,7 @@ def readiness(w: Walk) -> None:
     w.part = "breakage"
     good, name = w.config(), w.engine.export(t)
     w.write(good.replace(name, "ow_absent").replace(t, "ow_absent"), "missing.yaml")
-    code = "RIVET_SOURCE_COLLECTION_NOT_FOUND" if w.mongo else "RIVET_SOURCE_TABLE_NOT_FOUND"
+    code = "RIVET_SOURCE_COLLECTION_NOT_FOUND" if w.documents else "RIVET_SOURCE_TABLE_NOT_FOUND"
     for verb in ("check", "run"):
         w.cli(f"{verb} -c missing.yaml", want=1, code=code, why="no such table")
     url = w.env["DATABASE_URL"]
@@ -249,7 +249,7 @@ def plan_apply(w: Walk) -> None:
     gone, kept = ts[1], {names[0], names[2]}
     w.engine.rename(gone, f"{gone}_away")
     try:
-        absent = "RIVET_SOURCE_COLLECTION_NOT_FOUND" if w.mongo else "RIVET_SOURCE_TABLE_NOT_FOUND"
+        absent = "RIVET_SOURCE_COLLECTION_NOT_FOUND" if w.documents else "RIVET_SOURCE_TABLE_NOT_FOUND"
         w.cli("plan -c rivet.yaml --format json -o bad.json", want=1, code=absent, why="one table is gone")
         w.cli("plan -c rivet.yaml --format json -o bad.json", want=(1, 2), env={"DATABASE_URL": CLOSED.sub("127.0.0.1:1", w.env["DATABASE_URL"])}, why="the source does not answer")
         w.check("no plan was written", not (w.dir / "bad.json").exists())
@@ -353,12 +353,11 @@ def read_back(w: Walk) -> None:
     w.cli("run -c rivet.yaml")
     w.cli("validate -c rivet.yaml")
     w.same("the files hold the source", w.files(w.parts()), w.source(t))
-    if w.engine.name not in ("postgres", "mysql"):
+    if not w.engine.verifier_database:
         return
     u = urlsplit(w.env["DATABASE_URL"])
-    base = "dbname" if w.engine.name == "postgres" else "database"
     verifier = [sys.executable, str(ROOT / "dev/correctness/verify_export.py"), "--source-type", w.engine.name,
-                "--dsn", f"host={u.hostname} port={u.port} user={u.username} password={u.password} {base}={u.path.lstrip('/')}",
+                "--dsn", f"host={u.hostname} port={u.port} user={u.username} password={u.password} {w.engine.verifier_database}={u.path.lstrip('/')}",
                 "--query", f"SELECT id, customer_id, name, amount, updated_at, note FROM {t}", "--parquet", f"{w.dir}/output/{t}/*.parquet", "--key", "id"]
     p = run(verifier)
     w.check("the documented verifier agrees", p.ok, p.out[-300:])
@@ -399,13 +398,13 @@ def types(w: Walk) -> None:
     t = w.table("t", 50)
     w.init(t)
     w.cli("check -c rivet.yaml --type-report")
-    w.check("the report names the columns", w.mongo or "updated_at" in w.said.lower(), w.said[-300:])
+    w.check("the report names the columns", w.documents or "updated_at" in w.said.lower(), w.said[-300:])
     w.cli("check -c rivet.yaml --type-report --strict")
     for target in ("clickhouse", "bigquery", "snowflake", "duckdb"):
         w.cli(f"check -c rivet.yaml --type-report --target {target}")
     w.cli("check -c rivet.yaml --json")
     w.check("check --json is JSON", parses(w.out), w.out[:200])
-    if w.mongo:
+    if w.documents:
         return
     w.part = "breakage"
     inexact, wide = f"{w.short}_u", f"{w.short}_b"

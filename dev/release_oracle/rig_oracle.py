@@ -52,7 +52,9 @@ acknowledgement); Oracle's and Mongo's is not.
 from __future__ import annotations
 
 from contextlib import ExitStack
+import abc
 import contextlib
+import dataclasses
 import datetime as dt
 import functools
 import itertools
@@ -63,11 +65,16 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 
 from ..pytools import registry
+from ..pytools.engines import on_a_server
+from ..pytools.per_engine import PerEngine
+from ..pytools.warehouses import PerWarehouse
 from . import type_edges
 from . import type_legs
-from .cdc_position import READERS, MysqlReader, position_findings
+from . import cdc_position
+from .cdc_position import position_findings
 from .engines import SOURCES, SQL_SOURCES
 
 META = ("__op", "__pos", "__seq")
@@ -83,12 +90,6 @@ NATIVE_FITS = {
     ("YEAR", "SMALLINT"): "2026-11-11: MySQL YEAR is 1901..2155, the scanner reads it wider",
     ("BINARY_FLOAT", "FLOAT"): "2026-11-11: the Oracle BINARY_FLOAT ledger row delivers Float32, which DuckDB reads as FLOAT",
     ("VECTOR", "VARCHAR"): "2026-11-11: an Oracle VECTOR is serialised to text on the server (docs/reference/oracle.md); no CDC parity row builds one",
-}
-#: Scanner settings that make the source read faithful (the same values tests/live/live_cdc_type_parity.rs sets in its own session):
-#: PostgreSQL's binary COPY drops char(n) padding; MySQL's scanner reads TINYINT(1) as BOOLEAN and its session zone moves TIMESTAMPs.
-SCANNER_SETTINGS = {
-    "postgres": {"pg_use_text_protocol": True},
-    "mysql": {"mysql_tinyint1_as_boolean": False, "mysql_session_time_zone": "+00:00"},
 }
 #: The ledger's `render.canon` names this module grades; any other fails loudly.
 CANONS = ("number", "timestamp", "float32", "float64", "interval", "round_micros", "tagged_number")
@@ -586,7 +587,7 @@ def named_table(query: str) -> tuple[str, list[str]] | None:
 
 def projected_key(ora, spec: dict, renders: dict) -> list[str]:
     """The primary key of the one table the spec's query names columns of, when the query names the whole key; empty for any other query."""
-    named = named_table(spec.get("query") or "") if spec["engine"] in ("postgres", "mssql") else None
+    named = named_table(spec.get("query") or "") if Side.of(spec["engine"]).names_key else None
     if not named:
         return []
     key = _source(ora, {**spec, "table": named[0], "query": None}, renders)[1]
@@ -683,57 +684,97 @@ def oracle_declared_sql(owner: str, leaf: str) -> str:
     )
 
 
-def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
-    """(source relation, primary key columns, declared type per column in the ledger's spelling) for the spec's engine."""
-    from .value_diff import oracle_rows
+class Side(PerEngine):
+    """What the grader asks of one source engine.
 
-    engine, table, query = spec["engine"], spec.get("table") or "", spec.get("query")
-    whole = re.fullmatch(r"\s*select\s+\*\s+from\s+([\w.]+)(\s+order\s+by\s+[\w\s,.]+)?\s*;?\s*", query or "", re.I)
-    only: list[str] = []
-    if whole and engine in SQL_SOURCES:
-        table, query = whole.group(1), None
-    elif engine == "mysql" and (proj := plain_projection(query or "")):
-        table, query, only = proj[0], None, proj[1]
-    schema, leaf = table.split(".", 1) if "." in table and engine != "mongo" else (None, table)
-    native: dict = {}
-    if engine == "oracle":
-        from .value_diff import oracle_table_select
+    `config` holds the scanner settings that make its read faithful, `dotted` says that a dot in a table's name ends
+    its schema, `names_key` that a query naming columns of one table takes the table's key, and `scanned` that DuckDB
+    reads it, so the ledger's DuckDB render applies to its side. `typed` says that its columns have declared types to
+    grade, `exact` names the columns compared as exact text and `fine` the native types a warehouse may hold as a
+    count of nanoseconds. `unheld` and `found` are what a begin image says of a
+    stream that holds no anchor yet, and of one found holding an anchor no seen run recorded.
+    """
 
-        owner = f"owner = {_lit(schema.upper())}" if schema else "owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
-        declared = {} if query else {r["COLUMN_NAME"]: norm_native(r["T"]) for r in oracle_rows(spec["url"], oracle_declared_sql(owner, leaf))}
-        if not query and not declared:
-            raise LookupError(f"table {table} does not exist (no column in all_tab_columns)")
-        overrides = spec.get("overrides") or {}
-        exact_ns = exact_digit_columns(overrides, {c.upper() for c, t in declared.items() if t.startswith("TIMESTAMP")})
-        micro = micro_digit_columns(overrides, declared)
-        by_col = {c: ORACLE_FF6_TRUNCATED if c in micro else None if c in exact_ns else renders.get(f"source:{n}") for c, n in declared.items()}
-        sql = query.rstrip().rstrip(";") if query else oracle_table_select(spec["url"], table, {c: e for c, e in by_col.items() if e})
-        zoned: frozenset = frozenset()
-        if query:
-            from .value_diff import oracle_describe
+    config: dict[str, object] = {}
+    dotted = True
+    names_key = False
+    scanned = True
+    typed = True
+    exact: frozenset[str] = frozenset()
+    fine: frozenset[str] = frozenset()
+    unheld = "begin"
+    found: str | None = None
 
-            cols = oracle_describe(spec["url"], sql)
-            exact_ns = exact_digit_columns(overrides, {n.upper() for n, _, stamp in cols if stamp})
-            zoned = frozenset(n for n, z, _ in cols if z and n.upper() not in exact_ns)
-            if exact_ns or zoned:
-                proj = [
-                    f"TO_CHAR(\"{n}\", 'SYYYY-MM-DD HH24:MI:SS.FF9') AS \"{n}\"" if n.upper() in exact_ns
-                    else f"\"{n}\" AT TIME ZONE '+00:00' AS \"{n}\"" if n in zoned else f'"{n}"'
-                    for n, _, _ in cols
-                ]
-                sql = f"SELECT {', '.join(proj)} FROM ({sql})"
-        native = {c: "NUMBER (by value)" for c in _oracle_register(ora, spec["url"], sql, frozenset(c for c, t in declared.items() if t == "JSON" and not by_col.get(c)), zoned)}
-        native.update(declared)
-        rel = "ora_src"
-        key = [r["COLUMN_NAME"] for r in oracle_rows(
-            spec["url"],
-            "SELECT cc.column_name FROM all_constraints c JOIN all_cons_columns cc "
-            "ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name "
-            f"WHERE c.constraint_type = 'P' AND c.{owner} AND c.table_name = {_lit(leaf.upper())} "
-            "ORDER BY cc.position",
-        )]
-        return rel, key, native
-    if engine == "postgres":
+    @abc.abstractmethod
+    def read(self, ora, spec: dict, renders: dict, schema: str | None, leaf: str, table: str, query: str | None, only: list[str]) -> tuple[str, list[str], dict]:
+        """(source relation, primary key columns, declared type per column) of `schema`.`leaf` or of `query`."""
+
+    def attach(self, spec: dict) -> dict:
+        """The `duck.Oracle` keywords that attach the spec's source; none for an engine its own client reads."""
+        from .value_diff import source_attach
+
+        return source_attach(self.engine, spec["url"])[0]
+
+    def projection(self, query: str) -> tuple[str, list[str]] | None:
+        """`(table, columns)` of a query read as that table, `None` for a query read as it stands."""
+        return None
+
+    def server_renders(self, rows: dict, forms: set[str]) -> dict[str, str]:
+        """The `server:` renders its reader applies to a text form."""
+        return {}
+
+    def image_columns(self, ora) -> list[str]:
+        """The columns a change line's image holds, in order."""
+        return [c for c, _ in _columns(ora, "source_rows")]
+
+    def captured(self, spec: dict, key: list[str]) -> str | None:
+        """What a stream has captured, where that is not the base table."""
+        return None
+
+    def anchor_held(self, ora, slot: str | None, checkpoint: str | None) -> bool | None:
+        """Whether the stream holds its anchor before this run; `None` when nothing names one."""
+        return os.path.isfile(checkpoint) if checkpoint else None
+
+    def bits(self, native: dict) -> frozenset[str]:
+        """The columns read as the bytes of an unsigned integer."""
+        return frozenset()
+
+    def numbers(self, native: dict, loaded: bool = False) -> frozenset[str]:
+        """The columns read as numeric text; of a `loaded` table only those the source's own client read so."""
+        return frozenset() if loaded else frozenset(c for c, n in native.items() if catalog_duck(n))
+
+    def canons(self, native: dict, overrides: dict) -> dict[str, str]:
+        """The canons its reader needs beside the ledger's."""
+        return {}
+
+    def verbatim(self, native_type: str) -> bool:
+        """Whether a column of `native_type` that is no text column is compared as its exact text."""
+        return False
+
+    def pair(self, ora, src: str, dst: str | None, were: str | None) -> tuple[str, str | None]:
+        """The two sides of a delivered run as they are compared."""
+        return src, dst
+
+    def loaded(self, ora, src: str, types: dict, partial: list[str]) -> str:
+        """The source side of a warehouse comparison."""
+        return src
+
+    def id_typed(self, delivered: list[str], columns: Callable[[str], list[str]]) -> list[str]:
+        """Those of `delivered` whose `columns` name the type of each row's key beside it."""
+        return []
+
+
+class PostgresSide(Side):
+    """PostgreSQL; the binary COPY of the scanner would drop char(n) padding."""
+
+    engine = "postgres"
+    config = {"pg_use_text_protocol": True}
+    names_key = True
+    found = "slot"
+
+    def read(self, ora, spec: dict, renders: dict, schema: str | None, leaf: str, table: str, query: str | None, only: list[str]) -> tuple[str, list[str], dict]:
+        """Through `postgres_query`, each column by its ledger render."""
+        native: dict = {}
         if query:
             return f"postgres_query('pg', {_lit(query)})", [], native
         reg = _lit(table)
@@ -756,7 +797,43 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             ) + ")"
         ))
         return _pg_projection(table, native, renders, enum_arrays), key, native
-    if engine == "mysql":
+
+    def attach(self, spec: dict) -> dict:
+        """The URL with the text settings of the session in its `options`."""
+        from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+
+        from .value_diff import source_attach
+
+        url = spec["url"]
+        # The config's own `options` (a search_path) is kept; the scanner's text settings are appended to it.
+        styles = "-c DateStyle=ISO,MDY -c IntervalStyle=postgres -c TimeZone=UTC -c bytea_output=hex"
+        if "://" not in url:
+            # A libpq keyword/value string takes the settings as one more pair.
+            return source_attach(self.engine, f"{url} options='{styles}'")[0]
+        parts = urlsplit(url)
+        q = dict(parse_qsl(parts.query))
+        q["options"] = f"{q['options']} {styles}" if q.get("options") else styles
+        url = urlunsplit(parts._replace(query=urlencode(q, quote_via=lambda s, *_: quote(s, safe=""))))
+        return source_attach(self.engine, url)[0]
+
+    def anchor_held(self, ora, slot: str | None, checkpoint: str | None) -> bool | None:
+        """The slot is the anchor."""
+        return slot_exists(ora, slot) if slot else None
+
+    def verbatim(self, native_type: str) -> bool:
+        """JSON keeps its text."""
+        return native_type == "JSON"
+
+
+class MySqlSide(Side):
+    """MySQL; the scanner would read TINYINT(1) as BOOLEAN and its session zone moves TIMESTAMPs."""
+
+    engine = "mysql"
+    config = {"mysql_tinyint1_as_boolean": False, "mysql_session_time_zone": "+00:00"}
+
+    def read(self, ora, spec: dict, renders: dict, schema: str | None, leaf: str, table: str, query: str | None, only: list[str]) -> tuple[str, list[str], dict]:
+        """The attached table, or a query where a column needs a render, a cast or a name."""
+        native: dict = {}
         db = spec["database"]
         if query:
             return f"mysql_query('my', {_lit(query)})", [], mysql_query_native(spec["url"], query)
@@ -810,7 +887,31 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             for c in native
         )
         return f"mysql_query('my', {_lit(f'SELECT {cols} FROM `{schema or db}`.`{leaf}`')})", key, native
-    if engine == "mssql":
+
+    def projection(self, query: str) -> tuple[str, list[str]] | None:
+        """A plain projection is read as the table, whose catalog types the columns."""
+        return plain_projection(query)
+
+    def server_renders(self, rows: dict, forms: set[str]) -> dict[str, str]:
+        """Each text form's own render, which the reader puts on the column."""
+        return {f"server:{n}": _render(r)["server"] for n, r in rows.items() if r.get("delivery") in forms and _render(r).get("server")}
+
+    def bits(self, native: dict) -> frozenset[str]:
+        """BIT(n)."""
+        return frozenset(c for c, n in native.items() if n.startswith("BIT"))
+
+
+class SqlServerSide(Side):
+    """SQL Server; a stream without a checkpoint reads its whole capture instance."""
+
+    engine = "mssql"
+    names_key = True
+    fine = frozenset(MSSQL_FINE_RENDER)
+    unheld = "owe_all"
+
+    def read(self, ora, spec: dict, renders: dict, schema: str | None, leaf: str, table: str, query: str | None, only: list[str]) -> tuple[str, list[str], dict]:
+        """The attached table, or a scan where a column needs a render or is hidden from the login."""
+        native: dict = {}
         if query:
             q_native = _mssql_query_native(ora, query)
             if projected := _mssql_query_projection(query, q_native, _mssql_column_renders(q_native, renders, spec.get("overrides") or {})):
@@ -829,7 +930,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             )
             if hit and hit[0][0] is None and spec.get("owner_url"):
                 # The login may not see the table's definition: the stand's own login names it.
-                ora.db.sql(f"DETACH ms; ATTACH {_lit(_attach({**spec, 'url': spec['owner_url']})['mssql'])} AS ms (TYPE mssql, READ_ONLY)")
+                ora.db.sql(f"DETACH ms; ATTACH {_lit(self.attach({**spec, 'url': spec['owner_url']})['mssql'])} AS ms (TYPE mssql, READ_ONLY)")
                 return _source(ora, {**spec, "owner_url": None}, renders)
             if hit and hit[0][0] is None:
                 raise Unreachable(f"capture instance `{spec['capture_instance']}`: its source table was dropped, the change table remains")
@@ -868,15 +969,131 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
             return f"ms.{sch}.{leaf}", key, native
         cols = ", ".join(col_renders.get(c, "{c}").replace("{c}", f"[{c}]") + f" AS [{c}]" for c in native)
         return f"mssql_scan('ms', {_lit(f'SELECT {cols} FROM [{sch}].[{leaf}]')})", key, native
-    if engine == "mongo":
+
+    def captured(self, spec: dict, key: list[str]) -> str | None:
+        """The change table, read per key."""
+        return _mssql_captured(spec, key) if key else None
+
+
+class OracleSide(Side):
+    """Oracle, read by its own client, which renders the values itself."""
+
+    engine = "oracle"
+    scanned = False
+
+    def read(self, ora, spec: dict, renders: dict, schema: str | None, leaf: str, table: str, query: str | None, only: list[str]) -> tuple[str, list[str], dict]:
+        """The rows its client read, registered as `ora_src`."""
+        from .value_diff import oracle_rows, oracle_table_select
+
+        owner = f"owner = {_lit(schema.upper())}" if schema else "owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
+        declared = {} if query else {r["COLUMN_NAME"]: norm_native(r["T"]) for r in oracle_rows(spec["url"], oracle_declared_sql(owner, leaf))}
+        if not query and not declared:
+            raise LookupError(f"table {table} does not exist (no column in all_tab_columns)")
+        overrides = spec.get("overrides") or {}
+        exact_ns = exact_digit_columns(overrides, {c.upper() for c, t in declared.items() if t.startswith("TIMESTAMP")})
+        micro = micro_digit_columns(overrides, declared)
+        by_col = {c: ORACLE_FF6_TRUNCATED if c in micro else None if c in exact_ns else renders.get(f"source:{n}") for c, n in declared.items()}
+        sql = query.rstrip().rstrip(";") if query else oracle_table_select(spec["url"], table, {c: e for c, e in by_col.items() if e})
+        zoned: frozenset = frozenset()
+        if query:
+            from .value_diff import oracle_describe
+
+            cols = oracle_describe(spec["url"], sql)
+            exact_ns = exact_digit_columns(overrides, {n.upper() for n, _, stamp in cols if stamp})
+            zoned = frozenset(n for n, z, _ in cols if z and n.upper() not in exact_ns)
+            if exact_ns or zoned:
+                proj = [
+                    f"TO_CHAR(\"{n}\", 'SYYYY-MM-DD HH24:MI:SS.FF9') AS \"{n}\"" if n.upper() in exact_ns
+                    else f"\"{n}\" AT TIME ZONE '+00:00' AS \"{n}\"" if n in zoned else f'"{n}"'
+                    for n, _, _ in cols
+                ]
+                sql = f"SELECT {', '.join(proj)} FROM ({sql})"
+        native = {c: "NUMBER (by value)" for c in _oracle_register(ora, spec["url"], sql, frozenset(c for c, t in declared.items() if t == "JSON" and not by_col.get(c)), zoned)}
+        native.update(declared)
+        rel = "ora_src"
+        key = [r["COLUMN_NAME"] for r in oracle_rows(
+            spec["url"],
+            "SELECT cc.column_name FROM all_constraints c JOIN all_cons_columns cc "
+            "ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name "
+            f"WHERE c.constraint_type = 'P' AND c.{owner} AND c.table_name = {_lit(leaf.upper())} "
+            "ORDER BY cc.position",
+        )]
+        return rel, key, native
+
+    def attach(self, spec: dict) -> dict:
+        """No scanner."""
+        return {}
+
+    def numbers(self, native: dict, loaded: bool = False) -> frozenset[str]:
+        """Every number, which the client reads as exact text."""
+        return frozenset(c for c, n in native.items() if n.startswith(ORACLE_NUMERIC))
+
+    def canons(self, native: dict, overrides: dict) -> dict[str, str]:
+        """A column cut to microseconds is a timestamp."""
+        return dict.fromkeys(micro_digit_columns(overrides, native), "timestamp")
+
+
+class MongoSide(Side):
+    """MongoDB, read by its own client; `document` is compared as its exact text (`mongo_form`)."""
+
+    engine = "mongo"
+    dotted = False
+    typed = False
+    exact = frozenset({"document"})
+
+    def read(self, ora, spec: dict, renders: dict, schema: str | None, leaf: str, table: str, query: str | None, only: list[str]) -> tuple[str, list[str], dict]:
+        """The collection's documents."""
         from .value_diff import mongo_source
 
         if not spec["database"]:
             raise Unreachable(f"the mongodb URL names no database, so the collection `{leaf}` cannot be read")
         typed = bool(spec.get("id_types"))
         rel = mongo_source(ora, spec["url"], spec["database"], leaf, spec.get("columns_from") == "grants", typed=typed)
-        return rel, ["_id", "_id_type"] if typed else ["_id"], native
-    raise ValueError(f"no source reader for engine {engine!r}")
+        return rel, ["_id", "_id_type"] if typed else ["_id"], {}
+
+    def attach(self, spec: dict) -> dict:
+        """No scanner."""
+        return {}
+
+    def image_columns(self, ora) -> list[str]:
+        """The two columns of a change row."""
+        return ["_id", "document"]
+
+    def pair(self, ora, src: str, dst: str | None, were: str | None) -> tuple[str, str | None]:
+        """The delivered documents beside the source's, as they are or as they were."""
+        from .value_diff import mongo_delivered, mongo_either
+
+        if not dst:
+            return src, dst
+        dst = mongo_delivered(ora, src, dst)
+        return mongo_either(src, were, dst) if were else src, dst
+
+    def id_typed(self, delivered: list[str], columns: Callable[[str], list[str]]) -> list[str]:
+        """Those a stream over `_id` values of several BSON types wrote."""
+        return [d for d in delivered if "_id_type" in columns(d)]
+
+    def loaded(self, ora, src: str, types: dict, partial: list[str]) -> str:
+        """The documents where the warehouse holds them as a string, else the keys alone."""
+        from .value_diff import mongo_delivered
+
+        if types.get("document") in ("String", "Nullable(String)"):
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh AS SELECT * FROM {mongo_delivered(ora, 'source_rows', 'wh')}")
+            return src
+        partial.append("Mongo: `document` is graded in ClickHouse only, elsewhere only `_id`")
+        return f"(SELECT * EXCLUDE (document) FROM {src})"
+
+
+def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
+    """(source relation, primary key columns, declared type per column in the ledger's spelling) for the spec's engine."""
+    side, table, query = Side.of(spec["engine"]), spec.get("table") or "", spec.get("query")
+    whole = re.fullmatch(r"\s*select\s+\*\s+from\s+([\w.]+)(\s+order\s+by\s+[\w\s,.]+)?\s*;?\s*", query or "", re.I)
+    only: list[str] = []
+    if whole and spec["engine"] in SQL_SOURCES:
+        table, query = whole.group(1), None
+    elif proj := side.projection(query or ""):
+        table, query, only = proj[0], None, proj[1]
+    schema, leaf = table.split(".", 1) if "." in table and side.dotted else (None, table)
+    return side.read(ora, spec, renders, schema, leaf, table, query, only)
 
 
 class Unreachable(Exception):
@@ -906,25 +1123,8 @@ def absent(e: Exception) -> bool:
 
 
 def _attach(spec: dict) -> dict:
-    """The `duck.Oracle` keywords that attach the spec's source; Oracle and MongoDB are read by their own clients."""
-    from .value_diff import source_attach
-
-    engine, url = spec["engine"], spec["url"]
-    if engine in ("oracle", "mongo"):
-        return {}
-    if engine == "postgres":
-        from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
-
-        # The config's own `options` (a search_path) is kept; the scanner's text settings are appended to it.
-        styles = "-c DateStyle=ISO,MDY -c IntervalStyle=postgres -c TimeZone=UTC -c bytea_output=hex"
-        if "://" not in url:
-            # A libpq keyword/value string takes the settings as one more pair.
-            return source_attach(engine, f"{url} options='{styles}'")[0]
-        parts = urlsplit(url)
-        q = dict(parse_qsl(parts.query))
-        q["options"] = f"{q['options']} {styles}" if q.get("options") else styles
-        url = urlunsplit(parts._replace(query=urlencode(q, quote_via=lambda s, *_: quote(s, safe=""))))
-    return source_attach(engine, url)[0]
+    """The `duck.Oracle` keywords that attach the spec's source."""
+    return Side.of(spec["engine"]).attach(spec)
 
 
 def duck_type(t: str) -> str:
@@ -943,14 +1143,16 @@ def range_window(col: str, ranges: list) -> str:
     return " OR ".join(f"CAST({_qi(col)} AS DECIMAL(38,9)) BETWEEN {int(lo)} AND {int(hi)}" for lo, hi in ranges)
 
 
-def window_clause(spec: dict) -> str:
-    """The `WHERE` that keeps the rows a `time_window` run owes, those at or after the UTC midnight its window opens; empty for any other mode."""
+def window_clause(ora, rel: str, spec: dict) -> str:
+    """The `WHERE` that keeps the rows of `rel` a `time_window` run owes, those at or after the UTC midnight its window opens; none of a column of plain numbers, which holds no time; empty for any other mode."""
     w = spec.get("window")
     if not w:
         return ""
     opens = dt.datetime.fromisoformat(w["since"]).replace(tzinfo=dt.timezone.utc)
     if w["unix"]:
         return f" WHERE CAST({_qi(w['column'])} AS DECIMAL(38,9)) >= {int(opens.timestamp())}"
+    if _is_num(dict(_columns(ora, rel)).get(w["column"], "")):
+        return " WHERE false"
     return f" WHERE CAST({_qi(w['column'])} AS TIMESTAMP) >= TIMESTAMP '{w['since']} 00:00:00'"
 
 
@@ -1261,7 +1463,7 @@ def _text_form_mismatches(parts: list[str], row_of: dict, forms: set[str], overr
 
 def _state_table(ora, spec: dict, name: str) -> str:
     """`st.<schema>.<name>` for the table rivet itself reads: `name` resolved through the state connection's search_path (a least-privilege role keeps its own schema), never the first of every schema holding a table of that name (a test's leftover schema, a `rivet_state_backup_v*` copy); asked of the state DB alone, since `duckdb_tables()` would enumerate every attached catalog (mongoc opened ~800 connections doing so)."""
-    if not str(spec.get("state") or "").startswith("postgres"):
+    if not on_a_server(str(spec.get("state") or "")):
         return f"st.{name}"
     rows = ora.rows(
         "SELECT * FROM postgres_query('st', "
@@ -1352,7 +1554,7 @@ _VIEWS = itertools.count()
 
 def _ndjson(ora, files: list[str], engine: str) -> str:
     """The change lines a `rivet cdc` run printed: each image's positions named by the CDC row's columns (Mongo `_id`, `document`; else the source's, in order) as their JSON text, with `__op`, `__pos`, `__seq`."""
-    cols = ["_id", "document"] if engine == "mongo" else [c for c, _ in _columns(ora, "source_rows")]
+    cols = Side.of(engine).image_columns(ora)
     img = "CASE WHEN json_extract_string(json, '$.op') = 'delete' THEN 'before' ELSE 'after' END"
     sel = ", ".join(f"json_extract_string(json, '$.' || {img} || '[{i}]') AS {_qi(c)}" for i, c in enumerate(cols))
     return (f"(SELECT {sel}, json_extract_string(json, '$.op') AS __op, CAST(json_extract(json, '$.pos') AS VARCHAR) AS __pos, "
@@ -1541,8 +1743,7 @@ def take_image(spec: dict) -> dict:
     with Oracle(config=config, **_attach(spec)) as ora:
         try:
             src, key, _ = _source(ora, spec, renders)
-            if spec["engine"] == "mssql" and key:
-                src = _mssql_captured(spec, key)
+            src = Side.of(spec["engine"]).captured(spec, key) or src
             ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}")
         except Exception as e:  # noqa: BLE001 — the captured table may not exist yet; every later row is then new
             if not absent(e):
@@ -1571,10 +1772,10 @@ def anchor_action(engine: str, held: bool | None, recorded: bool) -> str | None:
     if held is None:
         return None
     if not held:
-        return "owe_all" if engine == "mssql" else "begin"
+        return Side.of(engine).unheld
     if recorded:
         return None
-    return "slot" if engine == "postgres" else None
+    return Side.of(engine).found
 
 
 def record_anchor(ora, spec: dict, begin: str, key: list[str]) -> str | None:
@@ -1585,10 +1786,7 @@ def record_anchor(ora, spec: dict, begin: str, key: list[str]) -> str | None:
     if not anchor:
         return None
     engine, slot, ckpt = spec["engine"], spec.get("slot"), spec.get("checkpoint")
-    if engine == "postgres":
-        held = slot_exists(ora, slot) if slot else None
-    else:
-        held = os.path.isfile(ckpt) if ckpt else None
+    held = Side.of(engine).anchor_held(ora, slot, ckpt)
     act = anchor_action(engine, held, image_state(anchor) is not None)
     if act is None:
         return None
@@ -1682,40 +1880,29 @@ def write_keys(keys: list[tuple[str, ...]], cols: list[str], path: str) -> None:
     os.replace(tmp, path)
 
 
-#: The column of a MongoDB source compared as its exact text (`mongo_form`), by whether the engine is MongoDB.
-MONGO_VERBATIM = (frozenset(), frozenset({"document"}))
-
-
 def _value_findings(
     ora, engine: str, fmt: str, native: dict, rows: dict, src: str, dst: str | None, key: list[str], partial: list[str],
     overrides: dict | None = None, were: str | None = None,
 ) -> tuple[dict, dict, frozenset]:
     """The value leg every graded delivery shares (`were`: the MongoDB documents as they were before they changed under the run): (`compare`'s findings of `src` against `dst`, the type-ledger row per column, the columns a known defect collapses to BOOLEAN); what it could not cover is appended to `partial`."""
-    from .value_diff import mongo_delivered, mongo_either
-
-    if engine == "mongo" and dst:
-        dst = mongo_delivered(ora, src, dst)
-        src = mongo_either(src, were, dst) if were else src
-    bits = frozenset(c for c, n in native.items() if n.startswith("BIT")) if engine == "mysql" else frozenset()
-    numbers = frozenset(
-        c for c, n in native.items() if (n.startswith(ORACLE_NUMERIC) if engine == "oracle" else catalog_duck(n))
-    )
+    side = Side.of(engine)
+    src, dst = side.pair(ora, src, dst, were)
+    bits, numbers = side.bits(native), side.numbers(native)
     row_of = {c: rows[n] for c, n in native.items() if n in rows}
     defects = {c: [x.strip("'") for x in r.get("defect_samples") or []] for c, r in row_of.items() if r.get("known_defect")}
     # Oracle: its source leg is the client-side `source` render; a DuckDB render (strftime: astronomical years) would grade a different calendar.
     # A CSV holds text: no DuckDB render applies to it; the source is rendered as the CSV writer documents its text.
-    duck = {} if engine == "oracle" or fmt in ("csv", "ndjson") else {c: _render(r)["duck"] for c, r in row_of.items() if _render(r).get("duck")}
+    duck = {} if not side.scanned or fmt in ("csv", "ndjson") else {c: _render(r)["duck"] for c, r in row_of.items() if _render(r).get("duck")}
     canons = {c: _render(r)["canon"] for c, r in row_of.items() if _render(r).get("canon")}
-    if engine == "oracle":
-        canons.update(dict.fromkeys(micro_digit_columns(overrides or {}, native), "timestamp"))
+    canons.update(side.canons(native, overrides or {}))
     verbatim = frozenset(
         c for c, n in native.items()
-        if (engine == "postgres" and n == "JSON") or (TEXT_NATIVE.match(n) and c not in duck and c not in canons and c not in numbers)
-    ) | MONGO_VERBATIM[engine == "mongo"]
+        if side.verbatim(n) or (TEXT_NATIVE.match(n) and c not in duck and c not in canons and c not in numbers)
+    ) | side.exact
     if fmt in ("csv", "ndjson"):
         src = f"(SELECT {csv_text(_columns(ora, 'source_rows'))} FROM {src})"
     text_dest = frozenset(c for c, t in (overrides or {}).items() if override_duck(t or "") == "VARCHAR")
-    f = compare(ora, src, dst, bits, numbers, defects, duck, canons, engine != "oracle", verbatim, key, text_dest)
+    f = compare(ora, src, dst, bits, numbers, defects, duck, canons, side.scanned, verbatim, key, text_dest)
     delivered = {d: t for _, _, d, t in f.get("pairs", [])}
     collapse = frozenset(c for c in defects if defects[c] and delivered.get(c) == "BOOLEAN")
     return f, row_of, collapse
@@ -1744,7 +1931,7 @@ def grade_stdout(spec: dict) -> dict:
     with Oracle(config=config, **kw, **_attach(spec)) as ora:
         ora.db.sql("SET TimeZone = 'UTC'")
         src, key, native = _source(ora, spec, renders)
-        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
+        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(ora, src, spec)}")
         key = spec.get("key") or key
         # No byte at all is a run that printed nothing: graded as an empty delivery, never as an unreadable file.
         dst = _parts(ora, [printed], fmt) if os.path.getsize(printed) else None
@@ -1752,7 +1939,7 @@ def grade_stdout(spec: dict) -> dict:
         f, row_of, collapse = _value_findings(ora, engine, fmt, native, rows, "source_rows", dst, key, partial, spec.get("overrides"))
         extra = _text_form_mismatches([printed], row_of, forms, spec.get("overrides")) if dst and fmt == "parquet" else []
         extra += stdout_ledger(ora, spec, n)
-    failures = grade_findings(f, rows, forms, native, engine != "mongo" and fmt == "parquet", spec.get("overrides") or {}, collapse)
+    failures = grade_findings(f, rows, forms, native, Side.of(engine).typed and fmt == "parquet", spec.get("overrides") or {}, collapse)
     facts = {k: v for k, v in f.items() if k not in ("pairs", "dst_cols", "src_stats", "dst_stats")}
     out = {"failures": failures + extra, "notes": ["stdout: no manifest or part exists to compare"], "facts": facts, "key": key}
     if partial:
@@ -1796,7 +1983,7 @@ def grade(spec: dict) -> dict:
         if fmt == "ndjson":
             # `rivet cdc` without `--output` prints its changes: every line this stream printed, kept by the harness.
             changes = [spec["ndjson"]] if os.path.isfile(spec["ndjson"]) and os.path.getsize(spec["ndjson"]) else []
-        elif engine == "mongo" and (typed := [p for p in changes + snaps if "_id_type" in {c for c, _ in _columns(ora, _parts(ora, [p], fmt))}]):
+        elif typed := Side.of(engine).id_typed(changes + snaps, lambda p: [c for c, _ in _columns(ora, _parts(ora, [p], fmt))]):
             # A stream over `_id` values of several BSON types names the type in every row and keys on both; only a new baseline adds the
             # column, and it delivers again what the files without it hold.
             spec = {**spec, "id_types": True}
@@ -1805,7 +1992,7 @@ def grade(spec: dict) -> dict:
             src, key, native = _source(ora, spec, renders)
             # One read of the source: each later DESCRIBE or scan would open fresh scanner connections (mongoc opened ~2k per test).
             held = without(ora, src, spec.get("retyped") or [])
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT {held} FROM {src}{window_clause(spec)}")
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT {held} FROM {src}{window_clause(ora, src, spec)}")
         except Exception as e:  # noqa: BLE001 — a CDC pin run can precede the table it captures
             if not (cdc and not changes and not snaps and absent(e)):
                 raise
@@ -1939,7 +2126,7 @@ def grade(spec: dict) -> dict:
             for k in ("metrics_runs", "metrics_rows", "file_log_parts", "file_log_rows", "declared_parts", "stream_rows"):
                 f.pop(k, None)
             partial.append(spec["ledger_unrecorded"])
-    failures = grade_findings(f, rows, forms, native, engine != "mongo" and fmt == "parquet", spec.get("overrides") or {}, collapse)
+    failures = grade_findings(f, rows, forms, native, Side.of(engine).typed and fmt == "parquet", spec.get("overrides") or {}, collapse)
     failures += (f.get("text_form") or []) + extra
     facts = {k: v for k, v in f.items() if k not in ("pairs", "dst_cols", "src_stats", "dst_stats")}
     if applied:
@@ -2041,10 +2228,9 @@ def _prep(engine: str, cdc: bool) -> tuple[dict, set[str], dict, dict]:
     }
     renders = {n: e for n, e in renders.items() if e}
     renders.update({f"source:{n}": _render(r)["source"] for n, r in rows.items() if _render(r).get("source")})
-    if engine == "mysql":
-        renders.update({f"server:{n}": _render(r)["server"] for n, r in rows.items() if r.get("delivery") in forms and _render(r).get("server")})
+    renders.update(Side.of(engine).server_renders(rows, forms))
     # Two threads: every live test runs this, and a scanner opens a connection per thread.
-    return rows, forms, renders, {"threads": 2, **SCANNER_SETTINGS.get(engine, {})}
+    return rows, forms, renders, {"threads": 2, **Side.of(engine).config}
 
 
 #: Columns a warehouse load adds beside the source's.
@@ -2076,7 +2262,7 @@ def absent_table(target: str, fq: str, n_src: int, notes: list[str], detail: str
     """The verdict on a warehouse table that does not exist: a pass when the export's prefix holds manifests and none is Success (`unfinished`: nothing was owed yet), a FAIL while the source holds rows (ClickHouse: always), else a named skip."""
     if unfinished:
         return {"failures": [], "notes": [*notes, "no run under the export's prefix is Success: the load owes no table, and there is none"]}
-    if n_src or target == "clickhouse":
+    if n_src or Target.of(target).owes_empty:
         return {"failures": [f"WAREHOUSE {target} `{fq}`: the table does not exist while the source holds {n_src} row(s){detail}"], "notes": notes}
     return {"skip": f"`{fq}` does not exist and the source holds no row: nothing to compare", "notes": notes}
 
@@ -2088,18 +2274,243 @@ def recipe_load(n: int) -> dict:
     return {"failures": [], "notes": ["a `cdc.backfill` recipe is no load target: only its stream's load is recorded"]}
 
 
+@dataclasses.dataclass(frozen=True)
+class Loaded:
+    """What a warehouse is asked about: the session, the spec and its `load` block, the recorded table, and the source side it is graded against."""
+
+    ora: object
+    spec: dict
+    load: dict
+    fq: str
+    leaf: str
+    n_src: int
+    notes: list[str]
+    rows: dict
+    native: dict
+
+
+@dataclasses.dataclass(frozen=True)
+class Landed:
+    """What a load left: the table's relation, its column types where the store's own catalog gave them, and an uncompacted buffer beside it (`base`: the table itself exists)."""
+
+    rel: str
+    types: dict = dataclasses.field(default_factory=dict)
+    buffered: bool = False
+    base: bool = True
+    buffer_rel: str = ""
+
+
+class Target(PerWarehouse):
+    """What the grader asks of one warehouse.
+
+    `owes_empty` says that a load of no row still leaves a table, `ledgered` that the ledger's CDC rows name the type
+    a column lands as, and `counts_ns` that a nanosecond timestamp lands as its count.
+    """
+
+    owes_empty = False
+    ledgered = False
+    counts_ns = False
+
+    def session(self, oracle, load: dict):
+        """The `duck.Oracle` class with what reaches it filled in."""
+        return oracle
+
+    def unreachable(self, error: Exception) -> str | None:
+        """The named skip of a session that found no credential."""
+        return None
+
+    @abc.abstractmethod
+    def recorded(self, load: dict, leaf: str) -> str:
+        """The predicate on `load_run.target_table` that names this export's table."""
+
+    @abc.abstractmethod
+    def landed(self, of: Loaded) -> Landed | dict:
+        """The table a load left, or the verdict when there is none to compare."""
+
+    def renamed(self, cols: list[str], held: set[str]) -> dict[str, str]:
+        """Each source column it holds under another name."""
+        return {}
+
+    def typed_pairs(self, ora, fq: str, pairs: list[tuple]) -> list[tuple]:
+        """The compared column pairs, each delivered type as the store's own catalog has it."""
+        return pairs
+
+
+class BigQueryTarget(Target):
+    """BigQuery."""
+
+    engine = "bigquery"
+    counts_ns = True
+
+    def session(self, oracle, load: dict):
+        """Its project and dataset."""
+        return functools.partial(oracle, bigquery=True, bq_project=str(load.get("project") or ""), bq_dataset=str(load.get("dataset") or ""))
+
+    def unreachable(self, error: Exception) -> str | None:
+        """No application default credentials."""
+        if any(k in str(error).lower() for k in ("credential", "permission", "unauthenticated", "default credentials")):
+            return f"BigQuery unreachable ({str(error)[:160]}): set BIGQUERY_TEST_PROJECT, RIVET_TEST_GCS_BUCKET and gcloud ADC"
+        return None
+
+    def recorded(self, load: dict, leaf: str) -> str:
+        """`<project>.<dataset>.<table>`."""
+        return f"ends_with(target_table, {_lit('.'.join(('', str(load.get('dataset')), leaf)))})"
+
+    def landed(self, of: Loaded) -> Landed | dict:
+        """The table through the Storage API, or a view through a query job."""
+        ora, load, fq, leaf, n_src, notes = of.ora, of.load, of.fq, of.leaf, of.n_src, of.notes
+        ds = str(load.get("dataset"))
+        # One catalog listing (seconds); a BigQuery query job costs ~10 s, a storage read ~2 s and reads tables only.
+        tables = {r[0] for r in ora.rows("SELECT table_name FROM duckdb_tables() WHERE database_name = 'bq'")}
+        if leaf not in tables and not bq_table_types(ora, fq):
+            return absent_table(self.engine, fq, n_src, notes)
+        rel = f"bq.{ds}.{leaf}" if leaf in tables else f"bigquery_query('bq', {_lit(f'SELECT * FROM `{fq}`')})"
+        base, buffered = True, f"{leaf}__changes" in tables
+        buffer_rel = f"bq.{ds}.{leaf}__changes"
+        if buffered:
+            # `<table>__changes` beside a VIEW is the changelog+view layout (the view is the current state);
+            # beside a base TABLE (or no base yet) it is base_buffer's uncompacted buffer.
+            kind = bq_table_types(ora, fq)
+            buffered = kind != ["VIEW"]
+            base = bool(kind)
+            if buffered and not base:
+                return {"skip": f"`{fq}__changes` holds a base_buffer buffer beside no base table: a base dropped from under the stream cannot be told from rows never loaded"}
+            if not buffered:
+                rel = f"bigquery_query('bq', {_lit(f'SELECT * FROM `{fq}`')})"  # a view has no storage-API read
+        return Landed(rel, buffered=buffered, base=base, buffer_rel=buffer_rel)
+
+    def renamed(self, cols: list[str], held: set[str]) -> dict[str, str]:
+        """A look-alike letter lands as its Latin one."""
+        return landed_names(cols, held)
+
+    def typed_pairs(self, ora, fq: str, pairs: list[tuple]) -> list[tuple]:
+        """A zoned column read as TIMESTAMP is asked of the catalog."""
+        if not any(st == "TIMESTAMP WITH TIME ZONE" and dt == "TIMESTAMP" for _, st, _, dt in pairs):
+            return pairs
+        # DuckDB's BigQuery reader types TIMESTAMP and DATETIME alike; BigQuery's own catalog tells them apart.
+        proj, ds_, tbl = fq.split(".")
+        sql = f"SELECT column_name, data_type FROM `{proj}.{ds_}`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = '{tbl}'"
+        try:
+            info = ora.rows(f"SELECT * FROM bigquery_query('bq', {_lit(sql)})")
+        except Exception:  # noqa: BLE001 — one retry: a BigQuery query job can time out transiently
+            info = ora.rows(f"SELECT * FROM bigquery_query('bq', {_lit(sql)})")
+        zoned = {n for n, t in info if t == "TIMESTAMP"}
+        return [(s_, st, d, "TIMESTAMP WITH TIME ZONE" if d in zoned and dt == "TIMESTAMP" else dt) for s_, st, d, dt in pairs]
+
+
+class SnowflakeTarget(Target):
+    """Snowflake."""
+
+    engine = "snowflake"
+
+    def session(self, oracle, load: dict):
+        """Its account and key."""
+        return functools.partial(oracle, snowflake={k: load.get(k) for k in ("account", "user", "private_key_path", "database", "warehouse")})
+
+    def recorded(self, load: dict, leaf: str) -> str:
+        """`<database>.<schema>.<table>`."""
+        return f"ends_with(target_table, {_lit('.'.join(('', str(load.get('schema')), leaf)))})"
+
+    def landed(self, of: Loaded) -> Landed | dict:
+        """The table or view, every column under the source's own spelling."""
+        ora, spec, fq, leaf, n_src, notes = of.ora, of.spec, of.fq, of.leaf, of.n_src, of.notes
+        sf_db, sf_schema = fq.split(".")[:2]
+        sql = (f"SELECT table_name, table_type FROM {sf_db}.INFORMATION_SCHEMA.TABLES "
+               f"WHERE table_schema = {_lit(sf_schema.upper())} AND table_name IN ({_lit(leaf.upper())}, {_lit(leaf.upper() + '__CHANGES')}, {_lit(leaf.upper() + '__CHANGES__MERGING')})")
+        kinds = dict(ora.rows(f"SELECT * FROM {ora.snowflake(sql)}"))
+        if leaf.upper() not in kinds:
+            return absent_table(self.engine, fq, n_src, notes, f" (the schema holds {sorted(kinds)})")
+        # Snowflake folds an unquoted name to upper case; each column is read under the source's own spelling.
+        spelled = {c.upper(): c for c, _ in _columns(ora, "source_rows")}
+
+        def sf_relation(name: str) -> str:
+            """The Snowflake table `name` of this schema, every column renamed to the source's spelling."""
+            catalog = (f"SELECT column_name FROM {sf_db}.INFORMATION_SCHEMA.COLUMNS WHERE table_schema = "
+                       f"{_lit(sf_schema.upper())} AND table_name = {_lit(name.upper())} ORDER BY ordinal_position")
+            cols = [r[0] for r in ora.rows(f"SELECT * FROM {ora.snowflake(catalog)}")]
+            named = ", ".join(f"{_qi(c)} AS {_qi(spelled.get(c, c.lower()))}" for c in cols)
+            return f"(SELECT {named} FROM {ora.snowflake(f'SELECT * FROM {sf_db}.{sf_schema}.{name}')})"
+
+        rel = sf_relation(leaf)
+        # `<table>__changes` beside a VIEW is the changelog+view layout; beside a base TABLE it is base_buffer's uncompacted buffer.
+        buffered = leaf.upper() + "__CHANGES" in kinds and kinds[leaf.upper()] != "VIEW"
+        buffer_rel = sf_relation(f"{leaf}__changes") if buffered else ""
+        if spec.get("verb") == "compact" and leaf.upper() + "__CHANGES__MERGING" in kinds:
+            return {"failures": [f"WAREHOUSE snowflake `{fq}`: `rivet compact` exited 0 and left `{leaf}__changes__merging` behind"], "notes": notes}
+        return Landed(rel, buffered=buffered, buffer_rel=buffer_rel)
+
+
+class ClickHouseTarget(Target):
+    """ClickHouse."""
+
+    engine = "clickhouse"
+    owes_empty = True
+    ledgered = True
+
+    def recorded(self, load: dict, leaf: str) -> str:
+        """`<database>.<table>`."""
+        return f"ends_with(target_table, {_lit('.'.join((load.get('database') or 'default', leaf)))})"
+
+    def landed(self, of: Loaded) -> Landed | dict:
+        """The table over HTTP, with each type DuckDB cannot read from Parquet sent as text."""
+        ora, spec, load, fq, leaf, n_src, notes = of.ora, of.spec, of.load, of.fq, of.leaf, of.n_src, of.notes
+        db = str(load.get("database") or "default")
+        password = spec.get("password") or ""
+        if load.get("ca_file"):
+            ora.db.sql(f"SET ca_cert_file = {_lit(str(load['ca_file']))}")
+        cols = ora.rows(f"SELECT * FROM {_clickhouse(load, password, f'SELECT name, type FROM system.columns WHERE database = {_lit(db)} AND table = {_lit(leaf)}')}")
+        wh_types = {n: t for n, t in cols}
+        # ClickHouse ships a binary String as invalid UTF-8; read it as the hex the source canon uses.
+        blobs = [c for c, t in _columns(ora, "source_rows") if t == "BLOB" and "String" in wh_types.get(c, "")]
+        wide = {c for c, t in wh_types.items() if (m := re.search(r"Decimal\((\d+)", t)) and int(m.group(1)) > 38}
+        wide |= {c for c, t in wh_types.items() if (m := re.search(r"DateTime64\((\d+)", t)) and int(m.group(1)) > 6}
+        blob_lists = [c for c, n in of.native.items() if (of.rows.get(n) or {}).get("delivery") == "List(Binary)" and "String" in wh_types.get(c, "")]
+        uuid_lists = [c for c, t in wh_types.items() if t.startswith("Array(") and "UUID" in t]
+        uuid_scalars = [c for c, t in wh_types.items() if not t.startswith("Array(") and "UUID" in t]
+        sel = ", ".join(
+            f"hex(`{c}`) AS `{c}`" if c in blobs else f"arrayMap(x -> hex(x), `{c}`) AS `{c}`" if c in blob_lists
+            else f"arrayMap(x -> toString(x), `{c}`) AS `{c}`" if c in uuid_lists else f"toString(`{c}`) AS `{c}`" if c in uuid_scalars
+            else f"toString(`{c}`) AS `{c}`" if c in wide else f"`{c}`" for c in wh_types
+        )
+        rel = _clickhouse(load, password, f"SELECT {sel} FROM `{db}`.`{leaf}`")
+        if blobs or blob_lists or uuid_lists or uuid_scalars:
+            unhexed = [f"unhex(CAST({_qi(c)} AS VARCHAR)) AS {_qi(c)}" for c in blobs]
+            unhexed += [f"list_transform({_qi(c)}, x -> unhex(x)) AS {_qi(c)}" for c in blob_lists]
+            unhexed += [f"list_transform({_qi(c)}, x -> CAST(x AS UUID)) AS {_qi(c)}" for c in uuid_lists]
+            unhexed += [f"CAST({_qi(c)} AS UUID) AS {_qi(c)}" for c in uuid_scalars]
+            rel = f"(SELECT * REPLACE ({', '.join(unhexed)}) FROM {rel})"
+        if not wh_types:
+            return absent_table(self.engine, fq, n_src, notes, f" (ClickHouse database `{db}`)", bool(spec.get("unfinished")))
+        return Landed(rel, wh_types)
+
+
+class IcebergTarget(Target):
+    """Iceberg."""
+
+    engine = "iceberg"
+
+    def recorded(self, load: dict, leaf: str) -> str:
+        """The table's URL."""
+        return "contains(target_table, '://')"
+
+    def landed(self, of: Loaded) -> Landed | dict:
+        """The table on a local disk."""
+        ora, fq, n_src, notes = of.ora, of.fq, of.n_src, of.notes
+        if not fq.startswith("file://"):
+            return {"skip": f"`{fq}` is no local table: the rig oracle reads Iceberg tables on a local disk"}
+        at = fq.removeprefix("file://")
+        if not os.path.isfile(os.path.join(at, "metadata", "version-hint.text")):
+            return absent_table(self.engine, fq, n_src, notes)
+        ora.db.sql("INSTALL iceberg; LOAD iceberg")
+        return Landed(f"iceberg_scan({_lit(at)})")
+
+
 def load_run_filter(spec: dict) -> str:
     """This export's `load_run` rows: rivet keys them by the table it loads (the source table, else the export
     name, a schema dot folded to `_`) and by `<dataset>.<table>`, never by the export name."""
     load = spec["load"]
     leaf = str(spec.get("table") or spec["export"]).replace(".", "_")
-    if load.get("target") == "iceberg":
-        return f"export_name = {_lit(leaf)} AND contains(target_table, '://')"
-    # BigQuery writes `<project>.<dataset>.<table>`, Snowflake `<database>.<schema>.<table>`, ClickHouse `<database>.<table>`.
-    target = load.get("target")
-    fq = (f"{load.get('database') or 'default'}.{leaf}" if target == "clickhouse"
-          else f".{load.get('schema')}.{leaf}" if target == "snowflake" else f".{load.get('dataset')}.{leaf}")
-    return f"export_name = {_lit(leaf)} AND ends_with(target_table, {_lit(fq)})"
+    return f"export_name = {_lit(leaf)} AND {Target.of(str(load.get('target'))).recorded(load, leaf)}"
 
 
 LAST_ZONE_LESS_RELEASE = (0, 32, 2)
@@ -2145,27 +2556,23 @@ def clickhouse_type_findings(ch_of: dict, row_of: dict, wh_types: dict, native: 
 def grade_load(spec: dict) -> dict:
     """Grade the warehouse table a `rivet load` (or `compact`) left: its live rows against the source, per column like a run."""
     from .duck import Oracle
-    from .value_diff import mongo_delivered
 
     engine, cdc = spec["engine"], spec["mode"] == "cdc"
     load = spec["load"]
     target = str(load.get("target"))
-    if target not in ("clickhouse", "bigquery", "snowflake", "iceberg"):
+    store = Target.every().get(target)
+    if store is None:
         return {"skip": f"load target `{target}`: the rig oracle grades clickhouse, bigquery, snowflake and iceberg"}
     rows, forms, renders, config = _prep(engine, cdc)
     kw = {"state": spec["state"]} if spec.get("state") else {}
-    if target == "bigquery":
-        kw.update(bigquery=True, bq_project=str(load.get("project") or ""), bq_dataset=str(load.get("dataset") or ""))
-    if target == "snowflake":
-        kw.update(snowflake={k: load.get(k) for k in ("account", "user", "private_key_path", "database", "warehouse")})
     notes: list[str] = []
     partial: list[str] = []
     with ExitStack() as held:
         try:
-            ora = held.enter_context(Oracle(config=config, **kw, **_attach(spec)))
+            ora = held.enter_context(store.session(Oracle, load)(config=config, **kw, **_attach(spec)))
         except Exception as e:  # noqa: BLE001 — an absent warehouse credential is a named skip, never a pass
-            if target == "bigquery" and any(k in str(e).lower() for k in ("credential", "permission", "unauthenticated", "default credentials")):
-                return {"skip": f"BigQuery unreachable ({str(e)[:160]}): set BIGQUERY_TEST_PROJECT, RIVET_TEST_GCS_BUCKET and gcloud ADC"}
+            if why := store.unreachable(e):
+                return {"skip": why}
             raise
         ora.db.sql("SET TimeZone = 'UTC'")
         mine = load_run_filter(spec)
@@ -2186,97 +2593,17 @@ def grade_load(spec: dict) -> dict:
         def held(spec: dict) -> tuple[list[str], dict]:
             """Read the source once into `source_rows`; its key and native types."""
             src, key, native = _source(ora, spec, renders)
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(ora, src, spec)}")
             return key, native
 
         key, native = held(spec)
         key = spec.get("key") or key or projected_key(ora, spec, renders)
         src = "source_rows"
         n_src = ora.scalar("SELECT count(*) FROM source_rows")
-        if target == "clickhouse":
-            db = str(load.get("database") or "default")
-            password = spec.get("password") or ""
-            if load.get("ca_file"):
-                ora.db.sql(f"SET ca_cert_file = {_lit(str(load['ca_file']))}")
-            cols = ora.rows(f"SELECT * FROM {_clickhouse(load, password, f'SELECT name, type FROM system.columns WHERE database = {_lit(db)} AND table = {_lit(leaf)}')}")
-            wh_types = {n: t for n, t in cols}
-            # ClickHouse ships a binary String as invalid UTF-8; read it as the hex the source canon uses.
-            blobs = [c for c, t in _columns(ora, "source_rows") if t == "BLOB" and "String" in wh_types.get(c, "")]
-            wide = {c for c, t in wh_types.items() if (m := re.search(r"Decimal\((\d+)", t)) and int(m.group(1)) > 38}
-            wide |= {c for c, t in wh_types.items() if (m := re.search(r"DateTime64\((\d+)", t)) and int(m.group(1)) > 6}
-            blob_lists = [c for c, n in native.items() if (rows.get(n) or {}).get("delivery") == "List(Binary)" and "String" in wh_types.get(c, "")]
-            uuid_lists = [c for c, t in wh_types.items() if t.startswith("Array(") and "UUID" in t]
-            uuid_scalars = [c for c, t in wh_types.items() if not t.startswith("Array(") and "UUID" in t]
-            sel = ", ".join(
-                f"hex(`{c}`) AS `{c}`" if c in blobs else f"arrayMap(x -> hex(x), `{c}`) AS `{c}`" if c in blob_lists
-                else f"arrayMap(x -> toString(x), `{c}`) AS `{c}`" if c in uuid_lists else f"toString(`{c}`) AS `{c}`" if c in uuid_scalars
-                else f"toString(`{c}`) AS `{c}`" if c in wide else f"`{c}`" for c in wh_types
-            )
-            rel = _clickhouse(load, password, f"SELECT {sel} FROM `{db}`.`{leaf}`")
-            if blobs or blob_lists or uuid_lists or uuid_scalars:
-                unhexed = [f"unhex(CAST({_qi(c)} AS VARCHAR)) AS {_qi(c)}" for c in blobs]
-                unhexed += [f"list_transform({_qi(c)}, x -> unhex(x)) AS {_qi(c)}" for c in blob_lists]
-                unhexed += [f"list_transform({_qi(c)}, x -> CAST(x AS UUID)) AS {_qi(c)}" for c in uuid_lists]
-                unhexed += [f"CAST({_qi(c)} AS UUID) AS {_qi(c)}" for c in uuid_scalars]
-                rel = f"(SELECT * REPLACE ({', '.join(unhexed)}) FROM {rel})"
-            buffered = 0
-        elif target == "iceberg":
-            if not fq.startswith("file://"):
-                return {"skip": f"`{fq}` is no local table: the rig oracle reads Iceberg tables on a local disk"}
-            at = fq.removeprefix("file://")
-            if not os.path.isfile(os.path.join(at, "metadata", "version-hint.text")):
-                return absent_table(target, fq, n_src, notes)
-            ora.db.sql("INSTALL iceberg; LOAD iceberg")
-            rel, wh_types, buffered = f"iceberg_scan({_lit(at)})", {}, False
-        elif target == "snowflake":
-            sf_db, sf_schema = fq.split(".")[:2]
-            sql = (f"SELECT table_name, table_type FROM {sf_db}.INFORMATION_SCHEMA.TABLES "
-                   f"WHERE table_schema = {_lit(sf_schema.upper())} AND table_name IN ({_lit(leaf.upper())}, {_lit(leaf.upper() + '__CHANGES')}, {_lit(leaf.upper() + '__CHANGES__MERGING')})")
-            kinds = dict(ora.rows(f"SELECT * FROM {ora.snowflake(sql)}"))
-            if leaf.upper() not in kinds:
-                return absent_table(target, fq, n_src, notes, f" (the schema holds {sorted(kinds)})")
-            # Snowflake folds an unquoted name to upper case; each column is read under the source's own spelling.
-            spelled = {c.upper(): c for c, _ in _columns(ora, "source_rows")}
-
-            def sf_relation(name: str) -> str:
-                """The Snowflake table `name` of this schema, every column renamed to the source's spelling."""
-                catalog = (f"SELECT column_name FROM {sf_db}.INFORMATION_SCHEMA.COLUMNS WHERE table_schema = "
-                           f"{_lit(sf_schema.upper())} AND table_name = {_lit(name.upper())} ORDER BY ordinal_position")
-                cols = [r[0] for r in ora.rows(f"SELECT * FROM {ora.snowflake(catalog)}")]
-                named = ", ".join(f"{_qi(c)} AS {_qi(spelled.get(c, c.lower()))}" for c in cols)
-                return f"(SELECT {named} FROM {ora.snowflake(f'SELECT * FROM {sf_db}.{sf_schema}.{name}')})"
-
-            rel = sf_relation(leaf)
-            wh_types = {}
-            # `<table>__changes` beside a VIEW is the changelog+view layout; beside a base TABLE it is base_buffer's uncompacted buffer.
-            buffered = leaf.upper() + "__CHANGES" in kinds and kinds[leaf.upper()] != "VIEW"
-            base = True
-            if buffered:
-                buffer_rel = sf_relation(f"{leaf}__changes")
-            if spec.get("verb") == "compact" and leaf.upper() + "__CHANGES__MERGING" in kinds:
-                return {"failures": [f"WAREHOUSE snowflake `{fq}`: `rivet compact` exited 0 and left `{leaf}__changes__merging` behind"], "notes": notes}
-        else:
-            ds = str(load.get("dataset"))
-            # One catalog listing (seconds); a BigQuery query job costs ~10 s, a storage read ~2 s and reads tables only.
-            tables = {r[0] for r in ora.rows("SELECT table_name FROM duckdb_tables() WHERE database_name = 'bq'")}
-            if leaf not in tables and not bq_table_types(ora, fq):
-                return absent_table(target, fq, n_src, notes)
-            rel = f"bq.{ds}.{leaf}" if leaf in tables else f"bigquery_query('bq', {_lit(f'SELECT * FROM `{fq}`')})"
-            wh_types = {}
-            buffered = f"{leaf}__changes" in tables
-            buffer_rel = f"bq.{ds}.{leaf}__changes"
-            if buffered:
-                # `<table>__changes` beside a VIEW is the changelog+view layout (the view is the current state);
-                # beside a base TABLE (or no base yet) it is base_buffer's uncompacted buffer.
-                kind = bq_table_types(ora, fq)
-                buffered = kind != ["VIEW"]
-                base = bool(kind)
-                if buffered and not base:
-                    return {"skip": f"`{fq}__changes` holds a base_buffer buffer beside no base table: a base dropped from under the stream cannot be told from rows never loaded"}
-                if not buffered:
-                    rel = f"bigquery_query('bq', {_lit(f'SELECT * FROM `{fq}`')})"  # a view has no storage-API read
-        if not wh_types and target == "clickhouse":
-            return absent_table(target, fq, n_src, notes, f" (ClickHouse database `{db}`)", bool(spec.get("unfinished")))
+        found = store.landed(Loaded(ora, spec, load, fq, leaf, n_src, notes, rows, native))
+        if isinstance(found, dict):
+            return found
+        rel, wh_types, buffered, base, buffer_rel = found.rel, found.types, found.buffered, found.base, found.buffer_rel
         if buffered and spec.get("verb") == "compact":
             return {"failures": [f"WAREHOUSE {target} `{fq}`: `rivet compact` exited 0 and left `{leaf}__changes` behind"], "notes": notes}
         if buffered and not key:
@@ -2304,9 +2631,9 @@ def grade_load(spec: dict) -> dict:
                 sql = f"SELECT * FROM `{fq}` WHERE `{c}` IS NULL OR `{c}` >= TIMESTAMP('0001-01-01')"
                 ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh_all AS SELECT * FROM bigquery_query('bq', {_lit(sql)})")
         have = [c for c, _ in _columns(ora, "wh_all")]
-        if engine == "mongo" and "_id_type" in have:
+        if Side.of(engine).id_typed(["wh_all"], lambda _: have):
             key, native = held({**spec, "id_types": True})
-        for name, latin in (landed_names([c for c, _ in _columns(ora, "source_rows")], set(have)) if target == "bigquery" else {}).items():
+        for name, latin in store.renamed([c for c, _ in _columns(ora, "source_rows")], set(have)).items():
             ora.db.sql(f"ALTER TABLE source_rows RENAME COLUMN {_qi(name)} TO {_qi(latin)}")
             native = {latin if c == name else c: t for c, t in native.items()}
             key = [latin if k == name else k for k in key]
@@ -2359,11 +2686,11 @@ def grade_load(spec: dict) -> dict:
                 gone = ora.scalar(f"SELECT count(*) FROM source_rows s SEMI JOIN (SELECT * FROM {latest} WHERE __is_deleted) w ON {on}")
                 if gone:
                     notes.append(f"{gone} key(s) flagged __is_deleted still exist in the source")
-        bits = frozenset(c for c, n in native.items() if n.startswith("BIT")) if engine == "mysql" else frozenset()
-        numbers = frozenset(c for c, n in native.items() if n.startswith(ORACLE_NUMERIC)) if engine == "oracle" else frozenset()
+        side = Side.of(engine)
+        bits, numbers = side.bits(native), side.numbers(native, loaded=True)
         row_of = {c: rows[n] for c, n in native.items() if n in rows}
         # The ledger names the ClickHouse load on its cdc rows only; a batch load lands in the same types.
-        ch_rows = ledger(engine, "cdc")[0] if target == "clickhouse" else {}
+        ch_rows = ledger(engine, "cdc")[0] if store.ledgered else {}
         ch_of = {c: ch_rows[n] for c, n in native.items() if n in ch_rows}
         defects = {
             c: [None if x.upper() == "NULL" else x.strip("'") for x in (r.get("defect_samples") or [])]
@@ -2376,37 +2703,24 @@ def grade_load(spec: dict) -> dict:
         canons = {c: _render(r)["canon"] for c, r in row_of.items() if _render(r).get("canon")}
         # A TIME the ledger loads into ClickHouse as Decimal seconds is compared in seconds.
         canons.update({c: "seconds" for c, r in ch_of.items()
-                       if target == "clickhouse" and str(r.get("clickhouse", "")).startswith(("Decimal", "Nullable(Decimal", "Array(Nullable(Decimal")) and native[c].startswith("TIME")})
-        duck = {} if engine == "oracle" else {c: _render(r)["duck"] for c, r in row_of.items() if _render(r).get("duck")}
+                       if str(r.get("clickhouse", "")).startswith(("Decimal", "Nullable(Decimal", "Array(Nullable(Decimal")) and native[c].startswith("TIME")})
+        duck = {} if not side.scanned else {c: _render(r)["duck"] for c, r in row_of.items() if _render(r).get("duck")}
         verbatim = frozenset(
             c for c, n in native.items()
-            if (engine == "postgres" and n == "JSON") or (TEXT_NATIVE.match(n) and c not in duck and c not in canons and c not in numbers)
-        ) | MONGO_VERBATIM[engine == "mongo"]
-        if engine == "mongo" and wh_types.get("document") in ("String", "Nullable(String)"):
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh AS SELECT * FROM {mongo_delivered(ora, 'source_rows', 'wh')}")
-        elif engine == "mongo":
-            src = f"(SELECT * EXCLUDE (document) FROM {src})"
-            partial.append("Mongo: `document` is graded in ClickHouse only, elsewhere only `_id`")
-        ns_counts = frozenset(c for c, n in native.items() if target == "bigquery" and engine == "mssql" and n in MSSQL_FINE_RENDER)
-        f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, engine != "oracle", verbatim, key, ns_counts=ns_counts)
-        if target == "bigquery" and any(st == "TIMESTAMP WITH TIME ZONE" and dt == "TIMESTAMP" for _, st, _, dt in f["pairs"]):
-            # DuckDB's BigQuery reader types TIMESTAMP and DATETIME alike; BigQuery's own catalog tells them apart.
-            proj, ds_, tbl = fq.split(".")
-            sql = f"SELECT column_name, data_type FROM `{proj}.{ds_}`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = '{tbl}'"
-            try:
-                info = ora.rows(f"SELECT * FROM bigquery_query('bq', {_lit(sql)})")
-            except Exception:  # noqa: BLE001 — one retry: a BigQuery query job can time out transiently
-                info = ora.rows(f"SELECT * FROM bigquery_query('bq', {_lit(sql)})")
-            zoned = {n for n, t in info if t == "TIMESTAMP"}
-            f["pairs"] = [(s_, st, d, "TIMESTAMP WITH TIME ZONE" if d in zoned and dt == "TIMESTAMP" else dt) for s_, st, d, dt in f["pairs"]]
+            if side.verbatim(n) or (TEXT_NATIVE.match(n) and c not in duck and c not in canons and c not in numbers)
+        ) | side.exact
+        src = side.loaded(ora, src, wh_types, partial)
+        ns_counts = frozenset(c for c, n in native.items() if store.counts_ns and n in side.fine)
+        f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, side.scanned, verbatim, key, ns_counts=ns_counts)
+        f["pairs"] = store.typed_pairs(ora, fq, f["pairs"])
         delivered = {d: t for _, _, d, t in f.get("pairs", [])}
         collapse = frozenset(c for c in defects if defects[c] and delivered.get(c) == "BOOLEAN")
     # The ClickHouse type the ledger names is graded below; the not-narrower rule covers the rest.
     ledgered = frozenset(c for c, r in ch_of.items() if r.get("clickhouse"))
     null_class = frozenset(c for c, xs in defects.items() if None in xs)
-    bad = grade_findings(f, {}, forms, native, engine != "mongo", dict.fromkeys([*(spec.get("overrides") or {}), *ledgered]),
+    bad = grade_findings(f, {}, forms, native, side.typed, dict.fromkeys([*(spec.get("overrides") or {}), *ledgered]),
                          collapse=collapse, null_class=null_class, unpinned_strict=False)
-    bad += clickhouse_type_findings(ch_of, row_of, wh_types, native, key, created_zone_less(spec), spec.get("overrides") or {}) if target == "clickhouse" else []
+    bad += clickhouse_type_findings(ch_of, row_of, wh_types, native, key, created_zone_less(spec), spec.get("overrides") or {}) if store.ledgered else []
     bad += [f"WAREHOUSE: {n}" for n in notes if "still exist" in n]
     out = {"failures": [f"WAREHOUSE {target} `{fq}`: {b}" for b in bad], "notes": notes,
            "facts": {k: v for k, v in f.items() if k not in ("pairs", "dst_cols", "src_stats", "dst_stats")}}
@@ -2906,19 +3220,17 @@ def _absent_table_self_test() -> None:
         """An empty ClickHouse `system.columns` answer."""
         return "(SELECT NULL::VARCHAR AS name, NULL::VARCHAR AS type WHERE false)"
 
-    targets = {
-        "bigquery": {"target": "bigquery", "project": "p", "dataset": "d"},
-        "snowflake": {"target": "snowflake", "database": "DB", "schema": "S", "account": "a", "user": "u"},
-        "clickhouse": {"target": "clickhouse", "database": "db"},
-    }
+    cases = (({"target": "bigquery", "project": "p", "dataset": "d"}, "p.d.public_t"),
+             ({"target": "snowflake", "database": "DB", "schema": "S", "account": "a", "user": "u"}, "DB.S.public_t"),
+             ({"target": "clickhouse", "database": "db"}, "db.public_t"))
+    targets = {load["target"]: load for load, _ in cases}
+    leaf = {load["target"]: table for load, table in cases}
 
     def graded_load(target: str, n_src: int, loads: list, types: list | None = None) -> dict:
         Session.loads, Session.types = loads, types or []
         spec = {"engine": "postgres", "mode": "batch", "state": "", "url": "postgresql://x/y", "export": "t", "table": "public.t", "load": targets[target]}
         with mock.patch.object(duck, "Oracle", Session), mock.patch(f"{__name__}._source", _fake_source(n_src)), mock.patch(f"{__name__}._clickhouse", empty_catalog):
             return grade_load(spec)
-
-    leaf = {"bigquery": "p.d.public_t", "snowflake": "DB.S.public_t", "clickhouse": "db.public_t"}
 
     def zero(t: str) -> list:
         """One success `load_run` row that loaded nothing."""
@@ -3219,8 +3531,12 @@ def _zone_less_self_test() -> None:
     import tempfile
 
     utc = "Nullable(DateTime64(6, 'UTC'))"
-    naive = {"delivery": "Timestamp(µs)", "clickhouse": utc}
-    zoned = {"delivery": 'Timestamp(µs, "UTC")', "clickhouse": utc}
+
+    def row(delivery: str, lands: str) -> dict:
+        """A ledger row that names the type a column has in ClickHouse."""
+        return {"delivery": delivery, ClickHouseTarget.engine: lands}
+
+    naive, zoned = row("Timestamp(µs)", utc), row('Timestamp(µs, "UTC")', utc)
     ch_of, native = {"n": naive, "z": zoned}, {"n": "DATETIME(6)", "z": "TIMESTAMPTZ"}
 
     def findings(types: dict, legacy: bool) -> list[str]:
@@ -3233,7 +3549,7 @@ def _zone_less_self_test() -> None:
     tree = findings(old, False)
     assert len(tree) == 1 and "`n`" in tree[0] and "TYPE" in tree[0], f"a zone-less type on a table this tree created is a finding: {tree}"
     assert len(findings({"n": utc, "z": "Nullable(DateTime64(6))"}, True)) == 1, "a zoned column never loses its zone, legacy or not"
-    number = {"VER": {"delivery": "decimal_plain", "clickhouse": "Nullable(String)"}, "ID": {"delivery": "Int64", "clickhouse": "Nullable(Int64)"}}
+    number = {"VER": row("decimal_plain", "Nullable(String)"), "ID": row("Int64", "Nullable(Int64)")}
     kinds = {"VER": "NUMBER", "ID": "NUMBER(10)"}
     declared = clickhouse_type_findings(number, {}, {"VER": "Nullable(Int64)", "ID": "Nullable(Int64)"}, kinds, [], False, {"VER": "int64"})
     assert declared == [], f"a column the export declares under `columns:` is not graded against the ledger's type: {declared}"
@@ -3290,7 +3606,7 @@ def _mongo_document_self_test() -> None:
         with _Mem() as ora:
             ora.db.register("held", mongo_table([d["_id"] for d in docs], [mongo_form(d) for d in docs]))
             ora.db.register("parts", mongo_table([i for i, _ in rows], [d for _, d in rows]))
-            f = compare(ora, "held", mongo_delivered(ora, "held", "parts"), key=["_id"], verbatim=MONGO_VERBATIM[True])
+            f = compare(ora, "held", mongo_delivered(ora, "held", "parts"), key=["_id"], verbatim=Side.of("mongo").exact)
             assert not f["missing"], f
             return f["only_src"], f["only_dst"]
 
@@ -3315,7 +3631,7 @@ def _mongo_document_self_test() -> None:
         ora.db.register("held", mongo_table(*pair, True))
         for swap, differ in ((False, 0), (True, 2)):
             ora.db.register("parts", mongo_table(pair[0][:: -1 if swap else 1], pair[1], True))
-            f = compare(ora, "held", mongo_delivered(ora, "held", "parts"), key=["_id", "_id_type"], verbatim=MONGO_VERBATIM[True])
+            f = compare(ora, "held", mongo_delivered(ora, "held", "parts"), key=["_id", "_id_type"], verbatim=Side.of("mongo").exact)
             assert (f["only_src"], f["only_dst"]) == (differ, differ), f"the type named beside `_id` is the document's: {f}"
     with _Mem() as ora:
         for name, v in (("now", "b"), ("were", "a")):
@@ -3323,7 +3639,7 @@ def _mongo_document_self_test() -> None:
         for third, differ in (("b", 0), ("c", 1)):
             shown = ", ".join(f"({i}, '{{\"_id\": {i}, \"v\": \"{v}\"}}')" for i, v in ((1, "a"), (2, "b"), (3, third)))
             got = mongo_delivered(ora, "now", f'(SELECT * FROM (VALUES {shown}) v("_id", "document"))')
-            f = compare(ora, mongo_either("now", "were", got), got, key=["_id"], verbatim=MONGO_VERBATIM[True])
+            f = compare(ora, mongo_either("now", "were", got), got, key=["_id"], verbatim=Side.of("mongo").exact)
             assert (f["only_src"], f["only_dst"]) == (differ, differ), f"a document as it was or as it is, no third state: {f}"
 
 
@@ -3348,17 +3664,17 @@ def _range_window_self_test() -> None:
 def _window_clause_self_test() -> None:
     """A time window keeps its opening midnight and drops the instant before it, for every form a source reads the column in."""
     w = {"column": "t", "since": "2026-03-07", "unix": False}
-    assert window_clause({}) == "" and window_clause({"window": None}) == "", "another mode owes the whole source"
     with _Mem() as ora:
+        assert window_clause(ora, "t", {}) == "" and window_clause(ora, "t", {"window": None}) == "", "another mode owes the whole source"
         ora.db.sql("SET TimeZone = 'UTC'")
         for kind in ("TIMESTAMP", "TIMESTAMPTZ", "VARCHAR"):
             rel = f"(SELECT CAST(x AS {kind}) AS t FROM (VALUES ('2026-03-06 23:59:59.999999'), ('2026-03-07 00:00:00'), ('2026-03-09 01:00:00'), (NULL)) v(x))"
-            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': w})}") == 2, kind
+            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause(ora, rel, {'window': w})}") == 2, kind
         days = "(SELECT CAST(x AS DATE) AS t FROM (VALUES ('2026-03-06'), ('2026-03-07')) v(x))"
-        assert ora.scalar(f"SELECT count(*) FROM {days}{window_clause({'window': w})}") == 1, "DATE"
+        assert ora.scalar(f"SELECT count(*) FROM {days}{window_clause(ora, days, {'window': w})}") == 1, "DATE"
         for kind in ("BIGINT", "VARCHAR"):
             rel = f"(SELECT CAST(x AS {kind}) AS t FROM (VALUES (1772841599), (1772841600)) v(x))"
-            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': {**w, 'unix': True}})}") == 1, f"unix {kind}"
+            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause(ora, rel, {'window': {**w, 'unix': True}})}") == 1, f"unix {kind}"
 
 
 def _settle_self_test() -> None:
@@ -3528,10 +3844,8 @@ def _anchor_self_test() -> None:
     """Where a stream anchors, and the keys a PostgreSQL slot's pending changes name."""
     import tempfile
 
-    for engine in SOURCES:
-        if engine == "mssql":
-            continue
-        assert anchor_action(engine, False, True) == "begin", f"{engine}: no slot/checkpoint yet, so this run anchors at its open"
+    begins = [e for e in SOURCES if anchor_action(e, False, True) == "begin"]
+    assert begins == [e for e in SOURCES if e != "mssql"], f"no slot/checkpoint yet, so the run anchors at its open: {begins}"
     assert anchor_action("mssql", False, False) == "owe_all", "SQL Server with no checkpoint reads its whole capture instance"
     assert anchor_action("postgres", True, False) == "slot", "a slot found existing anchored before this run"
     assert anchor_action("postgres", True, True) is None and anchor_action("mysql", True, True) is None, "a recorded anchor is kept"
@@ -3575,6 +3889,7 @@ class _ServerMem(_Mem):
 def _position_self_test() -> None:
     """The checkpoint is graded against the server: behind this run's events, ahead of the head, the engine's own refusals, a missing file."""
     import tempfile
+    from unittest import mock
 
     def grade_at(engine: str, ckpt: dict | None, events: dict | None, answers: dict, **spec) -> tuple[list[str], list[str]]:
         """(findings, partial) of `position_findings` over a checkpoint file holding `ckpt` and one delivered event at `events`."""
@@ -3586,8 +3901,8 @@ def _position_self_test() -> None:
             if events is not None:
                 ora.db.sql(f"CREATE TABLE ev_new AS SELECT {pos_order(engine)} AS __ord FROM (SELECT {_lit(json.dumps(events))} AS __pos)")
             partial: list[str] = []
-            readers = {**READERS, "mysql": MysqlReader(lambda _url: logs)}
-            return position_findings(ora, {"engine": engine, "checkpoint": path, "url": "u", **spec}, "ev_new" if events is not None else None, pos_order(engine), partial, readers), partial
+            with mock.patch.object(cdc_position, "mysql_binary_logs", lambda _url: logs):
+                return position_findings(ora, {"engine": engine, "checkpoint": path, "url": "u", **spec}, "ev_new" if events is not None else None, pos_order(engine), partial), partial
 
     pg = {"pg_current_wal_insert_lsn": [("0/5000000",)], "pg_replication_slots": [("0/4000000",)]}
     ck = {"lsn": "0/4000000", "confirmed_first": True}
