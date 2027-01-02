@@ -1668,7 +1668,9 @@ mod load_ledger_tests {
                 .with_kind("emptied__changes", changes)
                 .holding("emptied", rows)
                 .holding("emptied__changes", changed);
-            load::missing_tables::refuse_missing_table(&plan, &state, &fake, runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &fake, runs)
+                .unwrap()
+                .note
         };
         let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
         let note = noted(log, View, 9, Table, 0, &delta).expect("an emptied log");
@@ -1711,7 +1713,9 @@ mod load_ledger_tests {
             let read = serde_json::json!({"strategy": strategy, "cursor_low": "6"});
             m.source.extraction = Some(serde_json::from_value(read).unwrap());
             let (fake, runs) = (crate::load_tests::fake_loader(0), [("k".to_string(), m)]);
-            load::missing_tables::refuse_missing_table(&plan, &state, &fake, &runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &fake, &runs)
+                .unwrap()
+                .note
         };
         let note = noted("keyset", 2).expect("a keyset run with rows");
         assert!(
@@ -1799,6 +1803,143 @@ mod load_ledger_tests {
             }
         }
         assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// A load with nothing to write makes a dropped view again, whether no run waits or one that found nothing; not under base-and-buffer, not in place of an object that is there, and not over a change log no load of this table is on record for.
+    #[test]
+    fn a_load_with_nothing_to_write_makes_a_dropped_view_again() {
+        use load::ObjectKind::{Absent, Table, View};
+        use load::cdc::{CompactOrder, CursorKey};
+        use load::plan::{CdcLayout, LoadMode};
+        let view = ["view unseen".to_string()];
+        for (mode, layout, home, kinds, made) in [
+            (
+                LoadMode::Cdc,
+                CdcLayout::LogAndView,
+                "db",
+                (Absent, Table),
+                true,
+            ),
+            (
+                LoadMode::Incremental,
+                CdcLayout::LogAndView,
+                "db",
+                (Absent, Table),
+                true,
+            ),
+            (
+                LoadMode::Cdc,
+                CdcLayout::LogAndView,
+                "db",
+                (View, Table),
+                false,
+            ),
+            (
+                LoadMode::Incremental,
+                CdcLayout::LogAndView,
+                "db",
+                (Table, Absent),
+                false,
+            ),
+            (
+                LoadMode::Cdc,
+                CdcLayout::LogAndView,
+                "was",
+                (Absent, Table),
+                false,
+            ),
+            (
+                LoadMode::Cdc,
+                CdcLayout::BaseAndBuffer,
+                "db",
+                (Absent, Table),
+                false,
+            ),
+        ] {
+            for waits in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let plan = plan_of(&dir, "unseen", mode, layout);
+                delivered_before(&state, &plan, &format!("{home}.unseen"), "r-0", "cdc", 6);
+                if waits {
+                    stage_run(&dir, "r-1", mode.ledger_str());
+                    stage_no_row(&dir, "r-1");
+                }
+                let fake = crate::load_tests::fake_loader(1)
+                    .with_kind("unseen", kinds.0)
+                    .with_kind("unseen__changes", kinds.1)
+                    .holding("unseen__changes", 6);
+                let writes = fake.writes();
+                let mut job = cdc_job(&dir, &state, &plan);
+                job.mode = mode;
+                job.loader = Box::new(fake);
+                job.view_order = Some(match mode {
+                    LoadMode::Cdc => CompactOrder::Cdc(crate::config::SourceType::Postgres),
+                    LoadMode::Incremental | LoadMode::Full => {
+                        CompactOrder::Cursor(CursorKey::of("id", &plan.specs))
+                    }
+                });
+                load_nothing(job);
+                let wanted = if made { &view[..] } else { &[] };
+                assert_eq!(
+                    *writes.borrow(),
+                    wanted,
+                    "{mode:?} {layout:?} {home} {kinds:?} a run waits: {waits}"
+                );
+            }
+        }
+    }
+
+    /// A dropped view is not made again by a `load.pk` that leaves out a column of the source key, or that a stream was not read by; the load stops before a write and names the key to put back, and a wider key of a batch export is taken.
+    #[test]
+    fn a_dropped_view_is_not_made_by_a_key_its_rows_are_not_told_apart_by() {
+        use load::ObjectKind::{Absent, Table};
+        use load::cdc::{CompactOrder, CursorKey};
+        use load::plan::{CdcLayout, LoadMode};
+        for (mode, pk, made) in [
+            (LoadMode::Incremental, vec!["tag"], false),
+            (LoadMode::Incremental, vec!["code", "ID"], true),
+            (LoadMode::Cdc, vec!["id", "tag"], false),
+            (LoadMode::Cdc, vec!["id"], true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut plan = plan_of(&dir, "unviewed", mode, CdcLayout::LogAndView);
+            plan.pk = pk.iter().map(ToString::to_string).collect();
+            delivered_before(&state, &plan, "db.unviewed", "r-0", "cdc", 6);
+            match mode {
+                LoadMode::Cdc => read_by(&state, &plan, "r-0", &["id"]),
+                LoadMode::Incremental | LoadMode::Full => {
+                    keyed(&state, &plan, "r-0", Some(&["id"]));
+                }
+            }
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("unviewed", Absent)
+                .with_kind("unviewed__changes", Table)
+                .holding("unviewed__changes", 6);
+            let writes = fake.writes();
+            let mut job = cdc_job(&dir, &state, &plan);
+            job.mode = mode;
+            job.loader = Box::new(fake);
+            job.view_order = Some(CompactOrder::Cursor(CursorKey::of("id", &plan.specs)));
+            let out = execute_load(
+                job,
+                |_| {},
+                |_, _, _, _: &mut LegLedger<'_>| -> Result<(u64, ())> { panic!("no run waits") },
+                |_, (), _| {},
+            );
+            assert_eq!(writes.borrow().len(), usize::from(made), "{mode:?} {pk:?}");
+            let stop = out.err().map(|e| {
+                let code = crate::error::error_code(&e);
+                assert_eq!(code, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT"), "{e:#}");
+                format!("{e:#}")
+            });
+            assert_eq!(stop.is_none(), made, "{mode:?} {pk:?}: {stop:?}");
+            assert!(stop.is_none_or(|said| said.contains("set `pk: [id]`")));
+            let last = &state.loads().recent_loads(Some("db.unviewed"), 10).unwrap();
+            let refused = last.iter().filter(|l| l.status == "refused").count();
+            assert_eq!(refused, usize::from(!made), "{mode:?} {pk:?}");
+        }
     }
 
     /// A JSON column the warehouse holds in the other form stops every load that would add rows beside it, in the log, the base or the leftover of a merge, with both ways on and nothing written; a whole-table load replaces the column.

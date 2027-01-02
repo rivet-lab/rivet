@@ -1127,6 +1127,30 @@ scenarios:
     oracle: { test: a_stream_load_over_an_emptied_table_oracle }
     mongo: { test: a_stream_load_over_an_emptied_table_mongo }
 
+  - id: warehouse_view_dropped__incremental
+    what: "an incremental export whose ClickHouse view was dropped while its change log was not: a load under another `load.pk` is refused (RIVET_LOAD_TARGET_OBJECT_CONFLICT) and makes no view, and with the key put back a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_incremental]
+    postgres: { test: an_incremental_load_over_a_dropped_view_postgres }
+    mysql: { test: an_incremental_load_over_a_dropped_view_mysql }
+    mssql: { test: an_incremental_load_over_a_dropped_view_mssql }
+    oracle: { test: an_incremental_load_over_a_dropped_view_oracle }
+
+  - id: warehouse_view_dropped__resume
+    what: "a MongoDB `resume: true` export whose ClickHouse view was dropped while its change log was not: a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too"
+    varies: none
+    cell: { test: a_resume_load_over_a_dropped_view }
+
+  - id: warehouse_view_dropped__cdc
+    what: "a change stream whose ClickHouse view was dropped while its change log was not: a load under another `load.pk` is refused (RIVET_LOAD_TARGET_OBJECT_CONFLICT) and makes no view, and with the key put back a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_stream_load_over_a_dropped_view_postgres }
+    mysql: { test: a_stream_load_over_a_dropped_view_mysql }
+    mssql: { test: a_stream_load_over_a_dropped_view_mssql }
+    oracle: { test: a_stream_load_over_a_dropped_view_oracle }
+    mongo: { test: a_stream_load_over_a_dropped_view_mongo }
+
   - id: warehouse_log_on_one_replica__incremental
     what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the change log of an incremental export is a plain table in a `Replicated` database, as an earlier rivet created it, so the other replica holds none of its rows; two loads are refused, exit 5, and write nothing, and the log and its view dropped, `rivet state reset`, `rivet run`, then load deliver the source to both replicas"
     code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]

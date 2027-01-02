@@ -165,6 +165,11 @@ impl Served {
     /// Add one round of rows at the source and export them; the first round of a paged export is one row, so the table's first key is also where that run ends.
     pub(crate) fn export_a_round(&mut self) {
         self.add_a_round();
+        self.export_again();
+    }
+
+    /// Run the export over what the source holds now.
+    fn export_again(&mut self) {
         match self.feed {
             Feed::Batch(..) | Feed::Resume(..) => {
                 let stops = std::mem::take(&mut self.stops_once);
@@ -308,7 +313,11 @@ impl Served {
 
     /// Point the export's `load:` back at the cell's own database.
     pub(crate) fn load_home(&mut self) {
-        let key = self.key_column();
+        self.load_home_by(self.key_column());
+    }
+
+    /// [`Served::load_home`] with `load.pk` naming the column `key`.
+    fn load_home_by(&mut self, key: &str) {
         let rig = match &mut self.feed {
             Feed::Batch(_, rig) | Feed::Resume(_, rig) => rig,
             Feed::Stream(scn) => &mut scn.rig,
@@ -587,6 +596,64 @@ fn an_emptied_table_is_loaded_with_a_warning(served: Option<Served>) {
     assert!(!said.contains(warning), "a table with rows:\n{said}");
 }
 
+/// The view was dropped and its change log was not: under a `load.pk` its rows are not told apart by the load is refused and makes none, and under the right one a load with no run waiting makes the view again, so does the load of a run that found nothing new, and the next round is served too.
+fn a_dropped_view_is_made_again(served: Option<Served>) {
+    let Some(mut s) = served else { return };
+    s.two_rounds_loaded();
+    let db = s.w.database().to_string();
+    let another_key = match (&s.feed, s.key_column()) {
+        (Feed::Resume(..), _) => None,
+        (Feed::Batch(..), "ID") => Some("LABEL"),
+        (Feed::Batch(..), _) => Some("label"),
+        (Feed::Stream(_), "_id") => Some("_id, document"),
+        (Feed::Stream(_), "ID") => Some("ID, V"),
+        (Feed::Stream(_), _) => Some("id, v"),
+    };
+    if let Some(key) = another_key {
+        clickhouse_drop(&format!("{db}.{}", s.landed()));
+        s.load_home_by(key);
+        let (envs, view, own) = (s.w.load_envs(), s.landed(), s.key_column());
+        let (files, streams) = (Rc::clone(&s.files), matches!(s.feed, Feed::Stream(_)));
+        let back = (s.w).clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), own);
+        s.export_rig_mut().refuses_twice_and_walks_out(
+            &["load"],
+            &envs,
+            CONFLICT,
+            vec![
+                Remedy::wrong("runs the export again", Then::Refuses(CONFLICT), |r| {
+                    assert!(!tables_of(&db).contains(&view), "made by another key");
+                    match streams {
+                        true => r.run_ok(),
+                        false => run_beside(&files, r, false),
+                    }
+                }),
+                Remedy::new(
+                    &format!("set `pk: [{own}]` in the export's `load:` block"),
+                    Then::DeliversTheSource,
+                    |r| {
+                        r.replace_top_line("load:", &back);
+                    },
+                )
+                .in_place(),
+            ],
+        );
+        s.load_home();
+    }
+    for runs_again in [false, true] {
+        clickhouse_drop(&format!("{db}.{}", s.landed()));
+        if runs_again {
+            s.export_again();
+        }
+        let said = s.w.load(s.export_rig());
+        let held = tables_of(&db);
+        assert!(held.contains(&s.landed()), "{held:?} after:\n{said}");
+        assert_eq!(s.served_by(&db), s.source_keys(), "ran: {runs_again}");
+    }
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&db), s.source_keys(), "the next round");
+}
+
 /// A second baseline loaded over a change log that holds only the first, a row deleted at the source in between: refused with the log untouched until the printed TRUNCATE, again after a load that dies once it appended, and then the source is served.
 fn a_second_baseline_waits_for_an_emptied_log(kind: SourceType) {
     let Some(mut s) = Served::stream_export::<()>(kind) else {
@@ -835,6 +902,22 @@ fn an_incremental_load_over_an_emptied_table(kind: SourceType) {
 /// A change stream whose table was emptied.
 fn a_stream_load_over_an_emptied_table(kind: SourceType) {
     an_emptied_table_is_loaded_with_a_warning(Served::stream_export::<()>(kind));
+}
+
+/// An incremental export whose view was dropped.
+fn an_incremental_load_over_a_dropped_view(kind: SourceType) {
+    a_dropped_view_is_made_again(Served::incremental_export::<()>(kind));
+}
+
+/// A change stream whose view was dropped.
+fn a_stream_load_over_a_dropped_view(kind: SourceType) {
+    a_dropped_view_is_made_again(Served::stream_export::<()>(kind));
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_load_over_a_dropped_view() {
+    a_dropped_view_is_made_again(Served::resume_export::<()>());
 }
 
 #[test]
@@ -1154,6 +1237,71 @@ fn a_stream_load_over_an_emptied_table_oracle() {
 fn a_stream_load_over_an_emptied_table_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stream_load_over_an_emptied_table(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_dropped_view_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_load_over_a_dropped_view(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_dropped_view_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_load_over_a_dropped_view(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_dropped_view_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_load_over_a_dropped_view(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_a_dropped_view_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_load_over_a_dropped_view(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_view_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_load_over_a_dropped_view(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_view_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_load_over_a_dropped_view(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_view_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_load_over_a_dropped_view(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_view_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_load_over_a_dropped_view(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_a_dropped_view_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_load_over_a_dropped_view(SourceType::Mongo)
 }
 
 #[test]

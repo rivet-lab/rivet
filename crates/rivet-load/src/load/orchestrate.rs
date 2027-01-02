@@ -4,7 +4,7 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
-use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
+use crate::load::key_change::{refuse_changed_key, refuse_view_by_another_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::lost_column::refuse_lost_columns;
 use crate::load::missing_tables::{
@@ -1304,8 +1304,11 @@ fn parts_fit_target(
     load::target_range::refuse_unholdable_parts(store, plan, uris)
 }
 
-/// Prepare a load's inputs, refusing runs whose target table has gone missing or is keyed otherwise.
-fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<LoadInputs>> {
+/// Prepare a load's inputs, refusing runs whose target table has gone missing or is keyed otherwise; the second value says that only the view is gone.
+fn prepare_for_target(
+    job: &LoadJob<'_>,
+    target: &TargetTable,
+) -> Result<(Option<LoadInputs>, bool)> {
     prepare_load(
         &job.store,
         job.plan,
@@ -1316,8 +1319,8 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
     )
     .and_then(|inputs| {
         let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
-        let note = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
-        if let Some(note) = note {
+        let found = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
+        if let Some(note) = found.note {
             log::warn!(target: "rivet::load::missing_tables", "{note}");
         }
         if let Some(i) = &inputs {
@@ -1328,7 +1331,7 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
             refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
         }
-        Ok(inputs)
+        Ok((inputs, found.view_is_gone))
     })
 }
 
@@ -1397,7 +1400,7 @@ pub fn execute_load<R>(
         marker_active: std::collections::HashSet::new(),
     };
     let prepared = prepare_for_target(&job, &target);
-    let inputs = match seeded!(
+    let (inputs, view_is_gone) = match seeded!(
         "load-refusal-not-journaled",
         prepared,
         load::before_write(prepared)
@@ -1410,28 +1413,25 @@ pub fn execute_load<R>(
             );
             return Err(e);
         }
-        Ok(Some(i))
+        Ok(prepared) => prepared,
+    };
+    let inputs = match inputs {
+        Some(i)
             if nothing_to_load(holds_whole_table_pass(job.plan, &i.runs), i.uris.is_empty()) =>
         {
             ctx.active_at_fetch.clone_from(&i.active_at_fetch);
             ctx.marker_active.clone_from(&i.marker_active);
-            if let Err(e) = carry_renames(&job, &ctx, &i) {
-                ctx.record(&[], 0, closing_status(&e, &[]));
-                return Err(e);
-            }
-            print_up_to_date(&job);
-            ctx.record_empty_runs(&i.source_run_ids);
+            end_without_a_write(&job, &ctx, Some(&i), view_is_gone)?;
             return Ok(None);
         }
-        Ok(Some(i)) => {
+        Some(i) => {
             ctx.source_ident.clone_from(&i.source_ident);
             ctx.active_at_fetch.clone_from(&i.active_at_fetch);
             ctx.marker_active.clone_from(&i.marker_active);
             i
         }
-        Ok(None) => {
-            print_up_to_date(&job);
-            ctx.record_skip();
+        None => {
+            end_without_a_write(&job, &ctx, None, view_is_gone)?;
             return Ok(None);
         }
     };
@@ -1471,6 +1471,56 @@ pub fn execute_load<R>(
         .consumed(inputs.uris.len(), inputs.source_run_ids.len(), rows);
     done(&inputs, &mut report, cleaned);
     Ok(Some(report))
+}
+
+/// Make the current-state view again over its change log, where the view alone is gone and the key still fits the rows.
+fn make_dropped_view_again(
+    job: &LoadJob<'_>,
+    target: &TargetTable,
+    renames: &Renames,
+) -> Result<()> {
+    let (plan, loader) = (job.plan, &*job.loader);
+    let Some(order) = job.view_order.as_ref() else {
+        return Ok(());
+    };
+    if ownership_of(job.state, target, "load") != load::Ownership::Own {
+        return Ok(());
+    }
+    refuse_view_by_another_key(plan, job.state, (loader, target), renames)?;
+    let pk: Vec<&str> = plan.pk.iter().map(String::as_str).collect();
+    loader.create_current_view(&plan.table, &pk, order)?;
+    eprintln!(
+        "  note: the view `{fqtn}` did not exist in the warehouse — it is made again over \
+         `{fqtn}__changes`",
+        fqtn = loader.fqtn(&plan.table)
+    );
+    Ok(())
+}
+
+/// End a load that has no row to write: the names `empty` runs changed are carried, a dropped view is made again, and the runs are recorded as read.
+fn end_without_a_write(
+    job: &LoadJob<'_>,
+    ctx: &LoadCtx<'_>,
+    empty: Option<&LoadInputs>,
+    view_is_gone: bool,
+) -> Result<()> {
+    let carried = empty.map_or(Ok(()), |i| carry_renames(job, ctx, i));
+    let unchanged = Renames::default();
+    let renames = empty.map_or(&unchanged, |i| &i.renames);
+    let served = carried.and_then(|()| match view_is_gone {
+        true => make_dropped_view_again(job, &ctx.target, renames),
+        false => Ok(()),
+    });
+    if let Err(e) = served {
+        ctx.record(&[], 0, closing_status(&e, &[]));
+        return Err(e);
+    }
+    print_up_to_date(job);
+    match empty {
+        Some(i) => ctx.record_empty_runs(&i.source_run_ids),
+        None => ctx.record_skip(),
+    }
+    Ok(())
 }
 
 /// Give the loaded tables the column names the runs of `inputs` ended with.

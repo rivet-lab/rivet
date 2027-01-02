@@ -14239,6 +14239,34 @@ seeds:
           - an_incremental_load_over_a_dropped_table_oracle
           - a_stream_load_into_another_database_oracle
 
+  - name: dropped-view-reads-as-up-to-date
+    class: "the view `<table>` was dropped in the warehouse and its change log was not: `rivet load` with nothing new prints up to date over it, exit 0, and the table people read does not exist"
+    history: "2027-01-01 - a generated journey dropped the view and ran the load again with nothing new: no table served on every source engine, on main and on 0.35.0"
+    scope: source
+    switch: dropped-view-reads-as-up-to-date
+    engines:
+      postgres:
+        cells:
+          - an_incremental_load_over_a_dropped_view_postgres
+          - a_stream_load_over_a_dropped_view_postgres
+          - "lib:a_load_with_nothing_to_write_makes_a_dropped_view_again"
+      mysql:
+        cells:
+          - an_incremental_load_over_a_dropped_view_mysql
+          - a_stream_load_over_a_dropped_view_mysql
+      mssql:
+        cells:
+          - an_incremental_load_over_a_dropped_view_mssql
+          - a_stream_load_over_a_dropped_view_mssql
+      mongo:
+        cells:
+          - a_resume_load_over_a_dropped_view
+          - a_stream_load_over_a_dropped_view_mongo
+      oracle:
+        cells:
+          - an_incremental_load_over_a_dropped_view_oracle
+          - a_stream_load_over_a_dropped_view_oracle
+
   - name: mongo-id-ends-read-as-one-type
     class: "a MongoDB collection whose lowest `_id` is `minKey` and whose highest is `maxKey` is taken for a collection of one `_id` type, so a keyed load merges int 7 and string `7` between them, exit 0"
     history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
