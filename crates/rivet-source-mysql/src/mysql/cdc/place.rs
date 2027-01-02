@@ -212,7 +212,7 @@ pub(super) fn tells_of_the_position(code: Option<&str>) -> bool {
 }
 
 /// Is the commit at `(file, pos)` past the open-time bound?
-fn commit_past_bound(file: &str, pos: u64, bound: Option<&(String, u64)>) -> bool {
+pub(super) fn commit_past_bound(file: &str, pos: u64, bound: Option<&(String, u64)>) -> bool {
     let Some((bound_file, bound_pos)) = bound else {
         return false;
     };

@@ -268,11 +268,18 @@ pub(crate) fn drop_table_targets(
     event_db: &str,
     mode: SqlMode,
 ) -> Option<Vec<Option<(String, String)>>> {
-    let toks = significant(sql, mode);
-    if !(word_is(&toks, 0, "drop") && word_is(&toks, 1, "table")) {
+    dropped_tables(&significant(sql, mode), event_db)
+}
+
+/// The tables the `DROP TABLE` of the words `toks` removes.
+pub(super) fn dropped_tables(
+    toks: &[Tok<'_>],
+    event_db: &str,
+) -> Option<Vec<Option<(String, String)>>> {
+    if !(word_is(toks, 0, "drop") && word_is(toks, 1, "table")) {
         return None;
     }
-    let at = 2 + 2 * usize::from(word_is(&toks, 2, "if") && word_is(&toks, 3, "exists"));
+    let at = 2 + 2 * usize::from(word_is(toks, 2, "if") && word_is(toks, 3, "exists"));
     Some(
         toks.get(at..)
             .unwrap_or_default()

@@ -333,7 +333,9 @@ impl MysqlChangeStream {
         }
         let mode = DrainMode::BoundedAtOpen;
         let mut stream = Self::open(url, look_id(), file, pos, mode, tls, tables.to_vec())?;
-        stream.place.quiet.expected_started = saved.as_ref().and_then(file_started);
+        if let Some(saved) = &saved {
+            stream.go_on(saved);
+        }
         for change in stream {
             match change {
                 Ok(_) => {}
@@ -433,7 +435,7 @@ impl MysqlChangeStream {
                 configured_tables,
             )
             .map(with_dir)?;
-            stream.place.quiet.expected_started = file_started(&pos);
+            stream.go_on(&pos);
             return Ok(stream);
         }
         if !projecting && seeded!("cdc-anchor-written-before-the-refusal", false, true) {
@@ -471,6 +473,12 @@ impl MysqlChangeStream {
             configured_tables,
         )
         .map(with_dir)
+    }
+
+    /// Go on from what the checkpoint `from` recorded beside its place in the log.
+    fn go_on(&mut self, from: &Position) {
+        self.place.quiet.expected_started = file_started(from);
+        self.scope.copies.go_on(from);
     }
 
     /// Release the buffered transaction at `log_pos`, or end the stream when the commit sits past the open-time ceiling.
@@ -518,6 +526,7 @@ impl MysqlChangeStream {
     fn next_event(&mut self) -> Result<Option<mysql::binlog::events::Event>> {
         let Some(ev) = self.stream.next() else {
             self.refuse_changed_grants()?;
+            self.scope.copies.warn_of_untold(None);
             self.place.quiet.drained = true;
             self.place.follow = None;
             return Ok(None);
@@ -534,7 +543,7 @@ impl MysqlChangeStream {
     }
 
     /// Refuse a statement that changes captured rows or tables without row events, and note the ones that may change privileges.
-    fn refuse_a_statement(&mut self, qe: &QueryEvent<'_>, log_pos: u64) -> Result<()> {
+    fn refuse_a_statement(&mut self, qe: &QueryEvent<'_>, (log_pos, at): (u64, u32)) -> Result<()> {
         let file = &self.place.file;
         self.grants.note_statement(qe.query_raw(), file, log_pos);
         let text = QueryText {
@@ -549,7 +558,11 @@ impl MysqlChangeStream {
             event_mode(qe),
             &self.scope.named,
             &self.scope.databases,
-        );
+        )
+        .or_else(|| {
+            let place = (self.place.file.as_str(), log_pos);
+            self.scope.copies.take_in(&text, event_mode(qe), at, place)
+        });
         refusal.map_or(Ok(()), |r| Err(r.into_error()))
     }
 
@@ -654,6 +667,7 @@ impl MysqlChangeStream {
     /// Pull one binlog event and expand it into `pending`.
     fn fill(&mut self) -> Result<bool> {
         if self.place.past_bound {
+            self.scope.copies.warn_of_untold(None);
             return Ok(false);
         }
         let Some(ev) = self.next_event()? else {
@@ -671,7 +685,7 @@ impl MysqlChangeStream {
             self.refuse_changed_grants()?;
         }
         if let Some(EventData::QueryEvent(qe)) = &data {
-            self.refuse_a_statement(qe, log_pos)?;
+            self.refuse_a_statement(qe, (log_pos, ev.header().timestamp()))?;
         }
         match data {
             Some(EventData::RotateEvent(re)) => {
@@ -836,7 +850,7 @@ impl ChangeStream for MysqlChangeStream {
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
-        position.clone()
+        self.scope.copies.checkpoint_of(position)
     }
 }
 

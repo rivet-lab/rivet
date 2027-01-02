@@ -8071,13 +8071,30 @@ seeds:
         na: "the UUID of a collection outlives every collMod, so no statement is read to explain one"
 
   - name: mysql-copy-told-by-its-name
-    class: "a table swapped in under the name gh-ost or pt-online-schema-change gives its copy is taken for the table, though a person made and filled it: an incremental export goes on from the old cursor and leaves rows out, exit 0"
+    class: "a table swapped in under the name gh-ost or pt-online-schema-change gives its copy is taken for the table, though a person made and filled it: an incremental export or a CDC stream goes on and leaves rows out, exit 0"
     history: "2027-01-01 - found by the review of PR 2259 on MySQL 8.0.46; this seed asks for no trace of the tool"
     scope: source
     engines:
       mysql:
         switch: mysql-copy-told-by-its-name
-        cells: ["lib:a_copy_is_told_by_the_trace_of_its_tool", incremental_table_dropped_and_created_again_mysql]
+        cells: ["lib:a_copy_is_told_by_the_trace_of_its_tool", "lib:a_stream_stops_at_a_copy_a_person_made", incremental_table_dropped_and_created_again_mysql, a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream]
+      postgres:
+        na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
+      mssql:
+        na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
+      oracle:
+        na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
+      mongo:
+        na: "a collection renamed over another keeps its own UUID"
+
+  - name: mysql-copy-maker-left-out-of-the-position
+    class: "who made a copy of a captured table is known only to the run that read its making: the next run, started after it, takes a table a person swapped in for one nobody tells of and goes on with a warning, so a retry turns a stop into missing rows"
+    history: "2027-01-02 - found by the review of PR 2275 on MySQL 8.0.46, before it was merged"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-copy-maker-left-out-of-the-position
+        cells: ["lib:a_checkpoint_keeps_who_made_a_copy", the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running]
       postgres:
         na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
       mssql:
