@@ -326,6 +326,11 @@ pub fn answers_of(joined: &str) -> Vec<Option<FoundRelation>> {
         .collect()
 }
 
+/// What a refusal says of a key the table has and its rows may repeat.
+pub const UNHELD_KEY: &str = "A key does not count while the server has it switched off or never \
+     checked it over the rows it holds, or while it holds in each table a read gathers and not across them (a \
+     PostgreSQL parent with `INHERITS` children, a MySQL MERGE table)";
+
 /// A table name as it is written, whose schema only the methods here tell; a bare name has none, so no caller can assume `public` or `dbo` for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TableName<'a>(&'a str);
