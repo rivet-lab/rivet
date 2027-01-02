@@ -10,7 +10,7 @@ use crate::pipeline::cdc_job::{
     snapshot_leg, snapshot_plan, snapshot_targets, writes_before_the_drain,
 };
 use crate::pipeline::cdc_position::StatePosition;
-use crate::pipeline::cdc_tables::{CapturedNumbers, refuse_replaced_tables};
+use crate::pipeline::cdc_tables::{CapturedNumbers, Told, refuse_replaced_tables};
 use crate::pipeline::finalize;
 use crate::pipeline::planning;
 use crate::pipeline::prefix_gate;
@@ -257,19 +257,29 @@ impl<'a> AdmittedStream<'a> {
             .map_err(|e| self.first_refusal(Some(state), e))?;
             let (tables, _) = cdc_tables(export)?;
             let capture = ProgressKey::cdc(&export.name, &config.source.state_key(), &tables);
+            let told = self.captured.as_ref().map(CapturedNumbers::told_at_start);
+            let told = told.unwrap_or_default();
             state
                 .baselines()
-                .record_captured_tables(&capture, &export.destination.state_key())?;
+                .record_capture(&capture, &export.destination.state_key(), &told)?;
             anchored_at = checkpoint_of(config_path, export)
                 .and_then(|(ckpt, _)| crate::source::cdc::Position::load(&ckpt).ok().flatten());
         }
         if let Some(captured) = &self.captured {
             captured.record_marks(export, state)?;
-            captured.record_at_start(state)?;
+            if captures_changes_only(export) {
+                captured.record_at_start(state)?;
+            }
         }
         let key_types = self.recorded_key_types(&[])?;
         let anchored_at = anchored_at.map(|checkpoint| key_types.row_position(&checkpoint));
         self.legs(anchored_at.as_deref(), key_types.as_ref())
+    }
+
+    /// What a run that ended in `outcome` tells of its tables beyond what is recorded.
+    pub(super) fn told(&self, outcome: &Result<()>) -> Told {
+        let captured = self.captured.as_ref();
+        captured.map(|c| c.told(outcome)).unwrap_or_default()
     }
 
     /// Record which tables the stream read after a run that ended in `outcome`.

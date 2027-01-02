@@ -13,6 +13,9 @@ use crate::source::engine_interface::{Engines, ReplacedTable};
 use crate::sql::{NamePart, Sighting, TableName};
 use crate::state::{ProgressKey, StateStore};
 
+/// What the catalog told of each captured table, by its name in `tables:`.
+pub(super) type Told = BTreeMap<String, Sighting>;
+
 /// What the catalog tells of the captured tables of one stream now, and where it is recorded.
 pub(super) struct CapturedNumbers {
     key: ProgressKey,
@@ -20,6 +23,10 @@ pub(super) struct CapturedNumbers {
     /// Whether the server holds the position of this stream, so no checkpoint file records its capture.
     pinned: bool,
     now: BTreeMap<String, Sighting>,
+    /// Whether the state holds the capture of this stream.
+    held: bool,
+    /// What the last run recorded.
+    was: BTreeMap<String, Sighting>,
     /// What stays recorded until the run succeeds: of a table whose baseline it does not take, what was told to the last one.
     until_done: BTreeMap<String, Sighting>,
     /// The first name that stood for another table on the last run.
@@ -128,6 +135,8 @@ impl CapturedNumbers {
         let was = state
             .baselines()
             .captured_numbers(&read.key, &read.destination)?;
+        read.held = was.is_some();
+        let was = was.unwrap_or_default();
         let mut own = match (&meta, was.is_empty()) {
             (None, false) => Some(engines.create_source(&config.source)?),
             _ => None,
@@ -147,8 +156,9 @@ impl CapturedNumbers {
             .map(|(table, _, seen)| (table, seen))
             .collect();
         read.until_done = read.now.clone();
-        let kept = was.into_iter().filter(|(table, _)| !taken_again(table));
-        read.until_done.extend(kept);
+        let kept = was.iter().filter(|(table, _)| !taken_again(table));
+        (read.until_done).extend(kept.map(|(table, seen)| (table.clone(), seen.clone())));
+        read.was = was;
         Ok(read)
     }
 
@@ -160,15 +170,28 @@ impl CapturedNumbers {
             destination: export.destination.state_key(),
             pinned: config.source.source_type.pins_log_for_reader(),
             now: BTreeMap::new(),
+            held: false,
+            was: BTreeMap::new(),
             until_done: BTreeMap::new(),
             moved: None,
             marks: Vec::new(),
         }
     }
 
+    /// What a run about to read its stream holds beyond what is recorded.
+    pub(super) fn told_at_start(&self) -> Told {
+        match self.until_done == self.was {
+            true => Told::new(),
+            false => self.until_done.clone(),
+        }
+    }
+
     /// Record what a run about to read its stream holds, when its capture is recorded.
     pub(super) fn record_at_start(&self, state: &StateStore) -> Result<()> {
-        self.record(state, &self.until_done)
+        match self.held {
+            true => self.record(state, &self.told_at_start()),
+            false => Ok(()),
+        }
     }
 
     /// Record `seen` of a stream whose capture is recorded.
@@ -188,18 +211,27 @@ impl CapturedNumbers {
         })
     }
 
+    /// What a run that ended in `outcome` tells of its tables beyond what is recorded; nothing of a run that failed.
+    pub(super) fn told(&self, outcome: &Result<()>) -> Told {
+        match outcome.is_err() || self.now == self.was {
+            true => Told::new(),
+            false => self.now.clone(),
+        }
+    }
+
     /// Record the numbers after a run that succeeded, and the capture itself where no checkpoint file does.
     pub(super) fn keep(&self, state: &StateStore, outcome: &Result<()>) {
         if outcome.is_err() || self.now.is_empty() {
             return;
         }
-        let capture = match self.pinned {
+        let told = self.told(outcome);
+        let kept = match self.pinned {
             true => state
                 .baselines()
-                .record_captured_tables(&self.key, &self.destination),
-            false => Ok(()),
+                .record_capture(&self.key, &self.destination, &told),
+            false => self.record(state, &told),
         };
-        if let Err(e) = capture.and_then(|()| self.record(state, &self.now)) {
+        if let Err(e) = kept {
             log::warn!(
                 "cdc: could not record which tables export '{}' read in the state DB, so a table \
                  replaced before its next run would not be noticed: {e:#}",
@@ -437,13 +469,28 @@ mod tests {
         Ok(numbers)
     }
 
+    /// A run that finds its tables as the last one left them has nothing to record, and one that finds another number has it to record once it ended well.
+    #[test]
+    fn a_run_that_finds_its_tables_as_recorded_writes_nothing() {
+        let s = postgres();
+        let first = start(&s, [Some("1"), Some("2")], &[]).unwrap();
+        let failed = crate::error::coded(crate::error::codes::SOURCE_CDC_LOG_GAP, "gap");
+        assert_eq!(first.told_at_start().len(), 2);
+        assert_eq!(first.told(&Ok(())).len(), 2);
+        assert!(first.told(&Err(failed)).is_empty());
+        first.keep(&s.1, &Ok(()));
+        let again = start(&s, [Some("1"), Some("2")], &[]).unwrap();
+        assert!(again.told_at_start().is_empty() && again.told(&Ok(())).is_empty());
+    }
+
     /// The numbers the state holds for the stream.
     fn held((config, state): &(Config, StateStore)) -> Vec<(String, String)> {
         let of = CapturedNumbers::unasked(config, &config.exports[0]);
         let held = state
             .baselines()
             .captured_numbers(&of.key, &of.destination)
-            .unwrap();
+            .unwrap()
+            .unwrap_or_default();
         held.into_iter()
             .map(|(table, seen)| (table, seen.number))
             .collect()
