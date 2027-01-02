@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::capability::Capability;
-use crate::config::{Config, ExportConfig, ExportMode, SourceType};
+use crate::config::{Config, ExportConfig, ExportMode, SourceConfig, SourceType};
 use crate::error::Result;
 use crate::sql::dialect::{SqlEngine, default_batch_rows};
-use crate::tuning::SourceTuning;
+use crate::tuning::{SourceTuning, StatementLimits};
 
 use crate::plan::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
@@ -168,14 +168,19 @@ fn cdc_has_no_batch_plan(export: &str) -> anyhow::Error {
 
 /// The settings of a batch read, whose batch is the engine's own default where the config names none; a read of whole documents has no time limit then.
 pub(super) fn batch_tuning(
-    config: &Config,
+    source: &SourceConfig,
     merged: Option<&crate::tuning::TuningConfig>,
 ) -> SourceTuning {
     let tuning = SourceTuning::from_config(merged);
-    match SqlEngine::try_from(config.source.source_type) {
+    match SqlEngine::try_from(source.source_type) {
         Ok(engine) => tuning.with_default_rows(merged, default_batch_rows(engine)),
         Err(_) => tuning.without_a_default_limit(merged),
     }
+}
+
+/// The limits of every question asked of `source` for `export` outside the read of its rows.
+pub fn question_limits(source: &SourceConfig, export: &ExportConfig) -> StatementLimits {
+    batch_tuning(source, source.tuning_of(export).as_ref()).question_limits()
 }
 
 /// The refusal of a `mode` that needs a setting the export does not have.
@@ -253,6 +258,10 @@ pub fn build_plan_on(
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<ResolvedRunPlan> {
     refuse_cdc_plan(export)?;
+    let tuning = batch_tuning(&config.source, config.source.tuning_of(export).as_ref());
+    if let Some(src) = probe.as_deref_mut() {
+        src.limit_statements(tuning.question_limits())?;
+    }
     let projected = project_table_read(probe.as_deref_mut(), engines, &config.source, export)?;
     let export = projected.as_ref().unwrap_or(export);
     let (resolved, written) = export.resolve_query_and_template(config_dir, params)?;
@@ -266,7 +275,6 @@ pub fn build_plan_on(
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
     let base_query = bounded(resolved)?;
 
-    let tuning = batch_tuning(config, config.source.tuning_of(export).as_ref());
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(tuning.probe_limits())?;
     }
@@ -2385,6 +2393,7 @@ mod tests {
         .unwrap();
         let limits = crate::tuning::StatementLimits {
             statement_timeout_s: 7,
+            question_timeout_s: 7,
             lock_timeout_s: 3,
         };
         assert_eq!(probe.seen_limits, Some(limits));

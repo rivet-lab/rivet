@@ -11,6 +11,7 @@ use crate::source::preflight::{
     resolve_preflight_base_query, whole_table_relation,
 };
 use crate::sql::{Statement, TableName};
+use crate::tuning::StatementLimits;
 
 /// SQL Server's preflight probe over one connection.
 struct MssqlProbe {
@@ -27,7 +28,8 @@ pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
 }
 
 impl ExportProbe for MssqlProbe {
-    fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
+    fn facts(&mut self, export: &ExportConfig, limits: StatementLimits) -> Result<ProbeFacts> {
+        self.conn.limit_statements(limits)?;
         facts_mssql(&mut self.conn, export, self.grants)
     }
 

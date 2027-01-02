@@ -8847,7 +8847,7 @@ seeds:
       mysql:
         na: "MySQL has no user-defined column types"
       mssql:
-        cells: [keyset_key_is_refused_mssql_alias_type_over_datetime2_7, keyset_key_is_refused_on_a_one_chunk_table_mssql_alias_type_over_datetime2_7, init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql, "lib:the_sub_microsecond_probe_reads_the_system_type_under_an_alias"]
+        cells: [keyset_key_is_refused_mssql_alias_type_over_datetime2_7, keyset_key_is_refused_on_a_one_chunk_table_mssql_alias_type_over_datetime2_7, init_scaffolds_a_keyset_key_for_an_alias_of_datetime2_6_and_none_for_one_of_datetime2_7_mssql, "lib:the_sub_microsecond_probe_reads_the_system_type_under_an_alias"]
       oracle:
         na: "Oracle has no scalar alias types for a column"
       mongo:
@@ -8878,22 +8878,56 @@ seeds:
           - "lib:a_named_key_beside_a_static_bigquery_token_is_refused_by_code"
           - "lib:two_named_identities_are_refused_by_code"
 
-  - name: fine-timestamp-lands-at-microseconds
-    class: "a SQL Server datetime2(7) or datetimeoffset(7) column is delivered as a microsecond timestamp and its 7th digit is dropped, on batch and CDC, and the keyset or chunk key refusal that the microsecond landing causes stays"
-    history: "ADR-0038 CP1 engine step, owner decision 2026-11-18 (fix, do not ledger); RED on main 2026-11-18: the type ledger delivers Timestamp(ns), delivered Timestamp(us)"
+  - name: fine-timestamp-cut-reported-exact
+    class: "a SQL Server datetime2(7) or datetimeoffset(7) column is delivered at microseconds and reported exact, so `check`, `check --strict` and the run do not say that the 100 ns digit is cut"
+    history: "owner decision 2027-01-01: the default is microseconds, which holds every date of the type, and the cut digit is told; it replaces the nanosecond default of 2026-11-18, which stopped on 0001-01-01 and 9999-12-31"
     scope: source
-    switch: fine-timestamp-lands-at-microseconds
+    switch: fine-timestamp-cut-reported-exact
     engines:
       mssql:
-        cells: [mssql_cdc_delivers_values_as_batch_does, a_datetime2_7_key_delivers_the_seeded_ids_once_at_its_own_precision_mssql, "lib:a_fine_timestamp_column_is_nanoseconds_and_its_neighbours_are_untouched"]
+        cells: [a_fine_timestamp_is_microseconds_over_every_date_and_says_what_it_cuts, "lib:a_fine_timestamp_column_is_microseconds_and_says_what_it_drops"]
       postgres:
-        na: "PostgreSQL timestamp and timestamptz are microsecond natively, so no digit is lost"
+        na: "PostgreSQL timestamp and timestamptz are microsecond natively, so no digit is cut"
       mysql:
-        na: "MySQL datetime(6) and timestamp(6) are microsecond natively, so no digit is lost"
+        na: "MySQL datetime(6) and timestamp(6) are microsecond natively, so no digit is cut"
       mongo:
-        na: "a BSON date is millisecond natively, so no digit is lost"
+        na: "a BSON date is millisecond natively, so no digit is cut"
       oracle:
-        na: "2026-11-18: the Oracle TIMESTAMP(9) engine step (ADR-0038 CP1) is the follow-up PR; the seam lives on the SQL Server reader until it lands"
+        na: "an undeclared Oracle TIMESTAMP(7..9) is delivered as nanosecond text, so no digit is cut (seed oracle-timestamp-ns-undeclared-truncated)"
+
+  - name: fine-cursor-cut-with-its-column
+    class: "the stored cursor of an incremental export over a SQL Server datetime2(7) or datetimeoffset(7) column delivered at microseconds loses the 100 ns digit, so every idle run delivers the newest row again"
+    history: "up to 0.35.0 under `columns: timestamp`; found 2027-01-01 while microseconds became the default"
+    scope: source
+    switch: fine-cursor-cut-with-its-column
+    engines:
+      mssql:
+        cells: [an_idle_incremental_over_a_cut_cursor_delivers_nothing_again, "lib:a_cut_cursor_is_told_with_the_digits_of_the_server"]
+      postgres:
+        na: "PostgreSQL timestamp and timestamptz are microsecond natively, so no digit is cut"
+      mysql:
+        na: "MySQL datetime(6) and timestamp(6) are microsecond natively, so no digit is cut"
+      mongo:
+        na: "a BSON date is millisecond natively, so no digit is cut"
+      oracle:
+        na: "the Oracle reader refuses an incremental cursor finer than a microsecond (RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND)"
+
+  - name: recorded-nanoseconds-loaded-as-microseconds
+    class: "a run after an upgrade delivers a SQL Server datetime2(7) or datetimeoffset(7) column at microseconds for a warehouse table an earlier release loaded at nanoseconds, so one column holds rows with and without the 100 ns digit, or the load fails after the parts are written"
+    history: "2027-01-01: the microsecond default came with the guard; releases 0.34.0 and 0.35.0 recorded and loaded nanoseconds"
+    scope: source
+    switch: recorded-nanoseconds-loaded-as-microseconds
+    engines:
+      mssql:
+        cells: [recorded_nanoseconds_refuse_a_microsecond_run_before_it_writes, a_stream_of_recorded_nanoseconds_refuses_a_microsecond_run_before_it_writes, "lib:only_a_kept_recorded_unit_reaches_the_probe"]
+      postgres:
+        na: "no PostgreSQL release recorded a nanosecond column"
+      mysql:
+        na: "no MySQL release recorded a nanosecond column"
+      mongo:
+        na: "no MongoDB release recorded a nanosecond column"
+      oracle:
+        na: "no Oracle release recorded an undeclared nanosecond column: TIMESTAMP(7..9) is text"
 
   - name: mssql-ns-override-out-of-range-null
     class: "a SQL Server or Oracle value outside 1677-09-21..2262-04-11 under a `timestamp_ns` / `timestamp_tz_ns` override is written as NULL with exit 0 instead of being refused by code"
@@ -10759,7 +10793,7 @@ seeds:
         na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
       mongo:
         cells:
-          - a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write
+          - a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
           - a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type
           - "lib:a_second_type_is_refused_and_not_recorded"
 
@@ -10798,13 +10832,32 @@ seeds:
         na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
       mongo:
         cells:
-          - a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write
+          - a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
           - a_default_pk_mongo_cdc_stream_refuses_an_event_of_a_second_id_type
           - a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes
-          - a_load_keyed_by_the_default_pk_is_refused_by_code_and_none_is_not
           - "lib:a_load_keys_a_table_by_default_by_columns_and_not_under_none"
           - "lib:a_per_table_pk_decides_for_its_table_only"
           - "lib:a_mongo_cdc_load_is_keyed_exactly_where_the_id_type_guards_see_a_key"
+
+  - name: key-type-left-out-of-the-key
+    class: "the rows of a MongoDB collection that holds `_id` values of more than one BSON type carry the type in `_id_type`, but the load keys its current-state view on the `_id` text alone, so int 1 and string `1` collapse to one row"
+    history: "issue #926 (2027-01-01): RED from this switch; 0.35.0 refused the collection with RIVET_SOURCE_ID_TYPES_MIXED instead"
+    scope: source
+    switch: key-type-left-out-of-the-key
+    engines:
+      postgres:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mysql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mssql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      oracle:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mongo:
+        cells:
+          - a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
+          - a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
+          - "lib:a_key_takes_the_column_that_types_it"
 
   - name: mongo-flat-id-label-fixed-objectid
     class: "the flat `_id` column of a MongoDB export is labelled `rivet.native_type = objectid` with `rivet.fidelity = exact` whatever BSON type the collection's `_id` values hold, so an int, string or mixed `_id` is declared an exact ObjectId in the Parquet field metadata of every batch part and CDC part"
@@ -12145,7 +12198,7 @@ seeds:
 
   - name: mssql-time7-lands-at-microseconds
     class: "a SQL Server time(7) (the bare `time` default) is delivered as Time64(µs) and its 100ns digit is dropped, on batch and CDC, exit 0"
-    history: "type matrix class MSSQL_SCALE_SEVEN_TRUNC (known_red 2026-11-16, 68 pairs across ClickHouse, BigQuery and Snowflake); the twin of fine-timestamp-lands-at-microseconds (datetime2(7), #1083); owner decision 2026-11-20: fix, deliver Time64(ns)"
+    history: "type matrix class MSSQL_SCALE_SEVEN_TRUNC (known_red 2026-11-16, 68 pairs across ClickHouse, BigQuery and Snowflake); the twin of the datetime2(7) truncation (#1083); owner decision 2026-11-20: fix, deliver Time64(ns)"
     scope: source
     switch: mssql-time7-lands-at-microseconds
     engines:
@@ -14026,6 +14079,118 @@ seeds:
         cells:
           - an_incremental_load_over_a_dropped_table_oracle
           - a_stream_load_into_another_database_oracle
+
+  - name: mongo-id-ends-read-as-one-type
+    class: "a MongoDB collection whose lowest `_id` is `minKey` and whose highest is `maxKey` is taken for a collection of one `_id` type, so a keyed load merges int 7 and string `7` between them, exit 0"
+    history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
+    scope: source
+    switch: mongo-id-ends-read-as-one-type
+    engines:
+      postgres:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mysql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mssql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      oracle:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mongo:
+        cells:
+          - a_keyed_mongo_cdc_stream_between_the_end_keys_delivers_every_document
+          - "lib:a_collection_between_the_end_keys_holds_more_than_one_type"
+
+  - name: mongo-cdc-first-run-without-an-anchor
+    class: "the first MongoDB CDC run opens its stream while other collections are written, the driver names no resume token for a batch that is not empty, and the baseline is read with no position: every change made while it is read is lost, exit 0"
+    history: "issue #926 (2027-01-01) - a random walk of PR 2198; on 0.35.0 4 first runs of 15 under writes lost 113 documents"
+    scope: source
+    switch: mongo-cdc-first-run-without-an-anchor
+    engines:
+      postgres:
+        na: "the slot names its position when it is created, whatever is written beside it"
+      mysql:
+        na: "the server names the binlog position on request, whatever is written beside it"
+      mssql:
+        na: "the server names the max LSN on request, whatever is written beside it"
+      oracle:
+        na: "the server names the current SCN on request, whatever is written beside it"
+      mongo:
+        cells:
+          - roast_checkpoint_advances_on_uncaptured_only_traffic
+          - "lib:a_first_run_has_a_position_on_a_busy_server"
+
+  - name: mongo-respelled-id-leaves-its-row
+    class: "a MongoDB document replaced with its `_id` written another way (int 1 as double 1.0) is delivered under the new text only, so the row of the old text stays for good, exit 0"
+    history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
+    scope: source
+    switch: mongo-respelled-id-leaves-its-row
+    engines:
+      postgres:
+        na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert"
+      mysql:
+        na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert"
+      mssql:
+        na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert"
+      oracle:
+        na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert"
+      mongo:
+        cells:
+          - a_mongo_id_written_another_way_leaves_no_second_row
+          - "lib:a_respelled_id_retracts_the_row_it_was_written_under"
+
+  - name: load-merges-by-a-key-of-many-types
+    class: "runs of a MongoDB stream made under `pk: none` deliver `_id` values of several BSON types untold, and a load keyed on `_id` afterwards merges int 1 and string `1`, exit 0"
+    history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
+    scope: source
+    switch: load-merges-by-a-key-of-many-types
+    engines:
+      postgres:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mysql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mssql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      oracle:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mongo:
+        cells:
+          - a_mongo_stream_keyed_after_unkeyed_runs_is_refused_and_walked_out
+          - "lib:a_load_keyed_on_a_column_of_many_types_is_stopped"
+
+  - name: mongo-id-labelled-by-what-is-left
+    class: "the load spec names the `_id` of a MongoDB stream by the types the collection holds after the run, not by the types delivered, so a type that came and went is not told to the load"
+    history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
+    scope: source
+    switch: mongo-id-labelled-by-what-is-left
+    engines:
+      postgres:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mysql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mssql:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      oracle:
+        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+      mongo:
+        cells:
+          - a_mongo_stream_keyed_after_unkeyed_runs_is_refused_and_walked_out
+          - "lib:the_flat_id_is_named_by_what_was_delivered"
+
+  - name: load-flags-a-base-without-the-new-key-column
+    class: "under `layout: base_buffer` with the delete flag a new baseline whose key gained a column is appended to the buffer and then compared with the base by that column, which the base lacks: the warehouse rejects the statement, exit 1, with rows already in the buffer"
+    history: "2027-01-01 - the first BigQuery run of PR 2198: `Name _id_type not found inside __rivet_t`"
+    scope: source
+    switch: load-flags-a-base-without-the-new-key-column
+    engines:
+      postgres:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
+      mysql:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
+      mssql:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
+      oracle:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
+      mongo:
+        cells: ["lib:a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write"]
 
   - name: load-over-a-changed-key
     class: "`rivet load` of a change stream builds one table from runs read under two PRIMARY KEYs of the source table, so an old version of a row stays beside the new one, exit 0"

@@ -626,6 +626,11 @@ def mysql_tinyint1_unsigned(native: dict, described: list) -> dict:
 
 #: SQL Server renders of a column declared `text`, which deliver the server's own text where the ledger's render of the native type would not.
 MSSQL_TEXT_RENDER = {"DATETIME": "CONVERT(varchar(23), {c}, 121)"}
+#: The types whose every digit a `text` or nanosecond declaration delivers; the ledger's own render cuts them to the delivered microsecond.
+MSSQL_FINE_RENDER = {
+    "DATETIME2": "CONVERT(varchar(max), {c}, 121)",
+    "DATETIMEOFFSET": "CONVERT(varchar(max), CAST(SWITCHOFFSET({c}, '+00:00') AS DATETIME2(7)), 121)",
+}
 #: SQL Server types whose declared type carries a fractional-second scale the oracle reads from the catalog (scale 7 is the ledger's bare spelling).
 MSSQL_SCALED_TYPES = ("datetime2", "datetimeoffset", "time")
 
@@ -636,9 +641,16 @@ def mssql_server_cast_text(native: str) -> bool:
 
 
 def _mssql_column_renders(native: dict, renders: dict, overrides: dict) -> dict:
-    """`{column: server-side render}` of the columns the ledger renders, a column declared `text` over a native type of MSSQL_TEXT_RENDER read as the server's own text."""
-    text = {c.upper() for c, t in overrides.items() if override_duck(t or "") == "VARCHAR"}
-    return {c: r for c, n in native.items() if (r := MSSQL_TEXT_RENDER.get(n) if c.upper() in text and n in MSSQL_TEXT_RENDER else renders.get(n))}
+    """`{column: server-side render}` of the columns the ledger renders, a column declared `text` over a native type of MSSQL_TEXT_RENDER read as the server's own text, and one declared `text` or at nanoseconds over a type of MSSQL_FINE_RENDER with every digit."""
+    declared = {c.upper(): override_duck(t or "") for c, t in overrides.items()}
+
+    def render(c: str, n: str) -> str | None:
+        """The render of column `c` of native type `n` under its declaration."""
+        duck = declared.get(c.upper())
+        exact = MSSQL_TEXT_RENDER.get(n) if duck == "VARCHAR" else None
+        return exact or (MSSQL_FINE_RENDER.get(n) if duck in ("VARCHAR", "TIMESTAMP_NS") else None) or renders.get(n)
+
+    return {c: r for c, n in native.items() if (r := render(c, n))}
 
 
 def _mssql_query_projection(query: str, native: dict, col_renders: dict) -> tuple[str, dict] | None:
@@ -901,7 +913,9 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
 
         if not spec["database"]:
             raise Unreachable(f"the mongodb URL names no database, so the collection `{leaf}` cannot be read")
-        return mongo_source(ora, spec["url"], spec["database"], leaf, spec.get("columns_from") == "grants"), ["_id"], native
+        typed = bool(spec.get("id_types"))
+        rel = mongo_source(ora, spec["url"], spec["database"], leaf, spec.get("columns_from") == "grants", typed=typed)
+        return rel, ["_id", "_id_type"] if typed else ["_id"], native
     raise ValueError(f"no source reader for engine {engine!r}")
 
 
@@ -1822,6 +1836,11 @@ def grade(spec: dict) -> dict:
         if fmt == "ndjson":
             # `rivet cdc` without `--output` prints its changes: every line this stream printed, kept by the harness.
             changes = [spec["ndjson"]] if os.path.isfile(spec["ndjson"]) and os.path.getsize(spec["ndjson"]) else []
+        elif engine == "mongo" and (typed := [p for p in changes + snaps if "_id_type" in {c for c, _ in _columns(ora, _parts(ora, [p], fmt))}]):
+            # A stream over `_id` values of several BSON types names the type in every row and keys on both; only a new baseline adds the
+            # column, and it delivers again what the files without it hold.
+            spec = {**spec, "id_types": True}
+            changes, snaps = [p for p in changes if p in typed], [p for p in snaps if p in typed]
         try:
             if fmt == "parquet" and not cdc:
                 spec = {**spec, "query": _query_told_apart(spec, declared_parts(out_dir, graded))}
@@ -2205,9 +2224,15 @@ def grade_load(spec: dict) -> dict:
             return {"failures": [f"WAREHOUSE: no successful load_run row for export `{spec['export']}` ({mine})"], "notes": notes}
         fq = loaded[0][0]
         leaf = fq.split(".")[-1]
-        src, key, native = _source(ora, spec, renders)
+
+        def held(spec: dict) -> tuple[list[str], dict]:
+            """Read the source once into `source_rows`; its key and native types."""
+            src, key, native = _source(ora, spec, renders)
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
+            return key, native
+
+        key, native = held(spec)
         key = spec.get("key") or key or projected_key(ora, spec, renders)
-        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
         src = "source_rows"
         n_src = ora.scalar("SELECT count(*) FROM source_rows")
         if target == "clickhouse":
@@ -2321,6 +2346,8 @@ def grade_load(spec: dict) -> dict:
                 sql = f"SELECT * FROM `{fq}` WHERE `{c}` IS NULL OR `{c}` >= TIMESTAMP('0001-01-01')"
                 ora.db.sql(f"CREATE OR REPLACE TEMP TABLE wh_all AS SELECT * FROM bigquery_query('bq', {_lit(sql)})")
         have = [c for c, _ in _columns(ora, "wh_all")]
+        if engine == "mongo" and "_id_type" in have:
+            key, native = held({**spec, "id_types": True})
         for name, latin in (landed_names([c for c, _ in _columns(ora, "source_rows")], set(have)) if target == "bigquery" else {}).items():
             ora.db.sql(f"ALTER TABLE source_rows RENAME COLUMN {_qi(name)} TO {_qi(latin)}")
             native = {latin if c == name else c: t for c, t in native.items()}
@@ -2402,7 +2429,7 @@ def grade_load(spec: dict) -> dict:
         elif engine == "mongo":
             src = f"(SELECT * EXCLUDE (document) FROM {src})"
             partial.append("Mongo: `document` is graded in ClickHouse only, elsewhere only `_id`")
-        ns_counts = frozenset(c for c, r in row_of.items() if target == "bigquery" and str(r.get("delivery")).startswith("Timestamp(ns"))
+        ns_counts = frozenset(c for c, n in native.items() if target == "bigquery" and engine == "mssql" and n in MSSQL_FINE_RENDER)
         f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, engine != "oracle", verbatim, key, ns_counts=ns_counts)
         if target == "bigquery" and any(st == "TIMESTAMP WITH TIME ZONE" and dt == "TIMESTAMP" for _, st, _, dt in f["pairs"]):
             # DuckDB's BigQuery reader types TIMESTAMP and DATETIME alike; BigQuery's own catalog tells them apart.
@@ -3004,6 +3031,11 @@ def _mssql_query_projection_self_test() -> None:
     dt = {"v": "DATETIME", "w": "DATETIME"}
     got = _mssql_column_renders(dt, renders, {"V": "text", "w": "timestamp"})
     assert got == {"v": MSSQL_TEXT_RENDER["DATETIME"], "w": renders["DATETIME"]}, f"only the column declared text is read as the server's text: {got}"
+    cut = {"DATETIME2": "cut2({c})", "DATETIMEOFFSET": "cuto({c})"}
+    fine = {"a": "DATETIME2", "b": "DATETIME2", "c": "DATETIME2", "d": "DATETIMEOFFSET", "e": "DATETIMEOFFSET"}
+    got = _mssql_column_renders(fine, cut, {"b": "timestamp", "C": "timestamp_ns", "d": "timestamp_tz_ns"})
+    want = {"a": cut["DATETIME2"], "b": cut["DATETIME2"], "c": MSSQL_FINE_RENDER["DATETIME2"], "d": MSSQL_FINE_RENDER["DATETIMEOFFSET"], "e": cut["DATETIMEOFFSET"]}
+    assert got == want, f"only a nanosecond or text declaration is read with every digit: {got}"
 
 
 def _mssql_scaled_native_self_test() -> None:
@@ -3281,7 +3313,7 @@ def _mongo_document_self_test() -> None:
     """A MongoDB document is graded whole: every value, BSON type and key order rivet's relaxed and canonical forms show passes, any other delivery is a difference."""
     import datetime
 
-    from bson import Binary, Decimal128, MaxKey, ObjectId, Regex, Timestamp, json_util
+    from bson import Binary, Code, Decimal128, MaxKey, MinKey, ObjectId, Regex, Timestamp, json_util
     from bson.datetime_ms import DatetimeMS
     from bson.int64 import Int64
 
@@ -3317,6 +3349,18 @@ def _mongo_document_self_test() -> None:
         assert row != good[-1], f"no `{was}` in {good[-1]}"
         assert diff(good[:-1] + [row]) == (1, 1), f"`{was}` delivered as `{now}` is a difference"
     assert diff(good[:2] + [("zzy", good[2][1])] + good[3:]) == (1, 1), "an `_id` column that does not show the document's `_id`"
+    from .value_diff import mongo_id_type
+
+    ids = [1, 1.5, Decimal128("1"), "1", True, oid, Binary(b"1"), None, {"a": 1}, whole["t"], DatetimeMS(-1), Timestamp(7, 1), Regex("^x"), MinKey(), MaxKey(), Code("f")]
+    want = ["number"] * 3 + ["string", "bool", "objectId", "binData", "null", "object", "date", "date", "timestamp", "regex", "minKey", "maxKey", "other"]
+    assert [mongo_id_type(v) for v in ids] == want
+    pair = ([1, "1"], [mongo_form({"_id": 1}), mongo_form({"_id": "1"})])
+    with _Mem() as ora:
+        ora.db.register("held", mongo_table(*pair, True))
+        for swap, differ in ((False, 0), (True, 2)):
+            ora.db.register("parts", mongo_table(pair[0][:: -1 if swap else 1], pair[1], True))
+            f = compare(ora, "held", mongo_delivered(ora, "held", "parts"), key=["_id", "_id_type"], verbatim=MONGO_VERBATIM[True])
+            assert (f["only_src"], f["only_dst"]) == (differ, differ), f"the type named beside `_id` is the document's: {f}"
     with _Mem() as ora:
         for name, v in (("now", "b"), ("were", "a")):
             ora.db.register(name, mongo_table([1, 2, 3], [mongo_form({"_id": i, "v": v}) for i in (1, 2, 3)]))
