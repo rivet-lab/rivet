@@ -82,7 +82,9 @@ pub(super) fn refuse_a_removed_table(
             log::warn!("{said}");
             Ok(())
         }
-        Err(No::NotKnown(why @ (Why::NotSaid | Why::NotListed(_) | Why::NotLogged))) => {
+        Err(No::NotKnown(
+            why @ (Why::NotSaid | Why::NotListed(_) | Why::NotLogged | Why::CopyUntold),
+        )) => {
             log::warn!(
                 "cdc: whether a captured table was removed is not known ({why:?}); the run refuses it"
             );
