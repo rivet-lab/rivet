@@ -11,11 +11,13 @@ SKIP and the cells report that nothing was verified. The release gate fills both
 
 from __future__ import annotations
 
+import abc
 import json
 import os
 import re
 import sys
 from pathlib import Path
+from unittest import mock
 
 if __package__:
     from . import registry, shell
@@ -24,7 +26,8 @@ else:
     import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
 
-WAREHOUSES = ("bigquery", "snowflake")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import SomeEngines  # noqa: E402
 
 
 def bigquery() -> str:
@@ -91,6 +94,31 @@ def snowflake() -> str:
             f"(connection {os.environ['RIVET_SF_CONNECTION']}, warehouse {os.environ['RIVET_SF_WAREHOUSE']})")
 
 
+class CloudEnv(SomeEngines):
+    """A warehouse that bills real money: how a run's env for it is filled."""
+
+    @abc.abstractmethod
+    def fill(self) -> str:
+        """Fill the env where empty; the line saying which."""
+
+
+class BigQueryEnv(CloudEnv):
+    """BigQuery and its GCS bucket."""
+
+    engine = "bigquery"
+    fill = staticmethod(bigquery)
+
+
+class SnowflakeEnv(CloudEnv):
+    """Snowflake."""
+
+    engine = "snowflake"
+    fill = staticmethod(snowflake)
+
+
+WAREHOUSES = CloudEnv.keys()
+
+
 def wanted(kind: str, switch: str, gate: bool = False) -> str | None:
     """None when this warehouse runs; else the SKIP reason naming how to run it."""
     if gate:
@@ -110,7 +138,7 @@ def fill(kind: str, gate: bool = False) -> str:
     why = wanted(kind, os.environ.get("RIVET_WAREHOUSE_LIVE", ""), gate)
     if why:
         return f"{kind} legs SKIP: {why}"
-    return bigquery() if kind == "bigquery" else snowflake()
+    return CloudEnv.of(kind).fill()
 
 
 def env_lines(gate: bool) -> list[str]:
@@ -134,26 +162,29 @@ def self_test() -> int:
         if (want is None) != (got is None) or (want and want not in got):
             bad.append((kind, switch, gate))
     prior = os.environ.pop("RIVET_WAREHOUSE_LIVE", None)
-    real = globals()["bigquery"], globals()["snowflake"]
-    globals()["bigquery"], globals()["snowflake"] = (lambda: "BQ"), (lambda: "SF")
+    marks = ["first", "second"]
+    fakes = [mock.patch.object(CloudEnv.of(kind), "fill", lambda mark=mark: mark) for kind, mark in zip(WAREHOUSES, marks, strict=True)]
+    for fake in fakes:
+        fake.start()
     try:
         for kind in WAREHOUSES:
             want = f"{kind} legs SKIP: runs only in the release gate, set RIVET_WAREHOUSE_LIVE={kind} to force"
             if fill(kind) != want:
                 bad.append(("skip line", fill(kind)))
         os.environ["RIVET_WAREHOUSE_LIVE"] = "none"
-        if env_lines(gate=True) != ["BQ", "SF"]:
+        if env_lines(gate=True) != marks:
             bad.append(("the gate fills both", env_lines(gate=True)))
         os.environ.pop("RIVET_WAREHOUSE_LIVE")
         if any(not line.endswith("to force") for line in env_lines(gate=False)):
             bad.append(("outside the gate both stay out", env_lines(gate=False)))
-        for name, want in (("bigquery", ["BQ", None]), ("snowflake", [None, "SF"]), ("all", ["BQ", "SF"])):
+        for name, want in ((WAREHOUSES[0], [marks[0], None]), (WAREHOUSES[1], [None, marks[1]]), ("all", marks)):
             os.environ["RIVET_WAREHOUSE_LIVE"] = name
             got = env_lines(gate=False)
             if any(w is None and "legs SKIP" not in g or w is not None and g != w for g, w in zip(got, want)):
                 bad.append((f"RIVET_WAREHOUSE_LIVE={name}", got))
     finally:
-        globals()["bigquery"], globals()["snowflake"] = real
+        for fake in fakes:
+            fake.stop()
         os.environ.pop("RIVET_WAREHOUSE_LIVE", None)
         if prior is not None:
             os.environ["RIVET_WAREHOUSE_LIVE"] = prior

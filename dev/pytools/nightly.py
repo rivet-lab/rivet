@@ -88,7 +88,7 @@ def soak(binary: Path, out: Path, duration: str) -> dict:
 
 def self_test() -> int:
     """A slower or fatter current soak is a regression; a failed one always is."""
-    series = lambda d, r: {"results": {"pg": {"cdc": {"series": {"s": {"dur_s": d, "rss_mib": r}}}}},
+    series = lambda d, r: {"results": {"one": {"cdc": {"series": {"s": {"dur_s": d, "rss_mib": r}}}}},
                            "verdict": "PASS"}
     assert soak_regressions(series([1, 1, 1], [50]), series([1.2, 1.1, 1.3], [55])) == []
     assert soak_regressions(series([1, 1, 1], [50]), series([3, 3, 3], [50]))

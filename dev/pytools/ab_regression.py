@@ -41,7 +41,7 @@ from .shell import Fail, have, main as shell_main, run, tcp_open, usage
 from dev.release_oracle.journeys.stand import CLIENT_TIMEOUT, ENGINES, Engine
 from dev.release_oracle.parquet_content import content_differs, parts_under
 from dev.release_oracle.perf_matrix import MODES_NA
-from dev.release_oracle.property_no_silent_null_cdc import cdc_keys
+from dev.release_oracle.property_no_silent_null_cdc import Stream
 
 SEED_ROWS = 50_000
 PAGE = 5_000
@@ -257,7 +257,7 @@ def walk(e: Engine, name: str, shape: Shape, sides: list[Side]) -> None:
     for n, side in enumerate(sides):
         export = {"name": "ab"} | shape.export(e, table)
         if shape.cdc:
-            export["cdc"] = cdc_keys(e.name, side.work, table, slot(table, n), 7800 + n)
+            export["cdc"] = Stream.of(e.name).cdc_keys(side.work, table, slot(table, n), 7800 + n)
         cfgs.append(side.write([export]))
     for k in [None, *shape.walk, *([None] if shape.walk else [])]:
         if k is not None:

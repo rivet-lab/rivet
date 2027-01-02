@@ -1019,8 +1019,8 @@ def recall_owed_self_test() -> None:
     gone = TEST_FN.findall("#[test]\n#[ignore = \"x\"]\nfn a_cell() {}\n#[tokio::test]\nasync fn b_cell() {}\nfn helper() {}\n")
     assert gone == ["a_cell", "b_cell"], gone
     seeds = [{"name": "by-selector", "cells": [{"scenario": "scn", "boundary": "x", "engines": "all"}]},
-             {"name": "by-name", "engines": {"postgres": {"cells": ["lib:a_cell", "other"]}}},
-             {"name": "unrelated", "engines": {"mysql": {"cells": ["live_z::keep"]}}}]
+             {"name": "by-name", "engines": {"one": {"cells": ["lib:a_cell", "other"]}}},
+             {"name": "unrelated", "engines": {"two": {"cells": ["live_z::keep"]}}}]
     assert owed_seeds(seeds, {"tests/live/scn.rs": {"q"}}) == ["by-selector"]
     assert owed_seeds(seeds, {"tests/live/elsewhere.rs": {"a_cell"}}) == ["by-name"]
     assert owed_seeds(seeds, {}) == []

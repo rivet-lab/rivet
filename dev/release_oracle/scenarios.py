@@ -34,6 +34,7 @@ per-site reminders are gone.
 
 from __future__ import annotations
 
+import abc
 import json
 import os
 import random
@@ -45,6 +46,11 @@ import sys
 import tempfile
 from pathlib import Path
 from tempfile import mkdtemp
+from typing import ClassVar
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engines import Engine
+from dev.pytools.per_engine import PerEngine
 
 try:  # importable both as a package module and as a plain sibling file
     from .core import (GREEN_CELLS, HERE, blessing, RAN_LIVE_MODULES, RAN_LIVE_TESTS, ROOT, SKIP_ALLOWED, self_skipped, Ledger, SkipCause, Proc, Status, container_for_port, docker, docker_exec, first_error, have,
@@ -767,45 +773,6 @@ def _store_env(url: str) -> dict[str, str]:
 
 
 # ── source-side oracles ──────────────────────────────────────────────────────
-def source_query(engine: str, url: str, query: str) -> str:
-    """First line `query` prints through the engine's own client in the container publishing `url`'s port (a shell expression on mongo); "" when none does."""
-    port = port_of(url)
-    container = container_for_port(port) if port else None
-    if container is None:
-        return ""
-    if engine == "postgres":
-        argv = ["psql", "-U", "rivet", "-d", "rivet", "-tA", "-c", query]
-    elif engine == "mysql":
-        argv = mysql_client("rivet", "-N", "-e", query)
-    elif engine == "mssql":
-        argv = [*sqlcmd(container), "-S", "localhost", "-U", "sa",
-                "-P", "Rivet_Passw0rd!", "-d", "rivet", "-h", "-1", "-W",
-                "-Q", f"SET NOCOUNT ON; {query}"]
-    elif engine == "oracle":
-        # python-oracledb, from the host: the independent reader (no DuckDB scanner exists).
-        from .value_diff import oracle_available, oracle_rows
-
-        if not oracle_available():
-            return ""
-        rows = oracle_rows(url, query)
-        return str(next(iter(rows[0].values()))) if rows else ""
-    elif engine == "mongo":
-        # countDocuments({}) not countDocuments(): the legacy 4.4 shell rejects the no-arg form.
-        argv = [mongo_shell(container), "mongodb://127.0.0.1:27017/rivet", "--quiet",
-                "--eval", f"print({query})"]
-    else:
-        return ""
-    out = docker_exec(container, *argv).stdout.replace("\r", "").strip()
-    return out.splitlines()[0].strip() if out else ""
-
-
-def _source_count_distinct(engine: str, url: str, table: str, id_col: str) -> str:
-    """`"<count> <distinct>"` from the source engine's own client; empty when no container serves `url`."""
-    if engine == "mongo":
-        return source_query(engine, url, f"db.{table}.countDocuments({{}})+' '+db.{table}.distinct('_id').length")
-    return source_query(engine, url, f"SELECT CONCAT(CONCAT(count(*),' '),count(DISTINCT {id_col})) FROM {table}")
-
-
 def mongo_shell(container: str) -> str:
     """`mongosh`, or the legacy `mongo` on an image that predates it.
 
@@ -825,6 +792,148 @@ def mongo_shell(container: str) -> str:
     return "mongo"
 
 
+class Batch(PerEngine):
+    """What one engine changes in the gate's batch scenarios: its own client for the source-side count, and the cells its source cannot carry."""
+
+    init_schemas: ClassVar[tuple[str, ...]] = ("",)  # the seeds' schema first, then the garbage tables'
+    sequential_keyset_only: ClassVar[str] = ""
+    no_row_hash: ClassVar[str] = ""
+    no_cdc_corruption: ClassVar[str] = ""
+
+    @abc.abstractmethod
+    def argv(self, container: str, query: str) -> list[str]:
+        """The client's command line inside `container` that prints what `query` reads."""
+
+    def printed(self, url: str, query: str) -> str:
+        """What the engine's own client prints for `query`, run in the container publishing `url`'s port; "" when none does."""
+        port = port_of(url)
+        container = container_for_port(port) if port else None
+        return docker_exec(container, *self.argv(container, query)).stdout if container else ""
+
+    def distinct_query(self, table: str, id_col: str) -> str:
+        """The query that reads `"<count> <distinct>"`."""
+        return f"SELECT CONCAT(CONCAT(count(*),' '),count(DISTINCT {id_col})) FROM {table}"
+
+    def unreadable(self) -> tuple[str, str]:
+        """The reason and its short form when this machine has no reader for the source; both empty when it has."""
+        return "", ""
+
+    def key_block(self, chunk_size: int, parallel: int = 0) -> str:
+        """The export's mode lines of a keyset export; `parallel` fans it out into that many row-percentile ranges."""
+        fan = f"\n    parallel: {parallel}" if parallel else ""
+        return f"    mode: chunked\n    chunk_by_key: {Engine.of(self.engine).stored('id')}\n    chunk_size: {chunk_size}{fan}"
+
+    def own_keyset(self, led: Ledger, tag: str, url: str) -> None:
+        """A keyset cell of this engine alone."""
+
+    def own_loads(self, led: Ledger, tag: str, url: str) -> None:
+        """The load cells of this engine alone."""
+
+
+class PostgresBatch(Batch):
+    """The garbage tables are in schema `ext`, a separate init."""
+
+    engine = "postgres"
+    init_schemas = ("public", "ext")
+
+    def argv(self, container: str, query: str) -> list[str]:
+        """psql."""
+        return ["psql", "-U", "rivet", "-d", "rivet", "-tA", "-c", query]
+
+    def own_loads(self, led: Ledger, tag: str, url: str) -> None:
+        """The garbage collection and pool cells."""
+        with led.span(f"{self.engine}: gc_survival"):
+            sc_gc_survival(led, self.engine, tag, url)
+        sc_load_pool(led, self.engine, tag, url)
+
+
+class MysqlBatch(Batch):
+    """The database comes from the URL."""
+
+    engine = "mysql"
+
+    def argv(self, container: str, query: str) -> list[str]:
+        """The mysql client."""
+        return mysql_client("rivet", "-N", "-e", query)
+
+
+class MssqlBatch(Batch):
+    """The garbage tables are in schema `ext`, a separate init."""
+
+    engine = "mssql"
+    init_schemas = ("dbo", "ext")
+
+    def argv(self, container: str, query: str) -> list[str]:
+        """sqlcmd."""
+        return [*sqlcmd(container), "-S", "localhost", "-U", "sa",
+                "-P", "Rivet_Passw0rd!", "-d", "rivet", "-h", "-1", "-W",
+                "-Q", f"SET NOCOUNT ON; {query}"]
+
+
+class OracleBatch(Batch):
+    """Read by python-oracledb, from the host: the independent reader (no DuckDB scanner exists)."""
+
+    engine = "oracle"
+    no_row_hash = ("the probe's rows 3 and 4 are one row on Oracle ('' is NULL), "
+                   "so its injectivity pair cannot be expressed")
+    no_cdc_corruption = "n/a — `mode: cdc` is refused for Oracle (batch-only source)"
+
+    def argv(self, container: str, query: str) -> list[str]:
+        """No client in the container is used."""
+        raise NotImplementedError(query)
+
+    def printed(self, url: str, query: str) -> str:
+        """The first value of the first row."""
+        from .value_diff import oracle_available, oracle_rows
+
+        rows = oracle_rows(url, query) if container_for_port(port_of(url) or 0) and oracle_available() else []
+        return str(next(iter(rows[0].values()))) if rows else ""
+
+    def unreadable(self) -> tuple[str, str]:
+        """The driver is not importable."""
+        from .value_diff import oracle_available
+
+        return ("", "") if oracle_available() else (
+            "python-oracledb (the source oracle) is not importable — run through `uv run`", "no python-oracledb")
+
+
+class MongoBatch(Batch):
+    """Keyset is `source.mongo.page_size` (+ `parallel`), not `chunk_by_key`: see mongo_keyset.py."""
+
+    engine = "mongo"
+    sequential_keyset_only = "graded by the mongo_keyset cell (page_size + parallel)"
+
+    def argv(self, container: str, query: str) -> list[str]:
+        """A shell expression, printed."""
+        return [mongo_shell(container), "mongodb://127.0.0.1:27017/rivet", "--quiet",
+                "--eval", f"print({query})"]
+
+    def distinct_query(self, table: str, id_col: str) -> str:
+        """`countDocuments({})`, not `countDocuments()`: the legacy 4.4 shell rejects the no-arg form."""
+        return f"db.{table}.countDocuments({{}})+' '+db.{table}.distinct('_id').length"
+
+    def key_block(self, chunk_size: int, parallel: int = 0) -> str:
+        """A full scan only."""
+        return "    mode: full"
+
+    def own_keyset(self, led: Ledger, tag: str, url: str) -> None:
+        """The paged export."""
+        from . import mongo_keyset
+
+        mongo_keyset.sc_mongo_keyset(led, self.engine, tag, url)
+
+
+def source_query(engine: str, url: str, query: str) -> str:
+    """First line `query` prints through the engine's own client (a shell expression on mongo); "" when it printed none."""
+    out = Batch.of(engine).printed(url, query).replace("\r", "").strip()
+    return out.splitlines()[0].strip() if out else ""
+
+
+def _source_count_distinct(engine: str, url: str, table: str, id_col: str) -> str:
+    """`"<count> <distinct>"` from the source engine's own client; empty when no container serves `url`."""
+    return source_query(engine, url, Batch.of(engine).distinct_query(table, id_col))
+
+
 def _fidelity_check(engine: str, key: str, got: str) -> bool:
     """Bless-or-compare ONE golden argument against the DuckDB golden.
 
@@ -841,7 +950,7 @@ def _fidelity_check(engine: str, key: str, got: str) -> bool:
 
 def key_column(engine: str, col: str = "id") -> str:
     """A strategy column as the catalog spells it: Oracle matches the upper-case name exactly."""
-    return col.upper() if engine == "oracle" else col
+    return Engine.of(engine).stored(col)
 
 
 # ── config generation ────────────────────────────────────────────────────────
@@ -931,15 +1040,8 @@ def _export_local(
     # (pg18) — two versions on one config, one overwriting the other.
     yaml_path = _export_config(dest_dir, table, fmt)
     shutil.rmtree(dest_dir, ignore_errors=True)
-    if engine == "mongo":
-        mode = "full"  # Mongo keyset is `source.mongo.page_size` (+ `parallel`), not chunk_by_key — see mongo_keyset.py
-    key_block = "    mode: full"
-    if mode == "chunked":
-        key_block = f"    mode: chunked\n    chunk_by_key: {key_column(engine)}\n    chunk_size: {chunk_size}"
-        # parallel: N fans keyset out into N row-percentile ranges.
-        if parallel:
-            key_block += f"\n    parallel: {parallel}"
-    tls_block = "\n  tls: {accept_invalid_certs: true}" if engine == "mssql" else ""
+    key_block = Batch.of(engine).key_block(chunk_size, parallel) if mode == "chunked" else "    mode: full"
+    tls_block = Engine.of(engine).tls_yaml
     yaml_path.write_text(
         f"source:\n"
         f"  type: {engine}\n"
@@ -964,28 +1066,14 @@ def sc_verdicts(led: Ledger, engine: str, tag: str, url: str) -> None:
     verdict_map = "{}"
     phantom = 0
     checks: list[Path] = []
-    if engine == "mongo":
-        c = _init_cfg("mongo", url, "")
-        if c is None:
-            _failed(led, "mongo", tag, "verdicts", "-", "mongo init failed", "init")
-            return
-        checks = [c]
-    else:
-        # The seeds' schema is per engine: PG `public`, MSSQL `dbo`, MySQL none
-        # (the DB comes from the URL). init WITHOUT --schema on PG scaffolds
-        # nothing usable → an empty check.
-        schema = {"postgres": "public", "mssql": "dbo"}.get(engine, "")
-        sc = _init_cfg(engine, url, schema)
-        if sc is None:
+    # init WITHOUT --schema on PG scaffolds nothing usable → an empty check.
+    for schema in Batch.of(engine).init_schemas:
+        scaffolded = _init_cfg(engine, url, schema)
+        if scaffolded is not None:
+            checks.append(scaffolded)
+        elif not checks:
             _failed(led, engine, tag, "verdicts", "-", f"{engine} init failed", "init")
             return
-        checks = [sc]
-        # pg/mssql keep the garbage tables in schema `ext` (a separate init);
-        # mysql and oracle have them in the same schema.
-        if engine not in ("mysql", "oracle"):
-            gc = _init_cfg(engine, url, "ext")
-            if gc is not None:
-                checks.append(gc)
 
     for cfg_path in checks:
         # `rivet check` writes to stderr — capture both streams.
@@ -1084,7 +1172,7 @@ def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
     # (1) users loss/dup — all engines.
     if _export_local(engine, url, "users", out / "users", "chunked").ok:
         scnt = _source_count_distinct(engine, url, "users", "id")
-        id_col = "_id" if engine == "mongo" else "id"
+        id_col = Engine.of(engine).row_key
         src = _declared_read(out / "users", ".parquet")
         if src is None:
             fails += "users-nothing-declared "
@@ -1187,11 +1275,12 @@ def sc_keyset_parallel(led: Ledger, engine: str, tag: str, url: str) -> None:
           `_pk_w{ridx}_` worker parts, else it silently degraded to sequential
           and the headline feature never engaged while every count still matched.
     """
-    if engine == "mongo":
+    elsewhere = Batch.of(engine).sequential_keyset_only
+    if elsewhere:
         _skipped(
             led, engine, tag, "keyset_parallel", "-",
-            "keyset_parallel[mongo]: graded by the mongo_keyset cell (page_size + parallel)",
-            "mongo na",
+            f"keyset_parallel[{engine}]: {elsewhere}",
+            f"{engine} na",
             cause=SkipCause.DESIGN,
         )
         return
@@ -1251,10 +1340,8 @@ def sc_load(led: Ledger, engine: str, tag: str, url: str, store: str) -> None:
         _skipped(led, engine, tag, "load", store, f"{store}: no dest config", "no dest", cause=SkipCause.ENV)
         return
     yaml_path = Scope(engine, tag).dir("load", store).with_suffix(".yaml")
-    tls_block = "\n  tls: {accept_invalid_certs: true}" if engine == "mssql" else ""
-    mode_block = f"    mode: chunked\n    chunk_by_key: {key_column(engine)}\n    chunk_size: 50000"
-    if engine == "mongo":
-        mode_block = "    mode: full"  # Mongo: full scan only
+    tls_block = Engine.of(engine).tls_yaml
+    mode_block = Batch.of(engine).key_block(50000)
     yaml_path.write_text(
         f"source:\n"
         f"  type: {engine}\n"
@@ -1369,14 +1456,11 @@ def run_cloud_scenarios(led: Ledger, engine: str, tag: str, url: str) -> None:
 
 def run_scenarios(led: Ledger, engine: str, tag: str, url: str) -> None:
     """Every batch scenario for one engine×version, in the gate's order."""
-    if engine == "oracle":
-        from .value_diff import oracle_available
-
-        if not oracle_available():
-            _skipped(led, engine, tag, "all", "-",
-                     "oracle: python-oracledb (the source oracle) is not importable — run through `uv run`",
-                     "no python-oracledb", cause=SkipCause.ENV)
-            return
+    batch = Batch.of(engine)
+    why, short = batch.unreadable()
+    if why:
+        _skipped(led, engine, tag, "all", "-", f"{engine}: {why}", short, cause=SkipCause.ENV)
+        return
     with led.split(f"{engine} {tag}: golden"):
         sc_verdicts(led, engine, tag, url)
         sc_integrity_types(led, engine, tag, url)
@@ -1394,27 +1478,22 @@ def run_scenarios(led: Ledger, engine: str, tag: str, url: str) -> None:
 
     with led.span(f"{engine}: keyset_skew"):
         sc_keyset_skew(led, engine, tag, url)
-    if engine == "mongo":
-        from . import mongo_keyset
-
-        mongo_keyset.sc_mongo_keyset(led, engine, tag, url)
+    batch.own_keyset(led, tag, url)
     # The one integrity column a reader is asked to trust, checked by something
     # that is not rivet — see rowhash.py for why the in-tree auditor cannot.
     from . import corruption, rowhash
 
-    if engine == "oracle":
-        _skipped(led, engine, tag, "row_hash", "-",
-                 "row_hash[oracle]: the probe's rows 3 and 4 are one row on Oracle ('' is NULL), "
-                 "so its injectivity pair cannot be expressed", "fixture", cause=SkipCause.DESIGN)
+    if batch.no_row_hash:
+        _skipped(led, engine, tag, "row_hash", "-", f"row_hash[{engine}]: {batch.no_row_hash}", "fixture", cause=SkipCause.DESIGN)
     else:
         rowhash.verify_row_hash(led, engine, tag, url)
     # The NEGATIVE half: does verification fail when the data is wrong?
     corruption.verify_corruption_is_detected(led, engine, tag, url)
     # The CDC sink has its OWN accumulator and manifests — proving the batch leg
     # detects corruption says nothing about this one.
-    if engine == "oracle":
+    if batch.no_cdc_corruption:
         _skipped(led, engine, tag, "cdc_corruption_is_detected", "-",
-                 "cdc-corruption[oracle]: n/a — `mode: cdc` is refused for Oracle (batch-only source)", "na", cause=SkipCause.DESIGN)
+                 f"cdc-corruption[{engine}]: {batch.no_cdc_corruption}", "na", cause=SkipCause.DESIGN)
     else:
         corruption.verify_cdc_corruption_is_detected(led, engine, tag, url)
     # reconcile and validate check DIFFERENT sides; the pair is the claim.
@@ -1426,10 +1505,7 @@ def run_scenarios(led: Ledger, engine: str, tag: str, url: str) -> None:
     with led.span(f"{engine}: load (all stores)"):
         for store in cfg("stores").split():
             sc_load(led, engine, tag, url, store)
-    if engine == "postgres":
-        with led.span(f"{engine}: gc_survival"):
-            sc_gc_survival(led, engine, tag, url)
-        sc_load_pool(led, engine, tag, url)
+    batch.own_loads(led, tag, url)
     # The COMMAND CHAIN, end to end. Both of these were registered in
     # docs/release-gate-matrix.yaml as `test` while `verify_blessed_path` had no
     # caller anywhere in the tree — the matrix guard checks that a gate function
@@ -1509,7 +1585,7 @@ def verify_state_migrations(led: Ledger) -> None:
     # The url MUST be postgres. The underlying tests self-skip (plain `return`) on
     # any other scheme, which libtest counts as PASSED — so RIVET_TEST_STATE_URL=
     # sqlite://… would print a green "SQLite == Postgres" having verified NOTHING.
-    if not state_url.startswith(("postgres", "postgresql")):
+    if not Engine.of("postgres").serves(state_url):
         _skipped(
             led, "state", "migrations", "parity", "-",
             "state-migration parity: RIVET_TEST_STATE_URL is not a postgres url",

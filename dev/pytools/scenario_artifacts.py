@@ -33,6 +33,7 @@ ledger fails loudly instead of silently yielding zero scenarios.
 
 from __future__ import annotations
 
+import abc
 from contextlib import closing
 import json
 import os
@@ -46,6 +47,7 @@ from pathlib import Path
 from typing import Sequence
 
 from . import registry, shell
+from .per_engine import SomeEngines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MATRIX = REPO_ROOT / "docs" / "scenario-artifact-matrix.yaml"
@@ -84,16 +86,149 @@ def driver_gap(eng: str, streams: bool) -> str | None:
 
 def _cdc_sql(eng: str, sql: str) -> shell.Proc:
     """Run DDL/DML on the CDC stand through its container client."""
-    c = CDC_CONTAINER[eng]
-    if eng == "postgres":
-        return shell.run(["docker", "exec", c, "psql", "-U", "rivet", "-d", "rivet", "-c", sql], timeout=300)
-    if eng == "mysql":
-        return shell.run(["docker", "exec", c, *shell.mysql_client("rivet", "-e", sql)], timeout=300)
-    return shell.run(
-        ["docker", "exec", c, "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost",
-         "-U", "sa", "-P", "Rivet_Passw0rd!", "-C", "-d", "rivet", "-Q", sql],
-        timeout=300,
-    )
+    return shell.run(["docker", "exec", CDC_CONTAINER[eng], *Stream.of(eng).client(sql)], timeout=300)
+
+
+class Batch(SomeEngines):
+    """How the runner drives a golden source of one engine: the export that continues where the last one ended, and the parallel read a worker error aborts."""
+
+    def delta(self, golden: dict) -> tuple[str, str]:
+        """`(mode lines, source lines)` of the export a re-run continues."""
+        return f"    mode: incremental\n    cursor_column: {golden['cursor']}\n    format: parquet\n", ""
+
+    def keyed(self) -> str:
+        """The `load:` key line of a table the delta export appends to."""
+        return "  pk: [id]\n"
+
+    def ranged(self, golden: dict) -> tuple[str, str]:
+        """`(mode lines, source lines)` of a keyset read by four workers."""
+        return (f"    mode: chunked\n    chunk_by_key: {golden['pk']}\n    chunk_size: 200\n"
+                f"    parallel: 4\n    format: parquet\n", "")
+
+
+class MongoBatch(Batch):
+    """MongoDB: the delta export is `page_size` + `resume`, which continues past the last `_id`."""
+
+    engine = "mongo"
+
+    def delta(self, golden: dict) -> tuple[str, str]:
+        """A full export that resumes its pages."""
+        return "    mode: full\n    format: parquet\n", MONGO_RESUME
+
+    def keyed(self) -> str:
+        """The `_id` the loader finds itself."""
+        return "  pk: auto\n"
+
+    def ranged(self, golden: dict) -> tuple[str, str]:
+        """The `_id`-range reader."""
+        return "    mode: full\n    parallel: 4\n    format: parquet\n", "  mongo: { page_size: 200 }\n"
+
+
+class Stream(Batch):
+    """A source whose change stream the runner drives: its client, its endless writer, and what a captured table needs."""
+
+    @abc.abstractmethod
+    def client(self, sql: str) -> list[str]:
+        """The argv, inside the container, that runs `sql`."""
+
+    @abc.abstractmethod
+    def flood(self, tbl: str) -> list[str]:
+        """The argv, inside the container, of an insert loop the server runs itself."""
+
+    def enable(self, tbl: str) -> bool:
+        """Start the capture of `tbl`; whether the server took it."""
+        return True
+
+    def ready(self, tbl: str) -> bool:
+        """Whether the capture of `tbl` can be read."""
+        return True
+
+    def captured(self, tbl: str) -> None:
+        """Wait until a committed row of `tbl` can be read from the stream."""
+
+    def capture_lines(self, tbl: str) -> str:
+        """The `cdc:` lines that name what the runner created for `tbl`."""
+        return ""
+
+    def drop(self, tbl: str) -> None:
+        """Remove `tbl` and its capture."""
+        _cdc_sql(self.engine, f"DROP TABLE IF EXISTS {tbl};")
+
+
+class PgStream(Stream):
+    """PostgreSQL."""
+
+    engine = "postgres"
+
+    def client(self, sql: str) -> list[str]:
+        """`psql`."""
+        return ["psql", "-U", "rivet", "-d", "rivet", "-c", sql]
+
+    def flood(self, tbl: str) -> list[str]:
+        """A `DO` block that commits each row."""
+        return self.client(f"DO $$ BEGIN FOR i IN 1..100000 LOOP "
+                           f"INSERT INTO {tbl} VALUES (1000+i, 'flood'); "
+                           f"COMMIT; END LOOP; END $$;")
+
+
+class MyStream(Stream):
+    """MySQL."""
+
+    engine = "mysql"
+
+    def client(self, sql: str) -> list[str]:
+        """The `mysql` client."""
+        return shell.mysql_client("rivet", "-e", sql)
+
+    def flood(self, tbl: str) -> list[str]:
+        """Statements generated inside the container: `-e` cannot change DELIMITER for a procedure, and 5000 statements do not fit in an argv."""
+        return ["sh", "-c", (f"i=1000; while [ $i -lt 106000 ]; do "
+                             f"echo \"INSERT INTO {tbl} VALUES ($i,'flood');\"; i=$((i+1)); done "
+                             f"| mysql -urivet -privet rivet")]
+
+
+class MsStream(Stream):
+    """SQL Server: nothing is captured before a capture instance exists, and its Agent copies the rows later."""
+
+    engine = "mssql"
+
+    def client(self, sql: str) -> list[str]:
+        """`sqlcmd`."""
+        return ["/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost",
+                "-U", "sa", "-P", "Rivet_Passw0rd!", "-C", "-d", "rivet", "-Q", sql]
+
+    def flood(self, tbl: str) -> list[str]:
+        """A `WHILE` loop."""
+        return self.client(f"DECLARE @i INT = 0; WHILE @i < 100000 BEGIN "
+                           f"INSERT INTO dbo.{tbl} VALUES (1000+@i,'flood'); SET @i = @i + 1; END")
+
+    def enable(self, tbl: str) -> bool:
+        """Enable the database, then the table."""
+        _cdc_sql(self.engine, "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name=DB_NAME()) = 0 "
+                              "EXEC sys.sp_cdc_enable_db;")
+        en = _cdc_sql(self.engine, f"EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', "
+                                   f"@source_name=N'{tbl}', @role_name=NULL, @capture_instance=N'{tbl}_ci';")
+        return en.ok and "cannot" not in en.out.lower()
+
+    def ready(self, tbl: str) -> bool:
+        """Wait for the Agent to make the instance readable."""
+        return mssql_capture_ready(tbl)
+
+    def captured(self, tbl: str) -> None:
+        """Wait for the Agent's copy; without it the next cycle reads no change."""
+        mssql_capture_ready(tbl, want=1)
+
+    def capture_lines(self, tbl: str) -> str:
+        """The capture instance, which rivet refuses to guess."""
+        return f"      capture_instance: {tbl}_ci\n"
+
+    def drop(self, tbl: str) -> None:
+        """Disable before the drop: a dropped table can leave its capture instance behind."""
+        _cdc_sql(self.engine, f"IF EXISTS (SELECT 1 FROM cdc.change_tables "
+                              f"WHERE capture_instance = N'{tbl}_ci') "
+                              f"EXEC sys.sp_cdc_disable_table @source_schema=N'dbo', "
+                              f"@source_name=N'{tbl}', @capture_instance=N'{tbl}_ci';")
+        _cdc_sql(self.engine, f"IF OBJECT_ID('dbo.{tbl}','U') IS NOT NULL DROP TABLE dbo.{tbl};")
 
 
 # ── ledger ───────────────────────────────────────────────────────────────────
@@ -375,27 +510,7 @@ def _cdc_flood_cmd(eng: str, tbl: str) -> list[str]:
     then exits and there is nothing to race. A server-side loop keeps the log
     genuinely ahead of the reader.
     """
-    c = CDC_CONTAINER[eng]
-    if eng == "postgres":
-        sql = (f"DO $$ BEGIN FOR i IN 1..100000 LOOP "
-               f"INSERT INTO {tbl} VALUES (1000+i, 'flood'); "
-               f"COMMIT; END LOOP; END $$;")
-        return ["docker", "exec", c, "psql", "-U", "rivet", "-d", "rivet", "-c", sql]
-    if eng == "mysql":
-        # Piped through a SHELL, not passed as argv. Two earlier attempts failed
-        # silently and both looked like "the daemon would not stay up": a stored
-        # procedure (mysql -e cannot change DELIMITER, so BEGIN…END is a syntax
-        # error) and 5000 statements in one -e (185 KB of argv — "argument list
-        # too long", rc 255, zero rows inserted). Generating the statements
-        # inside the container avoids both limits.
-        gen = (f"i=1000; while [ $i -lt 106000 ]; do "
-               f"echo \"INSERT INTO {tbl} VALUES ($i,'flood');\"; i=$((i+1)); done "
-               f"| mysql -urivet -privet rivet")
-        return ["docker", "exec", c, "sh", "-c", gen]
-    sql = (f"DECLARE @i INT = 0; WHILE @i < 100000 BEGIN "
-           f"INSERT INTO dbo.{tbl} VALUES (1000+@i,'flood'); SET @i = @i + 1; END")
-    return ["docker", "exec", c, "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost",
-            "-U", "sa", "-P", "Rivet_Passw0rd!", "-C", "-d", "rivet", "-Q", sql]
+    return ["docker", "exec", CDC_CONTAINER[eng], *Stream.of(eng).flood(tbl)]
 
 
 def mssql_capture_ready(tbl: str, want: int = 0, tries: int = 40) -> bool:
@@ -531,17 +646,8 @@ def execute(sid: str, eng: str, work: Path) -> tuple[str, str]:
             return ("fail", "the injected worker error did not fail the run — fixture is inert")
         return ("ok", "")
     if sid == "incremental_twice":
-        if eng == "mongo":
-            # Mongo's delta export: `page_size` + `resume` continues past the last `_id`.
-            cfg = _cfg(work, eng, name, "    mode: full\n    format: parquet\n",
-                       source=MONGO_RESUME)
-        elif not g["cursor"]:
-            return ("skip", f"{eng} has no cursor column in the golden seed")
-        else:
-            cfg = _cfg(
-                work, eng, name,
-                f"    mode: incremental\n    cursor_column: {g['cursor']}\n    format: parquet\n",
-            )
+        mode, source = Batch.of(eng).delta(g)
+        cfg = _cfg(work, eng, name, mode, source=source)
         a = _run(cfg, eng)
         b = _run(cfg, eng)
         return ("ok", "") if a.ok and b.ok else ("fail", (a.out + b.out).strip())
@@ -552,37 +658,22 @@ def execute(sid: str, eng: str, work: Path) -> tuple[str, str]:
         ddl = registry.dialect(eng)["scenario_table"].format(t=tbl)
         if not _cdc_sql(eng, ddl).ok:
             return ("skip", f"could not create the CDC fixture on {eng}")
-        if eng == "mssql":
-            # SQL Server captures nothing until a capture INSTANCE exists, and the
-            # Agent copies rows asynchronously — the same two steps the live CDC
-            # tests perform. Without them the run reads an empty change table and
-            # the scenario would report a red cell for a missing prerequisite.
-            _cdc_sql(eng, "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name=DB_NAME()) = 0 "
-                          "EXEC sys.sp_cdc_enable_db;")
-            en = _cdc_sql(
-                eng,
-                f"EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', "
-                f"@source_name=N'{tbl}', @role_name=NULL, @capture_instance=N'{tbl}_ci';",
-            )
-            if not en.ok or "cannot" in en.out.lower():
-                return ("skip", "SQL Server Agent/CDC not available on this stand")
-            if not mssql_capture_ready(tbl):
-                return ("skip", "SQL Server capture instance never became readable "
-                                "(Agent not running?) — not a rivet defect")
+        stream = Stream.of(eng)
+        if not stream.enable(tbl):
+            return ("skip", "SQL Server Agent/CDC not available on this stand")
+        if not stream.ready(tbl):
+            return ("skip", "SQL Server capture instance never became readable "
+                            "(Agent not running?) — not a rivet defect")
         try:
             initial = "      initial: snapshot\n" if sid == "cdc_initial_snapshot" else ""
             if sid == "cdc_initial_snapshot":
                 # A snapshot leg needs rows to snapshot; seed BEFORE the first run.
                 _cdc_sql(eng, f"INSERT INTO {tbl} VALUES (1,'a'),(2,'b');")
-            # SQL Server reads a NAMED capture instance — the driver created it,
-            # so the driver names it. Leaving it out makes rivet refuse the run,
-            # which would have read as a scenario failure rather than a config gap.
-            ci = f"      capture_instance: {tbl}_ci\n" if eng == "mssql" else ""
             cfg = work / "rivet.yaml"
             cfg.write_text(
                 f"source:\n  type: {eng}\n  url_env: RIVET_SCEN_URL\n"
                 f"exports:\n  - name: {tbl}\n    table: {tbl}\n    mode: cdc\n"
-                f"    format: parquet\n    cdc:\n      checkpoint: {work / 'cdc.ckpt'}\n{ci}{initial}"
+                f"    format: parquet\n    cdc:\n      checkpoint: {work / 'cdc.ckpt'}\n{stream.capture_lines(tbl)}{initial}"
                 f"    destination: {{ type: local, path: {work / 'out'} }}\n"
             )
             env = {"RIVET_SCEN_URL": CDC_STANDS[eng]}
@@ -590,26 +681,13 @@ def execute(sid: str, eng: str, work: Path) -> tuple[str, str]:
             if not a.ok:
                 return ("fail", a.out.strip())
             _cdc_sql(eng, f"INSERT INTO {tbl} VALUES (10,'x'),(11,'y');")
-            if eng == "mssql":
-                # The Agent copies asynchronously; without this the second cycle
-                # captures zero changes and writes no checkpoint.
-                mssql_capture_ready(tbl, want=1)
+            stream.captured(tbl)
             b = shell.run([rivet_bin(), "run", "-c", str(cfg)], env=env, timeout=900)
             if not b.ok:
                 return ("fail", b.out.strip())
             return ("ok", "")
         finally:
-            if eng == "mssql":
-                # Disable BEFORE dropping: a dropped table can leave its capture
-                # instance behind, and the next run of this harness would then
-                # enable an instance that already exists.
-                _cdc_sql(eng, f"IF EXISTS (SELECT 1 FROM cdc.change_tables "
-                              f"WHERE capture_instance = N'{tbl}_ci') "
-                              f"EXEC sys.sp_cdc_disable_table @source_schema=N'dbo', "
-                              f"@source_name=N'{tbl}', @capture_instance=N'{tbl}_ci';")
-                _cdc_sql(eng, f"IF OBJECT_ID('dbo.{tbl}','U') IS NOT NULL DROP TABLE dbo.{tbl};")
-            else:
-                _cdc_sql(eng, f"DROP TABLE IF EXISTS {tbl};")
+            stream.drop(tbl)
 
     if sid.startswith("load_") or sid == "gc_orphans_after_crash":
         return load_scenario(sid, eng, work)
@@ -649,7 +727,7 @@ def load_scenario(sid: str, eng: str, work: Path):
     # here so the scenario measures the artifacts it exists for; the qualified
     # case is a product question recorded separately, not something to paper over
     # by leaving this cell red.
-    src_table = g["table"].split(".")[-1] if eng == "mssql" else g["table"]
+    src_table = g["table"].split(".")[-1]
 
     def cfg_text(mode_lines, load_extra="", source=""):
         return (
@@ -688,22 +766,11 @@ def load_scenario(sid: str, eng: str, work: Path):
             # trigger is an error that reaches `summary.status = "failed"`, which
             # the keyset worker hook produces (verified: one manifest, status
             # `failed`).
-            if eng == "mongo":
-                # Mongo's caught worker error is the `_id`-range reader's; its append
-                # mode is `page_size` + `resume` (a continued key), keyed by `pk: auto`.
-                aborted = (cfg_text("    mode: full\n    parallel: 4\n    format: parquet\n",
-                                    source="  mongo: { page_size: 200 }\n"),
-                           {"RIVET_TEST_ERROR_AT": "keyset_parallel_worker:2"})
-                append = cfg_text("    mode: full\n    format: parquet\n", "  pk: auto\n",
-                                  source=MONGO_RESUME)
-            else:
-                aborted = (cfg_text(
-                    f"    mode: chunked\n    chunk_by_key: {g['pk']}\n    chunk_size: 200\n"
-                    f"    parallel: 4\n    format: parquet\n"),
-                    {"RIVET_TEST_ERROR_AT": "keyset_parallel_worker:2"})
-                append = cfg_text(
-                    f"    mode: incremental\n    cursor_column: {g['cursor']}\n"
-                    f"    format: parquet\n", "  pk: [id]\n")
+            batch = Batch.of(eng)
+            mode, source = batch.ranged(g)
+            aborted = (cfg_text(mode, source=source), {"RIVET_TEST_ERROR_AT": "keyset_parallel_worker:2"})
+            mode, source = batch.delta(g)
+            append = cfg_text(mode, batch.keyed(), source=source)
             cfg.write_text(aborted[0])
             run_export(aborted[1])
             # The successful run must be an APPEND mode. In `full` the loader
@@ -750,19 +817,14 @@ def load_scenario(sid: str, eng: str, work: Path):
             if not shell.run(["docker", "inspect", CDC_CONTAINER[eng]], timeout=60).ok:
                 return ("skip", f"{CDC_CONTAINER[eng]} not running")
             tbl_src = f"wl_{stamp}"[:24]
+            stream = Stream.of(eng)
             ddl = registry.dialect(eng)["scenario_table"].format(t=tbl_src)
             if not _cdc_sql(eng, ddl).ok:
                 return ("skip", f"could not create the CDC fixture on {eng}")
             try:
-                if eng == "mssql":
-                    _cdc_sql(eng, "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name=DB_NAME()) = 0 "
-                                  "EXEC sys.sp_cdc_enable_db;")
-                    _cdc_sql(eng, f"EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', "
-                                  f"@source_name=N'{tbl_src}', @role_name=NULL, "
-                                  f"@capture_instance=N'{tbl_src}_ci';")
-                    if not mssql_capture_ready(tbl_src):
-                        return ("skip", "SQL Server capture instance never became readable")
-                ci = f"      capture_instance: {tbl_src}_ci\n" if eng == "mssql" else ""
+                stream.enable(tbl_src)
+                if not stream.ready(tbl_src):
+                    return ("skip", "SQL Server capture instance never became readable")
                 # A small rollover for the race: parts roll at `rollover` rows
                 # (default 100_000) or at run end, so a daemon under a 5k-row
                 # flood published NOTHING for the whole wait window and the
@@ -776,7 +838,7 @@ def load_scenario(sid: str, eng: str, work: Path):
                 cfg.write_text(
                     f"source:\n  type: {eng}\n  url_env: RIVET_SCEN_URL\n"
                     f"exports:\n  - name: {tbl_src}\n    table: {tbl_src}\n    mode: cdc\n"
-                    f"    format: parquet\n    cdc:\n      checkpoint: {work / 'cdc.ckpt'}\n{ci}{daemon}"
+                    f"    format: parquet\n    cdc:\n      checkpoint: {work / 'cdc.ckpt'}\n{stream.capture_lines(tbl_src)}{daemon}"
                     f"    destination: {{ type: gcs, bucket: {bucket}, prefix: {pfx} }}\n"
                     f"load:\n  target: bigquery\n  project: {proj}\n  dataset: {dset}\n  pk: [id]\n"
                 )
@@ -799,8 +861,7 @@ def load_scenario(sid: str, eng: str, work: Path):
                     for batch in ((1, 2), (10, 11)):
                         vals = ",".join(f"({i},'v{i}')" for i in batch)
                         _cdc_sql(eng, f"INSERT INTO {tbl_src} VALUES {vals};")
-                        if eng == "mssql":
-                            mssql_capture_ready(tbl_src, want=1)
+                        stream.captured(tbl_src)
                         r = shell.run([rivet_bin(), "run", "-c", str(cfg)], env=cdc_env, timeout=1800)
                         if not r.ok:
                             return ("fail", r.out.strip())
@@ -830,8 +891,7 @@ def load_scenario(sid: str, eng: str, work: Path):
                 # its manifest can still grow, and recording it strands every part
                 # written afterwards (the defect fixed in 06ed78f).
                 _cdc_sql(eng, f"INSERT INTO {tbl_src} VALUES (1,'a'),(2,'b');")
-                if eng == "mssql":
-                    mssql_capture_ready(tbl_src, want=1)
+                stream.captured(tbl_src)
                 # A daemon EXITS on catch-up (that is the documented poll-adapter
                 # behaviour, see config/export.rs). Holding one in flight therefore
                 # needs writes it cannot catch up WITH: an in-database loop, not a
@@ -896,14 +956,7 @@ def load_scenario(sid: str, eng: str, work: Path):
                         except Exception:
                             pr.kill()
             finally:
-                if eng == "mssql":
-                    _cdc_sql(eng, f"IF EXISTS (SELECT 1 FROM cdc.change_tables "
-                                  f"WHERE capture_instance = N'{tbl_src}_ci') "
-                                  f"EXEC sys.sp_cdc_disable_table @source_schema=N'dbo', "
-                                  f"@source_name=N'{tbl_src}', @capture_instance=N'{tbl_src}_ci';")
-                    _cdc_sql(eng, f"IF OBJECT_ID('dbo.{tbl_src}','U') IS NOT NULL DROP TABLE dbo.{tbl_src};")
-                else:
-                    _cdc_sql(eng, f"DROP TABLE IF EXISTS {tbl_src};")
+                stream.drop(tbl_src)
 
         return ("skip", "warehouse driver not wired for this scenario")
     finally:

@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 
 try:  # importable both as a package module and as a plain sibling file
     from ..pytools import registry
+    from ..pytools.engines import on_a_server
     from ..pytools.shell import tcp_open
     from . import stand_health
     from .core import DEVBOX, HALVES, HOSTED, ROOT, Proc, read_yaml, run
@@ -556,7 +557,7 @@ def watchdog(state_url: str, project: str | None = None, needed: Sequence[str] =
     project = project or os.environ.get("COMPOSE_PROJECT_NAME") or "rivet"
     probes = [Probe(WATCH + "disk", lambda: reason_verdict(disk_reason()), DISK_EVERY),
               Probe(WATCH + "containers", lambda: container_verdict(started, project, held=held), OOM_EVERY)]
-    if state_url.startswith(("postgres://", "postgresql://")):
+    if on_a_server(state_url):
         probes.append(Probe(WATCH + "state DB", lambda: reason_verdict(state_reason(state_url)), STATE_EVERY))
     return Watchdog(probes)
 
@@ -573,13 +574,14 @@ def work_self_test() -> None:
     import contextlib
     import io
 
-    work = {"duckdb": "rivet-duckdb", "clickhouse": "rivet-clickhouse"}
-    assert work_services() == work, f"the compose file's /work services: {work_services()}"
+    work = work_services()
+    assert {(service, name) for service, name in work.items()} == {(name.removeprefix("rivet-"), name) for name in ("rivet-clickhouse", "rivet-duckdb")}, f"the compose file's /work services: {work}"
+    served = min(work)
     assert work_split({"rivet-duckdb": "/a", "rivet-clickhouse": "/a"}) == "" and work_split({"rivet-duckdb": "/a", "rivet-clickhouse": None}) == ""
     assert work_split({}) == "" and work_split({"rivet-duckdb": None, "rivet-clickhouse": None}) == ""
     said = work_split({"rivet-duckdb": "/old/tests/.live-tmp", "rivet-clickhouse": "/new/tests/.live-tmp"})
     assert "two checkouts" in said and "rivet-duckdb mounts /old/tests/.live-tmp" in said and "rivet-clickhouse mounts /new/tests/.live-tmp" in said, said
-    spec = {"clickhouse": {"services": ["clickhouse"], "url": "tcp://127.0.0.1:1", "profile": ""},
+    spec = {served: {"services": [served], "url": "tcp://127.0.0.1:1", "profile": ""},
             "pg18": {"services": ["pg"], "url": "tcp://127.0.0.1:2", "profile": "batch", "project": "stand", "file": "dev/stand/docker-compose.yaml"}}
     up = lambda url: True  # noqa: E731
     healthy = lambda name, s: []  # noqa: E731

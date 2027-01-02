@@ -66,13 +66,14 @@ change which cells fail.
 
 from __future__ import annotations
 
+import abc
 import os
 import shutil
 import socket
 import sys
 import tempfile
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 from unittest import mock
 
 if __package__:
@@ -86,6 +87,9 @@ else:  # executed as a plain script: `python3 dev/pytools/sweep.py`
     import shell  # type: ignore[no-redef]
     import warehouse_env  # type: ignore[no-redef]
     from engine_keys import source_keys  # type: ignore[no-redef]
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import PerEngine, SomeEngines  # noqa: E402
 
 ROOT = shell.ROOT
 
@@ -361,21 +365,63 @@ def _pg_slots(source: str, container: str, db: str | None = "rivet") -> None:
                lambda slot: f"SELECT pg_drop_replication_slot({_lit(slot)})")
 
 
-def _as_admin(engine: str, container: str):
-    """A runner of one statement as the administrator of `engine`'s server, outside any test database; a SQL error is a failed result."""
-    match engine:
-        case "postgres":
-            return lambda sql: shell.docker_exec(container, *cdc_stand.psql_argv(sql, db="rivet"), timeout=300)
-        case "mysql":
-            root = shell.mysql_client("-N", "-e", user="root", password=os.environ.get("RIVET_MYSQL_ROOT_PASSWORD", "rivet"))
-            return lambda sql: shell.docker_exec(container, *root, sql, timeout=300)
-        case "mssql":
-            return _ms_query(container, "master")
-        case "oracle":
-            return _ora_query(container, "system")
-        case "clickhouse":
-            return lambda sql: shell.docker_exec(container, "clickhouse-client", "-u", "rivet", "--password", "rivet", "-q", sql, timeout=300)
-    raise ValueError(f"no administrator login is known for `{engine}`")
+class Admin(SomeEngines):
+    """A runner of one statement as the administrator of a server, outside any test database; a SQL error is a failed result."""
+
+    @abc.abstractmethod
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """The runner over the server in `container`."""
+
+
+class PgAdmin(Admin):
+    """psql in the seeded database."""
+
+    engine = "postgres"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One psql call per statement."""
+        return lambda sql: shell.docker_exec(container, *cdc_stand.psql_argv(sql, db="rivet"), timeout=300)
+
+
+class MyAdmin(Admin):
+    """The mysql client as root."""
+
+    engine = "mysql"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One client call per statement."""
+        root = shell.mysql_client("-N", "-e", user="root", password=os.environ.get("RIVET_MYSQL_ROOT_PASSWORD", "rivet"))
+        return lambda sql: shell.docker_exec(container, *root, sql, timeout=300)
+
+
+class MsAdmin(Admin):
+    """sqlcmd in `master`."""
+
+    engine = "mssql"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One sqlcmd call per statement."""
+        return _ms_query(container, "master")
+
+
+class OraAdmin(Admin):
+    """SQL*Plus as `system`."""
+
+    engine = "oracle"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One SQL*Plus call per statement."""
+        return _ora_query(container, "system")
+
+
+class ChAdmin(Admin):
+    """clickhouse-client as the stand's user."""
+
+    engine = "clickhouse"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One client call per statement."""
+        return lambda sql: shell.docker_exec(container, "clickhouse-client", "-u", "rivet", "--password", "rivet", "-q", sql, timeout=300)
 
 
 def _ora_query(container: str, user: str):
@@ -418,7 +464,7 @@ def _server_cruft(engine: str, source: str, container: str) -> None:
         for db in registry.load()["databases"]:
             shell.docker_exec(container, *cdc_stand.psql_argv(sql, db=db), timeout=300)
 
-    _sweep_objects(engine, source, _as_admin(engine, container), "server", "here", disown=disown)
+    _sweep_objects(engine, source, Admin.of(engine).runner(container), "server", "here", disown=disown)
 
 
 def _pg_cruft(source: str, container: str, db: str) -> None:
@@ -691,37 +737,61 @@ def _container_up(name: str) -> bool:
     return shell.docker_exec(name, "true", timeout=30).ok
 
 
-def _cruft_arms(engine: str, source: str) -> tuple:
-    """(per-database sweep, per-server sweep) of an engine; a source of an engine with no arm is refused."""
-    match engine:
-        case "postgres":
-            return _pg_cruft, None
-        case "mysql":
-            return _my_cruft, None
-        case "mssql":
-            return _ms_cruft, None
-        case "mongo":
-            return None, _mongo_cruft
-        case "oracle":
-            return None, _ora_cruft
-        case "clickhouse":
-            return None, None
-    raise ValueError(f"stand source `{source}` runs engine `{engine}`, which has no sweep arm in _cruft_arms")
+class Cruft(PerEngine):
+    """The sweeps of one engine: per database, per server, or both."""
+
+    per_db: Callable[[str, str, str], None] | None = None
+    per_server: Callable[[str, str], None] | None = None
+
+
+class PgCruft(Cruft):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    per_db = staticmethod(_pg_cruft)
+
+
+class MyCruft(Cruft):
+    """MySQL."""
+
+    engine = "mysql"
+    per_db = staticmethod(_my_cruft)
+
+
+class MsCruft(Cruft):
+    """SQL Server."""
+
+    engine = "mssql"
+    per_db = staticmethod(_ms_cruft)
+
+
+class MongoCruft(Cruft):
+    """MongoDB."""
+
+    engine = "mongo"
+    per_server = staticmethod(_mongo_cruft)
+
+
+class OraCruft(Cruft):
+    """Oracle."""
+
+    engine = "oracle"
+    per_server = staticmethod(_ora_cruft)
 
 
 def _servers() -> list[tuple[str, str, str]]:
-    """(engine, registry name, container) of every source and every local warehouse of the stand."""
+    """(engine, registry name, container) of every source and every local warehouse of the stand; a source of an engine without a sweep is refused."""
     warehouses = [(e["subject"]["warehouse"], n, e["container"]) for n, e in registry.stand_entries().items() if e["role"] == "warehouse"]
-    return [(registry.engine_of(s), s, registry.stand_source(s)["container"]) for s in registry.sources()] + warehouses
+    return [(Cruft.of(registry.engine_of(s)).engine, s, registry.stand_source(s)["container"]) for s in registry.sources()] + warehouses
 
 
 def _sweep_server(engine: str, source: str, container: str) -> None:
     """Every sweep arm of `engine` over one server: each persistent database, then the server."""
-    per_db, per_server = _cruft_arms(engine, source)
-    for db in registry.load()["databases"] if per_db else []:
-        per_db(source, container, db)
-    if per_server:
-        per_server(source, container)
+    cruft = Cruft.every().get(engine, Cruft)
+    for db in registry.load()["databases"] if cruft.per_db else []:
+        cruft.per_db(source, container, db)
+    if cruft.per_server:
+        cruft.per_server(source, container)
     if engine in registry.load()["server_objects"]:
         _server_cruft(engine, source, container)
 
@@ -734,7 +804,6 @@ def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     """
     print("sweep-test-cruft: dropping objects `<prefix>_<pid>r<n>` whose pid is gone")
     for engine, source, container in _servers():
-        _cruft_arms(engine, source)
         if _container_up(container):
             _sweep_server(engine, source, container)
         else:
@@ -802,7 +871,7 @@ def _server_objects_live() -> tuple[list[str], list[str]]:
         rows = [r for r in registry.load()["server_objects"].get(engine, []) if r.get("scope") != "here"]
         if not rows or not _container_up(container):
             continue
-        q = _as_admin(engine, container)
+        q = Admin.of(engine).runner(container)
         gone, mine = f"SWEEP_{2**22 + 12345}R1", f"SWEEP_{os.getpid()}R1"
         for row in rows:
             for name in (gone + row.get("suffix", ""), mine + row.get("suffix", "")):
@@ -915,9 +984,10 @@ def _ms_sweep_through_entry() -> str:
 def _arms_self_test() -> None:
     """Every stand source's engine has a sweep arm, and a source of an engine with none is refused, not skipped."""
     for source in registry.sources():
-        _cruft_arms(registry.engine_of(source), source)
+        cruft = Cruft.of(registry.engine_of(source))
+        assert cruft.per_db or cruft.per_server, f"{source}: its engine has no sweep"
     try:
-        _cruft_arms("snowflake", "made-up")
+        Cruft.of("snowflake")
     except ValueError:
         return
     raise AssertionError("a source of an engine with no sweep arm was skipped silently")

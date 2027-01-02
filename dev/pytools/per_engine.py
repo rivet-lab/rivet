@@ -52,7 +52,16 @@ class PerEngine(abc.ABC):
         try:
             return cls.every()[engine]
         except KeyError:
-            raise ValueError(f"`{engine}` is no source engine: {', '.join(cls.keys())}") from None
+            raise ValueError(f"`{engine}` is none of {', '.join(cls.keys())}") from None
+
+
+class SomeEngines(PerEngine):
+    """The base of a family for a tool that serves some engines only: it answers for the classes it has, and `of` refuses any other engine."""
+
+    @classmethod
+    def keys(cls) -> tuple[str, ...]:
+        """The engines the family has a class for."""
+        return tuple(c.engine for c in cls._answers())
 
 
 def self_test() -> int:
@@ -90,6 +99,15 @@ def self_test() -> int:
         assert "db9" in str(e)
     else:
         raise AssertionError("an unknown engine got an answer")
+    some = type("Some", (SomeEngines,), {})
+    kept = type("Kept", (some,), {"engine": names[0]})
+    assert list(some.every()) == [names[0]] and type(some.of(names[0])) is kept
+    try:
+        some.of(names[1])
+    except ValueError as e:
+        assert names[1] in str(e)
+    else:
+        raise AssertionError("an engine the tool does not serve got an answer")
     print("per_engine self-test: ok")
     return 0
 

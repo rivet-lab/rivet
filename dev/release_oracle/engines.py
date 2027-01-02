@@ -6,36 +6,159 @@ parse credentials from the URL and route to the container that serves it.
 
 from __future__ import annotations
 
+import abc
 import dataclasses
 import re
 from collections.abc import Callable
+from typing import ClassVar
 from urllib.parse import urlsplit
 
-from dev.pytools import registry
+from dev.pytools.per_engine import PerEngine, SomeEngines
 
-from .core import Proc
+from . import cdc
+from .core import Proc, run
 from .red_axes import SourceEngine
+
+
+class Client(PerEngine):
+    """One engine's own client: how a statement runs and a table is counted through it.
+
+    `maintenance_database` is where its first boot runs the init files that are no seed, and `generated_load` says that
+    tests/live/live_init_delta.rs takes a generated config of it into the warehouse.
+    """
+
+    maintenance_database: ClassVar[str | None] = None
+    generated_load: ClassVar[bool] = True
+
+    @abc.abstractmethod
+    def sql(self, url: str, statement: str) -> Proc:
+        """Run `statement` on the engine behind `url`."""
+
+    @abc.abstractmethod
+    def counted(self, url: str, table: str) -> Proc:
+        """The client's answer whose last number is `table`'s row count."""
+
+    def server_url(self, url: str) -> str:
+        """The URL a listing of the whole server is asked through."""
+        return url
+
+
+class PostgresClient(Client):
+    """psql."""
+
+    engine = "postgres"
+
+    def sql(self, url: str, statement: str) -> Proc:
+        """SQL on stdin."""
+        return cdc._psql(url, sql=statement)
+
+    def counted(self, url: str, table: str) -> Proc:
+        """The bare count."""
+        return cdc._psql(url, "-Atc", f"SELECT count(*) FROM {table}")
+
+
+class MysqlClient(Client):
+    """The mysql client."""
+
+    engine = "mysql"
+
+    def sql(self, url: str, statement: str) -> Proc:
+        """SQL on stdin."""
+        return cdc._mysql(url, statement)
+
+    def counted(self, url: str, table: str) -> Proc:
+        """The count under its header."""
+        return cdc._mysql(url, f"SELECT COUNT(*) FROM {table};")
+
+    def server_url(self, url: str) -> str:
+        """The image's root account, since `rivet` sees neither the other accounts nor their databases."""
+        u = urlsplit(url)
+        return u._replace(netloc=f"root:rivet@{u.netloc.rpartition('@')[2]}").geturl() if u.username == "rivet" else url
+
+
+class MssqlClient(Client):
+    """sqlcmd."""
+
+    engine = "mssql"
+    maintenance_database = "master"
+
+    def sql(self, url: str, statement: str) -> Proc:
+        """One `-Q` query."""
+        return cdc._sqlcmd(url, q=statement)
+
+    def counted(self, url: str, table: str) -> Proc:
+        """The count of the table, in `dbo` unless it names its schema."""
+        return cdc._sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM {table if '.' in table else f'dbo.{table}'}")
+
+
+class MongoClient(Client):
+    """mongosh."""
+
+    engine = "mongo"
+    generated_load = False
+
+    def sql(self, url: str, statement: str) -> Proc:
+        """A mongosh script."""
+        return cdc._mongosh(url, statement)
+
+    def counted(self, url: str, table: str) -> Proc:
+        """The count of the collection's documents."""
+        return cdc._mongosh(url, f"db.{table}.countDocuments({{}})")
+
+
+class OracleClient(Client):
+    """python-oracledb."""
+
+    engine = "oracle"
+    generated_load = False
+
+    def sql(self, url: str, statement: str) -> Proc:
+        """`;`-separated plain SQL statements, committed together."""
+        return _oracle(url, statement)
+
+    def counted(self, url: str, table: str) -> Proc:
+        """The count as the driver reads it; its refusal is the answer's stderr."""
+        from .value_diff import oracle_rows
+
+        try:
+            return Proc(("oracledb",), 0, str(int(oracle_rows(url, f"SELECT COUNT(*) AS n FROM {table}")[0]["N"])), "")
+        except Exception as e:
+            return Proc(("oracledb",), 1, "", f"{type(e).__name__}: {e}")
+
+
+class CommandProbe(SomeEngines):
+    """The engine a cell about a command, not about an engine, runs on: one answer holds for all."""
+
+    @abc.abstractmethod
+    def ran(self, url: str, statement: str) -> bool:
+        """Whether the host's own client ran `statement`."""
+
+
+class PostgresProbe(CommandProbe):
+    """psql from PATH."""
+
+    engine = "postgres"
+
+    def ran(self, url: str, statement: str) -> bool:
+        """One `-c` statement, stopped at its first error."""
+        return run(["psql", url, "-v", "ON_ERROR_STOP=1", "-c", statement], timeout=120).ok
+
+
+def maintenance_database(engine: str) -> str | None:
+    """The database `engine`'s non-seed init files run in; None when it has none or is no source."""
+    client = Client.every().get(engine)
+    return client.maintenance_database if client else None
 
 
 def in_maintenance_database(engine: str, url: str, statement: str) -> Proc | None:
     """Run `statement` in the database the engine's first boot runs its non-seed init files in, before the seeded database exists; None when the engine has none."""
-    database = registry.dialect(engine)["maintenance_database"]
+    database = maintenance_database(engine)
     return sql(engine, urlsplit(url)._replace(path=f"/{database}").geturl(), statement) if database else None
 
 
 def sql(engine: str, url: str, statement: str) -> Proc:
     """Run `statement` on the engine behind `url`: SQL, or a mongosh script on Mongo."""
-    from .cdc import _mongosh, _mysql, _psql, _sqlcmd
-
-    if engine == "oracle":
-        return _oracle(url, statement)
-    if engine == "postgres":
-        return _psql(url, sql=statement)
-    if engine == "mysql":
-        return _mysql(url, statement)
-    if engine == "mongo":
-        return _mongosh(url, statement)
-    return _sqlcmd(url, q=statement)
+    return Client.of(engine).sql(url, statement)
 
 
 TEXT_MARK = "RIVET_SEED_CELL"
@@ -104,24 +227,7 @@ def stored_text_read(engine: str, cells: list) -> str | None:
 
 def rows(engine: str, url: str, table: str) -> int | None:
     """`table`'s row count, read by the engine's own client; None when it could not be read, with the client's refusal printed."""
-    from .cdc import _mongosh, _mysql, _psql, _sqlcmd
-
-    if engine == "oracle":
-        from .value_diff import oracle_rows
-
-        try:
-            return int(oracle_rows(url, f"SELECT COUNT(*) AS n FROM {table}")[0]["N"])
-        except Exception as e:
-            print(f"{engine}: {table}: count refused: {type(e).__name__}: {str(e)[:400]}")
-            return None
-    if engine == "postgres":
-        p = _psql(url, "-Atc", f"SELECT count(*) FROM {table}")
-    elif engine == "mysql":
-        p = _mysql(url, f"SELECT COUNT(*) FROM {table};")
-    elif engine == "mssql":
-        p = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM {table if "." in table else f"dbo.{table}"}")
-    else:
-        p = _mongosh(url, f"db.{table}.countDocuments({{}})")
+    p = Client.of(engine).counted(url, table)
     nums = re.findall(r"\d+", p.stdout or "") if p.ok else []
     if not nums:
         print(f"{engine}: {table}: count refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:400]}")
@@ -177,15 +283,9 @@ class ObjectLists:
 OBJECT_LISTS: dict[SourceEngine, str] = {e: getattr(ObjectLists, e.value) for e in SourceEngine}
 
 
-def _server_url(engine: str, url: str) -> str:
-    """The URL a listing of the whole server is asked through: on MySQL the image's root account, since `rivet` sees neither the other accounts nor their databases."""
-    u = urlsplit(url)
-    return u._replace(netloc=f"root:rivet@{u.netloc.rpartition('@')[2]}").geturl() if engine == "mysql" and u.username == "rivet" else url
-
-
 def objects(engine: str, url: str) -> list[tuple[str, str]] | None:
     """(kind, name) of every object the server behind `url` holds, read by the engine's own client; None when the listing was refused, with the refusal printed."""
-    p = sql(engine, _server_url(engine, url), OBJECT_LISTS[SourceEngine(engine)])
+    p = sql(engine, Client.of(engine).server_url(url), OBJECT_LISTS[SourceEngine(engine)])
     if not p.ok:
         print(f"{engine}: the object listing was refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:400]}")
         return None

@@ -46,12 +46,12 @@ sys.path.insert(0, str(ROOT))
 from dev.pytools import generated_regions  # noqa: E402
 from dev.pytools.cycle_matrix import TARGET_TABLE, variants  # noqa: E402
 from dev.pytools.engine_keys import ENGINE_TABLE, source_keys  # noqa: E402
+from dev.pytools.engines import spellings  # noqa: E402
 from dev.pytools.ledger_cells import ledger_axis, row_cells, varies_over_nothing  # noqa: E402
 from dev.pytools.workspace import product_src  # noqa: E402
 
 BEGIN = generated_regions.SCENARIO_LIVE
 
-ALIASES = {"postgresql": "postgres", "pg": "postgres", "sqlserver": "mssql", "mongodb": "mongo"}
 SCOPE_DIRS = ("tests/", ":(glob)crates/*/tests/**", "dev/")
 TEST_DIR = re.compile(r"(?:crates/[^/]+/)?tests/")
 SKIPPED = ("tests/fixtures/", "dev/research/", "dev/spikes/", "dev/stand/stand.json", "dev/stand/registry.yaml", "dev/pytools/harness_census.py")
@@ -108,7 +108,7 @@ _LEXED: dict[tuple[str, str], list[Tok]] = {}
 def engines(root: Path = ROOT) -> dict[str, str]:
     """Every spelling of an engine word to its `SourceType` key name, read from the product's `key_name` table."""
     names = set(source_keys(root))
-    return {**{n: n for n in names}, **{a: k for a, k in ALIASES.items() if k in names}}
+    return {**{n: n for n in names}, **{a: k for a, k in spellings().items() if k in names}}
 
 
 class Tok(NamedTuple):
@@ -697,7 +697,7 @@ def measure(
 
 def self_test() -> None:
     """The scanner counts lists, chains, copies, cell generators and untracked files, and skips what it must."""
-    table = {"postgres": "postgres", "mysql": "mysql", "mssql": "mssql", "oracle": "oracle", "pg": "postgres"}
+    table = engines()
     rs = 'const A: [&str; 3] = ["postgres", "mysql", "mssql"];\nfn f(e: E) -> bool { matches!(e, E::Postgres | E::Mysql | E::Oracle) }\nconst B: [&str; 2] = ["postgres", "mysql"];\nlet n = f(&["postgres", "my sql thing", "mssql", "oracle"]);\n'
     assert engine_lists(rs, "rust", table) == [1, 2, 4], engine_lists(rs, "rust", table)
     assert engine_lists('x = {"postgres": 1, "mysql": 2, "mssql": 3}\n', "py", table) == [1]
@@ -748,7 +748,7 @@ def self_test() -> None:
     cols = ["postgres", "mysql", "mssql", "oracle"]
     bodies = {name: split_fns(f"fn {name}() {{ {code} }}")[0][3] for name, code in (("one", "run(E::Postgres);"), ("both", "match e { E::Postgres => a(), E::Mysql => b() }"))}
     none = lambda test: {"id": test, "varies": "none", "cell": {"test": test}}
-    spread = {"id": "spread", "postgres": {"test": "one"}, **{c: {"na": "does not depend on the source engine"} for c in cols[1:]}}
+    spread = {"id": "spread", cols[0]: {"test": "one"}, **{c: {"na": "does not depend on the source engine"} for c in cols[1:]}}
     live = {"id": "live", **{c: {"test": "one"} for c in cols[:2]}, **{c: {"na": "no such type"} for c in cols[2:]}}
     prose, branches, _ = ledger_sites({"docs/a-matrix.yaml": {"engines": cols, "scenarios": [none("one"), none("both"), spread, live]}}, bodies, table)
     assert prose == 3, "a row of one live cell and prose na cells counts each na cell"

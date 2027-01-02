@@ -41,7 +41,6 @@ dialects:
     golden: {table: orders, pk: id, cursor: updated_at}
     scenario_table: "DROP TABLE IF EXISTS {t}; CREATE TABLE {t}(id BIGINT PRIMARY KEY, v TEXT);"
     default_schema: public
-    maintenance_database: ''
     set_knob: "\\set {} {}\n"
     raw_client: [-At, -F, "|"]
     fixtures: [users, orders, events, page_views, content_items, orders_sparse, orders_coalesce]
@@ -65,7 +64,6 @@ dialects:
     golden: {table: orders, pk: id, cursor: updated_at}
     scenario_table: "DROP TABLE IF EXISTS {t}; CREATE TABLE {t}(id BIGINT PRIMARY KEY, v TEXT);"
     default_schema: ''
-    maintenance_database: ''
     set_knob: "SET @{} = {};\n"
     raw_client: [-N, -B]
     fixtures: [users, orders, events, page_views, content_items, orders_sparse, orders_coalesce]
@@ -89,7 +87,6 @@ dialects:
     golden: {table: dbo.users, pk: id, cursor: updated_at}
     scenario_table: "IF OBJECT_ID('dbo.{t}','U') IS NOT NULL DROP TABLE dbo.{t}; CREATE TABLE dbo.{t}(id BIGINT PRIMARY KEY, v NVARCHAR(50));"
     default_schema: dbo
-    maintenance_database: master
     set_knob: ":setvar {} {}\n"
     raw_client: [-h, "-1", -W, -s, "|"]
     fixtures: [users, orders, events, page_views, content_items]
@@ -110,7 +107,6 @@ dialects:
   oracle:
     ready: [[bash, -c, "healthcheck.sh && echo \"select 'rivet-ready' from dual;\" | sqlplus -s -L rivet/rivet@localhost/FREEPDB1 | grep -q rivet-ready"]]
     default_schema: '@user@'
-    maintenance_database: ''
     position_key: "lpad(json_extract_string(__pos, '$.commit_scn'), 30, '0')"
     decimal18_4: NUMBER(18,4)
     bytes: RAW(200)
@@ -129,7 +125,6 @@ dialects:
     cdc_service: mongo-rs
     golden: {table: orders, pk: _id, cursor: null}
     default_schema: ''
-    maintenance_database: ''
     position_key: "__pos::VARCHAR"
     retention: oplog_window_s
     harm_graded: [mongo_docs_scanned, mongo_keys_scanned]

@@ -150,7 +150,7 @@ def self_test() -> int:
     engines = ["postgres", "oracle"]
     doc = {"engines": engines, "scenarios": [{"id": "a", "code": ["RIVET_A"], **{e: {"na": "x"} for e in engines}}, {"id": "other_b", **{e: {} for e in engines}}]}
     assert [c[:2] for c in sabotage_cells(doc)] == [("RIVET_A", f"a.{e}") for e in engines]
-    derived = {"engines": engines, "scenarios": [{"id": "c", "code": ["RIVET_C"], "needs": ["mode_chunked"], "postgres": {"test": "t"}}]}
+    derived = {"engines": engines, "scenarios": [{"id": "c", "code": ["RIVET_C"], "needs": ["mode_chunked"], engines[0]: {"test": "t"}}]}
     assert [c[2] for c in sabotage_cells(derived)] == [{"test": "t"}, {"na": "the engine capability seam refuses ['mode_chunked']"}], sabotage_cells(derived)
     live = yaml.safe_load((ROOT / "docs/sabotage-matrix.yaml").read_text())
     assert sabotage_cells(live), "the sabotage ledger has refusal rows"

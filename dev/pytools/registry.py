@@ -12,11 +12,15 @@ import json
 import os
 import re
 import socket
+import sys
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engines import Engine, named  # noqa: E402
 
 PATH = Path(__file__).resolve().parents[1] / "stand" / "registry.yaml"
 
@@ -162,12 +166,12 @@ def cdc_services() -> dict[str, str]:
 
 def short(engine: str) -> str:
     """The name the CDC tools take on their command line for `engine`."""
-    return {"postgres": "pg"}.get(engine, engine)
+    return Engine.of(engine).short
 
 
 def engine_named(name: str) -> str:
     """The engine a CDC tool's command line calls `name`."""
-    return {"pg": "postgres"}.get(name, name)
+    return named(name)
 
 
 def database_url(service: str) -> str:
