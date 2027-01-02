@@ -120,7 +120,7 @@ fn an_export_holds_under_writes(
     let mut sink = CountingSink::new();
     let result = source.export(
         &ExportRequest {
-            query: &load.query,
+            query: &rivet_core::facade::sql::Statement::in_test(&load.query),
             catalog_hint_query: None,
             incremental: None,
             cursor: None,

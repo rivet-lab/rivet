@@ -12,6 +12,7 @@ use crate::plan::build;
 use crate::source::Source;
 use crate::source::catalog::HoldsNull;
 use crate::source::engine_interface::EngineInterface;
+use crate::sql::Statement;
 use crate::types::{TypeMapping, parse_column_overrides};
 
 /// Whether an array of `data_type` is a type the cursor renderer reads.
@@ -45,7 +46,7 @@ pub(crate) fn unrendered_type(mapping: &TypeMapping) -> Option<String> {
 fn free_of_null(
     src: &mut dyn Source,
     engine: crate::sql::dialect::SqlEngine,
-    query: &str,
+    query: &Statement,
     cursor: &Cursor<'_>,
     seconds: u64,
 ) -> Result<Answer<(), HoldsNull>> {
@@ -137,7 +138,7 @@ pub(crate) fn admit_incremental_cursor(
     engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     export: &ExportConfig,
-    query: &str,
+    query: &Statement,
     column: &str,
 ) -> Result<()> {
     if let Admission::Unverified(warning) =
@@ -153,7 +154,7 @@ fn refuse_text_declared_temporal(
     src: &mut dyn Source,
     types: &dyn crate::types::EngineTypes,
     export: &ExportConfig,
-    query: &str,
+    query: &Statement,
     column: &str,
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
@@ -194,7 +195,7 @@ pub(crate) fn admission(
     engines: fn(SourceType) -> &'static dyn EngineInterface,
     config: &Config,
     export: &ExportConfig,
-    query: &str,
+    query: &Statement,
     column: &str,
 ) -> Result<Admission> {
     if config
@@ -379,7 +380,7 @@ mod tests {
             engines,
             config,
             &export,
-            "SELECT k FROM t",
+            &crate::sql::Statement::in_test("SELECT k FROM t"),
             column,
         )
     }
@@ -543,7 +544,7 @@ mod tests {
                 engines,
                 &config,
                 &export,
-                "SELECT k FROM t",
+                &crate::sql::Statement::in_test("SELECT k FROM t"),
                 "k",
             )
         };

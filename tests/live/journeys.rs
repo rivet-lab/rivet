@@ -20,6 +20,7 @@ use registry::{
     Cmd, ConfigEdit, Exit, Journey, Mutation, REGISTRY, Slot, SourceChange, Start, Step, Unhappy,
     filled, read,
 };
+use rivet_scenarios::around::{Change as Outside, Ends};
 
 #[allow(dead_code)]
 #[path = "../common/journey/registry.rs"]
@@ -144,6 +145,18 @@ impl Feed {
                 self.collection().append_padded(table, first..=last, 8);
             }
         }
+    }
+
+    /// Adds one row to `table`: after its last one, and in a stream's table past the keys [`CHURN`] uses.
+    fn add_one(&self, table: &str) {
+        if let Some(stream) = &self.stream {
+            let mut stream = stream.borrow_mut();
+            stream.insert(LAST + 1);
+            return stream.settle();
+        }
+        let rows = self.rows(table);
+        let next = rows.last().map_or(1, |(id, _)| id + 1);
+        self.add(table, next..=next);
     }
 
     /// Puts a table named `table` with other rows, which no delivery may hold, into another schema of the source's server; on MongoDB into another database.
@@ -300,6 +313,8 @@ struct Walker {
     tables: Vec<String>,
     /// The last key the exports' queries let through.
     upto: i64,
+    /// The last key the source held when a row was written beside the walk, until a run reads on: what was exported before, and a repair of it, end there.
+    exported_to: i64,
     /// A run has finished, so there is a state to read.
     ran: bool,
     /// The warehouse `rivet load` writes, in a walk that has one.
@@ -316,6 +331,10 @@ struct Walker {
     outlived: bool,
     /// A `repair --execute` died on this walk.
     repair_died: bool,
+    /// Something rivet wrote was taken away or damaged for good: a command may stop by a code, and what ends well must still deliver the source.
+    robbed: bool,
+    /// A command stopped over that, and no load delivered since.
+    stopped: bool,
     /// Where in the registry the walk is, for its failures.
     at: String,
 }
@@ -414,6 +433,7 @@ impl Walker {
             host,
             tables,
             upto,
+            exported_to: i64::MAX,
             ran: false,
             warehouse,
             state_url: copied.is_some().then(String::new),
@@ -422,6 +442,8 @@ impl Walker {
             broken: false,
             outlived: false,
             repair_died: false,
+            robbed: false,
+            stopped: false,
             change: Change::Loaded,
             at: String::new(),
         }
@@ -642,7 +664,7 @@ impl Walker {
     fn edit_config(&mut self, edit: ConfigEdit) {
         match edit {
             ConfigEdit::QueryFilter => {
-                self.upto = i64::MAX;
+                self.upto = LAST;
                 let query = self.feed.query(&self.tables[0], LAST);
                 self.edit_rig(|rig| rig.query(&query));
             }
@@ -1330,6 +1352,7 @@ impl Walker {
         let (file, how) = match what {
             Spot::Manifest => (out.join("manifest.json"), Damage::Truncated),
             Spot::Part => (declared_parquet_parts(&out).remove(0), Damage::Removed),
+            Spot::HalfAPart => (declared_parquet_parts(&out).remove(0), Damage::Truncated),
         };
         let whole = std::fs::read(&file).expect("the file before its damage");
         Rig::damage(&file, how);
@@ -1339,6 +1362,55 @@ impl Walker {
             std::fs::write(&file, whole).expect("restore the file");
         }
         self.fails_loudly(cmd, &ended, cmd.parsed.leaf == Leaf::Validate);
+    }
+
+    /// Makes a change no command of rivet makes.
+    fn meets(&mut self, change: Outside) {
+        self.robbed = change.ends() == Ends::DeliversOrStops;
+        match change {
+            Outside::RowWritten => {
+                let held = self.feed.rows(&self.tables[0]);
+                self.exported_to = held.last().map_or(0, |(id, _)| *id);
+                for table in &self.tables {
+                    self.feed.add_one(table);
+                }
+                self.change = Change::Made;
+            }
+            Outside::PartGone | Outside::PartCut => {
+                let export = self.exports().swap_remove(0);
+                let named = |dir: &Path| {
+                    let part = declared_parquet_parts(dir).pop()?;
+                    let name = part.strip_prefix(dir).expect("a part of it").display();
+                    Some((name.to_string(), std::fs::read(&part).expect("the part")))
+                };
+                let Some((name, whole)) = self.at_destination(&export, named) else {
+                    self.robbed = false;
+                    return;
+                };
+                let to = &export.destination;
+                let bucket = to.bucket.as_deref().expect("a bucket");
+                let prefix = to
+                    .prefix
+                    .as_deref()
+                    .expect("a prefix")
+                    .trim_end_matches('/');
+                let object = format!("{prefix}/{name}");
+                if change == Outside::PartGone {
+                    self.require(fake_gcs_delete_prefix(bucket, &object) == 1, || {
+                        format!("no one object {object}")
+                    });
+                } else {
+                    fake_gcs_put(bucket, &object, &whole[..whole.len() / 2]);
+                }
+            }
+            Outside::TableDropped => {
+                let warehouse = self.warehouse.as_ref().expect("a warehouse");
+                warehouse.drop_table(&self.target());
+            }
+            Outside::TransactionCommitted | Outside::FirstLoad => {
+                self.stop("no command of a walk meets it")
+            }
+        }
     }
 
     /// Moves the directory a generated config is in, with all that is in it; the config may not name that directory.
@@ -1384,6 +1456,7 @@ impl Walker {
     /// The rows `table` holds, and the dropped one where a continued run delivered it among `got`.
     fn due(&self, got: &[(i64, i64)], table: &str) -> Vec<(i64, i64)> {
         let mut want = self.feed.rows(table);
+        want.retain(|(id, _)| *id <= self.exported_to);
         let dropped = (DROPPED, DROPPED * 10);
         if self.outlived && got.contains(&dropped) {
             want.push(dropped);
@@ -1402,6 +1475,9 @@ impl Walker {
         let leaf = cmd.parsed.leaf;
         let repaired = leaf == Leaf::Repair && cmd.parsed.args.contains("execute");
         let writes = repaired || matches!(leaf, Leaf::Run | Leaf::Apply);
+        if matches!(leaf, Leaf::Run | Leaf::Apply) {
+            self.exported_to = i64::MAX;
+        }
         self.change = match (leaf, self.change) {
             (_, Change::Made) if writes => Change::Exported,
             _ if repaired && self.outlived => Change::Exported,
@@ -1496,13 +1572,15 @@ impl Walker {
         let leaf = cmd.parsed.leaf;
         let behind = leaf == Leaf::Load && self.change == Change::Made
             || leaf == Leaf::Compact && self.change != Change::Loaded;
-        if behind {
+        if behind && !self.robbed {
             return self.keeps_or_catches_up(cmd);
         }
         let what = format!("{} `rivet {}`", self.at, cmd.text);
         let writes = matches!(leaf, Leaf::Run | Leaf::Apply);
         self.outlived = self.outlived && (!writes || self.waits_to_be_continued());
-        let end = Rig::ends_well(&what, || match self.outlived {
+        let moved_on = self.exported_to != i64::MAX && !writes;
+        let apart = self.outlived || self.robbed || moved_on;
+        let end = Rig::ends_well(&what, || match apart {
             true => self.ungraded(cmd, None),
             false => self.run(cmd),
         });
@@ -1511,6 +1589,10 @@ impl Walker {
             let coded = said.split("Error: [").nth(1);
             let code = coded.and_then(|rest| rest.split(']').next());
             let code = code.expect("a refusal carries a code");
+            if self.robbed {
+                self.stopped = true;
+                return;
+            }
             let told_of_the_dead =
                 leaf == Leaf::Validate && code == "RIVET_VALIDATE_FAILED" && self.last_run_died();
             let allowed = told_of_the_dead || may_answer(cmd, self.config.exists(), code);
@@ -1521,12 +1603,13 @@ impl Walker {
                 return self.drops_what_a_dead_load_left(cmd);
             }
         }
-        if !delivered {
+        if !delivered || behind {
             return;
         }
+        self.stopped &= leaf != Leaf::Load;
         self.carried(cmd);
         let repairs = leaf == Leaf::Repair && cmd.parsed.args.contains("execute");
-        if writes || repairs && !self.last_run_died() {
+        if writes || repairs && !self.robbed && !self.last_run_died() {
             self.holds_what_was_asked(cmd);
             self.ran = true;
         }
@@ -1823,6 +1906,8 @@ enum Breakage {
     Moved,
     /// A table of the source table's name appears in another schema, and stays.
     Namesake,
+    /// What rivet reads or wrote is changed before it, and stays so.
+    Met(Outside),
 }
 
 /// What a command of a walk needs.
@@ -1843,6 +1928,16 @@ enum Spot {
     Manifest,
     /// One of its parts is gone.
     Part,
+    /// One of its parts is cut in half.
+    HalfAPart,
+}
+
+/// Whether the parts of a walk from `start` are files of its own.
+const fn is_local(start: Start) -> bool {
+    !matches!(
+        start,
+        Start::Warehouse | Start::InitWarehouse | Start::InitStream
+    )
 }
 
 /// Every breakage of what stands around the command `cmd` of a walk from `start`; `again` says that a run of the walk delivered before it, `writes` that it commits a part.
@@ -1851,10 +1946,7 @@ fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
         start,
         Start::Init | Start::InitWarehouse | Start::InitStream
     );
-    let local = !matches!(
-        start,
-        Start::Warehouse | Start::InitWarehouse | Start::InitStream
-    );
+    let local = is_local(start);
     let leaf = cmd.parsed.leaf;
     let mut out = Vec::new();
     if writes && local {
@@ -1875,7 +1967,7 @@ fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
         Leaf::Run | Leaf::Validate | Leaf::Reconcile | Leaf::Repair
     );
     if again && local && reads_files {
-        out.extend([Spot::Manifest, Spot::Part].map(Breakage::Damaged));
+        out.extend([Spot::Manifest, Spot::Part, Spot::HalfAPart].map(Breakage::Damaged));
     }
     if generated && leaf != Leaf::Init {
         out.push(Breakage::Moved);
@@ -1884,6 +1976,26 @@ fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
         out.push(Breakage::Namesake);
     }
     out
+}
+
+/// The changes around rivet the command `cmd` of a walk can meet; `before` are the commands the walk gave before it, and `local` says that its parts are files of the walk's own, which [`Spot`] damages. Between two commands a commit is a row written, and the first load is the walk's own.
+fn outside(cmd: &Cmd, before: &[Leaf], local: bool) -> Vec<Breakage> {
+    let leaf = cmd.parsed.leaf;
+    let ran = before.iter().any(|l| matches!(l, Leaf::Run | Leaf::Apply));
+    let reads_parts = matches!(
+        leaf,
+        Leaf::Run | Leaf::Load | Leaf::Compact | Leaf::Validate | Leaf::Reconcile | Leaf::Repair
+    );
+    let meets = |change: &Outside| match change {
+        Outside::RowWritten => true,
+        Outside::PartGone | Outside::PartCut => ran && !local && reads_parts,
+        Outside::TableDropped => {
+            before.contains(&Leaf::Load) && matches!(leaf, Leaf::Run | Leaf::Load)
+        }
+        Outside::TransactionCommitted | Outside::FirstLoad => false,
+    };
+    let met = Outside::ALL.into_iter().filter(meets);
+    met.map(Breakage::Met).collect()
 }
 
 /// The points at which `cmd` of a walk from `start` on `kind` dies; `again` says that a run of the walk delivered before it.
@@ -1979,6 +2091,9 @@ fn breakages(
         let writes = writes.iter().any(|p| points.contains(p));
         let around = around(start, cmd, again, writes);
         out.extend(around.into_iter().map(|b| (i, b)));
+        let before: Vec<Leaf> = (0..i).filter_map(command).map(|c| c.parsed.leaf).collect();
+        let met = outside(cmd, &before, is_local(start));
+        out.extend(met.into_iter().map(|b| (i, b)));
         out.extend(
             points
                 .into_iter()
@@ -2138,6 +2253,7 @@ fn walk_broken(
             let table = walker.tables[0].clone();
             walker.feed.namesake(&table);
         }
+        Breakage::Met(change) => walker.meets(change),
     }
     walker.broken = true;
     let mut changed: Vec<usize> = (0..at).collect();
@@ -2157,6 +2273,9 @@ fn walk_broken(
                 changed.push(i);
             }
         }
+    }
+    if walker.stopped {
+        return;
     }
     walker.at = format!("{broken}, at the end");
     let ends = commands(steps).rfind(|cmd| !crash_points(start, kind, cmd, false).is_empty());
@@ -2247,6 +2366,7 @@ fn walk_the_breakages(id: &str, kind: SourceType) {
                     .downcast_ref::<String>()
                     .cloned()
                     .unwrap_or_else(|| "a panic without a text".to_string());
+                eprintln!("{why}");
                 red.push(why);
                 "RED"
             }

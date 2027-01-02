@@ -1,0 +1,18 @@
+id: no-statement-spelled-outside-engine
+language: rust
+severity: error
+message: "`Statement::spelled_by_owner` outside an engine crate and the reading of the operator's own `query:`: build the statement with the SQL dialect (`rivet_core::facade::sql`) or in the engine's crate"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+ignores:
+  - "crates/rivet-core/src/sql/statement.rs"
+  - "crates/rivet-config/src/config/export.rs"
+  - "crates/rivet-source-*/**"
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+rule:
+  kind: identifier
+  regex: '^(?:r#)?spelled_by_owner$'

@@ -13,6 +13,7 @@ use crate::error::Result;
 use crate::manifest::RunManifest;
 use crate::pipeline::validate_manifest::Failure;
 use crate::sql::dialect::SqlEngine;
+use crate::sql::{Statement, value_counts_sql};
 
 /// Row count and per-column non-NULL count of one side.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -47,16 +48,6 @@ pub(crate) fn not_applicable(export: &ExportConfig, source_type: SourceType) -> 
 /// Counts asked of the source in one statement.
 const COUNTS_PER_STATEMENT: usize = 100;
 
-/// One statement answering the row count (`None`) and column non-NULL counts over the export's query as comma-joined text.
-pub(crate) fn count_sql(engine: SqlEngine, base_query: &str, cols: &[Option<&str>]) -> String {
-    let counts: Vec<String> = cols
-        .iter()
-        .map(|c| crate::sql::count_expr(engine, *c))
-        .collect();
-    let item = crate::sql::dialect::comma_joined(engine, &counts);
-    crate::sql::select_over(engine, &item, base_query, "_rivet_rb")
-}
-
 /// The `n` counts of a comma-joined answer, or the unverified stop when the source answered anything else.
 fn parse_counts(raw: Option<&str>, n: usize) -> Result<Vec<u64>> {
     raw.and_then(|s| {
@@ -75,9 +66,9 @@ fn parse_counts(raw: Option<&str>, n: usize) -> Result<Vec<u64>> {
 
 /// The source's own row and per-column non-NULL counts for `base_query`, read through `scalar`.
 pub(crate) fn source_counts(
-    scalar: &mut dyn FnMut(&str) -> Result<Option<String>>,
+    scalar: &mut dyn FnMut(&Statement) -> Result<Option<String>>,
     engine: SqlEngine,
-    base_query: &str,
+    base_query: &Statement,
     columns: &[String],
 ) -> Result<Counts> {
     let asked: Vec<Option<&str>> = std::iter::once(None)
@@ -85,7 +76,7 @@ pub(crate) fn source_counts(
         .collect();
     let mut got = Vec::with_capacity(asked.len());
     for group in asked.chunks(COUNTS_PER_STATEMENT) {
-        let raw = scalar(&count_sql(engine, base_query, group))?;
+        let raw = scalar(&value_counts_sql(engine, base_query, group))?;
         got.extend(parse_counts(raw.as_deref(), group.len())?);
     }
     let mut got = got.into_iter();
@@ -260,10 +251,11 @@ pub(crate) fn grade_export(
 mod tests {
     use crate::config::{ExportMode, FormatType, MetaColumns, RowHash, SourceType};
     use crate::pipeline::validate_source::{
-        COUNTS_PER_STATEMENT, Counts, compare, count_sql, not_applicable, parse_counts,
-        query_columns, source_counts,
+        COUNTS_PER_STATEMENT, Counts, compare, not_applicable, parse_counts, query_columns,
+        source_counts,
     };
     use crate::sql::dialect::SqlEngine;
+    use crate::sql::{Statement, value_counts_sql};
     use std::collections::BTreeMap;
 
     fn counts(rows: u64, cols: &[(&str, u64)]) -> Counts {
@@ -351,20 +343,21 @@ mod tests {
     #[test]
     fn the_counts_are_asked_in_one_statement_per_engine() {
         let cols = [None, Some("a")];
+        let base = Statement::in_test("SELECT * FROM t");
         assert_eq!(
-            count_sql(SqlEngine::Postgres, "SELECT * FROM t", &cols),
+            value_counts_sql(SqlEngine::Postgres, &base, &cols),
             "SELECT COUNT(*)::text || ',' || COUNT(\"a\")::text FROM (SELECT * FROM t) AS _rivet_rb"
         );
         assert_eq!(
-            count_sql(SqlEngine::Mysql, "SELECT * FROM t", &cols),
+            value_counts_sql(SqlEngine::Mysql, &base, &cols),
             "SELECT CONCAT_WS(',', COUNT(*), COUNT(`a`)) FROM (SELECT * FROM t) AS _rivet_rb"
         );
         assert_eq!(
-            count_sql(SqlEngine::Mssql, "SELECT * FROM t", &cols),
+            value_counts_sql(SqlEngine::Mssql, &base, &cols),
             "SELECT CAST(COUNT_BIG(*) AS varchar(max)) + ',' + CAST(COUNT_BIG(CASE WHEN [a] IS NULL THEN NULL ELSE 1 END) AS varchar(max)) FROM (SELECT * FROM t) AS _rivet_rb"
         );
         assert_eq!(
-            count_sql(SqlEngine::Oracle, "SELECT * FROM t", &cols),
+            value_counts_sql(SqlEngine::Oracle, &base, &cols),
             "SELECT TO_CHAR(COUNT(*)) || ',' || TO_CHAR(COUNT(CASE WHEN \"a\" IS NULL THEN NULL ELSE 1 END)) FROM (SELECT * FROM t) \"_rivet_rb\""
         );
     }
@@ -386,7 +379,7 @@ mod tests {
                 Ok(Some(answer.join(",")))
             },
             SqlEngine::Postgres,
-            "SELECT 1",
+            &crate::sql::Statement::in_test("SELECT 1"),
             &columns,
         )
         .unwrap();
