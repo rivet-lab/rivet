@@ -439,6 +439,10 @@ pub struct ExportConfig {
     ///
     /// Overrides take priority over autodetection and are validated at
     /// plan time — an invalid type string fails before the export runs.
+    ///
+    /// `rivet load` writes a source JSON column as text. `json` here builds the
+    /// warehouse's own type instead (BigQuery `JSON`, Snowflake `VARIANT`),
+    /// which rounds numbers it cannot hold: at your own risk.
     #[serde(default)]
     pub columns: std::collections::BTreeMap<String, String>,
 

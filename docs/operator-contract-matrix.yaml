@@ -187,6 +187,22 @@ scenarios:
     mssql: { test: a_repair_the_manifest_does_not_name_is_still_owed_mssql }
     oracle: { test: a_repair_the_manifest_does_not_name_is_still_owed_oracle }
 
+  - id: repair_recorded_as_it_ended
+    what: "`rivet metrics` holds one row per `repair --execute`, in the mode `repair`, that says how it ended: refused, killed (closed as interrupted by the next repair) and good; MongoDB has no range chunks to repair"
+    needs: [range_split]
+    postgres: { test: a_repair_is_recorded_as_it_ended_postgres }
+    mysql: { test: a_repair_is_recorded_as_it_ended_mysql }
+    mssql: { test: a_repair_is_recorded_as_it_ended_mssql }
+    oracle: { test: a_repair_is_recorded_as_it_ended_oracle }
+
+  - id: repair_failed_chunk
+    what: "`repair --execute` whose chunk failed ends with that chunk's error, alone or beside a chunk it repaired: the report names both, `reconcile` still flags the failed one, and the repair run again brings the listed parts to the source; MongoDB has no range chunks to repair"
+    needs: [range_split]
+    postgres: { test: a_repair_with_a_failed_chunk_is_a_failure_postgres }
+    mysql: { test: a_repair_with_a_failed_chunk_is_a_failure_mysql }
+    mssql: { test: a_repair_with_a_failed_chunk_is_a_failure_mssql }
+    oracle: { test: a_repair_with_a_failed_chunk_is_a_failure_oracle }
+
   - id: quality_continued
     what: "a run stopped part-way and continued with `--resume` grades `quality:` on every part, the stopped run's too: a repeated value and a NULL in them fail it (exit 3, no `_SUCCESS`), clean data passes, and CSV parts, where empty and NULL look alike, stop it; MongoDB's two columns cannot be NULL or repeat"
     code: [RIVET_RUN_QUALITY_UNVERIFIED]

@@ -18,7 +18,7 @@ use crate::pipeline::job::ledger::{
 };
 use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::job::metrics::{
-    RunMeter, record_metrics, settled_and_recorded, warn_unstored_journal,
+    OwedRow, RunMeter, record_metrics, settled_and_recorded, warn_unstored_journal,
 };
 use crate::pipeline::job::open_columns_check::capture_open_forensics;
 use crate::pipeline::job::over::close_a_delivered_run;
@@ -153,7 +153,7 @@ fn claim_and_restore<'s>(
 ) -> Result<ControlFlow<Box<RunSummary>, Claim<'s>>> {
     let claim = claim_export_run(meta.warehouses(), state, plan, tail)?;
     if let Some(restore) = &tail.run.restore {
-        let mut summary = RunSummary::new(plan);
+        let mut summary = OwedRow::none_for(plan);
         let goes_on = restore.goes_on();
         let count = should_reconcile(tail.run.allow_reconcile, plan.reconcile, goes_on);
         restore.before_run(
@@ -362,6 +362,7 @@ impl EndedRun<'_> {
     /// Advance the stored progress, grade the run (its own error first, then the gates), store the metrics, and only then print, report and notify the graded outcome.
     fn settle(
         &self,
+        owed: OwedRow,
         summary: &mut RunSummary,
         outcome: &RunOutcome<'_>,
         (reconcile_gate, result): (Result<()>, Result<()>),
@@ -388,7 +389,7 @@ impl EndedRun<'_> {
         ];
         let settled = resolve_final_result(outcome.failed, result, delivery, gates);
         keep_the_reason(summary, &settled);
-        let recorded = record_metrics(self.state, summary, self.plan);
+        let recorded = record_metrics(owed, self.state, summary, self.plan);
         let settled = settled_and_recorded(settled, recorded, summary, kind);
         commit_baselines_of_a_clean_run(self.state, summary, &settled);
         report_a_stopped_delivery_failed(summary, &settled);
@@ -440,7 +441,7 @@ pub(super) fn execute_resolved_plan(
     };
     let plan = recovered.as_ref().unwrap_or(plan);
     let meter = RunMeter::running();
-    let mut summary = RunSummary::new(plan);
+    let (owed, mut summary) = OwedRow::opened(plan);
     summary.apply_context = tail.apply_context;
     if let Err(e) = begin_claimed_run(state, plan, tail.family, &summary.run_id, &progress) {
         meter.sampler.stop();
@@ -523,7 +524,7 @@ pub(super) fn execute_resolved_plan(
         notifications: run.notifications,
     };
     let gates = (reconcile_gate, published.result);
-    let final_result = ended.settle(&mut summary, &outcome, gates);
+    let final_result = ended.settle(owed, &mut summary, &outcome, gates);
     (meta.handed_back(final_result), summary)
 }
 

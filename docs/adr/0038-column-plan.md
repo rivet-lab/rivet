@@ -47,6 +47,13 @@ CP12 says each `TextForm` renders in one place. `tests/offline/renderer_locality
 
 Twin tests (`renderer_twins` beside each local renderer) feed both renderers the same inputs. Where they disagree, the case is an `#[ignore]` test naming the engine step that unifies it: PostgreSQL interval fractions (`PT0.500000S` vs `PT0.5S`); Oracle upper-case hex, six-digit and signed-year timestamps, YEAR(9) intervals past `i32` months, and CDC number trailing zeros; SQL Server upper-case GUID; CDC `\x`-prefixed hex and chrono-`Display` timestamps.
 
+### Amendment: a source JSON column lands as text (2027-01-01)
+
+CP8 creates the native column where the target "can hold the value natively". A JSON number past 64 bits
+(BigQuery) or 38 digits (Snowflake) is a value the target's JSON type cannot hold, and no column tells in advance
+that it has none. A source JSON column is therefore text in every warehouse, and the native type is built only on
+the operator's declaration; ADR-0014 holds the rule and what happens to older tables.
+
 ### Amendment: common kinds (2026-11-20, time, uuid and interval added 2026-11-21)
 
 Types that mean the same on every engine are decided in one shared place, `CommonKind` in `src/types/kind.rs`; types only one engine (or some engines) carries stay in that engine's own table; value decoders stay per engine. These three statements do not contradict each other or the "Engine-local enums, not one shared decoder enum" rejection below, and they sit under ADR 0040 I2 (one table decides what a source type becomes, read by check and run) without moving it.

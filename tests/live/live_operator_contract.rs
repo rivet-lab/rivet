@@ -4548,6 +4548,104 @@ fn a_repair_the_manifest_does_not_name_is_still_owed(kind: SourceType) {
     );
 }
 
+/// Every `repair --execute` has its own row in `rivet metrics` that says how it ended: refused, killed (closed by the next repair), good.
+fn a_repair_is_recorded_as_it_ended(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_repair_row", 40);
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 20")
+        .export_line("chunk_checkpoint: true");
+    rig.run_ok();
+    e.exec(&format!("DELETE FROM {table} WHERE {} = 5", e.col("id")));
+    let repair = ["repair", "--execute", "--export", rig.export_name()];
+    let recorded = || {
+        let out = rig.cli(&["metrics", "--json"]);
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&out.stdout).expect("a JSON array of metrics");
+        rows.iter()
+            .map(|r| {
+                let said = |key: &str| r[key].as_str().unwrap_or_default().to_string();
+                (said("mode"), said("status"), r["total_rows"].as_i64())
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = |mode: &str, status: &str, rows| (mode.to_string(), status.to_string(), Some(rows));
+    let manifest = rig.out_dir().join("manifest.json");
+    let whole = std::fs::read(&manifest).expect("a manifest");
+    std::fs::write(&manifest, b"{not a manifest").expect("damage the manifest");
+    let refused = rig.cli(&repair);
+    std::fs::write(&manifest, whole).expect("restore the manifest");
+    assert_eq!(refused.status.code(), Some(5), "{}", text(&refused));
+    rig.killed_at(&repair, "repair_after_parts");
+    let good = rig.cli(&repair);
+    assert_eq!(good.status.code(), Some(0), "{}", text(&good));
+    assert_eq!(
+        recorded(),
+        [
+            row("repair", "success", 19),
+            row("repair", "interrupted", 19),
+            row("repair", "failed", 19),
+            row("chunked", "success", 40),
+        ]
+    );
+}
+
+/// A `repair --execute` whose chunk fails exits with that chunk's error, beside a repaired chunk and alone; the chunk stays owed until a repair delivers it.
+fn a_repair_with_a_failed_chunk_is_a_failure(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_repair_part", 40);
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 20")
+        .export_line("chunk_checkpoint: true")
+        .export_line("compression: none")
+        .export_line("max_file_size: 200B")
+        .export_line("parquet: { row_group_strategy: fixed_rows, row_group_rows: 5 }")
+        .export_line("tuning: { batch_size: 5 }");
+    rig.run_ok();
+    let id = e.col("id");
+    e.exec(&format!("DELETE FROM {table} WHERE {id} = 5 OR {id} > 21"));
+    let cli = |args: &[&str]| rig.cli(&[args, &["--export", rig.export_name()]].concat());
+    for (planned, executed) in [(2, 1), (1, 0)] {
+        let out = rig.cli_env(
+            &[
+                "repair",
+                "--execute",
+                "--format=json",
+                "--export",
+                rig.export_name(),
+            ],
+            &[("RIVET_TEST_ERROR_AT", "sink_part_write:1")],
+        );
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        let want = format!("[RIVET_CLI_TEST_FAULT_INJECTED] repair: 1 of {planned} chunks");
+        assert!(said.contains(&want), "{want} in\n{said}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("a report");
+        let count = |key: &str| report["summary"][key].as_i64();
+        assert_eq!(
+            (count("planned"), count("executed"), count("failed")),
+            (Some(planned), Some(executed), Some(1))
+        );
+        assert_eq!(cli(&["validate", "--depth", "full"]).status.code(), Some(0));
+        assert_eq!(cli(&["reconcile"]).status.code(), Some(3));
+    }
+    for args in [&["repair", "--execute"][..], &["reconcile"]] {
+        let out = cli(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}:\n{}", text(&out));
+    }
+    assert_eq!(
+        ids_of(&rig.read_declared_parts()),
+        (1..=21).filter(|id| *id != 5).collect::<Vec<_>>(),
+        "the listed parts hold every source row once"
+    );
+}
+
 /// Rows `1..=40` of `(id, v)` where a rule over `v` fails: 5 and 6 hold one value and 7 holds NULL.
 fn spoiled_table(e: SqlEngine, tag: &str) -> (String, Box<dyn std::any::Any>) {
     e.alive();
@@ -9874,6 +9972,64 @@ fn a_repair_the_manifest_does_not_name_is_still_owed_mssql() {
 fn a_repair_the_manifest_does_not_name_is_still_owed_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_repair_the_manifest_does_not_name_is_still_owed(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_repair_is_recorded_as_it_ended(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_repair_is_recorded_as_it_ended(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_repair_is_recorded_as_it_ended(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_repair_is_recorded_as_it_ended(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_with_a_failed_chunk_is_a_failure_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_repair_with_a_failed_chunk_is_a_failure(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_with_a_failed_chunk_is_a_failure_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_repair_with_a_failed_chunk_is_a_failure(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_with_a_failed_chunk_is_a_failure_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_repair_with_a_failed_chunk_is_a_failure(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_with_a_failed_chunk_is_a_failure_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_repair_with_a_failed_chunk_is_a_failure(SourceType::Oracle)
 }
 
 #[test]
