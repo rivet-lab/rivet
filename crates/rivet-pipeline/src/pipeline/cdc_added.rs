@@ -431,13 +431,13 @@ impl Known {
         mappings: &[TypeMapping],
     ) -> Result<Self> {
         let key = &at.streamed;
-        if pending.effective(state, key)?.is_none()
+        if pending.recall(state, key)?.is_none()
             && let Some(columns) = state.schemas().get_stored_schema(&at.by_name)?
         {
             pending.set(key, columns);
         }
         migrate_baseline(state, pending, key, mappings, BaselineOf::Written);
-        if let Some(columns) = pending.effective(state, key)? {
+        if let Some(columns) = pending.recall(state, key)? {
             return Ok(Self {
                 columns: Some(columns),
                 streamed: true,

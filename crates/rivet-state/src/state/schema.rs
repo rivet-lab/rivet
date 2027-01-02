@@ -81,6 +81,8 @@ impl SchemaChange {
 #[derive(Debug, Clone, Default)]
 pub struct PendingBaselines {
     held: std::collections::BTreeMap<String, Vec<SchemaColumn>>,
+    /// What [`Self::recall`] read of the state, so that it is asked for each key once.
+    read: std::collections::BTreeMap<String, Option<Vec<SchemaColumn>>>,
     /// The source and destination whose baselines these are; empty when the keys name them already.
     place: String,
 }
@@ -90,6 +92,7 @@ impl PendingBaselines {
     pub fn of(source: &str, destination: &str) -> Self {
         Self {
             held: Default::default(),
+            read: Default::default(),
             place: seeded!(
                 "schema-baseline-shared-by-name",
                 String::new(),
@@ -113,23 +116,39 @@ impl PendingBaselines {
 
     /// Store `columns` as the baseline of `key` when there is none yet.
     pub fn store_if_absent(
-        &self,
+        &mut self,
         state: &StateStore,
         key: &str,
         columns: &[SchemaColumn],
     ) -> Result<()> {
-        if self.stored(state, key)?.is_some() {
+        if self.recall(state, key)?.is_some() {
             return Ok(());
         }
-        state.schemas().store_schema(&self.stored_key(key), columns)
+        state
+            .schemas()
+            .store_schema(&self.stored_key(key), columns)?;
+        self.read.insert(key.to_string(), Some(columns.to_vec()));
+        Ok(())
     }
 
     /// The baseline a check judges against: this run's pending one, else the stored one.
     pub fn effective(&self, state: &StateStore, key: &str) -> Result<Option<Vec<SchemaColumn>>> {
         match self.held.get(key) {
             Some(cols) => Ok(Some(cols.clone())),
-            None => self.stored(state, key),
+            None => match self.read.get(key) {
+                Some(read) => Ok(read.clone()),
+                None => self.stored(state, key),
+            },
         }
+    }
+
+    /// [`Self::effective`], read from the state at most once until [`Self::commit`].
+    pub fn recall(&mut self, state: &StateStore, key: &str) -> Result<Option<Vec<SchemaColumn>>> {
+        let found = self.effective(state, key)?;
+        if !self.held.contains_key(key) {
+            self.read.insert(key.to_string(), found.clone());
+        }
+        Ok(found)
     }
 
     /// The baseline in force, `None` when there is none or it cannot be read.
@@ -144,6 +163,7 @@ impl PendingBaselines {
 
     /// Store every held baseline, a failure logged and not raised, then forget them.
     pub fn commit(&mut self, state: &StateStore) {
+        self.read.clear();
         for (key, columns) in std::mem::take(&mut self.held) {
             if let Err(e) = state
                 .schemas()
@@ -350,7 +370,7 @@ mod tests {
                 mark: None,
             },
         ];
-        let own = PendingBaselines::default();
+        let mut own = PendingBaselines::default();
         own.store_if_absent(&s, "t", &v1).unwrap();
         own.store_if_absent(&s, "t", &v2).unwrap();
         assert_eq!(s.schemas().get_stored_schema("t").unwrap(), Some(v1));
@@ -359,6 +379,39 @@ mod tests {
             change.is_some(),
             "an added column must be detected — a store-at-open must not clobber the baseline",
         );
+    }
+
+    /// The state is asked for a baseline once, what was stored at the open and what was held included, and again only after a commit.
+    #[test]
+    fn a_baseline_is_read_from_the_state_once() {
+        let s = store();
+        let of = |ty: &str| {
+            vec![SchemaColumn {
+                name: "id".into(),
+                data_type: ty.into(),
+                fill: None,
+                mark: None,
+            }]
+        };
+        let mut own = PendingBaselines::default();
+        let sent = StateStore::sent_by(|| {
+            assert_eq!(own.recall(&s, "t").unwrap(), None);
+            own.store_if_absent(&s, "t", &of("Int64")).unwrap();
+            own.store_if_absent(&s, "t", &of("Utf8")).unwrap();
+            assert_eq!(own.recall(&s, "t").unwrap(), Some(of("Int64")));
+            assert_eq!(own.in_force(&s, "t"), Some(of("Int64")));
+            own.set("t", of("Utf8"));
+            assert_eq!(own.recall(&s, "t").unwrap(), Some(of("Utf8")));
+        });
+        let asked = |sent: &[String]| sent.iter().filter(|q| q.starts_with("SELECT")).count();
+        assert_eq!(
+            asked(&sent),
+            2,
+            "its own place, then the name alone: {sent:?}"
+        );
+        own.commit(&s);
+        s.schemas().store_schema("t", &of("Binary")).unwrap();
+        assert_eq!(own.recall(&s, "t").unwrap(), Some(of("Binary")));
     }
 
     /// Two configs with an export of one name hold a baseline each; one stored under the name alone is where both start.
