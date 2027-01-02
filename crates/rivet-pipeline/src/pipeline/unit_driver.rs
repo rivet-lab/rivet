@@ -108,9 +108,9 @@ pub(super) fn drive_unit(
     );
 
     if seeded!("cursor-stored-before-the-part-is-written", true, false)
-        && let (Some(v), Some(st)) = (&sink.cursor.last, state)
+        && let (Some(v), Some(st)) = (sink.effective_cursor(), state)
     {
-        st.cursors().update_with_column(&plan.progress_key(), v)?;
+        st.cursors().update_with_column(&plan.progress_key(), &v)?;
     }
     let (parts, wrote) = commit::write_sink_parts(
         dest.as_ref(),
@@ -132,7 +132,7 @@ pub(super) fn drive_unit(
     )?;
 
     Ok(Some(SealedUnit {
-        last_cursor_value: sink.cursor.last,
+        last_cursor_value: sink.effective_cursor(),
     }))
 }
 
@@ -319,7 +319,7 @@ pub(super) fn read_chunk(
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::wrapped(&query, &plan.base_query, &tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref());
+            .with_catalog_hint_query(plan.catalog_query.as_ref());
     let sink = read_into_sink(src, plan, &request, Feed::Chunk(ticks))?;
     Ok(ReadChunk { sink, chunk })
 }
@@ -477,7 +477,7 @@ pub(crate) fn read_page(
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::unwrapped(&plan.base_query, &tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref())
+            .with_catalog_hint_query(plan.catalog_query.as_ref())
             .with_incremental(Some(spec.key_plan))
             .with_cursor(cursor_state.as_ref())
             .with_upper_bound(spec.upper)

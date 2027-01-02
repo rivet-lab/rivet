@@ -75,7 +75,6 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-delivery/src/format/parquet.rs::row_group_rows_some_succeeds": "must not error",
     "crates/rivet-delivery/src/format/parquet.rs::write_batch_and_finish_returns_ok": "must not error",
     "src/init/mod.rs::validate_accepts_neither_or_one_bucket": "must not error",
-    "src/load_tests/orchestrate.rs::record_is_a_noop_without_a_state_store": "unchecked",
     "crates/rivet-pipeline/src/pipeline/cdc/sink.rs::poison_on_an_uncaptured_table_is_dropped_never_bails_the_run": "must not error",
     "crates/rivet-pipeline/src/pipeline/chunked/math.rs::generate_chunks_does_not_panic_on_extreme_boundaries": "totality",
     "crates/rivet-pipeline/src/pipeline/commit.rs::transit_check_passes_on_match_and_when_store_is_silent": "must not error",

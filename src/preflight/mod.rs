@@ -498,14 +498,14 @@ fn write_unbuilt_diagnostic(
     Ok(())
 }
 
-/// A type report that could not be built is a counted warning with its JSON diagnostic; the stream-table refusal is the check's own stop.
+/// A type report that could not be built is a counted warning with its JSON diagnostic; what the run of a stream refuses too is the check's own stop.
 fn warn_unbuilt_report(
     err: anyhow::Error,
     name: &str,
     by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
     failed: &mut usize,
 ) -> Result<()> {
-    if stream_table_refused(&err) {
+    if stream_refused(&err) {
         return Err(err);
     }
     log::warn!("type report for '{name}' failed: {err:#}");
@@ -513,9 +513,16 @@ fn warn_unbuilt_report(
     write_unbuilt_diagnostic(&mut rivet_core::facade::console::stdout(), by_export, name)
 }
 
-/// Whether a type report's failure is the catalog verdict that the change stream cannot capture the table, which check stops on as the run does; every other failure stays a warning.
-fn stream_table_refused(err: &anyhow::Error) -> bool {
-    crate::error::code_of(err) == Some(crate::error::codes::SOURCE_CDC_TABLE_UNSUPPORTED)
+/// Whether a type report failed on what the run of a stream refuses too, a table it cannot capture or a checkpoint it cannot read; every other failure stays a warning.
+fn stream_refused(err: &anyhow::Error) -> bool {
+    use crate::error::codes;
+    [
+        codes::SOURCE_CDC_TABLE_UNSUPPORTED,
+        codes::SOURCE_CDC_CHECKPOINT_NOT_STORED,
+        codes::SOURCE_CDC_CHECKPOINT_INVALID,
+    ]
+    .map(Some)
+    .contains(&crate::error::registered_code(err))
 }
 
 /// `--strict` fails when any export's type report could not be built.
@@ -593,20 +600,26 @@ fn print_diagnostic(diag: &ExportDiagnostic) {
 #[cfg(test)]
 mod tests {
 
-    /// Only the stream-table refusal stops check; any other type-report failure, coded usage included, warns and is counted.
+    /// Only what the run of a stream refuses too stops check; any other type-report failure, coded usage included, warns and is counted.
     #[test]
-    fn a_type_report_failure_stops_check_only_for_the_stream_table_refusal() {
+    fn a_type_report_failure_stops_check_only_for_what_a_stream_refuses() {
         use crate::error::{coded, codes};
         let by_export = std::collections::HashMap::new();
         let mut failed = 0usize;
         let mut settle = |e: anyhow::Error| {
             crate::preflight::warn_unbuilt_report(e, "x", &by_export, &mut failed)
         };
-        let stopped = settle(coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no")).unwrap_err();
-        assert_eq!(
-            crate::error::code_of(&stopped),
-            Some(codes::SOURCE_CDC_TABLE_UNSUPPORTED)
-        );
+        for refused in [
+            codes::SOURCE_CDC_TABLE_UNSUPPORTED,
+            codes::SOURCE_CDC_CHECKPOINT_NOT_STORED,
+            codes::SOURCE_CDC_CHECKPOINT_INVALID,
+        ] {
+            let stopped = settle(coded(refused, "no")).unwrap_err();
+            assert_eq!(crate::error::code_of(&stopped), Some(refused));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let unreadable = crate::source::cdc::Position::load(dir.path()).unwrap_err();
+        assert!(settle(unreadable).is_err(), "a directory in its place");
         for other in [
             codes::SOURCE_COLUMNS_UNREADABLE,
             crate::error::ConnectFailed::source_code(),
@@ -1148,6 +1161,7 @@ mod tests {
                 "",
                 &[crate::state::LoadSpecColumn {
                     finer_than_microsecond: false,
+                    in_read_key: false,
                     name: "id".into(),
                     source_type: "bigint".into(),
                     rivet_type: crate::types::RivetType::Int64,

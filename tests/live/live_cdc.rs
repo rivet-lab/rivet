@@ -3,6 +3,7 @@
 use crate::common::MysqlCdcTable as Table;
 use crate::common::need::*;
 use crate::common::*;
+use crate::live_cdc_axis::delivered;
 use crate::live_cdc_batch_values::ungraded;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
@@ -1178,6 +1179,57 @@ fn cdc_initial_snapshot_leg_drops_batch_meta_columns_for_load_parity() {
         "the CDC stream's data columns must equal the snapshot's — else the shared \
          __changes append mismatches"
     );
+}
+
+/// A captured text that a SQL_ASCII database stored with bytes that are not UTF-8 stops the stream of either output plugin by code and by its column; the value corrected at the source alone does not lift it, because the log keeps the old one, and the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_captured_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined() {
+    let (_postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
+    for plugin in ["pgoutput", "test_decoding"] {
+        let slot = unique_name("rivet_badtext_slot");
+        let db = SqlEngine::encoded_database("SQL_ASCII");
+        let guard = Slot::on(&db.url(), slot.clone());
+        let mut c = postgres::Client::connect(&db.url(), postgres::NoTls).expect("connect");
+        if plugin == "test_decoding" {
+            text_slot(&mut c, &slot);
+        }
+        let mut rig = Rig::pg_cdc("t", &slot)
+            .source_url(&db.url())
+            .cdc("initial: snapshot");
+        rig.run_ok();
+        db.exec("UPDATE t SET note = 'b' WHERE id = 1");
+        db.exec(r"UPDATE t SET note = E'\x81', c = E'\x81' WHERE id = 2");
+        db.exec("UPDATE t SET note = 'x', c = 'x' WHERE id = 2");
+        let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        let said = rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                Remedy::wrong(
+                    "corrects the value and runs again",
+                    Then::Refuses(same),
+                    |_| {},
+                ),
+                Remedy::new("drop the stream's slot", Then::DeliversTheSource, |r| {
+                    db.exec(&format!("SELECT pg_drop_replication_slot('{slot}')"));
+                    apply_rebaseline_remedy(r, true);
+                }),
+            ],
+        );
+        assert!(
+            said.contains("column(s) [note, c] hold a text that is not valid UTF-8"),
+            "{plugin}: {said}"
+        );
+        let rows: i64 = c.query_one("SELECT count(*) FROM t", &[]).unwrap().get(0);
+        assert_eq!(
+            manifest_rows(&rig.out_dir().join("snapshot")),
+            rows,
+            "{plugin}: the re-baselined rows"
+        );
+        drop((c, guard));
+    }
 }
 
 #[test]
@@ -4843,6 +4895,55 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
     );
 }
 
+/// A stream whose destination names `{date}` goes on after its baseline, and what the state keeps of it is under the destination as written, so the next day finds it. Fix cell of #2207.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_with_a_dated_destination_goes_on_from_what_the_state_kept_of_it() {
+    let records = [
+        ("cdc_slot_position", "destination"),
+        ("export_schema", "export_name"),
+    ];
+    a_dated_stream_goes_on(|_| None, &records);
+}
+
+/// The same stream whose first run was of the previous release, which kept its position under the day. Fix cell of #2207.
+#[test]
+#[ignore = "live: requires docker compose stand and RIVET_PREV_RELEASE_BIN"]
+fn a_dated_stream_of_the_previous_release_goes_on_after_the_upgrade() {
+    a_dated_stream_goes_on(
+        Rig::as_previous_release,
+        &[("cdc_slot_position", "destination")],
+    );
+}
+
+/// A PostgreSQL stream with a baseline under `{date}` delivers each change of three runs, the first one of the release `first` resolves, and the `records` (table, column) of the state name no day.
+fn a_dated_stream_goes_on(first: fn(&Rig) -> Option<Rig>, records: &[(&str, &str)]) {
+    let kind = SourceType::Postgres;
+    needs_stream::<()>(kind);
+    let out = tempfile::tempdir().unwrap();
+    let dated = out.path().join("{date}");
+    let mut scn = CdcScenario::seeded(kind, "cdc_dated", 1, &|rig, _| {
+        rig.cdc_line("initial: snapshot").dest_path(dated.clone())
+    });
+    first(&scn.rig).as_ref().unwrap_or(&scn.rig).run_ok();
+    for id in 2..=3 {
+        scn.insert(id);
+        scn.rig.run_ok();
+    }
+    let today = out
+        .path()
+        .join(chrono::Utc::now().format("%Y-%m-%d").to_string());
+    assert_eq!(delivered(kind, &today.join("snapshot")), [1]);
+    assert_eq!(delivered(kind, &today), [2, 3], "each change once");
+    let state = scn.rig.state_db(&[]);
+    for (table, column) in records {
+        let day = format!("%{}%", today.display());
+        let sql = format!("SELECT {column} FROM {table} WHERE {column} LIKE ?1");
+        let of_the_day = state.rows(&sql, &[&day]);
+        assert!(of_the_day.is_empty(), "{table} keeps a record of one day");
+    }
+}
+
 /// The binlog-compression guard, live.
 #[test]
 #[ignore = "live+exclusive: flips a :3306 GLOBAL every new session inherits — set RIVET_TEST_EXCLUSIVE=1"]
@@ -6532,6 +6633,42 @@ fn a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory() {
          `status: success, rows: 0`, with ids 1 and 2 gone from both the stream and \
          the destination"
     );
+}
+
+/// A stream with a relative destination, upgraded from the pinned release before 0.32 and started in the same other directory, is refused until its files are moved beside the config; then every change is in one place. Fix cell of #2207.
+#[test]
+#[ignore = "live: requires docker compose stand and RIVET_MIGRATION_CARRIER_BIN"]
+fn a_relative_destination_of_a_stream_moved_by_the_upgrade_is_refused_until_the_files_follow() {
+    let kind = SourceType::Mysql;
+    needs_stream::<()>(kind);
+    let mut scn = CdcScenario::seeded(kind, "cdc_reldest", 0, &|rig, _| {
+        let rig = rig
+            .export_named(&unique_name("stream"))
+            .unwritable_dest_path("./out".into());
+        let beside = rig.config_path().parent().unwrap().join("elsewhere");
+        std::fs::create_dir(&beside).unwrap();
+        rig.in_dir(&beside)
+    });
+    let beside = scn.rig.config_path().parent().unwrap().join("out");
+    let under_cwd = beside.with_file_name("elsewhere").join("out");
+    let Some(old) = scn.rig.as_migration_carrier() else {
+        return;
+    };
+    let ids = |dir: &std::path::Path| delivered(kind, dir);
+    old.run_ok();
+    scn.insert(1);
+    old.run_ok();
+    assert_eq!(ids(&under_cwd), [1], "fixture: the old release wrote here");
+    scn.insert(2);
+    for command in ["run", "run", "validate"] {
+        let out = scn.rig.cli(&[command]);
+        assert_refused(&out, Refused::by_code("RIVET_DEST_RELATIVE_PATH_MOVED", 5));
+        assert!(!beside.exists(), "{command} wrote beside the config");
+    }
+    std::fs::rename(&under_cwd, &beside).unwrap();
+    scn.rig.run_ok();
+    assert_eq!(ids(&beside), [1, 2]);
+    assert!(!under_cwd.exists(), "nothing lands there again");
 }
 
 /// The re-anchor warning must name the place rivet actually looked.

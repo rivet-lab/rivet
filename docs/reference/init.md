@@ -258,7 +258,7 @@ the cycle — a top-level `load:` block (`target: bigquery`, `pk: auto`,
 `cluster_by: auto`, `cleanup_source: true`), a per-table `partition:` guess (the
 creation stamp — `created_at` / `CreatedDate` … — at `granularity: day`, never a
 mutation stamp, which would move a row between partitions on every update, and
-never a column the load does not partition by, such as a SQL Server `datetime2`
+never a column the load does not partition by, such as an Oracle `TIMESTAMP(9)`
 with digits below a microsecond: a comment then says which declaration allows it) and,
 for a mode that carries deltas (`incremental`, `cdc`), `layout: base_buffer` so
 `rivet compact` has a base to merge into (BigQuery; Snowflake takes it by default and the block writes no line). Every value is a guess from the catalog:

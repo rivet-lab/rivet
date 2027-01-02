@@ -16,6 +16,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+use crate::answer::Answer;
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
 use crate::scalar::to_f64;
@@ -27,6 +28,7 @@ mod folded_name;
 mod harmless_ddl;
 mod proxy;
 mod retyped;
+mod seek_bind;
 pub(crate) mod server_stats;
 mod statement;
 #[cfg(test)]
@@ -36,15 +38,17 @@ mod wire;
 
 use std::sync::Arc;
 
-use arrow::datatypes::Schema;
+use arrow::datatypes::{DataType, Schema};
+use arrow::record_batch::RecordBatch;
 use mysql::prelude::*;
 use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, HoldsNull, column_named, nullability};
 use crate::source::cdc::ReadableColumns;
+use crate::source::keyset_key::{UuidKey, uuid_keys};
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
@@ -194,7 +198,7 @@ impl MysqlSource {
         Ok(told)
     }
 
-    /// Run `read`, given the statement limit in seconds, on a connection under the lock limit, or as the pool hands it out when there are none.
+    /// Run `read`, given the statement limit in seconds, on a connection under the limits, or as the pool hands it out when there are none.
     fn within_limits<T>(
         &self,
         read: impl FnOnce(&mut mysql::PooledConn, u64) -> Result<T>,
@@ -204,8 +208,7 @@ impl MysqlSource {
             if limits == crate::tuning::StatementLimits::default() {
                 return read(conn, 0);
             }
-            let lock = self.session.limits_within(0);
-            let mut guard = MysqlSessionGuard::apply(conn, &self.session, lock)?;
+            let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits.for_questions())?;
             read(guard.conn(), limits.statement_timeout_s)
                 .map_err(|e| timed_out(e, limits.statement_timeout_s))
         })
@@ -217,10 +220,10 @@ impl MysqlSource {
         let row: Option<mysql::Row> = self.ask(|conn| {
             let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits)?;
             guard.conn().query_first(sql).map_err(|e| {
-                timed_out(
+                crate::StatementDurationTimeout::of_a_question(timed_out(
                     anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
                     statement_timeout_s,
-                )
+                ))
             })
         })?;
         match row {
@@ -244,6 +247,40 @@ impl MysqlSource {
 
 /// The largest packet the driver takes or sends, the protocol's own maximum, given so it does not ask the server.
 const CLIENT_MAX_ALLOWED_PACKET: usize = 1024 * 1024 * 1024;
+
+/// How the server compares the text of the uuid columns `request` seeks by.
+fn uuid_keys_on(
+    conn: &mut mysql::PooledConn,
+    request: &crate::ExportRequest<'_>,
+) -> Result<Vec<UuidKey>> {
+    let limit = request.tuning.statement_timeout_s;
+    uuid_keys(SqlEngine::Mysql, request, |sql| {
+        let answer = conn.query_first(sql);
+        answer.map_err(|e| {
+            timed_out(
+                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
+                limit,
+            )
+        })
+    })
+}
+
+/// `rows` as one batch; uuid text in one of `keys` that the server does not sort as the uuid is refused.
+fn batch_sorted_by(
+    keys: &[UuidKey],
+    (schema, arrow_types): (&Arc<Schema>, &[DataType]),
+    rows: &[mysql::Row],
+    max_value_bytes: Option<usize>,
+) -> Result<RecordBatch> {
+    for (key, at) in keys.iter().filter_map(|k| Some((k, k.place(schema)?))) {
+        for row in rows {
+            if let Some(mysql::Value::Bytes(text)) = row.as_ref(at) {
+                key.refuse_unsorted(text)?;
+            }
+        }
+    }
+    rows_to_record_batch_typed(schema, arrow_types, rows, max_value_bytes)
+}
 
 /// Options under which the driver's handshake reads no `@@` variable (`@@socket`, `@@max_allowed_packet`).
 fn session_opts(builder: OptsBuilder) -> OptsBuilder {
@@ -414,6 +451,20 @@ fn single_int_key(
     })
 }
 
+/// Whether the table bound to the last `?` of the schema `in` is a MERGE table: each of the tables it reads holds its keys alone. MySQL 5.7 opens every table of the server for a name that is not a constant of the question.
+macro_rules! key_of_each_part {
+    ($in:literal, $name:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM information_schema.TABLES m WHERE m.TABLE_SCHEMA = ",
+            $in,
+            " AND m.TABLE_NAME = ",
+            $name,
+            " AND m.ENGINE = 'MRG_MYISAM')"
+        )
+    };
+}
+pub(crate) use key_of_each_part;
+
 /// Probe `information_schema` for stats chunked-mode planning needs.
 fn introspect_mysql_on(
     conn: &mut mysql::PooledConn,
@@ -452,7 +503,8 @@ fn introspect_mysql_on(
 
     let keyset_rows: Vec<(String, String, String)> = conn
         .exec(
-            "SELECT s.COLUMN_NAME, s.INDEX_NAME, c.IS_NULLABLE \
+            concat!(
+                "SELECT s.COLUMN_NAME, s.INDEX_NAME, c.IS_NULLABLE \
          FROM information_schema.STATISTICS s \
          JOIN information_schema.COLUMNS c \
            ON c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME \
@@ -462,8 +514,11 @@ fn introspect_mysql_on(
            AND NOT EXISTS ( \
              SELECT 1 FROM information_schema.STATISTICS s2 \
              WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA AND s2.TABLE_NAME = s.TABLE_NAME \
-               AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2)",
-            (&schema, &table),
+               AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2) \
+           AND NOT ",
+                key_of_each_part!("?", "?")
+            ),
+            (&schema, &table, &schema, &table),
         )
         .my()?;
     let keyset_keys = crate::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
@@ -522,7 +577,7 @@ fn mysql_keyset_columns(rows: Vec<(String, String, String)>) -> Vec<(String, boo
 
 fn build_mysql_ssl_opts(cfg: &TlsConfig) -> SslOpts {
     let mut ssl = SslOpts::default();
-    if let Some(path) = &cfg.ca_file {
+    if let Some(path) = cfg.ca_file.as_ref().filter(|_| cfg.checks_certificate()) {
         ssl = ssl.with_root_cert_path(Some(std::path::PathBuf::from(path)));
     }
     match cfg.mode {
@@ -828,7 +883,13 @@ mod current_database_tests {
         for (offset, reads) in [("0", true), ("7200", false)] {
             let url = fake_server::answering("TIMESTAMPDIFF", Some(offset));
             let mut source = crate::mysql::MysqlSource::connect(&url).expect("connect");
-            assert_eq!(source.query_scalar("SELECT 1").is_ok(), reads, "{offset}");
+            assert_eq!(
+                source
+                    .query_scalar(&crate::sql::Statement::in_test("SELECT 1"))
+                    .is_ok(),
+                reads,
+                "{offset}"
+            );
         }
     }
 
@@ -896,6 +957,7 @@ mod session_set_tests {
         let asked = crate::tuning::StatementLimits {
             statement_timeout_s,
             lock_timeout_s,
+            ..Default::default()
         };
         SessionLimits::of(asked, SERVER)
     }
@@ -1006,16 +1068,15 @@ fn mysql_run_export(
         )
     };
 
+    let uuid_keys = uuid_keys_on(conn, request)?;
     let statement = conn.prep(sql).map_err(wrap_timeout)?;
     request.tell(
         &|declared| mappings_of(&statement.columns(), declared),
         Some(crate::source::Finer::default()),
     )?;
-    let mut result = match cursor_param {
-        Some(val) => conn.exec_iter(&statement, (val,)),
-        None => conn.exec_iter(&statement, ()),
-    }
-    .map_err(wrap_timeout)?;
+    let (of, markers) = (statement.columns(), statement.num_params());
+    let binds = seek_bind::seek_binds(&of, markers, request.incremental, cursor_param);
+    let mut result = conn.exec_iter(&statement, binds).map_err(wrap_timeout)?;
     let columns = result.columns().as_ref().to_vec();
 
     let (schema, arrow_types) = mysql_schema_and_arrow_types(&columns, column_overrides)?;
@@ -1040,15 +1101,14 @@ fn mysql_run_export(
     })?;
     let mut held = Held::default();
     let mut total_rows: usize = 0;
-    let max_value_bytes = tuning.max_value_bytes();
+    let (max_value_bytes, described) = (tuning.max_value_bytes(), (&schema, &arrow_types[..]));
 
     for row_result in row_set {
         let row = row_result.map_err(wrap_timeout)?;
         let bytes = arrow_convert::row_bytes(&row);
         if held.takes(row, bytes, ctl.target()) {
             total_rows += held.rows().len();
-            let batch =
-                rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+            let batch = batch_sorted_by(&uuid_keys, described, held.rows(), max_value_bytes)?;
             for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
                 sink.note_nulled(&column, n);
             }
@@ -1085,8 +1145,7 @@ fn mysql_run_export(
 
     if !held.rows().is_empty() {
         total_rows += held.rows().len();
-        let batch =
-            rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+        let batch = batch_sorted_by(&uuid_keys, described, held.rows(), max_value_bytes)?;
         for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
             sink.note_nulled(&column, n);
         }
@@ -1097,10 +1156,17 @@ fn mysql_run_export(
     Ok(total_rows)
 }
 
+/// Whether the description `columns` of a statement says its column `name` may hold NULL; `None` when it has none of that name.
+fn described_nullable(columns: &[mysql::Column], name: &str) -> Option<bool> {
+    let column = column_named(columns, |c| c.name_str(), name)?;
+    let not_null = mysql::consts::ColumnFlags::NOT_NULL_FLAG;
+    Some(!column.flags().contains(not_null))
+}
+
 impl Catalog for MysqlSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         let columns = self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?;
@@ -1111,7 +1177,7 @@ impl Catalog for MysqlSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.within_limits(|conn, seconds| {
@@ -1123,16 +1189,26 @@ impl Catalog for MysqlSource {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
         let cols: Vec<String> = self.ask(|conn| {
-            let limits = self.session.limits_within(0);
+            let limits = self.session.limits().for_questions();
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
             let verbatim = guard.conn().no_backslash_escape();
             let written = |name: Option<&str>| mysql::Value::from(name).as_sql(verbatim);
             let sql = format!(
-                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-                 WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE({}, DATABASE()) \
-                 AND TABLE_NAME = {} ORDER BY ORDINAL_POSITION",
-                written(schema),
-                written(Some(name))
+                concat!(
+                    "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+                     WHERE CONSTRAINT_NAME = 'PRIMARY' \
+                     AND TABLE_SCHEMA = COALESCE({schema}, DATABASE()) \
+                     AND TABLE_NAME = {name} AND NOT ",
+                    key_of_each_part!("COALESCE({schema}, DATABASE())", "{name}"),
+                    " ORDER BY ORDINAL_POSITION"
+                ),
+                schema = written(schema),
+                name = written(Some(name))
+            );
+            let sql = seeded!(
+                "unheld-key-told-as-a-key",
+                sql.replace("MRG_MYISAM", "-"),
+                sql
             );
             guard.conn().query(sql).my()
         })?;
@@ -1146,28 +1222,32 @@ impl Catalog for MysqlSource {
             .map(|mut readable| readable.remove(table.as_written()))
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         let columns = match self.described.take(query) {
             Some(columns) => columns,
             None => self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?,
         };
-        Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
-            !c.flags()
-                .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
-        }))
+        Ok(nullability(described_nullable(&columns, column)))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        _query: &str,
+        _query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         Ok(())
@@ -1314,13 +1394,13 @@ impl crate::Source for MysqlSource {
         Ok(())
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.scalar_within(sql, 0)
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
+        self.scalar_within(sql, self.session.limits().question_timeout_s)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.scalar_within(sql, statement_timeout_s)
@@ -1357,7 +1437,7 @@ impl crate::Source for MysqlSource {
     fn server_context(&mut self) -> Option<String> {
         let rows: Vec<(String, String)> = self
             .ask(|conn| {
-                let limits = self.session.limits_within(0);
+                let limits = self.session.limits().for_questions();
                 let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
                 guard.conn().query(
                 "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version', 'max_execution_time', \
@@ -1392,6 +1472,64 @@ fn read_no_rows(total_rows: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A batch whose uuid cursor the server sorts apart from the uuid is refused; the other rows are built.
+    #[test]
+    fn a_uuid_cursor_in_upper_case_stops_a_case_sensitive_read() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "k".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let declared = [("k".to_string(), crate::types::RivetType::Uuid)].into();
+        let asked = crate::sql::Statement::in_test("q");
+        let request = crate::source::ExportRequest {
+            incremental: Some(&plan),
+            ..crate::source::ExportRequest::unwrapped(&asked, &tuning, &declared)
+        };
+        let no = |_: &str| Ok(Some("no".to_string()));
+        let keys = crate::source::keyset_key::uuid_keys(
+            crate::sql::dialect::SqlEngine::Mysql,
+            &request,
+            no,
+        );
+        let types = [DataType::FixedSizeBinary(16)];
+        let schema =
+            std::sync::Arc::new(Schema::new(vec![Field::new("k", types[0].clone(), true)]));
+        let read = |text: &str| {
+            let column = mysql::Column::new(mysql::consts::ColumnType::MYSQL_TYPE_VAR_STRING)
+                .with_name(b"k");
+            let value = mysql::Value::Bytes(text.as_bytes().to_vec());
+            let rows = [mysql_common::row::new_row(
+                vec![value],
+                std::sync::Arc::from([column]),
+            )];
+            crate::mysql::batch_sorted_by(keys.as_ref().unwrap(), (&schema, &types), &rows, None)
+        };
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(read(id).unwrap().num_rows(), 1);
+        let err = read(&id.to_uppercase()).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
+    /// A column is nullable when the description lacks its NOT NULL flag, and unknown when it lacks the column.
+    #[test]
+    fn a_described_column_is_nullable_without_the_not_null_flag() {
+        use mysql::consts::{ColumnFlags, ColumnType};
+        let column = |name: &str, flags| {
+            let made = mysql::Column::new(ColumnType::MYSQL_TYPE_LONG);
+            made.with_name(name.as_bytes()).with_flags(flags)
+        };
+        let columns = [
+            column("a", ColumnFlags::NOT_NULL_FLAG),
+            column("b", ColumnFlags::empty()),
+        ];
+        let said = ["a", "b", "c"].map(|name| crate::mysql::described_nullable(&columns, name));
+        assert_eq!(said, [Some(false), Some(true), None]);
+    }
+
     /// A read takes the lock limit of the export and the statement limit it names itself.
     #[test]
     fn a_read_keeps_the_exports_lock_limit_under_its_own_statement_limit() {
@@ -1399,6 +1537,7 @@ mod tests {
         let told = StatementLimits {
             statement_timeout_s: 7,
             lock_timeout_s: 3,
+            ..Default::default()
         };
         let plan = crate::mysql::SessionPlan {
             limits: std::sync::Mutex::new(told),
@@ -1553,6 +1692,7 @@ mod tests {
             let asked = crate::tuning::StatementLimits {
                 statement_timeout_s,
                 lock_timeout_s: 0,
+                ..Default::default()
             };
             crate::mysql::SessionLimits::of(asked, crate::mysql::SessionLimits::default())
                 .max_exec_ms
@@ -1605,6 +1745,14 @@ mod tests {
                 ..mode(TlsMode::VerifyFull)
             }),
             (false, false, Some("/etc/ca.pem".to_string()))
+        );
+        assert_eq!(
+            opts(TlsConfig {
+                ca_file: Some("/etc/ca.pem".into()),
+                ..mode(TlsMode::Require)
+            }),
+            (true, true, None),
+            "a file nothing is checked against is not read"
         );
         assert_eq!(
             opts(TlsConfig {

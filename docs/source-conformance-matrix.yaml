@@ -59,7 +59,7 @@ scenarios:
     mongo: { test: source_query_scalar_within_mongo }
 
   - id: source_limit_statements
-    what: "limit_statements makes the read of a locked table's columns stop at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: accepted and without effect, their column reads wait for no lock)"
+    what: "limit_statements makes a slow query_scalar stop at the statement limit and the read of a locked table's columns at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: the lock limit is without effect, their column reads wait for no lock)"
     postgres: { test: source_limit_statements_postgres }
     mysql: { test: source_limit_statements_mysql }
     mssql: { test: source_limit_statements_mssql }
@@ -155,7 +155,7 @@ scenarios:
     mongo: { test: source_readable_columns_mongo }
 
   - id: source_column_nullable
-    what: "the catalog's column_nullable answers the server's NOT NULL flag of a described column, and unknown for a column the query lacks (MongoDB: always unknown)"
+    what: "the catalog's column_nullable proves a NOT NULL column of a table, refutes a nullable one, and does not know a column the query lacks (MongoDB: always unknown)"
     postgres: { test: source_column_nullable_postgres }
     mysql: { test: source_column_nullable_mysql }
     mssql: { test: source_column_nullable_mssql }

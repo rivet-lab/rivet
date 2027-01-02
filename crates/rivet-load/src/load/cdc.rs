@@ -188,7 +188,7 @@ pub fn replace_compact_sql(
 ) -> String {
     let winners = winners_sql(warehouse, changes_fqtn, pk, order, "");
     let base = warehouse.quote_fqtn(base_fqtn);
-    let target = base_fqtn.rsplit('.').next().unwrap_or(base_fqtn);
+    let target = base.rsplit('.').next().unwrap_or(&base);
     let on = key_equality(warehouse, target, "__rivet_s", pk);
     let q = |c: &str| warehouse.quote_ident(c);
     let flag = |rendered: String| deleted_flag.then_some(rendered);

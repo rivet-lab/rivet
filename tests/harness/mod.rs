@@ -2005,7 +2005,6 @@ fn family_src(engine: Engine, data_type: &str) -> String {
     let t = data_type.to_ascii_lowercase();
     let fam = match engine {
         Engine::Postgres => match t.as_str() {
-            "jsonb" | "json" => "json",
             "timestamp with time zone" => "ts_tz",
             "timestamp without time zone" => "ts_notz",
             "date" => "date",
@@ -2013,20 +2012,19 @@ fn family_src(engine: Engine, data_type: &str) -> String {
             "double precision" | "real" => "float",
             "smallint" | "integer" | "bigint" => "int",
             "boolean" => "bool",
-            "text" | "character varying" | "character" => "text",
+            "text" | "character varying" | "character" | "json" | "jsonb" => "text",
             "bytea" => "bytes",
             "uuid" => "uuid",
             _ => return t,
         },
         Engine::Mysql => match t.as_str() {
-            "json" => "json",
             "datetime" => "ts_notz",
             "timestamp" => "ts_tz",
             "date" => "date",
             "decimal" => "decimal",
             "double" | "float" => "float",
             "tinyint" | "smallint" | "mediumint" | "int" | "bigint" => "int",
-            "varchar" | "char" | "text" | "tinytext" | "mediumtext" | "longtext" => "text",
+            "varchar" | "char" | "text" | "tinytext" | "mediumtext" | "longtext" | "json" => "text",
             "binary" | "varbinary" | "blob" | "tinyblob" | "mediumblob" | "longblob" => "bytes",
             _ => return t,
         },

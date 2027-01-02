@@ -7,7 +7,6 @@ use crate::error::Result;
 use crate::source::engine_interface::EngineInterface;
 use crate::source::mongo;
 use crate::source::mongo::cdc;
-use crate::source::mongo::id_types;
 use crate::source::preflight::{DoctorCheck, EngineDoctor, HarmNote, restore_or_recover};
 
 impl EngineDoctor for mongo::MongoEngine {
@@ -42,14 +41,7 @@ impl EngineDoctor for mongo::MongoEngine {
         config_dir: &Path,
         checks: &mut Vec<DoctorCheck>,
     ) -> Result<()> {
-        mongo_checks(
-            config,
-            url,
-            config.source.tls.as_ref(),
-            exports,
-            config_dir,
-            checks,
-        )
+        mongo_checks(url, config.source.tls.as_ref(), exports, config_dir, checks)
     }
 }
 
@@ -91,7 +83,6 @@ fn mongo_capability_verdicts(cap: &cdc::MongoCdcCapability) -> Vec<DoctorCheck> 
 }
 
 fn mongo_checks(
-    config: &Config,
     url: &str,
     tls: Option<&TlsConfig>,
     exports: &[&ExportConfig],
@@ -114,26 +105,12 @@ fn mongo_checks(
                 None,
             )),
             Ok(Some(pos)) => match cdc::decode_resume_token(&pos.0) {
-                Ok(_) => {
-                    let seen = id_types::IdTypes::from_checkpoint(&pos.0);
-                    let mixed = id_types::keyed_tables(config, e)
-                        .into_iter()
-                        .find_map(|t| seen.refuse_if_mixed(&t).err());
-                    match mixed {
-                        None => checks.push(DoctorCheck::new(
-                            name,
-                            true,
-                            Some("resume token readable".into()),
-                            None,
-                        )),
-                        Some(why) => checks.push(DoctorCheck::new(
-                            name,
-                            false,
-                            Some(format!("{why:#} — the run refuses this export")),
-                            Some(crate::error::codes::SOURCE_ID_TYPES_MIXED.action.into()),
-                        )),
-                    }
-                }
+                Ok(_) => checks.push(DoctorCheck::new(
+                    name,
+                    true,
+                    Some("resume token readable".into()),
+                    None,
+                )),
                 Err(why) => checks.push(DoctorCheck::new(
                     name,
                     false,

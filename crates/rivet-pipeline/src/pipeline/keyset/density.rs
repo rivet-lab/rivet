@@ -2,11 +2,11 @@
 
 use crate::error::Result;
 use crate::pipeline::key_space::Axis;
-use crate::pipeline::keyset::sampler::{sampler_scalar, seek_key, window_select};
+use crate::pipeline::keyset::sampler::{sampler_scalar, seek_key, window_bounds};
 use crate::plan::ResolvedRunPlan;
 use crate::scalar::{to_f64, whole_i128};
 use crate::source::Source;
-use crate::sql::{first_rows, row_at};
+use crate::sql::{KeyBound, KeySeeks, KeySide};
 
 /// Rows one density probe skips, so one probe examines at most this many index entries.
 pub(super) const PROBE_ROWS: i64 = 200;
@@ -42,8 +42,8 @@ impl Span {
 fn refine_span(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
-    key: (&str, Axis),
-    fence: &[String],
+    key: (&KeySeeks<'_>, Axis),
+    fence: &[KeyBound],
     span: Span,
     out: &mut Vec<Span>,
 ) -> Result<()> {
@@ -85,38 +85,26 @@ pub(super) enum Recut {
 fn probe_at(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
-    key: (&str, Axis),
-    fence: &[String],
+    key: (&KeySeeks<'_>, Axis),
+    fence: &[KeyBound],
     window: (i128, i128),
     offset: i64,
 ) -> Result<Option<String>> {
-    let st = plan.sql_engine()?;
-    sampler_scalar(
-        src,
-        plan,
-        &format!(
-            "{} {}",
-            window_select(plan, key, fence, window)?,
-            row_at(st, offset)
-        ),
-    )
+    let bounds = window_bounds(key.1, fence, window);
+    sampler_scalar(src, plan, &key.0.skipping(&bounds, offset))
 }
 
 /// The rows of the window past `start` up to `end`, counted over at most [`PROBE_ROWS`] index entries.
 fn window_rows(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
-    key: (&str, Axis),
-    fence: &[String],
+    key: (&KeySeeks<'_>, Axis),
+    fence: &[KeyBound],
     window: (i128, i128),
 ) -> Result<i64> {
-    let st = plan.sql_engine()?;
-    let sql = format!(
-        "SELECT COUNT(*) FROM ({} {}) {}",
-        window_select(plan, key, fence, window)?,
-        first_rows(st, PROBE_ROWS),
-        crate::sql::derived(st, "_rivet_n")
-    );
+    let sql = key
+        .0
+        .counted_to(&window_bounds(key.1, fence, window), PROBE_ROWS);
     Ok(sampler_scalar(src, plan, &sql)?
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0))
@@ -126,8 +114,8 @@ fn window_rows(
 fn probe_density(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
-    key: (&str, Axis),
-    fence: &[String],
+    key: (&KeySeeks<'_>, Axis),
+    fence: &[KeyBound],
     start: i128,
     end: i128,
 ) -> Result<f64> {
@@ -183,63 +171,41 @@ fn equal_row_cuts(spans: &[Span], parts: usize) -> Vec<i128> {
 fn snap_key(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
-    (k, axis): (&str, Axis),
-    fence: &[String],
+    (k, axis): (&KeySeeks<'_>, Axis),
+    fence: &[KeyBound],
     start: i128,
     mid: i128,
 ) -> Result<Option<i128>> {
-    let st = plan.sql_engine()?;
-    let of = crate::source::query::KeyOf {
-        base: &plan.base_query,
-        expr: k,
-    };
-    let (past, past_at) = axis.after(start);
-    let mut preds = fence.to_vec();
-    preds.push(format!(
-        "{k} {past} {}",
-        crate::source::query::inline_literal(st, &past_at, of)
-    ));
-    preds.push(format!(
-        "{k} >= {}",
-        crate::source::query::inline_literal(st, &axis.show(mid), of)
-    ));
-    Ok(seek_key(src, plan, k, &preds, false)?.and_then(|v| axis.ord(&v)))
+    let bounds = [
+        fence,
+        &[
+            axis.after(start),
+            KeyBound::new(KeySide::From, axis.show(mid)),
+        ],
+    ]
+    .concat();
+    Ok(seek_key(src, plan, k, &bounds, false)?.and_then(|v| axis.ord(&v)))
 }
 
 /// The last existing key above `start` and below `mid`, by one index seek.
 fn prior_key(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
-    (k, axis): (&str, Axis),
-    fence: &[String],
+    (k, axis): (&KeySeeks<'_>, Axis),
+    fence: &[KeyBound],
     start: i128,
     mid: i128,
 ) -> Result<Option<i128>> {
-    let st = plan.sql_engine()?;
-    let of = crate::source::query::KeyOf {
-        base: &plan.base_query,
-        expr: k,
-    };
-    let (past, past_at) = axis.after(start);
-    let (below, below_at) = axis.below(mid);
-    let mut preds = fence.to_vec();
-    preds.push(format!(
-        "{k} {past} {}",
-        crate::source::query::inline_literal(st, &past_at, of)
-    ));
-    preds.push(format!(
-        "{k} {below} {}",
-        crate::source::query::inline_literal(st, &below_at, of)
-    ));
-    Ok(seek_key(src, plan, k, &preds, true)?.and_then(|v| axis.ord(&v)))
+    let bounds = [fence, &[axis.after(start), axis.below(mid)]].concat();
+    Ok(seek_key(src, plan, k, &bounds, true)?.and_then(|v| axis.ord(&v)))
 }
 
 /// Each cut snapped to the existing key nearest it, forward or back across an empty stretch, past the previous one and skipping a cut the previous one already passed, stopping at the first that has none below `hi`; with the cuts that moved back to the edge of a dense stretch.
 fn snap_cuts(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
-    key: (&str, Axis),
-    fence: &[String],
+    key: (&KeySeeks<'_>, Axis),
+    fence: &[KeyBound],
     first: i128,
     hi: i128,
     cuts: &[i128],
@@ -278,8 +244,8 @@ fn snap_cuts(
 pub(super) fn balance_by_density(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
-    key: (&str, Axis),
-    fence: &[String],
+    key: (&KeySeeks<'_>, Axis),
+    fence: &[KeyBound],
     (lo, hi): (i128, i128),
     bounds: Vec<String>,
 ) -> Result<(Vec<String>, Recut)> {
@@ -378,14 +344,14 @@ mod tests {
     use crate::pipeline::keyset::density::{
         Span, equal_row_cuts, heavy_rows, probe_density, refine_span,
     };
+    use crate::pipeline::keyset::sampler::key_seeks;
     use crate::pipeline::keyset::test_support::{Indexed, keys};
-    use crate::sql::dialect::SqlEngine;
 
     /// The density probe reads rows per key from the key one seek lands on after skipping the probe rows, or from the exact count of the fewer rows the span holds.
     #[test]
     fn a_density_probe_reads_rows_per_key_from_the_landing_key() {
         let plan = crate::plan::test_support::test_plan();
-        let k = crate::sql::quote_ident(SqlEngine::Postgres, "k");
+        let k = key_seeks(&plan, "k").unwrap();
         let probe = |all: Vec<String>, start: i128, end: i128| {
             let mut src = Indexed::postgres(all, true);
             probe_density(&mut src, &plan, (&k, Axis::Int), &[], start, end).unwrap()
@@ -403,7 +369,7 @@ mod tests {
     #[test]
     fn a_span_of_one_probes_rows_is_split_where_its_density_changes() {
         let plan = crate::plan::test_support::test_plan();
-        let k = crate::sql::quote_ident(SqlEngine::Postgres, "k");
+        let k = key_seeks(&plan, "k").unwrap();
         let refined = |end: i128| {
             let mut src = Indexed::postgres(keys(1..=200), true);
             let span = Span {

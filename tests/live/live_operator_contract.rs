@@ -253,6 +253,14 @@ fn kept_anchor_may_stay(rig: Rig, left: &[Leftover]) -> Rig {
     )
 }
 
+/// `rig` for a first CDC run whose baseline refuses the override `columns`: the schema of its first batch stays.
+fn with_a_refused_baseline(rig: Rig, columns: &str) -> Rig {
+    rig.cdc("initial: snapshot").export_line(columns).a_failed_run_may_leave(
+        &[Leftover::ObservedSchema],
+        "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
+    )
+}
+
 /// `rig` whose run that `quality:` fails may leave its parts, the record of them, the checkpoint a paged run resumes from, and `more`.
 fn a_graded_run_may_leave(rig: Rig, more: &[Leftover]) -> Rig {
     let written = [
@@ -1543,6 +1551,18 @@ fn failed_after_a_part(kind: SourceType) {
         "the failed manifest names the parts the run wrote: {}",
         manifest["part_count"]
     );
+    let mut wide = Checkpointed::new(kind, "oc_journal");
+    if wide.collection.is_none() {
+        wide.rig = wide.rig.export_line("parallel: 2");
+    }
+    wide.cut_after_a_part(&[]);
+    for rig in [&c.rig, &wide.rig] {
+        let journal = rig.state_db(&[]).latest_journal_json(rig.export_name());
+        assert!(
+            journal.contains("ChunkFailed"),
+            "the journal of the failed run names no failed unit: {journal}"
+        );
+    }
     assert!(
         complete
             .iter()
@@ -1550,6 +1570,95 @@ fn failed_after_a_part(kind: SourceType) {
         "the failed run rewrote a file of the complete export: {:?}",
         changed(&complete, &after)
     );
+}
+
+/// A source lost for good after the first file of a checkpointed run ends it by the lost connection (exit 2), not as a retry that would duplicate; `--resume` then delivers every row.
+fn source_lost_after_a_file(kind: SourceType) {
+    let mut c = Checkpointed::new(kind, "oc_lost");
+    c.rig = c
+        .rig
+        .export_line("tuning: {max_retries: 1}")
+        .a_failed_run_may_leave(
+            &[
+                Leftover::OrphanPart,
+                Leftover::ChunkCheckpoint,
+                Leftover::FileLog,
+                Leftover::ObservedSchema,
+            ],
+            "a checkpointed run that lost its source keeps what it read for `--resume`",
+        );
+    if c.collection.is_some() {
+        c.rig.replace_export_line("parallel", "parallel: 1");
+    } else {
+        c.rig.replace_export_line("chunk_size", "chunk_size: 20");
+    }
+    let (rig, front) = c.rig.behind_a_forward();
+    let (envs, is_held) = rig.held_at("after_file_write", 2000);
+    let envs = envs.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let live = rig.spawn_mid_run(&envs, is_held);
+    front.cut_replies_after(0);
+    let cut = live.wait_with_output().expect("reap the run");
+    assert_refused(&cut, Refused::by_code("RIVET_SOURCE_CONNECT_FAILED", 2));
+    front.heal();
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+    assert_eq!(
+        parquet_rows(&rig.out_dir()),
+        usize::try_from(ROWS).unwrap(),
+        "every row once after the resume"
+    );
+}
+
+/// The parts of a run that failed stay, named by its failed manifest, until the next run reads their rows again: that run removes them first, so a reader of every file sees each row once.
+fn failed_run_parts_go(kind: SourceType) {
+    let (rig, _guard) = full_source(kind, "oc_failparts");
+    let mut shapes = vec![rig()];
+    if let LiveSource::Sql(engine) = LiveSource::of(kind) {
+        let id = engine.col("id");
+        let keyed = |mode: &str, key: &str| rig().mode(mode).export_line(&format!("{key}: {id}"));
+        shapes.push(keyed("incremental", "cursor_column"));
+        shapes.push(
+            keyed("chunked", "chunk_column")
+                .export_line("chunk_size: 20")
+                .export_line("parallel: 2"),
+        );
+        shapes.push(keyed("chunked", "chunk_by_key").export_line("chunk_size: 20"));
+        shapes.push(
+            keyed("time_window", "time_column")
+                .export_line("time_column_type: unix")
+                .export_line("days_window: 40000"),
+        );
+    }
+    for shape in shapes {
+        let graded = shape.export_line("quality: {row_count_max: 1}");
+        let mut rig = a_graded_run_may_leave(graded, &[]);
+        let failed = rig.run_args(&[]);
+        assert_refused(&failed, Refused::by_code("RIVET_RUN_QUALITY_FAILED", 3));
+        assert!(
+            parquet_rows(&rig.out_dir()) > 0,
+            "fixture: the failed run wrote no part"
+        );
+        rig.replace_export_line("quality", "quality: {row_count_max: 1000}");
+        rig.run_ok();
+        assert_eq!(
+            parquet_rows(&rig.out_dir()),
+            usize::try_from(ROWS).unwrap(),
+            "rows of every file after the next run"
+        );
+    }
+}
+
+/// The temp files of a run killed while it read are in `TMPDIR` until the next run, which removes them.
+fn temp_files_of_a_killed_run(kind: SourceType) {
+    let c = Checkpointed::new(kind, "oc_spool");
+    let spool = tempfile::tempdir().expect("a spool directory");
+    let env = [("TMPDIR", spool.path().to_str().expect("utf-8"))];
+    let left = || std::fs::read_dir(spool.path()).expect("list").count();
+    c.rig.killed_at_env(&["run"], "after_source_read", &env);
+    assert!(left() > 0, "fixture: the killed run held no temp file");
+    let next = c.rig.run_args_env(&["--resume"], &env);
+    assert!(next.status.success(), "{}", text(&next));
+    assert_eq!(left(), 0, "temp files of the killed run after the next one");
 }
 
 /// A resume that never connected leaves the prefix of the run that failed after its first chunk as it was: the parts, and the failed manifest that names them.
@@ -1777,6 +1886,23 @@ fn resume_force_on(mut rig: Rig) {
                 },
             ),
         ],
+    );
+    let newest = || rig.state_db(&[]).latest_run_id(rig.export_name());
+    let apply = |args: &[&str]| {
+        let out = rig.apply_env(&rig.config_path(), args, &[]);
+        assert!(out.status.success(), "{}", text(&out));
+        newest()
+    };
+    let finished = newest();
+    assert_eq!(
+        apply(&["--resume"]),
+        finished,
+        "a finished export is skipped"
+    );
+    assert_ne!(
+        apply(&["--resume", "--force"]),
+        finished,
+        "`apply --resume --force` skipped a finished export"
     );
 }
 
@@ -2468,7 +2594,7 @@ fn a_source_dropped_since_the_last_run_is_refused_by_every_command(kind: SourceT
     }
 }
 
-/// A `columns:` key spelled in another case than its column: check, doctor, plan and run give one refusal, and no part is written.
+/// A `columns:` key spelled in another case than its column, or naming no column, over a batch export and a change stream: check, doctor, plan and run give one refusal, and no part is written.
 fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType) {
     needs_source::<()>(kind);
     let other_case = |name: &str| {
@@ -2479,15 +2605,32 @@ fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType)
             upper
         }
     };
-    let refused = |rig: &Rig| {
-        let miss = Refused::by_code("RIVET_CONFIG_COLUMN_OVERRIDE_CASE", 1);
-        every_command_refuses(rig, true, miss);
+    const NO_COLUMN: &str = "columns: { no_such_column: string }";
+    let refused = |rig: &Rig, batch: bool, code: &str| {
+        every_command_refuses(rig, batch, Refused::by_code(code, 1));
         assert!(files_with_extension(&rig.out_dir(), "parquet").is_empty());
     };
+    let another_case = "RIVET_CONFIG_COLUMN_OVERRIDE_CASE";
+    let no_column = "RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN";
+    for baseline in [false, true] {
+        let shape = |rig: Rig| match baseline {
+            true => rig.cdc("initial: snapshot").export_line(NO_COLUMN),
+            false => rig.export_line(NO_COLUMN),
+        };
+        let s = stream_with_column(kind, "oc_case", None, shape);
+        refused(&s.rig, false, no_column);
+    }
     let LiveSource::Sql(engine) = LiveSource::of(kind) else {
-        let (rig, key, _guard) = full_rig(kind, "oc_case", 3);
-        let line = format!("columns: {{ {}: string }}", other_case(&key));
-        return refused(&rig.export_line(&line));
+        for (key, code) in [(None, no_column), (Some(()), another_case)] {
+            let (rig, id, _guard) = full_rig(kind, "oc_case", 3);
+            let line = key.map(|()| format!("columns: {{ {}: string }}", other_case(&id)));
+            refused(
+                &rig.export_line(line.as_deref().unwrap_or(NO_COLUMN)),
+                true,
+                code,
+            );
+        }
+        return;
     };
     let modes: [(&str, &[&str]); 3] = [
         ("full", &[]),
@@ -2498,8 +2641,10 @@ fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType)
     let delivered = if engine.folds_upper() { "V" } else { "v" };
     let line = format!("columns: {{ {}: int64 }}", other_case(delivered));
     for (mode, lines) in modes {
-        let rig = engine.staged(engine.rig(&table), mode, lines);
-        refused(&rig.export_line(&line));
+        for (columns, code) in [(line.as_str(), another_case), (NO_COLUMN, no_column)] {
+            let rig = engine.staged(engine.rig(&table), mode, lines);
+            refused(&rig.export_line(columns), true, code);
+        }
     }
 }
 
@@ -4403,6 +4548,104 @@ fn a_repair_the_manifest_does_not_name_is_still_owed(kind: SourceType) {
     );
 }
 
+/// Every `repair --execute` has its own row in `rivet metrics` that says how it ended: refused, killed (closed by the next repair), good.
+fn a_repair_is_recorded_as_it_ended(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_repair_row", 40);
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 20")
+        .export_line("chunk_checkpoint: true");
+    rig.run_ok();
+    e.exec(&format!("DELETE FROM {table} WHERE {} = 5", e.col("id")));
+    let repair = ["repair", "--execute", "--export", rig.export_name()];
+    let recorded = || {
+        let out = rig.cli(&["metrics", "--json"]);
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&out.stdout).expect("a JSON array of metrics");
+        rows.iter()
+            .map(|r| {
+                let said = |key: &str| r[key].as_str().unwrap_or_default().to_string();
+                (said("mode"), said("status"), r["total_rows"].as_i64())
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = |mode: &str, status: &str, rows| (mode.to_string(), status.to_string(), Some(rows));
+    let manifest = rig.out_dir().join("manifest.json");
+    let whole = std::fs::read(&manifest).expect("a manifest");
+    std::fs::write(&manifest, b"{not a manifest").expect("damage the manifest");
+    let refused = rig.cli(&repair);
+    std::fs::write(&manifest, whole).expect("restore the manifest");
+    assert_eq!(refused.status.code(), Some(5), "{}", text(&refused));
+    rig.killed_at(&repair, "repair_after_parts");
+    let good = rig.cli(&repair);
+    assert_eq!(good.status.code(), Some(0), "{}", text(&good));
+    assert_eq!(
+        recorded(),
+        [
+            row("repair", "success", 19),
+            row("repair", "interrupted", 19),
+            row("repair", "failed", 19),
+            row("chunked", "success", 40),
+        ]
+    );
+}
+
+/// A `repair --execute` whose chunk fails exits with that chunk's error, beside a repaired chunk and alone; the chunk stays owed until a repair delivers it.
+fn a_repair_with_a_failed_chunk_is_a_failure(kind: SourceType) {
+    let e = sql(kind);
+    let (table, _guard) = range_table(e, "oc_repair_part", 40);
+    let rig = e
+        .rig(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .export_line("chunk_size: 20")
+        .export_line("chunk_checkpoint: true")
+        .export_line("compression: none")
+        .export_line("max_file_size: 200B")
+        .export_line("parquet: { row_group_strategy: fixed_rows, row_group_rows: 5 }")
+        .export_line("tuning: { batch_size: 5 }");
+    rig.run_ok();
+    let id = e.col("id");
+    e.exec(&format!("DELETE FROM {table} WHERE {id} = 5 OR {id} > 21"));
+    let cli = |args: &[&str]| rig.cli(&[args, &["--export", rig.export_name()]].concat());
+    for (planned, executed) in [(2, 1), (1, 0)] {
+        let out = rig.cli_env(
+            &[
+                "repair",
+                "--execute",
+                "--format=json",
+                "--export",
+                rig.export_name(),
+            ],
+            &[("RIVET_TEST_ERROR_AT", "sink_part_write:1")],
+        );
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        let want = format!("[RIVET_CLI_TEST_FAULT_INJECTED] repair: 1 of {planned} chunks");
+        assert!(said.contains(&want), "{want} in\n{said}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("a report");
+        let count = |key: &str| report["summary"][key].as_i64();
+        assert_eq!(
+            (count("planned"), count("executed"), count("failed")),
+            (Some(planned), Some(executed), Some(1))
+        );
+        assert_eq!(cli(&["validate", "--depth", "full"]).status.code(), Some(0));
+        assert_eq!(cli(&["reconcile"]).status.code(), Some(3));
+    }
+    for args in [&["repair", "--execute"][..], &["reconcile"]] {
+        let out = cli(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}:\n{}", text(&out));
+    }
+    assert_eq!(
+        ids_of(&rig.read_declared_parts()),
+        (1..=21).filter(|id| *id != 5).collect::<Vec<_>>(),
+        "the listed parts hold every source row once"
+    );
+}
+
 /// Rows `1..=40` of `(id, v)` where a rule over `v` fails: 5 and 6 hold one value and 7 holds NULL.
 fn spoiled_table(e: SqlEngine, tag: &str) -> (String, Box<dyn std::any::Any>) {
     e.alive();
@@ -5378,13 +5621,8 @@ fn pg_cdc_first_run_refused_after_the_anchor_releases_it() {
          INSERT INTO {table} SELECT g, TIMESTAMP '2024-01-01' + g * INTERVAL '1 second' FROM generate_series(1, 5) g"
     ))
     .expect("create and seed the table");
-    let mut rig = Rig::pg_cdc(&table, &slot)
-        .cdc("initial: snapshot")
-        .export_line("columns: {ts: timestamp_ns}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig =
+        with_a_refused_baseline(Rig::pg_cdc(&table, &slot), "columns: {ts: timestamp_ns}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5428,13 +5666,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mysql() {
              INSERT INTO {table} VALUES (1, '2024-01-01 00:00:01'), (2, '2024-01-01 00:00:02'), (3, '2024-01-01 00:00:03'), (4, '2024-01-01 00:00:04'), (5, '2024-01-01 00:00:05')"
         ))
         .expect("create and seed the table");
-    let mut rig = Rig::mysql_cdc(&table)
-        .cdc("initial: snapshot")
-        .export_line("columns: {ts: timestamp_ns}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig = with_a_refused_baseline(Rig::mysql_cdc(&table), "columns: {ts: timestamp_ns}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5472,13 +5704,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mssql() {
         ci: ci.clone(),
     };
     enable_cdc(&table, &ci);
-    let mut rig = Rig::mssql_cdc(&table, &ci)
-        .cdc("initial: snapshot")
-        .export_line("columns: {v: string}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig = with_a_refused_baseline(Rig::mssql_cdc(&table, &ci), "columns: {v: string}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5518,13 +5744,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_oracle() {
             t.name()
         ));
     }
-    let mut rig = Rig::oracle_cdc(t.name())
-        .cdc("initial: snapshot")
-        .export_line("columns: {DT: date}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig = with_a_refused_baseline(Rig::oracle_cdc(t.name()), "columns: {DT: date}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5777,6 +5997,21 @@ fn a_forced_resume_keeps_the_marker_until_it_writes(kind: SourceType) {
 /// The operator-contract row `failed_after_a_part` on the source `kind`.
 fn a_run_that_failed_after_a_part_withdraws_the_marker(kind: SourceType) {
     failed_after_a_part(kind);
+}
+
+/// The operator-contract row `source_lost_after_a_file` on the source `kind`.
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause(kind: SourceType) {
+    source_lost_after_a_file(kind);
+}
+
+/// The operator-contract row `failed_run_parts_go` on the source `kind`.
+fn the_parts_of_a_failed_run_go_with_the_next_run(kind: SourceType) {
+    failed_run_parts_go(kind);
+}
+
+/// The operator-contract row `temp_files_of_a_killed_run` on the source `kind`.
+fn the_temp_files_of_a_killed_run_go_with_the_next_run(kind: SourceType) {
+    temp_files_of_a_killed_run(kind);
 }
 
 /// The operator-contract row `resume_failed_before_first_write` on the source `kind`.
@@ -6549,24 +6784,56 @@ const TAKEN_BY_A_BOOLEAN: LabelShift = LabelShift {
     later: "'2024-01-03'",
 };
 
-/// A domain with one change written under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot.
+/// Move the catalog horizon of a slot nothing has read past the columns of `table`, which a neighbour's slot or open transaction may hold back.
+fn settle_the_columns(slot: &str, table: &str) {
+    let mut server = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
+    let settled = || {
+        let row = server
+            .query_one(
+                "SELECT bool_and(age(a.xmin) > age(s.catalog_xmin) AND age(c.xmin) > age(s.catalog_xmin)) \
+                 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid, pg_replication_slots s \
+                 WHERE c.relname = $1::text AND a.attnum > 0 AND s.slot_name = $2::text",
+                &[&table, &slot],
+            )
+            .expect("read the slot's horizon");
+        if !row.get::<_, bool>(0) {
+            let advance =
+                format!("SELECT pg_replication_slot_advance('{slot}', pg_current_wal_lsn())");
+            for step in ["SELECT txid_current()", "CHECKPOINT", &advance] {
+                server.batch_execute(step).expect("move the horizon");
+            }
+        }
+        row.get(0)
+    };
+    assert!(
+        crate::live_cdc_axis::within_a_minute(settled),
+        "fixture: the horizon of {slot} never passed {table}"
+    );
+}
+
+/// A domain renamed after a change was written under it, which is delivered, and one more change under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot. Fix cell of #2183.
 fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String) {
     let dom = unique_name("oc_dom");
-    let domains = PgDomains(vec![dom.clone(), format!("{dom}_new")]);
+    let first = format!("{dom}_first");
+    let domains = PgDomains(vec![dom.clone(), format!("{dom}_new"), first.clone()]);
     let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc("initial: snapshot")
     });
-    let slot = slot_of(&s.rig);
+    let (slot, table) = (slot_of(&s.rig), s.table.clone());
+    s.sql(&format!(
+        "CREATE DOMAIN {first} AS {}; ALTER TABLE {table} ADD COLUMN b {first}",
+        shift.base
+    ));
     drop_the_slot(&slot);
     s.sql(&format!(
         "SELECT pg_create_logical_replication_slot('{slot}', 'test_decoding')"
     ));
-    let table = s.table.clone();
-    s.sql(&format!(
-        "CREATE DOMAIN {dom} AS {}; ALTER TABLE {table} ADD COLUMN b {dom}",
-        shift.base
-    ));
+    settle_the_columns(&slot, &table);
     s.insert(1);
+    s.rig.run_ok();
+    let fourth = insert_into(&table, "id, v, b", &format!("4, 4, {}", shift.value));
+    s.sql(&format!("{fourth}; ALTER DOMAIN {first} RENAME TO {dom}"));
     s.rig.run_ok();
     s.sql(&format!(
         "INSERT INTO {table} VALUES (2, 2, {}); {}; INSERT INTO {table} VALUES (3, 3, {})",
@@ -6748,7 +7015,7 @@ fn checkpoint_identity(
     const NO_SERVER: &str = "00000000-0000-0000-0000-000000000000";
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => Err(&["lsn", "confirmed_first"]),
-        LiveSource::Mongo => Err(&["_data", "rt", "ct", "ord"]),
+        LiveSource::Mongo => Err(&["_data", "rt", "ct", "ord", "idu"]),
         LiveSource::Sql(SqlEngine::Mysql) => Ok(("server_uuid", NO_SERVER)),
         LiveSource::Sql(SqlEngine::Mssql) => Ok(("family_guid", NO_SERVER)),
         #[cfg(feature = "oracle")]
@@ -9438,6 +9705,64 @@ fn a_repair_the_manifest_does_not_name_is_still_owed_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_repair_is_recorded_as_it_ended(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_repair_is_recorded_as_it_ended(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_repair_is_recorded_as_it_ended(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_is_recorded_as_it_ended_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_repair_is_recorded_as_it_ended(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_with_a_failed_chunk_is_a_failure_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_repair_with_a_failed_chunk_is_a_failure(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_with_a_failed_chunk_is_a_failure_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_repair_with_a_failed_chunk_is_a_failure(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_with_a_failed_chunk_is_a_failure_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_repair_with_a_failed_chunk_is_a_failure(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_repair_with_a_failed_chunk_is_a_failure_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_repair_with_a_failed_chunk_is_a_failure(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
 fn a_continued_run_is_graded_on_every_part_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_continued_run_is_graded_on_every_part(SourceType::Postgres)
@@ -10040,6 +10365,114 @@ fn a_run_that_failed_after_a_part_withdraws_the_marker_oracle() {
 fn a_run_that_failed_after_a_part_withdraws_the_marker_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_run_that_failed_after_a_part_withdraws_the_marker(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Mongo)
 }
 
 #[test]
