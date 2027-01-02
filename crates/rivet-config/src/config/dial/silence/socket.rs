@@ -44,6 +44,19 @@ fn received(socket: &SockRef<'_>) -> u64 {
     told.get(place).copied().unwrap_or(0)
 }
 
+/// Whether a thread of this process stands in a system call on `fd`, as Linux tells it; `true` where the system does not tell.
+fn is_waited_on(fd: RawFd) -> bool {
+    if std::fs::read("/proc/thread-self/syscall").is_err() {
+        return true;
+    }
+    let on = format!("{fd:#x}");
+    let threads = std::fs::read_dir("/proc/self/task").into_iter().flatten();
+    threads.flatten().any(|thread| {
+        std::fs::read_to_string(thread.path().join("syscall"))
+            .is_ok_and(|call| call.split(' ').nth(1) == Some(on.as_str()))
+    })
+}
+
 /// A driver's TCP connection, known by its descriptor and both its ends; the driver may close it at any time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Connection {
@@ -104,6 +117,8 @@ struct Entry {
     asked: Option<Receiver<bool>>,
     /// The bytes the connection had received at the last look.
     received: u64,
+    /// When it was last looked whether rivet waits on the connection.
+    wait_seen: Instant,
 }
 
 impl Entry {
@@ -120,12 +135,21 @@ impl Entry {
         received != std::mem::replace(&mut self.received, received)
     }
 
+    /// Whether rivet itself is at work and waits for nothing from the server; looked at thirty times in one patience.
+    fn is_left_alone(&mut self) -> bool {
+        if self.wait_seen.elapsed() >= self.server.patience.first / 30 {
+            self.wait_seen = Instant::now();
+            return !is_waited_on(self.connection.fd);
+        }
+        false
+    }
+
     /// Look at the connection once; `false` once there is nothing left to watch.
     fn is_watched(&mut self) -> bool {
         let Some(quiet) = self.connection.is_quiet() else {
             return false;
         };
-        if self.was_sent_data() || !quiet {
+        if self.was_sent_data() || !quiet || self.is_left_alone() {
             self.heard();
             return true;
         }
@@ -204,6 +228,7 @@ pub fn watch(fd: RawFd, server: Arc<Server>) {
         server,
         asked: None,
         received: 0,
+        wait_seen: Instant::now(),
     };
     crate::error::best_effort("watching a connection", WATCH.send(entry));
 }

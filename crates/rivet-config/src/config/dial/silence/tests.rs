@@ -397,6 +397,19 @@ mod socket {
         assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
+    /// A connection nobody reads is not asked about however long it is quiet; the read that then meets a dead server still ends.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_connection_rivet_waits_on_is_asked_about() {
+        let (server, asked) = server(is_gone);
+        let tcp = connected(mute);
+        watch(tcp.as_raw_fd(), server);
+        std::thread::sleep(PATIENCE.first * 8);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        assert_eq!(read(tcp).expect("ended"), 0);
+        assert!(asked.load(Ordering::SeqCst) >= 2);
+    }
+
     /// Data that waits for a busy driver is not silence, and the watch takes none of it.
     #[test]
     fn unread_data_is_not_silence() {
