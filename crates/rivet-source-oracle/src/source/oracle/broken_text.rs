@@ -3,7 +3,7 @@
 use crate::error::{Result, codes};
 use crate::source::first_at_fault;
 use crate::source::oracle::kind::{OraKind, native_label};
-use crate::source::oracle::{Ora, OracleSource};
+use crate::source::oracle::{Ora, OracleSource, each_row};
 use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
 use oracledb::ToDbValue;
@@ -90,11 +90,14 @@ fn broken_column(
     Ok(broken.cloned())
 }
 
+/// Rows a request of a second read brings.
+const ROWS: u32 = 10_000;
+
 /// Read every row of `sql`, keeping none.
 fn read_through(source: &OracleSource, sql: &str, bind: Option<&dyn ToDbValue>) -> Result<()> {
     let binds: Vec<&dyn ToDbValue> = bind.into_iter().collect();
-    let cursor = source.conn.query(sql, &binds).ora()?;
-    cursor.into_iter().try_for_each(|row| row.map(drop)).ora()
+    let mut cursor = source.conn.query(sql, &binds).ora()?;
+    each_row(&mut cursor, ROWS, |_| Ok(()), |e| e)
 }
 
 #[cfg(test)]
