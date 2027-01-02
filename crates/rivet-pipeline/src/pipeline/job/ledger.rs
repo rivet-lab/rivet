@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{chunked, dead_parts, finalize};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::{ProgressClaim, ReadRange, StateStore};
+use crate::state::{ProgressClaim, ReadRange, RunScope, StateStore};
 
 /// Open the run-status row of a run at its START, refused by code when the state does not take it.
 pub(crate) fn ledger_begin_run(
@@ -64,6 +64,11 @@ pub(crate) fn begin_batch_run(
     run_id: &str,
     continued: Option<&str>,
 ) -> Result<()> {
+    dead_parts::abort_dead_uploads(
+        state,
+        RunScope::new(&plan.export_name, &plan.source.state_key()),
+        &plan.destination,
+    );
     seeded!(
         "dead-parts-read-after-their-row-closes",
         (),
@@ -138,27 +143,29 @@ pub(super) fn ledger_finish_owned_runs(
     opened_as: &str,
     summary: &RunSummary,
 ) {
-    ledger_finish_run(state, export_name, &summary.run_id, summary);
-    if opened_as != summary.run_id {
-        ledger_finish_run(state, export_name, opened_as, summary);
-    }
-}
-
-/// Close `run_id` with the status and the read range of `summary`.
-fn ledger_finish_run(state: &StateStore, export_name: &str, run_id: &str, summary: &RunSummary) {
     let finished_at = chrono::Utc::now().to_rfc3339();
+    let (run_id, status) = (&summary.run_id, &summary.status);
+    let runs = state.runs();
     let range = ReadRange {
         low: summary.cursor_low.as_deref(),
         high: summary.cursor_high.as_deref(),
         schema_fingerprint: summary.schema_fingerprint.as_deref(),
     };
-    let kept = state.metrics().keep_range(run_id, &range);
-    let finished = kept.and(
-        state
-            .runs()
-            .finish_run(run_id, &summary.status, &finished_at),
-    );
-    if let Err(e) = finished {
+    let kept = state
+        .metrics()
+        .keep_range(run_id, &range)
+        .and_then(|()| state.metrics().keep_range(opened_as, &range));
+    let closed = if opened_as == run_id {
+        runs.finish_run(run_id, status, &finished_at)
+    } else {
+        seeded!(
+            "continued-run-recorded-twice",
+            runs.finish_run(run_id, status, &finished_at)
+                .and_then(|()| runs.finish_run(opened_as, status, &finished_at)),
+            crate::state::ContinuedRun::new(state, run_id, opened_as).finish(status, &finished_at)
+        )
+    };
+    if let Err(e) = kept.and(closed) {
         log::warn!(target: "rivet_pipeline::pipeline::job", "export '{export_name}': run-status finish failed: {e:#}");
     }
 }
@@ -211,6 +218,39 @@ mod tests {
              permanently running row makes gc_orphans defer this prefix forever, with no later \
              run to supersede it"
         );
+        let rows = state.runs().recent_run_status(10, false).unwrap();
+        let rows: Vec<_> = rows.iter().map(|r| (&*r.run_id, &*r.status)).collect();
+        assert_eq!(rows, [(adopted, "success")], "one delivery is one run");
+    }
+
+    /// The row of a continued run takes the place of the attempt that ended it: a run refused in between is older, and a lost row of the continued run leaves the attempt's own.
+    #[test]
+    fn a_continued_run_is_the_newest_run_of_its_export() {
+        let state = crate::state::StateStore::open_in_memory().expect("in-memory state");
+        let (export, prefix) = ("orders", "file:///out");
+        let open = |rid: &str, second: u8| {
+            let at = format!("2026-01-01T00:00:0{second}Z");
+            state.runs().begin_run(rid, export, prefix, &at).unwrap();
+        };
+        open("crashed", 1);
+        open("refused", 2);
+        state.runs().finish_run("refused", "failed", "x").unwrap();
+        open("attempt", 3);
+        let ended = |run_id: &str| crate::pipeline::summary::RunSummary {
+            run_id: run_id.into(),
+            export_name: export.into(),
+            status: "success".into(),
+            ..Default::default()
+        };
+        ledger_finish_owned_runs(&state, export, "attempt", &ended("crashed"));
+        let scope = crate::state::RunScope::new(export, "pg://h/db");
+        let newest = state.runs().newest_run(scope).unwrap();
+        assert_eq!(newest, Some(("crashed".into(), "success".into())));
+
+        open("next", 4);
+        ledger_finish_owned_runs(&state, export, "next", &ended("lost"));
+        let newest = state.runs().newest_run(scope).unwrap();
+        assert_eq!(newest, Some(("next".into(), "success".into())));
     }
 
     #[test]

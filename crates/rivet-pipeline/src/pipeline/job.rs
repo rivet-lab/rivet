@@ -1,6 +1,5 @@
 //! One export of a run: its plan, its read as a batch or a change stream, and the baseline legs of the latter.
 
-pub(crate) mod error_class;
 pub(crate) mod execute;
 pub(crate) mod gates;
 pub(crate) mod harm;
@@ -58,7 +57,7 @@ pub(super) fn run_export_job(
         sessions.wait_no_more(1);
     }
     let recorded = load_spec::declared_overrides(config, export).and_then(|overrides| {
-        load_spec::refuse_recorded_microseconds(
+        load_spec::refuse_recorded_unit(
             opts.assembly(),
             config,
             export,

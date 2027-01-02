@@ -46,6 +46,7 @@ macro_rules! test_ensure {
 
 mod absent;
 mod connect;
+mod group;
 pub(crate) mod retry;
 #[cfg(any(test, feature = "testkit"))]
 mod server_said;
@@ -56,6 +57,7 @@ pub use connect::{
     ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure, failed_connect_of,
     store_connect_failure,
 };
+pub use group::{FailureGroup, failure_group};
 #[cfg(any(test, feature = "testkit"))]
 pub use server_said::server_said;
 
@@ -191,6 +193,21 @@ pub struct StatementDurationTimeout {
 }
 
 impl StatementDurationTimeout {
+    /// `error`, whose advice is the one for a question about the rows, where it is a stop at the statement limit: `mode: chunked` splits no such question.
+    pub fn of_a_question(error: anyhow::Error) -> anyhow::Error {
+        let stop = match error.downcast::<Self>() {
+            Ok(stop) => stop,
+            Err(other) => return other,
+        };
+        let met = stop.message.split(" — ").next().unwrap_or_default();
+        let message = format!(
+            "{met} — a question about the rows, such as the MIN and MAX of a key, cannot be \
+             answered within the budget; index the column it asks about, or raise \
+             `tuning.statement_timeout_s` (0 = no limit)"
+        );
+        Self { message }.into()
+    }
+
     /// MSSQL client-side statement-duration timeout (no server-side `SET`).
     pub fn mssql(seconds: u64) -> Self {
         Self {
@@ -456,6 +473,7 @@ pub struct CodedError {
     cause: Option<retry::RetryClass>,
     absent: Option<AbsentObject>,
     value_refused: bool,
+    group: Option<FailureGroup>,
     rule: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
@@ -468,6 +486,7 @@ impl CodedError {
             cause: None,
             absent: None,
             value_refused: false,
+            group: None,
             rule: None,
         }
     }
@@ -499,6 +518,17 @@ impl CodedError {
     pub fn refusing_value(mut self, refused: bool) -> Self {
         self.value_refused = refused;
         self
+    }
+
+    /// This stop over a cause the run history files under `group`.
+    pub fn in_group(mut self, group: Option<FailureGroup>) -> Self {
+        self.group = group;
+        self
+    }
+
+    /// The cause the run history files this stop under, when the site that raised it kept one.
+    pub(crate) fn group(&self) -> Option<FailureGroup> {
+        self.group
     }
 
     /// Whether the cause of this stop is the server's refusal to convert a value.
@@ -560,7 +590,12 @@ pub fn coded_over(code: Code, message: impl Into<String>, cause: &anyhow::Error)
         CodedError::new(code, message)
             .over(retry::classify_error(cause))
             .naming(absent_object(cause))
-            .refusing_value(retry::is_value_conversion(cause)),
+            .refusing_value(retry::is_value_conversion(cause))
+            .in_group(seeded!(
+                "stop-loses-the-cause-the-history-files",
+                None,
+                failure_group(cause)
+            )),
     )
 }
 
@@ -571,7 +606,11 @@ pub fn coded_from(
     message: impl Into<String>,
     cause: &(dyn std::error::Error + 'static),
 ) -> anyhow::Error {
-    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_driver(driver, cause)))
+    anyhow::Error::new(
+        CodedError::new(code, message)
+            .over(retry::classify_driver(driver, cause))
+            .in_group(group::group_of_driver(driver, cause)),
+    )
 }
 
 /// [`coded_over`] an error `cause` of `driver`, the message `what: cause`.
@@ -1449,10 +1488,10 @@ pub(crate) mod codes {
             "RIVET_LOAD_COLUMN_RESPELLED",
             "load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged",
         );
-        /// A column recorded at microseconds for the warehouse is now delivered at nanoseconds.
+        /// A time column recorded for the warehouse at microseconds or nanoseconds is now delivered at the other unit.
         pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
             "RIVET_LOAD_COLUMN_UNIT_CHANGED",
-            "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+            "declare the columns the message names under the export's `columns:` with the type it prints for each; nothing was written",
         );
         /// A column of one table is held under two types whose values do not read equal.
         pub const LOAD_COLUMN_TYPE_CHANGED: Code = refusal(
@@ -1942,7 +1981,7 @@ pub(crate) mod codes {
         /// A MongoDB collection under a keyed load holds `_id` values of more than one BSON type.
         pub const SOURCE_ID_TYPES_MIXED: Code = refusal(
             "RIVET_SOURCE_ID_TYPES_MIXED",
-            "load the collection with `mode: full`, or make its `_id` values one BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a fresh snapshot (loading mixed-type `_id` under a keyed load is tracked in #926)",
+            "re-baseline the stream as the message says, so that its rows carry the type of each `_id` and its load keys on it, or load the collection with `mode: full` under a `destination.prefix` of its own",
         );
         /// An option given a value in a form it does not take (`--format`, `--mode`, `--date`, `--param`).
         pub const CLI_VALUE_INVALID: Code = usage(

@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
+use crate::config::unit_name::split_giant;
 use crate::error::Result;
-use crate::state::cursor::split_giant;
 use crate::state::run_status_store::{is_at, own_runs};
 use crate::state::{FileRecord, RunScope, StateStore, TargetTable};
 
@@ -69,6 +69,7 @@ impl Break {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromisedRun {
     pub run_id: String,
+    pub export: String,
     /// The destination it recorded.
     pub prefix: String,
     pub started_at: String,
@@ -179,7 +180,11 @@ struct Baseline {
 fn drop_rebased(run: &mut PromisedRun, baselines: &[Baseline]) {
     let here: Vec<&Baseline> = baselines
         .iter()
-        .filter(|b| b.prefix.as_ref().is_none_or(|p| is_within(p, &run.prefix)))
+        .filter(|b| {
+            b.prefix
+                .as_ref()
+                .is_none_or(|p| is_within(p, &run.prefix, &run.export))
+        })
         .collect();
     let finished = run.finished_at.as_str();
     run.files.retain(|file| {
@@ -192,8 +197,8 @@ fn drop_rebased(run: &mut PromisedRun, baselines: &[Baseline]) {
 }
 
 /// Whether `prefix` is `uri` or a folder under it.
-fn is_within(prefix: &str, uri: &str) -> bool {
-    is_at(prefix, uri) || prefix.starts_with(&format!("{}/", uri.trim_end_matches('/')))
+fn is_within(prefix: &str, uri: &str, export: &str) -> bool {
+    is_at(prefix, uri, export) || prefix.starts_with(&format!("{}/", uri.trim_end_matches('/')))
 }
 
 /// What the metrics tell of each run, its best row at place 1: a successful one, else one with a range, else the newest.
@@ -343,12 +348,12 @@ fn newest_standing(runs: &[Recorded]) -> Option<String> {
 impl PromisedRun {
     /// Whether the run delivered to `uri` itself.
     pub fn is_at(&self, uri: &str) -> bool {
-        is_at(&self.prefix, uri)
+        is_at(&self.prefix, uri, &self.export)
     }
 
     /// Whether the run delivered to `uri` or to a folder under it.
     pub fn is_within(&self, uri: &str) -> bool {
-        is_within(&self.prefix, uri)
+        is_within(&self.prefix, uri, &self.export)
     }
 }
 
@@ -486,6 +491,7 @@ impl History<'_> {
             |r| Recorded {
                 run: PromisedRun {
                     run_id: r.text(0),
+                    export: self.scope.export.to_string(),
                     prefix: r.text(3),
                     started_at: r.text(1),
                     finished_at: r.opt_text(2).unwrap_or_default(),

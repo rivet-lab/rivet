@@ -385,6 +385,8 @@ mod live_three_cycles;
 mod live_type_fidelity;
 #[path = "live/live_type_policy.rs"]
 mod live_type_policy;
+#[path = "live/live_unfinished_upload.rs"]
+mod live_unfinished_upload;
 #[path = "live/live_validate_source.rs"]
 mod live_validate_source;
 #[path = "live/live_value_refusal_text_remedy.rs"]
@@ -446,6 +448,8 @@ mod sec_terminal_inject;
 mod sec_tls_defaults;
 #[path = "live/seek_order_matrix.rs"]
 mod seek_order_matrix;
+#[path = "live/server_truth.rs"]
+mod server_truth;
 
 #[path = "live/oracle_sensitivity.rs"]
 mod oracle_sensitivity;

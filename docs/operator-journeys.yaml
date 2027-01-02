@@ -150,6 +150,18 @@ journeys:
           - "--capture-instance {capture_instance}"
           - "--output {out} --format parquet --checkpoint {checkpoint}"
 
+  - id: j18_cdc_beside_batch
+    docs: [docs/getting-started.md, docs/reference/cli.md]
+    needs: [mode_full, mode_cdc]
+    steps:
+      - cli: "init --source-env {source_env} --table {table} -o {config}"
+      - cli: "cdc --source-env {source_env} --table {table} --output {out} --format parquet --checkpoint {checkpoint}"
+      - cli: "run --config {config}"
+      - source: update_rows
+      - cli: "cdc --source-env {source_env} --table {table} --output {out} --format parquet --checkpoint {checkpoint}"
+      - cli: "run --config {config}"
+      - cli: "validate --config {config}"
+
   - id: j09_interrupted_run
     docs: [docs/recipes/recover-interrupted-run.md, docs/reference/cli.md]
     needs: [mode_chunked]

@@ -4508,11 +4508,44 @@ fn a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out(kind: Sourc
     cursor_moved_forward(engine);
 }
 
-/// The sabotage row `refusal_state_cursor_destination_mismatch` on the source `kind`.
+/// The sabotage row `refusal_state_cursor_destination_mismatch` on the source `kind`, and a placeholder of the path replaced by a folder. Fix cell of #2207.
 fn an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out(
     kind: SourceType,
 ) {
     cursor_destination_mismatch(kind, ConfigEdit::DestinationPath);
+    a_placeholder_replaced_by_a_folder_is_another_destination(kind);
+}
+
+/// An export of the source `kind` that delivered under `{date}` or `{export}` and then names a fixed folder there is refused until `state reset` delivers the source into that folder.
+fn a_placeholder_replaced_by_a_folder_is_another_destination(kind: SourceType) {
+    for placeholder in ["{date}", "{export}"] {
+        let source = continuing(kind, "sab_folder");
+        let root = tempfile::tempdir().unwrap();
+        let rig = source.rig.dest_path(root.path().join(placeholder));
+        rig.run_ok();
+        (source.grow)(N + 1..=N + 3);
+        let mut rig = rig.dest_path(root.path().join("main"));
+        let export = rig.export_name().to_string();
+        let refused = Refused::by_code("RIVET_STATE_CURSOR_DESTINATION_MISMATCH", 5);
+        let said = rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            refused,
+            vec![
+                Remedy::wrong(
+                    "runs `rivet state accept`, which keeps a cursor under an edited query",
+                    Then::Refuses(refused),
+                    |r| state(r, "accept", &export),
+                ),
+                Remedy::new(
+                    "starts over with a full pass delivered to",
+                    Then::DeliversTheSource,
+                    |r| state(r, "reset", &export),
+                ),
+            ],
+        );
+        assert!(said.contains(placeholder), "{said}");
+    }
 }
 
 /// The sabotage row `edit_format_incremental` on the source `kind`.

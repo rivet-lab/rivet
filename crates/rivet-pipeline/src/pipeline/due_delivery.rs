@@ -389,6 +389,7 @@ mod tests {
             standing: crate::state::Standing::Own,
             loaded_into: Vec::new(),
             run_id: run.into(),
+            export: "orders".into(),
             prefix: "file:///out".into(),
             started_at: String::new(),
             finished_at: String::new(),

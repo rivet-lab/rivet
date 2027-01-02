@@ -270,6 +270,8 @@ pub enum Start {
     InitWarehouse,
     /// None over a stream source: its first step has `rivet init --mode cdc` write one.
     InitStream,
+    /// None over a stream source: its first step has `rivet init` write a batch config, and `rivet cdc` follows the same table.
+    InitBesideStream,
     /// None at all over a stream source: every command names its source itself.
     Stream,
     /// None and no source: the commands read the binary alone.
@@ -291,6 +293,7 @@ impl Journey {
             "j06_warehouse_batch" => Some(Start::Warehouse),
             "j07_cdc_cycle" => Some(Start::InitStream),
             "j08_cdc_direct" => Some(Start::Stream),
+            "j18_cdc_beside_batch" => Some(Start::InitBesideStream),
             "j09_interrupted_run" => Some(Start::Chunked),
             "j17_audit" => Some(Start::InitWarehouse),
             "j12_state_copy" => Some(Start::LocalState),

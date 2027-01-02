@@ -271,10 +271,8 @@ pub(crate) fn materialize_committed_parts(
     dest: &dyn crate::destination::Destination,
     prefix: &str,
     manifest: &crate::manifest::RunManifest,
-) -> Result<std::result::Result<Vec<tempfile::NamedTempFile>, AlteredPart>> {
-    use std::io::Write;
-
-    let mut tmps: Vec<tempfile::NamedTempFile> = Vec::with_capacity(manifest.parts.len());
+) -> Result<std::result::Result<Vec<crate::destination::ScratchFile>, AlteredPart>> {
+    let mut tmps = Vec::with_capacity(manifest.parts.len());
     for part in &manifest.parts {
         if part.status != crate::manifest::PartStatus::Committed {
             continue;
@@ -283,10 +281,8 @@ pub(crate) fn materialize_committed_parts(
             Ok(body) => body,
             Err(altered) => return Ok(Err(altered)),
         };
-        let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-        tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-        tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-        tmps.push(tmp);
+        let tmp = crate::destination::ScratchFile::holding(&body);
+        tmps.push(tmp.or_code(&codes::RUN_PART_NOT_WRITTEN)?);
     }
     Ok(Ok(tmps))
 }
@@ -864,6 +860,7 @@ mod tests {
                 standing: crate::state::Standing::Own,
                 loaded_into: Vec::new(),
                 run_id: run.into(),
+                export: "orders".into(),
                 prefix: String::new(),
                 started_at: String::new(),
                 finished_at: String::new(),
