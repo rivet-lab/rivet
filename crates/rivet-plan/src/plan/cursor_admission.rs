@@ -11,15 +11,15 @@ use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::source::Source;
 use crate::source::catalog::HoldsNull;
 use crate::source::engine_interface::EngineInterface;
-use crate::source::keyset_key::{CursorRefusal, Held, KeyShape, column_refusal, cursor_refusal};
+use crate::source::keyset_key::{CursorRefusal, Held, KeyShape, column_refusal, cursor_order};
 use crate::sql::Statement;
 use crate::sql::dialect::{SqlEngine, bytes_as_hex, unquoted};
-use crate::types::{TypeMapping, parse_column_overrides};
+use crate::types::{EngineTypes, TypeMapping, parse_column_overrides};
 
 /// Whether some of the cursor columns of each row of the export's `query` hold a value: what the catalog proves, and the rows themselves, asked anew on each run within `seconds`, where it does not. A single nullable cursor is refused as declared; of a pair only the rows tell.
 fn free_of_null(
     src: &mut dyn Source,
-    engine: crate::sql::dialect::SqlEngine,
+    engine: SqlEngine,
     query: &Statement,
     cursor: &Cursor<'_>,
     seconds: u64,
@@ -204,31 +204,24 @@ pub(crate) fn admission(
         Err(e) => return Ok(unverified(export, column, &e)),
     };
     refuse_text_declared_temporal(&stored, types, export, column, &overrides)?;
-    if let Some(fallback) = fallback
-        && let Some(mapping) = mappings.iter().find(|m| m.column_name == fallback)
-        && let Some(refusal) = cursor_refusal(source, mapping, &stored, true)
-    {
-        return Err(type_refusal(
-            source,
-            &export.name,
-            "cursor_fallback_column",
-            fallback,
-            &refusal,
-        ));
-    }
     if seeded!("cursor-column-admitted-at-plan", true, false) {
         return Ok(Admission::Admitted);
     }
     let coalesced = export.incremental_cursor_mode == IncrementalCursorMode::Coalesce;
-    if let Some(refusal) = cursor_refusal(source, mapping, &stored, coalesced) {
-        return Err(type_refusal(
-            source,
+    let read = (source, types, coalesced);
+    if let Some(fallback) = fallback
+        && let Some(mapping) = mappings.iter().find(|m| m.column_name == fallback)
+    {
+        let setting = "cursor_fallback_column";
+        admit_order(
+            (source, types, true),
             &export.name,
-            "cursor_column",
-            column,
-            &refusal,
-        ));
+            setting,
+            mapping,
+            &stored,
+        )?;
     }
+    admit_order(read, &export.name, "cursor_column", mapping, &stored)?;
     let cursor = Cursor {
         column,
         fallback: coalesced.then_some(fallback).flatten(),
@@ -244,14 +237,32 @@ pub(crate) fn admission(
     }
 }
 
+/// Refuse the cursor of `setting`, the column of `mapping`, unless the server sorts it as it compares it; `read` is the engine, its types and whether the read coalesces.
+fn admit_order(
+    (source, types, coalesced): (SourceType, &dyn EngineTypes, bool),
+    export: &str,
+    setting: &str,
+    mapping: &TypeMapping,
+    stored: &[TypeMapping],
+) -> Result<()> {
+    let column = &mapping.column_name;
+    cursor_order(source, types, mapping, stored, coalesced)
+        .settle(|no| type_refusal(source, export, setting, column, &no))
+        .map(|_| ())
+}
+
 /// The refusal of the cursor `column` of `setting`, whose type the cursor cannot advance past.
 fn type_refusal(
     source: SourceType,
     export: &str,
     setting: &str,
     column: &str,
-    refusal: &CursorRefusal,
+    no: &No<CursorRefusal>,
 ) -> anyhow::Error {
+    let refusal = match no {
+        No::Cause(refusal) => refusal,
+        No::NotKnown(why) => return unlisted_cursor(export, setting, column, why),
+    };
     match refusal {
         CursorRefusal::Unordered(key) => {
             unordered_cursor(export, setting, column, key.cause, key.cursor_remedy)
@@ -259,6 +270,10 @@ fn type_refusal(
         CursorRefusal::Declared(held) => {
             let remedy = declared_remedy(source, setting, column, *held);
             unordered_cursor(export, setting, column, held.cause(), &remedy)
+        }
+        CursorRefusal::Unread(cause) => {
+            let remedy = "name another column as the cursor";
+            unordered_cursor(export, setting, column, &cause.to_string(), remedy)
         }
         CursorRefusal::Unrendered(cause) => crate::error::coded(
             crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED,
@@ -269,6 +284,20 @@ fn type_refusal(
             ),
         ),
     }
+}
+
+/// The refusal of the cursor `column` of `setting`, whose type rivet never held against the order the server sorts it in.
+fn unlisted_cursor(export: &str, setting: &str, column: &str, why: &Why) -> anyhow::Error {
+    let named = match why {
+        Why::NotListed(native) => format!("is a `{native}`"),
+        Why::NotSaid => "has a type the source does not tell".to_string(),
+    };
+    let cause = format!("{named}, and it is not known that the server sorts it as it compares it");
+    let remedy = format!(
+        "read the column a second time in `query:`, cast to a number, a text or a timestamp, and name \
+         that column in `{setting}:`"
+    );
+    unordered_cursor(export, setting, column, &cause, &remedy)
 }
 
 /// The way on from a cursor `column` that holds `held` and is declared another type: a second column of `query:` the server sorts as it compares.
@@ -312,9 +341,10 @@ fn unordered_cursor(
     )
 }
 
-/// Refuse a plan another rivet sealed whose seek this one would not plan: a key the server sorts by another relation than it compares.
+/// Refuse a plan another rivet sealed whose read this one would not plan: a key the server sorts by another relation than it compares, or a day compared with text in another form.
 pub fn readmit_sealed_seek(
     src: &mut dyn Source,
+    engines: fn(SourceType) -> &'static dyn EngineInterface,
     plan: &ResolvedRunPlan,
     sealed_by: &str,
 ) -> Result<()> {
@@ -329,7 +359,9 @@ pub fn readmit_sealed_seek(
         ExtractionStrategy::Keyset(keyset) => keyset.columns().collect(),
         ExtractionStrategy::Snapshot
         | ExtractionStrategy::Chunked(_)
-        | ExtractionStrategy::TimeWindow { .. } => return Ok(()),
+        | ExtractionStrategy::TimeWindow { .. } => {
+            return crate::plan::day_admission::readmit_sealed_window(src, plan);
+        }
     };
     let (query, overrides) = (plan.typed_query(), &plan.column_overrides);
     let mappings = src.catalog().type_mappings(query, overrides)?;
@@ -340,15 +372,8 @@ pub fn readmit_sealed_seek(
         };
         if let ExtractionStrategy::Incremental(cursor) = &plan.strategy {
             let coalesced = cursor.mode == IncrementalCursorMode::Coalesce;
-            if let Some(refusal) = cursor_refusal(source, mapping, &stored, coalesced) {
-                return Err(type_refusal(
-                    source,
-                    &plan.export_name,
-                    "cursor_column",
-                    key,
-                    &refusal,
-                ));
-            }
+            let read = (source, engines(source).types(), coalesced);
+            admit_order(read, &plan.export_name, "cursor_column", mapping, &stored)?;
         } else if let Some(cause) =
             column_refusal(source, &mappings, &stored, &[], KeyShape::Single, key)
         {
@@ -413,18 +438,34 @@ fn unverified(export: &ExportConfig, column: &str, cause: &anyhow::Error) -> Adm
 
 #[cfg(test)]
 mod tests {
+    use crate::answer::{Evidence, Fact, No, Why};
     use crate::config::{Config, IncrementalCursorMode, SourceType};
     use crate::error::Result;
     use crate::plan::cursor_admission::{
         Admission, admission, admit_exports, admit_incremental_cursor, readmit_sealed_seek,
+        type_refusal,
     };
     use crate::plan::test_support::engines;
     use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
-    use crate::source::keyset_key::{CursorRefusal, cursor_refusal, cursor_renders};
-    use crate::types::RivetType;
+    use crate::source::keyset_key::{CursorRefusal, cursor_order, cursor_renders};
+    use crate::types::OrderBreak;
+    use crate::types::{RivetType, TypeMapping};
 
     const PG: SourceType = SourceType::Postgres;
     use std::path::Path;
+
+    /// What the order of a PostgreSQL cursor rests on, or the cause it is refused by.
+    fn judged(
+        mapping: &TypeMapping,
+        coalesced: bool,
+    ) -> std::result::Result<Evidence, CursorRefusal> {
+        cursor_order(PG, engines(PG).types(), mapping, &[], coalesced)
+            .settle(|no| match no {
+                No::Cause(cause) => cause,
+                No::NotKnown(why) => panic!("{why:?}"),
+            })
+            .map(|proof| proof.evidence())
+    }
 
     /// A type the cursor cannot render is refused with its cause, every other one is not.
     #[test]
@@ -433,8 +474,8 @@ mod tests {
             let mapping = mapping_of(rivet_type.clone());
             let renders = mapping.arrow_type.as_ref().is_some_and(cursor_renders);
             for coalesced in [false, true] {
-                let got = cursor_refusal(PG, &mapping, &[], coalesced);
-                assert_eq!(got.is_none(), renders, "{rivet_type:?} {coalesced}");
+                let got = judged(&mapping, coalesced);
+                assert_eq!(got.is_ok(), renders, "{rivet_type:?} {coalesced}");
             }
         }
     }
@@ -443,11 +484,35 @@ mod tests {
     #[test]
     fn the_cause_names_the_landed_type() {
         assert_eq!(
-            cursor_refusal(PG, &mapping_of(RivetType::Bool), &[], false),
-            Some(CursorRefusal::Unrendered(
+            judged(&mapping_of(RivetType::Bool), false),
+            Err(CursorRefusal::Unrendered(
                 "lands as Boolean, a type the cursor cannot render".to_string()
             ))
         );
+    }
+
+    /// A type no list of the engine holds is refused by its name, and one the server does not read back by that cause.
+    #[test]
+    fn a_type_nobody_listed_is_refused_by_its_name() {
+        let unread = CursorRefusal::Unread(OrderBreak::NotReadBack);
+        for (no, said) in [
+            (
+                No::NotKnown(Why::NotListed("inet6".to_string())),
+                "is a `inet6`",
+            ),
+            (
+                No::Cause(unread),
+                "has a type whose printed value the server does not read back",
+            ),
+        ] {
+            let err = type_refusal(SourceType::Mysql, "orders", "cursor_column", "k", &no);
+            let text = err.to_string();
+            assert!(
+                text.contains(&format!("cursor_column 'k' {said}")),
+                "{text}"
+            );
+            crate::error::assert_coded(&err, "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5);
+        }
     }
 
     /// A decimal cursor, which the keyset seam refuses, stays admitted.
@@ -457,7 +522,10 @@ mod tests {
             precision: 18,
             scale: 2,
         };
-        assert_eq!(cursor_refusal(PG, &mapping_of(decimal), &[], false), None);
+        assert_eq!(
+            judged(&mapping_of(decimal), false),
+            Ok(Evidence::Fact(Fact::SortsAsItCompares))
+        );
     }
 
     use crate::plan::test_support::describing;
@@ -991,7 +1059,7 @@ mod tests {
         ] {
             let mut plan = crate::plan::test_support::test_plan();
             plan.strategy = strategy;
-            let got = readmit_sealed_seek(&mut stored_as(own), &plan, "0.35.0");
+            let got = readmit_sealed_seek(&mut stored_as(own), engines, &plan, "0.35.0");
             match refused {
                 Some((code, exit)) => {
                     crate::error::assert_coded(&got.unwrap_err(), code, exit);
@@ -1037,7 +1105,7 @@ mod tests {
                     })
                     .nullable(false),
             );
-            let got = readmit_sealed_seek(&mut src, &plan, "0.35.0");
+            let got = readmit_sealed_seek(&mut src, engines, &plan, "0.35.0");
             assert_eq!(got.is_err(), refused, "{case}");
         }
     }

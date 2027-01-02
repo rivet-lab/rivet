@@ -389,6 +389,7 @@ fn readmit_sealed(
     let mut src = engines.create_source(&artifact.resolved_plan.source)?;
     crate::plan::cursor_admission::readmit_sealed_seek(
         src.as_mut(),
+        engines.of,
         &artifact.resolved_plan,
         &artifact.rivet_version,
     )

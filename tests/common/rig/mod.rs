@@ -141,6 +141,8 @@ pub struct Rig {
     /// Why this rig opted out of the default oracle (see `Rig::no_oracle`).
     /// The binary this rig's invocations run instead of this tree's build.
     bin: Option<PathBuf>,
+    /// The exports are refused each for its own reason, so no pre-run command answers for the whole run.
+    answers_apart: bool,
     /// The most files an invocation of this rig may hold open (`RLIMIT_NOFILE`).
     open_files: Option<u64>,
     /// The program and its arguments every invocation of this rig runs under (see `Rig::under`).
@@ -237,6 +239,7 @@ impl Rig {
             documents_were: None,
             retyped: Vec::new(),
             bin: None,
+            answers_apart: false,
             open_files: None,
             under: Vec::new(),
             memory_kib: None,

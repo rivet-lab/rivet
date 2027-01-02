@@ -5,11 +5,11 @@
 use crate::common::pg;
 use crate::common::{
     MSSQL_URL, MYSQL_URL, MssqlTable, MysqlTable, POSTGRES_URL, PgTable, Rig, mssql_exec,
-    mssql_query_strings, mysql_connect, mysql_root_connect, need, pg_connect, read_all_parts,
-    unique_name,
+    mssql_exec_once, mssql_query_strings, mysql_connect, mysql_root_connect, need, pg_connect,
+    read_all_parts, unique_name,
 };
 #[cfg(feature = "oracle")]
-use crate::common::{ORACLE_URL, OracleTable, ora_exec, ora_text_rows};
+use crate::common::{ORACLE_URL, OracleTable, ora_exec, ora_text_rows, try_ora_exec};
 use ::mysql::prelude::Queryable;
 use arrow::array::{Array, Int32Array, Int64Array};
 use rivet::config::SourceType;
@@ -146,7 +146,7 @@ pub fn drop_table_sql(name: &str) -> String {
 }
 
 /// The statement that adds `rows`, a VALUES list or a query, to `table`.
-fn add_rows_sql(table: &str, rows: &str) -> String {
+pub fn add_rows_sql(table: &str, rows: &str) -> String {
     format!("INSERT INTO {table} {rows}")
 }
 
@@ -308,6 +308,60 @@ impl SqlEngine {
         }
     }
 
+    /// Runs `sql` once; the server's own refusal on failure.
+    pub fn try_exec(self, sql: &str) -> Result<(), String> {
+        self.drove();
+        match self {
+            SqlEngine::Mysql => mysql_connect().query_drop(sql).map_err(|e| e.to_string()),
+            SqlEngine::Pg => pg_connect().batch_execute(sql).map_err(|e| e.to_string()),
+            SqlEngine::Mssql => mssql_exec_once(sql),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => try_ora_exec(sql),
+        }
+    }
+
+    /// The `id`s of `from` (a table and what follows it), in the server's order.
+    pub fn ids(self, from: &str) -> Vec<i64> {
+        self.drove();
+        let sql = &format!("SELECT id FROM {from}");
+        match self {
+            SqlEngine::Mysql => mysql_connect().query(sql).expect("mysql ids"),
+            SqlEngine::Pg => pg_connect()
+                .query(sql, &[])
+                .expect("pg ids")
+                .iter()
+                .map(|r| r.get::<_, i64>(0))
+                .collect(),
+            SqlEngine::Mssql => {
+                mssql_query_strings(&format!("SELECT CAST(id AS VARCHAR(20)) FROM {from}"))
+                    .iter()
+                    .map(|id| id.parse().expect("an integer id"))
+                    .collect()
+            }
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => ora_text_rows(sql)
+                .into_iter()
+                .filter_map(|r| r.into_iter().next().flatten())
+                .map(|id| id.parse().expect("an integer id"))
+                .collect(),
+        }
+    }
+
+    /// Whether the server itself puts the key `k` of row `id` apart from the number it prints of it, as MySQL does at the limit of a `FLOAT(M,D)`.
+    pub fn differs_from_its_text(self, table: &str, id: usize) -> bool {
+        if !matches!(self, SqlEngine::Mysql) {
+            return false;
+        }
+        let row = format!("FROM {table} WHERE id = {id}");
+        let mut conn = mysql_connect();
+        let text: Option<String> = conn
+            .query_first(format!("SELECT CONCAT(k + 0e0) {row}"))
+            .ok()
+            .flatten();
+        let found = text.map(|text| format!("SELECT id {row} AND k >= {text} AND k <= {text}"));
+        found.is_some_and(|sql| !matches!(conn.query_first::<i64, _>(sql), Ok(Some(_))))
+    }
+
     /// `name` as this engine's DDL/SQL must spell it to keep it lower-case (Oracle folds bare names up).
     pub fn col(self, name: &str) -> String {
         match self {
@@ -391,6 +445,15 @@ impl SqlEngine {
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => "NUMBER(19)",
             _ => "BIGINT",
+        }
+    }
+
+    /// The widest integer column delivered as a 64-bit one.
+    pub fn delivered_int64(self) -> &'static str {
+        match self {
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => "NUMBER(18)",
+            _ => self.int64(),
         }
     }
 
@@ -871,6 +934,13 @@ impl SqlEngine {
 
     /// `rig` restaged to `mode` with `lines`, each key column spelled as this engine's catalog holds it (Oracle: upper case).
     pub fn staged(self, rig: Rig, mode: &str, lines: &[&str]) -> Rig {
+        let lines: Vec<String> = lines.iter().map(|l| self.line(l)).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        rig.restage(mode, &lines)
+    }
+
+    /// The export line `line`, the column it names spelled as this engine stores a bare name.
+    pub fn line(self, line: &str) -> String {
         const KEYS: &[&str] = &[
             "chunk_by_key",
             "chunk_column",
@@ -879,17 +949,12 @@ impl SqlEngine {
             "cursor_fallback_column",
             "partition_by",
         ];
-        let lines: Vec<String> = lines
-            .iter()
-            .map(|l| match l.split_once(": ") {
-                Some((k, v)) if self.folds_upper() && KEYS.contains(&k) => {
-                    format!("{k}: {}", v.to_uppercase())
-                }
-                _ => l.to_string(),
-            })
-            .collect();
-        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        rig.restage(mode, &lines)
+        match line.split_once(": ") {
+            Some((k, v)) if self.folds_upper() && KEYS.contains(&k) => {
+                format!("{k}: {}", v.to_uppercase())
+            }
+            _ => line.to_string(),
+        }
     }
 
     /// A login of this engine that may only read `table`, dropped with the guard; its sessions can be killed and its SELECT revoked and granted back. Oracle: the stand's own user, its sessions told apart by the statement that names `table`.

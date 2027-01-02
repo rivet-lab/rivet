@@ -154,6 +154,12 @@ fn pre_run_commands(argv: &[String], planned: Option<(&str, &Path)>) -> Vec<Vec<
 }
 
 impl Rig {
+    /// A config whose exports are refused each for its own reason: a refused run is not held to one pre-run command.
+    pub fn answers_apart(mut self) -> Self {
+        self.answers_apart = true;
+        self
+    }
+
     /// Panic unless `check`, `doctor` and `plan` refuse as the refused plain `run` of `argv` did, for a code decided before the run (ADR-0040 D6.3).
     pub(super) fn held_to_the_pre_run_commands(
         &self,
@@ -169,7 +175,7 @@ impl Rig {
             .code
             .as_deref()
             .is_some_and(|c| rivet_scenarios::phase::compared_in(c, test.unwrap_or_default()));
-        if self.bin.is_some() || !compared {
+        if self.bin.is_some() || self.answers_apart || !compared {
             return;
         }
         let dir = tempfile::tempdir().expect("a plan directory");

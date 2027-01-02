@@ -404,8 +404,9 @@ fn shared_refusal(
 
 #[cfg(test)]
 mod tests {
+    use crate::answer::{Answer, Why};
     use crate::engine::SourceType;
-    use crate::types::engine_types::{EngineTypes, UnreadTypes};
+    use crate::types::engine_types::{EngineTypes, OrderBreak, UnreadTypes};
     use crate::types::kind::CommonKind;
     use crate::types::override_table::{
         Kind, columns_declared_text, first_declared_text, is_never_json_mapping,
@@ -515,6 +516,10 @@ mod tests {
             Vec::new()
         }
 
+        fn seek_order(&self, _mapping: &TypeMapping) -> Answer<(), OrderBreak> {
+            Answer::unknown(Why::NotSaid)
+        }
+
         fn declares_types(&self) -> bool {
             true
         }
@@ -596,6 +601,10 @@ mod tests {
 
         fn common_kinds(&self) -> Vec<CommonKind> {
             Vec::new()
+        }
+
+        fn seek_order(&self, _mapping: &TypeMapping) -> Answer<(), OrderBreak> {
+            Answer::unknown(Why::NotSaid)
         }
 
         fn declares_types(&self) -> bool {

@@ -431,6 +431,14 @@ pub(crate) fn since_day(
     }
 }
 
+/// Whether [`since_day`] has the server read a text key as a time in its own format, so a text in another one stops the read.
+pub fn window_reads_text_as_time(engine: SqlEngine) -> bool {
+    match engine {
+        SqlEngine::Oracle => true,
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => false,
+    }
+}
+
 /// `day` as the literal a key column of `base_query` is compared with: SQL Server reads `YYYYMMDD` under any `DATEFORMAT`, and its text key takes the ISO form.
 fn day_literal(engine: SqlEngine, key: &str, base_query: &str, day: chrono::NaiveDate) -> String {
     let (iso, compact) = (day.format("%Y-%m-%d"), day.format("%Y%m%d"));
@@ -915,6 +923,13 @@ mod tests {
             SqlEngine::ALL.map(|engine| uuid_byte_order(engine).is_sorted()),
             [true, true, false, true]
         );
+    }
+
+    /// Only Oracle reads the text of a window's column as a time.
+    #[test]
+    fn a_window_reads_text_as_a_time_on_oracle_alone() {
+        let reads = SqlEngine::ALL.map(crate::sql::dialect::window_reads_text_as_time);
+        assert_eq!(reads, [false, false, false, true]);
     }
 
     /// The second column a refusal spells is named as the engine stores an unquoted name.

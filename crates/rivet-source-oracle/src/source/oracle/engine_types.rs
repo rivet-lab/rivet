@@ -1,12 +1,13 @@
 //! What Oracle knows about its own column types, as the override table asks it.
 
+use crate::answer::Answer;
 use crate::config::SourceType;
 use crate::source::oracle::arrow_convert;
 use crate::source::oracle::cdc;
 use crate::source::oracle::column_alters;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, TEXTS, is_xml_native};
-use crate::types::{EngineTypes, RivetType, TypeMapping};
+use crate::types::{EngineTypes, OrderBreak, RivetType, TypeMapping, listed_order};
 
 use crate::source::oracle::OracleEngine;
 
@@ -17,6 +18,10 @@ impl EngineTypes for OracleEngine {
 
     fn common_kinds(&self) -> Vec<CommonKind> {
         arrow_convert::common_kinds()
+    }
+
+    fn seek_order(&self, mapping: &TypeMapping) -> Answer<(), OrderBreak> {
+        listed_order(self, mapping)
     }
 
     fn declares_types(&self) -> bool {

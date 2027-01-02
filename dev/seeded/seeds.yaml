@@ -9153,9 +9153,9 @@ seeds:
       postgres:
         na: "a PostgreSQL interval is microsecond-exact, so no value has a sub-microsecond fraction to drop"
       mysql:
-        na: "MySQL has no interval column type"
+        na: "MySQL has no interval column type to hold as a cursor"
       mssql:
-        na: "SQL Server has no interval column type"
+        na: "SQL Server has no interval column type to hold as a cursor"
       mongo:
         na: "a document source has no interval column type"
 
@@ -9593,6 +9593,77 @@ seeds:
         na: "a uuid is bound as a uuid, so uuid text is refused as the key"
       mongo:
         na: "MongoDB keyset paging is not a SQL path"
+
+  - name: cursor-type-not-listed-read-as-ordered
+    class: "a cursor of a type the engine's own list does not hold is admitted as one the server sorts as it compares it: rows can be passed, exit 0"
+    history: "found 2027-01-01 by the walk over the type ledger: shared code read an unlisted type as an ordered one"
+    scope: source
+    engines:
+      postgres:
+        na: "PostgreSQL sorts every type by the operators it compares it by, so no list decides"
+      mysql:
+        switch: cursor-type-not-listed-read-as-ordered
+        cells: ["lib:only_a_type_of_the_engine_has_a_known_order"]
+      mssql:
+        na: "the list is read by one shared method, graded on mysql"
+      oracle:
+        na: "the list is read by one shared method, graded on mysql"
+      mongo:
+        na: "MongoDB reads by `_id` only and has no cursor column to admit"
+
+  - name: pg-unread-cursor-text-admitted
+    class: "a PostgreSQL cursor of a composite or a catalog object name is admitted: the first run delivers and every later one stops, because the server does not read the printed cursor back"
+    history: "found 2027-01-01 by the walk over the type ledger: REGCLASS, REGTYPE and a composite stopped on the second run of 0.35.0"
+    scope: source
+    engines:
+      postgres:
+        switch: pg-unread-cursor-text-admitted
+        cells: ["lib:a_cursor_text_the_server_does_not_read_back_is_refused", "order_equals_seek_postgres"]
+      mysql:
+        na: "composites and catalog object names are types of PostgreSQL only"
+      mssql:
+        na: "composites and catalog object names are types of PostgreSQL only"
+      oracle:
+        na: "composites and catalog object names are types of PostgreSQL only"
+      mongo:
+        na: "MongoDB reads by `_id` only and has no cursor column to admit"
+
+  - name: oracle-negative-interval-seek
+    class: "an Oracle incremental cursor on an INTERVAL holds a negative value with a sign on every part (`P-1DT-2H`), which the server does not read back: every run after it stops"
+    history: "found 2027-01-01 by the walk over the type ledger: an INTERVAL cursor stopped with ORA-01867 on the run after a negative value in 0.35.0"
+    scope: source
+    engines:
+      oracle:
+        switch: oracle-negative-interval-seek
+        cells: ["lib:a_negative_interval_binds_with_its_sign_in_front", "order_equals_seek_oracle"]
+      postgres:
+        na: "PostgreSQL reads an interval with a sign on every part back"
+      mysql:
+        na: "MySQL has no interval column type to hold as a cursor"
+      mssql:
+        na: "SQL Server has no interval column type to hold as a cursor"
+      mongo:
+        na: "MongoDB reads by `_id` only and has no cursor column to admit"
+
+  - name: day-text-form-unchecked
+    class: "a text column with days in another form than `YYYY-MM-DD` is compared with a day by `time_window`, or bounds the days of `chunk_by_days` or `partition_by`: rows fall on the wrong side, exit 0"
+    history: "found 2027-01-01 while the order of keys was checked: a SQL Server window over `31/12/2026` left rows out in 0.35.0"
+    scope: source
+    engines:
+      postgres:
+        switch: day-text-form-unchecked
+        cells: ["lib:only_text_in_another_day_form_is_refused", "order_equals_seek_postgres"]
+      mysql:
+        switch: day-text-form-unchecked
+        cells: ["lib:only_text_in_another_day_form_is_refused", "order_equals_seek_mysql"]
+      mssql:
+        switch: day-text-form-unchecked
+        cells: ["lib:only_text_in_another_day_form_is_refused", "order_equals_seek_mssql"]
+      oracle:
+        switch: day-text-form-unchecked
+        cells: ["lib:only_text_in_another_day_form_is_refused", "order_equals_seek_oracle"]
+      mongo:
+        na: "MongoDB has no day column: a split by days is a SQL predicate"
 
   - name: sealed-plan-seek-unchecked
     class: "`rivet apply` runs a plan an older rivet sealed over a key this one refuses, or over day chunks counted in the offset of each row: rows are passed, exit 0"

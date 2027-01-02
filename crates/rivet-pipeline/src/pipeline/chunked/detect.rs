@@ -283,6 +283,25 @@ fn sparse_chunk_action(
     }
 }
 
+/// The day of `bound`, the `which` of a column an export is split by days of; between two such days every row falls in one part, whatever text it holds.
+pub(crate) fn day_bound(
+    export: &str,
+    column: &str,
+    which: &str,
+    bound: &str,
+) -> Result<chrono::NaiveDate> {
+    parse_date_flexible(bound).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::SOURCE_PROBE_UNREADABLE,
+            format!(
+                "export '{export}': could not parse {which}({column}) = {bound:?} as a date (expected \
+                 YYYY-MM-DD or YYYY-MM-DD HH:MM:SS); nothing was read or written. If the column is text, \
+                 read it as a date through `query:` and name that column"
+            ),
+        )
+    })
+}
+
 /// The windows of `days_per_chunk` days a date key spans.
 fn date_chunks(
     src: &mut dyn Source,
@@ -305,18 +324,8 @@ fn date_chunks(
         return Ok(vec![EMPTY_WINDOW]);
     };
 
-    let min_date = parse_date_flexible(&min_str).ok_or_else(|| {
-        crate::error::coded(crate::error::codes::SOURCE_PROBE_UNREADABLE, format!(
-            "export '{}': could not parse min({}) = {:?} as a date (expected YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)",
-            export_name, chunk_column, min_str
-        ))
-    })?;
-    let max_date = parse_date_flexible(&max_str).ok_or_else(|| {
-        crate::error::coded(crate::error::codes::SOURCE_PROBE_UNREADABLE, format!(
-            "export '{}': could not parse max({}) = {:?} as a date (expected YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)",
-            export_name, chunk_column, max_str
-        ))
-    })?;
+    let min_date = day_bound(export_name, chunk_column, "min", &min_str)?;
+    let max_date = day_bound(export_name, chunk_column, "max", &max_str)?;
 
     let min_days = i64::from(min_date.to_epoch_days());
     let max_days = i64::from(max_date.to_epoch_days());

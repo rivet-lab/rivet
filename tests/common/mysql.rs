@@ -29,7 +29,11 @@ pub fn mysql_user_name(prefix: &str) -> String {
 /// Open a fresh MySQL connection to the primary instance.
 pub fn mysql_connect() -> mysql::PooledConn {
     crate::common::drove(SourceType::Mysql);
-    let pool = mysql::Pool::new(MYSQL_URL).expect("mysql pool");
+    let opts = mysql::Opts::from_url(MYSQL_URL).expect("mysql url");
+    let one =
+        mysql::PoolOpts::default().with_constraints(mysql::PoolConstraints::new_const::<1, 1>());
+    let pool =
+        mysql::Pool::new(mysql::OptsBuilder::from_opts(opts).pool_opts(one)).expect("mysql pool");
     pool.get_conn().expect("connect to mysql")
 }
 

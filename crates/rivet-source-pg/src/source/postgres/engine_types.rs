@@ -1,10 +1,11 @@
 //! What PostgreSQL knows about its own column types, as the override table asks it.
 
+use crate::answer::{Answer, Evidence, Fact};
 use crate::config::SourceType;
 use crate::source::postgres::arrow_convert;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, TEXTS, is_xml_native, kind_of};
-use crate::types::{EngineTypes, RivetType, TypeMapping};
+use crate::types::{EngineTypes, OrderBreak, RivetType, TypeMapping};
 
 use crate::source::postgres::PostgresEngine;
 
@@ -24,6 +25,21 @@ const JSON_TEXT_NATIVE: &[&str] = &[
     "halfvec",
 ];
 
+/// The types that print the number of a catalog object as its name, which the server compares with no number.
+const OBJECT_NAME_TYPES: [&str; 11] = [
+    "regclass",
+    "regcollation",
+    "regconfig",
+    "regdictionary",
+    "regnamespace",
+    "regoper",
+    "regoperator",
+    "regproc",
+    "regprocedure",
+    "regrole",
+    "regtype",
+];
+
 /// The reason a PostgreSQL composite type carries: its server text is `(a,b)`, never JSON, whatever the type is named.
 pub(super) const PG_COMPOSITE_REASON: &str = "no Rivet mapping for this PostgreSQL composite type";
 
@@ -37,6 +53,16 @@ impl EngineTypes for PostgresEngine {
 
     fn common_kinds(&self) -> Vec<CommonKind> {
         arrow_convert::common_kinds()
+    }
+
+    fn seek_order(&self, mapping: &TypeMapping) -> Answer<(), OrderBreak> {
+        let composite = matches!(&mapping.rivet_type,
+            RivetType::Unsupported { reason, .. } if reason == PG_COMPOSITE_REASON);
+        let named_object = OBJECT_NAME_TYPES.contains(&mapping.source_native_type.as_str());
+        if (composite || named_object) && seeded!("pg-unread-cursor-text-admitted", false, true) {
+            return Answer::refuted(OrderBreak::NotReadBack);
+        }
+        Answer::proven((), Evidence::Fact(Fact::SortsAsItCompares))
     }
 
     fn declares_types(&self) -> bool {
@@ -280,6 +306,27 @@ mod tests {
             refusal_message(&PostgresEngine, "v", "inet", &inet, &RivetType::Json),
             "column `v` is inet (read as unsupported(inet)) and `columns:` declares it json — Postgres does not convert that pair, and its text is never JSON. Instead: declare `v: text` to deliver the column as text, or remove the override."
         );
+    }
+
+    /// A composite and the name of a catalog object are no cursor, whoever named the type; every other type sorts as it compares.
+    #[test]
+    fn a_cursor_text_the_server_does_not_read_back_is_refused() {
+        use crate::types::{SourceColumn, TypeMapping};
+        let unmapped = |native: &str, reason: &str| RivetType::Unsupported {
+            native_type: native.into(),
+            reason: reason.into(),
+        };
+        for (native, read, sorted) in [
+            ("my_pair", unmapped("my_pair", PG_COMPOSITE_REASON), false),
+            ("regclass", unmapped("regclass", PG_UNMAPPED_REASON), false),
+            ("inet", unmapped("inet", PG_UNMAPPED_REASON), true),
+            ("my_status", RivetType::Enum, true),
+        ] {
+            let column = SourceColumn::simple("k", native, false);
+            let mapping = TypeMapping::from_source(&column, read);
+            let told = PostgresEngine.seek_order(&mapping).settle(|no| no);
+            assert_eq!(told.is_ok(), sorted, "{native}");
+        }
     }
 
     #[test]

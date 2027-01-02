@@ -339,7 +339,7 @@ pub struct ExportConfig {
     /// This is **not** arbitrary value partitioning: the column's min/max is
     /// read and parsed as a date to generate contiguous calendar buckets, so a
     /// non-temporal column (e.g. `partition_by: status`) fails at run time with
-    /// "could not parse partition min `<value>` from column `<col>` as a date".
+    /// "could not parse min(`<col>`) = `<value>` as a date".
     /// To split by a categorical column, write one export per value with a
     /// `WHERE` filter instead.
     ///

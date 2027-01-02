@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::config::{ExportConfig, SourceConfig};
 use crate::destination::placeholder;
 use crate::error::Result;
+use crate::pipeline::chunked::detect::day_bound;
 use crate::plan::partition::{self, HIVE_NULL_PARTITION};
 use crate::sql::{KeyEnd, Statement, aggregate_sql};
 
@@ -121,17 +122,7 @@ fn fetch_value_span(
     let (Some(min_s), Some(max_s)) = (min_raw.as_deref(), max_raw.as_deref()) else {
         return Ok(None);
     };
-    let parse = |raw: &str, which: &str| {
-        crate::scalar::parse_date_flexible(raw).ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::SOURCE_PROBE_UNREADABLE,
-                format!(
-                    "export '{}': could not parse partition {} '{}' from column '{}' as a date",
-                    export.name, which, raw, col
-                ),
-            )
-        })
-    };
+    let parse = |raw: &str, which: &str| day_bound(&export.name, col, which, raw);
     Ok(Some((parse(min_s, "min")?, parse(max_s, "max")?)))
 }
 
@@ -204,7 +195,7 @@ mod tests {
     use crate::config::{DestinationConfig, DestinationType, ExportConfig, PartitionGranularity};
     use crate::pipeline::partition_expand::{
         admit_partition_column, any_partitioned, build_partition_children, child_named,
-        expand_partitioned_exports, make_child,
+        expand_partitioned_exports, fetch_value_span, make_child,
     };
     use crate::plan::partition::HIVE_NULL_PARTITION;
     use std::path::Path;
@@ -238,6 +229,33 @@ mod tests {
                 got.unwrap();
             }
         }
+    }
+
+    /// The span of a partition column is its two days as read; no row has none, and a bound that is no day is refused by its code.
+    #[test]
+    fn the_span_of_a_partition_column_is_its_two_days_as_read() {
+        use crate::source::catalog::scripted::ScriptedSource;
+        let span = |low: Option<&'static str>, high: Option<&'static str>| {
+            let mut left = vec![high, low];
+            let mut src = ScriptedSource::default()
+                .scalar_with(move |_| Ok(left.pop().expect("two reads").map(str::to_owned)));
+            let asked_of = crate::sql::Statement::in_test("SELECT * FROM events");
+            fetch_value_span(
+                &mut src,
+                &part_export(true),
+                "created_at",
+                &asked_of,
+                crate::sql::dialect::SqlEngine::Postgres,
+            )
+        };
+        assert_eq!(
+            span(Some("2024-01-02"), Some("2024-12-05 10:00:00")).unwrap(),
+            Some((day("2024-01-02"), day("2024-12-05")))
+        );
+        assert_eq!(span(None, None).unwrap(), None);
+        let err = span(Some("2024-01-02"), Some("2024-12-5")).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_PROBE_UNREADABLE", 5);
+        assert!(err.to_string().contains("max(created_at)"), "{err}");
     }
 
     fn part_export(token_in_path: bool) -> ExportConfig {

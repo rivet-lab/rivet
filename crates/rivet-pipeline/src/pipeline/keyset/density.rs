@@ -31,10 +31,15 @@ struct Span {
     density: f64,
 }
 
+/// How many keys lie past `start` up to `end`, at least one; the widest key space has one more than the axis counts.
+fn keys_between(start: i128, end: i128) -> i128 {
+    end.checked_sub(start).unwrap_or(i128::MAX).max(1)
+}
+
 impl Span {
     /// Estimated rows in the range: its density times its key width.
     fn rows(&self) -> f64 {
-        self.density * to_f64((self.end - self.start).max(1))
+        self.density * to_f64(keys_between(self.start, self.end))
     }
 }
 
@@ -47,7 +52,7 @@ fn refine_span(
     span: Span,
     out: &mut Vec<Span>,
 ) -> Result<()> {
-    let mid = span.start + (span.end - span.start) / 2;
+    let mid = span.start + keys_between(span.start, span.end) / 2;
     if mid <= span.start || span.rows() < to_f64(PROBE_ROWS) {
         out.push(span);
         return Ok(());
@@ -121,9 +126,10 @@ fn probe_density(
 ) -> Result<f64> {
     let landed = probe_at(src, plan, key, fence, (start, end), PROBE_ROWS)?;
     Ok(match landed.and_then(|v| key.1.ord(&v)) {
-        Some(at) => to_f64(PROBE_ROWS) / to_f64((at - start).max(1)),
+        Some(at) => to_f64(PROBE_ROWS) / to_f64(keys_between(start, at)),
         None => {
-            to_f64(window_rows(src, plan, key, fence, (start, end))?) / to_f64((end - start).max(1))
+            to_f64(window_rows(src, plan, key, fence, (start, end))?)
+                / to_f64(keys_between(start, end))
         }
     })
 }
@@ -342,7 +348,7 @@ pub(super) fn balance_by_density(
 mod tests {
     use crate::pipeline::key_space::Axis;
     use crate::pipeline::keyset::density::{
-        Span, equal_row_cuts, heavy_rows, probe_density, refine_span,
+        Span, equal_row_cuts, heavy_rows, keys_between, probe_density, refine_span, spans_from,
     };
     use crate::pipeline::keyset::sampler::key_seeks;
     use crate::pipeline::keyset::test_support::{Indexed, keys};
@@ -363,6 +369,24 @@ mod tests {
         );
         assert_eq!(probe(keys(1..=50), 0, 1000), 50.0 / 1000.0);
         assert_eq!(probe(keys(1..=1000), 500, 1000), 200.0 / 201.0);
+    }
+
+    /// The whole key space of a uuid, from below its first value to its last, is measured and split.
+    #[test]
+    fn the_widest_key_space_is_measured() {
+        let plan = crate::plan::test_support::test_plan();
+        let k = key_seeks(&plan, "k").unwrap();
+        let mut src = Indexed::postgres(keys(1..=300), true);
+        let span = Span {
+            density: 1e-30,
+            ..spans_from(0, i128::MAX, &[])[0]
+        };
+        assert_eq!(keys_between(span.start, span.end), i128::MAX);
+        assert!(span.rows() < 1e9, "{}", span.rows());
+        let mut out = Vec::new();
+        refine_span(&mut src, &plan, (&k, Axis::Int), &[], span, &mut out).unwrap();
+        let probed = probe_density(&mut src, &plan, (&k, Axis::Int), &[], -1, i128::MAX);
+        assert!(probed.unwrap() > 0.0 && !out.is_empty());
     }
 
     /// A span of as many estimated rows as one probe skips is probed and split; one row fewer is kept whole.

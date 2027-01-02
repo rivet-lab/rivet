@@ -449,6 +449,15 @@ pub fn build_time_window_query(
     ))
 }
 
+/// The first day of a window of `days_window` days that ends now.
+pub(crate) fn window_opens(days_window: u32) -> chrono::NaiveDate {
+    let now = chrono::Utc::now();
+    chrono::Duration::try_days(i64::from(days_window))
+        .and_then(|d| now.checked_sub_signed(d))
+        .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC)
+        .date_naive()
+}
+
 /// The time-window wrap of `base_query` in `engine`'s dialect.
 fn time_window_query(
     base_query: &Statement,
@@ -457,11 +466,7 @@ fn time_window_query(
     days_window: u32,
     engine: SqlEngine,
 ) -> Statement {
-    let now = chrono::Utc::now();
-    let window_start = chrono::Duration::try_days(i64::from(days_window))
-        .and_then(|d| now.checked_sub_signed(d))
-        .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
-    let first_day = window_start.date_naive();
+    let first_day = window_opens(days_window);
     let since = match time_type {
         TimeColumnType::Timestamp => Since::Day(first_day),
         TimeColumnType::Unix => {

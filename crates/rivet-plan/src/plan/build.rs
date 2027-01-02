@@ -16,6 +16,7 @@ use crate::plan::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
 };
 use crate::plan::cursor_admission::admit_incremental_cursor;
+use crate::plan::day_admission::admit_window;
 
 use crate::source::engine_interface::EngineInterface;
 use crate::source::{missing_relation_refusal, names_a_missing_relation};
@@ -271,6 +272,14 @@ pub fn build_plan_on(
         src.limit_statements(tuning.probe_limits())?;
     }
 
+    let seconds = tuning.probe_limits().statement_timeout_s;
+    admit_window(
+        probe.as_deref_mut(),
+        engines,
+        (config, export),
+        &base_query,
+        seconds,
+    )?;
     let mut single_pass_of = None;
     let strategy = match export.mode {
         ExportMode::Full => full_strategy(config, export),

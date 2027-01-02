@@ -109,7 +109,10 @@ impl Axis {
     pub(crate) fn after(self, at: i128) -> KeyBound {
         match self {
             Axis::Int => KeyBound::new(KeySide::Past, self.show(at)),
-            Axis::Uuid { .. } => KeyBound::new(KeySide::From, self.show(at + 1)),
+            Axis::Uuid { upper } => match at.checked_add(1) {
+                Some(next) => KeyBound::new(KeySide::From, self.show(next)),
+                None => KeyBound::new(KeySide::Past, highest_uuid(upper)),
+            },
         }
     }
 
@@ -117,7 +120,10 @@ impl Axis {
     pub(crate) fn upto(self, at: i128) -> KeyBound {
         match self {
             Axis::Int => KeyBound::new(KeySide::UpTo, self.show(at)),
-            Axis::Uuid { .. } => KeyBound::new(KeySide::Below, self.show(at + 1)),
+            Axis::Uuid { upper } => match at.checked_add(1) {
+                Some(next) => KeyBound::new(KeySide::Below, self.show(next)),
+                None => KeyBound::new(KeySide::UpTo, highest_uuid(upper)),
+            },
         }
     }
 
@@ -138,6 +144,12 @@ impl Axis {
             }
         }
     }
+}
+
+/// The text of the uuid no other sorts above.
+fn highest_uuid(upper: bool) -> String {
+    let text = uuid::Uuid::max().hyphenated().to_string();
+    if upper { text.to_uppercase() } else { text }
 }
 
 /// The `i`-th of `n` even steps from `lo` across `span`, without overflow.
@@ -619,6 +631,19 @@ mod tests {
         assert!(odd < upto.at.as_str(), "{upto:?}");
         assert_eq!(Axis::Int.after(5), KeyBound::new(KeySide::Past, "5"));
         assert_eq!(Axis::Int.upto(5), KeyBound::new(KeySide::UpTo, "5"));
+    }
+
+    /// The highest uuid has a place on the axis, and the keys past it are none.
+    #[test]
+    fn the_highest_uuid_ends_the_axis() {
+        use crate::pipeline::key_space::Axis;
+        for (upper, top) in [(false, "f"), (true, "F")] {
+            let key = "ffffffff-ffff-ffff-ffff-ffffffffffff".replace('f', top);
+            let axis = Axis::Uuid { upper };
+            let at = axis.ord(&key).expect("a place");
+            assert_eq!(axis.after(at), KeyBound::new(KeySide::Past, key.clone()));
+            assert_eq!(axis.upto(at), KeyBound::new(KeySide::UpTo, key));
+        }
     }
 
     #[test]

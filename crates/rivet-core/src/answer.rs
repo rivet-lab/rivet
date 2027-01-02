@@ -28,6 +28,15 @@ pub enum Evidence {
     Catalog,
     /// The server was asked about the rows of this object.
     Rows,
+    /// It holds of every object of this kind on the engine.
+    Fact(Fact),
+}
+
+/// What holds of an engine whatever the object, each one walked by a live test on a real server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fact {
+    /// The server sorts a column of the type by the relation it compares it with a stored value by.
+    SortsAsItCompares,
 }
 
 /// Why an engine cannot say; a question that failed is an `Err`, never this.
@@ -82,6 +91,15 @@ impl<P, C> Answer<P, C> {
         }
     }
 
+    /// This answer with the cause of a no named by the question that puts this one.
+    pub fn map_cause<D>(self, name: impl FnOnce(C) -> D) -> Answer<P, D> {
+        Answer(match self.0 {
+            Said::Proven(proof) => Said::Proven(proof),
+            Said::Refuted(cause) => Said::Refuted(name(cause)),
+            Said::Unknown(why) => Said::Unknown(why),
+        })
+    }
+
     /// The proof, or the error `refuse` makes of a no and of an answer nobody knows alike.
     pub fn settle<E>(self, refuse: impl FnOnce(No<C>) -> E) -> Result<Proven<P>, E> {
         match self.0 {
@@ -94,7 +112,7 @@ impl<P, C> Answer<P, C> {
 
 #[cfg(test)]
 mod tests {
-    use crate::answer::{Answer, Evidence, No, Why};
+    use crate::answer::{Answer, Evidence, Fact, No, Why};
 
     type Told = Answer<u8, &'static str>;
 
@@ -109,6 +127,22 @@ mod tests {
         assert_eq!(
             Told::unknown(why.clone()).settle(|no| no),
             Err(No::NotKnown(why))
+        );
+    }
+
+    /// Another question names the cause of a no, and leaves a yes and an unknown as they are.
+    #[test]
+    fn a_cause_is_named_anew_and_nothing_else() {
+        let named = |told: Told| told.map_cause(str::len).settle(|no| no);
+        assert_eq!(named(Told::refuted("off")), Err(No::Cause(3)));
+        assert_eq!(
+            named(Told::unknown(Why::NotSaid)),
+            Err(No::NotKnown(Why::NotSaid))
+        );
+        let kept = named(Told::proven(7, Evidence::Fact(Fact::SortsAsItCompares))).unwrap();
+        assert_eq!(
+            (kept.evidence(), kept.into_value()),
+            (Evidence::Fact(Fact::SortsAsItCompares), 7)
         );
     }
 

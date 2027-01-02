@@ -525,6 +525,8 @@ struct Projection {
     native: Vec<String>,
     /// The DATE and TIMESTAMP columns by name.
     date_columns: Vec<String>,
+    /// The INTERVAL columns, by name.
+    interval_columns: Vec<String>,
     /// The columns declared finer than a microsecond by name.
     finer: Vec<String>,
     /// For a LOB column, the index of its trailing "zero-length" flag column.
@@ -709,15 +711,17 @@ impl OracleSource {
             }
             return Err(e);
         }
-        let date_columns = metas
-            .iter()
-            .filter(|m| matches!(OraKind::of(m), OraKind::Date | OraKind::Timestamp))
-            .map(|m| m.name().to_string())
-            .collect();
+        let named = |kinds: &[OraKind]| {
+            let of = metas.iter().filter(|m| kinds.contains(&OraKind::of(m)));
+            of.map(|m| m.name().to_string()).collect::<Vec<_>>()
+        };
+        let date_columns = named(&[OraKind::Date, OraKind::Timestamp]);
+        let interval_columns = named(&[OraKind::IntervalDs, OraKind::IntervalYm]);
         Ok(Projection {
             sql,
             native,
             date_columns,
+            interval_columns,
             finer: finer_timestamps(&metas),
             empty_flags,
             metas: (!rewritten).then_some(metas),
@@ -741,35 +745,49 @@ impl SeekBind {
     }
 }
 
-/// How the stored seek value of a key column is spelled: a date or timestamp read as itself (chrono years, 0 is 1 BC), one delivered as text (Oracle years, no year 0), or any other key.
+/// How the stored seek value of a key column is spelled: a date or timestamp read as itself (chrono years, 0 is 1 BC), one delivered as text (Oracle years, no year 0), an interval (every part signed), or any other key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SeekKey {
     Other,
     Dated,
     DatedAsText,
+    Interval,
 }
 
 impl SeekKey {
     /// The spelling for the key of `request`, read from the columns the query describes.
-    fn of(request: &ExportRequest<'_>, date_columns: &[String]) -> Self {
+    fn of(
+        request: &ExportRequest<'_>,
+        date_columns: &[String],
+        interval_columns: &[String],
+    ) -> Self {
         let Some(plan) = request.incremental else {
             return Self::Other;
         };
         let column = &plan.primary_column;
-        if plan.mode != crate::config::IncrementalCursorMode::SingleColumn
-            || !date_columns.contains(column)
-        {
+        if interval_columns.contains(column) {
+            return Self::Interval;
+        }
+        if !date_columns.contains(column) {
             return Self::Other;
         }
+        let alone = plan.mode == crate::config::IncrementalCursorMode::SingleColumn;
         match request.column_overrides.get(column) {
-            Some(RivetType::String | RivetType::Text) => Self::DatedAsText,
+            Some(RivetType::String | RivetType::Text) if alone => Self::DatedAsText,
             _ => Self::Dated,
         }
     }
 }
 
-/// The bind for a seek value: a date key's value before year 1 is its Oracle timestamp (no year 0), every other value is its text.
+/// The bind for a seek value: a date key's value before year 1 is its Oracle timestamp (no year 0), a negative interval has its one sign in front, every other value is its text.
 fn seek_bind(value: &str, key: SeekKey) -> SeekBind {
+    if key == SeekKey::Interval {
+        return SeekBind::Text(seeded!(
+            "oracle-negative-interval-seek",
+            value.to_string(),
+            interval_sign_in_front(value)
+        ));
+    }
     seeded!(
         "keyset-far-year-seek-literal",
         SeekBind::Text(value.to_string()),
@@ -778,12 +796,18 @@ fn seek_bind(value: &str, key: SeekKey) -> SeekBind {
     )
 }
 
+/// The form Oracle reads back of an interval delivered with a sign on every part: `P-1Y-2M` is `-P1Y2M`, whose parts all share the sign.
+fn interval_sign_in_front(value: &str) -> String {
+    if value.contains('-') {
+        format!("-{}", value.replace('-', ""))
+    } else {
+        value.to_string()
+    }
+}
+
 /// The Oracle timestamp of a value before year 1 stored for a DATE or TIMESTAMP key.
 fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
     use chrono::{Datelike, Timelike};
-    if key == SeekKey::Other {
-        return None;
-    }
     let t = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
         .ok()
         .or_else(|| {
@@ -793,8 +817,8 @@ fn before_year_one(value: &str, key: SeekKey) -> Option<OracleTimestamp> {
         })?;
     let year = match key {
         SeekKey::Dated if t.year() <= 0 => t.year() - 1,
-        SeekKey::DatedAsText if t.year() < 0 => t.year(),
-        SeekKey::Other | SeekKey::Dated | SeekKey::DatedAsText => return None,
+        SeekKey::DatedAsText if t.year().is_negative() => t.year(),
+        SeekKey::Other | SeekKey::Interval | SeekKey::Dated | SeekKey::DatedAsText => return None,
     };
     OracleTimestamp::new_timestamp(
         i16::try_from(year).ok()?,
@@ -885,7 +909,8 @@ impl OracleSource {
             }
             _ => e,
         };
-        let seek_key = SeekKey::of(request, &projection.date_columns);
+        let (dates, intervals) = (&projection.date_columns, &projection.interval_columns);
+        let seek_key = SeekKey::of(request, dates, intervals);
         let seek = built
             .cursor_param
             .as_deref()
@@ -1725,13 +1750,13 @@ mod tests {
         assert!(e.to_string().contains("returned 1 columns"));
     }
 
-    /// Only the single cursor column that is a date is spelled as one, as text when its override says text.
+    /// A cursor column that is a date or an interval is spelled as one, a date read alone as text when its override says text.
     #[test]
-    fn a_seek_key_is_dated_only_for_a_date_cursor_column_read_alone() {
+    fn a_seek_key_is_spelled_by_the_type_of_its_cursor_column() {
         use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
         use crate::types::RivetType;
         let tuning = rivet_config::facade::tuning::SourceTuning::from_config(None);
-        let dates = ["D".to_string()];
+        let (dates, intervals) = (["D".to_string()], ["I".to_string()]);
         let key = |column: &str, mode, declared: Option<RivetType>| {
             let plan = crate::source::cursor_plan::IncrementalCursorPlan {
                 primary_column: column.into(),
@@ -1746,7 +1771,7 @@ mod tests {
             let asked = crate::sql::Statement::in_test("q");
             let mut request = oracle::ExportRequest::unwrapped(&asked, &tuning, &overrides);
             request.incremental = Some(&plan);
-            SeekKey::of(&request, &dates)
+            SeekKey::of(&request, &dates, &intervals)
         };
         assert_eq!(key("D", SingleColumn, None), SeekKey::Dated);
         assert_eq!(
@@ -1762,11 +1787,34 @@ mod tests {
             SeekKey::DatedAsText
         );
         assert_eq!(key("N", SingleColumn, None), SeekKey::Other);
-        assert_eq!(key("D", Coalesce, None), SeekKey::Other);
+        assert_eq!(key("D", Coalesce, None), SeekKey::Dated);
+        assert_eq!(key("D", Coalesce, Some(RivetType::Text)), SeekKey::Dated);
+        assert_eq!(key("N", Coalesce, None), SeekKey::Other);
+        assert_eq!(key("I", SingleColumn, None), SeekKey::Interval);
+        assert_eq!(key("I", Coalesce, None), SeekKey::Interval);
         let none = std::iter::empty().collect();
         let asked = crate::sql::Statement::in_test("q");
         let whole = oracle::ExportRequest::unwrapped(&asked, &tuning, &none);
-        assert_eq!(SeekKey::of(&whole, &dates), SeekKey::Other);
+        assert_eq!(SeekKey::of(&whole, &dates, &intervals), SeekKey::Other);
+    }
+
+    /// An interval key's negative value binds with one sign in front, and no other key's text is changed.
+    #[test]
+    fn a_negative_interval_binds_with_its_sign_in_front() {
+        let bound = |value: &str, key| match seek_bind(value, key) {
+            SeekBind::Text(v) => v,
+            SeekBind::Stamp(_) => panic!("{value} binds as a timestamp"),
+        };
+        for (value, want) in [
+            ("P-1Y-1M", "-P1Y1M"),
+            ("P-1DT-2H-3.5S", "-P1DT2H3.5S"),
+            ("PT-0.5S", "-PT0.5S"),
+            ("PT0S", "PT0S"),
+            ("P1DT2H", "P1DT2H"),
+        ] {
+            assert_eq!(bound(value, SeekKey::Interval), want);
+            assert_eq!(bound(value, SeekKey::Other), value);
+        }
     }
 
     /// The timestamp a seek value binds as, or `None` when it binds as its text.

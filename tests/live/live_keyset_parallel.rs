@@ -1892,8 +1892,7 @@ fn a_skewed_uuid_keyset_is_recut_by_density_postgres() {
         .mode("chunked")
         .export_line("chunk_by_key: id")
         .export_line("parallel: 4")
-        .export_line("chunk_size: 1000")
-        .no_oracle("the test grades the delivered uuids itself against the fixture's keys");
+        .export_line("chunk_size: 1000");
     let (said, spread) = skew_run(&rig);
     assert_seek_recut(&said);
     assert_skew_uuid_delivered(&rig.out_dir());
@@ -1991,8 +1990,7 @@ fn uuid_v7_bursts_are_recut_into_balanced_ranges_postgres() {
         .mode("chunked")
         .export_line("chunk_by_key: id")
         .export_line("parallel: 4")
-        .export_line("chunk_size: 1000")
-        .no_oracle("the test grades the delivered uuids itself against the fixture's keys");
+        .export_line("chunk_size: 1000");
     let (said, spread) = skew_run(&rig);
     assert_seek_recut(&said);
     assert_v7_delivered(&rig.out_dir());
@@ -2085,8 +2083,7 @@ fn a_composite_key_with_a_hot_first_value_exports_every_row_once_postgres() {
         .mode("chunked")
         .export_line("chunk_by_key: [grp, id]")
         .export_line("parallel: 4")
-        .export_line("chunk_size: 1000")
-        .no_oracle("the test grades the delivered key pairs itself against the fixture");
+        .export_line("chunk_size: 1000");
     rig.run_ok();
     assert_hot_first_delivered(&rig.out_dir(), true);
     let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);

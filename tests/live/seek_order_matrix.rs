@@ -419,11 +419,16 @@ enum Days {
 /// Every [`Days`].
 const ALL_DAYS: &[Days] = &[Days::Window, Days::Chunks, Days::Partitions];
 
-/// A column compared with days: literals of which the first `before` lie before the window, the ways a run delivers it in and the ways it is refused in.
+/// The code and exit of a mode whose column cannot be compared with a day.
+const NO_DAYS: (&str, i32) = ("RIVET_CONFIG_MODE_SETTING_INVALID", 1);
+
+/// A column compared with days: literals of which the first `before` lie before the window, the type `columns:` declares it, empty for none, the code and exit a split by it is refused by, the ways a run delivers it in and the ways it is refused in.
 struct DayColumn {
     column_type: &'static str,
     keys: Vec<String>,
     before: usize,
+    declared: &'static str,
+    unsplit: (&'static str, i32),
     delivered: &'static [Days],
     refused: &'static [Days],
 }
@@ -439,6 +444,8 @@ fn day_column(
         column_type,
         keys: keys.to_vec(),
         before: 1,
+        declared: "",
+        unsplit: ("RIVET_SOURCE_PROBE_UNREADABLE", 5),
         delivered,
         refused,
     }
@@ -458,6 +465,18 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
     ]
     .map(|t| format!("'{t}'"))
     .into();
+    let texts = |values: &[&str]| -> Vec<String> {
+        let later = later.to_string();
+        let all = values.iter().copied().chain([later.as_str()]);
+        all.map(|t| format!("'{t}'")).collect()
+    };
+    let other = texts(&["01/12/2999"]);
+    let hidden = || {
+        let keys = texts(&["0001-01-01", "20/12/2999"]);
+        day_column("VARCHAR(50)", &keys, &[], &[Days::Window])
+    };
+    let between = ["2024-12-30", "20241231", "2025 01 01", "2025-01-02"].map(|t| format!("'{t}'"));
+    let between = |text_type| day_column(text_type, &between, &[Days::Chunks], &[]);
     let zoned = |keyword: &str| -> Vec<String> {
         [
             format!("{first} 01:00:00 +05:30"),
@@ -467,31 +486,49 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
         .map(|t| format!("{keyword}'{t}'"))
         .into()
     };
+    let split: &'static [Days] = &[Days::Chunks, Days::Partitions];
     match engine {
         SqlEngine::Pg => vec![
+            hidden(),
+            between("VARCHAR(70)"),
             day_column("TEXT", &text, ALL_DAYS, &[]),
+            day_column("VARCHAR(40)", &other, &[], ALL_DAYS),
             day_column("TIMESTAMPTZ", &zoned(""), ALL_DAYS, &[]),
         ],
-        SqlEngine::Mysql => vec![day_column("VARCHAR(40)", &text, ALL_DAYS, &[])],
+        SqlEngine::Mysql => vec![
+            hidden(),
+            between("VARCHAR(70)"),
+            day_column("VARCHAR(40)", &text, ALL_DAYS, &[]),
+            day_column("CHAR(40)", &other, &[], ALL_DAYS),
+        ],
         SqlEngine::Mssql => {
+            let timed = [format!("{eve} 23:59:59"), format!("{first}")]
+                .map(|t| format!("'{}'", t.replace('-', "")));
             let held: Vec<String> = [format!("{first}"), format!("{later}")]
                 .map(|t| format!("CAST('{t}' AS DATETIME2)"))
                 .into();
             vec![
+                hidden(),
+                between("VARCHAR(70)"),
                 day_column("VARCHAR(40)", &text, ALL_DAYS, &[]),
                 day_column("NVARCHAR(40)", &text, ALL_DAYS, &[]),
+                day_column("CHAR(40)", &other, &[], ALL_DAYS),
                 day_column("DATETIMEOFFSET(3)", &zoned(""), ALL_DAYS, &[]),
-                day_column("SQL_VARIANT", &held, &[], &[Days::Chunks, Days::Partitions]),
+                DayColumn {
+                    declared: "columns: { k: text }",
+                    ..day_column("DATETIME", &timed, ALL_DAYS, &[])
+                },
+                DayColumn {
+                    unsplit: NO_DAYS,
+                    ..day_column("SQL_VARIANT", &held, &[], split)
+                },
             ]
         }
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => vec![
-            day_column(
-                "VARCHAR2(40)",
-                &text,
-                &[Days::Chunks, Days::Partitions],
-                &[],
-            ),
+            between("VARCHAR2(70)"),
+            day_column("VARCHAR2(40)", &text, split, &[]),
+            day_column("CHAR(40)", &other, &[], split),
             day_column(
                 "TIMESTAMP(3) WITH TIME ZONE",
                 &zoned("TIMESTAMP "),
@@ -502,13 +539,13 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
     }
 }
 
-/// A run that compares `k` of `table` with days: refused by code when `refused`, else the ids and rows it delivers, those before `days` ago left out by a window.
+/// A run that compares `k` of `table`, as `declared` has it, with days: refused by the code `refused`, else the ids and rows it delivers, those before `days` ago left out by a window.
 fn read_by_days(
     engine: SqlEngine,
     table: &str,
     days: u32,
-    by: Days,
-    refused: bool,
+    (by, declared): (Days, &str),
+    refused: Option<(&str, i32)>,
 ) -> (usize, usize) {
     let export = if let SqlEngine::Pg = engine {
         format!("public.{table}")
@@ -517,18 +554,18 @@ fn read_by_days(
     };
     let root = tempfile::tempdir().expect("a destination");
     let window = format!("days_window: {days}");
-    let (mode, lines) = match by {
+    let (mode, mut lines) = match by {
         Days::Window => ("time_window", vec!["time_column: k", &window]),
         Days::Chunks => ("chunked", vec!["chunk_column: k", "chunk_by_days: 1"]),
         Days::Partitions => ("full", vec!["partition_by: k"]),
     };
+    lines.extend((!declared.is_empty()).then_some(declared));
     let mut rig = engine.staged(engine.rig(&export), mode, &lines);
     if by == Days::Partitions {
         rig = rig.dest_path(root.path().join("{partition}"));
     }
-    if refused {
-        let want = Refused::by_code("RIVET_CONFIG_MODE_SETTING_INVALID", 1);
-        assert_refused(&rig.run(), want);
+    if let Some((code, exit)) = refused {
+        assert_refused(&rig.run(), Refused::by_code(code, exit));
         return (0, 0);
     }
     rig.run_ok();
@@ -574,7 +611,12 @@ fn grade_days(engine: SqlEngine) -> Vec<String> {
                     } else {
                         column.keys.len() - passed
                     };
-                    let got = read_by_days(engine, &table, DAYS, *by, refused);
+                    let code = match by {
+                        Days::Window => NO_DAYS,
+                        Days::Chunks | Days::Partitions => column.unsplit,
+                    };
+                    let refusal = refused.then_some(code);
+                    let got = read_by_days(engine, &table, DAYS, (*by, column.declared), refusal);
                     assert_eq!(got, (want, want));
                 }));
                 if day == first() {
@@ -705,6 +747,11 @@ fn grade(engine: SqlEngine) {
         }
     }
     red.extend(grade_days(engine));
+    let walk = crate::seek_ledger_walk::walk_the_ledger(engine);
+    for line in &walk {
+        println!("ORDER-EQUALS-SEEK FAIL {engine:?}/ledger {line}");
+    }
+    red.extend(walk);
     let number = catch_unwind(|| a_window_over_a_number_is_refused(engine));
     let word = if number.is_ok() { "PASS" } else { "FAIL" };
     println!("ORDER-EQUALS-SEEK {word} {engine:?}/number/Window");
