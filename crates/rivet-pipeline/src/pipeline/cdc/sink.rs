@@ -334,6 +334,11 @@ struct ClosedPart {
     held: PartFacts,
 }
 
+/// What the name of every part file the capture run `run_id` writes starts with.
+pub(crate) fn part_prefix(run_id: &str) -> String {
+    format!("cdc-{}-", file_token(run_id))
+}
+
 /// Names the temporary directory when the disk refused a part.
 fn unwritten_part(e: anyhow::Error) -> anyhow::Error {
     if !e.chain().any(|c| c.is::<std::io::Error>()) {
@@ -814,7 +819,8 @@ impl TableSink<'_> {
         warn_of_nulled_dates(engine, &closed);
         for (k, ClosedPart { tmp, held }) in closed.into_iter().enumerate() {
             let file_name = format!(
-                "cdc-{run_token}-{:06}.{}",
+                "{}{:06}.{}",
+                part_prefix(run_token),
                 self.delivered.seq + k,
                 format.label()
             );
@@ -4342,6 +4348,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     /// Records every object key written through it, delegating to a real destination.
@@ -4400,6 +4410,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -4488,6 +4502,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -4730,6 +4748,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     /// A part that landed, announced to whoever waits on it.
@@ -4797,6 +4819,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     /// Delegates, and announces once a data part has landed.
@@ -4859,6 +4885,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -5059,6 +5089,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -5787,6 +5821,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 

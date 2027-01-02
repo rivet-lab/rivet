@@ -571,16 +571,19 @@ impl MongoTest {
     /// Each insert is still its OWN commit here — Mongo has no multi-document
     /// transaction in this path, which is exactly the property the soak checks.
     pub fn append_padded(&self, name: &str, ids: std::ops::RangeInclusive<usize>, pad: usize) {
-        const PER_BATCH: usize = 1000;
         let padding = "x".repeat(pad);
-        let mut it = ids.peekable();
-        while it.peek().is_some() {
-            let docs: Vec<Document> = it
-                .by_ref()
-                .take(PER_BATCH)
-                .map(|i| doc! { "_id": i64::try_from(i).unwrap(), "v": i64::try_from(i).unwrap(), "pad": padding.clone() })
-                .collect();
-            self.insert_many(name, docs);
+        let document = |i| {
+            let i = i64::try_from(i).unwrap();
+            doc! { "_id": i, "v": i, "pad": padding.clone() }
+        };
+        self.append_documents(name, ids.map(document));
+    }
+
+    /// Insert `docs`, a thousand a request, keeping what the collection holds.
+    pub fn append_documents(&self, name: &str, docs: impl Iterator<Item = Document>) {
+        let mut docs = docs.peekable();
+        while docs.peek().is_some() {
+            self.insert_many(name, docs.by_ref().take(1000).collect());
         }
     }
 }
