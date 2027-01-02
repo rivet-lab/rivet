@@ -652,12 +652,15 @@ fn a_csv_export_of_a_nanosecond_timestamp_column_is_delivered_like_check_admits_
     );
 }
 
-/// The csv text of a whole-table export of `table` under `format: csv`.
-fn csv_text_of_table_mssql(table: &str) -> String {
+/// The csv text of a whole-table export of `table` under `format: csv`, with the `columns` line.
+fn csv_text_of_table_mssql(table: &str, columns: Option<&str>) -> String {
     let out = tempfile::tempdir().unwrap();
-    let rig = Rig::mssql_batch(table)
+    let mut rig = Rig::mssql_batch(table)
         .with_format("csv")
         .dest_path(out.path().to_path_buf());
+    if let Some(line) = columns {
+        rig = rig.export_line(line);
+    }
     let o = rig.run();
     assert_eq!(
         o.status.code(),
@@ -675,7 +678,7 @@ fn csv_text_of_table_mssql(table: &str) -> String {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the_seventh_digit_mssql()
+fn a_csv_export_of_a_datetime_table_writes_six_digits_and_nine_under_a_nanosecond_declaration_mssql()
  {
     let _mssql = needs::<Mssql>();
     let coarse = unique_name("csv_dt_coarse");
@@ -693,7 +696,7 @@ fn a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the
           '9999-12-31 23:59:59.999 +00:00','0001-01-01','00:00:00','1900-01-01','1753-01-01')"
     ));
     assert_eq!(
-        csv_text_of_table_mssql(&coarse),
+        csv_text_of_table_mssql(&coarse, None),
         "id,c0,c3,c6,o6,o3,d,t6,sdt,dt\n\
          1,2026-01-15T13:45:30.000000,2026-01-15T13:45:30.123000,2026-01-15T13:45:30.123456,2026-01-15T08:15:30.123456Z,\
          2026-01-15T15:45:30.123000Z,2026-01-15,13:45:30.123456,2026-01-15T13:46:00.000000,2026-01-15T13:45:30.126667\n\
@@ -710,7 +713,14 @@ fn a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the
          (2,'2000-01-01 00:00:00',NULL)"
     ));
     assert_eq!(
-        csv_text_of_table_mssql(&fine),
+        csv_text_of_table_mssql(&fine, None),
+        "id,d7,o7\n1,2026-01-15T13:45:30.123456,2026-01-15T08:15:30.123456Z\n2,2000-01-01T00:00:00.000000,\n"
+    );
+    assert_eq!(
+        csv_text_of_table_mssql(
+            &fine,
+            Some("columns: { d7: timestamp_ns, o7: timestamp_tz_ns }")
+        ),
         "id,d7,o7\n1,2026-01-15T13:45:30.123456700,2026-01-15T08:15:30.123456700Z\n2,2000-01-01T00:00:00.000000000,\n"
     );
 }
