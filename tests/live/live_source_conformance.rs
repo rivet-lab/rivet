@@ -971,10 +971,13 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
     }
     assert_eq!(answered, under_grants);
     if let SqlEngine::Pg = engine {
+        let bare: Vec<String> = (0..101).map(|n| format!("bare{n}")).collect();
         engine.exec(&format!(
             "ALTER TABLE {table} ADD COLUMN num INT GENERATED ALWAYS AS IDENTITY, \
              ADD COLUMN chance DOUBLE PRECISION DEFAULT random(), \
-             ADD COLUMN calc INT GENERATED ALWAYS AS (time_spent + 1) STORED, ADD COLUMN bare INT"
+             ADD COLUMN calc INT GENERATED ALWAYS AS (time_spent + 1) STORED, ADD COLUMN bare INT, \
+             ADD COLUMN {} INT",
+            bare.join(" INT, ADD COLUMN ")
         ));
         assert_eq!(
             named(&["num", "chance", "calc", "bare"], false),
@@ -986,13 +989,15 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 rewritten: true,
                 filled: &[],
             };
-            let (table, added) = (TableName::written(table), [column.to_string()]);
+            let table = TableName::written(table);
+            let added: Vec<String> = column.split(',').map(String::from).collect();
             let filled = s
                 .catalog()
                 .filled_without_a_change(table, &added, false, anew);
             filled.unwrap().iter().map(filled_text).collect::<Vec<_>>()
         };
         assert!(in_rows(s, table, "bare").is_empty(), "NULL in every row");
+        assert!(in_rows(s, table, &bare.join(",")).is_empty(), "101 columns");
         engine.exec(&format!(
             "ALTER TABLE {table} ALTER COLUMN chance DROP DEFAULT"
         ));

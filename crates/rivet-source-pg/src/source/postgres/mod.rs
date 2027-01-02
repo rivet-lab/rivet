@@ -160,6 +160,9 @@ fn filled_without_a_change_sql(table: TableName<'_>) -> String {
     )
 }
 
+/// The most arguments PostgreSQL passes to one function.
+const MOST_ARGUMENTS: usize = 100;
+
 /// Whether a row of `table` may hold a value in each of `columns`: read from the rows, in one pass where they all are empty, if their file is not the one the table was created with, and taken as true where a policy hides rows from this login.
 fn held_in_rows_sql(table: TableName<'_>, columns: &[&String]) -> String {
     let named = table.as_written();
@@ -181,10 +184,14 @@ fn held_in_rows_sql(table: TableName<'_>, columns: &[&String]) -> String {
         "SELECT CASE WHEN pg_catalog.pg_relation_filenode({relation}) IS NOT DISTINCT FROM {relation} \
                      THEN NULL \
                      WHEN pg_catalog.row_security_active({relation}) THEN ARRAY[{}] \
-                     WHEN NOT EXISTS (SELECT 1 FROM {named} WHERE pg_catalog.num_nonnulls({}) > 0) THEN ARRAY[{}] \
+                     WHEN NOT EXISTS (SELECT 1 FROM {named} WHERE {} > 0) THEN ARRAY[{}] \
                      ELSE ARRAY[{}] END",
         vec!["true"; asked.len()].join(", "),
-        quoted.join(", "),
+        quoted
+            .chunks(MOST_ARGUMENTS)
+            .map(|some| format!("pg_catalog.num_nonnulls({})", some.join(", ")))
+            .collect::<Vec<_>>()
+            .join(" + "),
         vec!["false"; asked.len()].join(", "),
         asked.join(", ")
     )
