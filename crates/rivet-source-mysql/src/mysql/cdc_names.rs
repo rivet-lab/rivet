@@ -60,39 +60,37 @@ pub(crate) fn bare_name_database(
 }
 
 /// Every relation outside the system databases the catalog names `table`, views included.
-pub(crate) fn catalog_matches_of(
+#[cfg(test)]
+pub(crate) fn catalog_matches_of(conn: &mut mysql::Conn, table: &str) -> Result<Vec<CatalogMatch>> {
+    let found = catalog_matches_of_each(conn, &[table])?;
+    Ok(found.into_iter().flatten().collect())
+}
+
+/// Every relation outside the system databases the catalog names as each BARE name of `configured`, views included.
+fn bare_name_matches(
     conn: &mut mysql::Conn,
-    table: &str,
-) -> Result<Vec<crate::source::cdc::identity::CatalogMatch>> {
-    conn.exec_map(
-        "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE \
-         FROM information_schema.TABLES \
-         WHERE TABLE_NAME = ? \
-           AND TABLE_SCHEMA NOT IN \
-               ('mysql','information_schema','performance_schema','sys')",
-        (table,),
-        |(schema, table, kind): (String, String, String)| {
-            let capturable = kind == "BASE TABLE";
-            crate::source::cdc::identity::CatalogMatch {
-                schema,
-                table,
-                kind,
-                capturable,
-            }
-        },
-    )
-    .map_err(unanswered)
+    configured: &[String],
+) -> Result<HashMap<String, Vec<CatalogMatch>>> {
+    let bare: Vec<&str> = (configured.iter().map(String::as_str))
+        .filter(|c| !c.contains('.'))
+        .collect();
+    let mut all = HashMap::new();
+    for asked in bare.chunks(NAMES_ASKED) {
+        let found = catalog_matches_of_each(conn, asked)?;
+        all.extend(asked.iter().map(|name| (*name).to_string()).zip(found));
+    }
+    Ok(all)
 }
 
 /// How many names one question to the catalog takes.
 const NAMES_ASKED: usize = 24;
 
-/// What [`catalog_matches_of`] finds for each of `names`, in one question.
+/// Every relation outside the system databases the catalog names as each of `names`, in one question.
 fn catalog_matches_of_each(
     conn: &mut mysql::Conn,
-    names: &[&String],
+    names: &[&str],
 ) -> Result<Vec<Vec<CatalogMatch>>> {
-    let one = |(nth, name): (usize, &&String)| {
+    let one = |(nth, name): (usize, &&str)| {
         format!(
             "SELECT {nth}, TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
               WHERE TABLE_NAME = {} AND TABLE_SCHEMA NOT IN \
@@ -123,17 +121,11 @@ pub(crate) fn bare_name_databases(
     own_db: &str,
     configured: &[String],
 ) -> Result<HashMap<String, String>> {
-    let bare: Vec<&String> = configured.iter().filter(|c| !c.contains('.')).collect();
-    let mut databases = HashMap::new();
-    for asked in bare.chunks(NAMES_ASKED) {
-        let found = catalog_matches_of_each(conn, asked)?;
-        for (name, matches) in asked.iter().zip(&found) {
-            if let Some(db) = bare_name_database(own_db, matches) {
-                databases.insert((*name).clone(), db);
-            }
-        }
-    }
-    Ok(databases)
+    let matches = bare_name_matches(conn, configured)?;
+    let meant = |(name, matches): (String, Vec<CatalogMatch>)| {
+        Some((name, bare_name_database(own_db, &matches)?))
+    };
+    Ok(matches.into_iter().filter_map(meant).collect())
 }
 
 /// The database and the table each of `captured` stands for; `None` for a bare name that means no one database.
@@ -195,6 +187,7 @@ pub(crate) fn check_configured_tables_are_routable(
     configured: &[String],
 ) -> Result<()> {
     let own_db_for_resolution = own_db_on(conn)?;
+    let bare = bare_name_matches(conn, configured)?;
     for cfg in configured {
         let (schema, table) = match cfg.split_once('.') {
             Some((s, t)) => (Some(s.to_string()), t.to_string()),
@@ -218,7 +211,7 @@ pub(crate) fn check_configured_tables_are_routable(
                     },
                 )
                 .map_err(unanswered)?,
-            None => catalog_matches_of(conn, &table)?,
+            None => bare.get(cfg).cloned().unwrap_or_default(),
         };
         let resolved = if matches.is_empty() {
             None
@@ -256,20 +249,11 @@ pub(crate) fn check_configured_tables_are_routable(
             Some(r)
         };
         let row: Option<String> = match (&resolved, &schema) {
-            (Some(r), _) => conn
-                .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
-                     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                    (&r.schema, &r.table),
-                )
-                .map_err(unanswered)?,
-            (None, Some(s)) => conn
-                .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
-                     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                    (s, &table),
-                )
-                .map_err(unanswered)?,
+            (Some(r), _) => matches
+                .iter()
+                .find(|m| m.schema == r.schema && m.table == r.table)
+                .map(|m| m.kind.clone()),
+            (None, Some(_)) => None,
             (None, None) => conn
                 .exec_first(
                     "SELECT TABLE_TYPE FROM information_schema.TABLES \
