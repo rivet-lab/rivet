@@ -3398,6 +3398,8 @@ fn roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table() {
             "performance_schema.threads",
             "a table of performance_schema",
         ),
+        ("information_schema.tables", "a view of information_schema"),
+        ("mysql.general_log", "a log table of the server"),
     ]
     .into_iter()
     .enumerate()

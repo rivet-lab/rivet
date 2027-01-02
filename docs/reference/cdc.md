@@ -311,7 +311,7 @@ under it, or export it with `mode: full`.
 
 | Engine | Delivered | Refused |
 | ------ | --------- | ------- |
-| **MySQL** | tables, partitioned ones under their own name | views; `MERGE`, `FEDERATED` and `performance_schema` tables |
+| **MySQL** | tables, partitioned ones under their own name | views, those of `information_schema` included; `MERGE`, `FEDERATED` and `performance_schema` tables; `mysql.general_log` and `mysql.slow_log` |
 | **PostgreSQL** | tables and single partitions. With a warning: a parent of inherited tables (its own rows only) and a materialized view (only `REFRESH ... CONCURRENTLY` is logged) | views, partitioned parents, foreign and `UNLOGGED` tables |
 | **SQL Server** | tables with a capture instance, partitioned and temporal ones included | the server itself enables capture on nothing else |
 | **Oracle** | tables, partitioned and index-organized ones included, and materialized views with ALL COLUMNS logging | views, external and global temporary tables; a synonym (`RIVET_SOURCE_TABLE_NOT_FOUND`: name the table) |
