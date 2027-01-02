@@ -125,11 +125,10 @@ async fn session_set(client: &mut MssqlClient, set: &str) -> tiberius::Result<()
 
 /// The `SET` that turns a session's lock limit from `has` into `wanted` seconds (0 = none); `None` when it has it.
 fn lock_timeout_change(has: u64, wanted: u64) -> Option<String> {
-    match wanted {
-        _ if wanted == has => None,
-        0 => Some("SET LOCK_TIMEOUT -1".to_string()),
-        _ => Some(format!("SET LOCK_TIMEOUT {}", wanted * 1000)),
-    }
+    (wanted != has).then(|| match wanted {
+        0 => "SET LOCK_TIMEOUT -1".to_string(),
+        seconds => format!("SET LOCK_TIMEOUT {}", seconds * 1000),
+    })
 }
 
 /// Whether the catalog of the one table `query` reads, `found` or not, types every column it returns: the table is read whole.
@@ -389,8 +388,19 @@ impl MssqlSource {
 
     /// The runtime and the open connection with the lock limit of the next statement.
     pub(crate) fn session(&mut self) -> Result<(&Runtime, &mut MssqlClient)> {
-        self.connection()?;
-        self.give_lock_timeout()?;
+        let seconds = self.limits.lock_timeout_s;
+        if let Some(set) = lock_timeout_change(self.lock_timeout_set_s, seconds) {
+            let (rt, client) = self.connection()?;
+            rt.block_on(session_set(client, &set)).map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
+                    "mssql: SET LOCK_TIMEOUT failed",
+                    e,
+                )
+            })?;
+            self.lock_timeout_set_s = seconds;
+        }
         self.connection()
     }
 
@@ -436,25 +446,6 @@ impl MssqlSource {
         self.client = None;
         self.lock_timeout_set_s = 0;
         self.snapshot_applied = false;
-    }
-
-    /// Give this session the `SET LOCK_TIMEOUT` the limits ask for, unless it has it; 0 takes back the one it was given.
-    fn give_lock_timeout(&mut self) -> Result<()> {
-        let seconds = self.limits.lock_timeout_s;
-        let Some(set) = lock_timeout_change(self.lock_timeout_set_s, seconds) else {
-            return Ok(());
-        };
-        let (rt, client) = self.connection()?;
-        rt.block_on(session_set(client, &set)).map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                "mssql: SET LOCK_TIMEOUT failed",
-                e,
-            )
-        })?;
-        self.lock_timeout_set_s = seconds;
-        Ok(())
     }
 
     /// Expose the proxy classification for diagnostics (preflight, integration tests).
