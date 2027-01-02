@@ -10315,6 +10315,51 @@ seeds:
       lib:
         cells: ["lib:key_admission_reads_only_an_incremental_or_cdc_export_with_a_load"]
 
+  - name: bq-json-column-rounds-numbers
+    class: "a source JSON column is loaded into BigQuery as its JSON type, which holds a number as a 64-bit integer or a double: a long number is rounded in the table, or the load is refused, at no word of the operator"
+    history: "2027-01-01 - owner: the text by default, the warehouse's own type only where `columns:` declares the column `json`; every rivet through 0.35.0 declared JSON"
+    scope: target
+    switch: bq-json-column-rounds-numbers
+    engines:
+      bigquery:
+        cells: ["lib:json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared"]
+      snowflake:
+        na: "its own switch, snowflake-json-column-rounds-numbers, covers it"
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
+
+  - name: snowflake-json-column-rounds-numbers
+    class: "a source JSON column is loaded into Snowflake as VARIANT, which holds a number at 38 digits or as a double: a longer one is rounded in the table, at no word of the operator"
+    history: "2027-01-01 - owner: the text by default, the warehouse's own type only where `columns:` declares the column `json`; every rivet through 0.35.0 declared VARIANT"
+    scope: target
+    switch: snowflake-json-column-rounds-numbers
+    engines:
+      snowflake:
+        cells: ["lib:json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared"]
+      bigquery:
+        na: "its own switch, bq-json-column-rounds-numbers, covers it"
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
+
+  - name: load-mixes-json-and-text
+    class: "a load adds rows to a table whose column is of the warehouse's JSON type while it writes that column as text, or the other way round: the warehouse's own error stops it half way, or one column holds two forms of a document"
+    history: "2027-01-01 - owner, by card: stop the load and name both ways on; built with the move of JSON columns to text, where every table of 0.35.0 and older meets it"
+    scope: target
+    switch: load-mixes-json-and-text
+    engines:
+      bigquery:
+        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+      snowflake:
+        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
+
   - name: load-key-query-finer-unread
     class: "a `query:` export's sub-microsecond key columns are read only from a table catalog, so a query keyed on a column finer than a microsecond records no such fact and `rivet check` exits 0 where the load collapses rows that differ below a microsecond"
     history: "issue 964 gap 1, RED on main 2026-11-18: Oracle query export keyed on a TIMESTAMP(9) column, check exit 0"
