@@ -72,7 +72,7 @@ import socket
 import sys
 import tempfile
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 if __package__:
     from . import cdc_soak, cdc_stand, registry, shell, warehouse_env
@@ -85,6 +85,9 @@ else:  # executed as a plain script: `python3 dev/pytools/sweep.py`
     import shell  # type: ignore[no-redef]
     import warehouse_env  # type: ignore[no-redef]
     from engine_keys import source_keys  # type: ignore[no-redef]
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import PerEngine  # noqa: E402
 
 ROOT = shell.ROOT
 
@@ -640,20 +643,47 @@ def _container_up(name: str) -> bool:
     return shell.docker_exec(name, "true", timeout=30).ok
 
 
-def _cruft_arms(engine: str, source: str) -> tuple:
-    """(per-database sweep, per-server sweep) of an engine; a source of an engine with no arm is refused."""
-    match engine:
-        case "postgres":
-            return _pg_cruft, None
-        case "mysql":
-            return _my_cruft, None
-        case "mssql":
-            return _ms_cruft, _ms_server_cruft
-        case "mongo":
-            return None, _mongo_cruft
-        case "oracle":
-            return None, _ora_cruft
-    raise ValueError(f"stand source `{source}` runs engine `{engine}`, which has no sweep arm in _cruft_arms")
+class Cruft(PerEngine):
+    """The sweeps of one engine: per database, per server, or both."""
+
+    per_db: Callable[[str, str, str], None] | None = None
+    per_server: Callable[[str, str], None] | None = None
+
+
+class PgCruft(Cruft):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    per_db = staticmethod(_pg_cruft)
+
+
+class MyCruft(Cruft):
+    """MySQL."""
+
+    engine = "mysql"
+    per_db = staticmethod(_my_cruft)
+
+
+class MsCruft(Cruft):
+    """SQL Server."""
+
+    engine = "mssql"
+    per_db = staticmethod(_ms_cruft)
+    per_server = staticmethod(_ms_server_cruft)
+
+
+class MongoCruft(Cruft):
+    """MongoDB."""
+
+    engine = "mongo"
+    per_server = staticmethod(_mongo_cruft)
+
+
+class OraCruft(Cruft):
+    """Oracle."""
+
+    engine = "oracle"
+    per_server = staticmethod(_ora_cruft)
 
 
 def test_cruft(cloud: bool = False, gate: bool = False) -> int:
@@ -664,15 +694,15 @@ def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     """
     print("sweep-test-cruft: dropping objects `<prefix>_<pid>r<n>` whose pid is gone")
     for source in registry.sources():
-        per_db, per_server = _cruft_arms(registry.engine_of(source), source)
+        cruft = Cruft.of(registry.engine_of(source))
         container = registry.stand_source(source)["container"]
         if not _container_up(container):
             print(f"  {source}: not up — skipped")
             continue
-        for db in registry.load()["databases"] if per_db else []:
-            per_db(source, container, db)
-        if per_server:
-            per_server(source, container)
+        for db in registry.load()["databases"] if cruft.per_db else []:
+            cruft.per_db(source, container, db)
+        if cruft.per_server:
+            cruft.per_server(source, container)
     for container in registry.load().get("slot_hosts", []):
         if _container_up(container):
             _pg_slots(container, container)
@@ -820,9 +850,10 @@ def _ms_sweep_through_entry() -> str:
 def _arms_self_test() -> None:
     """Every stand source's engine has a sweep arm, and a source of an engine with none is refused, not skipped."""
     for source in registry.sources():
-        _cruft_arms(registry.engine_of(source), source)
+        cruft = Cruft.of(registry.engine_of(source))
+        assert cruft.per_db or cruft.per_server, f"{source}: its engine has no sweep"
     try:
-        _cruft_arms("snowflake", "made-up")
+        Cruft.of("snowflake")
     except ValueError:
         return
     raise AssertionError("a source of an engine with no sweep arm was skipped silently")

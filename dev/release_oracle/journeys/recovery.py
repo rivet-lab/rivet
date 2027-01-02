@@ -200,7 +200,7 @@ def one_byte(w: Walk) -> None:
     w.cli("run -c rivet.yaml --validate")
     w.part = "breakage: one byte"
     part = Path(w.latest()[0])
-    whole, good = part.read_bytes(), parquet_rows([str(part)], w.mongo)
+    whole, good = part.read_bytes(), parquet_rows([str(part)], w.documents)
     where, seen, crash = column_ranges(whole), collections.Counter(), ""
     for at in [*sorted(random.Random(1).sample(range(4, len(whole) - 8), 60)), *range(len(whole) - 700, len(whole) - 8, 35)]:
         body = bytearray(whole)
@@ -208,7 +208,7 @@ def one_byte(w: Walk) -> None:
         part.write_bytes(bytes(body))
         p = subprocess.run([str(w.rivet), "validate", "-c", "rivet.yaml"], cwd=w.dir, env=w.env, capture_output=True, text=True, check=False, timeout=60)
         try:
-            effect = "" if parquet_rows([str(part)], w.mongo) == good else "other data"
+            effect = "" if parquet_rows([str(part)], w.documents) == good else "other data"
         except Exception:  # noqa: BLE001
             effect = "unreadable"
         if p.returncode == 0 and effect:
@@ -249,8 +249,8 @@ def state_copy(w: Walk) -> None:
         if not p.ok:
             raise RuntimeError(p.why)
 
-    t, more = w.table("t", 500), 550 if w.mongo else 50
-    w.init(t, "" if w.mongo else "--mode incremental")
+    t, more = w.table("t", 500), 550 if w.documents else 50
+    w.init(t, "" if w.documents else "--mode incremental")
     w.cli("run -c rivet.yaml --validate")
     w.cli("state vacuum -c rivet.yaml")
     on_server(Postgres().statement("drop state database", db=db))
@@ -265,13 +265,13 @@ def state_copy(w: Walk) -> None:
         w.engine.insert(t, 501, 550)
         w.cli("run -c rivet.yaml --validate", env=moved)
         new = w.files([p for p in w.all_parts() if p not in files])
-        w.check("the run on PostgreSQL goes on from the cursor" if not w.mongo else "the run on PostgreSQL takes the whole collection", len(new) == more, len(new))
+        w.check("the run on PostgreSQL goes on from the cursor" if not w.documents else "the run on PostgreSQL takes the whole collection", len(new) == more, len(new))
         w.part = "breakage"
         for why in ("the target holds a state", "the refusal repeats"):
             w.cli(f"state copy -c rivet.yaml --to {url}", want=5, code="RIVET_STATE_COPY_TARGET_NOT_EMPTY", why=why)
         w.cli("run -c rivet.yaml --validate", want=(1, 2), env={"RIVET_STATE_URL": re.sub(r"127\.0\.0\.1:\d+", "127.0.0.1:1", url)}, why="the state server does not answer")
         w.cli("run -c rivet.yaml --validate", env=moved)
-        if not w.mongo:
+        if not w.documents:
             w.same("all files hold the source", w.files(w.all_parts()), w.source(t))
     finally:
         on_server(Postgres().statement("drop state database", db=db))
@@ -281,7 +281,7 @@ def state_refusals(w: Walk) -> None:
     """A state from a newer release, a damaged one, and a reset that waits for a run."""
     t, state = w.table("t", 300), w.state
     name, run_it = w.engine.export(t), "run -c rivet.yaml --validate"
-    w.init(t, "" if w.mongo else "--mode incremental")
+    w.init(t, "" if w.documents else "--mode incremental")
     w.cli(run_it)
     w.part = "breakage"
     good = state.read_bytes()
@@ -301,8 +301,8 @@ def state_refusals(w: Walk) -> None:
     state.write_bytes(good)
     w.cli(run_it, why="the state file is back")
     w.engine.insert(t, 301, 340)
-    w.slow(1500, 25 if w.mongo else 5)
-    if w.mongo:
+    w.slow(1500, 25 if w.documents else 5)
+    if w.documents:
         w.edit(r"(  type: mongo\n)", r"\1  mongo: { page_size: 25 }\n", "slow.yaml", "page_size: 25")
     beside = w.start("run -c slow.yaml")
     time.sleep(2.5)
@@ -318,7 +318,7 @@ def state_upgrade(w: Walk) -> None:
     if w.older is None:
         raise RuntimeError("no older release: `make release-oracle-prev-bin` downloads it as RIVET_LEASE_CARRIER_BIN")
     t, state = w.table("t", 300), w.state
-    init = ["init", "--source-env", "DATABASE_URL", "--table", t, *([] if w.mongo else ["--mode", "incremental"]), "-o", "rivet.yaml"]
+    init = ["init", "--source-env", "DATABASE_URL", "--table", t, *([] if w.documents else ["--mode", "incremental"]), "-o", "rivet.yaml"]
     for args in (init, ["run", "-c", "rivet.yaml", "--validate"]):
         p = subprocess.run([str(w.older), *args], cwd=w.dir, env=w.env, capture_output=True, text=True, check=False, timeout=300)
         w.check(f"the older release: {args[0]}", p.returncode == 0, p.stderr[-300:])
@@ -339,7 +339,7 @@ def state_upgrade(w: Walk) -> None:
     w.engine.insert(t, 301, 310)
     files = set(w.all_parts())
     w.cli("run -c rivet.yaml --validate", why="the way out: again")
-    if not w.mongo:
+    if not w.documents:
         new = w.files([p for p in w.all_parts() if p not in files])
         w.check("the cursor came through the migration: the 10 new rows", len(new) == 10, len(new))
 
