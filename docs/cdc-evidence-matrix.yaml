@@ -1492,26 +1492,26 @@ defects:
 
   - id: mongo-id-types-mixed-under-a-keyed-view
     what: "a MongoDB CDC export whose keyed `load:` block merges on the flat `_id` column is accepted over `_id` values of more than one BSON type, so the current-state view merges distinct documents and a delete of one removes the other"
-    postgres: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    postgres: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
+    mysql: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
+    mssql: { na: "the seed is in the read of a MongoDB `_id`; a `sql_variant` key of SQL Server has seeds of its own (`mssql-variant-keys-read-alike`, `mssql-variant-key-types-unguarded`)" }
+    oracle: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
     mongo: { caught_by: ["a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type", "lib:a_second_type_is_refused_and_not_recorded"] }
 
   - id: mongo-id-types-guard-skips-the-default-pk
     what: "the `_id` type guard of a MongoDB CDC export runs only for a `load:` that spells its key columns, while a `load:` that leaves `pk` at its default `auto` resolves to the source key `_id` at load, so a collection holding int 1 and string \"1\" collapses to one view row at exit 0"
-    postgres: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    postgres: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
+    mysql: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
+    mssql: { caught_by: ["a_variant_key_of_several_types_delivers_every_row", "a_variant_key_stream_without_types_is_refused_at_a_second_type_and_walked_out"] }
+    oracle: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
     mongo: { caught_by: ["a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "a_default_pk_mongo_cdc_stream_refuses_an_event_of_a_second_id_type", "a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes", "lib:a_load_keys_a_table_by_default_by_columns_and_not_under_none", "lib:a_per_table_pk_decides_for_its_table_only", "lib:a_mongo_cdc_load_is_keyed_exactly_where_the_id_type_guards_see_a_key"] }
 
   - id: key-type-left-out-of-the-key
     what: "the rows of a MongoDB collection that holds `_id` values of more than one BSON type carry the type in `_id_type`, but the load keys its current-state view on the `_id` text alone, so int 1 and string `1` collapse to one row"
-    postgres: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    postgres: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
+    mysql: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
+    mssql: { caught_by: ["a_variant_key_of_several_types_delivers_every_row"] }
+    oracle: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
     mongo: { caught_by: ["a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "lib:a_key_takes_the_column_that_types_it"] }
 
   - id: mongo-flat-id-label-fixed-objectid
@@ -1869,10 +1869,10 @@ defects:
 
   - id: mongo-id-ends-read-as-one-type
     what: "a MongoDB collection whose lowest `_id` is `minKey` and whose highest is `maxKey` is taken for a collection of one `_id` type, so a keyed load merges int 7 and string `7` between them, exit 0"
-    postgres: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    postgres: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
+    mysql: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
+    mssql: { na: "the seed is in the read of a MongoDB `_id`; a `sql_variant` key of SQL Server has seeds of its own (`mssql-variant-keys-read-alike`, `mssql-variant-key-types-unguarded`)" }
+    oracle: { na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many" }
     mongo: { caught_by: ["a_keyed_mongo_cdc_stream_between_the_end_keys_delivers_every_document", "lib:a_collection_between_the_end_keys_holds_more_than_one_type"] }
 
   - id: mongo-cdc-first-run-without-an-anchor

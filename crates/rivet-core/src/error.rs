@@ -1981,7 +1981,7 @@ pub(crate) mod codes {
         /// A MongoDB collection under a keyed load holds `_id` values of more than one BSON type.
         pub const SOURCE_ID_TYPES_MIXED: Code = refusal(
             "RIVET_SOURCE_ID_TYPES_MIXED",
-            "re-baseline the stream as the message says, so that its rows carry the type of each `_id` and its load keys on it, or load the collection with `mode: full` under a `destination.prefix` of its own",
+            "re-baseline the stream as the message says, so that its rows carry the type of each key and its load keys on it, or load the table or collection with `mode: full` under a `destination.prefix` of its own",
         );
         /// An option given a value in a form it does not take (`--format`, `--mode`, `--date`, `--param`).
         pub const CLI_VALUE_INVALID: Code = usage(

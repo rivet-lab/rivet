@@ -18,6 +18,7 @@ use crate::mssql::errors::{MSSQL, Ms as _, rows_failed};
 use crate::scalar::count_u64;
 pub use interface::MssqlEngine;
 mod proxy;
+pub(crate) mod variant_key;
 mod wire;
 
 pub(crate) use dial::dial;
@@ -868,7 +869,10 @@ impl Catalog for MssqlSource {
                 "mssql: reading a type probe to its end",
                 stream.into_first_result().await,
             );
-            arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
+            let mut mappings =
+                arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())?;
+            variant_key::label_type_columns(query, &mut mappings);
+            Ok(mappings)
         })
     }
 

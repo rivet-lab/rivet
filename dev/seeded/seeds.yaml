@@ -10909,13 +10909,13 @@ seeds:
     switch: mongo-id-types-mixed-under-a-keyed-view
     engines:
       postgres:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mysql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mssql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "the seed is in the read of a MongoDB `_id`; a `sql_variant` key of SQL Server has seeds of its own (`mssql-variant-keys-read-alike`, `mssql-variant-key-types-unguarded`)"
       oracle:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mongo:
         cells:
           - a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
@@ -10948,13 +10948,15 @@ seeds:
     switch: mongo-id-types-guard-skips-the-default-pk
     engines:
       postgres:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mysql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mssql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        cells:
+          - a_variant_key_of_several_types_delivers_every_row
+          - a_variant_key_stream_without_types_is_refused_at_a_second_type_and_walked_out
       oracle:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mongo:
         cells:
           - a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
@@ -10971,13 +10973,14 @@ seeds:
     switch: key-type-left-out-of-the-key
     engines:
       postgres:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mysql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mssql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        cells:
+          - a_variant_key_of_several_types_delivers_every_row
       oracle:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mongo:
         cells:
           - a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document
@@ -14176,13 +14179,13 @@ seeds:
     switch: mongo-id-ends-read-as-one-type
     engines:
       postgres:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mysql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mssql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "the seed is in the read of a MongoDB `_id`; a `sql_variant` key of SQL Server has seeds of its own (`mssql-variant-keys-read-alike`, `mssql-variant-key-types-unguarded`)"
       oracle:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mongo:
         cells:
           - a_keyed_mongo_cdc_stream_between_the_end_keys_delivers_every_document
@@ -14233,13 +14236,14 @@ seeds:
     switch: load-merges-by-a-key-of-many-types
     engines:
       postgres:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mysql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mssql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        cells:
+          - a_variant_key_stream_without_types_is_refused_at_a_second_type_and_walked_out
       oracle:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mongo:
         cells:
           - a_mongo_stream_keyed_after_unkeyed_runs_is_refused_and_walked_out
@@ -14252,13 +14256,13 @@ seeds:
     switch: mongo-id-labelled-by-what-is-left
     engines:
       postgres:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mysql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mssql:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "the seed is in the read of a MongoDB `_id`; a `sql_variant` key of SQL Server has seeds of its own (`mssql-variant-keys-read-alike`, `mssql-variant-key-types-unguarded`)"
       oracle:
-        na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document"
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
       mongo:
         cells:
           - a_mongo_stream_keyed_after_unkeyed_runs_is_refused_and_walked_out
@@ -14939,6 +14943,44 @@ seeds:
         cells: [a_run_past_its_cursor_warns_of_late_rows_mssql, "lib:a_continued_key_warns_of_late_rows"]
       oracle:
         cells: [a_run_past_its_cursor_warns_of_late_rows_oracle, "lib:a_continued_key_warns_of_late_rows"]
+
+  - name: mssql-variant-keys-read-alike
+    class: "the rows of a SQL Server table keyed by a `sql_variant` column carry only the text of the key, in which int 1, float 1 and varchar `1` are one, so a keyed load merges distinct rows and a delete of one removes the others, exit 0"
+    history: "2027-01-01, found while the constant answers of the engines were judged; RED on main 18be5dbb7: 4 of 9 rows in ClickHouse, and 0.35.0 does the same"
+    scope: source
+    switch: mssql-variant-keys-read-alike
+    engines:
+      postgres:
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
+      mysql:
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
+      mssql:
+        cells:
+          - a_variant_key_of_several_types_delivers_every_row
+          - "lib:a_typed_read_names_the_column_it_adds"
+      oracle:
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
+      mongo:
+        na: "the seed is in the T-SQL that names the type of a key; the `_id` of MongoDB has seeds of its own (`key-type-left-out-of-the-key`)"
+
+  - name: mssql-variant-key-types-unguarded
+    class: "a SQL Server stream whose rows carry no type of their `sql_variant` key goes on when a second type comes, so a keyed load merges distinct rows, exit 0"
+    history: "2027-01-02, written with the fix of `mssql-variant-keys-read-alike`; RED from this switch, and 0.35.0 does the same"
+    scope: source
+    switch: mssql-variant-key-types-unguarded
+    engines:
+      postgres:
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
+      mysql:
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
+      mssql:
+        cells:
+          - a_variant_key_stream_without_types_is_refused_at_a_second_type_and_walked_out
+          - "lib:a_second_type_of_an_untold_key_is_refused_under_a_keyed_load"
+      oracle:
+        na: "a key column of this engine has one declared type; a MongoDB `_id` and a `sql_variant` of SQL Server hold values of many"
+      mongo:
+        na: "the seed is in the read of a T-SQL change table; the `_id` of MongoDB has seeds of its own (`mongo-id-types-mixed-under-a-keyed-view`)"
 
   - name: mssql-catalog-read-joins-the-cdc-tables
     class: "one statement reads the CDC tables and the table's columns, so beside an `ALTER` it holds the locks of one while it waits for the other and the server ends it as a deadlock victim (1205)"

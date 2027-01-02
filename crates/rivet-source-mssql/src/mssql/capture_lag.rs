@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::mssql::computed_columns::{Captured, Origin};
 use crate::mssql::instance_catalog::{instance_objects, literal};
+use crate::mssql::variant_key::SQL_VARIANT;
 
 /// How long a run waits for the capture job, one question a step.
 pub(super) const STEP: Duration = Duration::from_secs(1);
@@ -18,6 +19,8 @@ pub(super) struct Types {
     pub(super) all: Vec<String>,
     /// Where the value of each captured column comes from.
     pub(super) captured: Captured,
+    /// Whether a column of the change table is `sql_variant`.
+    pub(super) variants: bool,
 }
 
 /// The system type of a `rowversion` column, kept in the change table as the bytes it is.
@@ -93,6 +96,7 @@ impl Types {
             behind,
             all,
             captured,
+            variants: on(CHANGES).any(|c| c.system_type == SQL_VARIANT),
         }
     }
 

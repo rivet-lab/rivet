@@ -32,6 +32,7 @@ rivet-config = { workspace = true, features = ["testkit"] }
 rivet-core = { workspace = true, features = ["testkit"] }
 rivet-source = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
+tempfile = "3"
 
 [features]
 seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-source/seeded"]

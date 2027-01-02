@@ -708,6 +708,17 @@ Notes:
   value the formula fails on (a division by zero, on which a `SELECT` of the table fails too), the
   stream stops with `RIVET_SOURCE_CDC_PREREQUISITE`, naming the columns and the server's error. A
   formula that depends on the time or on other tables gives its value at the read, not at the change.
+- **A `sql_variant` key.** In a `sql_variant` key column int `1`, float `1` and varchar `'1'` are three
+  keys, and all three are delivered as the text `1`. So when a `load:` block keys the table on such a
+  column `k`, rivet adds a column `k_type` (`k_type_` if the table has one) with the type of each value,
+  and the load keys on both. It holds `number` for `int`, `decimal`, `money` and `bit`, which the
+  server compares as one type; `string` with its collation; `binary`; and the name of any other base
+  type (`float`, `real`, `datetime2`). The text in `k` does not change. A stream gets the column with its first
+  baseline or its first run. A stream that began without it, under an older rivet or with no key
+  for its load, goes on while the key holds one type and stops with `RIVET_SOURCE_ID_TYPES_MIXED` (exit 5) at the
+  second: drop `<table>` and `<table>__changes` in the warehouse and re-baseline the stream as the
+  message says. Only CDC does this: a keyed load of a `mode: incremental`
+  export still merges such keys, so load a table that holds them by `mode: full` or `mode: cdc`.
 - **Edition gate:** CDC is on Enterprise / Standard / Developer — **not Express or
   Web**. On Express, use Change Tracking instead (different, lighter, but only
   tells you *which* rows changed, not the data).

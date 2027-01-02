@@ -1,5 +1,6 @@
 //! What a CDC stream is refused before its first write, asked in one order by `run`, `check`, `doctor` and `plan`.
 
+use crate::config::load::KeyedTable;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::load::target::Warehouses;
@@ -104,7 +105,7 @@ impl<'a> AdmittedStream<'a> {
         if baseline_first && asker == (Asker::Run { validated: true }) {
             planning::refuse_unvalidatable_export(export)?;
         }
-        if baseline_first {
+        if baseline_first || asker == Asker::Rehearsal {
             let owed = admitted.owed()?;
             refuse_mixed_id_types(engines, config, export, dir_of(config_path), &owed)?;
         }
@@ -185,9 +186,7 @@ impl<'a> AdmittedStream<'a> {
     /// What the run would go on to refuse when it reads its log, else its baseline legs; writes nothing.
     pub(super) fn rehearse(self, state: Option<&StateStore>) -> Result<Vec<ExportConfig>> {
         let recorded = self.recorded_key_types(&self.keys_owed()?)?;
-        let key_types = self.at_its_anchor(state, |_, at| {
-            recorded.as_recorded_anew(at.source.url, at.source.tls)
-        })?;
+        let key_types = self.at_its_anchor(state, |_, at| recorded.as_recorded_anew(at.source))?;
         let legs = self.legs(None, key_types.as_ref())?;
         self.at_its_anchor(state, |engine, at| engine.refuse_a_removed_cdc_table(at))?;
         if let Some(state) = state {
@@ -296,21 +295,21 @@ impl<'a> AdmittedStream<'a> {
     }
 
     /// The tables among the [`Self::owed`] whose change keys the engine guards.
-    fn keys_owed(&self) -> Result<Vec<String>> {
+    fn keys_owed(&self) -> Result<Vec<KeyedTable>> {
         let Stream {
             engines,
             config,
             export,
             ..
         } = self.stream;
-        let mut owed = self.owed()?;
-        let keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
-        owed.retain(|table| keyed.contains(table));
-        Ok(owed)
+        let owed = self.owed()?;
+        let mut keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
+        keyed.retain(|table| owed.contains(&table.name));
+        Ok(keyed)
     }
 
     /// The key types this stream's checkpoint records, to be asked of the source for the `keyed` tables.
-    fn recorded_key_types(&self, keyed: &[String]) -> Result<Box<dyn RecordedKeyTypes>> {
+    fn recorded_key_types(&self, keyed: &[KeyedTable]) -> Result<Box<dyn RecordedKeyTypes>> {
         let Stream {
             engines,
             config,

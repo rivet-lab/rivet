@@ -176,6 +176,47 @@ pub fn effective_load(
     config.load.as_ref().map(|s| s.overlay(export, table))
 }
 
+/// A captured table a `load:` block merges by key columns, so two source keys must never read alike in them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedTable {
+    /// The table as the export names it.
+    pub name: String,
+    /// The key columns the load writes; `None` for the key of the source table.
+    pub written: Option<Vec<String>>,
+    /// The SQL Server capture instance the export reads.
+    pub capture_instance: Option<String>,
+}
+
+/// The captured tables of `export` whose `load:` block merges by key columns, declared or the source's own.
+pub fn keyed_tables(
+    config: &crate::config::Config,
+    export: &crate::config::ExportConfig,
+) -> Vec<KeyedTable> {
+    let capture_instance = export.cdc.as_ref().and_then(|c| c.capture_instance.clone());
+    let keyed = |name: String| {
+        let written = match effective_load(config, export, Some(&name))?.pk {
+            KeyColumns::None => return None,
+            KeyColumns::Auto
+                if seeded!("mongo-id-types-guard-skips-the-default-pk", true, false) =>
+            {
+                return None;
+            }
+            KeyColumns::Auto => None,
+            KeyColumns::Columns(columns) if columns.is_empty() => return None,
+            KeyColumns::Columns(columns) => Some(columns),
+        };
+        Some(KeyedTable {
+            name,
+            written,
+            capture_instance: capture_instance.clone(),
+        })
+    };
+    crate::config::cdc_captured_tables(export)
+        .into_iter()
+        .filter_map(keyed)
+        .collect()
+}
+
 impl LoadSection {
     /// A table made of the exported files takes no setting that deletes them or shapes a table elsewhere.
     pub(crate) fn leaves_the_exported_files_be(
@@ -638,9 +679,57 @@ fn partition_override<'de, D: serde::Deserializer<'de>>(
 mod tests {
     use crate::config::load::{
         Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LoadOverride, LoadSection, PartitionForm,
-        PartitionSpec,
+        PartitionSpec, keyed_tables,
     };
     use crate::config::load_target::{LoadTarget, LoadTargetKind};
+
+    /// The tables `keyed_tables` returns for a CDC export of `orders` and `audit` under the given top-level and export-level `load:` text.
+    fn keyed_with(load: &str, export_load: &str) -> Vec<String> {
+        let yaml = format!(
+            "source:\n  type: mongo\n  url: \"mongodb://u@127.0.0.1:1/app?serverSelectionTimeoutMS=300\"\n{load}\
+             exports:\n  - name: o\n    tables: [orders, audit]\n    mode: cdc\n    format: parquet\n    \
+             cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: local, path: ./out }}\n{export_load}"
+        );
+        let config = crate::config::Config::from_yaml(&yaml).unwrap();
+        keyed_tables(&config, &config.exports[0])
+            .into_iter()
+            .map(|t| t.name)
+            .collect()
+    }
+
+    fn load_block(pk: &str) -> String {
+        format!(
+            "load: {{ target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P{pk} }}\n"
+        )
+    }
+
+    /// A load keys a table by its source's key or by written columns, and not under `none`.
+    #[test]
+    fn a_load_keys_a_table_by_default_by_columns_and_not_under_none() {
+        let both = vec!["orders".to_string(), "audit".to_string()];
+        for pk in ["", ", pk: auto", ", pk: [_id]", ", pk: [other]"] {
+            assert_eq!(keyed_with(&load_block(pk), ""), both, "pk{pk}");
+        }
+        for pk in [", pk: none", ", pk: []"] {
+            assert!(keyed_with(&load_block(pk), "").is_empty(), "pk{pk}");
+        }
+        assert!(keyed_with("", "").is_empty(), "no load block");
+    }
+
+    /// The `pk` of one table's block decides for that table.
+    #[test]
+    fn a_per_table_pk_decides_for_its_table_only() {
+        let audit_unkeyed = "    load: { tables: { audit: { pk: none } } }\n";
+        assert_eq!(
+            keyed_with(&load_block(""), audit_unkeyed),
+            vec!["orders".to_string()]
+        );
+        let orders_keyed = "    load: { pk: none, tables: { orders: { pk: auto } } }\n";
+        assert_eq!(
+            keyed_with(&load_block(", pk: none"), orders_keyed),
+            vec!["orders".to_string()]
+        );
+    }
 
     /// An hourly table fills its 10,000 partitions in 416 whole days.
     #[test]

@@ -4453,6 +4453,7 @@ dependencies = [
  "rivet-cli-source",
  "serde_json",
  "serde_yaml_ng",
+ "tempfile",
  "tiberius",
  "tokio",
  "tokio-util",

@@ -1283,8 +1283,7 @@ load:
             let id_type = col("_id_type", &crate::types::key_type_native("_id"));
             let plans = plans_over(&[id.clone(), document.clone()], &["_id"], "run_1");
             let cfg = crate::config::Config::load(&path).unwrap();
-            let guarded =
-                crate::source::mongo::id_types::keyed_tables(&cfg, &cfg.exports[0]).len() == 1;
+            let guarded = crate::config::load::keyed_tables(&cfg, &cfg.exports[0]).len() == 1;
             assert_eq!(!plans[0].pk.is_empty(), keyed, "plan pk{pk}");
             assert_eq!(guarded, keyed, "guard pk{pk}");
             let typed = ["_id", "_id_type"];

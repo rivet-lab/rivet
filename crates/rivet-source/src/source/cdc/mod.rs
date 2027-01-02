@@ -686,8 +686,8 @@ pub struct CdcOpts {
     pub mongo: Option<crate::config::MongoConfig>,
     /// The `table:` values the CONFIG asked for.
     pub configured_tables: Vec<String>,
-    /// The MongoDB collections a keyed `load:` merges by `_id`.
-    pub keyed_tables: Vec<String>,
+    /// The captured tables a `load:` merges by a key whose values this engine tells apart by type.
+    pub keyed_tables: Vec<crate::config::load::KeyedTable>,
     /// The grants the run resolved before its anchor.
     pub resolved_grants: Option<std::sync::Arc<std::collections::HashMap<String, ReadableColumns>>>,
     /// The columns `columns:` declares text, which the stream reads as the text a batch export delivers.

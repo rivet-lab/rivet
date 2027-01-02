@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::config::load::{KeyedTable, keyed_tables};
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
@@ -14,7 +15,7 @@ use crate::source::cdc::{
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, RecordedKeyTypes, SourceLink,
-    UnresolvedCapture,
+    UnresolvedCapture, names_of,
 };
 use crate::source::mongo;
 use crate::source::mongo::cdc;
@@ -92,7 +93,7 @@ impl EngineInterface for MongoEngine {
             cdc::pin_checkpoint_at_current(url, tls, ckpt)
         })?;
         anchor.checkpoint.map_or(Ok(()), |ckpt| {
-            id_types::record_owed(url, tls, ckpt, anchor.keys_owed)
+            id_types::record_owed(url, tls, ckpt, &names_of(anchor.keys_owed))
         })
     }
 
@@ -145,7 +146,7 @@ impl EngineInterface for MongoEngine {
                     .map_or_else(mongo::DocumentText::default, mongo::DocumentText::of),
                 cfg.drain,
                 &opts.configured_tables,
-                &opts.keyed_tables,
+                &names_of(&opts.keyed_tables),
                 opts.resolved_grants.as_deref(),
             )
             .map_err(|e| {
@@ -171,18 +172,18 @@ impl EngineInterface for MongoEngine {
         None
     }
 
-    fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String> {
-        id_types::keyed_tables(config, export)
+    fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<KeyedTable> {
+        keyed_tables(config, export)
     }
 
     fn recorded_cdc_key_types(
         &self,
         checkpoint: Option<&Path>,
-        keyed: &[String],
+        keyed: &[KeyedTable],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
         Ok(Box::new(KnownIdTypes {
             known: id_types::persisted(checkpoint)?,
-            keyed: keyed.to_vec(),
+            keyed: names_of(keyed),
         }))
     }
 
@@ -236,12 +237,12 @@ struct KnownIdTypes {
 }
 
 impl KnownIdTypes {
-    /// These types with those the source at `url` holds now; a second type is refused unless the stream starts `anew`.
-    fn with_the_source(self, url: &str, tls: Option<&TlsConfig>, anew: bool) -> Result<Self> {
+    /// These types with those `source` holds now; a second type is refused unless the stream starts `anew`.
+    fn with_the_source(self, source: SourceLink<'_>, anew: bool) -> Result<Self> {
         if self.keyed.is_empty() {
             return Ok(self);
         }
-        let session = mongo::MongoSession::connect(url, tls)?;
+        let session = mongo::MongoSession::connect(source.url, source.tls)?;
         let known = id_types::guard_keyed(self.known, &self.keyed, anew, |c| {
             id_types::id_span_on(&session, c)
         })?;
@@ -250,16 +251,15 @@ impl KnownIdTypes {
 }
 
 impl RecordedKeyTypes for KnownIdTypes {
-    fn refuse_mixed_on_source(self: Box<Self>, url: &str, tls: Option<&TlsConfig>) -> Result<()> {
-        self.with_the_source(url, tls, false).map(|_| ())
+    fn refuse_mixed_on_source(self: Box<Self>, source: SourceLink<'_>) -> Result<()> {
+        self.with_the_source(source, false).map(|_| ())
     }
 
     fn as_recorded_anew(
         self: Box<Self>,
-        url: &str,
-        tls: Option<&TlsConfig>,
+        source: SourceLink<'_>,
     ) -> Result<Box<dyn RecordedKeyTypes>> {
-        Ok(Box::new(self.with_the_source(url, tls, true)?))
+        Ok(Box::new(self.with_the_source(source, true)?))
     }
 
     fn typed_read(&self, table: &str, select: &str) -> Option<crate::sql::Statement> {

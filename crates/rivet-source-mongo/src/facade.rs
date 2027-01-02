@@ -7,7 +7,7 @@ pub mod source {
             pub use crate::source::mongo::cdc::decode_resume_token;
         }
         pub mod id_types {
-            pub use crate::source::mongo::id_types::{keyed_tables, persisted};
+            pub use crate::source::mongo::id_types::persisted;
         }
     }
 }

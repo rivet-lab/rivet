@@ -44,6 +44,16 @@ impl Captured {
         self.names(|origin| *origin == Origin::Hidden)
     }
 
+    /// What the value of `column` is in a change: the column itself, or the formula the server computes it by.
+    pub(super) fn value_of(&self, column: &str) -> String {
+        match self.0.iter().find(|(name, _)| name == column) {
+            Some((_, Origin::Computed(formula))) => formula.clone(),
+            Some((_, Origin::Stored | Origin::Hidden)) | None => {
+                quote_ident(SqlEngine::Mssql, column)
+            }
+        }
+    }
+
     /// What a poll selects: every column of the change function, or each by name when the server computes one.
     pub(super) fn select_list(&self) -> String {
         if self.computed().is_empty()

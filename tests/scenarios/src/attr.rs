@@ -1757,7 +1757,7 @@ define_scenarios! {
     RefusalSourceIdTypesMixed => {
         matrix: FailLoud,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change; the same of a SQL Server stream whose rows carry no type of their `sql_variant` key",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
@@ -10432,7 +10432,7 @@ define_scenarios! {
     SabotageRefusalSourceIdTypesMixed => {
         matrix: Sabotage,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change; the same of a SQL Server stream whose rows carry no type of their `sql_variant` key",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External { file: "tests/live/live_clickhouse_load.rs", test: "a_stream_of_two_id_types_is_refused_and_walked_out" }),
     };

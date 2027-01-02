@@ -600,7 +600,7 @@ fn variant_rig(table: &str) -> Rig {
 }
 
 /// `rig` without the DuckDB source comparison: the one opt-out of every sql_variant cell.
-fn variant_oracle_off(rig: Rig) -> Rig {
+pub(crate) fn variant_oracle_off(rig: Rig) -> Rig {
     rig.no_oracle("sql_variant / CLR UDT: the DuckDB mssql scanner renders ToString()/WKB where rivet delivers the wire bytes, a money as 2 decimals, a float as 1.79769e+308 and a varbinary as mojibake; the cells grade the delivered text against the server's own read-back of it")
 }
 

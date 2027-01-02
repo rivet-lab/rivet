@@ -459,6 +459,176 @@ fn a_sql_server_primary_key_move_flags_the_old_key_deleted_in_clickhouse() {
     clickhouse_rows_match_source(&view, source(), "1");
 }
 
+/// A captured SQL Server table `(k sql_variant PRIMARY KEY, v varchar)`, whose `v` is unique, loaded into ClickHouse.
+struct VariantKeyed {
+    table: String,
+    ci: String,
+    db: Db,
+    _dropped: MssqlCdcTable,
+}
+
+impl VariantKeyed {
+    /// The table holding one row for each of `keys`, the SQL of its key.
+    fn holding(keys: &[&str]) -> Self {
+        ensure_gcs_bucket(BUCKET);
+        let table = unique_name("rivet_ch_variant");
+        let ci = format!("dbo_{table}");
+        mssql_cdc_drop_table(&format!("dbo.{table}"));
+        mssql_cdc_exec(&crate::common::create_sql(
+            &format!("dbo.{table}"),
+            "(k sql_variant NOT NULL PRIMARY KEY, v varchar(60))",
+        ));
+        let held = Self {
+            _dropped: MssqlCdcTable {
+                table: table.clone(),
+                ci: ci.clone(),
+            },
+            table,
+            ci,
+            db: Db::new("rivet_chtest"),
+        };
+        held.add(keys);
+        enable_cdc(&held.table, &held.ci);
+        held
+    }
+
+    /// Insert one row for each of `keys`; its `v` is the SQL of the key with `~` for a quote.
+    fn add(&self, keys: &[&str]) {
+        for key in keys {
+            let v = key.replace('\'', "~");
+            let row = format!("{key}, '{v}'");
+            mssql_cdc_exec(&insert_into(&format!("dbo.{}", self.table), "k, v", &row));
+        }
+    }
+
+    /// Delete the row added for each of `keys`.
+    fn remove(&self, keys: &[&str]) {
+        for key in keys {
+            let v = key.replace('\'', "~");
+            mssql_cdc_exec(&format!("DELETE FROM dbo.{} WHERE v = '{v}'", self.table));
+        }
+    }
+
+    /// The `load:` line that spells its key as `pk`.
+    fn load_line(&self, pk: &str) -> String {
+        load_line(CLICKHOUSE_HTTP_URL.get(), &self.db, "").replace(", pk: [id]", pk)
+    }
+
+    /// An export of the table whose `load:` block spells its key as `pk`.
+    fn export(&self, pk: &str) -> Rig {
+        let rig = Rig::mssql_cdc(&self.table, &self.ci).cdc("until_current: true");
+        let rig = crate::live_mssql_variant::variant_oracle_off(rig);
+        staged_at(rig, &unique_name("chvar")).top_line(&self.load_line(pk))
+    }
+
+    /// Run and load `rig` once the capture job has written `changes`; the live rows of the view are those of the source.
+    fn delivers(&self, rig: &Rig, changes: i64, step: &str) {
+        wait_for_capture(&self.ci, changes);
+        rig.run_ok();
+        load(rig);
+        let (db, table) = (&self.db.0, &self.table);
+        let live = clickhouse_rows_tsv(&format!(
+            "SELECT v FROM {db}.{table} WHERE NOT __is_deleted FORMAT TSVRaw"
+        ));
+        let mut live: Vec<String> = live.lines().map(str::to_string).collect();
+        let mut source = mssql_cdc_query_strings(&format!("SELECT v FROM dbo.{table}"));
+        live.sort();
+        source.sort();
+        assert_eq!(live, source, "{step}");
+    }
+}
+
+/// Keys the server tells apart, most of which read alike as text: a number, a float, two collations of a text, two widths of a float, bytes and a date.
+const KEYS_THAT_READ_ALIKE: [&str; 9] = [
+    "1",
+    "CAST(1 AS float)",
+    "'1'",
+    "CAST('1' COLLATE Latin1_General_BIN AS varchar(9))",
+    "CAST(0.1 AS real)",
+    "CAST(0.1 AS float)",
+    "'31'",
+    "0x31",
+    "CAST('2020-01-02' AS date)",
+];
+
+/// A `sql_variant` key of several types keeps every row of the source in ClickHouse, from the baseline through inserts, updates, deletes and keys that change, whether the load names its key or takes the source's.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variant_key_of_several_types_delivers_every_row() {
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, InTurn<MssqlCdc>)>();
+    for pk in [PK_DEFAULT, ", pk: [k]"] {
+        let held = VariantKeyed::holding(&KEYS_THAT_READ_ALIKE);
+        let rig = held.export(pk);
+        held.delivers(&rig, 0, "baseline");
+        held.remove(&["1", "0x31", "CAST(0.1 AS real)"]);
+        held.add(&["2", "'2'", "'2020-01-02'", "N'a'"]);
+        mssql_cdc_exec(&format!(
+            "UPDATE dbo.{t} SET v = 'moved' WHERE v = '2'; \
+             UPDATE dbo.{t} SET k = CAST(3 AS bigint) WHERE v = 'moved'; \
+             UPDATE dbo.{t} SET k = '3' WHERE v = '~2~'",
+            t = held.table
+        ));
+        held.delivers(&rig, 13, "changes");
+        let (db, table) = (&held.db.0, &held.table);
+        assert_eq!(
+            clickhouse_rows_tsv(&format!(
+                "SELECT k, k_type, __is_deleted FROM {db}.{table} WHERE k IN ('2', '3') \
+                 ORDER BY k, k_type FORMAT TSV"
+            )),
+            "2\tnumber\t1\n2\tstring SQL_Latin1_General_CP1_CI_AS\t1\n\
+             3\tnumber\t0\n3\tstring SQL_Latin1_General_CP1_CI_AS\t0",
+            "pk{pk}"
+        );
+    }
+}
+
+/// A stream whose rows carry no key type goes on over keys of one type, also from a checkpoint that records none, and is refused, by `check` and by each run, once a second type comes, even one deleted since; a new baseline delivers every row, and a load keyed after unkeyed runs of two types is refused.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_variant_key_stream_without_types_is_refused_at_a_second_type_and_walked_out() {
+    let (_clickhouse, _gcs, _mssql_cdc) = needs::<(ClickHouse, FakeGcs, InTurn<MssqlCdc>)>();
+    let held = VariantKeyed::holding(&["1", "CAST(2 AS bigint)"]);
+    let mut rig = held.export(", pk: none");
+    rig.run_ok();
+    edit_checkpoint(&rig, |v| {
+        let fields = v.as_object_mut().expect("object");
+        assert!(!fields.contains_key("variant_key_types"), "{fields:?}");
+        fields.remove("variant_key_seen");
+    });
+    rig.replace_top_line("load:", &held.load_line(PK_DEFAULT));
+    held.add(&["CAST(3.5 AS decimal(5,1))"]);
+    held.delivers(&rig, 1, "one type");
+    edit_checkpoint(&rig, |v| {
+        let seen = &v["variant_key_seen"];
+        assert_eq!(*seen, serde_json::json!({ "k": ["number"] }), "{v}");
+    });
+    held.add(&["'1'"]);
+    wait_for_capture(&held.ci, 2);
+    assert_refused(&rig.cli(&["check"]), MIXED_IDS);
+    held.remove(&["'1'"]);
+    wait_for_capture(&held.ci, 3);
+    for _ in 0..2 {
+        assert_refused(&rig.run(), MIXED_IDS);
+    }
+    for suffix in ["", "__changes"] {
+        clickhouse_drop(&format!("{}.{}{suffix}", held.db.0, held.table));
+    }
+    std::fs::remove_file(rig.checkpoint()).expect("the checkpoint");
+    let emptied = unique_name("chvar");
+    rig.rebuilt(|rig| rig.dest_gcs(BUCKET, &emptied, FAKE_GCS_ENDPOINT));
+    held.add(&["'1'"]);
+    held.delivers(&rig, 4, "a new baseline");
+    let unkeyed = VariantKeyed::holding(&["1", "'1'"]);
+    let mut rig = unkeyed.export(", pk: none");
+    rig.run_ok();
+    rig.replace_top_line("load:", &unkeyed.load_line(PK_DEFAULT));
+    let out = load_raw(&rig);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(5), "{said}");
+    assert!(said.contains("RIVET_LOAD_TARGET_OBJECT_CONFLICT"), "{said}");
+    assert_refused(&rig.run(), MIXED_IDS);
+}
+
 /// A load that dies after appending but before recording itself re-appends its parts on
 /// the next load: the copies share key and version, so the view is unchanged and the
 /// count gate still passes. The crash follows a first successful load, which owns the log.

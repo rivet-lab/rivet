@@ -1,7 +1,11 @@
 //! SQL Server CDC adapter — `cdc.*` change-table poll → canonical [`cdc::ChangeEvent`].
 
+use crate::config::load::KeyedTable;
 use crate::error::codes;
 use crate::mssql::errors::{MSSQL, Ms as _, text_refused};
+use crate::mssql::variant_key::{
+    KeyTypesSeen, Layout, StreamKeys, VariantKeys, held_types_sql, layout_sql,
+};
 use anyhow::OrCode as _;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
@@ -234,7 +238,7 @@ fn refuse_uncomputable(session: &mut MssqlSource, relation: &Relation) -> Result
     read_computed(
         session,
         relation,
-        &types.captured,
+        (&types.captured, &StreamKeys::default()),
         |columns| computed_columns::rehearsal_sql(ci, columns),
         drop,
     )
@@ -412,11 +416,12 @@ fn formula_at_fault(
 fn read_computed(
     session: &mut MssqlSource,
     relation: &Relation,
-    captured: &Captured,
+    (captured, keys): (&Captured, &StreamKeys),
     sql_of: impl Fn(&str) -> String,
     each: impl FnMut(Option<Row>),
 ) -> Result<()> {
-    let (server, failure) = match session.stream(&sql_of(&captured.select_list()), each) {
+    let columns = keys.with_types(&captured.select_list(), |key| captured.value_of(key));
+    let (server, failure) = match session.stream(&sql_of(&columns), each) {
         Ok(()) => return Ok(()),
         Err(e) => (e.to_string(), poll_failure(e)),
     };
@@ -873,12 +878,19 @@ pub(super) fn emitted_relation(
     }
 }
 
+/// What a stream records in every checkpoint beside its position.
+#[derive(Default)]
+struct Recorded {
+    /// The database's identity at open.
+    identity: Option<DbIdentity>,
+    keys: StreamKeys,
+}
+
 pub(crate) struct MssqlChangeStream {
     session: MssqlSource,
     relation: Relation,
     window: Window,
-    /// The database's identity at open, recorded into every checkpoint.
-    identity: Option<DbIdentity>,
+    record: Recorded,
     /// Where an oversized poll batch's tail goes.
     spill_dir: Option<std::path::PathBuf>,
     /// The changes of the last poll not handed out yet.
@@ -931,6 +943,82 @@ impl MssqlSource {
     }
 }
 
+/// The captured columns of `capture_instance` and the key of its table.
+fn layout_on(source: &mut MssqlSource, capture_instance: &str) -> Result<Layout> {
+    let told = unless_denied(
+        source.sets(&layout_sql(capture_instance)),
+        tiberius::error::Error::code,
+    )?;
+    Ok(told.map_or_else(Layout::default, |sets| Layout::of(&sets)))
+}
+
+/// Admit to `keys` the types `relation` holds now of the followed ones that are `unread`; a login that may not read it is told that only its changes are judged.
+fn admit_held_types(
+    source: &mut MssqlSource,
+    relation: &Relation,
+    keys: &mut StreamKeys,
+    unread: &[String],
+) -> Result<()> {
+    let mut held = KeyTypesSeen::default();
+    if !unread.is_empty() {
+        let sql = held_types_sql((&relation.schema, &relation.table), keys, unread);
+        match unless_denied(source.sets(&sql), tiberius::error::Error::code)? {
+            Some(sets) => sets.iter().flatten().for_each(|row| held.take(row)),
+            None => log::warn!(target: "rivet::source::mssql::cdc",
+                "mssql cdc: this login may not read `{}.{}`, so rivet cannot see which types                      its `sql_variant` key holds already; those of its changes are still checked",
+                relation.schema, relation.table
+            ),
+        }
+    }
+    keys.admit(&held, &relation.table)
+}
+/// Record in the `checkpoint` file that the rows of the table `keyed` by a load, whose baseline is taken next, carry the type of each `sql_variant` key.
+pub(crate) fn record_variant_keys(
+    source: SourceLink<'_>,
+    keyed: &KeyedTable,
+    checkpoint: &std::path::Path,
+) -> Result<()> {
+    let Some(position) = Position::load(checkpoint)? else {
+        return Ok(());
+    };
+    let stamped = variant_keys_now(source, keyed)?.stamped(&position);
+    match stamped.json() == position.json() {
+        true => Ok(()),
+        false => stamped.save(checkpoint),
+    }
+}
+
+/// What a stream that starts over now records of the `sql_variant` keys of the table `keyed` by a load.
+pub(crate) fn variant_keys_now(source: SourceLink<'_>, keyed: &KeyedTable) -> Result<VariantKeys> {
+    let Some(ci) = keyed.capture_instance.as_deref() else {
+        return Ok(VariantKeys::default());
+    };
+    let mut session = MssqlSource::lent(source)?;
+    let layout = layout_on(&mut session, ci)?;
+    session.leave(source);
+    Ok(VariantKeys::anew(&layout, keyed))
+}
+
+/// Refuse the table `keyed` by a load when it holds a second type of a `sql_variant` key and the rows of the stream that recorded `recorded` carry none.
+pub(crate) fn refuse_untold_keys(
+    source: SourceLink<'_>,
+    keyed: &KeyedTable,
+    recorded: VariantKeys,
+) -> Result<()> {
+    let Some(ci) = keyed.capture_instance.as_deref() else {
+        return Ok(());
+    };
+    let mut session = MssqlSource::lent(source)?;
+    let relation = captured_relation(&mut session, ci, std::slice::from_ref(&keyed.name))?;
+    let layout = layout_on(&mut session, ci)?;
+    let mut keys = StreamKeys::new(recorded, Some(keyed.clone()), Layout::default());
+    let all = layout.variant_keys(Some(keyed));
+    keys.follow(&layout);
+    admit_held_types(&mut session, &relation, &mut keys, &all)?;
+    session.leave(source);
+    Ok(())
+}
+
 /// The capture instance a stream polls and the table it captures.
 struct Relation {
     capture_instance: String,
@@ -947,6 +1035,12 @@ impl Relation {
             &self.schema,
             &self.table,
         )
+    }
+
+    /// What reads the captured table whole.
+    fn select_all(&self) -> crate::sql::Statement {
+        let name = format!("{}.{}", self.schema, self.table);
+        crate::sql::TableName::written(&name).select_all()
     }
 
     /// Refuse a capture instance that emits changes for none of the configured `tables`.
@@ -1315,6 +1409,8 @@ struct Polled {
     image: Option<ImageColumns>,
     /// The highest LSN of its rows.
     last: Option<String>,
+    /// The types of the keys whose rows carry none.
+    key_types: KeyTypesSeen,
     /// Why a row could not be taken; the rest of the answer is then read and dropped.
     refused: Option<anyhow::Error>,
 }
@@ -1326,6 +1422,7 @@ impl Polled {
             batch: TxBuffer::new(&TX_TERMS, spill_dir),
             image: None,
             last: None,
+            key_types: KeyTypesSeen::default(),
             refused: None,
         }
     }
@@ -1349,6 +1446,7 @@ impl Polled {
         let image = self.image.get_or_insert_with(|| ImageColumns::of(row));
         let (lsn, change) = images.change_of(row, image)?;
         if let Some(ev) = change {
+            self.key_types.take(row);
             self.batch
                 .push(ev, crate::source::cdc::spill::encode_event, &lsn)?;
         }
@@ -1356,11 +1454,11 @@ impl Polled {
         Ok(())
     }
 
-    /// The buffered changes and the highest LSN of the poll, or why a row of it was refused.
-    fn accepted(self) -> Result<(TxBuffer, Option<String>)> {
+    /// The buffered changes, the highest LSN of the poll and the types of its untold keys, or why a row of it was refused.
+    fn accepted(self) -> Result<(TxBuffer, Option<String>, KeyTypesSeen)> {
         match self.refused {
             Some(why) => Err(why),
-            None => Ok((self.batch, self.last)),
+            None => Ok((self.batch, self.last, self.key_types)),
         }
     }
 }
@@ -1392,7 +1490,10 @@ impl MssqlChangeStream {
                     .or_code(&codes::INTERNAL_SOURCE_INVARIANT)?,
                 exhausted: false,
             },
-            identity,
+            record: Recorded {
+                identity,
+                keys: StreamKeys::default(),
+            },
             spill_dir: None,
             held: Committed::default(),
             types: TypeWatch::default(),
@@ -1437,6 +1538,41 @@ impl MssqlChangeStream {
     ) -> Self {
         self.declared_text = declared;
         self
+    }
+
+    /// This stream with the `sql_variant` keys of its table, one of the `keyed` ones of a load, told apart as the checkpoint `resumed` records; one that `starts` its checkpoint carries their types.
+    pub(crate) fn telling_keys_apart(
+        mut self,
+        keyed: &[KeyedTable],
+        resumed: Option<&Position>,
+        starts: bool,
+    ) -> Result<Self> {
+        let keyed = keyed.iter().find(|t| self.relation.is(&t.name)).cloned();
+        let mut recorded = VariantKeys::of(resumed);
+        let mut layout = Layout::default();
+        if recorded.is_typed() || (starts && keyed.is_some()) {
+            layout = layout_on(&mut self.session, &self.relation.capture_instance)?;
+        }
+        if let Some(keyed) = keyed.as_ref().filter(|_| starts) {
+            recorded = VariantKeys::anew(&layout, keyed);
+        }
+        self.record.keys = StreamKeys::new(recorded, keyed, layout);
+        Ok(self)
+    }
+
+    /// Look for the keys of several types whose rows carry none, before the first poll, and refuse the types the table holds already; a table without a `sql_variant` column is asked nothing.
+    fn look_for_untold_keys(&mut self) -> Result<()> {
+        if !self.record.keys.to_look_for() {
+            return Ok(());
+        }
+        let variants = self.types.seen.as_ref().is_none_or(|t| t.variants);
+        let layout = match variants {
+            true => layout_on(&mut self.session, &self.relation.capture_instance)?,
+            false => Layout::default(),
+        };
+        let keys = &mut self.record.keys;
+        let unread = keys.follow(&layout);
+        admit_held_types(&mut self.session, &self.relation, keys, &unread)
     }
 
     /// Refuse a batch read while the readable columns of the captured table differ from the ones the run resolved.
@@ -1506,6 +1642,7 @@ impl MssqlChangeStream {
         if self.types.seen.is_none() {
             self.types.seen = self.captured_types()?;
         }
+        self.look_for_untold_keys()?;
         for _ in 0..STEPS {
             let captured = self
                 .types
@@ -1523,7 +1660,7 @@ impl MssqlChangeStream {
             read_computed(
                 &mut self.session,
                 relation,
-                &captured,
+                (&captured, &self.record.keys),
                 |columns| window.poll_sql(&relation.capture_instance, columns),
                 |row| match row {
                     None => polled = Polled::new(self.spill_dir.clone()),
@@ -1578,7 +1715,8 @@ impl MssqlChangeStream {
         }
         let polled = self.read_settled()?;
         self.refuse_a_partition_switch()?;
-        let (mut batch, max_lsn) = polled.accepted()?;
+        let (mut batch, max_lsn, key_types) = polled.accepted()?;
+        self.record.keys.admit(&key_types, &self.relation.table)?;
         let (evs, spooled) = batch.close_groups(
             crate::source::cdc::spill::decode_event,
             &max_lsn.as_deref().unwrap_or(""),
@@ -1632,8 +1770,21 @@ impl ChangeStream for MssqlChangeStream {
         Some(Box::new(self.session))
     }
 
+    /// The columns the run may read, with the type of each key where the rows carry it; `None` for a table read whole.
     fn readable_columns(&self, configured: &str) -> Option<crate::source::cdc::ReadableColumns> {
-        self.readable.as_ref()?.get(configured).cloned()
+        let granted = self.readable.as_ref().and_then(|r| r.get(configured));
+        let keys = &self.record.keys;
+        if !self.relation.is(configured) || !keys.recorded.is_typed() {
+            return granted.cloned();
+        }
+        let whole = || crate::source::cdc::ReadableColumns {
+            columns: keys.layout.columns.clone(),
+            select: self.relation.select_all(),
+            unreadable: Vec::new(),
+        };
+        let read = granted.cloned().unwrap_or_else(whole);
+        let select = keys.recorded.typed_read(&read.select)?;
+        Some(crate::source::cdc::ReadableColumns { select, ..read })
     }
 
     /// The capture instance names its source object in `cdc.change_tables`, so this engine ALWAYS knows the real pair.
@@ -1652,7 +1803,9 @@ impl ChangeStream for MssqlChangeStream {
         &self,
         position: &crate::source::cdc::Position,
     ) -> crate::source::cdc::Position {
-        with_identity(position, self.identity.as_ref())
+        let Recorded { identity, keys } = &self.record;
+        keys.recorded
+            .stamped(&with_identity(position, identity.as_ref()))
     }
 
     fn drained_frontier(&self) -> Option<crate::source::cdc::Position> {
@@ -2919,6 +3072,7 @@ mod window_tests {
                 behind,
                 all,
                 captured: Captured::default(),
+                variants: false,
             })
         };
         let mut watch = TypeWatch {

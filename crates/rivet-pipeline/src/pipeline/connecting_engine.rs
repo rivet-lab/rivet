@@ -117,14 +117,14 @@ impl EngineInterface for Connecting {
         &self,
         config: &crate::config::Config,
         export: &crate::config::ExportConfig,
-    ) -> Vec<String> {
+    ) -> Vec<crate::config::load::KeyedTable> {
         NOTHING.cdc_keyed_tables(config, export)
     }
 
     fn recorded_cdc_key_types(
         &self,
         checkpoint: Option<&Path>,
-        keyed: &[String],
+        keyed: &[crate::config::load::KeyedTable],
     ) -> crate::error::Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>> {
         NOTHING.recorded_cdc_key_types(checkpoint, keyed)
     }

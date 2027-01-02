@@ -385,7 +385,7 @@ fn read_with_key_types(
         return Ok(());
     };
     if !started {
-        key_types = key_types.as_recorded_anew(reach.link.url, reach.link.tls)?;
+        key_types = key_types.as_recorded_anew(reach.link)?;
     }
     for unit in units {
         let typed = (unit.relation.as_deref())

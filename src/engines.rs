@@ -68,6 +68,7 @@ pub mod without_oracle {
     use std::collections::HashMap;
     use std::path::Path;
 
+    use crate::config::load::KeyedTable;
     use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
     use crate::error::Result;
     use crate::source::Source;
@@ -212,13 +213,13 @@ pub mod without_oracle {
             None
         }
 
-        fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+        fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<KeyedTable> {
             Vec::new()
         }
         fn recorded_cdc_key_types(
             &self,
             _checkpoint: Option<&Path>,
-            _keyed: &[String],
+            _keyed: &[KeyedTable],
         ) -> Result<Box<dyn RecordedKeyTypes>> {
             Ok(Box::new(NoKeyTypes))
         }
@@ -296,11 +297,13 @@ mod without_oracle_tests {
                 .cdc_keyed_tables(&config, export)
                 .is_empty()
         );
-        let recorded = OracleFeatureMissing.recorded_cdc_key_types(None, &tables);
-        let anew = recorded.expect("key types").as_recorded_anew(URL, None);
+        let recorded = OracleFeatureMissing.recorded_cdc_key_types(None, &[]);
+        let anew = recorded
+            .expect("key types")
+            .as_recorded_anew(SourceLink::alone(URL, None));
         let anew = anew.expect("nothing to ask");
         assert_eq!(anew.typed_read("t", "SELECT * FROM t"), None);
-        anew.refuse_mixed_on_source(URL, None)
+        anew.refuse_mixed_on_source(SourceLink::alone(URL, None))
             .expect("nothing to refuse");
         assert_eq!(
             OracleFeatureMissing
@@ -758,11 +761,15 @@ mod pipeline_answer_tests {
         let load = "load: { target: clickhouse, url: \"http://127.0.0.1:1\", database: d, \
                     user: u, password_env: P, pk: [_id] }\n";
         let path = dir.join("rivet.yaml");
+        let instance = match engine {
+            SourceType::Mssql => "      capture_instance: dbo_orders\n",
+            SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => "",
+        };
         let config = |load: &str| {
             let yaml = format!(
                 "source:\n  type: {}\n  url: \"{}\"\n{load}\
                  exports:\n  - name: o\n    table: orders\n    mode: cdc\n    format: parquet\n    \
-                 cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n",
+                 cdc:\n      checkpoint: ./o.ckpt\n{instance}    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n",
                 engine.key_name(),
                 dead_url(engine)
             );
@@ -778,6 +785,15 @@ mod pipeline_answer_tests {
             SourceType::Postgres => (true, false),
             SourceType::Mongo => (false, true),
             SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => (false, false),
+        }
+    }
+
+    /// The checkpoint fields in which `engine` records the types of a key that holds several; none where a key column has one type.
+    fn types_of_a_key(engine: SourceType) -> &'static [&'static str] {
+        match engine {
+            SourceType::Mongo => &["idt", "idu"],
+            SourceType::Mssql => &["variant_key_types", "variant_key_seen"],
+            SourceType::Postgres | SourceType::Mysql | SourceType::Oracle => &[],
         }
     }
 
@@ -814,27 +830,29 @@ mod pipeline_answer_tests {
             if !collections {
                 assert_eq!(incarnation.unwrap(), None, "{engine:?}");
             }
-            let known = e.recorded_cdc_key_types(None, &tables).unwrap();
-            assert_eq!(
-                known.refuse_mixed_on_source(url, None).is_err(),
-                collections,
-                "{engine:?}"
-            );
-            let recorded = e.recorded_cdc_key_types(None, &tables).unwrap();
-            assert_eq!(recorded.typed_read("orders", "SELECT * FROM orders"), None);
-            let checkpoint = serde_json::json!({"at": 7, "idt": {"orders": [0]}});
-            let row_position =
-                recorded.row_position(&crate::source::cdc::Position::new(checkpoint.clone()));
-            let bare = serde_json::json!({"at": 7}).to_string();
-            let whole = checkpoint.to_string();
-            let want = if collections { bare } else { whole };
-            assert_eq!(row_position, want, "{engine:?}");
-            let anew = recorded.as_recorded_anew(url, None);
-            assert_eq!(anew.is_err(), collections, "{engine:?}");
             let dir = tempfile::tempdir().unwrap();
             let config = keyed_cdc(dir.path(), engine);
             let keyed = e.cdc_keyed_tables(&config, &config.exports[0]);
-            assert_eq!(!keyed.is_empty(), collections, "{engine:?}");
+            let tells_keys_apart = !types_of_a_key(engine).is_empty();
+            assert_eq!(!keyed.is_empty(), tells_keys_apart, "{engine:?}");
+            let source = crate::source::engine_interface::SourceLink::alone(url, None);
+            let known = e.recorded_cdc_key_types(None, &keyed).unwrap();
+            assert_eq!(
+                known.refuse_mixed_on_source(source).is_err(),
+                tells_keys_apart,
+                "{engine:?}"
+            );
+            let recorded = e.recorded_cdc_key_types(None, &keyed).unwrap();
+            assert_eq!(recorded.typed_read("orders", "SELECT * FROM orders"), None);
+            let mut checkpoint = serde_json::json!({"at": 7});
+            let bare = checkpoint.to_string();
+            for field in types_of_a_key(engine) {
+                checkpoint[*field] = serde_json::json!({"orders": ["0"]});
+            }
+            let checkpoint = crate::source::cdc::Position::new(checkpoint);
+            assert_eq!(recorded.row_position(&checkpoint), bare, "{engine:?}");
+            let anew = recorded.as_recorded_anew(source);
+            assert_eq!(anew.is_err(), tells_keys_apart, "{engine:?}");
         }
     }
 

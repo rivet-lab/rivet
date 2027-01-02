@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::config::load::{KeyedTable, keyed_tables};
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::mssql::cdc;
@@ -10,6 +11,7 @@ use crate::mssql::cdc::MSSQL_CDC_HINT;
 use crate::mssql::column_grants;
 use crate::mssql::init;
 use crate::mssql::preflight;
+use crate::mssql::variant_key::{VariantKeys, without_record};
 use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
@@ -18,7 +20,7 @@ use crate::source::cdc::{
     resumes_from, spill_dir_unless_off, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, RecordedKeyTypes, SourceLink,
     UnresolvedCapture,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
@@ -102,7 +104,11 @@ impl EngineInterface for MssqlEngine {
                 anchor.capture_instance.unwrap_or_default(),
                 ckpt,
             )
-        })
+        })?;
+        match (anchor.keys_owed, anchor.checkpoint) {
+            ([keyed, ..], Some(ckpt)) => cdc::record_variant_keys(anchor.source, keyed, ckpt),
+            ([..], _) => Ok(()),
+        }
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
@@ -138,12 +144,11 @@ impl EngineInterface for MssqlEngine {
     ) -> Result<Box<dyn ChangeStream>> {
         let opts = &cfg.opts;
         let ci = (opts.capture_instance.as_deref()).ok_or_else(no_capture_instance)?;
-        let resume = match cfg.checkpoint.as_deref() {
-            Some(p) => {
-                cdc::resume_from_checkpoint(Position::load(p)?.as_ref(), &p.display().to_string())?
-            }
-            None => cdc::resume_from_checkpoint(None, "")?,
-        };
+        let checkpoint = cfg.checkpoint.as_deref();
+        let resumed = checkpoint.map(Position::load).transpose()?.flatten();
+        let named = checkpoint.map_or_else(String::new, |p| p.display().to_string());
+        let resume = cdc::resume_from_checkpoint(resumed.as_ref(), &named)?;
+        let starts = checkpoint.is_some() && resumed.is_none();
         Ok(Box::new(
             cdc::MssqlChangeStream::from_url(
                 source,
@@ -156,6 +161,7 @@ impl EngineInterface for MssqlEngine {
                 opts.resolved_grants.clone(),
             )
             .map(|s| s.reading_declared_text(opts.declared_text.clone()))
+            .and_then(|s| s.telling_keys_apart(&opts.keyed_tables, resumed.as_ref(), starts))
             .map_err(|e| with_setup_hint(e, MSSQL_CDC_HINT))?,
         ))
     }
@@ -176,15 +182,20 @@ impl EngineInterface for MssqlEngine {
         None
     }
 
-    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
-        Vec::new()
+    fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<KeyedTable> {
+        keyed_tables(config, export)
     }
     fn recorded_cdc_key_types(
         &self,
-        _checkpoint: Option<&Path>,
-        _keyed: &[String],
+        checkpoint: Option<&Path>,
+        keyed: &[KeyedTable],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
-        Ok(Box::new(NoKeyTypes))
+        let position = checkpoint.map(Position::load).transpose()?.flatten();
+        Ok(Box::new(KnownVariantKeys {
+            recorded: VariantKeys::of(position.as_ref()),
+            starts: checkpoint.is_some() && position.is_none(),
+            keyed: keyed.first().cloned(),
+        }))
     }
 
     fn collection_incarnation(
@@ -231,11 +242,79 @@ impl EngineInterface for MssqlEngine {
     }
 }
 
+/// What a checkpoint records of the `sql_variant` keys of a stream, whether the stream has yet to start, and its table when a load merges it by key columns.
+struct KnownVariantKeys {
+    recorded: VariantKeys,
+    starts: bool,
+    keyed: Option<KeyedTable>,
+}
+
+impl RecordedKeyTypes for KnownVariantKeys {
+    fn refuse_mixed_on_source(self: Box<Self>, source: SourceLink<'_>) -> Result<()> {
+        match self.keyed {
+            Some(keyed) if !self.starts && !self.recorded.is_typed() => {
+                cdc::refuse_untold_keys(source, &keyed, self.recorded)
+            }
+            Some(_) | None => Ok(()),
+        }
+    }
+
+    fn as_recorded_anew(
+        self: Box<Self>,
+        source: SourceLink<'_>,
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        let Some(keyed) = &self.keyed else {
+            return Ok(self);
+        };
+        let recorded = cdc::variant_keys_now(source, keyed)?;
+        Ok(Box::new(Self { recorded, ..*self }))
+    }
+
+    fn typed_read(&self, _table: &str, select: &str) -> Option<crate::sql::Statement> {
+        self.recorded.typed_read(select)
+    }
+
+    fn label_keys(&self, _table: &str, columns: &mut [crate::types::TypeMapping]) {
+        self.recorded.label_untold(columns);
+    }
+
+    fn row_position(&self, checkpoint: &Position) -> String {
+        without_record(checkpoint.json()).to_string()
+    }
+}
+
 #[cfg(test)]
 mod admission_tests {
+    use crate::config::load::KeyedTable;
     use crate::mssql::interface::MssqlEngine;
-    use crate::source::cdc::DrainMode;
+    use crate::source::cdc::{DrainMode, Position};
     use crate::source::engine_interface::{EngineInterface, NothingKept, SourceLink};
+
+    /// The server is asked for a second key type only by a stream that goes on without its key types recorded.
+    #[test]
+    fn a_stream_that_starts_or_tells_its_key_types_apart_asks_for_no_second_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkpoint = dir.path().join("ck");
+        let keyed = [KeyedTable {
+            name: "dbo.t".into(),
+            written: None,
+            capture_instance: Some("dbo_t".into()),
+        }];
+        let ask = |checkpoint: Option<&std::path::Path>| {
+            let source = SourceLink::alone("sqlserver://sa@127.0.0.1:1/x", None);
+            MssqlEngine
+                .recorded_cdc_key_types(checkpoint, &keyed)
+                .unwrap()
+                .refuse_mixed_on_source(source)
+        };
+        let save = |json| Position::new(json).save(&checkpoint).unwrap();
+        ask(Some(&checkpoint)).unwrap();
+        ask(None).unwrap_err();
+        save(serde_json::json!({"lsn": "00", "variant_key_types": {"k": "k_type"}}));
+        ask(Some(&checkpoint)).unwrap();
+        save(serde_json::json!({"lsn": "00"}));
+        ask(Some(&checkpoint)).unwrap_err();
+    }
 
     /// A stream of no capture instance is refused before the server is asked.
     #[test]

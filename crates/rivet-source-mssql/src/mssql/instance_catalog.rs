@@ -117,6 +117,7 @@ mod tests {
             cdc::lossy_columns_sql("dbo_t"),
             column_grants::captured_sql(),
             crate::mssql::instance_state_sql(),
+            crate::mssql::variant_key::layout_sql("dbo_t"),
         ];
         for sql in &reads {
             assert!(sql.contains("FROM cdc.change_tables"), "{sql}");

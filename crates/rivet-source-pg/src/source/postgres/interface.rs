@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::config::load::KeyedTable;
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
@@ -195,13 +196,13 @@ impl EngineInterface for PostgresEngine {
         Some(&slots::PgSlots)
     }
 
-    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<String> {
+    fn cdc_keyed_tables(&self, _config: &Config, _export: &ExportConfig) -> Vec<KeyedTable> {
         Vec::new()
     }
     fn recorded_cdc_key_types(
         &self,
         _checkpoint: Option<&Path>,
-        _keyed: &[String],
+        _keyed: &[KeyedTable],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
         Ok(Box::new(NoKeyTypes))
     }

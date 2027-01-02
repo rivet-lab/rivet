@@ -393,7 +393,7 @@ pub(super) fn recorded_key_types(
     config: &Config,
     export: &ExportConfig,
     config_dir: &std::path::Path,
-    keyed: &[String],
+    keyed: &[crate::config::load::KeyedTable],
 ) -> Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>> {
     let checkpoint = (export.cdc.as_ref())
         .and_then(|c| c.checkpoint.as_deref())
@@ -410,13 +410,15 @@ pub fn refuse_mixed_id_types(
     owed: &[String],
 ) -> Result<()> {
     let mut keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
-    keyed.retain(|table| !owed.contains(table));
+    keyed.retain(|table| !owed.contains(&table.name));
     if keyed.is_empty() {
         return Ok(());
     }
     recorded_key_types(engines, config, export, config_dir, &keyed)?.refuse_mixed_on_source(
-        config.source.resolve_url()?.expose(),
-        config.source.tls.as_ref(),
+        crate::source::engine_interface::SourceLink::alone(
+            config.source.resolve_url()?.expose(),
+            config.source.tls.as_ref(),
+        ),
     )
 }
 
