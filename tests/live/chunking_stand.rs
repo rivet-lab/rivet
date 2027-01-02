@@ -1172,13 +1172,10 @@ fn run_chunk_by_days(kind: SourceType) {
     date_windows_reach_both_ends(kind);
 }
 
-/// The ends of this engine's date types as `(type, the end, a day three days inside)`, each a literal the engine reads.
+/// The ends of this engine's date types, and an edge of its zoned types and of a text that holds days, as `(type, the end, a day about three days inside)`, each a literal the engine reads.
 fn date_ends(eng: Eng) -> Vec<(&'static str, String, String)> {
     let plain = |(ty, end, inside): (&'static str, &str, &str)| {
         (ty, format!("'{end}'"), format!("'{inside}'"))
-    };
-    let typed = |(ty, end, inside): (&'static str, &str, &str)| {
-        (ty, format!("DATE '{end}'"), format!("DATE '{inside}'"))
     };
     match eng {
         Eng::Pg => [
@@ -1186,13 +1183,28 @@ fn date_ends(eng: Eng) -> Vec<(&'static str, String, String)> {
             ("DATE", "9999-12-31", "9999-12-28"),
             ("DATE", "10000-01-01", "10000-01-04"),
             ("TIMESTAMP", "0044-03-15 01:02:03.5 BC", "0044-03-18 BC"),
+            (
+                "TIMESTAMPTZ",
+                "2024-03-10 00:30:00+05",
+                "2024-03-13 12:00:00+00",
+            ),
+            (
+                "TIMESTAMPTZ",
+                "2024-03-10 23:30:00-05",
+                "2024-03-07 12:00:00+00",
+            ),
+            ("TEXT", "2024-03-10 23:30:00", "2024-03-07"),
         ]
         .map(plain)
         .to_vec(),
         Eng::My => [
+            ("DATE", "0000-02-27", "0000-03-02"),
+            ("DATETIME", "0000-12-31 23:59:59", "0001-01-03"),
             ("DATE", "1000-01-01", "1000-01-04"),
             ("DATE", "9999-12-31", "9999-12-28"),
             ("DATETIME", "9999-12-31 23:59:59", "9999-12-28"),
+            ("TIMESTAMP", "2038-01-19 03:14:07", "2038-01-16"),
+            ("VARCHAR(30)", "2024-03-10 23:30:00", "2024-03-07"),
         ]
         .map(plain)
         .to_vec(),
@@ -1201,15 +1213,39 @@ fn date_ends(eng: Eng) -> Vec<(&'static str, String, String)> {
             ("DATE", "9999-12-31", "9999-12-28"),
             ("DATETIME", "9999-12-31T23:59:59", "9999-12-28T00:00:00"),
             ("SMALLDATETIME", "2079-06-06", "2079-06-03"),
+            (
+                "DATETIMEOFFSET(6)",
+                "2024-03-10T00:30:00+05:00",
+                "2024-03-13T12:00:00+00:00",
+            ),
+            (
+                "DATETIMEOFFSET(6)",
+                "2024-03-10T23:30:00-05:00",
+                "2024-03-07T12:00:00+00:00",
+            ),
+            ("VARCHAR(30)", "2024-03-10", "2024-03-07"),
+            ("NVARCHAR(30)", "2024-03-10 23:30:00", "2024-03-07"),
         ]
         .map(plain)
         .to_vec(),
         Eng::Or => [
-            ("DATE", "-4712-01-01", "-4712-01-04"),
-            ("DATE", "-0044-03-15", "-0044-03-18"),
-            ("DATE", "9999-12-31", "9999-12-28"),
+            ("DATE", "DATE '-4712-01-01'", "DATE '-4712-01-04'"),
+            ("DATE", "DATE '-0044-03-15'", "DATE '-0044-03-18'"),
+            ("DATE", "DATE '-0001-02-27'", "DATE '-0001-03-02'"),
+            ("DATE", "DATE '9999-12-31'", "DATE '9999-12-28'"),
+            (
+                "TIMESTAMP WITH TIME ZONE",
+                "TIMESTAMP '2024-03-10 00:30:00 +05:00'",
+                "TIMESTAMP '2024-03-13 12:00:00 +00:00'",
+            ),
+            (
+                "TIMESTAMP WITH TIME ZONE",
+                "TIMESTAMP '2024-03-10 23:30:00 -05:00'",
+                "TIMESTAMP '2024-03-07 12:00:00 +00:00'",
+            ),
+            ("VARCHAR2(30)", "'2024-03-10 23:30:00'", "'2024-03-07'"),
         ]
-        .map(typed)
+        .map(|(ty, end, inside)| (ty, end.to_string(), inside.to_string()))
         .to_vec(),
     }
 }
@@ -1249,19 +1285,16 @@ fn date_windows_reach_both_ends(kind: SourceType) {
             let rig = lines.iter().fold(eng.rig(&table).mode(mode), |rig, line| {
                 rig.export_line(line)
             });
-            let out = rig.dest_path(path).run();
+            let rig = rig.dest_path(path);
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.run()));
             let mut ids: Vec<i64> = files_under(root.path())
                 .iter()
                 .filter(|f| f.extension().is_some_and(|e| e == "parquet"))
                 .flat_map(|f| parquet_ids(f))
                 .collect();
             ids.sort_unstable();
-            if !out.status.success() || ids != [1, 2] {
-                wrong.push(format!(
-                    "{ty} {end} by {lines:?}: {}, ids {ids:?}\n{}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr)
-                ));
+            if !ran.is_ok_and(|out| out.status.success()) || ids != [1, 2] {
+                wrong.push(format!("{ty} {end} by {lines:?}: delivered ids {ids:?}"));
             }
         }
     }

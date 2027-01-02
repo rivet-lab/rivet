@@ -1,9 +1,12 @@
-- **Rows at the ends of the calendar could not be split by date, and on Oracle dates before year 1 were
-  lost.** With `chunk_by_days` or `partition_by`, a date before year 1 or a day window that ended past
-  9999-12-31 was sent to the source with a year it does not read. The run failed on a row dated
-  9999-12-31 (on every SQL source), on a PostgreSQL date of year 10000 or later or before year 1, and on a SQL Server
-  `smalldatetime` of 2079-06-06. On Oracle `partition_by` read a date before year 1 one year off: the
-  partition delivered no row and the run ended with exit 0. 0.35.0 and earlier releases are affected.
-  **Now** each source is asked for its first and last dates as it writes them, and every such row is
-  delivered once. **What to do:** export an Oracle table again if it was split by `partition_by` over a
-  column that holds dates before year 1.
+- **`chunk_by_days` and `partition_by` lost rows on SQL Server and Oracle, with exit 0.** 0.35.0 and earlier releases
+  are affected.
+  - SQL Server, a `datetimeoffset` column: the first or last row was not delivered when its local day is not its UTC
+    day.
+  - SQL Server, a text column that holds dates like `2024-02-28`: no row was delivered.
+  - Oracle, `partition_by` over a date before year 1: its partition delivered no row.
+
+  **Now** every row is delivered once. **What to do:** export such a table again.
+- **Rows at the ends of the calendar could not be split by date.** A row dated 9999-12-31 failed the run on every SQL
+  source, and so did a PostgreSQL date of year 10000 or later or before year 1, a SQL Server `smalldatetime` of
+  2079-06-06, and day windows across 29 February of year 0 on MySQL. **Now** each source is asked for its first and
+  last dates as it writes them.

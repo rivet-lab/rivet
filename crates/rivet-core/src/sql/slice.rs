@@ -190,8 +190,8 @@ mod tests {
             [
                 "SELECT * FROM t WHERE \"id\" >= '2024-03-05' AND \"id\" < '2024-04-01'",
                 "SELECT * FROM t WHERE `id` >= '2024-03-05' AND `id` < '2024-04-01'",
-                "SELECT * FROM t WHERE [id] >= '20240305' AND [id] < '20240401'",
-                "SELECT * FROM t WHERE \"id\" >= DATE '2024-03-05' AND \"id\" < DATE '2024-04-01'",
+                "SELECT * FROM t WHERE [id] >= CAST('20240305' AS date) AND [id] < CAST('20240401' AS date)",
+                "SELECT * FROM t WHERE \"id\" >= '2024-03-05' AND \"id\" < '2024-04-01'",
             ]
         );
     }
@@ -206,8 +206,8 @@ mod tests {
             [
                 "SELECT * FROM (SELECT * FROM t) AS _rivet_part WHERE \"d\" >= '2024-03-05' AND \"d\" < '2024-04-01'",
                 "SELECT * FROM (SELECT * FROM t) AS _rivet_part WHERE `d` >= '2024-03-05' AND `d` < '2024-04-01'",
-                "SELECT * FROM (SELECT * FROM t) AS _rivet_part WHERE [d] >= '20240305' AND [d] < '20240401'",
-                "SELECT * FROM (SELECT * FROM t) \"_rivet_part\" WHERE \"d\" >= DATE '2024-03-05' AND \"d\" < DATE '2024-04-01'",
+                "SELECT * FROM (SELECT * FROM t) AS _rivet_part WHERE [d] >= CAST('20240305' AS date) AND [d] < CAST('20240401' AS date)",
+                "SELECT * FROM (SELECT * FROM t) \"_rivet_part\" WHERE \"d\" >= '2024-03-05' AND \"d\" < '2024-04-01'",
             ]
         );
         assert_eq!(
@@ -224,9 +224,12 @@ mod tests {
     #[test]
     fn the_date_helpers_are_engine_specific() {
         let d = day("2024-02-29");
-        assert_eq!(date_literal(SqlEngine::Oracle, d), "DATE '2024-02-29'");
+        assert_eq!(date_literal(SqlEngine::Oracle, d), "'2024-02-29'");
         assert_eq!(date_literal(SqlEngine::Postgres, d), "'2024-02-29'");
-        assert_eq!(date_literal(SqlEngine::Mssql, d), "'20240229'");
+        assert_eq!(
+            date_literal(SqlEngine::Mssql, d),
+            "CAST('20240229' AS date)"
+        );
     }
 
     /// Each engine is asked for both ends of its own dates: a year past 9999 or before year 1 as it writes it, and no bound past the last date it holds.
@@ -245,8 +248,8 @@ mod tests {
             [
                 "\"d\" >= '9999-12-31' AND \"d\" < '10000-01-01'",
                 "`d` >= '9999-12-31'",
-                "[d] >= '99991231'",
-                "\"d\" >= DATE '9999-12-31'",
+                "[d] >= CAST('99991231' AS date)",
+                "\"d\" >= '9999-12-31'",
             ]
         );
         assert_eq!(
@@ -254,8 +257,8 @@ mod tests {
             [
                 "\"d\" >= '9999-12-30' AND \"d\" < '9999-12-31'",
                 "`d` >= '9999-12-30' AND `d` < '9999-12-31'",
-                "[d] >= '99991230' AND [d] < CAST('99991231' AS datetime2)",
-                "\"d\" >= DATE '9999-12-30' AND \"d\" < DATE '9999-12-31'",
+                "[d] >= CAST('99991230' AS date) AND [d] < CAST(CAST('99991231' AS date) AS datetime2)",
+                "\"d\" >= '9999-12-30' AND \"d\" < '9999-12-31'",
             ]
         );
         let bc = of(ymd(-43, 3, 15), ymd(0, 12, 31));
@@ -266,14 +269,23 @@ mod tests {
                 "\"d\" >= DATE '-0044-03-15' AND \"d\" < DATE '-0001-12-31'",
             ]
         );
+        let leap = of(ymd(0, 2, 28), ymd(0, 2, 29));
+        assert_eq!(
+            [&leap[1], &leap[3]],
+            [
+                "`d` >= '0000-02-28' AND `d` < '0000-03-01'",
+                "\"d\" >= DATE '-0001-02-28' AND \"d\" < DATE '-0001-03-01'",
+            ],
+            "neither holds 29 February of that year"
+        );
         let small = |until| of(ymd(2079, 6, 1), until)[2].clone();
         assert_eq!(
             small(ymd(2079, 6, 6)),
-            "[d] >= '20790601' AND [d] < '20790606'"
+            "[d] >= CAST('20790601' AS date) AND [d] < CAST('20790606' AS date)"
         );
         assert_eq!(
             small(ymd(2079, 6, 7)),
-            "[d] >= '20790601' AND [d] < CAST('20790607' AS datetime2)"
+            "[d] >= CAST('20790601' AS date) AND [d] < CAST(CAST('20790607' AS date) AS datetime2)"
         );
     }
 

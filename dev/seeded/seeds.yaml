@@ -14961,3 +14961,37 @@ seeds:
         cells: [stand_chunk_by_days_oracle, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
       mongo:
         na: "a MongoDB export has neither chunk_by_days nor partition_by: both are refused when the config loads"
+
+  - name: mssql-zoned-scalar-in-local-time
+    class: "the smallest and largest `datetimeoffset` are read in their own zones while the server compares in UTC: a row whose local day is not its UTC day lies outside every day window and is not delivered, exit 0"
+    history: "2027-01-02 - the critic of PR 2273 on 0.35.0: chunk_by_days and partition_by per day, a first row at +05:00 and a last row at -05:00"
+    scope: source
+    switch: mssql-zoned-scalar-in-local-time
+    engines:
+      mssql:
+        cells: [stand_chunk_by_days_mssql, "lib:a_scalar_cell_reads_back_as_text_the_server_casts"]
+      postgres:
+        na: "a timestamptz is read in UTC, the zone of the session it is compared in; stand_chunk_by_days_postgres holds both edges"
+      mysql:
+        na: "a TIMESTAMP is read and compared in the session's zone, which is UTC, and keeps no zone of its own"
+      oracle:
+        na: "the ends of a TIMESTAMP WITH TIME ZONE are read in UTC; stand_chunk_by_days_oracle holds both edges"
+      mongo:
+        na: "a MongoDB export has neither chunk_by_days nor partition_by: both are refused when the config loads"
+
+  - name: mssql-text-day-in-basic-form
+    class: "a day window over a text column that holds ISO dates is bounded by `20240228`, which no such text lies between: no row is delivered, exit 0"
+    history: "2027-01-02 - the critic of PR 2273 on 0.35.0: a VARCHAR column of ISO dates by chunk_by_days and partition_by, 0 rows of 2"
+    scope: source
+    switch: mssql-text-day-in-basic-form
+    engines:
+      mssql:
+        cells: [stand_chunk_by_days_mssql, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
+      postgres:
+        na: "its date literal is the ISO text itself; stand_chunk_by_days_postgres holds a TEXT column"
+      mysql:
+        na: "its date literal is the ISO text itself; stand_chunk_by_days_mysql holds a VARCHAR column"
+      oracle:
+        na: "its date literal from year 1 on is the ISO text itself; stand_chunk_by_days_oracle holds a VARCHAR2 column"
+      mongo:
+        na: "a MongoDB export has neither chunk_by_days nor partition_by: both are refused when the config loads"

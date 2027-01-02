@@ -319,7 +319,6 @@ struct TemporalForm {
     month_and_day: &'static str,
     timestamp_month_and_day: &'static str,
     clock: &'static str,
-    date_keyword: &'static str,
     timestamp_keyword: &'static str,
 }
 
@@ -330,46 +329,60 @@ fn temporal_form(engine: SqlEngine) -> TemporalForm {
             month_and_day: "-%m-%d",
             timestamp_month_and_day: "-%m-%d",
             clock: " %H:%M:%S",
-            date_keyword: "",
             timestamp_keyword: "",
         },
         SqlEngine::Mssql => TemporalForm {
             month_and_day: "%m%d",
             timestamp_month_and_day: "-%m-%d",
             clock: "T%H:%M:%S",
-            date_keyword: "",
             timestamp_keyword: "",
         },
         SqlEngine::Oracle => TemporalForm {
             month_and_day: "-%m-%d",
             timestamp_month_and_day: "-%m-%d",
             clock: " %H:%M:%S",
-            date_keyword: "DATE ",
             timestamp_keyword: "TIMESTAMP ",
         },
     }
 }
 
-/// `date` with its month and day as `tail` writes them, and its year as `engine` counts it: no sign past 9999, and the year before year 1 is 1 BC.
+/// `date` with its month and day as `tail` writes them, and its year as `engine` counts it: no sign past 9999, year 0 on MySQL, and the year before year 1 is 1 BC elsewhere.
 fn dated(engine: SqlEngine, date: chrono::NaiveDate, tail: &str) -> (String, &'static str) {
     let (year, tail) = (date.year(), date.format(tail));
     if seeded!("day-window-in-iso-years", true, false) {
         return (format!("{}{tail}", date.format("%Y")), "");
     }
-    if year > 0 {
-        return (format!("{year:04}{tail}"), "");
-    }
-    match before_year_one_suffix(engine) {
-        Some(era) => (format!("{:04}{tail}", 1 - year), era),
-        None => (format!("-{:04}{tail}", 1 - year), ""),
+    let (sign, year) = match engine {
+        SqlEngine::Oracle if year < 1 => ("-", 1 - year),
+        SqlEngine::Postgres if year < 1 => ("", 1 - year),
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle => ("", year),
+    };
+    let era = before_year_one_suffix(engine).filter(|_| date.year() < 1);
+    (format!("{sign}{year:04}{tail}"), era.unwrap_or_default())
+}
+
+/// The day `engine` reads `date` as: MySQL and Oracle have no 29 February of the year before year 1, and the day after it is the next one they hold.
+fn day_held(engine: SqlEngine, date: chrono::NaiveDate) -> chrono::NaiveDate {
+    let no_such_day = (date.year(), date.month(), date.day()) == (0, 2, 29);
+    match engine {
+        SqlEngine::Mysql | SqlEngine::Oracle if no_such_day => date.succ_opt().unwrap_or(date),
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle => date,
     }
 }
 
-/// A date as a SQL literal `engine` parses regardless of session settings.
+/// A date as a SQL literal `engine` parses regardless of session settings, and compares right with a column of any date type and with a text that begins with an ISO date.
 pub(crate) fn date_literal(engine: SqlEngine, date: chrono::NaiveDate) -> String {
-    let form = temporal_form(engine);
-    let (day, era) = dated(engine, date, form.month_and_day);
-    format!("{}'{day}{era}'", form.date_keyword)
+    let date = day_held(engine, date);
+    let (day, era) = dated(engine, date, temporal_form(engine).month_and_day);
+    match engine {
+        SqlEngine::Mssql if seeded!("mssql-text-day-in-basic-form", false, true) => {
+            format!("CAST('{day}' AS date)")
+        }
+        SqlEngine::Oracle if date.year() < 1 => format!("DATE '{day}'"),
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle => {
+            format!("'{day}{era}'")
+        }
+    }
 }
 
 /// The last day a `smalldatetime` of SQL Server holds.

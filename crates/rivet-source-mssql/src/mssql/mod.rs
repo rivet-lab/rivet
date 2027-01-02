@@ -1621,8 +1621,9 @@ fn scalar_to_string(row: &tiberius::Row) -> Option<String> {
     scalar_text(row.cells().next().map(|(_, d)| d)?)
 }
 
-/// A scalar cell as text SQL Server casts back to its own type: the shared ISO renderer for every type with no arm of its own.
+/// A scalar cell as text SQL Server casts back to its own type: a `datetimeoffset` in UTC, the zone it is compared in, and the shared ISO renderer for every type with no arm of its own.
 fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
+    use tiberius::time::DateTimeOffset;
     use tiberius::{ColumnData, FromSql};
     #[expect(clippy::wildcard_enum_match_arm)]
     match cell {
@@ -1646,6 +1647,11 @@ fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
                 .flatten()
                 .map(|dt| dt.format("%Y-%m-%d %H:%M:%S%.f").to_string())
         }
+        ColumnData::DateTimeOffset(Some(at)) => arrow_convert::cell_text(&seeded!(
+            "mssql-zoned-scalar-in-local-time",
+            cell.clone(),
+            ColumnData::DateTimeOffset(Some(DateTimeOffset::new(at.datetime2(), 0)))
+        )),
         other => seeded!(
             "mssql-scalar-text-debug-dump",
             Some(format!("{other:?}")),
@@ -2148,14 +2154,14 @@ mod tests {
                     dt2(693_595, 36_000_000_000, 6),
                     330,
                 ))),
-                "1900-01-01 15:30:00.000000 +05:30",
+                "1900-01-01 10:00:00.000000 +00:00",
             ),
             (
                 ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
                     dt2(693_595, 123_456, 6),
                     -480,
                 ))),
-                "1899-12-31 16:00:00.123456 -08:00",
+                "1900-01-01 00:00:00.123456 +00:00",
             ),
             (ColumnData::Time(Some(Time::new(1_500, 3))), "00:00:01.500"),
             (ColumnData::Binary(Some(vec![0xDE, 0xAD].into())), "dead"),
