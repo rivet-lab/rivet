@@ -236,7 +236,7 @@ fn type_of(field: &Field, held: Option<&Type>, ids: &mut Ids) -> Result<Type> {
 }
 
 /// The precision and scale of a decimal's spelling.
-fn decimal_of(ty: &str) -> Option<(u32, u32)> {
+pub(crate) fn decimal_of(ty: &str) -> Option<(u32, u32)> {
     let (p, s) = ty
         .strip_prefix("decimal(")?
         .strip_suffix(')')?

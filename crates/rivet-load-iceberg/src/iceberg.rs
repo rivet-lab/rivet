@@ -3,6 +3,7 @@
 mod avro;
 mod commit;
 mod expire;
+mod layout;
 pub(crate) mod loader;
 mod merge;
 mod metadata;

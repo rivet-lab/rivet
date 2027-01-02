@@ -17,6 +17,9 @@ pub struct PartitionRollover {
     pub column: String,
     pub granularity: Granularity,
     pub cap: usize,
+    /// The partitioning that gives each file one partition; `None` lets a file hold up to `cap`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<crate::partition_layout::PartitionLayout>,
 }
 
 /// Parquet footer key under which the writer records the distinct partitions a part holds.

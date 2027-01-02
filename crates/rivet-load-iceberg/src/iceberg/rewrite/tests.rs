@@ -299,11 +299,11 @@ fn small_files_are_glued_when_there_are_five() {
     let file = |n: i64| d.rows(&format!("{n}.parquet"), &[n], "v");
     let four: Vec<String> = (1..5).map(file).collect();
     d.load(Some(&four), &[], 4);
-    assert!(chosen(&d.held()).is_empty());
+    assert!(count_chosen(&d.held()) == 0);
     d.load(None, &[file(5)], 1);
     let mut held = d.held();
     held.files[0].data_file.file_size_in_bytes = SMALL_BYTES;
-    assert!(chosen(&held).is_empty(), "one of the five is not small");
+    assert!(count_chosen(&held) == 0, "one of the five is not small");
     let before = d.seen();
     let done = d.loader.rewrite().unwrap();
     assert_eq!((done.files_before, done.files_after, done.rows), (5, 1, 5));
@@ -401,7 +401,7 @@ fn a_file_with_hidden_rows_counts_among_the_small() {
         d.load(Some(&four), &[], 8);
         let rows = u64::try_from(changed.len()).unwrap();
         d.load(None, &[d.rows("c.parquet", &changed, "c")], rows);
-        assert_eq!(chosen(&d.held()).len(), want);
+        assert_eq!(count_chosen(&d.held()), want);
     }
 }
 
@@ -482,4 +482,9 @@ fn a_compacted_run_is_known_until_the_table_is_replaced() {
     assert!(d.place().compacted_away(&d.held(), &absent).unwrap());
     d.load(Some(&[d.rows("n.parquet", &[9], "n")]), &[], 1);
     assert!(!d.place().compacted_away(&d.held(), &absent).unwrap());
+}
+
+/// How many files of the unpartitioned table `held` compaction takes out.
+fn count_chosen(held: &Held) -> usize {
+    chosen(held, &held.files.iter().collect::<Vec<_>>()).len()
 }

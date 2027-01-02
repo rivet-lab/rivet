@@ -9,6 +9,7 @@ use crate::error::codes;
 use crate::iceberg::avro::{Entry, ManifestFile, read_manifest, read_manifest_list};
 use crate::iceberg::commit::{Change, Commit, Previous, REMOVED, Stamp, commit, metadata_key};
 use crate::iceberg::expire::key_of;
+use crate::iceberg::layout::origin;
 use crate::iceberg::metadata::{Snapshot, TableMetadata};
 use crate::iceberg::vector::rows_of;
 use crate::load::GcsStore;
@@ -70,6 +71,11 @@ impl Held {
     /// The addresses of the data files.
     pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
         self.files.iter().map(|f| f.data_file.file_path.as_str())
+    }
+
+    /// The addresses of the exported parts the data files are or were cut from.
+    pub(crate) fn origins(&self, location: &str) -> HashSet<String> {
+        self.paths().map(|p| origin(location, p)).collect()
     }
 
     /// The table as a commit on top of it takes it.
@@ -161,13 +167,11 @@ impl Place<'_> {
             );
         }
         for (manifest, body) in manifests.iter().zip(&bodies) {
-            if manifest.partition_spec_id != 0 {
-                return foreign(self.location, "has partitions");
-            }
             for mut entry in numbered(manifest, read_manifest(body)?) {
                 if entry.status == REMOVED {
                     continue;
                 }
+                entry.spec_id = manifest.partition_spec_id;
                 entry.sequence_number = entry.sequence_number.or(Some(manifest.sequence_number));
                 entry.file_sequence_number = entry.file_sequence_number.or(entry.sequence_number);
                 self.sort_in(held_files(held), entry)?;
@@ -201,7 +205,7 @@ impl Place<'_> {
             match says("operation") {
                 Some("replace") => {
                     for entry in self.taken_out_by(s)? {
-                        left.remove(entry.data_file.file_path.as_str());
+                        left.remove(origin(self.location, &entry.data_file.file_path).as_str());
                     }
                 }
                 Some("overwrite") if says("added-dvs") == Some("0") => break,

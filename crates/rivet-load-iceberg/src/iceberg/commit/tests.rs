@@ -27,6 +27,8 @@ fn file(name: &str, rows: i64) -> DataFile {
         path: format!("{AT}/{name}.parquet"),
         rows,
         bytes: 10,
+        partition: Default::default(),
+        bounds: Vec::new(),
     }
 }
 
@@ -50,6 +52,8 @@ fn put(
         manifest_list: c.before.last().map(|(_, body)| body.as_slice()),
     });
     let change = Change {
+        held: &[],
+        layout: None,
         how,
         schemas: std::slice::from_ref(schema),
         files,
@@ -218,7 +222,7 @@ fn an_append_without_the_held_manifest_list_is_refused() {
     assert_eq!(code_of(refused), codes::LOAD_MANIFEST_INCONSISTENT.id);
 }
 
-/// A table of another format version or with partitions is refused.
+/// A table of another format version or with a partitioning rivet does not know is refused.
 #[test]
 fn a_table_rivet_would_misread_is_refused() {
     let schema = files_of(&[("id", DataType::Int64)]);
@@ -287,6 +291,8 @@ fn each_vector_has_its_own_file() {
         rows: [0].into_iter().collect(),
     };
     let change = Change {
+        held: &[],
+        layout: None,
         how: How::Append,
         schemas: std::slice::from_ref(&schema),
         files: &[file("a", 2), file("b", 2)],
@@ -309,7 +315,7 @@ fn each_vector_has_its_own_file() {
 fn a_manifest_says_what_it_names() {
     for (content, number, name) in [(Content::Data, 0, "data"), (Content::Deletes, 1, "deletes")] {
         assert_eq!(content.number(), number);
-        let bytes = manifest(content, &[], "{}", 0).unwrap();
+        let bytes = manifest(content, &[], ("{}", 0), (0, &[], &[])).unwrap();
         let mut header = vec![14];
         header.extend_from_slice(b"content");
         header.push(u8::try_from(name.len() * 2).unwrap());
@@ -349,6 +355,8 @@ fn a_manifest_states_its_oldest_kept_sequence_number() {
             manifest_list: c.before.last().map(|(_, body)| body.as_slice()),
         });
         let change = Change {
+            held: &[],
+            layout: None,
             how: How::Append,
             schemas: std::slice::from_ref(&schema),
             files: &[],

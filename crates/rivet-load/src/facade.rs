@@ -136,6 +136,11 @@ pub mod load_settings {
         resolved_deleted_flag, resolved_layout, resolved_partition,
     };
 }
+pub mod partition_layout {
+    pub use crate::partition_layout::{
+        Group, PARTITION_KEY, PartitionField, PartitionLayout, Transform, whole,
+    };
+}
 pub mod rollover {
     pub use crate::rollover::{
         MAX_PARTITIONS_PER_JOB, NULL_BUCKET, PARTITION_BUCKETS_KEY, PartitionRollover,

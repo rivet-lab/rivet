@@ -4,15 +4,18 @@ use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{OrCode as _, Result};
 use arrow::datatypes::Schema as ArrowSchema;
+use rivet_load::facade::partition_layout::PartitionLayout;
 use serde_json::{Map, Value, json};
 
 use crate::error::codes;
 use crate::iceberg::avro::{
-    Content, Entry, EntryFile, ManifestCounts, ManifestFile, NoPartition, manifest, manifest_list,
+    ColumnBound, Content, Entry, EntryFile, FieldSummary, ManifestCounts, ManifestFile, manifest,
+    manifest_list, value_bytes,
 };
+use crate::iceberg::layout::{Bound, adopt, knows_partitions, record_fields, spec_fields};
 use crate::iceberg::metadata::{History, Layout, Schemas, Snapshot, TableMetadata, WRITER};
 use crate::iceberg::names::{NAME_MAPPING, Names};
-use crate::iceberg::schema::{Column, Ids, Schema, StructKind, columns_of};
+use crate::iceberg::schema::{Column, Ids, Schema, StructKind, Type, columns_of, one_name};
 use crate::iceberg::vector::{Mask, Place, puffin};
 
 /// The entry status of a file an earlier snapshot added.
@@ -48,6 +51,9 @@ pub(crate) struct DataFile {
     pub(crate) path: String,
     pub(crate) rows: i64,
     pub(crate) bytes: i64,
+    /// The file's partition record, empty in an unpartitioned table.
+    pub(crate) partition: Map<String, Value>,
+    pub(crate) bounds: Vec<Bound>,
 }
 
 /// The table before the commit: its version number, its metadata and the manifest list of its current snapshot.
@@ -77,6 +83,10 @@ pub(crate) struct Change<'a> {
     pub(crate) masks: &'a [Mask],
     /// The deletion vectors the table holds, with their sequence numbers.
     pub(crate) vectors: &'a [Entry],
+    /// The data files the table holds.
+    pub(crate) held: &'a [Entry],
+    /// The partitioning asked for.
+    pub(crate) layout: Option<&'a PartitionLayout>,
 }
 
 /// Files put in the place of others without a change to the rows readers see.
@@ -154,14 +164,69 @@ fn refuse_foreign_shape(table: &TableMetadata) -> Result<()> {
             table.format_version
         );
     }
-    if table.layout.default_spec_id != 0 || table.layout.last_partition_id != NO_PARTITION_FIELD {
+    if !knows_partitions(table) {
         rivet_bail!(
             codes::LOAD_TARGET_OBJECT_CONFLICT,
-            "the Iceberg table at `{}` is partitioned, and rivet writes unpartitioned ones",
+            "the Iceberg table at `{}` is partitioned in a way rivet does not know",
             table.location
         );
     }
     Ok(())
+}
+
+/// The bounds of `f` by column id, in the form the column's type gives a value.
+fn column_bounds(f: &DataFile, schema: &Schema, of: fn(&Bound) -> i64) -> Option<Vec<ColumnBound>> {
+    let known = f.bounds.iter().filter(|b| b.low <= b.high).filter_map(|b| {
+        let column = schema
+            .fields
+            .iter()
+            .find(|c| one_name(&c.name, &b.column))?;
+        let Type::Primitive(ty) = &column.ty else {
+            return None;
+        };
+        Some(ColumnBound {
+            key: column.id,
+            value: value_bytes(of(b), matches!(ty.as_str(), "int" | "date")),
+        })
+    });
+    let known: Vec<_> = known.collect();
+    (!known.is_empty()).then_some(known)
+}
+
+/// The bytes, each a character, of the partition value `v` of the Avro type `ty` as Iceberg spells a single value.
+fn single_value(v: &Value, ty: &Value) -> Option<String> {
+    match (v, ty.as_str().or_else(|| ty["type"].as_str())) {
+        (Value::Number(n), Some("int")) => Some(value_bytes(n.as_i64()?, true)),
+        (Value::Number(n), Some("long")) => Some(value_bytes(n.as_i64()?, false)),
+        (Value::Bool(b), _) => Some(char::from(u8::from(*b)).to_string()),
+        (Value::String(s), Some("string")) => Some(s.bytes().map(char::from).collect()),
+        (Value::String(s), _) => Some(s.clone()),
+        (_, _) => None,
+    }
+}
+
+/// What the files of `entries` hold of each partition field of `fields`, `None` in an unpartitioned spec.
+fn summaries(entries: &[Entry], fields: &[Value]) -> Option<Vec<FieldSummary>> {
+    let order = |a: &Value, b: &Value| match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_i64().cmp(&b.as_i64()),
+        (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+        (a, b) => a.as_str().cmp(&b.as_str()),
+    };
+    let of = fields.iter().map(|f| {
+        let name = f["name"].as_str().unwrap_or_default();
+        let value = |e: &Entry| e.data_file.partition.get(name).cloned().unwrap_or_default();
+        let (nulls, held): (Vec<Value>, Vec<Value>) =
+            entries.iter().map(value).partition(Value::is_null);
+        let signed = f["type"][1]["logicalType"] == "decimal";
+        let bound = |v: Option<&Value>| single_value(v.filter(|_| !signed)?, &f["type"][1]);
+        FieldSummary {
+            contains_null: !nulls.is_empty(),
+            lower_bound: bound(held.iter().min_by(|a, b| order(a, b))),
+            upper_bound: bound(held.iter().max_by(|a, b| order(a, b))),
+        }
+    });
+    let of: Vec<_> = of.collect();
+    (!of.is_empty()).then_some(of)
 }
 
 /// Make the columns of the new files the table's current schema, a new one when they differ from it.
@@ -214,19 +279,22 @@ fn total(counts: impl IntoIterator<Item = i64>, what: &str) -> Result<i64> {
 }
 
 /// The manifest entry of a data file the snapshot adds.
-fn data_entry(f: &DataFile, snapshot_id: i64) -> Entry {
+fn data_entry(f: &DataFile, snapshot_id: i64, (schema, spec): (&Schema, i32)) -> Entry {
     Entry {
         status: ADDED,
         snapshot_id: Some(snapshot_id),
         sequence_number: None,
         file_sequence_number: None,
+        spec_id: if f.partition.is_empty() { 0 } else { spec },
         data_file: EntryFile {
             content: 0,
             file_path: f.path.clone(),
             file_format: "PARQUET".to_string(),
-            partition: NoPartition {},
+            partition: f.partition.clone(),
             record_count: f.rows,
             file_size_in_bytes: f.bytes,
+            lower_bounds: column_bounds(f, schema, |b| b.low),
+            upper_bounds: column_bounds(f, schema, |b| b.high),
             first_row_id: None,
             referenced_data_file: None,
             content_offset: None,
@@ -236,8 +304,14 @@ fn data_entry(f: &DataFile, snapshot_id: i64) -> Entry {
 }
 
 /// The manifest entry of `mask`, which is at `place` in the Puffin file `file`.
-fn vector_entry(mask: &Mask, place: Place, file: &DataFile, snapshot_id: i64) -> Result<Entry> {
-    let mut entry = data_entry(file, snapshot_id);
+fn vector_entry(
+    mask: &Mask,
+    place: Place,
+    file: &DataFile,
+    (snapshot_id, schema, spec): (i64, &Schema, i32),
+) -> Result<Entry> {
+    let mut entry = data_entry(file, snapshot_id, (schema, spec));
+    entry.spec_id = spec;
     entry.data_file.content = 1;
     entry.data_file.file_format = "PUFFIN".to_string();
     entry.data_file.record_count = fits(i64::try_from(mask.rows.len()).ok(), "row count")?;
@@ -277,22 +351,63 @@ struct Written<'a> {
     location: &'a str,
     schema: &'a Schema,
     stamp: &'a Stamp<'a>,
+    table: TableMetadata,
     sequence: i64,
     files: Vec<(String, Vec<u8>)>,
     manifests: Vec<ManifestFile>,
 }
 
 impl Written<'_> {
-    /// Write the manifest of `entries`, whose first new row gets the id `first_row_id`.
+    /// Write the manifest of `entries` under each partition spec they have, whose first new row gets the id `first_row_id`.
     fn add(
         &mut self,
         content: Content,
         entries: &[Entry],
         first_row_id: Option<i64>,
     ) -> Result<()> {
+        let mut specs: Vec<i32> = entries.iter().map(|e| e.spec_id).collect();
+        specs.sort_unstable();
+        specs.dedup();
+        let mut next = first_row_id;
+        for spec in specs {
+            let own: Vec<Entry> = entries
+                .iter()
+                .filter(|e| e.spec_id == spec)
+                .cloned()
+                .collect();
+            self.add_spec(content, &own, (spec, next))?;
+            let new = own.iter().filter(|e| e.status == ADDED);
+            let rows = total(new.map(|e| e.data_file.record_count), "row count")?;
+            next = next
+                .map(|id| fits(id.checked_add(rows), "row id"))
+                .transpose()?;
+        }
+        Ok(())
+    }
+
+    /// Write the manifest of `entries`, all of the partition spec `spec`.
+    fn add_spec(
+        &mut self,
+        content: Content,
+        entries: &[Entry],
+        (spec, first_row_id): (i32, Option<i64>),
+    ) -> Result<()> {
         let text = serde_json::to_string(self.schema).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-        let body = manifest(content, entries, &text, self.schema.schema_id)?;
-        let key = format!("metadata/{}-m{}.avro", self.stamp.uuid, content.number());
+        let fields = record_fields(&self.table, spec)?;
+        let body = manifest(
+            content,
+            entries,
+            (&text, self.schema.schema_id),
+            (spec, &spec_fields(&self.table, spec), &fields),
+        )?;
+        let key = match spec {
+            0 => format!("metadata/{}-m{}.avro", self.stamp.uuid, content.number()),
+            _ => format!(
+                "metadata/{}-m{}-{spec}.avro",
+                self.stamp.uuid,
+                content.number()
+            ),
+        };
         let ((added, added_rows), (kept, kept_rows), (removed, removed_rows)) = (
             counted(entries, ADDED)?,
             counted(entries, KEPT)?,
@@ -306,7 +421,7 @@ impl Written<'_> {
         self.manifests.push(ManifestFile {
             manifest_path: format!("{}/{key}", self.location),
             manifest_length: fits(i64::try_from(body.len()).ok(), "manifest length")?,
-            partition_spec_id: 0,
+            partition_spec_id: spec,
             content: content.number(),
             sequence_number: self.sequence,
             min_sequence_number: oldest.unwrap_or(self.sequence),
@@ -319,6 +434,7 @@ impl Written<'_> {
                 existing_rows_count: kept_rows,
                 deleted_rows_count: removed_rows,
             },
+            partitions: summaries(entries, &fields),
             first_row_id,
         });
         self.files.push((key, body));
@@ -329,15 +445,36 @@ impl Written<'_> {
     fn add_vectors(&mut self, change: &Change<'_>) -> Result<()> {
         let id = self.stamp.snapshot_id;
         let mut new = Vec::with_capacity(change.masks.len());
+        let held = change.held.iter().map(|e| {
+            let file = &e.data_file;
+            (&file.file_path, (e.spec_id, &file.partition))
+        });
+        let spec = self.table.layout.default_spec_id;
+        let of_new = |f: &DataFile| if f.partition.is_empty() { 0 } else { spec };
+        let partitions: std::collections::HashMap<_, _> = held
+            .chain(
+                change
+                    .files
+                    .iter()
+                    .map(|f| (&f.path, (of_new(f), &f.partition))),
+            )
+            .collect();
+        let flat = Map::new();
         for (nth, mask) in change.masks.iter().enumerate() {
             let (body, place) = puffin(mask)?;
             let key = format!("metadata/{}-dv{nth}.puffin", self.stamp.uuid);
+            let (spec, partition) = partitions
+                .get(&mask.data_file)
+                .copied()
+                .unwrap_or((0, &flat));
             let file = DataFile {
                 path: format!("{}/{key}", self.location),
                 rows: 0,
                 bytes: fits(i64::try_from(body.len()).ok(), "vector file length")?,
+                partition: partition.clone(),
+                bounds: Vec::new(),
             };
-            new.push(vector_entry(mask, place, &file, id)?);
+            new.push(vector_entry(mask, place, &file, (id, self.schema, spec))?);
             self.files.push((key, body));
         }
         let held = match change.how {
@@ -389,18 +526,23 @@ pub(crate) fn commit(
     )?;
     let version = version_after(previous.map(|p| p.version))?;
     let schema = adopt_schema(&mut table, change)?;
+    adopt(&mut table, &schema, change.layout)?;
     let kept = kept_manifests(previous, change.how)?;
     let mut written = Written {
         location,
         schema: &schema,
         stamp,
+        table: table.clone(),
         sequence,
         files: Vec::new(),
         manifests: Vec::new(),
     };
     if !change.files.is_empty() {
+        let spec = table.layout.default_spec_id;
         let entries = change.files.iter();
-        let entries: Vec<Entry> = entries.map(|f| data_entry(f, stamp.snapshot_id)).collect();
+        let entries: Vec<Entry> = entries
+            .map(|f| data_entry(f, stamp.snapshot_id, (&schema, spec)))
+            .collect();
         written.add(Content::Data, &entries, Some(table.history.next_row_id))?;
     }
     if !change.masks.is_empty() {
@@ -505,6 +647,7 @@ pub(crate) fn rewrite(
         location: &location,
         schema: &schema,
         stamp,
+        table: table.clone(),
         sequence: fits(sequence, "sequence number")?,
         files: Vec::new(),
         manifests: Vec::new(),
@@ -534,8 +677,14 @@ pub(crate) fn rewrite(
             let of = e.data_file.referenced_data_file.as_deref();
             of.is_some_and(|path| rewritten.contains(path))
         });
+    let spec = written.table.layout.default_spec_id;
     let mut entries = kept(change.kept.to_vec());
-    entries.extend(change.files.iter().map(|f| data_entry(f, id)));
+    entries.extend(
+        change
+            .files
+            .iter()
+            .map(|f| data_entry(f, id, (&schema, spec))),
+    );
     entries.extend(removed(change.gone));
     written.add(Content::Data, &entries, Some(table.history.next_row_id))?;
     if !change.vectors.is_empty() {

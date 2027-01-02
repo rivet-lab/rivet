@@ -725,6 +725,9 @@ fn minimal_sink() -> ExportSink {
             max_file_size: None,
             budget: PartBudget::default(),
             completed: Vec::new(),
+            parked: Default::default(),
+            own: None,
+            batches: 0,
         },
         cursor: CursorMark {
             column: None,
@@ -784,6 +787,7 @@ fn sink_with_partition_budget(cap: usize) -> (ExportSink, Arc<Schema>) {
             column: "d".into(),
             granularity: crate::config::load::Granularity::Day,
             cap,
+            layout: None,
         }));
         built
     };
@@ -1656,6 +1660,7 @@ fn batch_partition_buckets_counts_days_and_puts_nulls_in_their_own_bucket() {
         column: "d".into(),
         granularity: crate::config::load::Granularity::Day,
         cap: 4000,
+        layout: None,
     };
     let b = sink::batch_partition_buckets(&batch, &r).expect("a date column buckets");
     assert_eq!(b[0], b[1]);

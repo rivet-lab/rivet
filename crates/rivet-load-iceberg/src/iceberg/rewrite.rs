@@ -1,6 +1,6 @@
 //! Compaction: the files with many hidden rows, and the small ones, written again as few files without them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{OrCode as _, Result};
@@ -12,16 +12,18 @@ use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 use roaring::RoaringTreemap;
+use serde_json::{Map, Value};
 
 use crate::error::codes;
 use crate::iceberg::avro::Entry;
 use crate::iceberg::commit::{DataFile, Rewrite, rewrite};
+use crate::iceberg::layout::{Cutter, fits, layout_of};
 use crate::iceberg::merge::{Part, batches, parts_at, vectors_of};
 use crate::iceberg::names::Names;
 use crate::iceberg::schema::{Schema, field_of, field_with_id};
 use crate::iceberg::table::{Held, Place};
 use crate::load::merge::Rewritten;
-use crate::load::{StoreWriter, before_write};
+use crate::load::{GcsStore, StoreWriter, before_write};
 
 /// The size a written file is closed at, which is the size Iceberg's own writers aim at.
 const FULL_BYTES: usize = 512 << 20;
@@ -54,8 +56,8 @@ fn hidden_in(held: &Held, path: &str) -> i64 {
 }
 
 /// The data files compaction takes out: each with too many hidden rows or no row at all, and the small ones when there are enough to glue.
-fn chosen(held: &Held) -> HashSet<&str> {
-    let files = || held.files.iter().map(|e| &e.data_file);
+fn chosen<'a>(held: &'a Held, group: &[&'a Entry]) -> HashSet<&'a str> {
+    let files = || group.iter().map(|e| &e.data_file);
     let mut out: HashSet<&str> = files()
         .filter(|f| {
             let hidden = hidden_in(held, &f.file_path);
@@ -132,6 +134,8 @@ impl Output<'_> {
             path: format!("{}/{name}", self.place.location),
             rows,
             bytes,
+            partition: Map::new(),
+            bounds: Vec::new(),
         });
         Ok(())
     }
@@ -210,16 +214,15 @@ fn arranged(
     RecordBatch::try_new(Arc::clone(schema), columns).or_code(&codes::LOAD_COLUMN_TYPE_UNSUPPORTED)
 }
 
-/// Write the rows of `part`, whose columns are known by `names`, that are not in `hidden` to `out`.
+/// Write the rows of `part`, whose columns are known by `names`, that are not in `hidden` by `write`.
 fn copy(
-    out: &mut Output<'_>,
+    (mut write, schema): (impl FnMut(&RecordBatch) -> Result<()>, &SchemaRef),
     (part, names): (&Part, &Names),
     file: &Entry,
     hidden: &RoaringTreemap,
+    store: &GcsStore,
 ) -> Result<()> {
-    let schema = Arc::clone(&out.schema);
     let columns: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
-    let store = out.place.store;
     let source = (part.key.as_str(), &part.meta);
     batches(
         store,
@@ -227,25 +230,53 @@ fn copy(
         (&columns, names),
         |_| Ok(true),
         |start, batch| {
-            let whole = arranged(batch, &schema, start, file)?;
+            let whole = arranged(batch, schema, start, file)?;
             let seen: BooleanArray = (start..)
                 .zip(0..batch.num_rows())
                 .map(|(row, _)| Some(!hidden.contains(row)))
                 .collect();
             let rows = filter_record_batch(&whole, &seen).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            out.write(&rows)
+            write(&rows)
         },
     )
 }
 
 /// Compact the table `held`: the rows it serves stay the same.
 pub(crate) fn compact(place: Place<'_>, held: &Held) -> Result<Rewritten> {
-    let chosen = chosen(held);
-    let (gone, kept): (Vec<Entry>, Vec<Entry>) = held
+    let layout = layout_of(&held.metadata);
+    let spec = held.metadata.layout.default_spec_id;
+    let (own, other): (Vec<&Entry>, Vec<&Entry>) = held
+        .files
+        .iter()
+        .partition(|e| layout.is_none() || e.spec_id == spec);
+    let nowhere = Map::new();
+    let partition = |e: &'_ Entry| match layout.is_some() && e.spec_id == spec {
+        true => e.data_file.partition.clone(),
+        false => nowhere.clone(),
+    };
+    let mut groups: HashMap<String, Vec<&Entry>> = HashMap::new();
+    for file in own {
+        let key = Value::Object(partition(file)).to_string();
+        groups.entry(key).or_default().push(file);
+    }
+    let mut chosen: HashSet<&str> = groups.values().flat_map(|g| chosen(held, g)).collect();
+    for file in other {
+        let path = &file.data_file.file_path;
+        let parts = before_write(parts_at(place.store, std::slice::from_ref(path)))?;
+        for part in &parts {
+            if let Some(layout) = &layout
+                && before_write(fits(layout, place, part))?
+            {
+                chosen.insert(path);
+            }
+        }
+    }
+    let (mut gone, kept): (Vec<Entry>, Vec<Entry>) = held
         .files
         .iter()
         .cloned()
         .partition(|e| chosen.contains(e.data_file.file_path.as_str()));
+    gone.sort_by_cached_key(|e| Value::Object(partition(e)).to_string());
     if gone.is_empty() {
         return Ok(Rewritten::default());
     }
@@ -258,21 +289,32 @@ pub(crate) fn compact(place: Place<'_>, held: &Held) -> Result<Rewritten> {
     };
     let names = before_write(Names::of(&held.metadata))?;
     let now = chrono::Utc::now().timestamp_millis();
+    let written = Arc::new(written_as(schema)?);
+    let stem = format!(
+        "{}{now}-{}",
+        crate::iceberg::warehouse::COMPACTED_PREFIX,
+        uuid::Uuid::new_v4()
+    );
+    let mut cutter = layout
+        .as_ref()
+        .map(|l| Cutter::new(place, l, Arc::clone(&written), format!("{stem}-")));
     let mut out = Output {
         place,
-        schema: Arc::new(written_as(schema)?),
-        stem: format!(
-            "{}{now}-{}",
-            crate::iceberg::warehouse::COMPACTED_PREFIX,
-            uuid::Uuid::new_v4()
-        ),
+        schema: Arc::clone(&written),
+        stem,
         open: None,
         rows: 0,
         done: Vec::new(),
     };
+    let mut last = Map::new();
     let vectors = vectors_of(Some(held));
     let mut hidden_rows = 0;
     for file in &gone {
+        let own = partition(file);
+        if let Some(cutter) = cutter.as_mut().filter(|_| own != last) {
+            before_write(cutter.flush())?;
+            last = own;
+        }
         let path = &file.data_file.file_path;
         let hidden = match vectors.get(path) {
             Some((_, vector)) => before_write(place.hidden(vector))?,
@@ -283,10 +325,35 @@ pub(crate) fn compact(place: Place<'_>, held: &Held) -> Result<Rewritten> {
             continue;
         }
         for part in before_write(parts_at(place.store, std::slice::from_ref(path)))? {
-            before_write(copy(&mut out, (&part, &names), file, &hidden))?;
+            let write = |rows: &RecordBatch| match &mut cutter {
+                Some(cutter) => cutter.write_all(rows),
+                None => out.write(rows),
+            };
+            before_write(copy(
+                (write, &written),
+                (&part, &names),
+                file,
+                &hidden,
+                place.store,
+            ))?;
         }
     }
     before_write(out.end())?;
+    if let Some(cutter) = cutter {
+        out.done = before_write(cutter.end())?
+            .into_iter()
+            .map(|p| p.file)
+            .collect();
+    } else {
+        let uris: Vec<String> = out.done.iter().map(|f| f.path.clone()).collect();
+        for (file, part) in out
+            .done
+            .iter_mut()
+            .zip(before_write(parts_at(place.store, &uris))?)
+        {
+            file.bounds = part.file.bounds;
+        }
+    }
     let rows: i64 = out.done.iter().map(|f| f.rows).sum();
     let held_rows: i64 = gone.iter().map(|e| e.data_file.record_count).sum();
     if i64::try_from(hidden_rows).is_ok_and(|h| rows + h != held_rows) {

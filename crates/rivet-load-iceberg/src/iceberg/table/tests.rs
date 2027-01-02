@@ -1,7 +1,7 @@
 //! What a directory says of the table in it, and which entries of another writer are refused.
 
 use crate::error::{Result, codes, registered_code};
-use crate::iceberg::avro::{Entry, EntryFile, NoPartition};
+use crate::iceberg::avro::{Entry, EntryFile};
 use crate::iceberg::table::{Place, version_in};
 use crate::load::{GcsStore, open_store};
 
@@ -20,13 +20,16 @@ fn entry(content: i32, format: &str, over: bool) -> Entry {
         snapshot_id: None,
         sequence_number: None,
         file_sequence_number: None,
+        spec_id: 0,
         data_file: EntryFile {
             content,
             file_path: "file:///t/a".to_string(),
             file_format: format.to_string(),
-            partition: NoPartition {},
+            partition: Default::default(),
             record_count: 1,
             file_size_in_bytes: 1,
+            lower_bounds: None,
+            upper_bounds: None,
             first_row_id: None,
             referenced_data_file: over.then(|| "file:///t/b".to_string()),
             content_offset: None,

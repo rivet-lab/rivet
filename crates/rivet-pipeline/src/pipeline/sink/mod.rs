@@ -16,6 +16,8 @@ use std::sync::Arc;
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
+use anyhow::OrCode as _;
+
 use crate::enrich;
 use crate::error::Result;
 use crate::format::{self, FormatWriter};
@@ -97,8 +99,30 @@ pub(in crate::pipeline) struct PartWriter {
     pub(super) max_file_size: Option<u64>,
     /// The warehouse partition budget the CURRENT part is kept inside, and what it has spent.
     pub(super) budget: PartBudget,
+    /// The open parts of other partitions, where each part holds one.
+    pub(super) parked: std::collections::BTreeMap<Box<[u8]>, ParkedPart>,
+    /// The partition of the current part: its key, empty for a part of many, and its footer note.
+    pub(super) own: Option<(Box<[u8]>, Option<String>)>,
+    /// How many batches came so far.
+    pub(super) batches: u64,
     pub(super) completed: Vec<CompletedPart>,
 }
+
+/// A part that stays open while rows of other partitions are written.
+pub(super) struct ParkedPart {
+    writer: Option<Box<dyn FormatWriter + Send>>,
+    tmp: PartFile,
+    rows: usize,
+    note: Option<String>,
+    /// The batch that last wrote to it.
+    last: u64,
+}
+
+/// A parked part is closed once this many batches brought it no row.
+const IDLE_BATCHES: u64 = 64;
+
+/// The most partitions with an open part of their own; rows of more go to one part of many.
+const MOST_OPEN: usize = 128;
 
 /// Whether the byte cap closes the current part.
 fn should_split(written: u64, max_file_size: Option<u64>, part_rows: usize) -> bool {
@@ -268,7 +292,7 @@ impl PartBudget {
         if dest_schema.fields().is_empty() {
             return;
         }
-        if let Some(r) = self.rollover.clone() {
+        if let Some(r) = self.rollover.clone().filter(|r| r.layout.is_none()) {
             match dest_schema.field_with_name(&r.column) {
                 Ok(field) => match partition_unit_of(field.data_type()) {
                     Some(unit) => {
@@ -390,6 +414,9 @@ impl PartWriter {
             max_file_size: plan.max_file_size_bytes,
             budget: PartBudget::new(plan.partition_rollover.clone()),
             completed: Vec::new(),
+            parked: Default::default(),
+            own: None,
+            batches: 0,
         })
     }
 
@@ -412,13 +439,89 @@ impl PartWriter {
             if let Some(note) = self.budget.footer_note() {
                 w.note(crate::plan::rollover::PARTITION_BUCKETS_KEY, &note);
             }
+            if let Some((_, Some(note))) = &self.own {
+                w.note(rivet_load::facade::partition_layout::PARTITION_KEY, note);
+            }
             w.finish()?;
         }
         Ok(())
     }
 
+    /// Put the current part aside and take the open part of the partition `key`, or begin one with `note` in its footer.
+    fn switch_to(
+        &mut self,
+        key: &[u8],
+        note: Option<String>,
+        enriched: Option<&SchemaRef>,
+    ) -> Result<()> {
+        let Some((was, _)) = &self.own else {
+            self.own = Some((key.into(), note));
+            return Ok(());
+        };
+        if **was == *key {
+            return Ok(());
+        }
+        let next = match self.parked.remove(key) {
+            Some(part) => part,
+            None => {
+                let tmp = PartFile::new()?;
+                let writer = enriched.map(|s| self.format.writer(s, &tmp)).transpose()?;
+                ParkedPart {
+                    writer,
+                    tmp,
+                    rows: 0,
+                    note,
+                    last: 0,
+                }
+            }
+        };
+        let aside = ParkedPart {
+            writer: std::mem::replace(&mut self.writer, next.writer),
+            tmp: std::mem::replace(&mut self.tmp, next.tmp),
+            rows: std::mem::replace(&mut self.rows, next.rows),
+            note: None,
+            last: self.batches,
+        };
+        if let Some((was, note)) = self.own.replace((key.into(), next.note)) {
+            self.parked.insert(was, ParkedPart { note, ..aside });
+        }
+        Ok(())
+    }
+
+    /// Whether the partition `key` has an open part.
+    fn is_open(&self, key: &[u8]) -> bool {
+        self.own.as_ref().is_some_and(|(own, _)| **own == *key) || self.parked.contains_key(key)
+    }
+
+    /// Close the parked parts that no batch since number `before` wrote to.
+    fn close_idle(&mut self, before: u64) -> Result<()> {
+        let idle = self.parked.extract_if(.., |_, p| p.last < before);
+        for (_, mut part) in idle {
+            if let Some(mut w) = part.writer.take() {
+                if let Some(note) = &part.note {
+                    w.note(rivet_load::facade::partition_layout::PARTITION_KEY, note);
+                }
+                w.finish()?;
+            }
+            if part.rows > 0 {
+                self.completed.push(CompletedPart {
+                    tmp: part.tmp,
+                    rows: part.rows,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The writer memory at which a row group ends, shared by the open parts.
+    fn group_share(&self) -> Option<usize> {
+        let open = self.parked.len() + 1;
+        self.format.group_bytes.map(|b| b / open.div_ceil(2))
+    }
+
     /// Close the writer, seal the partial tail as the last part, and hand over every part.
     fn seal(&mut self) -> Result<Vec<CompletedPart>> {
+        self.close_idle(u64::MAX)?;
         self.finish_writer()?;
         if self.rows > 0 {
             self.completed.push(CompletedPart {
@@ -564,6 +667,15 @@ impl ExportSink {
 
     /// Write one piece of a batch within the part's partition budget.
     fn on_piece(&mut self, dest_batch: &RecordBatch) -> Result<()> {
+        if let Some(layout) = self
+            .parts
+            .budget
+            .rollover
+            .as_ref()
+            .and_then(|r| r.layout.clone())
+        {
+            return self.on_partitions(dest_batch, &layout);
+        }
         let Some((buckets, cap)) = self.parts.budget.buckets_for(dest_batch) else {
             return self.write_batch_part(dest_batch);
         };
@@ -588,6 +700,44 @@ impl ExportSink {
             offset += fit;
         }
         Ok(())
+    }
+
+    /// Write the rows of `batch` to the open part of the partition each is in, those of more partitions than may be open to one part.
+    fn on_partitions(
+        &mut self,
+        batch: &RecordBatch,
+        layout: &rivet_load::facade::partition_layout::PartitionLayout,
+    ) -> Result<()> {
+        if self.parts.parked.is_empty() && self.parts.is_open(&[]) {
+            return self.write_batch_part(batch);
+        }
+        self.parts.batches += 1;
+        let groups = layout.groups(batch)?;
+        let new = groups
+            .iter()
+            .filter(|g| !self.parts.is_open(&g.key))
+            .count();
+        let fit = new + self.parts.parked.len() < MOST_OPEN && !self.parts.is_open(&[]);
+        let mut many = Vec::new();
+        for group in groups {
+            if !fit && !self.parts.is_open(&group.key) {
+                many.push(group.rows);
+                continue;
+            }
+            let note = Some(layout.note(&group.record));
+            self.parts
+                .switch_to(&group.key, note, self.shape.enriched.as_ref())?;
+            self.write_batch_part(&group.rows)?;
+        }
+        if !many.is_empty() {
+            let rows = arrow::compute::concat_batches(&batch.schema(), &many)
+                .or_code(&crate::error::codes::RUN_PART_NOT_WRITTEN)?;
+            self.parts
+                .switch_to(&[], None, self.shape.enriched.as_ref())?;
+            self.write_batch_part(&rows)?;
+        }
+        let before = self.parts.batches.checked_sub(IDLE_BATCHES);
+        before.map_or(Ok(()), |b| self.parts.close_idle(b))
     }
 
     /// Write one slice that is known to fit the current part's partition budget.
@@ -628,12 +778,13 @@ impl ExportSink {
             dest_batch.clone()
         };
 
+        let share = self.parts.group_share();
         if let Some(w) = self.parts.writer.as_mut() {
             w.write_batch(&output)?;
             if let Some(bytes) = seeded!(
                 "row-group-held-past-the-writer-memory",
                 None::<usize>,
-                self.parts.format.group_bytes
+                share
             ) {
                 w.release_past(bytes)?;
             }

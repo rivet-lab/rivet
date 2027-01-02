@@ -33,6 +33,7 @@ pub mod facade;
 mod key_admission;
 mod load;
 mod load_settings;
+mod partition_layout;
 mod rollover;
 mod type_report;
 

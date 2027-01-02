@@ -17,6 +17,7 @@ use crate::change_order::Key;
 use crate::error::codes;
 use crate::iceberg::avro::Entry;
 use crate::iceberg::commit::DataFile;
+use crate::iceberg::layout::bounds_of;
 use crate::iceberg::names::Names;
 use crate::iceberg::table::{Held, Place};
 use crate::iceberg::vector::Mask;
@@ -55,14 +56,17 @@ fn typed(meta: &ParquetMetaData) -> Result<ArrowReaderMetadata> {
 pub(crate) fn parts_at(store: &GcsStore, uris: &[String]) -> Result<Vec<Part>> {
     map_footers(store, uris, |key, uri, meta, _| {
         let size = store.stat_size(key)?;
+        let meta = typed(meta)?;
         Ok(Part {
             file: DataFile {
                 path: uri.to_string(),
-                rows: meta.file_metadata().num_rows(),
+                rows: meta.metadata().file_metadata().num_rows(),
                 bytes: i64::try_from(size).or_code(&codes::LOAD_FILE_LIMIT_EXCEEDED)?,
+                partition: serde_json::Map::new(),
+                bounds: bounds_of(&meta)?,
             },
             key: key.to_string(),
-            meta: typed(meta)?,
+            meta,
         })
     })
 }

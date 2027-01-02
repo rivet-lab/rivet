@@ -228,7 +228,6 @@ impl LoadSection {
     pub(crate) fn shapes_or_deletes(&self) -> Option<&'static str> {
         [
             ("gc_orphans", self.gc_orphans),
-            ("partition", self.partition.is_some()),
             (
                 "cluster_by",
                 matches!(self.cluster_by, KeyColumns::Columns(_)),

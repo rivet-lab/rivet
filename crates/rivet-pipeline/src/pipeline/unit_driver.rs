@@ -1181,6 +1181,7 @@ mod tests {
             column: "d".into(),
             granularity: crate::config::load::Granularity::Day,
             cap: 1,
+            layout: None,
         });
         let key = crate::plan::IncrementalCursorPlan {
             primary_column: "d".into(),

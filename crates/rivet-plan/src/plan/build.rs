@@ -30,6 +30,31 @@ pub(crate) fn partition_rollover_of(
 ) -> Option<crate::plan::rollover::PartitionRollover> {
     crate::plan::load_settings::resolved_partition(config, export, export.snapshot_label.as_deref())
         .and_then(rollover_of)
+        .and_then(|r| one_partition_a_file(config, r))
+}
+
+/// `r`, with one partition to a file where the table is made of the exported files.
+fn one_partition_a_file(
+    config: &Config,
+    mut r: crate::plan::rollover::PartitionRollover,
+) -> Option<crate::plan::rollover::PartitionRollover> {
+    if table_is_the_files(config) {
+        let layout = rivet_load::facade::partition_layout::PartitionLayout::parse;
+        let layout = layout(&r.column, Some(r.granularity)).ok()?;
+        if layout.later {
+            return None;
+        }
+        r.layout = Some(layout);
+    }
+    Some(r)
+}
+
+/// Whether the load's table is made of the exported files as they are.
+fn table_is_the_files(config: &Config) -> bool {
+    config
+        .load
+        .as_ref()
+        .is_some_and(|l| l.target.base_support() == crate::config::load::BaseSupport::TheFiles)
 }
 
 /// The budget a CDC table's change parts must keep.
@@ -39,7 +64,7 @@ pub fn cdc_partition_rollover(
     table: &str,
 ) -> Option<crate::plan::rollover::PartitionRollover> {
     let layout = crate::plan::load_settings::resolved_layout(config, export, Some(table));
-    (!layout.log_is_disposable())
+    (!layout.log_is_disposable() && !table_is_the_files(config))
         .then(|| crate::plan::load_settings::resolved_partition(config, export, Some(table)))
         .flatten()
         .and_then(rollover_of)
@@ -57,6 +82,7 @@ fn rollover_of(
             column,
             granularity,
             cap: count_usize(crate::plan::rollover::MAX_PARTITIONS_PER_JOB),
+            layout: None,
         }),
         crate::config::load::PartitionForm::Range { .. }
         | crate::config::load::PartitionForm::Ingestion(_) => None,

@@ -143,11 +143,18 @@ pub(crate) fn build_loader(
             .cdc(plan.mode == crate::load::plan::LoadMode::Cdc)
             .journaled(journal.clone()),
         ),
-        LoadTarget::Iceberg => Box::new(crate::iceberg::IcebergLoader::new(
-            &plan.table,
-            &plan.gcs_prefix,
-            plan.destination.clone(),
-        )),
+        LoadTarget::Iceberg => {
+            let layout = plan.partition.as_ref();
+            let layout = layout.and_then(|p| {
+                rivet_load::facade::partition_layout::PartitionLayout::parse(&p.expr, None).ok()
+            });
+            let loader = crate::iceberg::IcebergLoader::new(
+                &plan.table,
+                &plan.gcs_prefix,
+                plan.destination.clone(),
+            );
+            Box::new(loader.partitioned(layout))
+        }
     }
 }
 

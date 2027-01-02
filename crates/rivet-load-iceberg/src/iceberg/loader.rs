@@ -5,11 +5,13 @@ use std::sync::OnceLock;
 
 use anyhow::Result;
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema, TimeUnit};
+use rivet_load::facade::partition_layout::PartitionLayout;
 
 use crate::config::DestinationConfig;
 use crate::error::codes;
 use crate::iceberg::commit::{Change, DataFile, How};
 use crate::iceberg::expire::sweep;
+use crate::iceberg::layout::laid_out;
 use crate::iceberg::merge::{Part, Sources, parts_at, rows_in, vectors_of};
 use crate::iceberg::names::Names;
 use crate::iceberg::rewrite::compact;
@@ -31,6 +33,7 @@ pub struct IcebergLoader {
     /// The address of the export's directory, which is the table's location.
     location: String,
     destination: DestinationConfig,
+    layout: Option<PartitionLayout>,
     store: OnceLock<GcsStore>,
 }
 
@@ -101,9 +104,9 @@ fn schemas_of<'a>(parts: impl DoubleEndedIterator<Item = &'a Part>) -> Vec<Arrow
 }
 
 /// Whether the table `held` consists of `files`, every row of them visible.
-fn is_made_of(held: &Held, files: &[DataFile]) -> bool {
-    let now: HashSet<_> = held.files.iter().map(|f| &f.data_file.file_path).collect();
-    let new: HashSet<_> = files.iter().map(|f| &f.path).collect();
+fn is_made_of(held: &Held, location: &str, files: &[Part]) -> bool {
+    let now = held.origins(location);
+    let new: HashSet<_> = files.iter().map(|f| f.file.path.clone()).collect();
     held.vectors.is_empty() && now == new
 }
 
@@ -114,7 +117,23 @@ impl IcebergLoader {
             table: table.to_string(),
             location: prefix.trim_end_matches('/').to_string(),
             destination,
+            layout: None,
             store: OnceLock::new(),
+        }
+    }
+
+    /// The loader of a table partitioned as `layout` says.
+    #[must_use]
+    pub fn partitioned(mut self, layout: Option<PartitionLayout>) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    /// `parts` as files that each fit one partition of the table.
+    fn laid_out(&self, parts: Vec<Part>) -> Result<Vec<Part>> {
+        match &self.layout {
+            Some(layout) => laid_out(layout, self.place()?, parts),
+            None => Ok(parts),
         }
     }
 
@@ -138,8 +157,8 @@ impl IcebergLoader {
         let (Some(whole), Some(held)) = (&change.whole, held) else {
             return Ok(change.whole.clone());
         };
-        let now: HashSet<&str> = held.paths().collect();
-        let absent: Vec<&String> = whole.iter().filter(|u| !now.contains(u.as_str())).collect();
+        let now = held.origins(&self.location);
+        let absent: Vec<&String> = whole.iter().filter(|u| !now.contains(*u)).collect();
         if !whole.is_empty() && self.place()?.compacted_away(held, &absent)? {
             return Ok(None);
         }
@@ -170,16 +189,19 @@ impl MergeControl for IcebergLoader {
         let given: Vec<String> = change.whole.iter().flatten().cloned().collect();
         let given = parts_at(place.store, &given)?;
         let mut rows = rows_in(&given)?;
+        let given = match whole.is_some() {
+            true => self.laid_out(given)?,
+            false => given,
+        };
         let kept = held.as_ref().filter(|_| whole.is_none());
-        let now: HashSet<&str> = kept.into_iter().flat_map(Held::paths).collect();
+        let now = kept.map(|h| h.origins(&self.location)).unwrap_or_default();
         let mut changes = Vec::new();
         for (run, uris) in change.changes.iter().enumerate() {
             let parts = parts_at(place.store, uris)?;
             rows += rows_in(&parts)?;
-            let new = parts
-                .into_iter()
-                .filter(|p| !now.contains(p.file.path.as_str()));
-            changes.extend(new.map(|p| (run, p)));
+            let new = parts.into_iter().filter(|p| !now.contains(&p.file.path));
+            let new = self.laid_out(new.collect())?;
+            changes.extend(new.into_iter().map(|p| (run, p)));
         }
         check_staged_rows(&self.location, rows, Some(change.expected_rows), || ())?;
         let base: &[Part] = if whole.is_some() { &given } else { &[] };
@@ -216,6 +238,8 @@ impl MergeControl for IcebergLoader {
             files: &files,
             masks: &masks,
             vectors: kept.map_or(&[], |h| &h.vectors),
+            held: kept.map_or(&[], |h| &h.files),
+            layout: self.layout.as_ref(),
         };
         place.put(held.as_ref(), &change)?;
         Ok(Merged { rows, hidden })
@@ -273,11 +297,15 @@ impl TargetLoader for IcebergLoader {
         let parts = parts_at(place.store, uris)?;
         let rows = rows_in(&parts)?;
         check_staged_rows(&self.location, rows, expected_rows, || ())?;
-        let files: Vec<DataFile> = parts.iter().map(|p| p.file.clone()).collect();
-        if let Some(h) = held.as_ref().filter(|h| is_made_of(h, &files)) {
+        if let Some(h) = held
+            .as_ref()
+            .filter(|h| is_made_of(h, &self.location, &parts))
+        {
             place.point_at(h.version)?;
             return Ok(rows);
         }
+        let parts = self.laid_out(parts)?;
+        let files: Vec<DataFile> = parts.iter().map(|p| p.file.clone()).collect();
         let mut schemas = schemas_of(parts.iter());
         if schemas.is_empty() {
             schemas.push(declared(specs));
@@ -288,6 +316,8 @@ impl TargetLoader for IcebergLoader {
             files: &files,
             masks: &[],
             vectors: &[],
+            held: &[],
+            layout: self.layout.as_ref(),
         };
         place.put(held.as_ref(), &change)?;
         Ok(rows)

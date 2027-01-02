@@ -76,6 +76,38 @@ fn put(out: &mut Vec<u8>, schema: &Value, value: &Value) -> Result<()> {
             None => return unwritable(schema),
         },
         (Some("string"), Value::String(s)) => put_bytes(out, s.as_bytes())?,
+        (Some("fixed"), Value::String(s)) => {
+            let size = schema["size"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok());
+            let bytes: std::result::Result<Vec<u8>, _> = s.chars().map(u8::try_from).collect();
+            let bytes = bytes.or_code(&codes::INTERNAL_LOAD_INVARIANT)?;
+            let negative = bytes.first().is_some_and(|b| b & 0x80 != 0);
+            let fill = if negative { 0xff } else { 0 };
+            let missing = size.unwrap_or(0).checked_sub(bytes.len());
+            let Some(missing) = missing else {
+                return unwritable(schema);
+            };
+            out.extend(std::iter::repeat_n(fill, missing));
+            out.extend_from_slice(&bytes);
+        }
+        (Some("boolean"), Value::Bool(b)) => out.push(u8::from(*b)),
+        (Some("bytes"), Value::String(s)) => {
+            let bytes: std::result::Result<Vec<u8>, _> = s.chars().map(u8::try_from).collect();
+            put_bytes(out, &bytes.or_code(&codes::INTERNAL_LOAD_INVARIANT)?)?;
+        }
+        (Some("array"), Value::Array(items)) => {
+            if !items.is_empty() {
+                put_long(
+                    out,
+                    i64::try_from(items.len()).or_code(&codes::LOAD_FILE_LIMIT_EXCEEDED)?,
+                );
+            }
+            for item in items {
+                put(out, &schema["items"], item)?;
+            }
+            put_long(out, 0);
+        }
         (Some("record"), Value::Object(record)) => {
             for field in schema["fields"].as_array().into_iter().flatten() {
                 let name = field["name"].as_str().unwrap_or_default();
@@ -206,7 +238,7 @@ impl<'a> Input<'a> {
             "string" => Value::String(self.text()?),
             "float" => self.take(4).map(|_| Value::Null)?,
             "double" => self.take(8).map(|_| Value::Null)?,
-            "bytes" => self.bytes().map(|_| Value::Null)?,
+            "bytes" => Value::String(self.bytes()?.iter().map(|b| char::from(*b)).collect()),
             _ => return broken("its schema names a type rivet does not read"),
         })
     }
@@ -223,8 +255,12 @@ impl<'a> Input<'a> {
                 Ok(Value::Object(record))
             }
             Some("array") => {
-                self.items(|i| i.value(&schema["items"], depth + 1).map(drop))?;
-                Ok(Value::Null)
+                let mut items = Vec::new();
+                self.items(|i| {
+                    items.push(i.value(&schema["items"], depth + 1)?);
+                    Ok(())
+                })?;
+                Ok(Value::Array(items))
             }
             Some("map") => {
                 self.items(|i| {
@@ -237,7 +273,10 @@ impl<'a> Input<'a> {
                 let size = schema["size"]
                     .as_u64()
                     .and_then(|n| usize::try_from(n).ok());
-                self.take(size.unwrap_or(usize::MAX)).map(|_| Value::Null)
+                let bytes = self.take(size.unwrap_or(usize::MAX))?;
+                Ok(Value::String(
+                    bytes.iter().map(|b| char::from(*b)).collect(),
+                ))
             }
             _ => self.value(&schema["type"], depth + 1),
         }
@@ -353,18 +392,22 @@ mod tests {
             (json!("boolean"), &[0], json!(false)),
             (json!("float"), &[1; 4], Value::Null),
             (json!("double"), &[1; 8], Value::Null),
-            (json!("bytes"), &[4, 1, 1], Value::Null),
+            (json!("bytes"), &[4, 1, 1], json!("\u{1}\u{1}")),
             (json!({"type": "long"}), &[8], json!(4)),
-            (json!({"type": "fixed", "size": 3}), &[1; 3], Value::Null),
+            (
+                json!({"type": "fixed", "size": 3}),
+                &[1; 3],
+                json!("\u{1}\u{1}\u{1}"),
+            ),
             (
                 json!({"type": "array", "items": "int"}),
                 &[4, 1, 1, 0],
-                Value::Null,
+                json!([-1, -1]),
             ),
             (
                 json!({"type": "array", "items": "int"}),
                 &[1, 2, 5, 0],
-                Value::Null,
+                json!([-3]),
             ),
             (
                 json!({"type": "map", "values": "int"}),

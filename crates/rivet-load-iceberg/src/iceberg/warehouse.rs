@@ -2,7 +2,9 @@
 
 use anyhow::Result;
 
-use crate::config::load::PartitionSpec;
+use rivet_load::facade::partition_layout::{PartitionField, PartitionLayout};
+
+use crate::config::load::{PartitionForm, PartitionSpec};
 use crate::config::{DestinationType, SourceType};
 use crate::iceberg::table::HINT;
 use crate::load::plan::{LoadMode, PartitionKey};
@@ -67,13 +69,34 @@ impl Warehouse for Iceberg {
     fn partition_expr(
         &self,
         export: &str,
-        _spec: &PartitionSpec,
-        _column_type: &dyn Fn(&str) -> Result<TargetType>,
+        spec: &PartitionSpec,
+        column_type: &dyn Fn(&str) -> Result<TargetType>,
     ) -> Result<(PartitionKey, String)> {
-        rivet_bail!(
-            crate::error::codes::CONFIG_LOAD_PARTITION_UNSUPPORTED,
-            "export `{export}`: rivet writes unpartitioned Iceberg tables; drop `partition`"
-        )
+        let PartitionForm::Column {
+            column,
+            granularity,
+        } = &spec.form
+        else {
+            rivet_bail!(
+                crate::error::codes::CONFIG_LOAD_PARTITION_UNSUPPORTED,
+                "export `{export}`: an Iceberg table is partitioned by a date or time `column`"
+            );
+        };
+        let layout = PartitionLayout::parse(column, Some(*granularity))?;
+        for name in layout.columns() {
+            column_type(name)?;
+        }
+        let first = layout.columns().next().map(str::to_string);
+        let key = PartitionKey::Time {
+            column: first,
+            granularity: *granularity,
+        };
+        let when = if layout.later { " later" } else { "" };
+        let text = layout.fields.iter().map(PartitionField::text);
+        Ok((
+            key,
+            format!("{}{when}", text.collect::<Vec<_>>().join(", ")),
+        ))
     }
 
     fn cluster_limit(&self) -> Option<usize> {

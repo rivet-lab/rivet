@@ -1815,6 +1815,7 @@ mod partition_budget_tests {
             column: "created_at".into(),
             granularity: crate::config::load::Granularity::Day,
             cap: 4000,
+            layout: None,
         };
         let dated = [
             col("id", DataType::Int64),
@@ -3633,6 +3634,7 @@ mod tests {
             column: "d".into(),
             granularity: crate::config::load::Granularity::Day,
             cap: 2,
+            layout: None,
         });
         let (_, r) = run_to_files(&mut stream, sc);
         r.unwrap();
@@ -5346,6 +5348,7 @@ mod tests {
             column: "d".into(),
             granularity: crate::config::load::Granularity::Day,
             cap: 1,
+            layout: None,
         });
     }
 
