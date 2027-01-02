@@ -80,12 +80,31 @@ impl EventCap {
 /// Whether the run may still move the position of its stream, asked before each move.
 type Permit<'s> = &'s dyn Fn() -> Result<()>;
 
+/// Where a drain keeps its position, when it keeps one, and whether it may still move it.
+struct Keeper<'s> {
+    store: Option<&'s dyn PositionStore>,
+    permit: Option<Permit<'s>>,
+}
+
+impl Keeper<'_> {
+    /// The refusal of the run's permit, when it has one.
+    fn permitted(&self) -> Result<()> {
+        self.permit.map_or(Ok(()), |ask| ask())
+    }
+
+    /// Keep `position` while that is permitted.
+    fn save(&self, position: &Position) -> Result<()> {
+        self.permitted()?;
+        self.store.map_or(Ok(()), |at| at.save(position))
+    }
+}
+
 /// A change stream under drain: the only caller of its read, and the keeper of what was delivered and acknowledged.
 pub struct Drain<'s> {
     stream: &'s mut dyn ChangeStream,
     /// The configured tables; none configured means every table.
     tables: &'s [String],
-    checkpoint: Option<&'s dyn PositionStore>,
+    keeper: Keeper<'s>,
     seq: TxnSeq,
     silence: Silence,
     /// Whether the pass under way handed out a change.
@@ -95,7 +114,6 @@ pub struct Drain<'s> {
     /// Whether a change was read past the last commit taken.
     open: bool,
     cap: EventCap,
-    permit: Option<Permit<'s>>,
 }
 
 impl<'s> Drain<'s> {
@@ -109,7 +127,10 @@ impl<'s> Drain<'s> {
         Self {
             stream,
             tables,
-            checkpoint,
+            keeper: Keeper {
+                store: checkpoint,
+                permit: None,
+            },
             seq: TxnSeq::default(),
             silence: Silence::default(),
             yielded: false,
@@ -121,19 +142,13 @@ impl<'s> Drain<'s> {
                 delivered: 0,
                 hit: false,
             },
-            permit: None,
         }
     }
 
     /// This drain, stopped by the error of `permit` before the position moves.
     pub fn while_permitted(mut self, permit: Permit<'s>) -> Self {
-        self.permit = Some(permit);
+        self.keeper.permit = Some(permit);
         self
-    }
-
-    /// The refusal of the run's permit, when it has one.
-    fn permitted(&self) -> Result<()> {
-        self.permit.map_or(Ok(()), |ask| ask())
     }
 
     /// The next change, or why there is none; a stream that waits for more is read on until it is silent for too long.
@@ -154,7 +169,7 @@ impl<'s> Drain<'s> {
     fn next_while_heard(&mut self) -> Result<Option<ChangeEvent>> {
         loop {
             if !self.yielded {
-                self.permitted()?;
+                self.keeper.permitted()?;
             }
             if let Some(ev) = self.stream.next_change() {
                 let ev = ev?;
@@ -214,9 +229,7 @@ impl<'s> Drain<'s> {
 
     /// Write the commit at `position` where the drain keeps its position, when it keeps one.
     pub fn save(&self, position: &Position) -> Result<()> {
-        self.permitted()?;
-        self.checkpoint
-            .map_or(Ok(()), |at| at.save(&self.stream.checkpoint_of(position)))
+        self.keeper.save(&self.stream.checkpoint_of(position))
     }
 
     /// Keep the last commit taken.
@@ -226,7 +239,7 @@ impl<'s> Drain<'s> {
 
     /// Tell the source that everything up to the last commit taken is delivered.
     pub fn ack(&mut self) -> Result<()> {
-        self.permitted()?;
+        self.keeper.permitted()?;
         if let Some(p) = &self.last_commit {
             self.stream.ack(p)?;
         }
