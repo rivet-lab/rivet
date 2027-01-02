@@ -1,6 +1,8 @@
 //! Whether a name finds the table it found before: by the second the table was last altered in and, when that moved, by what the binary log says was done to it. An equal second costs nothing: two tables made in one second with the same columns are not told apart.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use mysql::binlog::EventType;
@@ -135,15 +137,50 @@ impl LogEnd {
     }
 }
 
+/// What a login asked of the binary log of its server about tables, shared by every export of the process, in turn or at once.
+#[derive(Default)]
+pub(super) struct LogAsked {
+    /// Where the log ended when it was last asked.
+    end: Mutex<Option<LogEnd>>,
+    /// What the log held about tables as far as it was read; one export reads it while the others wait for it.
+    read: Mutex<Option<LogRead>>,
+}
+
+/// What each login of a server asked of its log, by the login's address.
+static ASKED: Mutex<Option<HashMap<String, Arc<LogAsked>>>> = Mutex::new(None);
+
+/// What `shared` holds, also after another export failed over it.
+fn held<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl LogAsked {
+    /// What the login of `url` asked so far; a URL without a login shares nothing.
+    pub(super) fn of(url: &str) -> Arc<Self> {
+        let login = mysql::Opts::from_url(url).ok().and_then(|opts| {
+            let (host, port) = (opts.get_ip_or_hostname(), opts.get_tcp_port());
+            Some(format!("{}@{host}:{port}", opts.get_user()?))
+        });
+        match login {
+            Some(login) => {
+                let mut asked = held(&ASKED);
+                let asked = asked.get_or_insert_default();
+                asked.entry(login).or_default().clone()
+            }
+            None => Arc::default(),
+        }
+    }
+}
+
 /// How long the exports of one run share one answer of where the log ends.
 const END_ASKED_AGAIN: Duration = Duration::from_secs(10);
 
-/// The schema each of `relations` is found in, `own` for a bare name, and the second its table was last altered in, which is over when it is read; `end` is the answer a former question left and this one leaves.
+/// The schema each of `relations` is found in, `own` for a bare name, and the second its table was last altered in, which is over when it is read; where the log ended is taken from `log` when that answer still stands.
 pub(super) fn found(
     conn: &mut mysql::Conn,
     own: &str,
     relations: &[Vec<NamePart>],
-    end: &mut Option<LogEnd>,
+    log: &LogAsked,
 ) -> Result<Vec<Option<FoundRelation>>> {
     let names: Vec<(&str, &str)> = relations
         .iter()
@@ -152,7 +189,7 @@ pub(super) fn found(
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let shared = end.take().filter(LogEnd::is_recent);
+    let shared = held(&log.end).clone().filter(LogEnd::is_recent);
     let looked = match shared {
         Some(shared) => Some((look(conn, &names, &shared.at)?, shared)),
         None => None,
@@ -161,7 +198,7 @@ pub(super) fn found(
         Some(told) => told,
         None => looked_afresh(conn, &names)?,
     };
-    *end = Some(at);
+    *held(&log.end) = Some(at);
     let found = |((schema, _), look): (&(&str, &str), Option<Look>)| {
         look.filter(|_| seeded!("progress-not-bound-to-the-url-database", false, true))
             .map(|look| FoundRelation {
@@ -312,6 +349,25 @@ impl LogRead {
         end.is_some_and(|end| end.server == self.to.server && end.is_by(&self.to.file, self.to.pos))
     }
 
+    /// What the statements read from `place` on tell of the table `schema.table`, which the catalog says was last altered in the second `altered_at`.
+    fn verdict(
+        &self,
+        (schema, table): (&str, &str),
+        place: &LogPlace,
+        altered_at: Option<i64>,
+    ) -> Answer<(), Replaced> {
+        let watched = Watched {
+            schema: schema.to_string(),
+            table: table.to_string(),
+            folds: self.folds,
+        };
+        let mut followed = Followed::new(watched, altered_at.filter(|_| self.tells_the_statement));
+        for said in self.statements.iter().filter(|said| said.is_after(place)) {
+            followed.read(&said.sql, &said.db, said.mode, said.at);
+        }
+        followed.verdict()
+    }
+
     /// Read on from where the last read ended to the end of the log now, or say why it cannot be read.
     fn read_on(mut self, mut conn: mysql::Conn) -> Result<std::result::Result<Self, String>> {
         if let Some(why) = unreadable(&mut conn, &self.to)? {
@@ -341,10 +397,10 @@ impl LogRead {
     }
 }
 
-/// Whether the table seen `now` is the one seen as `was`: `conn` gives the connection the log is read over, asked for only when the table was altered since, and only for the part of the log that `kept` does not hold, so the tables of one run share one read.
+/// Whether the table seen `now` is the one seen as `was`: `conn` gives the connection the log is read over, asked for only when the table was altered since, and only for the part of the log that `asked` does not hold, so the tables of one run share one read. An `ALTER` that began before the look and ended after it is logged beyond the part held, so what that part leaves open is read on for.
 pub(super) fn answered(
     mut conn: impl FnMut() -> Result<mysql::Conn>,
-    kept: &mut Option<LogRead>,
+    asked: &LogAsked,
     (own, table): (&str, &[NamePart]),
     (was, now): (&Sighting, &Sighting),
 ) -> Result<Answer<(), Replaced>> {
@@ -355,40 +411,42 @@ pub(super) fn answered(
         return Ok(Answer::unknown(Why::LogUnread(no_place(&mut conn()?)?)));
     };
     let end = Kept::read(now.log.as_deref()).at;
+    let mut kept = held(&asked.read);
     let shared = kept.take().filter(|log| {
         log.starts_by(&place) && seeded!("mysql-log-read-again-for-every-table", false, true)
     });
-    let log = match shared {
-        Some(log) if log.reaches(end.as_ref()) => log,
-        shared => {
-            let mut conn = conn()?;
-            let log = match shared {
-                Some(log) => log,
-                None => LogRead::none_yet(&mut conn, place.clone())?,
-            };
-            match log.read_on(conn)? {
-                Ok(log) => log,
-                Err(why) => return Ok(Answer::unknown(Why::LogUnread(why))),
-            }
-        }
-    };
-    let (schema, table) = schema_and_table(own, table);
+    let table = schema_and_table(own, table);
     let altered_at = chrono::DateTime::parse_from_rfc3339(&now.number).ok();
-    let mut followed = Followed::new(
-        Watched {
-            schema: schema.to_string(),
-            table: table.to_string(),
-            folds: log.folds,
-        },
-        altered_at
-            .filter(|_| log.tells_the_statement)
-            .map(|at| at.timestamp()),
-    );
-    for said in log.statements.iter().filter(|said| said.is_after(&place)) {
-        followed.read(&said.sql, &said.db, said.mode, said.at);
-    }
-    *kept = Some(log);
-    Ok(followed.verdict())
+    let altered_at = altered_at.map(|at| at.timestamp());
+    let mut read_on = |held: Option<LogRead>| -> Result<(Answer<(), Replaced>, Option<LogRead>)> {
+        let mut conn = conn()?;
+        let log = match held {
+            Some(log) => log,
+            None => LogRead::none_yet(&mut conn, place.clone())?,
+        };
+        Ok(match log.read_on(conn)? {
+            Ok(log) => {
+                let told = log.verdict(table, &place, altered_at);
+                (told, Some(log))
+            }
+            Err(why) => (Answer::unknown(Why::LogUnread(why)), None),
+        })
+    };
+    let (told, log) = match shared {
+        Some(log) if log.reaches(end.as_ref()) => {
+            let told = log.verdict(table, &place, altered_at);
+            let mut log = Some(log);
+            let told = told.or_ask(|_| -> Result<_> {
+                let (told, longer) = read_on(log.take())?;
+                log = longer;
+                Ok(told)
+            });
+            (told?, log)
+        }
+        shared => read_on(shared)?,
+    };
+    *kept = log;
+    Ok(told)
 }
 
 /// Why no place in the log was kept of the last look: the server writes none rivet reads, or did not tell this login.
@@ -637,11 +695,13 @@ mod tests {
     use crate::answer::{Evidence, No, Why};
     use crate::mysql::column_alters::Watched;
     use crate::mysql::same_table::{
-        Followed, Kept, LogEnd, LogPlace, LogRead, Logged, Look, answered, found, literal, no_place,
+        Followed, Kept, LogAsked, LogEnd, LogPlace, LogRead, Logged, Look, answered, found, held,
+        literal, no_place,
     };
     use crate::mysql::statement::SqlMode;
     use crate::source::catalog::Replaced;
     use crate::sql::{NamePart, Sighting};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     /// What the statements, run in the database `d`, say of the table `d.t`.
@@ -872,6 +932,25 @@ mod tests {
         assert!(asked(8).is_recent() && !asked(10).is_recent());
     }
 
+    /// Every source of one login shares what was asked of its log; another login, server or a URL without a login does not.
+    #[test]
+    fn the_exports_of_one_login_share_what_was_asked_of_the_log() {
+        let of = |url: &str| LogAsked::of(url);
+        let one = of("mysql://u:p@shared-log:3306/d");
+        assert!(Arc::ptr_eq(&one, &of("mysql://u:p@shared-log:3306/other")));
+        for other in [
+            "v:p@shared-log:3306",
+            "u:p@shared-log:3307",
+            "u:p@shared:3306",
+        ] {
+            assert!(
+                !Arc::ptr_eq(&one, &of(&format!("mysql://{other}/d"))),
+                "{other}"
+            );
+        }
+        assert!(!Arc::ptr_eq(&of("mysql://server"), &of("mysql://server")));
+    }
+
     /// A table looked at after another keeps the end of the log asked for that one, unless it was altered since.
     #[test]
     fn a_second_table_asks_for_the_end_of_the_log_only_when_altered_since() {
@@ -892,15 +971,19 @@ mod tests {
         for (script, kept) in [(before, "b.1"), (since, "b.2")] {
             let url = crate::mysql::fake_server::scripted(Box::leak(Box::new(script)));
             let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
-            let mut end = Some(LogEnd {
+            let end = Some(LogEnd {
                 at: Some(("b.1".into(), 4)),
                 asked: Instant::now(),
                 server: Some("u".into()),
                 before: 998,
             });
-            let told = found(&mut conn, "db", &[vec![name.clone()]], &mut end).unwrap();
+            let asked = LogAsked {
+                end: Mutex::new(end),
+                ..LogAsked::default()
+            };
+            let told = found(&mut conn, "db", &[vec![name.clone()]], &asked).unwrap();
             let log = told[0].as_ref().unwrap().log.clone();
-            let at = end.unwrap().at.unwrap().0;
+            let at = held(&asked.end).clone().unwrap().at.unwrap().0;
             assert_eq!(
                 (Kept::read(log.as_deref()).at.unwrap().file, at),
                 (kept.into(), kept.into())
@@ -953,7 +1036,7 @@ mod tests {
             ..seen(1, None)
         };
         for was in [&seen(1, at), &seen(1, None), &older, &garbled] {
-            let asked = |now| answered(no_dial, &mut None, ("d", &table), (was, &now));
+            let asked = |now| answered(no_dial, &LogAsked::default(), ("d", &table), (was, &now));
             let same = asked(seen(1, None)).unwrap().settle(|no| no);
             assert_eq!(same.map(|s| s.evidence()), Ok(Evidence::Catalog));
             assert!(asked(seen(2, None)).is_err(), "{was:?}");
@@ -970,7 +1053,11 @@ mod tests {
             at: 1_798_761_600 + second,
             ends: (end.0.into(), end.1),
         };
-        let mut kept = Some(LogRead {
+        let asked = |read| LogAsked {
+            read: Mutex::new(Some(read)),
+            ..LogAsked::default()
+        };
+        let read = || LogRead {
             from: place("b.9", 50),
             to: place("b.10", 90),
             statements: vec![
@@ -980,24 +1067,38 @@ mod tests {
             ],
             folds: false,
             tells_the_statement: true,
-        });
-        let not_told = Err(No::NotKnown(Why::NotLogged));
-        let another = Err(No::Cause(Replaced::Logged));
+        };
+        let kept = asked(read());
+        let another = Some(Err(No::Cause(Replaced::Logged)));
+        let same = Some(Ok(Evidence::Log));
         for (own, name, from, now, want) in [
-            ("d", &["t"][..], ("b.9", 70), 7, Ok(Evidence::Log)),
-            ("d", &["t"], ("b.10", 79), 7, Ok(Evidence::Log)),
-            ("d", &["t"], ("b.9", 69), 7, Ok(Evidence::Log)),
+            ("d2", &["d", "t"][..], ("b.9", 70), 7, same.clone()),
+            ("d", &["t"], ("b.9", 70), 7, same.clone()),
+            ("d", &["t"], ("b.10", 79), 7, same.clone()),
+            ("d", &["t"], ("b.9", 69), 7, same),
             ("d", &["t"], ("b.9", 50), 7, another),
-            ("d", &["t"], ("b.10", 80), 7, not_told.clone()),
-            ("d2", &["d", "t"], ("b.9", 70), 7, Ok(Evidence::Log)),
-            ("d2", &["t"], ("b.9", 50), 7, not_told.clone()),
-            ("d", &["t"], ("b.9", 70), 8, not_told),
         ] {
             let was = seen(1, Some(place(from.0, from.1)));
             let now = seen(now, Some(place("b.10", 90)));
-            let told = answered(no_dial, &mut kept, (own, &named(name)), (&was, &now));
-            let told = told.unwrap().settle(|no| no).map(|same| same.evidence());
+            let told = answered(no_dial, &kept, (own, &named(name)), (&was, &now));
+            let told = told
+                .ok()
+                .map(|told| told.settle(|no| no).map(|same| same.evidence()));
             assert_eq!(told, want, "{own} {name:?} {from:?}");
+        }
+        for (own, from, now) in [
+            ("d", ("b.10", 80), 7),
+            ("d2", ("b.9", 50), 7),
+            ("d", ("b.9", 70), 8),
+        ] {
+            let kept = asked(read());
+            let was = seen(1, Some(place(from.0, from.1)));
+            let now = seen(now, Some(place("b.10", 90)));
+            let told = answered(no_dial, &kept, (own, &named(&["t"])), (&was, &now));
+            assert!(
+                told.is_err(),
+                "a change not logged yet is read on for: {own} {from:?}"
+            );
         }
         let was = seen(1, Some(place("b.9", 70)));
         let on_another = LogPlace {
@@ -1010,7 +1111,7 @@ mod tests {
             Some(on_another),
             None,
         ] {
-            let mut kept = Some(LogRead {
+            let kept = asked(LogRead {
                 from: place("b.9", 50),
                 to: place("b.10", 90),
                 statements: Vec::new(),
@@ -1018,7 +1119,7 @@ mod tests {
                 tells_the_statement: true,
             });
             let now = seen(7, end);
-            let told = answered(no_dial, &mut kept, ("d", &named(&["t"])), (&was, &now));
+            let told = answered(no_dial, &kept, ("d", &named(&["t"])), (&was, &now));
             assert!(told.is_err(), "a log that grew is read on: {now:?}");
         }
     }
