@@ -26,6 +26,7 @@ Stdlib only; runs on Python 3.10.
 
 from __future__ import annotations
 
+import abc
 import argparse
 import dataclasses
 import datetime as dt
@@ -94,10 +95,6 @@ UV_VERSION = "0.6.3"
 UV_ASSET = f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
 LABEL = "rivet.satellite=1"
 PREFIX = "rivet-satellite"
-ENGINES = {
-    "postgres": {"port": 0, "inner": 5432, "image": "postgres:16.14@sha256:f8e2cc2a36ddb8700e639570f0bc70d0c1495951ba61df903a015dc87db07d02"},
-    "mysql": {"port": 0, "inner": 3306, "image": "mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b"},
-}
 SEED_ROWS, DELTA_A, DELTA_B = 500, (501, 700), (701, 800)
 CLOUD_CELLS = {
     "cloud-bigquery": ("bigquery", "live_load_spec::bigquery_full_load_clusters_on_the_recorded_key_and_overwrites_its_own_table"),
@@ -397,14 +394,79 @@ def container(engine: str) -> str:
     return f"{PREFIX}-{engine}"
 
 
+class Pilot(abc.ABC):
+    """One pilot source: its image, its client and the SQL only it spells; `port` is the host port the stand published."""
+
+    engine: str
+    port = 0
+    inner: int
+    image: str
+    env: tuple[str, ...]
+    data: str
+    scheme: str
+    text: str
+    joined: str
+    slow: str
+    client: tuple[str, ...]
+    reading: tuple[str, ...]
+
+    @abc.abstractmethod
+    def asking(self, query: str) -> list[str]:
+        """The client argv that prints the rows of `query`."""
+
+    @abc.abstractmethod
+    def insert(self, lo: int, hi: int) -> str:
+        """SQL inserting ids lo..hi with a deterministic payload."""
+
+
+class PgPilot(Pilot):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    inner, image = 5432, "postgres:16.14@sha256:f8e2cc2a36ddb8700e639570f0bc70d0c1495951ba61df903a015dc87db07d02"
+    env = ("POSTGRES_USER=rivet", "POSTGRES_PASSWORD=rivet", "POSTGRES_DB=rivet")
+    data, scheme, text = "/var/lib/postgresql/data", "postgresql", "TEXT"
+    joined, slow = "id || ',' || payload", "pg_sleep(0.02) IS NOT NULL"
+    client = ("psql", "-h", "127.0.0.1", "-U", "rivet", "-d", "rivet", "-v", "ON_ERROR_STOP=1")
+    reading = (*client, "-q")
+
+    def asking(self, query: str) -> list[str]:
+        """Unaligned rows, no header."""
+        return [*self.client, "-Atc", query]
+
+    def insert(self, lo: int, hi: int) -> str:
+        """From `generate_series`."""
+        return f"INSERT INTO pilot_items SELECT g, g % 7, md5(g::text) FROM generate_series({lo}, {hi}) g;\n"
+
+
+class MyPilot(Pilot):
+    """MySQL."""
+
+    engine = "mysql"
+    inner, image = 3306, "mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b"
+    env = ("MYSQL_ROOT_PASSWORD=root", "MYSQL_USER=rivet", "MYSQL_PASSWORD=rivet", "MYSQL_DATABASE=rivet")
+    data, scheme, text = "/var/lib/mysql", "mysql", "VARCHAR(64)"
+    joined, slow = "CONCAT(id, ',', payload)", "SLEEP(0.02) = 0"
+    client = ("mysql", "--default-character-set=utf8mb4", "-h127.0.0.1", "-urivet", "-privet")
+    reading = (*client, "rivet")
+
+    def asking(self, query: str) -> list[str]:
+        """Tab-separated rows, no header."""
+        return [*self.client, "-N", "-B", "-e", query, "rivet"]
+
+    def insert(self, lo: int, hi: int) -> str:
+        """From a recursive query."""
+        return f"INSERT INTO pilot_items WITH RECURSIVE s(g) AS (SELECT {lo} UNION ALL SELECT g + 1 FROM s WHERE g < {hi}) SELECT g, g % 7, MD5(CAST(g AS CHAR)) FROM s;\n"
+
+
+PILOTS = {pilot.engine: pilot for pilot in (PgPilot(), MyPilot())}
+
+
 def docker_run_argv(engine: str) -> list[str]:
     """`docker run` for one pilot source: published on 127.0.0.1 only, labelled, data in a labelled named volume."""
-    e = ENGINES[engine]
-    env = (["-e", "POSTGRES_USER=rivet", "-e", "POSTGRES_PASSWORD=rivet", "-e", "POSTGRES_DB=rivet"] if engine == "postgres"
-           else ["-e", "MYSQL_ROOT_PASSWORD=root", "-e", "MYSQL_USER=rivet", "-e", "MYSQL_PASSWORD=rivet", "-e", "MYSQL_DATABASE=rivet"])
-    data = "/var/lib/postgresql/data" if engine == "postgres" else "/var/lib/mysql"
-    return ["docker", "run", "-d", "--name", container(engine), "--label", LABEL, "-p", f"127.0.0.1::{e['inner']}",
-            "-v", f"{container(engine)}-data:{data}", *env, e["image"]]
+    e = PILOTS[engine]
+    return ["docker", "run", "-d", "--name", container(engine), "--label", LABEL, "-p", f"127.0.0.1::{e.inner}",
+            "-v", f"{container(engine)}-data:{e.data}", *(arg for var in e.env for arg in ("-e", var)), e.image]
 
 
 def published_port(text: str) -> int | None:
@@ -415,26 +477,18 @@ def published_port(text: str) -> int | None:
 
 def source_url(engine: str) -> str:
     """The URL rivet reads a pilot source by."""
-    scheme = "postgresql" if engine == "postgres" else "mysql"
-    return f"{scheme}://rivet:rivet@127.0.0.1:{ENGINES[engine]['port']}/rivet"
+    e = PILOTS[engine]
+    return f"{e.scheme}://rivet:rivet@127.0.0.1:{e.port}/rivet"
 
 
 def sql(engine: str, text: str, log: Path) -> tuple[int, str]:
     """Run native SQL `text` through the engine's own client inside its container."""
-    if engine == "postgres":
-        argv = ["docker", "exec", "-i", container(engine), "psql", "-h", "127.0.0.1", "-U", "rivet", "-d", "rivet", "-v", "ON_ERROR_STOP=1", "-q"]
-    else:
-        argv = ["docker", "exec", "-i", container(engine), "mysql", "--default-character-set=utf8mb4", "-h127.0.0.1", "-urivet", "-privet", "rivet"]
-    return sh(argv, log, stdin=text, timeout=120)
+    return sh(["docker", "exec", "-i", container(engine), *PILOTS[engine].reading], log, stdin=text, timeout=120)
 
 
 def rows_of(engine: str, query: str, log: Path) -> list[str]:
     """The result lines of one query, run through the engine's client."""
-    if engine == "postgres":
-        argv = ["docker", "exec", container(engine), "psql", "-h", "127.0.0.1", "-U", "rivet", "-d", "rivet", "-v", "ON_ERROR_STOP=1", "-Atc", query]
-    else:
-        argv = ["docker", "exec", container(engine), "mysql", "--default-character-set=utf8mb4", "-h127.0.0.1", "-urivet", "-privet", "-N", "-B", "-e", query, "rivet"]
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    p = subprocess.run(["docker", "exec", container(engine), *PILOTS[engine].asking(query)], capture_output=True, text=True, timeout=120)
     log.open("a").write(f"$ {query}\n{p.stdout[-400:]}{p.stderr[-400:]}[exit {p.returncode}]\n")
     if p.returncode:
         raise RuntimeError(f"{engine} query failed: {first_failing_line(p.stderr)}")
@@ -443,26 +497,22 @@ def rows_of(engine: str, query: str, log: Path) -> list[str]:
 
 def source_rows(engine: str, log: Path) -> list[str]:
     """Every `id,payload` line the source holds, read through its own client."""
-    concat = "CONCAT(id, ',', payload)" if engine == "mysql" else "id || ',' || payload"
-    return rows_of(engine, f"SELECT {concat} FROM pilot_items ORDER BY id", log)
+    return rows_of(engine, f"SELECT {PILOTS[engine].joined} FROM pilot_items ORDER BY id", log)
 
 
 def insert_sql(engine: str, lo: int, hi: int) -> str:
     """Native SQL inserting ids lo..hi with a deterministic payload."""
-    if engine == "postgres":
-        return f"INSERT INTO pilot_items SELECT g, g % 7, md5(g::text) FROM generate_series({lo}, {hi}) g;\n"
-    return f"INSERT INTO pilot_items WITH RECURSIVE s(g) AS (SELECT {lo} UNION ALL SELECT g + 1 FROM s WHERE g < {hi}) SELECT g, g % 7, MD5(CAST(g AS CHAR)) FROM s;\n"
+    return PILOTS[engine].insert(lo, hi)
 
 
 def create_sql(engine: str) -> str:
     """Native SQL creating the pilot table."""
-    text = "VARCHAR(64)" if engine == "mysql" else "TEXT"
-    return f"CREATE TABLE pilot_items (id BIGINT PRIMARY KEY, grp INT NOT NULL, payload {text} NOT NULL);\n"
+    return f"CREATE TABLE pilot_items (id BIGINT PRIMARY KEY, grp INT NOT NULL, payload {PILOTS[engine].text} NOT NULL);\n"
 
 
 def stand_down(log: Path) -> None:
     """Remove the pilot containers and volumes; absent ones are not an error."""
-    for engine in ENGINES:
+    for engine in PILOTS:
         sh(["docker", "rm", "-f", "-v", container(engine)], log)
         sh(["docker", "volume", "rm", "-f", f"{container(engine)}-data"], log)
 
@@ -471,15 +521,15 @@ def stand_up(run: Run) -> tuple[str, str]:
     """Start and seed PG and MySQL on this machine's 127.0.0.1 ports; PASS when both answer a login and hold the seed."""
     log = run.log("pilot-stand")
     stand_down(log)
-    for engine in ENGINES:
+    for engine in PILOTS:
         rc, text = sh(docker_run_argv(engine), log)
         if rc:
             return FAIL, f"{engine}: {first_failing_line(text)}"
-        port = published_port(sh(["docker", "port", container(engine), f"{ENGINES[engine]['inner']}/tcp"], log)[1])
+        port = published_port(sh(["docker", "port", container(engine), f"{PILOTS[engine].inner}/tcp"], log)[1])
         if port is None:
             return FAIL, f"{engine}: docker published no 127.0.0.1 port"
-        ENGINES[engine]["port"] = port
-    for engine in ENGINES:
+        PILOTS[engine].port = port
+    for engine in PILOTS:
         deadline = time.monotonic() + 240
         while True:
             try:
@@ -498,7 +548,7 @@ def stand_up(run: Run) -> tuple[str, str]:
     published = sh(["docker", "ps", "--filter", f"label={LABEL}", "--format", "{{.Ports}}"], log)[1]
     if "0.0.0.0" in published or "[::]" in published:
         return FAIL, f"a pilot container is published beyond 127.0.0.1: {published.strip()}"
-    return PASS, f"postgres :{ENGINES['postgres']['port']} and mysql :{ENGINES['mysql']['port']} on 127.0.0.1, {SEED_ROWS} rows each"
+    return PASS, f"{' and '.join(f'{engine} :{e.port}' for engine, e in PILOTS.items())} on 127.0.0.1, {SEED_ROWS} rows each"
 
 
 def stand_clean(run: Run) -> tuple[str, str]:
@@ -612,8 +662,7 @@ def state_running(cfg: Path) -> bool:
 def pilot_lease(engine: str, new: Path, py: Path, work: Path, log: Path) -> tuple[str, str]:
     """A second run of an export started while the first holds the lease is refused (exit 2); the first still delivers once."""
     cfg, out = work / f"lease-{engine}", work / f"lease-{engine}" / "out"
-    where = "pg_sleep(0.02) IS NOT NULL" if engine == "postgres" else "SLEEP(0.02) = 0"
-    write_config(cfg, engine, "pilot_slow", f"SELECT id, grp, payload FROM pilot_items WHERE {where}", out)
+    write_config(cfg, engine, "pilot_slow", f"SELECT id, grp, payload FROM pilot_items WHERE {PILOTS[engine].slow}", out)
     with (work / f"lease-{engine}-a.log").open("w") as fh:
         a = subprocess.Popen([str(new), "run", "-c", "rivet.yaml"], cwd=cfg, env=rivet_env(engine), stdout=fh, stderr=subprocess.STDOUT)
     try:
@@ -677,9 +726,9 @@ def run_linux(args: argparse.Namespace) -> int:
             shutil.rmtree(work, ignore_errors=True)
             try:
                 if run.step("pilot-stand", lambda: stand_up(run)).status == PASS:
-                    for engine in ENGINES:
+                    for engine in PILOTS:
                         run.step(f"pilot-upgrade[{engine}]", lambda e=engine: pilot_upgrade(e, state["release"], old_binary(cache, state["release"]), new, state["py"], work, run.log(f"pilot-upgrade-{e}")))
-                    for engine in ENGINES:
+                    for engine in PILOTS:
                         run.step(f"pilot-lease[{engine}]", lambda e=engine: pilot_lease(e, new, state["py"], work, run.log(f"pilot-lease-{e}")))
                 else:
                     for name in ("pilot-upgrade[postgres]", "pilot-upgrade[mysql]", "pilot-lease[postgres]", "pilot-lease[mysql]"):
@@ -943,7 +992,7 @@ def self_test() -> int:
     assert (status, attempts) == (FAIL, [FAIL, FAIL]) and "first loss" in line, "the first failure's line is the evidence"
     assert blocks(Check("offline-suite", FAIL, "x", 0)) is None, "other checks are reported, not blocking"
     assert blocks(Check("pilot-stand", PASS, "ok", 0)) is None
-    for engine in ENGINES:
+    for engine in PILOTS:
         argv = docker_run_argv(engine)
         ports = [argv[i + 1] for i, a in enumerate(argv) if a == "-p"]
         assert ports and all(p.startswith("127.0.0.1:") for p in ports), "a pilot port must be published on 127.0.0.1 only"

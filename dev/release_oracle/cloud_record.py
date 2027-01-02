@@ -16,7 +16,7 @@ def main() -> int:
         return 2
     secrets = (gcp.token(),)
     with cr.Recorder("storage.googleapis.com", secrets) as gcs, cr.Recorder("bigquery.googleapis.com", secrets) as bq:
-        flow = cloud_legs.live_flow(Path(tempfile.gettempdir()) / "cloud_record", {"gcs": gcs, "bq": bq})
+        flow = cloud_legs.live_flow(Path(tempfile.gettempdir()) / "cloud_record", cloud_legs.Recorders(gcs, bq))
     for prop, rs in cloud_legs.grade("cloud", flow).items():
         print("\n".join(cloud_legs.verdict_line(prop, r) for r in sorted(rs, key=lambda r: r.cell)))
     return 0

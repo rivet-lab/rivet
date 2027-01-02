@@ -366,7 +366,6 @@ pub struct History<'a> {
 impl History<'_> {
     /// What the export promised: every run of it and of its `--split` units that delivered files, wherever each delivered. The units of a split are one read from the first key.
     pub fn promise(&self) -> Result<Promise> {
-        let baselines = self.baselines()?;
         let mut whole = self.delivered(self.scope)?;
         mark_chain(&mut whole);
         let mut split = mark_newest_split(self.units()?);
@@ -380,6 +379,10 @@ impl History<'_> {
         let mut runs = whole;
         runs.append(&mut split);
         runs.sort_by(|a, b| b.run.started_at.cmp(&a.run.started_at));
+        let baselines = match runs.iter().any(|r| r.start() == Start::Stream) {
+            true => self.baselines()?,
+            false => Vec::new(),
+        };
         let runs = runs.into_iter().rev();
         Ok(Promise {
             runs: runs.map(|r| r.settled(&baselines)).collect(),
@@ -523,8 +526,8 @@ impl History<'_> {
 #[cfg(test)]
 mod tests {
     use crate::state::{
-        DurablePart, FilePart, LoadRecord, LoadStatus, MetricRow, Promise, PromisedRun, ReadRange,
-        RunScope, Standing, StateStore, TargetTable,
+        ContinuedRun, DurablePart, FilePart, LoadRecord, LoadStatus, MetricRow, Promise,
+        PromisedRun, ReadRange, RunScope, Standing, StateStore, TargetTable,
     };
 
     const SOURCE: &str = "postgres://h:5432/db";
@@ -617,15 +620,15 @@ mod tests {
                 content_md5: "",
             })
             .unwrap();
-        if let Some((low, high)) = range {
-            let range = ReadRange {
-                low: Some(low),
-                high: Some(high),
-                schema_fingerprint: None,
-            };
-            s.metrics().keep_range(&run, &range).unwrap();
-        }
-        s.runs().finish_run(&run, "success", &at).unwrap();
+        let (low, high) = range.unzip();
+        let range = ReadRange {
+            low,
+            high,
+            schema_fingerprint: None,
+        };
+        ContinuedRun::own(s, &run)
+            .finish("success", &at, &range)
+            .unwrap();
         s.runs().interrupt_dead_runs("orders", SOURCE, &at).unwrap();
     }
 

@@ -20,6 +20,8 @@ from unittest import mock
 import yaml
 
 from ..pytools import stand_lock
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine
 from . import cdc, core
 from . import property_no_silent_null as nsn
 from dev.pytools import registry
@@ -32,25 +34,191 @@ from .property_no_silent_null import CDC_DIFFERS, DELIVERED, EMPTY, IGNORED, NOT
 SCENARIO = "no_silent_null_cdc"
 TABLE = "pm_no_silent_null_c"
 TEXT_REPL = "max text repl size (B)"
-CDC_STAND = {
-    **{e: registry.database_url(s) for e, s in registry.cdc_services().items()},
-    "mysql": "mysql://root:rivet@127.0.0.1:3307/rivet",
-    "oracle": "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1",
-}
-DML_STAND = {"oracle": nsn.STAND["oracle"]}
 STAND_DROPPED = re.compile(r"DPY-600[05]|Listener refused|Login timeout|Lost connection|Can't connect", re.I)
 MONGO_LEGS = (("snapshot", ""), ("update", "update"), ("delete", "delete"), ("insert", "insert"))
 MONGO_TOUCH = {"nsn_touched": 1}
 GROUP = 8
-UNITS_PER_ROUND = {"postgres": 8}
 WORKERS = 6
 INSERT_AT, DDL_AT = 1000, 2000
-DDL_SQL = {
-    "added": {"mssql": "ALTER TABLE dbo.{t} ADD nsn_add INT", "oracle": "ALTER TABLE {t} ADD (nsn_add NUMBER(9))", "": "ALTER TABLE {t} ADD COLUMN nsn_add INT"},
-    "type_changed": {e: sql.replace("{c}", "nsn_mid") for e, sql in registry.spelled("widen_column").items()},
-    "removed": {"mssql": "ALTER TABLE dbo.{t} DROP COLUMN nsn_mid", "": "ALTER TABLE {t} DROP COLUMN nsn_mid"},
-}
+DDL_KINDS = ("added", "type_changed", "removed")
+WIDEN = registry.spelled("widen_column")
 
+
+class Stream(PerEngine):
+    """What the change-stream grid does on one engine: where it runs, how a table gets under capture and what its `cdc:` block holds.
+
+    `dml_url` is the login that writes the tables where the capture user cannot, `ddl_stop` and `image_stop` the
+    (code, remedy) the contract answers a DDL leg and a row image other than FULL with.
+    """
+
+    units_per_round = 64
+    ddl_stop: tuple[str, str] | None = None
+    image_stop: tuple[str, str] | None = None
+    dml_url: str | None = None
+
+    @property
+    def url(self) -> str:
+        """The stand database the stream reads."""
+        return registry.database_url(registry.cdc_services()[self.engine])
+
+    def add_column(self, table: str, column: str) -> str:
+        """The DDL that adds an integer column."""
+        return f"ALTER TABLE {nsn.Grid.of(self.engine).home}{table} ADD COLUMN {column} INT"
+
+    def ddl(self, kind: str, table: str) -> str:
+        """The DDL of one kind of `DDL_KINDS`."""
+        if kind == "added":
+            return self.add_column(table, "nsn_add")
+        if kind == "removed":
+            return f"ALTER TABLE {nsn.Grid.of(self.engine).home}{table} DROP COLUMN nsn_mid"
+        return WIDEN[self.engine].replace("{c}", "nsn_mid").format(t=table)
+
+    def capture_on(self, table: str) -> list[str]:
+        """Statements that put a seeded table under capture."""
+        return []
+
+    def wait_capture(self, url: str, table: str) -> None:
+        """Wait until the capture of a new table answers."""
+
+    def wait_change(self, url: str, table: str, op: str, row_id: int) -> bool:
+        """Wait until one change is in the stream; False when it never came."""
+        return True
+
+    def text_unlimited(self, url: str) -> contextlib.AbstractContextManager[None]:
+        """A block in which the stream takes a text of any length."""
+        return contextlib.nullcontext()
+
+    def row_images(self, url: str) -> list[str]:
+        """The row images besides the server's own that get a round."""
+        return []
+
+    def row_image(self, url: str, image: str) -> contextlib.AbstractContextManager[None]:
+        """A block in which the server writes the row image `image`."""
+        return contextlib.nullcontext()
+
+    def drop(self, url: str, table: str, slots: list[str]) -> None:
+        """Remove a round's table and what captured it."""
+        nsn.sql(self.engine, self.dml_url or url, f"DROP TABLE IF EXISTS {table};")
+
+    def position(self, work: Path, table: str, slot: str, server_id: int) -> dict[str, object]:
+        """The `cdc:` keys that hold one unit's position."""
+        return {"checkpoint": str(work / "cdc.ckpt")}
+
+    def cdc_keys(self, work: Path, table: str, slot: str, server_id: int) -> dict[str, object]:
+        """The `cdc:` keys of one unit."""
+        return {"initial": "snapshot", "until_current": True, **self.position(work, table, slot, server_id)}
+
+    def exported(self, table: str) -> str:
+        """The table as the export names it."""
+        return table
+
+
+class PostgresStream(Stream):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    units_per_round = 8
+
+    def capture_on(self, table: str) -> list[str]:
+        """The whole old row."""
+        return [f"ALTER TABLE {table} REPLICA IDENTITY FULL"]
+
+    def drop(self, url: str, table: str, slots: list[str]) -> None:
+        """The slots first."""
+        for s in slots:
+            cdc._psql(url, sql=f"SELECT pg_drop_replication_slot('{s}') FROM pg_replication_slots WHERE slot_name='{s}';")
+        super().drop(url, table, slots)
+
+    def position(self, work: Path, table: str, slot: str, server_id: int) -> dict[str, object]:
+        """The slot."""
+        return {"slot": slot}
+
+
+class MySqlStream(Stream):
+    """MySQL."""
+
+    engine = "mysql"
+    url = "mysql://root:rivet@127.0.0.1:3307/rivet"
+    image_stop = ("RIVET_SOURCE_CDC_PREREQUISITE", "binlog_row_image = FULL")
+
+    def row_images(self, url: str) -> list[str]:
+        """Every documented image the server does not hold now."""
+        default = nsn.sql(self.engine, url, "SELECT @@global.binlog_row_image;").out
+        return [i for i in row_images() if i not in default]
+
+    def row_image(self, url: str, image: str) -> contextlib.AbstractContextManager[None]:
+        """The server's global `binlog_row_image`."""
+        return row_image_global(self.engine, url, image) if image else contextlib.nullcontext()
+
+    def position(self, work: Path, table: str, slot: str, server_id: int) -> dict[str, object]:
+        """The checkpoint and the replica's own id."""
+        return super().position(work, table, slot, server_id) | {"server_id": server_id}
+
+
+class SqlServerStream(Stream):
+    """SQL Server."""
+
+    engine = "mssql"
+    ddl_stop = ("RIVET_SOURCE_CDC_PREREQUISITE", "Re-enable the table with the full column list")
+
+    def add_column(self, table: str, column: str) -> str:
+        """T-SQL has no COLUMN here."""
+        return f"ALTER TABLE dbo.{table} ADD {column} INT"
+
+    def capture_on(self, table: str) -> list[str]:
+        """The database, then the table."""
+        return [cdc.MSSQL_ENABLE_DB, f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{table}', @role_name=NULL, @capture_instance='dbo_{table}'"]
+
+    def wait_capture(self, url: str, table: str) -> None:
+        """Until the capture instance is queryable."""
+        if not cdc.wait_until(lambda: "NULL" not in cdc._sqlcmd(
+                url, q=f"SET NOCOUNT ON; SELECT ISNULL(CONVERT(varchar(64), sys.fn_cdc_get_min_lsn('dbo_{table}'), 1), 'NULL')").stdout, tries=30, delay=1.5):
+            raise RuntimeError(f"mssql capture instance dbo_{table} never became queryable")
+
+    def wait_change(self, url: str, table: str, op: str, row_id: int) -> bool:
+        """The capture job copies the log on its own clock."""
+        return cdc._wait_mssql_captured(url, f"dbo_{table}", op, row_id)
+
+    def text_unlimited(self, url: str) -> contextlib.AbstractContextManager[None]:
+        """`max text repl size` lifted."""
+        return text_repl_unlimited(self.engine, url)
+
+    def drop(self, url: str, table: str, slots: list[str]) -> None:
+        """The capture instance and the table."""
+        cdc.CdcStand.of(self.engine).drop(url, table)
+
+    def position(self, work: Path, table: str, slot: str, server_id: int) -> dict[str, object]:
+        """The capture instance and the checkpoint."""
+        return {"capture_instance": f"dbo_{table}"} | super().position(work, table, slot, server_id)
+
+
+class OracleStream(Stream):
+    """Oracle: the capture user reads another user's tables."""
+
+    engine = "oracle"
+    url = "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1"
+    dml_url = nsn.STAND["oracle"]
+
+    def add_column(self, table: str, column: str) -> str:
+        """Oracle brackets the column."""
+        return f"ALTER TABLE {table} ADD ({column} NUMBER(9))"
+
+    def capture_on(self, table: str) -> list[str]:
+        """Every column logged, readable for the capture user."""
+        return [f"ALTER TABLE {table} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS", f"GRANT SELECT ON {table} TO c##rivetcdc"]
+
+    def exported(self, table: str) -> str:
+        """With its owner."""
+        return f"RIVET.{table.upper()}"
+
+
+class MongoStream(Stream):
+    """MongoDB."""
+
+    engine = "mongo"
+
+
+CDC_STAND = {e: stream.url for e, stream in Stream.every().items()}
 
 def change_ops() -> list[str]:
     """The change kinds the product writes into `__op`, read from `ChangeOp::as_str`."""
@@ -67,8 +235,8 @@ def ddl_kinds() -> list[str]:
     text = (nsn.ROOT / "crates/rivet-pipeline/src/pipeline/report.rs").read_text()
     m = re.search(r"pub struct SchemaChangeEntry \{(.*?)\}", text, re.S)
     kinds = re.findall(r"pub (\w+):", m.group(1)) if m else []
-    if set(kinds) != set(DDL_SQL):
-        raise AssertionError(f"SchemaChangeEntry fields {kinds} have no DDL in DDL_SQL {sorted(DDL_SQL)}")
+    if set(kinds) != set(DDL_KINDS):
+        raise AssertionError(f"SchemaChangeEntry fields {kinds} have no DDL in DDL_KINDS {sorted(DDL_KINDS)}")
     return sorted(kinds, key=lambda k: k == "removed")
 
 
@@ -117,12 +285,12 @@ def expected(leg: str, n: int) -> list[tuple[str, int, int]]:
 
 def leg_run(leg: str) -> str:
     """The run that delivers a leg: the snapshot run, the stream run, or the run after that DDL."""
-    return "snapshot" if leg == "snapshot" else leg if leg in DDL_SQL else "stream"
+    return "snapshot" if leg == "snapshot" else leg if leg in DDL_KINDS else "stream"
 
 
 def dml(engine: str, cols: list[Col], t: str, n: int) -> list[str]:
     """Insert n rows past the seed, rotate the seed values one row up, touch only nsn_mid of the new rows, delete the seed."""
-    q = f"dbo.{t}" if engine == "mssql" else t
+    q = nsn.Grid.of(engine).home + t
     ins, _ = nsn.row_inserts(engine, cols, t, INSERT_AT)
     rot = [f"UPDATE {q} SET " + ", ".join(f"{c.name} = {lit(c, i)}" for c in cols) + f" WHERE id = {i}" for i in range(1, n)]
     return [*ins, *rot, f"UPDATE {q} SET nsn_mid = 1 WHERE id > {INSERT_AT}", f"DELETE FROM {q} WHERE id <= {n}"]
@@ -130,9 +298,8 @@ def dml(engine: str, cols: list[Col], t: str, n: int) -> list[str]:
 
 def ddl_insert(engine: str, cols: list[Col], t: str, kind: str) -> list[str]:
     """The DDL of one kind, then one row of value index 0."""
-    stmt = DDL_SQL[kind].get(engine, DDL_SQL[kind].get("")).format(t=t)
     ins, _ = nsn.row_inserts(engine, [Col(c.name, c.native, c.delivery, c.family, c.lits[:1]) for c in cols], t, DDL_AT + ddl_kinds().index(kind))
-    return [stmt, ins[0]]
+    return [Stream.of(engine).ddl(kind, t), ins[0]]
 
 
 def sql(engine: str, url: str, stmt: str) -> core.Proc:
@@ -146,26 +313,15 @@ def sql(engine: str, url: str, stmt: str) -> core.Proc:
 
 
 def exec_all(engine: str, url: str, stmts: list[str], leg: str = "", t: str = "", n: int = 0) -> None:
-    """Run statements on the source; SQL Server then waits for the change row of the last write of `leg`; raises on the first refusal."""
+    """Run statements on the source, then wait until the stream has the last write of `leg`; raises on the first refusal."""
     for s in stmts:
         p = sql(engine, url, s + ";")
         if not p.ok:
             raise RuntimeError(f"{engine} refused `{s[:160]}`: exit {p.returncode}: {p.out.strip()[:300]}")
-    if engine == "mssql" and leg:
+    if leg:
         op, row_id, _ = expected(leg, n)[-1]
-        if not cdc._wait_mssql_captured(url, f"dbo_{t}", op, row_id):
+        if not Stream.of(engine).wait_change(url, t, op, row_id):
             raise RuntimeError(f"the capture job did not harvest the {leg} leg's last change ({op} id={row_id})")
-
-
-def capture_on(engine: str, url: str, t: str) -> list[str]:
-    """Statements that put a seeded table under capture."""
-    if engine == "postgres":
-        return [f"ALTER TABLE {t} REPLICA IDENTITY FULL"]
-    if engine == "oracle":
-        return [f"ALTER TABLE {t} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS", f"GRANT SELECT ON {t} TO c##rivetcdc"]
-    if engine == "mssql":
-        return [cdc.MSSQL_ENABLE_DB, f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', @role_name=NULL, @capture_instance='dbo_{t}'"]
-    return []
 
 
 class TextReplError(RuntimeError):
@@ -175,9 +331,6 @@ class TextReplError(RuntimeError):
 @contextlib.contextmanager
 def text_repl_unlimited(engine: str, url: str) -> Iterator[None]:
     """SQL Server: lift `max text repl size` for the whole grid under the server's exclusive stand lock, then put the stand's own value back."""
-    if engine != "mssql":
-        yield
-        return
     container = cdc._container_for(url)
     if container is None:
         raise TextReplError(f"mssql `{TEXT_REPL}` could not be read: no container of this machine publishes the server")
@@ -214,41 +367,11 @@ def set_text_repl(engine: str, url: str, value: str) -> None:
         raise TextReplError(f"mssql refused `{TEXT_REPL}` = {value}: {p.out.strip()[:200]}")
 
 
-def wait_capture(engine: str, url: str, t: str) -> None:
-    """SQL Server: wait until the capture instance is queryable."""
-    if engine == "mssql" and not cdc.wait_until(lambda: "NULL" not in cdc._sqlcmd(
-            url, q=f"SET NOCOUNT ON; SELECT ISNULL(CONVERT(varchar(64), sys.fn_cdc_get_min_lsn('dbo_{t}'), 1), 'NULL')").stdout, tries=30, delay=1.5):
-        raise RuntimeError(f"mssql capture instance dbo_{t} never became queryable")
-
-
-def drop(engine: str, url: str, t: str, slots: list[str]) -> None:
-    """Remove a round's slots, capture instance and table."""
-    if engine == "postgres":
-        for s in slots:
-            cdc._psql(url, sql=f"SELECT pg_drop_replication_slot('{s}') FROM pg_replication_slots WHERE slot_name='{s}';")
-    if engine == "mssql":
-        cdc._lc_drop("mssql", url, t)
-    else:
-        nsn.sql(engine, DML_STAND.get(engine, url), f"DROP TABLE IF EXISTS {t};")
-
-
-def cdc_keys(engine: str, d: Path, t: str, slot: str, sid: int) -> dict:
-    """The engine's `cdc:` keys of one unit."""
-    keys = {"initial": "snapshot", "until_current": True}
-    if engine == "postgres":
-        return keys | {"slot": slot}
-    if engine == "mysql":
-        return keys | {"checkpoint": str(d / "cdc.ckpt"), "server_id": sid}
-    if engine == "mssql":
-        return keys | {"capture_instance": f"dbo_{t}", "checkpoint": str(d / "cdc.ckpt")}
-    return keys | {"checkpoint": str(d / "cdc.ckpt")}
-
-
 def unit_config(engine: str, t: str, u: Unit, d: Path, slot: str, sid: int) -> str:
     """A CDC export of the whole round table, with one override when the unit has a target."""
-    fold = str.upper if engine == "oracle" else str
-    exp = {"name": "nsn", "table": f"RIVET.{t.upper()}" if engine == "oracle" else t, "mode": "cdc", "format": u.fmt,
-           "cdc": cdc_keys(engine, d, t, slot, sid), "destination": {"type": "local", "path": str(d / "out")}}
+    fold, stream = Engine.of(engine).stored, Stream.of(engine)
+    exp = {"name": "nsn", "table": stream.exported(t), "mode": "cdc", "format": u.fmt,
+           "cdc": stream.cdc_keys(d, t, slot, sid), "destination": {"type": "local", "path": str(d / "out")}}
     if u.target != "none":
         exp["columns"] = {fold(u.col.name): u.target}
     return yaml.safe_dump({"source": {"type": engine, "url_env": "RIVET_NSN_URL"}, "exports": [exp]}, sort_keys=False)
@@ -263,10 +386,6 @@ def zero_nulls_by_run(engine: str, c: Col, u: Unit, n: int, seen: dict) -> int:
             if row is not None and nsn.is_zero_date_null(engine, lit(c, k), nsn.compare(engine, lit(c, k), c.family, u.target, row.get(c.name.lower()), u.fmt == "csv", c.native)):
                 counts[leg_run(leg)] = counts.get(leg_run(leg), 0) + 1
     return counts
-
-
-DDL_STOP = {"mssql": ("RIVET_SOURCE_CDC_PREREQUISITE", "Re-enable the table with the full column list")}
-IMAGE_STOP = {"mysql": ("RIVET_SOURCE_CDC_PREREQUISITE", "binlog_row_image = FULL")}
 
 
 def judge_declared_stop(cell: str, code: str, remedy: str, p: core.Proc, stop: Result | None) -> Result:
@@ -284,18 +403,16 @@ def judge_declared_stop(cell: str, code: str, remedy: str, p: core.Proc, stop: R
 
 def declared_stop(engine: str, leg: str, tag: str) -> tuple[str, str] | None:
     """The (code, remedy) the contract declares for a leg: every leg of a round under a non-default row image, and every DDL leg from `added` on, which run on one table that keeps `nsn_add` while an instance lacks it."""
-    if tag and engine in IMAGE_STOP:
-        return IMAGE_STOP[engine]
+    stream = Stream.of(engine)
+    if tag and stream.image_stop:
+        return stream.image_stop
     kinds = ddl_kinds()
-    return DDL_STOP.get(engine) if leg in kinds[kinds.index("added"):] else None
+    return stream.ddl_stop if leg in kinds[kinds.index("added"):] else None
 
 
 @contextlib.contextmanager
 def row_image_global(engine: str, url: str, image: str) -> Iterator[None]:
     """MySQL: hold the server's global `binlog_row_image` at `image` for one round under the server's exclusive stand lock, then put the stand's own value back."""
-    if engine != "mysql" or not image:
-        yield
-        return
     with stand_lock.hold(cdc._container_for(url), alone=True), _row_image_set(engine, url, image):
         yield
 
@@ -449,20 +566,20 @@ def grade_unit(engine: str, u: Unit, cols: list[Col], n: int, runs: dict[str, co
 
 def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: str, work: Path) -> list[Result]:
     """Seed one round table, run every unit's snapshot, change and DDL legs, grade them and drop the round's objects."""
-    url, dml_url = CDC_STAND[engine], DML_STAND.get(engine, CDC_STAND[engine])
+    stream, url = Stream.of(engine), CDC_STAND[engine]
+    dml_url = stream.dml_url or url
     t = f"{TABLE}{r}"
     slots = [f"{t}_u{i}" for i in range(len(units))]
     tag = f"@{image}" if image else ""
-    drop(engine, url, t, slots)
+    stream.drop(url, t, slots)
     try:
         stmts, n = nsn.seed_sql(engine, cols, t)
         for s in nsn.ledger_setup(engine):
             nsn.sql(engine, dml_url, s)
-        mid = {"oracle": f"ALTER TABLE {t} ADD (nsn_mid NUMBER(9))", "mssql": f"ALTER TABLE dbo.{t} ADD nsn_mid INT"}.get(engine, f"ALTER TABLE {t} ADD nsn_mid INT")
-        exec_all(engine, dml_url, [stmts[0], stmts[1], mid, *stmts[2:], *capture_on(engine, url, t)])
-        wait_capture(engine, url, t)
+        exec_all(engine, dml_url, [stmts[0], stmts[1], stream.add_column(t, "nsn_mid"), *stmts[2:], *stream.capture_on(t)])
+        stream.wait_capture(url, t)
     except RuntimeError as e:
-        drop(engine, url, t, slots)
+        stream.drop(url, t, slots)
         return [Result(f"{engine}/{c.native}->{u.target}/cdc-*{tag}/{u.fmt}", REFUSED, NOT_GRADED, f"the round could not seed: {e}"[:300])
                 for u in units for c in (cols if u.target == "none" else [u.col])]
     env = {"RIVET_NSN_URL": url}
@@ -475,7 +592,7 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
         dirs.append(d)
 
     def go(i: int, leg: str) -> None:
-        if leg in ("snapshot", *DDL_SQL):
+        if leg in ("snapshot", *DDL_KINDS):
             checks[i][leg] = nsn.rivet(["check", "-c", str(dirs[i] / "cfg.yaml"), "--type-report", "--json"], env, dirs[i])
         runs[i][leg] = nsn.rivet(["run", "-c", str(dirs[i] / "cfg.yaml")], env, dirs[i])
 
@@ -499,7 +616,7 @@ def run_round(engine: str, r: int, cols: list[Col], units: list[Unit], image: st
     for i, u in enumerate(units):
         results += grade_unit(engine, u, cols, n, runs[i], checks[i], dirs[i], tag, texts)
         shutil.rmtree(dirs[i], ignore_errors=True)
-    drop(engine, url, t, slots)
+    stream.drop(url, t, slots)
     return results
 
 
@@ -521,7 +638,7 @@ FINE_TARGETS = ("timestamp", "timestamp_tz")
 def rounds(engine: str, cols: list[Col]) -> list[tuple[list[Col], list[Unit], str]]:
     """(columns, units, row image) rounds: per column group the `none` units in every format and one override unit per family representative and target on Parquet, plus the timestamp and timestamp_tz units of every fine-fraction native type that is not a representative; MySQL adds every non-default row image; a column whose CDC verdict is a refusal is a round of its own."""
     ax = nsn.axes()
-    cap = UNITS_PER_ROUND.get(engine, 64)
+    cap = Stream.of(engine).units_per_round
     seen: set[str] = set()
     fine_seen: set[str] = set()
     out = []
@@ -537,10 +654,8 @@ def rounds(engine: str, cols: list[Col]) -> list[tuple[list[Col], list[Unit], st
                 fine_seen.add(c.native)
                 units += [Unit(t, c, "parquet") for t in FINE_TARGETS if t in ax["targets"]]
         out += [(group, units[k:k + cap], "") for k in range(0, len(units), cap)]
-    if engine == "mysql":
-        default = nsn.sql("mysql", CDC_STAND["mysql"], "SELECT @@global.binlog_row_image;").out
-        for image in (i for i in row_images() if i not in default):
-            out += [(group, [Unit("none", None, "parquet")], image) for group in groups(cols)]
+    for image in Stream.of(engine).row_images(CDC_STAND[engine]):
+        out += [(group, [Unit("none", None, "parquet")], image) for group in groups(cols)]
     return out
 
 
@@ -668,7 +783,7 @@ def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]
     untrusted = nsn.reader_trusted(nsn.READER)
     if untrusted:
         return [Result(f"{engine}/*/cdc-*", REFUSED, NOT_GRADED, untrusted)]
-    if engine == "mongo":
+    if Engine.of(engine).documents:
         try:
             return run_mongo(work, CDC_STAND[engine])
         except Exception as e:
@@ -681,9 +796,9 @@ def run_engine(engine: str, work: Path, progress=lambda s: None) -> list[Result]
     plan = rounds(engine, cols)
     solo = itertools.count(len(plan))
     try:
-        with text_repl_unlimited(engine, CDC_STAND[engine]):
+        with Stream.of(engine).text_unlimited(CDC_STAND[engine]):
             for r, (group, units, image) in enumerate(plan):
-                with row_image_global(engine, CDC_STAND[engine], image):
+                with Stream.of(engine).row_image(CDC_STAND[engine], image):
                     results += attributed(engine, r, group, units, image, work, run_round(engine, r, group, units, image, work), solo)
                 progress(f"{engine}: round {r + 1}/{len(plan)}, {len(results)} cells")
     except TextReplError as e:
@@ -828,7 +943,7 @@ def self_test() -> None:
             pass
         assert len(seen) == 1 and "sys.configurations" in seen[0], "a stand already at -1 is neither changed nor restored"
         seen.clear()
-        with text_repl_unlimited("postgres", "u"):
+        with Stream.of("postgres").text_unlimited("u"):
             pass
         assert not seen, "only SQL Server has the setting"
         globals()["run_round"], globals()["attributed"], nsn.reader_trusted = (lambda *a: []), (lambda *a: [Result("mssql/c->t/cdc-insert/parquet", DELIVERED, "")]), (lambda reader: "")
@@ -920,7 +1035,7 @@ def self_test() -> None:
     fmt = Result("cell", REFUSED, "", "", nsn.TYPE_REFUSALS[0])
     assert judge_stop(exact_c, none, "cell", fmt) is fmt and judge_stop(gone_c, none, "cell", fmt) is fmt, "a format refusal is no verdict on the change stream"
     ddl_stop = Result("cell", REFUSED, "", "", "RIVET_SOURCE_CDC_PREREQUISITE")
-    said = nsn._proc(5, "[RIVET_SOURCE_CDC_PREREQUISITE] " + DDL_STOP["mssql"][1])
+    said = nsn._proc(5, "[RIVET_SOURCE_CDC_PREREQUISITE] " + Stream.of("mssql").ddl_stop[1])
     code, remedy = declared_stop("mssql", "added", "")
     assert judge_declared_stop("cell", code, remedy, said, ddl_stop) is ddl_stop, "the declared stop with its remedy is the contract"
     assert judge_declared_stop("cell", code, remedy, said, None).klass == CDC_DIFFERS, "a delivery where the contract stops"
@@ -929,16 +1044,16 @@ def self_test() -> None:
     split = Result("cell", REFUSED, nsn.SPLIT, "", "RIVET_SOURCE_CDC_PREREQUISITE")
     assert judge_declared_stop("cell", code, remedy, said, split) is split, "a check/run split keeps its class"
     assert declared_stop("mssql", "stream", "") is None and declared_stop("mysql", "stream", "") is None, "a leg no contract declares is graded by the ledger"
-    assert declared_stop("mysql", "stream", "@MINIMAL") == IMAGE_STOP["mysql"] and declared_stop("mssql", "stream", "@MINIMAL") is None, "every leg of an image round is the image contract's"
+    assert declared_stop("mysql", "stream", "@MINIMAL") == Stream.of("mysql").image_stop and declared_stop("mssql", "stream", "@MINIMAL") is None, "every leg of an image round is the image contract's"
     img_said = nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] Set `binlog_row_image = FULL` and re-run")
-    assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], img_said, ddl_stop) is ddl_stop, "a stop under a non-default image that names the setting"
-    assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], img_said, split) is split, "a check that read FULL where the run refuses stays a split"
-    assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), ddl_stop).klass == CDC_DIFFERS, "a stop that does not name the setting"
+    assert judge_declared_stop("cell", *Stream.of("mysql").image_stop, img_said, ddl_stop) is ddl_stop, "a stop under a non-default image that names the setting"
+    assert judge_declared_stop("cell", *Stream.of("mysql").image_stop, img_said, split) is split, "a check that read FULL where the run refuses stays a split"
+    assert judge_declared_stop("cell", *Stream.of("mysql").image_stop, nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), ddl_stop).klass == CDC_DIFFERS, "a stop that does not name the setting"
     product = (nsn.ROOT / "crates/rivet-core/src/error.rs").read_text(), re.sub(r"\\\n\s*", "", (nsn.ROOT / "crates/rivet-source-mssql/src/mssql/cdc.rs").read_text())
-    assert all(f'"{c}"' in product[0] for c, _ in DDL_STOP.values()), "a declared code is a product code"
-    assert DDL_STOP["mssql"][1] in product[1], "the declared remedy is the product's text"
-    assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOP.values()), "a declared image code is a product code"
-    assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
+    assert all(f'"{c}"' in product[0] for c, _ in (s.ddl_stop for s in Stream.every().values() if s.ddl_stop)), "a declared code is a product code"
+    assert Stream.of("mssql").ddl_stop[1] in product[1], "the declared remedy is the product's text"
+    assert all(f'"{c}"' in product[0] for c, _ in (s.image_stop for s in Stream.every().values() if s.image_stop)), "a declared image code is a product code"
+    assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source-mysql/src/mysql/cdc_server.rs").read_text() for _, r in (s.image_stop for s in Stream.every().values() if s.image_stop)), "the declared remedy is the product's text"
     assert [k for k in ddl_kinds() if declared_stop("mssql", k, "")] == ["added", "type_changed", "removed"], "every DDL leg from added on is the contract's stop, whatever order the legs run in"
     assert not any(declared_stop(e, k, "") for e in SOURCES if e != "mssql" for k in ddl_kinds()), "no other engine declares a DDL stop"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")
@@ -967,7 +1082,7 @@ def self_test() -> None:
         rows = [{"id": i, "__op": op or None, "t00": delivered} for leg in legs() for op, i, _ in expected(leg, 1)]
         nsn.read_parts = lambda out, fmt, key="": ({"id": "INTEGER", "t00": "TIMESTAMP" if target == "timestamp" else "TIMESTAMP WITH TIME ZONE", "__op": "VARCHAR"}, rows, 1)
         try:
-            stops = {k: DDL_STOP["mssql"] for k in ddl_kinds() if declared_stop("mssql", k, "")}
+            stops = {k: Stream.of("mssql").ddl_stop for k in ddl_kinds() if declared_stop("mssql", k, "")}
             runs = {k: nsn._proc(5, f"[{stops[k][0]}] {stops[k][1]}") if k in stops else ok for k in ("snapshot", "stream", *ddl_kinds())}
             return grade_unit("mssql", Unit(target, fine, "parquet"), [fine], 1, runs, {"snapshot": report(fidelity)} | {k: nsn._proc(1, f"[{stops[k][0]}]") for k in stops}, d, "")
         finally:
@@ -1024,7 +1139,7 @@ def self_test() -> None:
                 raise KeyError("round failed")
         except KeyError:
             pass
-        with row_image_global("mysql", "u", ""), row_image_global("mssql", "u", "MINIMAL"):
+        with Stream.of("mysql").row_image("u", ""), Stream.of("mssql").row_image("u", "MINIMAL"):
             pass
         assert asked_sql == ["SELECT @@global.binlog_row_image;", "SET GLOBAL binlog_row_image = MINIMAL;", "round", "SET GLOBAL binlog_row_image = FULL;",
                              "SELECT @@global.binlog_row_image;", "SET GLOBAL binlog_row_image = NOBLOB;", "SET GLOBAL binlog_row_image = FULL;"], f"the global image is held for the round and put back, also when the round fails: {asked_sql}"
