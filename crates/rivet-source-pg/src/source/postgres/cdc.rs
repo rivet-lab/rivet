@@ -56,6 +56,7 @@ use crate::source::postgres::pgoutput_stream::{
 };
 use crate::source::postgres::table_names::TableNames;
 use crate::source::postgres::td_line::split_qualified_ident;
+use crate::source::postgres::wire_types::RawCell;
 use crate::source::postgres::{
     column_grants, pgoutput_stream, retyped_text, slot_retention, td_line,
 };
@@ -463,7 +464,7 @@ impl PgChangeStream {
                 "SELECT lsn::pg_catalog.text, data FROM pg_logical_slot_peek_changes($1, NULL, $2)",
                 params,
             )?;
-            take_rows(rows, dir, |r| r.get::<_, &str>(1).as_bytes())
+            take_rows(rows, dir, |r| r.get::<_, RawCell<'_>>(1).0)
         })
         .pg()??;
         self.refuse_grants_moved()?;
@@ -1542,7 +1543,7 @@ mod tests {
                 "t".into(),
                 ReadableColumns {
                     columns: vec!["id".into()],
-                    select: String::new(),
+                    select: crate::sql::Statement::in_test(String::new()),
                     unreadable: vec![],
                 },
             )]))),
@@ -1593,13 +1594,13 @@ mod tests {
     fn a_slot_is_recorded_before_it_is_advanced() {
         use crate::connect::postgres::wire_recorder::recording_server;
         use crate::source::engine_interface::{KeptSlotPosition, SlotPosition};
-        struct Last(std::cell::RefCell<Option<Position>>);
+        struct Last(std::cell::RefCell<Vec<Position>>);
         impl SlotPosition for Last {
-            fn confirmed(&self) -> crate::error::Result<Option<Position>> {
+            fn confirmed(&self) -> crate::error::Result<Vec<Position>> {
                 Ok(self.0.borrow().clone())
             }
             fn record(&self, position: &Position) -> crate::error::Result<()> {
-                self.0.replace(Some(position.clone()));
+                self.0.replace(vec![position.clone()]);
                 Ok(())
             }
         }
@@ -1613,9 +1614,9 @@ mod tests {
             stream.advance_slot("0/10").is_err(),
             "the recorder moves no slot"
         );
-        assert_eq!(kept.0.confirmed().unwrap(), Some(Position::of_text("0/10")));
+        assert_eq!(kept.0.confirmed().unwrap(), [Position::of_text("0/10")]);
         assert!(stream.advance_slot("0/1'").is_err());
-        assert_eq!(kept.0.confirmed().unwrap(), Some(Position::of_text("0/10")));
+        assert_eq!(kept.0.confirmed().unwrap(), [Position::of_text("0/10")]);
     }
 
     /// A name in doubt is proven by the batch's own spelling of it, with one read of the batch and one of the catalog however many changes bear it.

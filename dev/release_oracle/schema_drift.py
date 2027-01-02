@@ -28,10 +28,11 @@ import shutil
 from pathlib import Path
 
 try:
-    from .core import Ledger, SkipCause, have, rivet, run
+    from .core import Ledger, SkipCause, have, rivet
+    from .engines import CommandProbe
     from .scenarios import NO_TIMEOUT, _failed, _passed, _skipped, Scope, cell_export, work_dir
 except ImportError:  # pragma: no cover - depends on how the driver is invoked
-    from core import Ledger, SkipCause, have, rivet, run  # type: ignore
+    from core import Ledger, SkipCause, have, rivet  # type: ignore
     from scenarios import NO_TIMEOUT, _failed, _passed, _skipped, Scope, cell_export, work_dir  # type: ignore
 
 __all__ = ["verify_schema_fingerprint_moves_with_the_schema"]
@@ -63,7 +64,8 @@ def _fingerprint(dest: Path) -> str | None:
 def verify_schema_fingerprint_moves_with_the_schema(
     led: Ledger, engine: str, tag: str, url: str
 ) -> None:
-    if engine != "postgres":
+    probe = CommandProbe.every().get(engine)
+    if probe is None:
         _skipped(
             led, engine, tag, "schema_fingerprint_moves_with_the_schema", "-",
             "schema-fingerprint: postgres only — the property is the fingerprint's, not an "
@@ -82,7 +84,7 @@ def verify_schema_fingerprint_moves_with_the_schema(
     out.mkdir(parents=True, exist_ok=True)
     cfg = work / "sf.yaml"
     cfg.write_text(
-        "source:\n  type: postgres\n  url_env: ORACLE_URL\n"
+        f"source:\n  type: {engine}\n  url_env: ORACLE_URL\n"
         "exports:\n"
         f"  - name: {cell_export(work)}\n"
         "    table: public.sf_probe\n"
@@ -93,7 +95,8 @@ def verify_schema_fingerprint_moves_with_the_schema(
     env = {"ORACLE_URL": url}
 
     def psql(sql: str) -> bool:
-        return run(["psql", url, "-v", "ON_ERROR_STOP=1", "-c", sql], timeout=120).ok
+        """Whether the probe's client ran `sql`."""
+        return probe.ran(url, sql)
 
     def export_fingerprint() -> str | None:
         shutil.rmtree(out, ignore_errors=True)

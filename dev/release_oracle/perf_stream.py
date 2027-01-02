@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..pytools import registry
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine
 from . import perf_table
 from .cdc import _wait_mssql_captured
 from .core import run
@@ -23,6 +25,104 @@ CHANGES = perf_table.row_count() // 3
 NO_STATE = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
 
 
+def source(engine: str) -> dict[str, object]:
+    """The source block of a config the harness writes."""
+    tls = Engine.of(engine).tls
+    return {"type": engine, "url_env": "RIVET_PERF_URL", **({"tls": dict(tls)} if tls else {})}
+
+
+class Feed(PerEngine):
+    """What one engine's change stream needs of the harness; the defaults are those of one stream that keeps its position in a file."""
+
+    def owner_url(self, url: str) -> str:
+        """The login that owns the tables."""
+        return url
+
+    def schema(self, owner: str) -> str:
+        """What a table's name in a config starts with."""
+        return ""
+
+    def anchor(self, slot: str) -> dict[str, object]:
+        """The `cdc:` keys that hold the stream's position."""
+        return {"checkpoint": "./c.ckpt"}
+
+    def exports(self, tables: list[str], slot: str, owner: str) -> list[tuple[dict[str, object], dict[str, object]]]:
+        """What each export reads and the `cdc:` keys that hold its position."""
+        names = [self.schema(owner) + perf_table.native(self.engine, t) for t in tables]
+        return [({"tables": names} if len(names) > 1 else {"table": names[0]}, self.anchor(slot))]
+
+    def settle(self, url: str, table: str, last: int) -> None:
+        """Wait until the changes of `table` up to id `last` can be read."""
+
+    def forget(self, url: str, slot: str) -> None:
+        """Remove what the stream left on the server."""
+
+
+class PostgresFeed(Feed):
+    """A replication slot holds the position."""
+
+    engine = "postgres"
+
+    def schema(self, owner: str) -> str:
+        """The public schema."""
+        return "public."
+
+    def anchor(self, slot: str) -> dict[str, object]:
+        """The slot."""
+        return {"slot": slot}
+
+    def forget(self, url: str, slot: str) -> None:
+        """The slot and its publication."""
+        sql(self.engine, url, f"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '{slot}' AND NOT active; "
+                              f"DROP PUBLICATION IF EXISTS {slot};")
+
+
+class MySqlFeed(Feed):
+    """A replica of the server, with an id of its own."""
+
+    engine = "mysql"
+
+    def anchor(self, slot: str) -> dict[str, object]:
+        """The replica's id beside the file."""
+        return {**super().anchor(slot), "server_id": 20000 + os.getpid() % 40000}
+
+
+class SqlServerFeed(Feed):
+    """One captured table a stream, filled by a job of the server."""
+
+    engine = "mssql"
+
+    def exports(self, tables: list[str], slot: str, owner: str) -> list[tuple[dict[str, object], dict[str, object]]]:
+        """One stream a table."""
+        return [({"table": f"dbo.{t}"}, {"capture_instance": f"dbo_{t}", "checkpoint": f"./{t}.ckpt"}) for t in tables]
+
+    def settle(self, url: str, table: str, last: int) -> None:
+        """The job's last delete."""
+        if not _wait_mssql_captured(url, f"dbo_{table}", "delete", last - last % 17):
+            raise RuntimeError(f"{table}: the capture job never took the changes up to id {last}")
+
+
+class OracleFeed(Feed):
+    """The capture user owns no table."""
+
+    engine = "oracle"
+
+    def owner_url(self, url: str) -> str:
+        """The batch login."""
+        return os.environ.get("RIVET_ORACLE_ORACLE_URL", "")
+
+    def schema(self, owner: str) -> str:
+        """The owner's schema."""
+        login = re.search(r"//([^:]+):", owner)
+        return f"{login.group(1).upper()}." if login else ""
+
+
+class MongoFeed(Feed):
+    """The defaults."""
+
+    engine = "mongo"
+
+
 def must(engine: str, url: str, statements: list[str]) -> None:
     """Run `statements` on the source; a refusal raises."""
     if statements and (why := perf_table.run(engine, url, statements)):
@@ -31,25 +131,14 @@ def must(engine: str, url: str, statements: list[str]) -> None:
 
 def owner_url(engine: str, url: str) -> str:
     """The login that owns the tables: on Oracle the capture user owns none."""
-    return os.environ.get("RIVET_ORACLE_ORACLE_URL", "") if engine == "oracle" else url
+    return Feed.of(engine).owner_url(url)
 
 
 def streams(engine: str, tables: list[str], slot: str, owner: str = "", initial: str = "") -> dict[str, object]:
-    """One stream over `tables`; SQL Server captures one table a stream."""
-    source: dict[str, object] = {"type": engine, "url_env": "RIVET_PERF_URL"}
-    if engine == "mssql":
-        source["tls"] = {"accept_invalid_certs": True}
-        found = [({"table": f"dbo.{t}"}, {"capture_instance": f"dbo_{t}", "checkpoint": f"./{t}.ckpt"}) for t in tables]
-    else:
-        login = re.search(r"//([^:]+):", owner)
-        schema = {"postgres": "public.", "oracle": f"{login.group(1).upper()}." if login else ""}.get(engine, "")
-        names = [schema + perf_table.native(engine, t) for t in tables]
-        anchor: dict[str, object] = {"slot": slot} if engine == "postgres" else {"checkpoint": "./c.ckpt"}
-        if engine == "mysql":
-            anchor["server_id"] = 20000 + os.getpid() % 40000
-        found = [({"tables": names} if len(names) > 1 else {"table": names[0]}, anchor)]
+    """The config of one stream over `tables`, or of one stream a table."""
+    found = Feed.of(engine).exports(tables, slot, owner)
     more = {"initial": initial} if initial else {}
-    return {"source": source, "exports": [
+    return {"source": source(engine), "exports": [
         {"name": f"s{i}", **what, "mode": "cdc", "format": "parquet", "cdc": {"until_current": True, **more, **anchor},
          "destination": {"type": "local", "path": f"./output/s{i}/"}} for i, (what, anchor) in enumerate(found)]}
 
@@ -85,9 +174,7 @@ class Reader:
 
     def close(self) -> None:
         """Remove the directory and the slot; a second call finds nothing."""
-        if self.engine == "postgres":
-            sql(self.engine, self.url, f"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '{self.slot}' AND NOT active; "
-                                       f"DROP PUBLICATION IF EXISTS {self.slot};")
+        Feed.of(self.engine).forget(self.url, self.slot)
         shutil.rmtree(self.work, ignore_errors=True)
 
 
@@ -122,9 +209,8 @@ class Stream:
         spans = [(t, lo + i * each, lo + (i + 1) * each - 1) for i, t in enumerate(self.tables)]
         must(self.engine, self.owner, [s for t, a, b in spans for s in (
             *perf_table.append(self.engine, t, a, b, captured=True), *perf_table.changes(self.engine, t, a, b))])
-        for t, _, b in spans if self.engine == "mssql" else ():
-            if not _wait_mssql_captured(self.url, f"dbo_{t}", "delete", b - b % 17):
-                raise RuntimeError(f"{t}: the capture job never took the changes up to id {b}")
+        for t, _, b in spans:
+            Feed.of(self.engine).settle(self.url, t, b)
 
     def fresh(self) -> None:
         """Make the next reader the first one of the changes, as far as the server's caches go."""

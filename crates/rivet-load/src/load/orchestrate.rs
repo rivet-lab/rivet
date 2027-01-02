@@ -4,11 +4,13 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
-use crate::load::key_change::refuse_changed_key;
+use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
+use crate::load::lost_column::refuse_lost_columns;
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
 };
+use crate::load::one_column::refuse_columns_of_one_name;
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::renamed::{self, Renames};
@@ -20,6 +22,7 @@ use crate::load::type_change::refuse_retyped_columns;
 use crate::state::LoadStatus;
 use crate::state::{LoadRecord, StateRef, StateStore, TargetTable};
 use anyhow::{Context as _, OrCode as _};
+use rivet_core::facade::sql::UNHELD_KEY;
 
 pub struct LoadArgs {
     pub config: String,
@@ -53,8 +56,7 @@ impl TableLoads<'_> {
     fn load(
         &self,
         plan: &load::plan::LoadPlan,
-        state: Option<&StateStore>,
-        ledger_errored: bool,
+        state: &StateStore,
         journal: &load::result::JobJournal,
     ) -> Result<TableDone> {
         let args = self.args;
@@ -77,9 +79,8 @@ impl TableLoads<'_> {
         match plan.mode {
             load::plan::LoadMode::Cdc => {
                 let pk = require_pk(plan, "cdc")?;
-                refuse_unloadable_checkpoint_keys(args.engines, self.cfg, plan, &args.config)?;
                 let engine = cdc_engine(self.engine, plan)?;
-                match load_one_cdc(run, pk, engine, ledger_errored)? {
+                match load_one_cdc(run, pk, engine)? {
                     Some(report) => {
                         say(format!(
                             "CDC LOAD OK [{}]: {}",
@@ -140,11 +141,7 @@ impl TableLoads<'_> {
 pub fn run_loads(args: LoadArgs) -> Result<()> {
     let plans = load::plan::plan_loads(&args.config, &args.selection, &args.targets)?;
     let run_id = resolve_run_id(args.run_id.clone());
-    let state = open_state(
-        &args.config,
-        "loading without a ledger (no incremental skip / audit log)",
-    );
-    let ledger_errored = state.is_none();
+    let state = open_state(&args.config)?;
     let tables: Vec<&str> = plans.iter().map(|p| p.table.as_str()).collect();
     eprintln!(
         "{}: resolved {} table(s) → {} [run_id={}]: {}",
@@ -167,25 +164,15 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
         cfg: &cfg,
         engine,
     };
-    let (state_ref, parent_had_state) = hand_off_state(state, args.pool, plans.len());
+    let ledger = Ledger::handed_off(state, args.pool, plans.len());
     let journals = journals_of(&plans);
     let outcomes = load::pool::run_workers(
         &plans,
-        load::pool::effective_pool(args.pool, plans.len()),
-        || reconnect(state_ref.as_ref(), "load").map(|s| (s, ledger_errored)),
-        |worker, idx, plan| {
-            let (state, ledger_errored) = (&worker.0, worker.1);
+        ledger.workers,
+        || ledger.reopen("load"),
+        |state, idx, plan| {
             let journal = journal_at(&journals, idx)?;
-            if load::pool::reconnect_failure_is_fatal(parent_had_state, state.is_some()) {
-                crate::rivet_bail!(
-                    crate::error::codes::LOAD_LEDGER_UNREADABLE,
-                    "`{}`: this worker could not reopen the state ledger the run started \
-                     with — refusing the table rather than loading it without a lease and \
-                     without recording it. Lower `--pool`, or fix the state backend.",
-                    plan.table
-                );
-            }
-            let outcome = one.load(plan, state.as_ref(), ledger_errored, journal);
+            let outcome = one.load(plan, state, journal);
             if let Err(e) = &outcome {
                 eprintln!(
                     "  LOAD FAILED [{}]: {}",
@@ -196,7 +183,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
             let done = outcome.map_err(|e| e.context(format!("load '{}'", plan.table)))?;
             if plan.load.gc_orphans {
                 match load::open_store(&plan.destination) {
-                    Ok(store) => maybe_gc_orphans(&store, plan, state.as_ref()),
+                    Ok(store) => maybe_gc_orphans(&store, plan, state),
                     Err(e) => eprintln!(
                         "  gc-orphans [{}]: skipped (store unavailable): {e:#}",
                         plan.table
@@ -205,7 +192,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
             }
             Ok(done)
         },
-        |plan| no_outcome_error("load", &plan.table),
+        |plan| ledger.no_outcome("load", &plan.table),
     );
     let result = command_result(&run_id, &plans, &outcomes, &journals, "loaded");
     let tables = match aggregate_load_failures(failures_of(outcomes)) {
@@ -330,16 +317,13 @@ pub fn holds_whole_table_pass(
 /// Whether the base of a base-and-buffer stream is missing.
 fn base_was_never_built(
     plan: &load::plan::LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     loader: &dyn load::TargetLoader,
 ) -> Result<bool> {
-    let Some(state) = state else {
-        return Ok(false);
-    };
     if !(plan.mode == load::plan::LoadMode::Cdc && plan.layout.compacts()) {
         return Ok(false);
     }
-    let target = target_of(loader, &plan.table);
+    let target = target_of(loader, state, &plan.table)?;
     Ok(state.loads().loaded_baseline_legs(&target)? == (1, 0)
         && !state.loads().has_merged_rows(&target)?
         && loader.object_kind(&plan.table)? == load::ObjectKind::Absent
@@ -359,13 +343,14 @@ fn buffered_rows_are_gone(
         && loader.object_kind(&format!("{}__changes", plan.table))? == load::ObjectKind::Absent)
 }
 
-/// The columns of a base-and-buffer base: the plan's, and the delete flag when the base carries it.
+/// The columns of the table a whole pass builds: `specs`, and the delete flag when it is a base that carries one.
 fn base_specs(
-    plan: &load::plan::LoadPlan,
+    specs: &[crate::types::target::TargetColumnSpec],
+    (base, plan): (bool, &load::plan::LoadPlan),
     loader: &dyn load::TargetLoader,
 ) -> Vec<crate::types::target::TargetColumnSpec> {
-    let mut specs = plan.specs.clone();
-    if load::plan::base_carries_delete_flag(true, plan.deleted_flag) {
+    let mut specs = specs.to_vec();
+    if load::plan::base_carries_delete_flag(base, plan.deleted_flag) {
         specs.push(load::cdc::flag_spec(loader.warehouse()));
     }
     specs
@@ -374,7 +359,7 @@ fn base_specs(
 /// Create the empty base an earlier load of an empty baseline left out, so the buffered changes have a table to merge into.
 pub fn build_missing_base(
     plan: &load::plan::LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     loader: &dyn load::TargetLoader,
 ) -> Result<()> {
     if !load::before_write(base_was_never_built(plan, state, loader))? {
@@ -384,7 +369,7 @@ pub fn build_missing_base(
     load::run_load(
         loader,
         &plan.table,
-        &base_specs(plan, loader),
+        &base_specs(&plan.specs, (true, plan), loader),
         &[],
         Some(0),
         load::Ownership::Own,
@@ -422,7 +407,7 @@ fn append_of<'a>(
     load::Append {
         loader,
         table: &plan.table,
-        specs: &plan.specs,
+        specs: &inputs.specs,
         uris,
         pk,
         expected_delta: Some(expected_delta),
@@ -439,17 +424,14 @@ fn append_of_inputs<'a>(
     inputs: &'a LoadInputs,
     pk: &'a [String],
 ) -> load::Append<'a> {
-    load::Append {
-        specs: &inputs.specs,
-        ..append_of(
-            loader,
-            plan,
-            &inputs.uris,
-            pk,
-            inputs.integrity.file_rows,
-            inputs,
-        )
-    }
+    append_of(
+        loader,
+        plan,
+        &inputs.uris,
+        pk,
+        inputs.integrity.file_rows,
+        inputs,
+    )
 }
 
 /// The plan's columns with the values `runs` say their earlier rows hold, or the refusal of a warehouse that cannot show them.
@@ -475,6 +457,19 @@ pub fn filled_specs(
         }
     }
     if unshown.is_empty() {
+        return Ok(specs);
+    }
+    if plan.mode == load::plan::LoadMode::Incremental {
+        let columns: Vec<String> = unshown.into_iter().collect();
+        log::warn!(
+            target: "rivet::load::orchestrate",
+            "`{}`: new column(s) `{}` hold a value in every older row of the source, and a load \
+             into {} cannot show it in the rows it already loaded, so they stay NULL there. \
+             `rivet state reset` and a run read the whole table again",
+            plan.table,
+            columns.join("`, `"),
+            plan.load.target.name()
+        );
         return Ok(specs);
     }
     Err(load::refused(
@@ -543,55 +538,74 @@ pub fn aggregate_load_failures(mut failures: Vec<anyhow::Error>) -> Option<anyho
     )))
 }
 
-/// The parent's state store, or `None` — warned, naming the `fallback` — when it cannot be opened.
-pub fn open_state(config: &str, fallback: &str) -> Option<StateStore> {
-    match StateStore::open(config) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            eprintln!("  warning: state store unavailable ({e:#}); {fallback}");
-            None
+/// The state store a load or compact begins with: one that cannot be opened stops the command, since without it nothing says whose a table is or which runs it holds.
+pub fn open_state(config: &str) -> Result<StateStore> {
+    StateStore::open(config).context(
+        "opening the state DB, which says which tables rivet loaded and from which runs; nothing was written",
+    )
+}
+
+/// The ledger of one load or compact as its workers open it, each for itself.
+pub struct Ledger {
+    at: StateRef,
+    /// How many workers take tables.
+    pub workers: usize,
+    unopened: std::sync::Mutex<Vec<anyhow::Error>>,
+}
+
+impl Ledger {
+    /// Close the command's own store for the workers that open theirs, and warn on the pool's connection ceiling.
+    pub fn handed_off(state: StateStore, pool: Option<usize>, tables: usize) -> Self {
+        let at = state.state_ref().clone();
+        drop(state);
+        let kind = match &at {
+            StateRef::Sqlite(_) => load::pool::LedgerKind::Sqlite,
+            StateRef::Postgres(_) => load::pool::LedgerKind::Postgres,
+        };
+        if let Some(w) = load::pool::pool_ceiling_warning(pool, tables, kind) {
+            eprintln!("  warning: {w}");
+        }
+        Self {
+            at,
+            workers: load::pool::effective_pool(pool, tables),
+            unopened: std::sync::Mutex::default(),
         }
     }
-}
 
-/// Close the parent store and warn on the pool's connection ceiling.
-pub fn hand_off_state(
-    state: Option<StateStore>,
-    pool: Option<usize>,
-    tables: usize,
-) -> (Option<StateRef>, bool) {
-    let state_ref = state.as_ref().map(|s| s.state_ref().clone());
-    let parent_had_state = state.is_some();
-    drop(state);
-    let ledger = match &state_ref {
-        Some(StateRef::Sqlite(_)) => load::pool::LedgerKind::Sqlite,
-        Some(StateRef::Postgres(_)) => load::pool::LedgerKind::Postgres,
-        None => load::pool::LedgerKind::Absent,
-    };
-    if let Some(w) = load::pool::pool_ceiling_warning(pool, tables, ledger) {
-        eprintln!("  warning: {w}");
-    }
-    (state_ref, parent_had_state)
-}
-
-/// A worker's reconnect to the parent's backend: `Some(None)` when stateless, `None` (warned) when it failed.
-pub fn reconnect(state_ref: Option<&StateRef>, verb: &str) -> Option<Option<StateStore>> {
-    match state_ref {
-        None => Some(None),
-        Some(r) => match StateStore::open_at_ref(r) {
-            Ok(s) => Some(Some(s)),
+    /// A worker's own store, or `None` (warned): a worker without one takes no table.
+    pub fn reopen(&self, verb: &str) -> Option<StateStore> {
+        match StateStore::open_at_ref(&self.at) {
+            Ok(state) => Some(state),
             Err(e) => {
                 eprintln!(
                     "  warning: state store unavailable to this worker ({e:#}); it takes \
                      no table — the other workers {verb} the queue"
                 );
+                let mut unopened = self.unopened.lock().unwrap_or_else(|p| p.into_inner());
+                unopened.push(e);
                 None
             }
-        },
+        }
+    }
+
+    /// The failure of a table that ended with no outcome of its own.
+    pub fn no_outcome(&self, op: &str, table: &str) -> anyhow::Error {
+        let unopened = self.unopened.lock().unwrap_or_else(|p| p.into_inner());
+        match unopened.last().filter(|_| unopened.len() >= self.workers) {
+            Some(why) => crate::error::coded_over(
+                crate::error::codes::LOAD_LEDGER_UNREADABLE,
+                format!(
+                    "{op} '{table}' did not start: no worker could open the state DB again \
+                     ({why:#}). Nothing was written; run the command again when the state DB answers"
+                ),
+                why,
+            ),
+            None => no_outcome_error(op, table),
+        }
     }
 }
 
-/// The failure reported for a table that ended with no outcome of its own.
+/// The failure of a table whose worker panicked.
 pub fn no_outcome_error(op: &str, table: &str) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::INTERNAL_LOAD_INVARIANT,
@@ -609,25 +623,32 @@ pub fn failures_of<T>(outcomes: Vec<Result<T>>) -> Vec<anyhow::Error> {
     outcomes.into_iter().filter_map(Result::err).collect()
 }
 
-/// The leases one table's load or compaction holds: none when stateless, and a second one while the ledger does not say on which server its earlier loads landed.
+/// The leases one table's load or compaction holds: a second one while the ledger does not say on which server its earlier loads landed.
 pub struct TableLease<'a>(Vec<crate::state::LoadLease<'a>>);
 
 impl TableLease<'_> {
-    /// Whether every lease is still this process's; a stateless load holds none to lose.
+    /// Whether every lease is still this process's.
     pub fn is_held(&self) -> bool {
         self.0.iter().all(crate::state::LoadLease::is_held)
     }
 }
 
-/// The table's lease; refuses when another load or compact holds it.
+/// The table's lease, under the name the ledger spells and the one the warehouse has `filed` it under, with the loads of it a dead process left open closed; refuses when another load or compact holds it.
 pub fn take_table_lease<'a>(
-    state: Option<&'a StateStore>,
+    state: &'a StateStore,
     target: &TargetTable,
+    filed: &str,
 ) -> Result<TableLease<'a>> {
-    match state {
-        Some(state) => take_leases_of(state, &target.table, &[&target.server]),
-        None => Ok(TableLease(Vec::new())),
+    let mut lease = take_leases_of(state, &target.table, &[&target.server])?;
+    if filed != target.table && seeded!("snowflake-ledger-tells-case-apart", false, true) {
+        let key = TargetTable::new(target.server.as_str(), filed).lease_key();
+        lease.0.push(take_lease(state, &key, &target.table)?);
     }
+    crate::error::best_effort(
+        "closing the loads of this table that a stopped process left open",
+        state.loads().close_dead(target),
+    );
+    Ok(lease)
 }
 
 /// The lease of the table `fqtn` on each of `servers`, and the one of its loads that name no server while there are any.
@@ -706,28 +727,6 @@ pub(crate) fn lease_still_held(held: bool, target_fqtn: &str, written: bool) -> 
     }
 }
 
-/// Refuse a keyed CDC table whose checkpoint records keys its engine cannot dedup as one, before any append.
-pub fn refuse_unloadable_checkpoint_keys(
-    engines: fn(
-        crate::config::SourceType,
-    ) -> &'static dyn crate::source::engine_interface::EngineInterface,
-    cfg: &crate::config::Config,
-    plan: &load::plan::LoadPlan,
-    config_path: &str,
-) -> Result<()> {
-    let Some(export) = cfg.exports.iter().find(|e| e.name == plan.export_name) else {
-        return Ok(());
-    };
-    let Some(collection) = plan.unit.as_deref().or(export.table.as_deref()) else {
-        return Ok(());
-    };
-    let dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let checkpoint = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref());
-    engines(cfg.source.source_type).refuse_unloadable_checkpoint_keys(checkpoint, dir, collection)
-}
-
 /// The resolved dedup key for an append mode (`cdc` / `incremental`).
 pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a [String]> {
     if plan.pk.is_empty() {
@@ -742,13 +741,14 @@ pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a 
                 "its `load:` block sets `pk: none`, so name the key there instead (e.g. `pk: [id]`)"
             }
             load::plan::KeyColumns::Auto | load::plan::KeyColumns::Columns(_) => {
-                "`rivet run` recorded none (a `query:` export, or a table without one), so \
-                 declare it in the export's `load:` block (e.g. `pk: [id]`)"
+                "`rivet run` recorded none (a `query:` export, or a table without a key that \
+                 holds over every row), so declare the columns that tell its rows apart in the \
+                 export's `load:` block (e.g. `pk: [id]`)"
             }
         };
         crate::rivet_bail!(
             crate::error::codes::LOAD_PRIMARY_KEY_MISSING,
-            "export `{}` {what} but has no primary key for the current-state dedup view — {why}",
+            "export `{}` {what} but has no primary key for the current-state dedup view — {why}. {UNHELD_KEY}",
             plan.export_name
         );
     }
@@ -861,15 +861,13 @@ fn superseded_runs(
 
 /// Refuse a load of `new` over a target that another source's runs last loaded.
 fn refuse_another_source(
-    state: Option<&StateStore>,
+    state: &StateStore,
     target: &TargetTable,
     new: &[(String, crate::manifest::RunManifest)],
 ) -> Result<()> {
-    if let Some(s) = state
-        && let Some((_, m)) = new.first()
-    {
+    if let Some((_, m)) = new.first() {
         let mine = crate::manifest::identity_source(m);
-        let prior = s.loads().loaded_source_idents(target).map_err(|e| {
+        let prior = state.loads().loaded_source_idents(target).map_err(|e| {
             e.context(format!(
                 "load: the ledger could not say which source last loaded `{}`, so this \
                  load cannot rule out replacing another source's rows — nothing was written; fix \
@@ -890,37 +888,34 @@ fn refuse_another_source(
 
 /// The extraction runs `target` already holds, by the ledger.
 pub(crate) fn already_loaded(
-    state: Option<&StateStore>,
+    state: &StateStore,
     plan: &load::plan::LoadPlan,
     target: &TargetTable,
 ) -> Result<std::collections::HashSet<String>> {
-    Ok(match state {
-        Some(s) => match s.loads().loaded_source_run_ids(target) {
-            Ok(set) => set,
-            Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
-                return Err(crate::error::coded_over(
-                    crate::error::codes::LOAD_LEDGER_UNREADABLE,
-                    format!(
-                        "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
+    Ok(match state.loads().loaded_source_run_ids(target) {
+        Ok(set) => set,
+        Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
+            return Err(crate::error::coded_over(
+                crate::error::codes::LOAD_LEDGER_UNREADABLE,
+                format!(
+                    "`{}`: cannot read which extraction runs are already loaded ({e:#}) — \
                      refusing an append load rather than re-consuming every run the target \
                      may already hold. Fix the state backend and re-run; a `full` load is \
                      unaffected because it overwrites.",
-                        plan.table
-                    ),
-                    &e,
-                ));
-            }
-            Err(e) => {
-                log::warn!(
-                    target: "rivet::load::orchestrate", "load: cannot read the already-loaded set for {} ({e:#}) — \
-                     harmless here because this mode OVERWRITES the latest run and never \
-                     consults the set",
-                    target.table
-                );
-                std::collections::HashSet::new()
-            }
-        },
-        None => std::collections::HashSet::new(),
+                    plan.table
+                ),
+                &e,
+            ));
+        }
+        Err(e) => {
+            log::warn!(
+                target: "rivet::load::orchestrate", "load: cannot read the already-loaded set for {} ({e:#}) — \
+                 harmless here because this mode OVERWRITES the latest run and never \
+                 consults the set",
+                target.table
+            );
+            std::collections::HashSet::new()
+        }
     })
 }
 
@@ -935,7 +930,7 @@ pub(crate) struct Staged {
 pub(crate) fn staged_runs(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
 ) -> Result<Staged> {
     let active_at_fetch = writers_before_fetch(state, &plan.gcs_prefix);
     let (keyed, foreign) = load::reconcile::own_manifests(
@@ -983,7 +978,7 @@ fn print_column_notes(
 pub fn prepare_load(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     target: &TargetTable,
     allow_source_drift: bool,
     journal: &load::result::JobJournal,
@@ -1086,7 +1081,7 @@ pub fn prepare_load(
 /// The inputs every load shares; the full/incremental/CDC specifics are the three closures [`execute_load`] takes.
 pub struct LoadJob<'a> {
     pub plan: &'a load::plan::LoadPlan,
-    pub state: Option<&'a StateStore>,
+    pub state: &'a StateStore,
     pub load_id: &'a str,
     pub allow_source_drift: bool,
     pub mode: load::plan::LoadMode,
@@ -1102,7 +1097,7 @@ pub struct LoadJob<'a> {
 
 /// The audit + skip-ledger writer for one load.
 pub struct LoadCtx<'a> {
-    pub state: Option<&'a StateStore>,
+    pub state: &'a StateStore,
     pub load_id: &'a str,
     pub export_name: &'a str,
     pub target: TargetTable,
@@ -1190,17 +1185,12 @@ impl LoadCtx<'_> {
         status: &str,
         wrote: bool,
     ) -> Result<Vec<String>> {
-        let Some(s) = self.state else {
-            return Ok(Vec::new());
-        };
-        let Some(mut active) = writers_at_record(
+        let mut active = writers_at_record(
             self.state,
             self.source_prefix,
             &self.marker_active,
             source_run_ids,
-        ) else {
-            return Ok(Vec::new());
-        };
+        );
         let fetch_sample_missing = self.active_at_fetch.is_none();
         match &self.active_at_fetch {
             Some(at_fetch) => active.extend(at_fetch.iter().cloned()),
@@ -1230,7 +1220,7 @@ impl LoadCtx<'_> {
             true => &left_out[..],
             false => &[],
         };
-        s.loads().store_load_beside(&rec, writing)?;
+        self.state.loads().store_load_beside(&rec, writing)?;
         Ok(left_out)
     }
     /// Nothing new to load — the ledger already covers every run.
@@ -1332,8 +1322,11 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         }
         if let Some(i) = &inputs {
             let warehouse = (&*job.loader, target);
+            refuse_columns_of_one_name(job.plan, job.state, &*job.loader, &i.runs)?;
             refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            refuse_wider_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
         }
         Ok(inputs)
     })
@@ -1356,6 +1349,9 @@ fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
                     inputs.ownership.clone(),
                 ))
             )
+        })
+        .and_then(|()| {
+            load::held_types::refuse_held_clash(loader, job.plan, &inputs.specs, &inputs.renames)
         })
         .and_then(|()| {
             load::before_write(parts_fit_target(
@@ -1381,8 +1377,12 @@ pub fn execute_load<R>(
 ) -> Result<Option<R>> {
     let store = &job.store;
     let loader = &job.loader;
-    let target = target_of(&**loader, &job.plan.table);
-    let lease = take_table_lease(job.state, &target)?;
+    let target = target_of(&**loader, job.state, &job.plan.table)?;
+    let lease = take_table_lease(
+        job.state,
+        &target,
+        &loader.warehouse().table_identity(&target.table),
+    )?;
     build_missing_base(job.plan, job.state, &**loader)?;
     let mut ctx = LoadCtx {
         state: job.state,
@@ -1501,7 +1501,7 @@ fn land_baseline(
     let manifests: Vec<_> = baseline.iter().map(|(_, m)| m.clone()).collect();
     let integrity = load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
     load::refuse_stale_buffer(loader, &plan.table, true)?;
-    let specs = base_specs(plan, loader);
+    let specs = base_specs(&inputs.specs, (true, plan), loader);
     let groups = inputs.renames.groups(&specs, &uris)?;
     let one = load::before_write(renamed::only_group(&plan.table, groups))?;
     let r = load::run_load(
@@ -1855,44 +1855,6 @@ pub fn rebaseline_shape(uris: &[String], plan_prefix: &str) -> bool {
     })
 }
 
-/// What the re-baseline guard does, given the two signals it can read.
-#[derive(Debug, PartialEq, Eq)]
-pub enum RebaselineAction {
-    Proceed,
-    WarnStateless,
-    Refuse,
-}
-
-/// `ledger` is a TRI-STATE (round-9): `state.is_some()` alone conflated a DB BLIP with absent-by-design.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LedgerSignal {
-    Available,
-    AbsentByDesign,
-    Errored,
-}
-
-impl LedgerSignal {
-    /// The round-9 tri-state decision, NAMED (arch critic.
-    pub fn classify(errored: bool, present: bool) -> Self {
-        if errored {
-            LedgerSignal::Errored
-        } else if present {
-            LedgerSignal::Available
-        } else {
-            LedgerSignal::AbsentByDesign
-        }
-    }
-}
-
-pub fn rebaseline_action(warehouse_has_changes: bool, ledger: LedgerSignal) -> RebaselineAction {
-    match (warehouse_has_changes, ledger) {
-        (false, _) => RebaselineAction::Proceed,
-        (true, LedgerSignal::Available) => RebaselineAction::Refuse,
-        (true, LedgerSignal::Errored) => RebaselineAction::Refuse,
-        (true, LedgerSignal::AbsentByDesign) => RebaselineAction::WarnStateless,
-    }
-}
-
 /// The RE-baseline REFUSAL (round-7 refuter, HIGH).
 pub fn rebaseline_refusal(
     target_fqtn: &str,
@@ -1960,9 +1922,17 @@ struct TableRun<'a> {
     run_id: &'a str,
     allow_source_drift: bool,
     rebuild_changelog: bool,
-    state: Option<&'a StateStore>,
+    state: &'a StateStore,
     load_id: &'a str,
     journal: &'a load::result::JobJournal,
+}
+
+/// Refuse a baseline over a change log of `table` that already holds changes.
+pub fn refuse_a_second_baseline(loader: &dyn load::TargetLoader, table: &str) -> Result<()> {
+    match load::before_write(loader.changes_has_prior_changes(table))? {
+        true => Err(rebaseline_stop(&loader.fqtn(table), loader.warehouse())),
+        false => Ok(()),
+    }
 }
 
 /// Load a single export's CDC runs.
@@ -1970,7 +1940,6 @@ fn load_one_cdc(
     run: TableRun<'_>,
     pk: &[String],
     engine: crate::config::SourceType,
-    ledger_errored: bool,
 ) -> Result<Option<load::CdcLoadReport>> {
     let TableRun {
         plan,
@@ -2023,28 +1992,7 @@ fn load_one_cdc(
                 ));
             }
             if shape {
-                let ledger = LedgerSignal::classify(ledger_errored, state.is_some());
-                let prior = match ledger {
-                    LedgerSignal::AbsentByDesign => true,
-                    LedgerSignal::Available | LedgerSignal::Errored => {
-                        load::before_write(loader.changes_has_prior_changes(&plan.table))?
-                    }
-                };
-                match rebaseline_action(prior, ledger) {
-                    RebaselineAction::Refuse => {
-                        return Err(rebaseline_stop(
-                            &loader.fqtn(&plan.table),
-                            loader.warehouse(),
-                        ));
-                    }
-                    RebaselineAction::WarnStateless => eprintln!(
-                        "  note: this STATELESS load re-selects the snapshot leg every \
-                         cycle (at-least-once, absorbed by the dedup view) — the \
-                         re-baseline refusal needs the ledger to tell a genuine \
-                         re-baseline from a routine re-load, so it does not apply here.",
-                    ),
-                    RebaselineAction::Proceed => {}
-                }
+                refuse_a_second_baseline(loader, &plan.table)?;
             }
             let report = load::run_load_cdc(
                 append_of_inputs(loader, plan, inputs, pk),
@@ -2379,15 +2327,15 @@ fn load_one_incremental(
         loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
-        view_order: None,
+        view_order: Some(load::cdc::CompactOrder::Cursor(load::cdc::CursorKey::of(
+            &cursor,
+            &plan.specs,
+        ))),
     };
-    let target = target_of(&*job.loader, &plan.table);
+    let target = target_of(&*job.loader, state, &plan.table)?;
     let fqtn = &target.table;
-    let loads = match state
-        .map(|s| s.loads().recent_loads_of(&target, 50))
-        .transpose()
-    {
-        Ok(rows) => rows.unwrap_or_default(),
+    let loads = match state.loads().recent_loads_of(&target, 50) {
+        Ok(rows) => rows,
         Err(e) => {
             log::warn!(
                 target: "rivet::load::orchestrate", "could not read the load ledger for `{fqtn}`, so this load cannot tell whether an \
@@ -2436,14 +2384,13 @@ fn land_first_pass(
     );
     let base_and_buffer = plan.layout.log_is_disposable();
     load::refuse_stale_buffer(loader, &plan.table, base_and_buffer)?;
-    let mut base_specs = plan.specs.clone();
-    if load::plan::base_carries_delete_flag(base_and_buffer, plan.deleted_flag) {
-        base_specs.push(load::cdc::flag_spec(loader.warehouse()));
-    }
+    let specs = base_specs(&inputs.specs, (base_and_buffer, plan), loader);
+    let groups = inputs.renames.groups(&specs, &uris)?;
+    let one = load::before_write(renamed::only_group(&plan.table, groups))?;
     let r = load::run_load(
         loader,
         &plan.table,
-        &base_specs,
+        one.as_ref().map_or(&specs, |g| &g.specs),
         &uris,
         Some(integrity.file_rows),
         inputs.ownership.clone(),
@@ -2555,7 +2502,7 @@ fn load_one(
     plan: &load::plan::LoadPlan,
     run_id: &str,
     allow_source_drift: bool,
-    state: Option<&StateStore>,
+    state: &StateStore,
     load_id: &str,
     journal: &load::result::JobJournal,
 ) -> Result<Option<load::LoadReport>> {
@@ -2689,20 +2636,15 @@ mod load_message_tests {
         assert!(m.contains("Wait for it, then retry."), "{m}");
     }
 
-    /// A held lease lets the load go on, and a stateless load has none to lose.
+    /// A held lease lets the load go on.
     #[test]
-    fn a_held_lease_and_a_stateless_load_go_on() {
+    fn a_held_lease_lets_the_load_go_on() {
         assert!(lease_still_held(true, "p.d.orders", false).is_ok());
         assert!(lease_still_held(true, "p.d.orders", true).is_ok());
-        assert!(
-            take_table_lease(None, &"p.d.orders".into())
-                .unwrap()
-                .is_held()
-        );
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let key = format!("p.d.held_{}", std::process::id());
         assert!(
-            take_table_lease(Some(&state), &key.as_str().into())
+            take_table_lease(&state, &key.as_str().into(), &key)
                 .unwrap()
                 .is_held()
         );

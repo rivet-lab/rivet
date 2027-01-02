@@ -7,8 +7,14 @@ Graded from outside rivet: DuckDB over the DECLARED parts against the source's o
 
 from __future__ import annotations
 
+import abc
 import re
 import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import SomeEngines
 
 try:
     from .core import Ledger
@@ -35,54 +41,93 @@ CHUNK = 1000
 TABLE = {e: registry.qualified(e, "keyset_skew") for e in SQL_SOURCES}
 
 
-def _fixture(engine: str) -> list[str]:
-    """The statements that build the skewed table on `engine`: ids 1..DENSE, then SPARSE ids 500000 apart."""
-    t = TABLE[engine]
-    if engine == "postgres":
+class Skewed(SomeEngines):
+    """How one SQL engine builds the skewed table: ids 1..DENSE, then SPARSE ids 500000 apart."""
+
+    after: tuple[str, ...] = ()  # what the engine runs once the rows are in
+    before: tuple[str, ...] = ()
+    columns = "id BIGINT PRIMARY KEY, payload INT NOT NULL"
+
+    @abc.abstractmethod
+    def numbers(self, rows: int, row: str) -> str:
+        """A SELECT of `row` for every `{n}` from 1 to `rows`."""
+
+    def drop(self, table: str) -> str:
+        """Drop the table when it is there."""
+        return f"DROP TABLE IF EXISTS {table}"
+
+    def statements(self, table: str) -> list[str]:
+        """Everything after the drop."""
         return [
-            f"DROP TABLE IF EXISTS {t}",
-            f"CREATE TABLE {t} (id BIGINT PRIMARY KEY, payload INT NOT NULL)",
-            f"INSERT INTO {t} SELECT g, g FROM generate_series(1, {DENSE}) g",
-            f"INSERT INTO {t} SELECT {DENSE} + g::bigint * 500000, g FROM generate_series(1, {SPARSE}) g",
-            f"ANALYZE {t}",
+            f"CREATE TABLE {table} ({self.columns})",
+            *self.before,
+            f"INSERT INTO {table} {self.numbers(DENSE, '{n}, {n}')}",
+            f"INSERT INTO {table} {self.numbers(SPARSE, f'{DENSE} + {{n}} * 500000, {{n}}')}",
+            *(statement.format(table=table) for statement in self.after),
         ]
-    if engine == "mysql":
-        return [
-            f"DROP TABLE IF EXISTS {t}",
-            f"CREATE TABLE {t} (id BIGINT PRIMARY KEY, payload INT NOT NULL)",
-            "SET SESSION cte_max_recursion_depth = 300000",
-            f"INSERT INTO {t} WITH RECURSIVE s AS (SELECT 1 n UNION ALL SELECT n+1 FROM s WHERE n < {DENSE}) SELECT n, n FROM s",
-            f"INSERT INTO {t} WITH RECURSIVE s AS (SELECT 1 n UNION ALL SELECT n+1 FROM s WHERE n < {SPARSE}) SELECT {DENSE} + n * 500000, n FROM s",
-            f"ANALYZE TABLE {t}",
-        ]
-    if engine == "mssql":
-        return [
-            f"IF OBJECT_ID('{t}') IS NOT NULL DROP TABLE {t}",
-            f"CREATE TABLE {t} (id BIGINT PRIMARY KEY, payload INT NOT NULL)",
-            f"INSERT INTO {t} SELECT value, value FROM GENERATE_SERIES(CAST(1 AS BIGINT), CAST({DENSE} AS BIGINT))",
-            f"INSERT INTO {t} SELECT {DENSE} + value * 500000, value FROM GENERATE_SERIES(CAST(1 AS BIGINT), CAST({SPARSE} AS BIGINT))",
-        ]
-    return [
-        f"CREATE TABLE {t} (id NUMBER(19) PRIMARY KEY, payload NUMBER(10) NOT NULL)",
-        f"INSERT INTO {t} SELECT LEVEL, LEVEL FROM dual CONNECT BY LEVEL <= {DENSE}",
-        f"INSERT INTO {t} SELECT {DENSE} + LEVEL * 500000, LEVEL FROM dual CONNECT BY LEVEL <= {SPARSE}",
-    ]
+
+
+class PostgresSkewed(Skewed):
+    """`generate_series`."""
+
+    engine = "postgres"
+    after = ("ANALYZE {table}",)
+
+    def numbers(self, rows: int, row: str) -> str:
+        """A bigint series, or the sparse ids overflow."""
+        return f"SELECT {row.format(n='g')} FROM generate_series(1::bigint, {rows}) g"
+
+
+class MysqlSkewed(Skewed):
+    """A recursive CTE."""
+
+    engine = "mysql"
+    before = ("SET SESSION cte_max_recursion_depth = 300000",)
+    after = ("ANALYZE TABLE {table}",)
+
+    def numbers(self, rows: int, row: str) -> str:
+        """Within the raised depth."""
+        return f"WITH RECURSIVE s AS (SELECT 1 n UNION ALL SELECT n+1 FROM s WHERE n < {rows}) SELECT {row.format(n='n')} FROM s"
+
+
+class MssqlSkewed(Skewed):
+    """`GENERATE_SERIES`."""
+
+    engine = "mssql"
+
+    def drop(self, table: str) -> str:
+        """As every version takes it."""
+        return f"IF OBJECT_ID('{table}') IS NOT NULL DROP TABLE {table}"
+
+    def numbers(self, rows: int, row: str) -> str:
+        """A bigint series."""
+        return f"SELECT {row.format(n='value')} FROM GENERATE_SERIES(CAST(1 AS BIGINT), CAST({rows} AS BIGINT))"
+
+
+class OracleSkewed(Skewed):
+    """`CONNECT BY`."""
+
+    engine = "oracle"
+    columns = "id NUMBER(19) PRIMARY KEY, payload NUMBER(10) NOT NULL"
+
+    def drop(self, table: str) -> str:
+        """An error on an absent table, which the caller ignores."""
+        return f"DROP TABLE {table} PURGE"
+
+    def numbers(self, rows: int, row: str) -> str:
+        """Levels."""
+        return f"SELECT {row.format(n='LEVEL')} FROM dual CONNECT BY LEVEL <= {rows}"
 
 
 def _drop(engine: str, url: str) -> None:
     """Drop the skewed table, ignoring a table that is absent."""
-    t = TABLE[engine]
-    stmt = {
-        "mssql": f"IF OBJECT_ID('{t}') IS NOT NULL DROP TABLE {t}",
-        "oracle": f"DROP TABLE {t} PURGE",
-    }.get(engine, f"DROP TABLE IF EXISTS {t}")
-    sql(engine, url, stmt)
+    sql(engine, url, Skewed.of(engine).drop(TABLE[engine]))
 
 
 def _seed(engine: str, url: str) -> str:
     """Build the fixture; the failing statement's output, or "" when it was built."""
     _drop(engine, url)
-    p = sql(engine, url, ";\n".join(_fixture(engine)) + ";")
+    p = sql(engine, url, ";\n".join(Skewed.of(engine).statements(TABLE[engine])) + ";")
     return "" if p.ok else (p.stderr or p.stdout).strip()[-200:]
 
 
@@ -97,7 +142,7 @@ def _spread(declared: str) -> dict[int, int]:
 
 def sc_keyset_skew(led: Ledger, engine: str, tag: str, url: str) -> None:
     """A skewed table under `parallel: 4` is delivered once, recut by density, and no range holds over twice the mean."""
-    if engine == "mongo":
+    if engine not in Skewed.keys():
         return
     err = _seed(engine, url)
     if err:

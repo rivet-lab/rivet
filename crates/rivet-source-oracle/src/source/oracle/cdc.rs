@@ -18,7 +18,7 @@ use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, OpenedKeys, Position, ReadableColumns,
 };
-use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, read_as_text};
+use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, no_utf8_form, read_as_text};
 use crate::source::oracle::cdc::ddl_log::committed_after;
 use crate::source::oracle::cdc::logs::{
     LogFile, missing_redo, prove_not_reused, read_past, register_logs, spend_remine,
@@ -27,7 +27,7 @@ use crate::source::oracle::cdc::position::{
     OraIdentity, Scns, frontier_is_due, resumed_from, with_identity,
 };
 use crate::source::oracle::cdc::query::container;
-use crate::source::oracle::cdc::redo_text::{UnreadText, images};
+use crate::source::oracle::cdc::redo_text::{NoUtf8, Printed, UnreadText, images};
 use crate::source::oracle::cdc::root::{end_mining, low_water_here, pin_frontier, root_identity};
 use crate::source::oracle::cdc::statement::{
     Ask, GOES_ON, Side, TX_TERMS, Transactions, changes_no_value, contents_sql, image_sides,
@@ -376,7 +376,12 @@ impl OracleChangeStream {
                 crate::source::cdc::checkpoint_identity::RECOVER
             ))
         })?;
-        let (before, after, same) = row_values(t, op, row, printed)?;
+        let Images {
+            before,
+            after,
+            same,
+            unread,
+        } = row_values(t, op, row, printed)?;
         let commit: u64 = text(0)?.and_then(|s| s.parse().ok()).unwrap_or(0);
         let row_id = row_identity(
             text(9)?.as_deref(),
@@ -402,7 +407,7 @@ impl OracleChangeStream {
                 poison: None,
                 row_id: seeded!("renumber-equal-images", row_id.filter(|_| false), row_id),
                 before_names: None,
-                before_poison: None,
+                before_poison: unread,
                 image_labels: None,
                 image_types: None,
             },
@@ -501,13 +506,18 @@ fn called(row: &Row, j: usize) -> Result<(Cell, Cell)> {
     Ok((side(2, Side::Redo)?, side(1, Side::Undo)?))
 }
 
-/// The before image, the after image and which of their columns are equal, of one row change of `t`.
-fn row_values(
-    t: &Captured,
-    op: ChangeOp,
-    row: &Row,
-    printed: Option<&str>,
-) -> Result<(Vec<RivetValue>, Vec<RivetValue>, Vec<bool>)> {
+/// The two images of one row change.
+struct Images {
+    before: Vec<RivetValue>,
+    after: Vec<RivetValue>,
+    /// Which columns of an update are equal in both.
+    same: Vec<bool>,
+    /// The refusal of a value an update replaced, raised only where the old image is written.
+    unread: Option<String>,
+}
+
+/// The images of one row change of `t`.
+fn row_values(t: &Captured, op: ChangeOp, row: &Row, printed: Option<&str>) -> Result<Images> {
     let (owner, table) = (&t.owner, &t.table);
     let mut read = printed
         .map(|sql| {
@@ -517,14 +527,28 @@ fn row_values(
             })
         })
         .transpose()?;
+    images_of(t, op, |j| match &mut read {
+        Some(images) => Ok((images.take(j, Side::Redo), images.take(j, Side::Undo))),
+        None => {
+            let (redo, undo) = called(row, j)?;
+            Ok((redo.map(Ok), undo.map(Ok)))
+        }
+    })
+}
+
+/// The images of a change of `t` whose column `j` holds `cells(j)`, its redo and its undo.
+fn images_of(
+    t: &Captured,
+    op: ChangeOp,
+    mut cells: impl FnMut(usize) -> Result<(Option<Printed>, Option<Printed>)>,
+) -> Result<Images> {
+    let (owner, table) = (&t.owner, &t.table);
     let mut before = Vec::with_capacity(t.columns.len());
     let mut after = Vec::with_capacity(t.columns.len());
     let mut same = Vec::with_capacity(t.columns.len());
+    let mut unread = None;
     for (j, (name, kind)) in t.columns.iter().enumerate() {
-        let (redo, undo) = match &mut read {
-            Some(images) => (images.take(j, Side::Redo), images.take(j, Side::Undo)),
-            None => called(row, j)?,
-        };
+        let (redo, undo) = cells(j)?;
         let (b, a) = image_sides(op, (redo.is_some(), undo.is_some())).ok_or_else(|| {
             crate::source::cdc::checkpoint_identity::undecodable(format!(
                 "oracle cdc: a {op:?} of `{owner}.{table}` carries no value for {name} — its \
@@ -534,21 +558,38 @@ fn row_values(
             ))
         })?;
         let text = |side: Side| match side {
-            Side::Redo => redo.as_ref().and_then(Option::as_deref),
-            Side::Undo => undo.as_ref().and_then(Option::as_deref),
+            Side::Redo => redo.as_ref(),
+            Side::Undo => undo.as_ref(),
         };
-        let value = |side: Side| mined_cell(text(side), *kind, (owner, table, name));
+        let value = |side: Side| match text(side) {
+            Some(Err(NoUtf8)) => Err(no_utf8_form((owner, table, name))),
+            Some(Ok(Some(printed))) => mined_cell(Some(printed), *kind, (owner, table, name)),
+            Some(Ok(None)) | None => mined_cell(None, *kind, (owner, table, name)),
+        };
         if let (Some(old), Some(new)) = (b, a) {
             same.push(text(old) == text(new));
         }
         if let Some(side) = b {
-            before.push(value(side)?);
+            let replaced = op == ChangeOp::Update && matches!(text(side), Some(Err(NoUtf8)));
+            if replaced {
+                unread.get_or_insert(no_utf8_form((owner, table, name)).to_string());
+            }
+            before.push(if replaced {
+                RivetValue::Null
+            } else {
+                value(side)?
+            });
         }
         if let Some(side) = a {
             after.push(value(side)?);
         }
     }
-    Ok((before, after, same))
+    Ok(Images {
+        before,
+        after,
+        same,
+        unread,
+    })
 }
 
 /// Rows of the contents query a request brings.
@@ -680,12 +721,58 @@ mod test_support;
 
 #[cfg(test)]
 mod tests {
+    use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{
         CdcConfig, CdcOpts, ChangeEvent, ChangeOp, DrainMode, PeekBound, Position,
         create_change_stream,
     };
     use crate::source::oracle::OracleEngine;
     use crate::source::oracle::cdc::Owed;
+    use crate::source::oracle::cdc::statement::Side;
+
+    /// A text with no UTF-8 form that an update replaced stops only a consumer of the old image; one that is delivered stops the change.
+    #[test]
+    fn a_replaced_text_with_no_utf8_form_is_refused_only_with_the_old_image() {
+        use crate::source::oracle::cdc::redo_text::images;
+        let t = crate::source::oracle::cdc::test_support::captured("O", "T", &["ID", "N"]);
+        let of = |op, sql: &str| {
+            let mut read = images(sql, &t.names).expect(sql);
+            crate::source::oracle::cdc::images_of(&t, op, |j| {
+                Ok((read.take(j, Side::Redo), read.take(j, Side::Undo)))
+            })
+        };
+        let bytes = |text: &str| RivetValue::Bytes(text.as_bytes().to_vec());
+        let corrected = of(
+            ChangeOp::Update,
+            r#"update "O"."T" set "N" = 'x' where "ID" = '1' and "N" = UNISTR('\D83D');"#,
+        )
+        .expect("the new value reads");
+        assert_eq!(corrected.after, [bytes("1"), bytes("x")]);
+        assert_eq!(corrected.before, [bytes("1"), RivetValue::Null]);
+        assert_eq!(corrected.same, [true, false]);
+        assert!(corrected.unread.is_some_and(|why| why.contains(".N holds")));
+        for (op, sql) in [
+            (
+                ChangeOp::Insert,
+                r#"insert into "O"."T"("ID","N") values ('1',UNISTR('\D83D'));"#,
+            ),
+            (
+                ChangeOp::Update,
+                r#"update "O"."T" set "N" = UNISTR('\D83D') where "ID" = '1' and "N" = 'x';"#,
+            ),
+            (
+                ChangeOp::Update,
+                r#"update "O"."T" set "ID" = '2' where "ID" = '1' and "N" = UNISTR('\D83D');"#,
+            ),
+            (
+                ChangeOp::Delete,
+                r#"delete from "O"."T" where "ID" = '1' and "N" = UNISTR('\D83D');"#,
+            ),
+        ] {
+            let refused = of(op, sql).err().expect(sql);
+            crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        }
+    }
 
     /// Something is owed from the first event handed out until the last commit handed out is acknowledged.
     #[test]

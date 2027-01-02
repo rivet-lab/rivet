@@ -1,3 +1,4 @@
+use crate::config::destination::continues_at;
 use crate::error::Result;
 use crate::state::StateStore;
 
@@ -9,28 +10,45 @@ pub struct SlotStream {
     pub destination: String,
 }
 
+/// One recorded position of a stream.
+struct Row {
+    destination: String,
+    slot: String,
+    at: String,
+}
+
 /// What the store knows of the replication slots its change streams read.
 pub struct SlotPositions<'a> {
     pub(super) store: &'a StateStore,
 }
 
 impl SlotPositions<'_> {
-    /// The last position rivet confirmed on `slot` for `stream`; `None` when it read another slot or none.
-    pub fn confirmed(&self, stream: &SlotStream, slot: &str) -> Result<Option<String>> {
-        self.store.db.query_opt(
-            "SELECT lsn FROM cdc_slot_position
-             WHERE export_name = ?1 AND source = ?2 AND destination = ?3 AND slot = ?4",
-            &[
-                stream.export.as_str().into(),
-                stream.source.as_str().into(),
-                stream.destination.as_str().into(),
-                slot.into(),
-            ],
-            |r| r.text(0),
-        )
+    /// Every position rivet recorded on `slot` for `stream`, in no order; 0.35.0 kept one more under each day of a dated destination.
+    pub fn confirmed(&self, stream: &SlotStream, slot: &str) -> Result<Vec<String>> {
+        let rows = self.rows(stream)?.into_iter();
+        Ok(rows
+            .filter(|row| row.slot == slot)
+            .map(|row| row.at)
+            .collect())
     }
 
-    /// Record `position` as the last position rivet confirmed on `slot` for `stream`.
+    /// The rows of `stream`: those whose destination its own continues.
+    fn rows(&self, stream: &SlotStream) -> Result<Vec<Row>> {
+        let mut rows = self.store.db.query(
+            "SELECT destination, slot, lsn FROM cdc_slot_position
+             WHERE export_name = ?1 AND source = ?2",
+            &[stream.export.as_str().into(), stream.source.as_str().into()],
+            |r| Row {
+                destination: r.text(0),
+                slot: r.text(1),
+                at: r.text(2),
+            },
+        )?;
+        rows.retain(|row| continues_at(&row.destination, &stream.destination, &stream.export));
+        Ok(rows)
+    }
+
+    /// Record `position` as the one position rivet confirmed on `slot` for `stream`.
     pub fn record(&self, stream: &SlotStream, slot: &str, position: &str) -> Result<()> {
         self.store.db.execute(
             "INSERT INTO cdc_slot_position (export_name, source, destination, slot, lsn)
@@ -46,20 +64,29 @@ impl SlotPositions<'_> {
                 position.into(),
             ],
         )?;
-        Ok(())
+        let mut before = self.rows(stream)?;
+        before.retain(|row| row.destination != stream.destination);
+        self.drop_rows(stream, &before)
     }
 
-    /// Forget the position recorded for `stream`.
+    /// Forget every position recorded for `stream`.
     pub fn forget(&self, stream: &SlotStream) -> Result<()> {
-        self.store.db.execute(
-            "DELETE FROM cdc_slot_position
-             WHERE export_name = ?1 AND source = ?2 AND destination = ?3",
-            &[
-                stream.export.as_str().into(),
-                stream.source.as_str().into(),
-                stream.destination.as_str().into(),
-            ],
-        )?;
+        self.drop_rows(stream, &self.rows(stream)?)
+    }
+
+    /// Delete `rows` of `stream`.
+    fn drop_rows(&self, stream: &SlotStream, rows: &[Row]) -> Result<()> {
+        for row in rows {
+            self.store.db.execute(
+                "DELETE FROM cdc_slot_position
+                 WHERE export_name = ?1 AND source = ?2 AND destination = ?3",
+                &[
+                    stream.export.as_str().into(),
+                    stream.source.as_str().into(),
+                    row.destination.as_str().into(),
+                ],
+            )?;
+        }
         Ok(())
     }
 }
@@ -84,18 +111,43 @@ mod tests {
         let s = StateStore::open_in_memory().unwrap();
         let (a, b) = (stream("e", "out/a"), stream("e", "out/b"));
         let at = |of: &SlotStream, slot: &str| s.slot_positions().confirmed(of, slot).unwrap();
-        assert_eq!(at(&a, "s"), None);
+        assert!(at(&a, "s").is_empty());
         s.slot_positions().record(&a, "s", "0/10").unwrap();
         s.slot_positions().record(&b, "s", "0/20").unwrap();
         s.slot_positions().record(&a, "s", "0/30").unwrap();
-        assert_eq!(at(&a, "s").as_deref(), Some("0/30"));
-        assert_eq!(at(&b, "s").as_deref(), Some("0/20"));
-        assert_eq!(at(&stream("other", "out/a"), "s"), None);
-        assert_eq!(at(&a, "s2"), None);
+        assert_eq!(at(&a, "s"), ["0/30"]);
+        assert_eq!(at(&b, "s"), ["0/20"]);
+        assert!(at(&stream("other", "out/a"), "s").is_empty());
+        assert!(at(&a, "s2").is_empty());
         s.slot_positions().record(&a, "s2", "0/5").unwrap();
-        assert_eq!((at(&a, "s"), at(&a, "s2")), (None, Some("0/5".into())));
+        assert_eq!((at(&a, "s"), at(&a, "s2")), (vec![], vec!["0/5".into()]));
         s.slot_positions().forget(&a).unwrap();
-        assert_eq!((at(&a, "s2"), at(&b, "s")), (None, Some("0/20".into())));
+        assert_eq!((at(&a, "s2"), at(&b, "s")), (vec![], vec!["0/20".into()]));
+    }
+
+    /// The rows 0.35.0 left under the days of a dated destination are the stream's own: read with it and forgotten with it, and a fixed folder's row is not.
+    #[test]
+    fn the_days_of_a_dated_destination_belong_to_its_stream() {
+        let s = StateStore::open_in_memory().unwrap();
+        let dated = stream("e", "/out/{date}/{export}");
+        let fixed = stream("e", "/out/main/e");
+        let day = stream("e", "/out/2026-12-31/e");
+        for (of, at) in [(&dated, "0/10"), (&day, "0/20"), (&fixed, "0/30")] {
+            s.slot_positions().record(of, "s", at).unwrap();
+        }
+        let at = |of: &SlotStream| {
+            let mut kept = s.slot_positions().confirmed(of, "s").unwrap();
+            kept.sort();
+            kept
+        };
+        assert_eq!(at(&dated), ["0/10", "0/20"]);
+        assert_eq!(at(&fixed), ["0/30"]);
+        s.slot_positions().record(&dated, "s", "0/15").unwrap();
+        assert_eq!(at(&dated), ["0/15"], "one record replaces them all");
+        s.slot_positions().record(&day, "s", "0/20").unwrap();
+        s.slot_positions().forget(&dated).unwrap();
+        assert!(at(&dated).is_empty());
+        assert_eq!(at(&fixed), ["0/30"]);
     }
 
     /// `rivet state reset` of an export forgets its slot position on that source, and no other export's.
@@ -112,8 +164,8 @@ mod tests {
         }
         s.cursors().reset("e", &gone.source).unwrap();
         let at = |of: &SlotStream| s.slot_positions().confirmed(of, "s").unwrap();
-        assert_eq!(at(&gone), None);
-        assert_eq!(at(&kept).as_deref(), Some("0/10"));
-        assert_eq!(at(&elsewhere).as_deref(), Some("0/10"));
+        assert!(at(&gone).is_empty());
+        assert_eq!(at(&kept), ["0/10"]);
+        assert_eq!(at(&elsewhere), ["0/10"]);
     }
 }

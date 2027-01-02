@@ -67,6 +67,25 @@ impl MongoTest {
         })
     }
 
+    /// Store `doc` in `name` with every `ZZ` of its bytes made two bytes no UTF-8 text holds.
+    pub fn store_broken(&self, name: &str, doc: Document) {
+        let command = doc! { "insert": name, "documents": [doc] };
+        let mut bytes = mongodb::bson::to_vec(&command).expect("mongo: the command's bytes");
+        for at in 1..bytes.len() {
+            if bytes[at - 1..=at] == *b"ZZ" {
+                bytes[at - 1..=at].copy_from_slice(b"\xc3\x28");
+            }
+        }
+        let command = mongodb::bson::RawDocumentBuf::from_bytes(bytes).expect("mongo: a command");
+        self.rt.block_on(async {
+            self.client
+                .database(&self.db)
+                .run_raw_command(command)
+                .await
+                .expect("mongo: store a broken text");
+        });
+    }
+
     /// The database this helper works in.
     pub fn name(&self) -> &str {
         &self.db
@@ -169,6 +188,27 @@ impl MongoTest {
                 .await
                 .expect("mongo: create_collection");
         });
+    }
+
+    /// Create the view `name` that reads the whole collection `base`.
+    pub fn create_view(&self, name: &str, base: &str) {
+        let view = doc! { "create": name, "viewOn": base, "pipeline": [] };
+        self.run_command_on(&self.db, view)
+            .expect("mongo: create the view");
+    }
+
+    /// Create the time series collection `name` over the time field `field`.
+    pub fn create_time_series(&self, name: &str, field: &str) {
+        let series = doc! { "create": name, "timeseries": { "timeField": field } };
+        self.run_command_on(&self.db, series)
+            .expect("mongo: create the time series collection");
+    }
+
+    /// Rename the collection `from` to `to`.
+    pub fn rename_collection(&self, from: &str, to: &str) {
+        let (from, to) = (format!("{}.{from}", self.db), format!("{}.{to}", self.db));
+        self.run_command_on("admin", doc! { "renameCollection": from, "to": to })
+            .expect("mongo: rename the collection");
     }
 
     /// Drop the whole test database this helper is connected to.
@@ -326,9 +366,17 @@ impl MongoTest {
         });
     }
 
-    /// Apply `(id, field, value)` ops inside ONE transaction — the same `_id`
-    /// touched twice is exactly the intra-transaction CDC-ordering case.
-    pub fn txn_updates(&self, name: &str, ops: &[(i64, &str, &str)]) {
+    /// Replace the one document `id` equals with `doc`, whose `_id` may be the same value of another BSON type.
+    pub fn replace_bson_id(&self, name: &str, id: Bson, doc: Document) {
+        self.rt.block_on(async {
+            let done = self.coll(name).replace_one(doc! { "_id": id }, doc).await;
+            let done = done.expect("mongo: replace_one");
+            assert_eq!(done.matched_count, 1, "one document is replaced");
+        });
+    }
+
+    /// `(id, field, value)` upserts of `ops`, in order, in a transaction that is left open.
+    fn open_updates(&self, name: &str, ops: &[(i64, &str, &str)]) -> mongodb::ClientSession {
         self.rt.block_on(async {
             let mut s = self
                 .client
@@ -346,8 +394,26 @@ impl MongoTest {
                     .await
                     .expect("mongo: txn update");
             }
-            s.commit_transaction().await.expect("mongo: commit");
-        });
+            s
+        })
+    }
+
+    /// Commit what [`Self::open_updates`] left open.
+    fn commit(&self, mut session: mongodb::ClientSession) {
+        self.rt
+            .block_on(async { session.commit_transaction().await })
+            .expect("mongo: commit");
+    }
+
+    /// Apply `(id, field, value)` ops inside ONE transaction — the same `_id` touched twice is exactly the intra-transaction CDC-ordering case.
+    pub fn txn_updates(&self, name: &str, ops: &[(i64, &str, &str)]) {
+        self.commit(self.open_updates(name, ops));
+    }
+
+    /// The document `id` upserted with `v` in a transaction that stays open until the answer is called.
+    pub fn open_insert(self, name: &str, id: i64) -> Box<dyn FnOnce()> {
+        let session = self.open_updates(name, &[(id, "v", &id.to_string())]);
+        Box::new(move || self.commit(session))
     }
 
     /// `ops` upserts then a delete of `delete_id`, all inside ONE transaction.
@@ -505,16 +571,19 @@ impl MongoTest {
     /// Each insert is still its OWN commit here — Mongo has no multi-document
     /// transaction in this path, which is exactly the property the soak checks.
     pub fn append_padded(&self, name: &str, ids: std::ops::RangeInclusive<usize>, pad: usize) {
-        const PER_BATCH: usize = 1000;
         let padding = "x".repeat(pad);
-        let mut it = ids.peekable();
-        while it.peek().is_some() {
-            let docs: Vec<Document> = it
-                .by_ref()
-                .take(PER_BATCH)
-                .map(|i| doc! { "_id": i64::try_from(i).unwrap(), "v": i64::try_from(i).unwrap(), "pad": padding.clone() })
-                .collect();
-            self.insert_many(name, docs);
+        let document = |i| {
+            let i = i64::try_from(i).unwrap();
+            doc! { "_id": i, "v": i, "pad": padding.clone() }
+        };
+        self.append_documents(name, ids.map(document));
+    }
+
+    /// Insert `docs`, a thousand a request, keeping what the collection holds.
+    pub fn append_documents(&self, name: &str, docs: impl Iterator<Item = Document>) {
+        let mut docs = docs.peekable();
+        while docs.peek().is_some() {
+            self.insert_many(name, docs.by_ref().take(1000).collect());
         }
     }
 }
@@ -626,6 +695,33 @@ impl MongoTest {
                 .await
                 .is_ok()
         })
+    }
+}
+
+/// Writes a no-op into the log of the replica set every 100 ms until dropped: a server others use, over which a stream need not wait for the server's own no-op.
+pub struct BusyServer(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl BusyServer {
+    /// Start writing on the server at `port`.
+    pub fn start(port: u16) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            let m = MongoTest::connect(port, "admin");
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                let note = doc! { "appendOplogNote": 1, "data": { "rivet": "busy" } };
+                m.run_command_on("admin", note).expect("a no-op in the log");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        Self(stop)
+    }
+}
+
+impl Drop for BusyServer {
+    /// Stop writing.
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

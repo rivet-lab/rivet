@@ -33,7 +33,7 @@ pub mod plan {
         pub use crate::plan::build::{
             build_plan_on, cdc_partition_rollover, chunk_column_not_integer,
             chunked_without_table_error, connect_source, expand_destination_templates,
-            export_as_planned, parse_column_overrides_pub, project_table_read,
+            export_as_planned, parse_column_overrides_pub, project_table_read, question_limits,
         };
         pub use rivet_load::facade::load_settings::continued_key;
     }
@@ -41,7 +41,7 @@ pub mod plan {
         pub use crate::plan::campaign::recommend_campaign;
     }
     pub mod cursor_admission {
-        pub use crate::plan::cursor_admission::{Admission, admit_exports, cursor_renders};
+        pub use crate::plan::cursor_admission::{Admission, admit_exports, readmit_sealed_seek};
     }
     pub mod diagnostic {
         pub use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict, Severity, Warning};
@@ -54,8 +54,8 @@ pub mod plan {
     }
     pub mod partition {
         pub use crate::plan::partition::{
-            HIVE_NULL_PARTITION, NULL_BUCKET_LABEL, build_chunk_query_sql, build_null_count_query,
-            generate_ranges, is_child_label,
+            HIVE_NULL_PARTITION, NULL_BUCKET_LABEL, build_chunk_query_sql, generate_ranges,
+            is_child_label,
         };
     }
     pub mod preflight {

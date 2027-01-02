@@ -1,5 +1,6 @@
 //! End-to-end load integrity — reconcile **source → file → warehouse** row counts before (and after) a load.
 
+use crate::destination::ObjectMeta;
 use crate::destination::gcs::GcsStore;
 use crate::error::codes;
 use crate::load::plan::LoadMode;
@@ -7,7 +8,10 @@ use crate::manifest::MANIFEST_MAX_BYTES;
 use crate::manifest::census::{
     CensusRun, ManifestCensus, dedupe_by_run_id, ensure_single_generation,
 };
-use crate::manifest::{MANIFEST_FILENAME, ManifestStatus, PartStatus, RunManifest};
+use crate::manifest::presence::PartPresence;
+use crate::manifest::{
+    MANIFEST_FILENAME, ManifestPart, ManifestStatus, PartStatus, RunManifest, join_key,
+};
 use anyhow::{Context, OrCode as _, Result};
 
 /// The reconciled row-count chain for one export's load, derived from the run manifests under its GCS prefix.
@@ -84,11 +88,14 @@ pub(crate) fn select_load_uris_except(
     superseded: &[String],
 ) -> Result<Vec<String>> {
     let (bucket, base) = crate::load::split_object_uri(gcs_prefix)?;
-    let all_parquet: Vec<String> = store
-        .list_files(base)?
+    let listed: Vec<ObjectMeta> = store
+        .list_objects(base)?
         .into_iter()
-        .filter(|k| k.ends_with(".parquet"))
+        .filter(|o| o.key.ends_with(".parquet"))
         .collect();
+    let all_parquet: Vec<String> = listed.iter().map(|o| o.key.clone()).collect();
+    let mut altered = altered_parts(new, &listed);
+    altered.retain(|r| !superseded.contains(&r.run_id));
     let mut missing = missing_parts(new, &all_parquet);
     missing.retain(|r| !superseded.contains(&r.run_id));
     let missing = seeded!(
@@ -106,6 +113,13 @@ pub(crate) fn select_load_uris_except(
             missing_parts_refusal(&missing, gcs_prefix, mode)
         );
     }
+    if seeded!("load-takes-an-altered-part", false, !altered.is_empty()) {
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_RUN_NOT_LOADABLE,
+            "{}",
+            altered_parts_refusal(&altered, gcs_prefix, mode)
+        );
+    }
     let keys = seeded!(
         "load-takes-the-prefix-listing",
         all_parquet.clone(),
@@ -117,26 +131,46 @@ pub(crate) fn select_load_uris_except(
         .collect())
 }
 
-/// The committed parts of one run that the prefix listing does not hold.
+/// The committed parts of one run that the prefix listing does not hold as the run wrote them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MissingParts {
+struct LostParts {
     run_id: String,
     declared: usize,
     keys: Vec<String>,
 }
 
 /// Per run, the committed parts its manifest names that are not in `all_parquet`.
-fn missing_parts(new: &[(String, RunManifest)], all_parquet: &[String]) -> Vec<MissingParts> {
+fn missing_parts(new: &[(String, RunManifest)], all_parquet: &[String]) -> Vec<LostParts> {
     let present: std::collections::HashSet<&str> = all_parquet.iter().map(String::as_str).collect();
+    lost_parts(new, |key, _| !present.contains(key))
+}
+
+/// Per run, the committed parts whose listed object has another size or content MD5 than the manifest records.
+fn altered_parts(new: &[(String, RunManifest)], listed: &[ObjectMeta]) -> Vec<LostParts> {
+    let objects: std::collections::HashMap<&str, &ObjectMeta> =
+        listed.iter().map(|o| (o.key.as_str(), o)).collect();
+    lost_parts(new, |key, part| {
+        match part.presence_of(objects.get(key).copied()) {
+            PartPresence::SizeMismatch { .. } | PartPresence::ChecksumMismatch { .. } => true,
+            PartPresence::Missing | PartPresence::Present { .. } => false,
+        }
+    })
+}
+
+/// Per run, the committed parts `is_lost` picks by key and manifest entry.
+fn lost_parts(
+    new: &[(String, RunManifest)],
+    is_lost: impl Fn(&str, &ManifestPart) -> bool,
+) -> Vec<LostParts> {
     new.iter()
         .filter_map(|(key, m)| {
-            let declared: Vec<String> = resolve_parts(key, m).collect();
+            let declared: Vec<(String, &ManifestPart)> = committed_parts(key, m).collect();
             let keys: Vec<String> = declared
                 .iter()
-                .filter(|k| !present.contains(k.as_str()))
-                .cloned()
+                .filter(|(k, part)| is_lost(k, part))
+                .map(|(k, _)| k.clone())
                 .collect();
-            (!keys.is_empty()).then(|| MissingParts {
+            (!keys.is_empty()).then(|| LostParts {
                 run_id: m.run_id.clone(),
                 declared: declared.len(),
                 keys,
@@ -148,30 +182,9 @@ fn missing_parts(new: &[(String, RunManifest)], all_parquet: &[String]) -> Vec<M
 /// How many missing keys a refusal prints before it counts the rest.
 const MISSING_SHOWN: usize = 8;
 
-/// How an export loaded in `mode` delivers again what a lost part held.
-fn lost_part_remedy(mode: LoadMode) -> &'static str {
-    match mode {
-        LoadMode::Full => "run `rivet run` again, then load",
-        LoadMode::Incremental => {
-            "this export reads only the rows past its stored cursor, so set a new \
-             `destination.prefix` (the lost run can stay selected under the old one), run \
-             `rivet state reset -c <config> --export <name>`, then `rivet run`, then load (the \
-             whole table is delivered again and lands beside the rows already loaded; a load keyed \
-             on `pk:` serves one row per key)"
-        }
-        LoadMode::Cdc => {
-            "the lost change events cannot be read again from the source, so take a new baseline: \
-             set a new `destination.prefix` for this export, not one inside the old prefix, and \
-             keep its `cdc.backfill:` (an export without one needs `cdc.initial: snapshot`), then \
-             `rivet run`, then load; a baseline holds no deletes, so if rows were deleted at the \
-             source, TRUNCATE `<table>__changes`, if it exists, before that load"
-        }
-    }
-}
-
-/// The refusal text: each run's missing parts, that no row was written, and the remedy for `mode`.
-fn missing_parts_refusal(missing: &[MissingParts], gcs_prefix: &str, mode: LoadMode) -> String {
-    let runs: Vec<String> = missing
+/// Each run of `lost` with its parts, past [`MISSING_SHOWN`] only counted.
+fn named_parts(lost: &[LostParts]) -> String {
+    let runs: Vec<String> = lost
         .iter()
         .map(|r| {
             let shown: Vec<&str> = r
@@ -195,11 +208,28 @@ fn missing_parts_refusal(missing: &[MissingParts], gcs_prefix: &str, mode: LoadM
             )
         })
         .collect();
+    runs.join("; ")
+}
+
+/// The refusal text: each run's missing parts, that no row was written, and the remedy for `mode`.
+fn missing_parts_refusal(missing: &[LostParts], gcs_prefix: &str, mode: LoadMode) -> String {
     format!(
         "{} are no longer under {gcs_prefix}; no row was written to the target, which keeps what it \
          held. Loading the rest would deliver an incomplete table. Remedy: {}",
-        runs.join("; "),
-        lost_part_remedy(mode)
+        named_parts(missing),
+        mode.delivers_again(", then load")
+    )
+}
+
+/// The refusal text of parts written over after their run: where they are, what was compared, and the remedy for `mode`.
+fn altered_parts_refusal(altered: &[LostParts], gcs_prefix: &str, mode: LoadMode) -> String {
+    format!(
+        "{} under {gcs_prefix} are not what the run wrote: the size or the MD5 the store lists \
+         differs from the run's manifest, so the files were changed after the run. No row was \
+         written to the target, which keeps what it held. Restore the files from a backup and \
+         load again. Without one: {}",
+        named_parts(altered),
+        mode.delivers_again(", then load")
     )
 }
 
@@ -208,17 +238,19 @@ pub(crate) fn resolve_parts<'a>(
     manifest_key: &'a str,
     m: &'a RunManifest,
 ) -> impl Iterator<Item = String> + 'a {
+    committed_parts(manifest_key, m).map(|(key, _)| key)
+}
+
+/// The COMMITTED parts of `m`, each under its bucket-relative key.
+fn committed_parts<'a>(
+    manifest_key: &'a str,
+    m: &'a RunManifest,
+) -> impl Iterator<Item = (String, &'a ManifestPart)> + 'a {
     let dir = manifest_key.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     m.parts
         .iter()
         .filter(|p| p.status == PartStatus::Committed)
-        .map(move |p| {
-            if dir.is_empty() {
-                p.path.clone()
-            } else {
-                format!("{dir}/{}", p.path)
-            }
-        })
+        .map(move |p| (join_key(dir, &p.path), p))
 }
 
 /// Pure selection: which bucket-relative parquet keys to load for the given (not-yet-loaded) run manifests.
@@ -608,14 +640,15 @@ pub fn reconcile(manifests: &[RunManifest], allow_source_drift: bool) -> Result<
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::destination::ObjectMeta;
     use crate::destination::gcs::GcsStore;
     use crate::load::plan::LoadMode;
     use crate::load::reconcile::{
-        LoadIntegrity, MISSING_SHOWN, MissingParts, ensure_single_export, fetch_manifests_keyed,
-        gc_orphans, is_manifest_key, is_run_unique_manifest, latest_baseline_generation,
-        latest_full, ledger_read_failure_is_fatal, list_manifest_keys, missing_parts,
-        missing_parts_refusal, own_manifests, reconcile, select_load_keys, select_load_uris,
-        select_runs,
+        LoadIntegrity, LostParts, MISSING_SHOWN, altered_parts, ensure_single_export,
+        fetch_manifests_keyed, gc_orphans, is_manifest_key, is_run_unique_manifest,
+        latest_baseline_generation, latest_full, ledger_read_failure_is_fatal, list_manifest_keys,
+        missing_parts, missing_parts_refusal, own_manifests, reconcile, select_load_keys,
+        select_load_uris, select_load_uris_except, select_runs,
     };
     use crate::manifest::census::{ManifestCensus, dedupe_by_run_id};
     use crate::manifest::{
@@ -1186,7 +1219,7 @@ pub(crate) mod tests {
         let gone = vec![keyed("base/manifest-r2.json", "r2", "r2-000.parquet")];
         assert_eq!(
             missing_parts(&gone, &all),
-            [MissingParts {
+            [LostParts {
                 run_id: "r2".into(),
                 declared: 1,
                 keys: vec!["base/r2-000.parquet".into()],
@@ -1227,11 +1260,54 @@ pub(crate) mod tests {
         assert!(said.contains("no row was written to the target"), "{said}");
     }
 
+    /// A load over a part written over since its run refuses before any key is returned, by size or by the MD5 the listing gives; a run a newer one replaces may hold such a part.
+    #[test]
+    fn select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote() {
+        let (store, _g) = fs_store(&[("base/r1-000.parquet", b"longer".to_vec())]);
+        let new = vec![keyed("base/manifest-r1.json", "r1", "r1-000.parquet")];
+        let uris = |superseded: &[String]| {
+            let mode = LoadMode::Incremental;
+            select_load_uris_except(&store, "gs://my-bucket/base", &new, mode, superseded)
+        };
+        let e = uris(&[]).unwrap_err();
+        crate::error::assert_coded(&e, "RIVET_LOAD_RUN_NOT_LOADABLE", 5);
+        let said = e.to_string();
+        for part in [
+            "run r1 (1 of 1 declared parts: base/r1-000.parquet)",
+            "changed after the run",
+            "No row was written to the target",
+            "`rivet state reset -c <config> --export <name>`",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert_eq!(uris(&["r1".into()]).unwrap().len(), 1);
+
+        let mut sealed = new.clone();
+        sealed[0].1.parts[0].content_md5 = "XUFAKrxLKna5cZ2REBfFkg==".into();
+        for (md5, altered) in [
+            (None, false),
+            (Some("XUFAKrxLKna5cZ2REBfFkg=="), false),
+            (Some("5d41402abc4b2a76b9719d911017c592"), false),
+            (Some("fUNFPbj0vB+QTqyOmPZVfw=="), true),
+        ] {
+            let listed = [ObjectMeta {
+                key: "base/r1-000.parquet".into(),
+                size_bytes: 1,
+                content_md5: md5.map(str::to_string),
+            }];
+            assert_eq!(
+                !altered_parts(&sealed, &listed).is_empty(),
+                altered,
+                "{md5:?}"
+            );
+        }
+    }
+
     /// The refusal prints the remedy of the mode the export loads in and no other.
     #[test]
     fn a_lost_part_refusal_prints_only_the_remedy_of_its_mode() {
         let new = vec![keyed("base/manifest-r1.json", "r1", "gone.parquet")];
-        let again = "Remedy: run `rivet run` again, then load";
+        let again = "Remedy: run `rivet run` again";
         let reset = "`rivet state reset -c <config> --export <name>`";
         let snapshot = "`cdc.initial: snapshot`";
         for (mode, prints) in [

@@ -78,7 +78,7 @@ def self_test() -> None:
     """A wrong, unknown or missing axis is refused, and every row of the committed ledgers resolves."""
     cols = ["postgres", "mysql"]
     none = {"id": "n", "varies": "none", "cell": {"test": "t"}}
-    columns = {"id": "c", "postgres": {"test": "t"}, "mysql": {"na": "no such type"}}
+    columns = {"id": "c", **dict(zip(cols, ({"test": "t"}, {"na": "no such type"})))}
     assert row_cells(cols, none, "engine") == [("none", {"test": "t"})]
     assert row_cells(cols, columns, "engine") == [("postgres", {"test": "t"}), ("mysql", {"na": "no such type"})]
     assert row_cells(cols, {**columns, "varies": "engine"}, "engine") == row_cells(cols, columns, "engine")
