@@ -134,8 +134,8 @@ fn oracle_neighbour_cursor_is_admitted(
     );
 }
 
-/// An MSSQL `datetime2(7)` primary-key column with no declaration lands at nanoseconds, so the load is admitted and keeps both rows that differ below a microsecond; declared as microsecond `timestamp` the load is refused twice and by `check`, the warehouse is unchanged, and `timestamp_ns` then keeps both rows that differ below a microsecond, read back by the second client (the rig oracle reads the source at microseconds).
-fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: bool) {
+/// An MSSQL `datetime2(7)` primary-key column declared `timestamp_ns` is admitted and the load keeps both rows that differ below a microsecond; with no declaration, or declared `timestamp`, the load is refused twice and by `check`, the warehouse is unchanged, and `timestamp_ns` then keeps both rows, read back by the second client.
+fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: Option<&str>, via_query: bool) {
     let e = SqlEngine::Mssql;
     kind.needs_source::<()>(e.source_type());
     let Some(mut w) = Warehouse::of(kind, "kadmk") else {
@@ -155,22 +155,22 @@ fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: boo
     } else {
         e.rig(&table)
     };
-    let lines: &[&str] = if declared {
-        &["cursor_column: seq", "columns: { ts: timestamp }"]
-    } else {
-        &["cursor_column: seq"]
-    };
+    let line = declared.map(|ty| format!("columns: {{ ts: {ty} }}"));
+    let lines: Vec<&str> = ["cursor_column: seq"]
+        .into_iter()
+        .chain(line.as_deref())
+        .collect();
     let mut rig = w
-        .shape(e.staged(source, "incremental", lines), "dev, ts")
+        .shape(e.staged(source, "incremental", &lines), "dev, ts")
         .no_oracle(
-            "the datetime2(7) rows differ below a microsecond, which the oracle reads the source at; the view is read back by the second client",
+            "the two rows share a microsecond, so the undeclared landing has one key for both; the view is read back by the second client",
         );
     rig.run_ok();
     e.exec(&format!(
         "INSERT INTO {table} (dev, ts, seq) VALUES (1, '2024-01-01 00:00:00.1234569', 2)"
     ));
     rig.run_ok();
-    if !declared {
+    if declared == Some("timestamp_ns") {
         assert!(rig.cli(&["check"]).status.success(), "check admits the key");
         let load = rig.cli_env(&["load"], &w.load_envs());
         assert!(load.status.success(), "the load: {load:?}");
@@ -204,7 +204,7 @@ fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: boo
     );
 
     rebaseline(&rig);
-    rig.replace_export_line("columns:", "columns: { ts: timestamp_ns }");
+    rig.set_export_lines(&["cursor_column: seq", "columns: { ts: timestamp_ns }"]);
     let run = rig.cli(&["run"]);
     assert!(run.status.success(), "the remedy's run: {run:?}");
     let load = rig.cli_env(&["load"], &w.load_envs());
@@ -216,15 +216,19 @@ fn mssql_sub_microsecond_key(kind: WarehouseKind, declared: bool, via_query: boo
     );
 }
 
-/// `rig`, whose key is declared as microsecond `timestamp`, run without the default oracle.
+/// `rig`, whose key lands at microseconds, run without the default oracle.
 fn in_microseconds(rig: Rig) -> Rig {
     rig.no_oracle(
         "the declared microsecond landing drops what the source's key holds below a microsecond, which the oracle reads the source at",
     )
 }
 
-/// An MSSQL CDC export keyed on a `datetime2(7)` column lands at nanoseconds and is admitted by `check` and `load`; declared as microsecond `timestamp`, `check` refuses it by the code `load` refuses it by, and the load refuses twice.
-fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, declared: bool) {
+/// An MSSQL CDC export keyed on a `datetime2(7)` column declared `timestamp_ns` is admitted by `check` and `load`; with no declaration, or declared `timestamp`, `check` refuses it by the code `load` refuses it by.
+fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(
+    kind: WarehouseKind,
+    declared: Option<&str>,
+) {
+    let inexact = declared != Some("timestamp_ns");
     let Some(mut w) = Warehouse::of(kind, "kadmc") else {
         return;
     };
@@ -233,10 +237,13 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
         "dev INT NOT NULL, ts DATETIME2(7) NOT NULL, seq INT NOT NULL, PRIMARY KEY (dev, ts)",
         |rig, _| {
             let rig = w.shape(rig.cdc("initial: snapshot"), "dev, ts");
-            if declared {
-                in_microseconds(rig.export_line("columns: { ts: timestamp }"))
-            } else {
-                rig
+            let rig = match declared {
+                Some(ty) => rig.export_line(&format!("columns: {{ ts: {ty} }}")),
+                None => rig,
+            };
+            match inexact {
+                true => in_microseconds(rig),
+                false => rig,
             }
         },
     );
@@ -246,7 +253,7 @@ fn mssql_cdc_sub_microsecond_key_check_agrees_with_load(kind: WarehouseKind, dec
         "INSERT INTO dbo.{table} (dev, ts, seq) VALUES (1, '2024-01-01 00:00:00.1234561', 1)"
     ));
     scn.settle();
-    check_agrees_with_load(&w, &scn, declared);
+    check_agrees_with_load(&w, &scn, inexact);
 }
 
 /// One run of `scn`, then `check` and `load` both refuse its key as landing inexactly when `inexact`, and both admit it otherwise.
@@ -467,7 +474,8 @@ fn a_sub_microsecond_key_is_refused_into_clickhouse(kind: SourceType) {
             );
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
-            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, false);
+            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, Some("timestamp"), false);
+            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, None, false);
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
@@ -513,7 +521,8 @@ fn a_sub_microsecond_query_key_is_refused_into_clickhouse(kind: SourceType) {
             );
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
-            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, true);
+            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, Some("timestamp"), true);
+            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, None, true);
         }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
@@ -527,28 +536,33 @@ fn a_sub_microsecond_query_key_is_refused_into_clickhouse(kind: SourceType) {
 #[ignore = "live: requires docker compose stand"]
 fn an_mssql_sub_microsecond_key_lands_at_its_precision_into_clickhouse() {
     let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
-    mssql_sub_microsecond_key(WarehouseKind::ClickHouse, false, false);
+    mssql_sub_microsecond_key(WarehouseKind::ClickHouse, Some("timestamp_ns"), false);
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_mssql_sub_microsecond_query_key_lands_at_its_precision_into_clickhouse() {
     let (_mssql, _clickhouse, _gcs) = needs::<(Mssql, ClickHouse, FakeGcs)>();
-    mssql_sub_microsecond_key(WarehouseKind::ClickHouse, false, true);
+    mssql_sub_microsecond_key(WarehouseKind::ClickHouse, Some("timestamp_ns"), true);
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse() {
     let (_mssql_cdc, _clickhouse, _gcs) = needs::<(InTurn<MssqlCdc>, ClickHouse, FakeGcs)>();
-    mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, true);
+    for declared in [Some("timestamp"), None] {
+        mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, declared);
+    }
 }
 
 #[test]
 #[ignore = "live: requires clickhouse + fake-gcs + mssql-cdc with SQL Server Agent"]
 fn an_mssql_cdc_sub_microsecond_key_is_admitted_at_its_precision_into_clickhouse() {
     let (_mssql_cdc, _clickhouse, _gcs) = needs::<(InTurn<MssqlCdc>, ClickHouse, FakeGcs)>();
-    mssql_cdc_sub_microsecond_key_check_agrees_with_load(WarehouseKind::ClickHouse, false);
+    mssql_cdc_sub_microsecond_key_check_agrees_with_load(
+        WarehouseKind::ClickHouse,
+        Some("timestamp_ns"),
+    );
 }
 
 #[cfg(feature = "oracle")]

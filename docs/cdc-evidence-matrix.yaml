@@ -1161,14 +1161,6 @@ defects:
     oracle: { caught_by: ["cdc_rollover_zero_is_refused_on_the_flag_oracle"] }
     mongo: { caught_by: ["cdc_rollover_zero_is_refused_on_the_flag_mongo"] }
 
-  - id: fine-timestamp-lands-at-microseconds
-    what: "a SQL Server datetime2(7) or datetimeoffset(7) column is delivered as a microsecond timestamp and its 7th digit is dropped, on batch and CDC, and the keyset or chunk key refusal that the microsecond landing causes stays"
-    postgres: { na: "PostgreSQL timestamp and timestamptz are microsecond natively, so no digit is lost" }
-    mysql: { na: "MySQL datetime(6) and timestamp(6) are microsecond natively, so no digit is lost" }
-    mssql: { caught_by: ["mssql_cdc_delivers_values_as_batch_does", "a_datetime2_7_key_delivers_the_seeded_ids_once_at_its_own_precision_mssql", "lib:a_fine_timestamp_column_is_nanoseconds_and_its_neighbours_are_untouched"] }
-    oracle: { na: "2026-11-18: the Oracle TIMESTAMP(9) engine step (ADR-0038 CP1) is the follow-up PR; the seam lives on the SQL Server reader until it lands" }
-    mongo: { na: "a BSON date is millisecond natively, so no digit is lost" }
-
   - id: oracle-ltz-year-past-ceiling-delivered
     what: "an Oracle TIMESTAMP WITH LOCAL TIME ZONE value Oracle stored a year past either end of its own 4712 BC to 9999 range (a session whose zone is ahead of or behind UTC wrote a value within its offset of an end) is delivered as the instant 10000-12-31 23:59:59 UTC, exit 0, fidelity exact, instead of being refused by code"
     postgres: { na: "no PostgreSQL type is read through a session-zone conversion that can store a value past the type's ceiling; timestamptz is delivered as the server's UTC instant" }
@@ -1504,7 +1496,7 @@ defects:
     mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
     mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
     oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mongo: { caught_by: ["a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write", "a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type", "lib:a_second_type_is_refused_and_not_recorded"] }
+    mongo: { caught_by: ["a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type", "lib:a_second_type_is_refused_and_not_recorded"] }
 
   - id: mongo-id-types-guard-skips-the-default-pk
     what: "the `_id` type guard of a MongoDB CDC export runs only for a `load:` that spells its key columns, while a `load:` that leaves `pk` at its default `auto` resolves to the source key `_id` at load, so a collection holding int 1 and string \"1\" collapses to one view row at exit 0"
@@ -1512,7 +1504,15 @@ defects:
     mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
     mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
     oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
-    mongo: { caught_by: ["a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write", "a_default_pk_mongo_cdc_stream_refuses_an_event_of_a_second_id_type", "a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes", "a_load_keyed_by_the_default_pk_is_refused_by_code_and_none_is_not", "lib:a_load_keys_a_table_by_default_by_columns_and_not_under_none", "lib:a_per_table_pk_decides_for_its_table_only", "lib:a_mongo_cdc_load_is_keyed_exactly_where_the_id_type_guards_see_a_key"] }
+    mongo: { caught_by: ["a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "a_default_pk_mongo_cdc_stream_refuses_an_event_of_a_second_id_type", "a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes", "lib:a_load_keys_a_table_by_default_by_columns_and_not_under_none", "lib:a_per_table_pk_decides_for_its_table_only", "lib:a_mongo_cdc_load_is_keyed_exactly_where_the_id_type_guards_see_a_key"] }
+
+  - id: key-type-left-out-of-the-key
+    what: "the rows of a MongoDB collection that holds `_id` values of more than one BSON type carry the type in `_id_type`, but the load keys its current-state view on the `_id` text alone, so int 1 and string `1` collapse to one row"
+    postgres: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    mongo: { caught_by: ["a_keyed_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "a_default_pk_mongo_cdc_stream_over_mixed_id_types_delivers_every_document", "lib:a_key_takes_the_column_that_types_it"] }
 
   - id: mongo-flat-id-label-fixed-objectid
     what: "the flat `_id` column of a MongoDB export is labelled `rivet.native_type = objectid` with `rivet.fidelity = exact` whatever BSON type the collection's `_id` values hold, so an int, string or mixed `_id` is declared an exact ObjectId in the Parquet field metadata of every batch part and CDC part"
@@ -1866,6 +1866,30 @@ defects:
     mssql: { caught_by: ["mssql_cdc_update_and_delete_carry_the_row", "mssql_cdc_delivers_a_column_added_to_the_source", "lib:a_delete_row_with_a_legacy_lob_column_is_refused_by_code"] }
     oracle: { na: "an Oracle delete is read from LogMiner with ALL COLUMNS supplemental logging required at open, so the redo row holds every value; the grid holds no SILENT_NULL entry for it" }
     mongo: { na: "a MongoDB delete event carries the document key only and the document column is the fixed pair, so no typed column is nulled on a delete" }
+
+  - id: mongo-id-ends-read-as-one-type
+    what: "a MongoDB collection whose lowest `_id` is `minKey` and whose highest is `maxKey` is taken for a collection of one `_id` type, so a keyed load merges int 7 and string `7` between them, exit 0"
+    postgres: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    mysql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    mssql: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    oracle: { na: "a SQL key column has one declared type; only a MongoDB `_id` can hold any BSON type per document" }
+    mongo: { caught_by: ["a_keyed_mongo_cdc_stream_between_the_end_keys_delivers_every_document", "lib:a_collection_between_the_end_keys_holds_more_than_one_type"] }
+
+  - id: mongo-cdc-first-run-without-an-anchor
+    what: "the first MongoDB CDC run opens its stream while other collections are written, the driver names no resume token for a batch that is not empty, and the baseline is read with no position: every change made while it is read is lost, exit 0"
+    postgres: { na: "the slot names its position when it is created, whatever is written beside it" }
+    mysql: { na: "the server names the binlog position on request, whatever is written beside it" }
+    mssql: { na: "the server names the max LSN on request, whatever is written beside it" }
+    oracle: { na: "the server names the current SCN on request, whatever is written beside it" }
+    mongo: { caught_by: ["roast_checkpoint_advances_on_uncaptured_only_traffic", "lib:a_first_run_has_a_position_on_a_busy_server"] }
+
+  - id: mongo-respelled-id-leaves-its-row
+    what: "a MongoDB document replaced with its `_id` written another way (int 1 as double 1.0) is delivered under the new text only, so the row of the old text stays for good, exit 0"
+    postgres: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
+    mysql: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
+    mssql: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
+    oracle: { na: "an UPDATE of a SQL key carries the old key, and the stream splits it into a delete and an insert" }
+    mongo: { caught_by: ["a_mongo_id_written_another_way_leaves_no_second_row", "lib:a_respelled_id_retracts_the_row_it_was_written_under"] }
 
   - id: pg-peek-held-in-memory
     what: "the whole answer of a PostgreSQL slot peek is kept in memory before its first change is decoded, so rivet's peak memory grows with the largest transaction"

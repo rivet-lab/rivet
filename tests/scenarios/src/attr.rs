@@ -1757,17 +1757,7 @@ define_scenarios! {
     RefusalSourceIdTypesMixed => {
         matrix: FailLoud,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`",
-        codes: &[codes::SOURCE_ID_TYPES_MIXED],
-        body: Body::External(External {
-            file: "tests/live/live_clickhouse_load.rs",
-            test: "a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
-        }),
-    };
-    RefusalSourceIdTypesMixedAKeyedMongoCdcStreamRefusesAnEventOfASecondIdType => {
-        matrix: FailLoud,
-        id: "refusal_source_id_types_mixed__a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type",
-        what: "the condition of row `refusal_source_id_types_mixed`, graded by this body.",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
@@ -1782,16 +1772,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
             test: "a_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes",
-        }),
-    };
-    RefusalSourceIdTypesMixedADefaultPkMongoCdcSnapshotOfMixedIdTypesIsRefusedBeforeAnyWrite => {
-        matrix: FailLoud,
-        id: "refusal_source_id_types_mixed__a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
-        what: "the condition of row `refusal_source_id_types_mixed`, graded by this body.",
-        codes: &[codes::SOURCE_ID_TYPES_MIXED],
-        body: Body::External(External {
-            file: "tests/live/live_clickhouse_load.rs",
-            test: "a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
         }),
     };
     RefusalSourceIdTypesMixedADefaultPkMongoCdcStreamRefusesAnEventOfASecondIdType => {
@@ -2865,7 +2845,7 @@ define_scenarios! {
     ChunkingKeysetSubMicrosecondKeyMssqlDatetime27 => {
         matrix: Chunking,
         id: "keyset_sub_microsecond_key__mssql_datetime2_7",
-        what: "A SQL Server datetime2(7) key declared `timestamp`, a tick past each microsecond, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no part written.",
+        what: "A SQL Server datetime2(7) key, undeclared or declared `timestamp`, a tick past each microsecond, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no part written.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_keyset_key_type.rs",
@@ -2975,11 +2955,11 @@ define_scenarios! {
     ChunkingKeysetKeyInitScaffoldMssql => {
         matrix: Chunking,
         id: "keyset_key_init_scaffold__mssql",
-        what: "SQL Server `rivet init --mode chunked` writes `chunk_by_key` for a primary key of an alias type over datetime2(7) and none for a time one; both written configs run.",
+        what: "SQL Server `rivet init --mode chunked` writes `chunk_by_key` for a primary key of an alias type over datetime2(6) and none for one over datetime2(7), which lands at microseconds; both written configs run.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_keyset_key_type.rs",
-            test: "init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql",
+            test: "init_scaffolds_a_keyset_key_for_an_alias_of_datetime2_6_and_none_for_one_of_datetime2_7_mssql",
         }),
     };
     ChunkingKeysetUnusableKeyOnAOneChunkTablePostgres => {
@@ -7450,7 +7430,7 @@ define_scenarios! {
     ContractLoadPrimaryKeyLandingFinerThanMicrosecond => {
         matrix: OperatorContract,
         id: "load_primary_key_landing_finer_than_microsecond",
-        what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond",
+        what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {
@@ -7462,7 +7442,7 @@ define_scenarios! {
     ContractLoadKeyLandingCheckAgreesWithLoadOnCdc => {
         matrix: OperatorContract,
         id: "load_key_landing_check_agrees_with_load_on_cdc",
-        what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing",
+        what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared a SQL Server one lands at microseconds too, and declared `timestamp_ns` both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing",
         codes: &[],
         needs: &[],
         body: Body::External(External {
@@ -7473,7 +7453,7 @@ define_scenarios! {
     ContractLoadKeyLandingOfAQueryExport => {
         matrix: OperatorContract,
         id: "load_key_landing_of_a_query_export",
-        what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query",
+        what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -7625,7 +7605,7 @@ define_scenarios! {
     ContractTimeLimitsHoldForEveryStatement => {
         matrix: OperatorContract,
         id: "time_limits_hold_for_every_statement",
-        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. The same query chunked by a column stops as its `MIN` and `MAX` are asked, in `run` and in `check`; no engine timed that question. With neither setting written, the days of a `partition_by` wait for a lock past the default 30 s and the run delivers. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {
@@ -9503,7 +9483,7 @@ define_scenarios! {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
         id: "refusal_load_column_unit_changed",
-        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds",
+        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round",
         codes: &[codes::LOAD_COLUMN_UNIT_CHANGED],
         body: Body::External(External { file: "tests/live/live_load_unit_upgrade.rs", test: "mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery" }),
     };
@@ -10347,7 +10327,7 @@ define_scenarios! {
     SabotageRefusalSourceIdTypesMixed => {
         matrix: Sabotage,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External { file: "tests/live/live_clickhouse_load.rs", test: "a_stream_of_two_id_types_is_refused_and_walked_out" }),
     };
@@ -12121,11 +12101,11 @@ define_scenarios! {
     CsvMssqlDatetimeTextUnchanged => {
         matrix: CsvFidelity,
         id: "mssql_datetime_text_unchanged",
-        what: "SQL Server: the date and time columns the previous release wrote keep its text, and `datetime2(7)` and `datetimeoffset(7)` have their seventh digit",
+        what: "SQL Server: the date and time columns have six fraction digits, `datetime2(7)` and `datetimeoffset(7)` among them, and nine under a `timestamp_ns` / `timestamp_tz_ns` declaration",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/check_override_wire.rs",
-            test: "a_csv_export_of_a_datetime_table_keeps_the_previous_release_text_and_adds_the_seventh_digit_mssql",
+            test: "a_csv_export_of_a_datetime_table_writes_six_digits_and_nine_under_a_nanosecond_declaration_mssql",
         }),
     };
     CsvTemporalOutOfChronoRange => {

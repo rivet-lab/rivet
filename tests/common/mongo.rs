@@ -366,6 +366,15 @@ impl MongoTest {
         });
     }
 
+    /// Replace the one document `id` equals with `doc`, whose `_id` may be the same value of another BSON type.
+    pub fn replace_bson_id(&self, name: &str, id: Bson, doc: Document) {
+        self.rt.block_on(async {
+            let done = self.coll(name).replace_one(doc! { "_id": id }, doc).await;
+            let done = done.expect("mongo: replace_one");
+            assert_eq!(done.matched_count, 1, "one document is replaced");
+        });
+    }
+
     /// `(id, field, value)` upserts of `ops`, in order, in a transaction that is left open.
     fn open_updates(&self, name: &str, ops: &[(i64, &str, &str)]) -> mongodb::ClientSession {
         self.rt.block_on(async {
