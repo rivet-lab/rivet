@@ -111,7 +111,7 @@ OWN_RUNNERS: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 #: The topology a live test's `#[ignore = "..."]` reason names that no call in the test says (a gate-only stand, a replica or availability-group pair, a standby, a latin1 server, the modern PostgreSQL).
-TOPOLOGY = re.compile(r"gate-only|--profile replica|replica-profile|replica profile|mongo-rs2|mssql-ag|cdc-standby|oracle-latin1|pg18-batch", re.I)
+TOPOLOGY = re.compile(r"gate-only|--profile replica|replica-profile|replica profile|mongo-rs2|mssql-ag|cdc-standby|oracle-latin1|pg18-batch|PostgreSQL 18 server", re.I)
 
 #: The stage that runs the live tests the lean stack can run, the one that runs those that name a replica topology, and the one that runs the rest.
 LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, LIVE_DEVBOX_STAGE = "live modules", "live modules replicas", "live modules devbox"

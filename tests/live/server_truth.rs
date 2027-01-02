@@ -229,7 +229,7 @@ fn a_key_the_server_does_not_hold_stops_the_load(kind: SourceType) {
 
 /// PostgreSQL 18: pages by a unique column whose NOT NULL was never checked stop, as it still holds a NULL no page reads; checked, the column is a key again.
 #[test]
-#[ignore = "live+gate-only: requires the PostgreSQL 18 server of dev/stand, which no CI job starts"]
+#[ignore = "live: requires the optional PostgreSQL 18 server of dev/stand"]
 fn pg18_a_not_null_never_checked_makes_no_page_key() {
     if !pg_modern_alive() {
         let cell = "pg18_a_not_null_never_checked_makes_no_page_key: pg18-batch (:5518) is not up";
