@@ -618,7 +618,7 @@ fn pending_for_a_slot_in_use(
     Ok(None)
 }
 
-/// Refuse a publication the stream of an existing slot cannot go on with; a table that is gone is left to the prerequisites.
+/// Refuse a publication the stream of an existing slot cannot go on with; a table that is gone is left to the prerequisites, and whether a name it carries is still the table that was read to the number of the table.
 pub(crate) fn refuse_a_short_publication(
     client: &mut Client,
     at: SlotRef<'_>,
@@ -632,7 +632,7 @@ pub(crate) fn refuse_a_short_publication(
     if let Some(pending) = pending_for_a_slot_in_use(client, at, names)? {
         pending.rehearse(client, at.publication)?;
     }
-    Ok(Evidence::Catalog)
+    Ok(Evidence::Asked(Question::SameTable, &[]))
 }
 
 /// Check that the publication of an existing slot carries `tables`, adding a table new to a publication of rivet's own.

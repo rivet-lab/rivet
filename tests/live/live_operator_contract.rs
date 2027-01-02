@@ -5259,7 +5259,19 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
             ("a drop and a create", |s| s.replace_table(7, true)),
             ("a swap", |s| s.replace_table(7, false)),
         ];
-        let named = (kind == SourceType::Mssql).then_some(recaptured);
+        let republished: Event = ("a create and a place in the publication", |s| {
+            s.replace_table(7, true);
+            let publication = slot_of(&s.rig);
+            s.sql(&format!(
+                "ALTER PUBLICATION \"{publication}\" ADD TABLE {}",
+                s.rig.table_names()[0]
+            ));
+        });
+        let named = match kind {
+            SourceType::Mssql => Some(recaptured),
+            SourceType::Postgres if !text => Some(republished),
+            _ => None,
+        };
         for vanish in events.into_iter().chain(named) {
             let s = match LiveSource::of(kind) {
                 LiveSource::Sql(SqlEngine::Pg) => pg_on_its_own_slot("oc_told", text),

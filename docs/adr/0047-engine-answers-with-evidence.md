@@ -58,7 +58,7 @@ An incremental or chunked run goes on with a warning where it is not known, sinc
 | Engine | What a yes rests on |
 |---|---|
 | MySQL, MongoDB | the log was read from the saved position to its end; with no position, `CdcPrerequisites` |
-| PostgreSQL, `pgoutput` slot | the publication still carries every captured table |
+| PostgreSQL, `pgoutput` slot | `CdcPrerequisites` refuses a table that is gone, the publication one it no longer carries; `SameTable` refuses one that was created again and is carried under its name |
 | PostgreSQL, text slot; Oracle | `CdcPrerequisites` refuses a table that is gone, `SameTable` one that was created again |
 | SQL Server | `CdcPrerequisites` refuses a table that is gone or whose capture follows another one, `LostCdcPosition` one captured again under the same name |
 
