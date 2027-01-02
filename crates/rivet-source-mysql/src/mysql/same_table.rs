@@ -501,7 +501,9 @@ fn rebuilt(toks: &[Tok<'_>]) -> Vec<usize> {
 mod tests {
     use crate::answer::{Evidence, No, Why};
     use crate::mysql::column_alters::Watched;
-    use crate::mysql::same_table::{Followed, Kept, LogPlace, answered, literal, no_place};
+    use crate::mysql::same_table::{
+        Followed, Kept, LogPlace, LogSince, Logged, answered, literal, no_place,
+    };
     use crate::mysql::statement::SqlMode;
     use crate::source::catalog::Replaced;
     use crate::sql::{NamePart, Sighting};
@@ -554,9 +556,17 @@ mod tests {
                 "alter /* gh-ost */ table `d`.`_t_gho` rename `t`",
             ],
             &[COPY, WATCH, SWAP, GONE],
+            &[
+                "CREATE TABLE IF NOT EXISTS t (id INT)",
+                COPY,
+                WATCH,
+                SWAP,
+                GONE,
+            ],
             &[COPY, WATCH, GONE, COPY, WATCH, SWAP, GONE],
             &[WATCH, SWAP],
             &[SWAP, GONE],
+            &["DROP TABLE _t_new", SWAP, GONE],
             &[COPY, WATCH, "DROP TABLE t", "RENAME TABLE _t_new TO t"],
         ] {
             let same = Ok(Evidence::Log);
@@ -602,6 +612,7 @@ mod tests {
                 another,
             ),
             (&[SWAP], untold.clone()),
+            (&[SWAP, SWAP, GONE], untold.clone()),
             (&[SWAP, COPY, WATCH, SWAP, GONE], untold.clone()),
             (&[SWAP, "DROP TRIGGER pt_osc_d_t_x_ins"], untold),
         ] {
@@ -659,6 +670,7 @@ mod tests {
             &["DROP TABLE d2.t", "DROP DATABASE d2", "OPTIMIZE TABLE d2.t"],
             &["TRUNCATE TABLE t", "ANALYZE TABLE t", "DROP TRIGGER t"],
             &["ALTER TABLE T ADD w INT", "DROP TABLE T"],
+            &["CREATE TRIGGER x AFTER INSERT ON t FOR EACH ROW SET @a = 1"],
         ] {
             let nothing = Err(No::NotKnown(Why::NotLogged));
             assert_eq!(told(statements, false), nothing, "{statements:?}");
@@ -717,6 +729,54 @@ mod tests {
         }
         assert!(asked(&seen("1", Some(&stored)), &seen("2", None)).is_err());
         assert!(asked(&seen("1", Some(&twin)), &seen("1", None)).is_err());
+    }
+
+    /// What the log held from a place on answers for every table seen at that place, each under the database its name means.
+    #[test]
+    fn a_log_read_once_answers_for_every_table() {
+        let place = LogPlace {
+            server: "u".into(),
+            file: "b.1".into(),
+            pos: 4,
+        };
+        let twin = Kept {
+            at: Some(place.clone()),
+            has_twin: true,
+        };
+        let seen = |second: u32| Sighting {
+            number: format!("2027-01-01T00:00:0{second}Z"),
+            log: twin.stored(),
+        };
+        let altered = Logged {
+            sql: "ALTER TABLE t ADD w INT".into(),
+            db: "d".into(),
+            mode: SqlMode::default(),
+            at: 1_798_761_607,
+        };
+        let mut kept = Some(LogSince {
+            from: place,
+            statements: vec![altered],
+            folds: false,
+            tells_the_statement: true,
+        });
+        let not_told = Err(No::NotKnown(Why::NotLogged));
+        for (own, name, now, want) in [
+            ("d", &["t"][..], 7, Ok(Evidence::Log)),
+            ("d2", &["d", "t"], 7, Ok(Evidence::Log)),
+            ("d2", &["t"], 7, not_told.clone()),
+            ("d", &["t"], 8, not_told),
+            ("d2", &["t"], 1, Ok(Evidence::Log)),
+        ] {
+            let parts = name.iter().map(|part| NamePart {
+                name: part.to_string(),
+                quoted: false,
+            });
+            let table: Vec<NamePart> = parts.collect();
+            let dials = || -> crate::error::Result<mysql::Conn> { Err(test_anyhow!("dialled")) };
+            let told = answered(dials, &mut kept, (own, &table), (&seen(1), &seen(now)));
+            let told = told.unwrap().settle(|no| no).map(|same| same.evidence());
+            assert_eq!(told, want, "{own} {name:?} {now}");
+        }
     }
 
     /// A place that was not kept is told by its reason, and a grant is advised only where one would help.
