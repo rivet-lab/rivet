@@ -7,13 +7,14 @@ use crate::pipeline::cdc_release;
 use crate::pipeline::chunked;
 use crate::pipeline::cli;
 use crate::source::engine_interface::{Engines, SlotMove};
-use crate::state::StateStore;
+use crate::state::CommandState;
 
 /// Move the slot of `export_name` under its run lease and print what became of it.
-pub fn move_slot(engines: Engines, config_path: &str, export_name: &str) -> Result<()> {
+pub fn move_slot(engines: Engines, command: &CommandState, export_name: &str) -> Result<()> {
+    let config_path = command.config_path();
     let config = Config::load_with_params(config_path, None)?;
     cli::require_known_export(&config, config_path, export_name)?;
-    let state = StateStore::open(config_path)?;
+    let state = command.store()?;
     let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
     if export.mode != ExportMode::Cdc {
         crate::rivet_bail!(
@@ -57,6 +58,7 @@ fn said(export: &str, slot: &str, moved: Option<(&str, SlotMove)>) -> String {
 mod tests {
     use crate::pipeline::slot_cmd::{move_slot, said};
     use crate::source::engine_interface::SlotMove;
+    use crate::state::CommandState;
 
     /// Each outcome says whether anything changed.
     #[test]
@@ -86,7 +88,7 @@ mod tests {
         .unwrap();
         let err = move_slot(
             crate::pipeline::TEST_ENGINES,
-            path.to_str().unwrap(),
+            &CommandState::of(path.to_str().unwrap()),
             "orders",
         )
         .unwrap_err();

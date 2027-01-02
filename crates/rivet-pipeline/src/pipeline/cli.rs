@@ -16,7 +16,7 @@ use crate::pipeline::planning;
 use crate::pipeline::refilled;
 use crate::pipeline::renamed;
 use crate::scalar::{count_u64, to_f64};
-use crate::state::StateStore;
+use crate::state::{CommandState, Lent, StateStore};
 use anyhow::OrCode as _;
 
 /// Validate the `--config` path BEFORE opening the state store.
@@ -91,16 +91,17 @@ pub(super) fn require_known_export(
 }
 
 /// Open the state store for a command scoped to `export_name`.
-fn open_for_export(
+fn open_for_export<'c>(
     config: &Config,
-    config_path: &str,
+    command: &'c CommandState,
     export_name: Option<&str>,
-) -> Result<StateStore> {
+) -> Result<Lent<'c>> {
+    let config_path = command.config_path();
     let Some(name) = export_name else {
-        return StateStore::open(config_path);
+        return command.store();
     };
     require_known_export(config, config_path, name)?;
-    let state = StateStore::open(config_path)?;
+    let state = command.store()?;
     if let Some(Owner::PartitionChild(parent)) = owner_of(config, name)
         && seeded!(
             "state-inspect-accepts-a-label-the-state-does-not-hold",
@@ -171,9 +172,10 @@ fn is_zero_row_request(limit: usize) -> bool {
     limit == 0
 }
 
-pub fn show_state(config_path: &str, json: bool) -> Result<()> {
+pub fn show_state(command: &CommandState, json: bool) -> Result<()> {
+    let config_path = command.config_path();
     let config = require_config(config_path)?;
-    let state = StateStore::open(config_path)?;
+    let state = command.store()?;
     let states = retain_declared(state.cursors().list_all()?, &config, |s| &s.export_name);
     if json {
         println!(
@@ -217,9 +219,10 @@ pub fn show_state(config_path: &str, json: bool) -> Result<()> {
 }
 
 /// Epic G / ADR-0008 — explicit committed / verified boundaries per export.
-pub fn show_progression(config_path: &str, export_name: Option<&str>) -> Result<()> {
+pub fn show_progression(command: &CommandState, export_name: Option<&str>) -> Result<()> {
+    let config_path = command.config_path();
     let config = require_config(config_path)?;
-    let state = open_for_export(&config, config_path, export_name)?;
+    let state = open_for_export(&config, command, export_name)?;
     let entries = select_progression(
         &config,
         state
@@ -295,7 +298,8 @@ fn boundary_value(b: &crate::state::Boundary) -> String {
 const RESET_LEASES: usize = 16;
 
 /// `rivet state reset`: return a declared export, with every partition child it holds, or one stored partition child to a "never ran" state.
-pub fn reset_state(config_path: &str, export_name: &str) -> Result<()> {
+pub fn reset_state(command: &CommandState, export_name: &str) -> Result<()> {
+    let config_path = command.config_path();
     let config = crate::config::Config::load(config_path)?;
     let Some(owner) = owner_of(&config, export_name) else {
         let known: Vec<String> = config.exports.iter().map(|e| e.name.clone()).collect();
@@ -323,7 +327,7 @@ pub fn reset_state(config_path: &str, export_name: &str) -> Result<()> {
             ),
         )
     })?;
-    let state = StateStore::open(config_path)?;
+    let state = command.store()?;
     let stored = state.cursors().stored_export_names(&source)?;
     let mut family = vec![export_name.to_string()];
     match owner {
@@ -466,10 +470,11 @@ fn acceptance(journal: &crate::journal::RunJournal) -> Option<&str> {
 /// `rivet state accept`: keep the stored progress of one export under the stream it reads now, and journal that the operator said so.
 pub fn accept_state(
     assembly: crate::pipeline::Assembly,
-    config_path: &str,
+    command: &CommandState,
     export_name: &str,
     params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let engines = assembly.engines;
     let config = Config::load_with_params(config_path, params)?;
     require_known_export(&config, config_path, export_name)?;
@@ -479,7 +484,7 @@ pub fn accept_state(
         _ => None,
     };
     if let Some(parent) = partitioned.filter(|e| e.mode != crate::config::ExportMode::Full) {
-        if move_partitions(engines, &config, &parent, export_name, config_path, params)? > 0 {
+        if move_partitions(engines, &config, &parent, export_name, command, params)? > 0 {
             return Ok(());
         }
         crate::rivet_bail!(
@@ -491,13 +496,13 @@ pub fn accept_state(
     }
     let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
     if export.mode == crate::config::ExportMode::Cdc {
-        return accept_captured_tables(assembly, &config, export, config_path);
+        return accept_captured_tables(assembly, &config, export, command);
     }
     let source = source_to_accept_on(&config, export_name)?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
     let plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
-    let state = StateStore::open(config_path)?;
+    let state = command.store()?;
     let _held =
         chunked::claim_export_progress(&state, export_name, &source, "accept its edited query")?;
     let bound = incarnation::bound_to_source(engines, &plan)?;
@@ -591,10 +596,11 @@ fn move_partitions(
     config: &Config,
     parent: &crate::config::ExportConfig,
     export_name: &str,
-    config_path: &str,
+    command: &CommandState,
     params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<usize> {
-    let state = StateStore::open(config_path)?;
+    let config_path = command.config_path();
+    let state = command.store()?;
     let source = source_to_accept_on(config, export_name)?;
     let config_dir = std::path::Path::new(config_path).parent();
     let config_dir = config_dir.unwrap_or_else(|| std::path::Path::new("."));
@@ -647,10 +653,11 @@ fn accept_captured_tables(
     assembly: crate::pipeline::Assembly,
     config: &Config,
     export: &crate::config::ExportConfig,
-    config_path: &str,
+    command: &CommandState,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let engines = assembly.engines;
-    let state = StateStore::open(config_path)?;
+    let state = command.store()?;
     let source = config.source.state_key();
     let what = "accept its replaced table or changed columns";
     let _held = chunked::claim_export_progress(&state, &export.name, &source, what)?;
@@ -696,13 +703,14 @@ fn journal_acceptance(state: &StateStore, export_name: &str, message: String) ->
 }
 
 pub fn show_files(
-    config_path: &str,
+    command: &CommandState,
     export_name: Option<&str>,
     limit: usize,
     json: bool,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let config = require_config(config_path)?;
-    let state = open_for_export(&config, config_path, export_name)?;
+    let state = open_for_export(&config, command, export_name)?;
     let files = match export_name {
         Some(name) => state.parts().get_files(Some(name), limit)?,
         None => scoped_union(
@@ -752,13 +760,14 @@ fn bytes_cell(written: i64) -> String {
 }
 
 pub fn show_metrics(
-    config_path: &str,
+    command: &CommandState,
     export_name: Option<&str>,
     limit: usize,
     json: bool,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let config = require_config(config_path)?;
-    let state = open_for_export(&config, config_path, export_name)?;
+    let state = open_for_export(&config, command, export_name)?;
     let metrics = scoped_metrics(&state, &config, export_name, limit)?;
     if json {
         println!("{}", aggregate::metrics_to_json(&metrics)?);
@@ -829,7 +838,8 @@ fn export_is_declared(config: &Config, name: &str) -> bool {
         || matches!(owner_of(config, name), Some(Owner::PartitionChild(_)))
 }
 
-pub fn reset_chunk_checkpoint(config_path: &str, export_name: &str) -> Result<()> {
+pub fn reset_chunk_checkpoint(command: &CommandState, export_name: &str) -> Result<()> {
+    let config_path = command.config_path();
     let config = require_config(config_path)?;
     if !export_is_declared(&config, export_name) {
         let known: Vec<String> = config.exports.iter().map(|e| e.name.clone()).collect();
@@ -847,7 +857,7 @@ pub fn reset_chunk_checkpoint(config_path: &str, export_name: &str) -> Result<()
         );
     }
     let source = reset_chunks_source(&config, &format!("export '{export_name}'"))?;
-    let state = StateStore::open(config_path)?;
+    let state = command.store()?;
     let _held = if seeded!("reset-under-a-live-run", false, true) {
         Some(chunked::claim_export_progress(
             &state,
@@ -870,8 +880,8 @@ fn remove_chunk_checkpoint(state: &StateStore, export: &str, source: &str) -> Re
 }
 
 /// Close the run `run_id` for `rivet state finish-run`, refused while a live process holds the lease of its export.
-pub fn finish_run(config_path: &str, run_id: &str) -> Result<crate::state::FinishOutcome> {
-    let state = StateStore::open(config_path)?;
+pub fn finish_run(command: &CommandState, run_id: &str) -> Result<crate::state::FinishOutcome> {
+    let state = command.store()?;
     let what = format!("close run '{run_id}'");
     let running = state.runs().run_status_of(run_id)?.as_deref() == Some("running");
     let _held = match state.runs().scope_of_run(run_id)? {
@@ -904,10 +914,11 @@ fn reset_chunks_source(config: &Config, scope: &str) -> Result<String> {
 }
 
 /// Clear chunk checkpoints for every export **named in `config_path`'s YAML** that currently has an `in_progress` chunk run (`chunk_run.status = 'in_progress'`).
-pub fn reset_chunk_checkpoints_stuck(config_path: &str) -> Result<()> {
+pub fn reset_chunk_checkpoints_stuck(command: &CommandState) -> Result<()> {
+    let config_path = command.config_path();
     let cfg = Config::load(config_path)?;
     let source = reset_chunks_source(&cfg, "--stuck-checkpoints")?;
-    let state = StateStore::open(config_path)?;
+    let state = command.store()?;
     let stuck = state
         .chunk_runs()
         .list_export_names_with_in_progress_chunk_runs(&source)?;
@@ -969,9 +980,10 @@ pub fn reset_chunk_checkpoints_stuck(config_path: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -> Result<()> {
+pub fn show_chunk_checkpoint(command: &CommandState, export_name: &str, json: bool) -> Result<()> {
+    let config_path = command.config_path();
     let config = require_config(config_path)?;
-    let state = open_for_export(&config, config_path, Some(export_name))?;
+    let state = open_for_export(&config, command, Some(export_name))?;
     let source = config.source.state_key();
     let scope = crate::state::RunScope::new(export_name, &source);
     if json {
@@ -1051,13 +1063,14 @@ pub fn show_chunk_checkpoint(config_path: &str, export_name: &str, json: bool) -
 
 /// Display recent run journal entries for an export.
 pub fn show_journal(
-    config_path: &str,
+    command: &CommandState,
     export_name: &str,
     limit: usize,
     run_id: Option<&str>,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let config = require_config(config_path)?;
-    let state = open_for_export(&config, config_path, Some(export_name))?;
+    let state = open_for_export(&config, command, Some(export_name))?;
 
     let journals = if let Some(rid) = run_id {
         match state.journals().load_journal(rid)? {
@@ -1250,7 +1263,7 @@ pub(crate) fn files_row(
 mod tests {
     use crate::pipeline::cli::files_text;
     use crate::pipeline::finish_run;
-    use crate::state::FilePart;
+    use crate::state::{CommandState, FilePart};
 
     use crate::config::Config;
     use crate::error::Result;
@@ -1436,7 +1449,8 @@ exports:
     fn show_metrics_unknown_export_bails_with_known_names() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        let err = show_metrics(&config_path, Some("ghost"), 10, false).unwrap_err();
+        let err =
+            show_metrics(&CommandState::of(&config_path), Some("ghost"), 10, false).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("export 'ghost' is not defined"),
@@ -1452,14 +1466,14 @@ exports:
     fn show_metrics_known_but_unrun_export_returns_ok() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        assert!(show_metrics(&config_path, Some("orders"), 10, false).is_ok());
+        assert!(show_metrics(&CommandState::of(&config_path), Some("orders"), 10, false).is_ok());
     }
 
     #[test]
     fn show_journal_unknown_export_bails_with_known_names() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        let err = show_journal(&config_path, "ghost", 5, None).unwrap_err();
+        let err = show_journal(&CommandState::of(&config_path), "ghost", 5, None).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("export 'ghost' is not defined"),
@@ -1475,7 +1489,8 @@ exports:
     fn show_journal_run_id_validates_export_and_cross_checks_ownership() {
         let (dir, config_path) = setup_dir();
         let state = open_state(&dir);
-        let err = show_journal(&config_path, "ghost", 5, Some("run_xyz")).unwrap_err();
+        let err =
+            show_journal(&CommandState::of(&config_path), "ghost", 5, Some("run_xyz")).unwrap_err();
         assert!(
             format!("{err:#}").contains("export 'ghost' is not defined"),
             "unknown -e must be rejected even with --run-id: {err:#}"
@@ -1485,8 +1500,13 @@ exports:
             .store_journal(&make_journal("run_owned_by_orders", "orders"))
             .unwrap();
         drop(state);
-        let err2 =
-            show_journal(&config_path, "transactions", 5, Some("run_owned_by_orders")).unwrap_err();
+        let err2 = show_journal(
+            &CommandState::of(&config_path),
+            "transactions",
+            5,
+            Some("run_owned_by_orders"),
+        )
+        .unwrap_err();
         let m = format!("{err2:#}");
         assert!(
             m.contains("belongs to export 'orders'") && m.contains("not 'transactions'"),
@@ -1498,7 +1518,7 @@ exports:
     fn show_state_empty_db_returns_ok() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        assert!(show_state(&config_path, false).is_ok());
+        assert!(show_state(&CommandState::of(&config_path), false).is_ok());
     }
 
     #[test]
@@ -1510,14 +1530,14 @@ exports:
             .update_legacy("orders", "2025-01-15")
             .unwrap();
         drop(state);
-        assert!(show_state(&config_path, false).is_ok());
+        assert!(show_state(&CommandState::of(&config_path), false).is_ok());
     }
 
     #[test]
     fn show_files_empty_returns_ok() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        assert!(show_files(&config_path, None, 10, false).is_ok());
+        assert!(show_files(&CommandState::of(&config_path), None, 10, false).is_ok());
     }
 
     #[test]
@@ -1540,7 +1560,7 @@ exports:
             })
             .unwrap();
         drop(state);
-        assert!(show_files(&config_path, Some("orders"), 10, false).is_ok());
+        assert!(show_files(&CommandState::of(&config_path), Some("orders"), 10, false).is_ok());
     }
 
     #[test]
@@ -1548,9 +1568,9 @@ exports:
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
         let unknown = [
-            show_files(&config_path, Some("ghost"), 10, false),
-            show_progression(&config_path, Some("ghost")),
-            show_chunk_checkpoint(&config_path, "ghost", false),
+            show_files(&CommandState::of(&config_path), Some("ghost"), 10, false),
+            show_progression(&CommandState::of(&config_path), Some("ghost")),
+            show_chunk_checkpoint(&CommandState::of(&config_path), "ghost", false),
         ];
         for r in unknown {
             let err = r.unwrap_err();
@@ -1559,16 +1579,16 @@ exports:
                 "a typo'd -e must be rejected, not read as empty-state: {err:#}"
             );
         }
-        assert!(show_files(&config_path, Some("orders"), 10, false).is_ok());
-        assert!(show_progression(&config_path, Some("orders")).is_ok());
-        assert!(show_chunk_checkpoint(&config_path, "orders", false).is_ok());
+        assert!(show_files(&CommandState::of(&config_path), Some("orders"), 10, false).is_ok());
+        assert!(show_progression(&CommandState::of(&config_path), Some("orders")).is_ok());
+        assert!(show_chunk_checkpoint(&CommandState::of(&config_path), "orders", false).is_ok());
     }
 
     #[test]
     fn show_metrics_empty_returns_ok() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        assert!(show_metrics(&config_path, None, 10, false).is_ok());
+        assert!(show_metrics(&CommandState::of(&config_path), None, 10, false).is_ok());
     }
 
     #[test]
@@ -1618,7 +1638,7 @@ exports:
             })
             .unwrap();
         drop(state);
-        assert!(show_metrics(&config_path, Some("orders"), 10, false).is_ok());
+        assert!(show_metrics(&CommandState::of(&config_path), Some("orders"), 10, false).is_ok());
     }
 
     #[test]
@@ -1731,7 +1751,7 @@ exports:
     fn show_journal_empty_returns_ok() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        assert!(show_journal(&config_path, "orders", 5, None).is_ok());
+        assert!(show_journal(&CommandState::of(&config_path), "orders", 5, None).is_ok());
     }
 
     #[test]
@@ -1743,14 +1763,22 @@ exports:
             .store_journal(&make_journal("run_001", "orders"))
             .unwrap();
         drop(state);
-        assert!(show_journal(&config_path, "orders", 5, None).is_ok());
+        assert!(show_journal(&CommandState::of(&config_path), "orders", 5, None).is_ok());
     }
 
     #[test]
     fn show_journal_by_run_id_not_found_returns_ok() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        assert!(show_journal(&config_path, "orders", 5, Some("no_such_run")).is_ok());
+        assert!(
+            show_journal(
+                &CommandState::of(&config_path),
+                "orders",
+                5,
+                Some("no_such_run")
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1762,7 +1790,15 @@ exports:
             .store_journal(&make_journal("run_xyz", "orders"))
             .unwrap();
         drop(state);
-        assert!(show_journal(&config_path, "orders", 5, Some("run_xyz")).is_ok());
+        assert!(
+            show_journal(
+                &CommandState::of(&config_path),
+                "orders",
+                5,
+                Some("run_xyz")
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1772,14 +1808,14 @@ exports:
         let state = open_state(&dir);
         state.cursors().update_legacy("orders", "100").unwrap();
         drop(state);
-        assert!(reset_state(&config_path, "orders").is_ok());
+        assert!(reset_state(&CommandState::of(&config_path), "orders").is_ok());
     }
 
     #[test]
     fn reset_state_unknown_export_bails_with_hint() {
         let (_dir, config_path) = setup_dir();
         write_two_export_config(&config_path);
-        let err = reset_state(&config_path, "ghost").unwrap_err();
+        let err = reset_state(&CommandState::of(&config_path), "ghost").unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("export 'ghost' not found"),
@@ -1891,7 +1927,7 @@ exports:
             "p",
         ];
         let (_dir, config_path, state) = partition_setup(&held);
-        reset_state(&config_path, "a").unwrap();
+        reset_state(&CommandState::of(&config_path), "a").unwrap();
         assert_eq!(held_names(&state), ["a__x", "ab__2026-01-01", "p"]);
         let progression = state.progression().list_progression("").unwrap();
         let names: Vec<&str> = progression.iter().map(|p| p.export_name.as_str()).collect();
@@ -1902,7 +1938,7 @@ exports:
     fn reset_of_a_partition_child_clears_that_child_only() {
         let held = ["a__2026-01-01", "a__2026-01-02", "ab__2026-01-01"];
         let (_dir, config_path, state) = partition_setup(&held);
-        reset_state(&config_path, "a__2026-01-02").unwrap();
+        reset_state(&CommandState::of(&config_path), "a__2026-01-02").unwrap();
         assert_eq!(held_names(&state), ["a__2026-01-01", "ab__2026-01-01"]);
         assert_eq!(state.progression().list_progression("").unwrap().len(), 2);
     }
@@ -1910,7 +1946,7 @@ exports:
     #[test]
     fn reset_of_a_child_the_state_does_not_hold_is_refused_naming_the_partitions_held() {
         let (_dir, config_path, state) = partition_setup(&["a", "a__2026-01-01", "p"]);
-        let err = reset_state(&config_path, "a__1999-01-01").unwrap_err();
+        let err = reset_state(&CommandState::of(&config_path), "a__1999-01-01").unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_CLI_EXPORT_UNKNOWN")
@@ -1947,7 +1983,7 @@ exports:
             "a__typo",
             "a__x__2026-01-01",
         ] {
-            let err = reset_state(&config_path, name).unwrap_err();
+            let err = reset_state(&CommandState::of(&config_path), name).unwrap_err();
             assert!(
                 format!("{err:#}").contains(&format!("export '{name}' not found")),
                 "{name}"
@@ -1975,7 +2011,7 @@ exports:
     #[test]
     fn reset_of_a_plain_export_clears_it_and_no_other() {
         let (_dir, config_path, state) = partition_setup(&["a__x", "a__x__2026-01-01", "p"]);
-        reset_state(&config_path, "a__x").unwrap();
+        reset_state(&CommandState::of(&config_path), "a__x").unwrap();
         assert_eq!(held_names(&state), ["a__x__2026-01-01", "p"]);
     }
 
@@ -2130,7 +2166,7 @@ exports:
         assert_eq!(crate::config::canonical_source_key(&respelled), source);
         put_child(&state, "a", &source, true);
         put_child(&state, "a__2026-01-01", &respelled, false);
-        reset_state(&config_path, "a").unwrap();
+        reset_state(&CommandState::of(&config_path), "a").unwrap();
         assert_eq!(cursor_rows(&dir), Vec::<(String, String)>::new());
     }
 
@@ -2147,7 +2183,7 @@ exports:
             ["a", "a__2026-01-01"],
             "the partitions this source holds"
         );
-        reset_state(&config_path, "a").unwrap();
+        reset_state(&CommandState::of(&config_path), "a").unwrap();
         assert_eq!(
             cursor_rows(&dir),
             [("a__2026-02-01".to_string(), other.to_string())]
@@ -2221,14 +2257,16 @@ exports:
                 "ab__2026-01-01"
             ]
         );
-        assert!(show_progression(&config_path, Some("a__2026-01-02")).is_ok());
+        assert!(show_progression(&CommandState::of(&config_path), Some("a__2026-01-02")).is_ok());
     }
 
     #[test]
     fn an_export_scoped_command_refuses_a_name_that_is_no_declared_export_or_held_child() {
         let (_dir, config_path, _state) = partition_setup(&["a__2026-01-01", "p"]);
         let config = Config::load(&config_path).unwrap();
-        let open = |name: &str| open_for_export(&config, &config_path, Some(name)).map(|_| ());
+        let open = |name: &str| {
+            open_for_export(&config, &CommandState::of(&config_path), Some(name)).map(|_| ())
+        };
         for name in ["a__typo", "a__archive", "ghost", "p__2026-01-01"] {
             let err = open(name).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_CLI_EXPORT_UNKNOWN", 1);
@@ -2251,11 +2289,11 @@ exports:
             open(name).unwrap_or_else(|e| panic!("{name}: {e:#}"));
         }
         for refused in [
-            show_files(&config_path, Some("a__typo"), 10, false),
-            show_metrics(&config_path, Some("a__typo"), 10, false),
-            show_chunk_checkpoint(&config_path, "a__typo", false),
-            show_journal(&config_path, "a__typo", 10, None),
-            show_progression(&config_path, Some("a__typo")),
+            show_files(&CommandState::of(&config_path), Some("a__typo"), 10, false),
+            show_metrics(&CommandState::of(&config_path), Some("a__typo"), 10, false),
+            show_chunk_checkpoint(&CommandState::of(&config_path), "a__typo", false),
+            show_journal(&CommandState::of(&config_path), "a__typo", 10, None),
+            show_progression(&CommandState::of(&config_path), Some("a__typo")),
         ] {
             crate::error::assert_coded(&refused.unwrap_err(), "RIVET_CLI_EXPORT_UNKNOWN", 1);
         }
@@ -2287,7 +2325,7 @@ exports:
                 .record_committed_chunked(name, "", 3, "r")
                 .unwrap();
         }
-        reset_state(&config_path, "a").unwrap();
+        reset_state(&CommandState::of(&config_path), "a").unwrap();
         let kept: Vec<String> = state
             .progression()
             .list_progression("")
@@ -2302,8 +2340,13 @@ exports:
     fn accept_of_a_partitioned_export_or_its_child_is_refused_by_code() {
         let (_dir, config_path, state) = partition_setup(&["a__2026-01-01"]);
         for name in ["a", "a__2026-01-01"] {
-            let err =
-                accept_state(crate::pipeline::TEST_ASSEMBLY, &config_path, name, None).unwrap_err();
+            let err = accept_state(
+                crate::pipeline::TEST_ASSEMBLY,
+                &CommandState::of(&config_path),
+                name,
+                None,
+            )
+            .unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_STATE_ACCEPT_PARTITIONED"),
@@ -2347,7 +2390,14 @@ exports:
                 };
                 state.cursors().update_with_column(&key, "7").unwrap();
             }
-            let accept = || accept_state(crate::pipeline::TEST_ASSEMBLY, &config_path, asked, None);
+            let accept = || {
+                accept_state(
+                    crate::pipeline::TEST_ASSEMBLY,
+                    &CommandState::of(&config_path),
+                    asked,
+                    None,
+                )
+            };
             let run = state
                 .leases()
                 .try_load_lease(&chunked::run_lease_key(NULL, LOOPBACK))
@@ -2407,7 +2457,7 @@ exports:
         let accept = || {
             accept_state(
                 crate::pipeline::TEST_ASSEMBLY,
-                &config_path,
+                &CommandState::of(&config_path),
                 "changes",
                 Some(&by),
             )
@@ -2517,13 +2567,18 @@ exports:
             assert_eq!(acceptances(&state), [], "{want}");
         };
         stopped(
-            accept_state(crate::pipeline::TEST_ASSEMBLY, &config_path, "orders", None),
+            accept_state(
+                crate::pipeline::TEST_ASSEMBLY,
+                &CommandState::of(&config_path),
+                "orders",
+                None,
+            ),
             "'${cursor}' in the config is unresolved",
         );
         stopped(
             accept_state(
                 crate::pipeline::TEST_ASSEMBLY,
-                &config_path,
+                &CommandState::of(&config_path),
                 "ghost",
                 Some(&by("id")),
             ),
@@ -2531,7 +2586,7 @@ exports:
         );
         accept_state(
             crate::pipeline::TEST_ASSEMBLY,
-            &config_path,
+            &CommandState::of(&config_path),
             "changes",
             Some(&by("id")),
         )
@@ -2548,7 +2603,7 @@ exports:
         stopped(
             accept_state(
                 crate::pipeline::TEST_ASSEMBLY,
-                &config_path,
+                &CommandState::of(&config_path),
                 "orders",
                 Some(&by("updated_at")),
             ),
@@ -2558,7 +2613,7 @@ exports:
         stopped(
             accept_state(
                 crate::pipeline::TEST_ASSEMBLY,
-                &config_path,
+                &CommandState::of(&config_path),
                 "orders",
                 Some(&by("id")),
             ),
@@ -2575,7 +2630,7 @@ exports:
         for _cycle in 1..=2 {
             let refused = accept_state(
                 crate::pipeline::TEST_ASSEMBLY,
-                &config_path,
+                &CommandState::of(&config_path),
                 "orders",
                 Some(&by("id")),
             );
@@ -2590,7 +2645,7 @@ exports:
 
         accept_state(
             crate::pipeline::TEST_ASSEMBLY,
-            &config_path,
+            &CommandState::of(&config_path),
             "orders",
             Some(&by("id")),
         )
@@ -2609,7 +2664,7 @@ exports:
         );
         let again = accept_state(
             crate::pipeline::TEST_ASSEMBLY,
-            &config_path,
+            &CommandState::of(&config_path),
             "orders",
             Some(&by("id")),
         )
@@ -2625,7 +2680,7 @@ exports:
         );
         let literal = std::fs::read_to_string(&config_path).unwrap();
         std::fs::write(&config_path, literal.replace("${cursor}", "id")).unwrap();
-        assert!(show_journal(&config_path, "orders", 5, None).is_ok());
+        assert!(show_journal(&CommandState::of(&config_path), "orders", 5, None).is_ok());
     }
 
     /// Where the login picks the schema, `state accept` asks the source which one it is keeping the progress for, and changes nothing when it gets no answer.
@@ -2641,7 +2696,7 @@ exports:
         let by_id = [("cursor".to_string(), "id".to_string())].into();
         let refused = accept_state(
             crate::pipeline::TEST_ASSEMBLY,
-            &config_path,
+            &CommandState::of(&config_path),
             "orders",
             Some(&by_id),
         );
@@ -2654,13 +2709,13 @@ exports:
     fn reset_chunk_checkpoint_on_empty_db_returns_ok() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        assert!(reset_chunk_checkpoint(&config_path, "orders").is_ok());
+        assert!(reset_chunk_checkpoint(&CommandState::of(&config_path), "orders").is_ok());
     }
 
     #[test]
     fn reset_chunk_checkpoint_unknown_export_bails_with_hint() {
         let (_dir, config_path) = setup_dir();
-        let err = reset_chunk_checkpoint(&config_path, "ghost").unwrap_err();
+        let err = reset_chunk_checkpoint(&CommandState::of(&config_path), "ghost").unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("export 'ghost' not found"),
@@ -2683,14 +2738,14 @@ exports:
             .to_string();
 
         for res in [
-            show_state(&missing, false),
-            show_files(&missing, None, 10, false),
-            show_metrics(&missing, None, 10, false),
-            show_progression(&missing, None),
-            show_journal(&missing, "orders", 5, None),
-            show_chunk_checkpoint(&missing, "orders", false),
-            reset_state(&missing, "orders"),
-            reset_chunk_checkpoint(&missing, "orders"),
+            show_state(&CommandState::of(&missing), false),
+            show_files(&CommandState::of(&missing), None, 10, false),
+            show_metrics(&CommandState::of(&missing), None, 10, false),
+            show_progression(&CommandState::of(&missing), None),
+            show_journal(&CommandState::of(&missing), "orders", 5, None),
+            show_chunk_checkpoint(&CommandState::of(&missing), "orders", false),
+            reset_state(&CommandState::of(&missing), "orders"),
+            reset_chunk_checkpoint(&CommandState::of(&missing), "orders"),
         ] {
             let err = res.expect_err("nonexistent config must error, not exit Ok");
             assert!(
@@ -2710,7 +2765,7 @@ exports:
         let (dir, config_path) = setup_dir();
         write_two_export_config(&config_path);
         let _ = open_state(&dir);
-        assert!(reset_chunk_checkpoints_stuck(&config_path).is_ok());
+        assert!(reset_chunk_checkpoints_stuck(&CommandState::of(&config_path)).is_ok());
     }
 
     #[test]
@@ -2728,7 +2783,7 @@ exports:
             .unwrap();
         drop(state);
 
-        reset_chunk_checkpoints_stuck(&config_path).unwrap();
+        reset_chunk_checkpoints_stuck(&CommandState::of(&config_path)).unwrap();
 
         let state = StateStore::open(&config_path).unwrap();
         assert!(
@@ -2766,7 +2821,7 @@ exports:
             .unwrap();
         drop(state);
 
-        reset_chunk_checkpoints_stuck(&config_path).unwrap();
+        reset_chunk_checkpoints_stuck(&CommandState::of(&config_path)).unwrap();
 
         let state = StateStore::open(&config_path).unwrap();
         assert!(
@@ -2839,9 +2894,9 @@ exports:
 
         for cycle in 0..2 {
             for refused in [
-                reset_state(&config_path, "transactions"),
-                reset_chunk_checkpoint(&config_path, "transactions"),
-                finish_run(&config_path, "r_tx").map(|_| ()),
+                reset_state(&CommandState::of(&config_path), "transactions"),
+                reset_chunk_checkpoint(&CommandState::of(&config_path), "transactions"),
+                finish_run(&CommandState::of(&config_path), "r_tx").map(|_| ()),
             ] {
                 let err = refused.expect_err("a reset against a live run");
                 assert_eq!(
@@ -2850,7 +2905,7 @@ exports:
                     "cycle {cycle}: {err:#}"
                 );
             }
-            reset_chunk_checkpoints_stuck(&config_path).unwrap();
+            reset_chunk_checkpoints_stuck(&CommandState::of(&config_path)).unwrap();
             assert!(
                 run.chunk_runs()
                     .find_in_progress_chunk_run("transactions")
@@ -2872,17 +2927,17 @@ exports:
         drop(held);
         use crate::state::FinishOutcome;
         assert_eq!(
-            finish_run(&config_path, "r_tx").unwrap(),
+            finish_run(&CommandState::of(&config_path), "r_tx").unwrap(),
             FinishOutcome::Stamped
         );
         let taken = crate::pipeline::chunked::try_run_lease(&run, "transactions", &source);
         assert_eq!(
-            finish_run(&config_path, "r_tx").unwrap(),
+            finish_run(&CommandState::of(&config_path), "r_tx").unwrap(),
             FinishOutcome::AlreadyTerminal("interrupted".into()),
             "a closed run is told as closed while another one holds the lease"
         );
         drop(taken);
-        reset_chunk_checkpoints_stuck(&config_path).unwrap();
+        reset_chunk_checkpoints_stuck(&CommandState::of(&config_path)).unwrap();
         assert!(!committed(), "the boundary goes with the checkpoint");
         assert!(
             run.chunk_runs()
@@ -2892,7 +2947,7 @@ exports:
             "a chunk run nobody holds is stuck, and is cleared"
         );
         for cycle in 0..2 {
-            reset_state(&config_path, "transactions").unwrap();
+            reset_state(&CommandState::of(&config_path), "transactions").unwrap();
             let own = run.cursors().get("transactions", &source).unwrap();
             assert_eq!(own.last_cursor_value, None, "cycle {cycle}: its own cursor");
             let other = run
@@ -2908,7 +2963,7 @@ exports:
         run.chunk_runs()
             .create_chunk_run("r_tx2", "transactions", "plan", 3)
             .unwrap();
-        reset_chunk_checkpoint(&config_path, "transactions").unwrap();
+        reset_chunk_checkpoint(&CommandState::of(&config_path), "transactions").unwrap();
         assert!(
             run.chunk_runs()
                 .find_in_progress_chunk_run("transactions")
@@ -2963,7 +3018,7 @@ exports:
         open_run(&state, "r_other", OTHER_SOURCE);
         drop(state);
 
-        reset_chunk_checkpoint(&config_path, "orders").unwrap();
+        reset_chunk_checkpoint(&CommandState::of(&config_path), "orders").unwrap();
 
         assert_eq!(chunk_rows(&dir, RUNS), ["r_other"]);
         assert_eq!(chunk_rows(&dir, TASKS), ["r_other"]);
@@ -2989,7 +3044,7 @@ exports:
         open_run(&state, "r_other", OTHER_SOURCE);
         drop(state);
 
-        reset_chunk_checkpoints_stuck(&config_path).unwrap();
+        reset_chunk_checkpoints_stuck(&CommandState::of(&config_path)).unwrap();
 
         assert_eq!(chunk_rows(&dir, RUNS), ["r_other"]);
         assert_eq!(chunk_rows(&dir, TASKS), ["r_other"]);
@@ -3004,8 +3059,8 @@ exports:
         write_reset_config(&config_path, "url_env: RIVET_RESET_CHUNKS_UNSET_URL");
 
         for refused in [
-            reset_chunk_checkpoint(&config_path, "orders"),
-            reset_chunk_checkpoints_stuck(&config_path),
+            reset_chunk_checkpoint(&CommandState::of(&config_path), "orders"),
+            reset_chunk_checkpoints_stuck(&CommandState::of(&config_path)),
         ] {
             let err = refused.expect_err("an unresolved source");
             assert_eq!(
@@ -3031,13 +3086,13 @@ exports:
             .unwrap();
         open_run(&state, "r_other", OTHER_SOURCE);
         drop(state);
-        reset_chunk_checkpoint(&config_path, "orders").unwrap();
+        reset_chunk_checkpoint(&CommandState::of(&config_path), "orders").unwrap();
         assert_eq!(chunk_rows(&dir, RUNS), ["r_other"]);
 
         let state = open_state(&dir);
         open_run(&state, "r_respelled", RESPELLED_OWN);
         drop(state);
-        reset_chunk_checkpoints_stuck(&config_path).unwrap();
+        reset_chunk_checkpoints_stuck(&CommandState::of(&config_path)).unwrap();
         assert_eq!(chunk_rows(&dir, RUNS), ["r_other"]);
         assert_eq!(
             chunk_rows(&dir, ANCHORS),
@@ -3047,7 +3102,7 @@ exports:
         let state = open_state(&dir);
         open_run(&state, "r_respelled2", RESPELLED_OWN);
         drop(state);
-        reset_chunk_checkpoint(&config_path, "orders").unwrap();
+        reset_chunk_checkpoint(&CommandState::of(&config_path), "orders").unwrap();
         assert_eq!(chunk_rows(&dir, RUNS), ["r_other"]);
         assert_eq!(
             chunk_rows(&dir, ANCHORS),
@@ -3066,7 +3121,7 @@ exports:
         open_run(&state, "r_own", &own);
         open_run(&state, "r_respelled3", RESPELLED_OWN);
         drop(state);
-        reset_chunk_checkpoint(&config_path, "orders").unwrap();
+        reset_chunk_checkpoint(&CommandState::of(&config_path), "orders").unwrap();
         assert_eq!(chunk_rows(&dir, RUNS), ["r_other"]);
         assert_eq!(
             chunk_rows(&dir, ANCHORS),
@@ -3078,7 +3133,7 @@ exports:
     fn show_progression_empty_returns_ok() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        assert!(show_progression(&config_path, None).is_ok());
+        assert!(show_progression(&CommandState::of(&config_path), None).is_ok());
     }
 
     #[test]
@@ -3090,14 +3145,14 @@ exports:
             .record_committed_incremental("orders", "", "2025-06-01", "run_001")
             .unwrap();
         drop(state);
-        assert!(show_progression(&config_path, Some("orders")).is_ok());
+        assert!(show_progression(&CommandState::of(&config_path), Some("orders")).is_ok());
     }
 
     #[test]
     fn show_chunk_checkpoint_no_data_returns_ok() {
         let (dir, config_path) = setup_dir();
         let _ = open_state(&dir);
-        assert!(show_chunk_checkpoint(&config_path, "orders", false).is_ok());
+        assert!(show_chunk_checkpoint(&CommandState::of(&config_path), "orders", false).is_ok());
     }
 
     /// A CDC baseline leg (`<stream>__snapshot_<table>`) resolves to its declared parent stream.
@@ -3138,8 +3193,8 @@ exports:
             .unwrap();
         drop(state);
 
-        reset_chunk_checkpoint(&config_path, "orders#3").unwrap();
-        reset_chunk_checkpoints_stuck(&config_path).unwrap();
+        reset_chunk_checkpoint(&CommandState::of(&config_path), "orders#3").unwrap();
+        reset_chunk_checkpoints_stuck(&CommandState::of(&config_path)).unwrap();
 
         let state = StateStore::open(&config_path).unwrap();
         assert!(
@@ -3174,7 +3229,13 @@ exports:
             .journals()
             .store_journal(&RunJournal::new("orders_r1", "orders"))
             .unwrap();
-        let err = show_journal(&config_path, "transactions", 5, Some("orders_r1")).unwrap_err();
+        let err = show_journal(
+            &CommandState::of(&config_path),
+            "transactions",
+            5,
+            Some("orders_r1"),
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CLI_RUN_ID_EXPORT_MISMATCH", 1);
     }
 }

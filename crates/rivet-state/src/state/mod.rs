@@ -11,13 +11,14 @@ pub(crate) mod copy;
 mod cursor;
 mod file_log;
 mod journal_store;
+mod kept;
 mod keyset_range;
 mod lite;
 mod load_journal_store;
 mod load_lease;
 pub use crate::config::unit_name::split_giant;
 pub use cdc_snapshot_store::{BaselineRecord, joins_capture};
-pub use command::{CommandState, Lent};
+pub use command::{CommandState, Lent, StateOf};
 pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source};
 pub use cursor::{FoundTable, incarnation_of_tables, population_of};
 pub use load_lease::{LoadLease, NOTHING_DONE, file_token, lock_wait_s, set_lock_wait};
@@ -429,6 +430,12 @@ pub(super) struct Db {
     pub(super) state_ref: StateRef,
     /// Whether a [`Db::transaction`] is open on `conn`.
     pub(super) in_tx: std::cell::Cell<bool>,
+    /// Whether that transaction is rolled back whatever it does.
+    pub(super) rehearses: std::cell::Cell<bool>,
+    /// The statements of the open transaction that write.
+    pub(super) writes: std::cell::RefCell<Vec<String>>,
+    /// What the command was told before.
+    pub(super) kept: std::sync::Arc<kept::Kept>,
 }
 
 impl StateStore {
@@ -547,6 +554,9 @@ impl StateStore {
                         conn: StateConn::Sqlite(conn),
                         state_ref: StateRef::Sqlite(db_path.clone()),
                         in_tx: Default::default(),
+                        rehearses: Default::default(),
+                        writes: Default::default(),
+                        kept: Default::default(),
                     },
                 })
             }
@@ -575,6 +585,9 @@ impl StateStore {
                 conn: StateConn::Sqlite(conn),
                 state_ref: StateRef::Sqlite(db_path),
                 in_tx: Default::default(),
+                rehearses: Default::default(),
+                writes: Default::default(),
+                kept: Default::default(),
             },
         })
     }
@@ -596,6 +609,9 @@ impl StateStore {
                 conn: StateConn::Postgres(Box::new(session)),
                 state_ref: StateRef::Postgres(url.into()),
                 in_tx: Default::default(),
+                rehearses: Default::default(),
+                writes: Default::default(),
+                kept: Default::default(),
             },
         })
     }
@@ -621,6 +637,9 @@ impl StateStore {
                 conn: StateConn::Sqlite(conn),
                 state_ref: StateRef::Sqlite(std::path::PathBuf::from(":memory:")),
                 in_tx: Default::default(),
+                rehearses: Default::default(),
+                writes: Default::default(),
+                kept: Default::default(),
             },
         })
     }
@@ -743,6 +762,9 @@ impl StateStore {
                 conn: StateConn::Sqlite(conn),
                 state_ref: StateRef::Sqlite(db_path.to_path_buf()),
                 in_tx: Default::default(),
+                rehearses: Default::default(),
+                writes: Default::default(),
+                kept: Default::default(),
             },
         })
     }

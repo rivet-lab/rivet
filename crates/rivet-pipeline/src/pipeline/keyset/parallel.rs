@@ -16,7 +16,7 @@ use crate::pipeline::{RunSummary, chunked, commit, fan_in, frame, summary};
 use crate::plan::{IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::scalar::to_i64;
 use crate::source::Source;
-use crate::state::StateStore;
+use crate::state::{CommandState, StateStore};
 
 /// Sample the N key ranges for a FRESH parallel keyset run.
 fn sample_parallel_ranges(
@@ -77,7 +77,7 @@ fn fresh_range_source(
 
 /// Commit one finished range's parts and cursor to the checkpoint state, then project the running aggregate.
 fn commit_range_checkpoint(
-    sref: &crate::state::StateRef,
+    state: &CommandState,
     run_id: &str,
     plan: &ResolvedRunPlan,
     ridx: usize,
@@ -91,7 +91,7 @@ fn commit_range_checkpoint(
             format!("checkpoint commit: {e:#}"),
         )
     };
-    let st = crate::state::StateStore::open_at_ref(sref).map_err(state_err)?;
+    let st = state.store().map_err(state_err)?;
     let range_index = i64::try_from(ridx).map_err(|e| {
         state_err(anyhow::Error::surfaced(
             &crate::error::codes::INTERNAL_RUN_INVARIANT,
@@ -138,7 +138,7 @@ struct Pages<'a> {
 struct RangeWorker<'a> {
     pages: Pages<'a>,
     /// Where a finished range is recorded, and the run it belongs to.
-    checkpoint: Option<(&'a crate::state::StateRef, &'a str)>,
+    checkpoint: Option<(&'a CommandState, &'a str)>,
     fan: &'a fan_in::FanIn,
     first_key: &'a std::sync::Mutex<Option<String>>,
     max_keys: &'a std::sync::Mutex<Vec<Option<String>>>,
@@ -200,9 +200,9 @@ impl RangeWorker<'_> {
         if let Some(src) = held.filter(|_| seeded!("keyset-connection-per-range", false, true)) {
             self.idle.give(src);
         }
-        if let Some((state_ref, run_id)) = self.checkpoint {
+        if let Some((state, run_id)) = self.checkpoint {
             let max_key = max_key.as_deref();
-            commit_range_checkpoint(state_ref, run_id, plan, ridx, max_key, &range_parts)?;
+            commit_range_checkpoint(state, run_id, plan, ridx, max_key, &range_parts)?;
         }
         crate::test_hook::maybe_exit_at_index("keyset_parallel_range_committed", nth);
         record_range_max(self.max_keys, ridx, max_key)?;
@@ -380,6 +380,7 @@ fn read_ranges(
     let (key, key_plan) = (kp.cursor_identity(), key_plan_of(kp));
     let parallel = kp.parallel;
     let stored = kp.checkpoint.then_some(state).flatten();
+    let commits = stored.map(CommandState::beside);
 
     let fan = fan_in::FanIn::default();
     let range_max: Mutex<Vec<Option<String>>> = Mutex::new(max_keys);
@@ -411,7 +412,7 @@ fn read_ranges(
                     ext: &ext,
                     run_tag: &run_tag,
                 },
-                checkpoint: stored.map(|st| (st.state_ref(), run_id.as_str())),
+                checkpoint: commits.as_ref().map(|state| (state, run_id.as_str())),
                 fan: &fan,
                 first_key: &range_first,
                 max_keys: &range_max,
@@ -549,6 +550,7 @@ mod tests {
     use crate::error::Result;
     use crate::pipeline::keyset;
     use crate::pipeline::keyset::parallel::{commit_range_checkpoint, fan_out_collapsed};
+    use crate::state::CommandState;
 
     /// A range reads on an idle connection that still answers; one the server closed meanwhile is dropped and a new one is dialled.
     #[test]
@@ -677,7 +679,15 @@ mod tests {
             content_fingerprint: String::new(),
             content_md5: String::new(),
         };
-        commit_range_checkpoint(st.state_ref(), "r1", &plan, 0, Some("9"), &[part]).unwrap();
+        commit_range_checkpoint(
+            &CommandState::beside(&st),
+            "r1",
+            &plan,
+            0,
+            Some("9"),
+            &[part],
+        )
+        .unwrap();
         let ranges = st
             .keyset_ranges()
             .load_keyset_ranges(&plan.export_name, "r1", "id")

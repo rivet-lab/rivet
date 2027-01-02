@@ -4,7 +4,7 @@ use crate::config::{Config, DestinationType, ExportConfig};
 use crate::error::Result;
 use crate::source::cdc::Position;
 use crate::source::engine_interface::{Engines, KeptSlotPosition, SlotPosition};
-use crate::state::{RunScope, SlotStream, StateStore};
+use crate::state::{CommandState, RunScope, SlotStream, StateStore};
 
 /// The slot position of one stream in the state `S`.
 pub(super) struct StatePosition<S> {
@@ -112,7 +112,7 @@ pub(super) fn kept_by_a_stream(
     {
         return Ok(None);
     }
-    let own = StateStore::open_at_ref(state.state_ref())?;
+    let own = CommandState::beside(state).into_store()?;
     Ok(StatePosition::of(engines, config, export, own, false)
         .map(|at| KeptSlotPosition(std::sync::Arc::new(std::sync::Mutex::new(at)))))
 }

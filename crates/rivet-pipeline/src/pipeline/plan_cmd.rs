@@ -19,7 +19,7 @@ use crate::plan::{
     recommend::recommend_export,
     validate::{DiagnosticLevel, validate_plan},
 };
-use crate::state::StateStore;
+use crate::state::{CommandState, StateStore};
 
 use crate::pipeline::chunked::{chunk_plan_fingerprint, chunk_windows};
 use crate::pipeline::run_set::RunSet;
@@ -167,13 +167,14 @@ fn annotate(
 
 pub fn run_plan_command(
     assembly: crate::pipeline::Assembly,
-    config_path: &str,
+    command: &CommandState,
     export_name: Option<&str>,
     params: Option<&BTreeMap<String, String>>,
     format: PlanOutputFormat,
     annotate_waves: bool,
     date: Option<chrono::NaiveDate>,
 ) -> Result<()> {
+    let config_path = command.config_path();
     if refuse_annotate_scoped_to_export(annotate_waves, export_name.is_some()) {
         crate::rivet_bail!(
             crate::error::codes::CLI_OPTION_UNSUPPORTED,
@@ -188,10 +189,9 @@ pub fn run_plan_command(
     let exports = plannable_exports(&config, export_name)?;
 
     let engines = assembly.engines;
-    refuse_what_run_refuses(assembly, &config, config_path, export_name, params)?;
+    refuse_what_run_refuses(assembly, &config, command, export_name, params)?;
 
-    let state_path = config_dir.join(".rivet_state.db");
-    let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
+    let state = command.store()?;
 
     let mut built: Vec<(PlanArtifact, PrioritizationInputs, ExportRecommendation)> = Vec::new();
 
@@ -322,14 +322,14 @@ fn source_unreadable(export: &str, cause: anyhow::Error) -> anyhow::Error {
 fn refuse_what_run_refuses(
     assembly: crate::pipeline::Assembly,
     config: &Config,
-    config_path: &str,
+    command: &CommandState,
     export_name: Option<&str>,
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<()> {
     for (_, verdict) in planning::plan_run(
         assembly,
         config,
-        config_path,
+        command,
         export_name,
         params,
         planning::PlanFlags::default(),
@@ -1074,6 +1074,7 @@ fn parse_export_name(line: &str) -> Option<(usize, String)> {
 mod tests {
     use crate::pipeline::plan_cmd;
     use crate::pipeline::plan_cmd::per_export_output_path;
+    use crate::state::CommandState;
     use std::path::Path;
 
     use crate::pipeline::plan_cmd::{
@@ -1537,7 +1538,7 @@ mod tests {
     fn annotate_waves_refuses_to_be_scoped_to_one_export() {
         let err = plan_cmd::run_plan_command(
             crate::pipeline::TEST_ASSEMBLY,
-            "/nonexistent/rivet.yaml",
+            &CommandState::of("/nonexistent/rivet.yaml"),
             Some("just_me"),
             None,
             plan_cmd::PlanOutputFormat::Pretty,
@@ -2145,7 +2146,7 @@ mod tests {
             plan_cmd::refuse_what_run_refuses(
                 crate::pipeline::TEST_ASSEMBLY,
                 cfg,
-                "rivet.yaml",
+                &crate::state::CommandState::of("rivet.yaml"),
                 None,
                 None,
             )

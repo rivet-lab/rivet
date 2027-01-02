@@ -18,7 +18,7 @@ use crate::pipeline::sessions::RunSessions;
 use crate::plan::ResolvedRunPlan;
 use crate::plan::validate::Diagnostic;
 use crate::source::Source;
-use crate::state::StateStore;
+use crate::state::{CommandState, StateStore};
 
 use crate::pipeline::job::execute::unexpanded_partition_error;
 use crate::pipeline::job::open_columns_check::plan_open_columns;
@@ -411,7 +411,7 @@ fn rehearse_stream_prefixes(export: &ExportConfig) -> Result<()> {
 pub fn plan_run(
     assembly: crate::pipeline::Assembly,
     config: &Config,
-    config_path: &str,
+    command: &CommandState,
     export_name: Option<&str>,
     params: Option<&BTreeMap<String, String>>,
     flags: PlanFlags,
@@ -421,7 +421,7 @@ pub fn plan_run(
     plan_run_over(
         &sessions,
         config,
-        config_path,
+        command,
         export_name,
         params,
         flags,
@@ -433,12 +433,13 @@ pub fn plan_run(
 pub fn plan_run_over(
     sessions: &RunSessions,
     config: &Config,
-    config_path: &str,
+    command: &CommandState,
     export_name: Option<&str>,
     params: Option<&BTreeMap<String, String>>,
     flags: PlanFlags,
     whole_run: bool,
 ) -> Result<Vec<(String, Result<AdmittedExport>)>> {
+    let config_path = command.config_path();
     let assembly = sessions.assembly();
     let crate::pipeline::Assembly {
         engines,
@@ -448,10 +449,8 @@ pub fn plan_run_over(
     let exports = select_exports(engines, config, export_name, config_dir, params)?;
     let state = seeded!(
         "setup-green-over-dead-state-postgres",
-        StateStore::open_beside_if_present(config_dir)
-            .ok()
-            .flatten(),
-        StateStore::open_beside_if_present(config_dir)?
+        command.store_if_present().ok().flatten(),
+        command.store_if_present()?
     );
     let mut src = match sessions.open(&config.source) {
         Err(e) if config.source.columns_from_grants() => return Err(e),
@@ -467,7 +466,7 @@ pub fn plan_run_over(
                     src: &mut src,
                     cut_chunks: whole_run,
                 },
-                state.as_ref(),
+                state.as_deref(),
                 config,
                 export,
                 config_path,
@@ -497,11 +496,18 @@ pub fn plan_run_over(
             planned.push((export.name.clone(), Err(e)));
             continue;
         }
-        let admitted = AdmittedStream::of(stream, state.as_ref(), shared, Asker::Rehearsal)
-            .and_then(|admitted| admitted.rehearse(state.as_ref()))
+        let admitted = AdmittedStream::of(stream, state.as_deref(), shared, Asker::Rehearsal)
+            .and_then(|admitted| admitted.rehearse(state.as_deref()))
             .and_then(|legs| {
-                refuse_recorded_unit(assembly, state.as_ref(), config, export, config_dir, params)
-                    .map(|()| legs)
+                refuse_recorded_unit(
+                    assembly,
+                    state.as_deref(),
+                    config,
+                    export,
+                    config_dir,
+                    params,
+                )
+                .map(|()| legs)
             });
         let admitted = admitted.and_then(|legs| {
             if let Ok(s) = src.as_deref_mut() {
@@ -519,7 +525,7 @@ pub fn plan_run_over(
                             src: &mut src,
                             cut_chunks: whole_run,
                         },
-                        state.as_ref(),
+                        state.as_deref(),
                         config,
                         &leg,
                         config_path,
@@ -631,6 +637,7 @@ mod tests {
     use crate::pipeline::planning::plan_run_over;
     use crate::pipeline::planning::test_support::*;
     use crate::pipeline::sessions::RunSessions;
+    use crate::state::CommandState;
 
     /// A run's validate, reconcile, resume and strict switches each reach the plan flags, one at a time.
     #[test]
@@ -1127,7 +1134,7 @@ mod tests {
         let mut planned = plan_run(
             crate::pipeline::TEST_ASSEMBLY,
             config,
-            dir.join("rivet.yaml").to_str().unwrap(),
+            &CommandState::of(dir.join("rivet.yaml").to_str().unwrap()),
             None,
             None,
             PlanFlags::default(),
@@ -1150,7 +1157,15 @@ mod tests {
         let kept = crate::source::catalog::scripted::ScriptedSource::default();
         sessions.give(Box::new(kept.context("kept")));
         let (path, flags) = (path.to_str().unwrap(), PlanFlags::default());
-        let planned = plan_run_over(&sessions, &config, path, None, None, flags, false);
+        let planned = plan_run_over(
+            &sessions,
+            &config,
+            &CommandState::of(path),
+            None,
+            None,
+            flags,
+            false,
+        );
         assert!(planned.is_ok(), "no connection of its own is opened");
         let told = sessions.take().and_then(|mut src| src.server_context());
         assert_eq!(told.as_deref(), Some("kept"));
@@ -1166,7 +1181,16 @@ mod tests {
             config.source.columns_from = policy;
             let assembly = crate::pipeline::TEST_ASSEMBLY;
             let (path, flags) = (path.to_str().unwrap(), PlanFlags::default());
-            plan_run(assembly, &config, path, None, None, flags, false).map(|all| all.len())
+            plan_run(
+                assembly,
+                &config,
+                &CommandState::of(path),
+                None,
+                None,
+                flags,
+                false,
+            )
+            .map(|all| all.len())
         };
         assert_eq!(planned(None).unwrap(), 1);
         assert!(planned(Some(crate::config::ColumnsFrom::Grants)).is_err());

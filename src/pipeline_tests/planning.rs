@@ -39,7 +39,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let err = plan_run(
         crate::targets::ASSEMBLY,
         &grants,
-        "rivet.yaml",
+        &crate::state::CommandState::of("rivet.yaml"),
         None,
         None,
         PlanFlags::default(),
@@ -52,7 +52,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let planned = plan_run(
         crate::targets::ASSEMBLY,
         &plain,
-        "rivet.yaml",
+        &crate::state::CommandState::of("rivet.yaml"),
         None,
         None,
         PlanFlags::default(),
@@ -67,7 +67,7 @@ fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
     let mut planned = plan_run(
         crate::targets::ASSEMBLY,
         &over,
-        "rivet.yaml",
+        &crate::state::CommandState::of("rivet.yaml"),
         None,
         None,
         PlanFlags::default(),
@@ -191,7 +191,7 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
         plan_run(
             crate::targets::ASSEMBLY,
             config,
-            "rivet.yaml",
+            &crate::state::CommandState::of("rivet.yaml"),
             None,
             None,
             PlanFlags::default(),

@@ -491,6 +491,9 @@ mod tests {
             )),
             state_ref: crate::state::StateRef::Postgres(url.into()),
             in_tx: Cell::default(),
+            rehearses: Default::default(),
+            writes: Default::default(),
+            kept: Default::default(),
         }
     }
 

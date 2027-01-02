@@ -1,6 +1,7 @@
 //! **Layer: Coordinator** (config → destination → verification → render)
 
 use crate::error::codes;
+use crate::state::CommandState;
 use anyhow::OrCode as _;
 use std::path::Path;
 
@@ -167,11 +168,12 @@ fn validation_outcome(all_results: &[ExportVerdict], hard_failures: usize) -> Re
 /// Driver for `rivet validate <export>` (or every export when `export_name` is `None`).
 pub fn run_validate_command(
     assembly: crate::pipeline::Assembly,
-    config_path: &str,
+    command: &CommandState,
     export_name: Option<&str>,
     format: ValidateOutputFormat,
     target: ValidateTarget,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let engines = assembly.engines;
     let config = Config::load_with_params(config_path, None)?;
 
@@ -228,7 +230,7 @@ pub fn run_validate_command(
         );
     }
 
-    settle_recorded_deliveries(config_path, &config.source, &mut all_results)?;
+    settle_recorded_deliveries(command, &config.source, &mut all_results)?;
 
     match format {
         ValidateOutputFormat::Pretty => rivet_core::facade::console::report(|to| {
@@ -371,7 +373,7 @@ fn state_may_settle(v: &ManifestVerification) -> bool {
 
 /// Turn each bare absent-manifest verdict of a batch export into a lost delivery when the state records a successful run of the export at that destination, and into an unfinished one when the newest run it records there did not end; a passing manifest without `_SUCCESS` is unfinished too when a `--split` unit of the export did not end. A CDC baseline is graded as the leg it runs as, and only for an unfinished run: its consumer may remove a delivered one.
 fn settle_recorded_deliveries(
-    config_path: &str,
+    command: &CommandState,
     source: &crate::config::SourceConfig,
     results: &mut [ExportVerdict],
 ) -> Result<()> {
@@ -381,7 +383,7 @@ fn settle_recorded_deliveries(
     {
         return Ok(());
     }
-    let Some(state) = crate::state::StateStore::open_if_present(config_path)? else {
+    let Some(state) = command.store_if_present()? else {
         return Ok(());
     };
     let source = source.state_key();
@@ -935,6 +937,7 @@ mod tests {
         verdict_fails_exit, verify_export,
     };
     use crate::pipeline::validate_manifest::{ManifestVerification, ValidateDepth};
+    use crate::state::CommandState;
     use chrono::NaiveDate;
     use std::path::Path;
 
@@ -1221,7 +1224,7 @@ mod tests {
         let report = dir.path().join("report.json");
         let err = run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
             ValidateTarget::default(),
@@ -1260,7 +1263,7 @@ mod tests {
         let run = |depth| {
             run_validate_command(
                 crate::pipeline::TEST_ASSEMBLY,
-                cfg.to_str().unwrap(),
+                &CommandState::of(cfg.to_str().unwrap()),
                 Some("orders"),
                 ValidateOutputFormat::Pretty,
                 ValidateTarget {
@@ -1288,7 +1291,7 @@ mod tests {
         let report = dir.path().join("report.json");
         run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
             ValidateTarget::default(),
@@ -1318,7 +1321,7 @@ mod tests {
         let report = dir.path().join("report.json");
         run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
             ValidateTarget::default(),
@@ -1348,7 +1351,7 @@ mod tests {
         let report = dir.path().join("report.json");
         run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             None,
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
             ValidateTarget {
@@ -1397,7 +1400,7 @@ mod tests {
         let report = dir.path().join("report.json");
         run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             None,
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
             ValidateTarget {
@@ -1456,7 +1459,7 @@ mod tests {
 
         let err = run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(None),
             ValidateTarget::default(),
@@ -1478,7 +1481,7 @@ mod tests {
 
         run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(None),
             ValidateTarget {
@@ -1502,7 +1505,7 @@ mod tests {
         let report = dir.path().join("report.json");
         let err = run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
             ValidateTarget {
@@ -1541,7 +1544,7 @@ mod tests {
 
         let err = run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("events"),
             ValidateOutputFormat::Json(None),
             ValidateTarget::default(),
@@ -1564,7 +1567,7 @@ mod tests {
         stage_dataset(&partition, &success_manifest(Vec::new()).unwrap()).unwrap();
         run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("events"),
             ValidateOutputFormat::Json(None),
             ValidateTarget {
@@ -1585,7 +1588,7 @@ mod tests {
 
         run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(None),
             ValidateTarget::default(),
@@ -1626,7 +1629,7 @@ mod tests {
         let report = dir.path().join("report.json");
         run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
             ValidateTarget {
@@ -1653,7 +1656,7 @@ mod tests {
 
         let err = run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(None),
             ValidateTarget {
@@ -1688,7 +1691,7 @@ mod tests {
         let report = dir.path().join("report.json");
         let _ = run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
             ValidateTarget {
@@ -1719,7 +1722,7 @@ mod tests {
         let report = dir.path().join("report.json");
         run_validate_command(
             crate::pipeline::TEST_ASSEMBLY,
-            cfg.to_str().unwrap(),
+            &CommandState::of(cfg.to_str().unwrap()),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
             ValidateTarget::default(),
@@ -1822,7 +1825,7 @@ mod tests {
             let report = dir.path().join("report.json");
             let err = run_validate_command(
                 crate::pipeline::TEST_ASSEMBLY,
-                cfg.to_str().unwrap(),
+                &CommandState::of(cfg.to_str().unwrap()),
                 Some("orders"),
                 ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
                 ValidateTarget {
@@ -1916,7 +1919,7 @@ mod tests {
             let validate = |depth| {
                 run_validate_command(
                     crate::pipeline::TEST_ASSEMBLY,
-                    cfg.to_str().unwrap(),
+                    &CommandState::of(cfg.to_str().unwrap()),
                     Some("orders"),
                     ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
                     ValidateTarget {
@@ -1968,7 +1971,12 @@ mod tests {
         let cfg = write_cfg(dir.path(), &dir.path().join("out"));
         record_run(&cfg, "orders", "r1", "file:///data/out", "success");
         let mut results = vec![bare_verdict("orders", "file:///data/out", true)];
-        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
+        settle_recorded_deliveries(
+            &CommandState::of(cfg.to_str().unwrap()),
+            &source_of(&cfg),
+            &mut results,
+        )
+        .unwrap();
         let v = &results[0].verification;
         assert!(v.has_failures() && !v.legacy_run && verdict_fails_exit(v));
     }
@@ -1983,7 +1991,12 @@ mod tests {
         record_run(&cfg, "users", "r2", "file:///data/out", "success");
         record_run(&cfg, "orders", "r3", "file:///data/elsewhere", "success");
         let mut results = vec![bare_verdict("orders", "file:///data/out", true)];
-        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
+        settle_recorded_deliveries(
+            &CommandState::of(cfg.to_str().unwrap()),
+            &source_of(&cfg),
+            &mut results,
+        )
+        .unwrap();
         let v = &results[0].verification;
         assert!(v.is_bare_legacy() && !verdict_fails_exit(v));
     }
@@ -2007,8 +2020,12 @@ mod tests {
             let uri = format!("file://{}", out.display());
             record_run(&cfg, "orders", "r1", &uri, status);
             let mut results = vec![bare_verdict("orders", &uri, true)];
-            settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results)
-                .unwrap();
+            settle_recorded_deliveries(
+                &CommandState::of(cfg.to_str().unwrap()),
+                &source_of(&cfg),
+                &mut results,
+            )
+            .unwrap();
             let v = &results[0].verification;
             assert_eq!(verdict_fails_exit(v), refused, "{status} {part}");
             assert_eq!(v.is_bare_legacy(), !refused, "{status} {part}");
@@ -2042,8 +2059,12 @@ mod tests {
                 verification,
                 ..bare_verdict("orders", "file:///data/out", true)
             }];
-            settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results)
-                .unwrap();
+            settle_recorded_deliveries(
+                &CommandState::of(cfg.to_str().unwrap()),
+                &source_of(&cfg),
+                &mut results,
+            )
+            .unwrap();
             let v = &results[0].verification;
             assert_eq!(verdict_fails_exit(v), !ended, "_SUCCESS there: {ended}");
         }
@@ -2057,7 +2078,12 @@ mod tests {
         let leg = crate::manifest::snapshot_leg_name("orders", "t");
         record_run(&cfg, &leg, "b1", "file:///data/out", "success");
         let mut results = vec![bare_verdict(&leg, "file:///data/out", true)];
-        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
+        settle_recorded_deliveries(
+            &CommandState::of(cfg.to_str().unwrap()),
+            &source_of(&cfg),
+            &mut results,
+        )
+        .unwrap();
         assert!(results[0].verification.is_bare_legacy());
     }
 
@@ -2080,7 +2106,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = write_cfg(dir.path(), &dir.path().join("out"));
         let mut results = vec![bare_verdict("orders", "file:///data/out", true)];
-        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut results).unwrap();
+        settle_recorded_deliveries(
+            &CommandState::of(cfg.to_str().unwrap()),
+            &source_of(&cfg),
+            &mut results,
+        )
+        .unwrap();
         assert!(results[0].verification.is_bare_legacy());
         assert!(!dir.path().join(".rivet_state.db").exists());
     }
@@ -2107,10 +2138,19 @@ mod tests {
                 ..bare_verdict("orders", "file:///data/out", true)
             },
         ];
-        settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut skipped).unwrap();
+        settle_recorded_deliveries(
+            &CommandState::of(cfg.to_str().unwrap()),
+            &source_of(&cfg),
+            &mut skipped,
+        )
+        .unwrap();
         let mut read = vec![bare_verdict("orders", "file:///data/out", true)];
-        let err = settle_recorded_deliveries(cfg.to_str().unwrap(), &source_of(&cfg), &mut read)
-            .unwrap_err();
+        let err = settle_recorded_deliveries(
+            &CommandState::of(cfg.to_str().unwrap()),
+            &source_of(&cfg),
+            &mut read,
+        )
+        .unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_FILE_CORRUPT"),

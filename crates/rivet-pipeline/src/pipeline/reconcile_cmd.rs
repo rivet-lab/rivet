@@ -12,7 +12,7 @@ use crate::plan::{
     ExtractionStrategy, PartitionKind, PartitionResult, ReconcileReport, ReconcileSummary,
     ResolvedRunPlan,
 };
-use crate::state::{ChunkTaskInfo, StateStore};
+use crate::state::{ChunkTaskInfo, CommandState, StateStore};
 
 use crate::plan::partition::build_chunk_query_sql;
 use crate::sql::{Statement, chunk_count_sql};
@@ -27,11 +27,12 @@ pub enum ReconcileOutputFormat {
 
 pub fn run_reconcile_command(
     engines: crate::source::engine_interface::Engines,
-    config_path: &str,
+    command: &CommandState,
     export_name: &str,
     params: Option<&BTreeMap<String, String>>,
     format: ReconcileOutputFormat,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let config = Config::load_with_params(config_path, params)?;
     let config_dir = Path::new(config_path)
         .parent()
@@ -42,8 +43,7 @@ pub fn run_reconcile_command(
     let plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
     let plan = incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
 
-    let state_path = config_dir.join(".rivet_state.db");
-    let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
+    let state = command.store()?;
 
     let report = match &plan.strategy {
         ExtractionStrategy::Chunked(_) => {
@@ -370,7 +370,7 @@ mod tests {
     };
     use crate::plan::test_support::test_plan;
     use crate::plan::{ReconcileReport, ReconcileSummary, ResolvedRunPlan};
-    use crate::state::StateStore;
+    use crate::state::{CommandState, StateStore};
 
     /// The command refuses an export the config does not name, before any source or state is opened.
     #[test]
@@ -388,7 +388,7 @@ mod tests {
         .unwrap();
         let err = run_reconcile_command(
             crate::pipeline::TEST_ENGINES,
-            path.to_str().unwrap(),
+            &CommandState::of(path.to_str().unwrap()),
             "absent",
             None,
             ReconcileOutputFormat::Pretty,

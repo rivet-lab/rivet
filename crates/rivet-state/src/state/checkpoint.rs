@@ -85,7 +85,8 @@ impl ChunkRuns<'_> {
             ),
             None => "source IS NULL AND ?2 = ''",
         };
-        self.store.db.query_opt(
+        let mut found = self.store.db.query_kept(
+            &["chunk_run"],
             &format!(
                 "SELECT run_id, plan_hash FROM chunk_run \
                  WHERE export_name = ?1 AND status = 'in_progress' AND {by} \
@@ -93,7 +94,8 @@ impl ChunkRuns<'_> {
             ),
             &[export_name.into(), source.unwrap_or_default().into()],
             |r| (r.text(0), r.text(1)),
-        )
+        )?;
+        Ok(found.pop())
     }
 
     /// The in-progress chunk run of `export_name` under `source`.

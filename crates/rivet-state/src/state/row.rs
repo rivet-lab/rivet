@@ -319,6 +319,18 @@ impl Db {
         params: &[StateParam],
         map: impl Fn(&StateRow<'_>) -> T,
     ) -> Result<Vec<T>> {
+        let rows = self.rows_of(sql, params, map);
+        self.wrote(sql);
+        rows
+    }
+
+    /// The rows `sql` returns.
+    fn rows_of<T>(
+        &self,
+        sql: &str,
+        params: &[StateParam],
+        map: impl Fn(&StateRow<'_>) -> T,
+    ) -> Result<Vec<T>> {
         note_sent(sql);
         match &self.conn {
             StateConn::Sqlite(c) => {
@@ -344,6 +356,44 @@ impl Db {
         }
     }
 
+    /// Whether the rows of `tables` are the ones the command was told: not in a transaction, whose reads decide what it writes, nor in a rehearsal that wrote them.
+    fn told_before(&self, tables: &[&str]) -> bool {
+        let wrote = |sql: &String| tables.iter().any(|table| sql.contains(table));
+        !self.in_tx.get() || (self.rehearses.get() && !self.writes.borrow().iter().any(wrote))
+    }
+
+    /// [`Self::query`] of `tables`, answered from what the command was told before.
+    pub(super) fn query_kept<T: Clone + Send + 'static>(
+        &self,
+        tables: &'static [&'static str],
+        sql: &str,
+        params: &[StateParam],
+        map: impl Fn(&StateRow<'_>) -> T,
+    ) -> Result<Vec<T>> {
+        if !self.told_before(tables) {
+            return self.query(sql, params, map);
+        }
+        match self.kept.rows(sql, params) {
+            Ok(rows) => Ok(rows),
+            Err(asked) => {
+                let rows = self.query(sql, params, map)?;
+                self.kept.keep(asked, tables, &rows);
+                Ok(rows)
+            }
+        }
+    }
+
+    /// Drop what `sql` may have changed from what the command was told; a transaction does so at its commit.
+    fn wrote(&self, sql: &str) {
+        if sql.trim_start().starts_with("SELECT") {
+            return;
+        }
+        match self.in_tx.get() {
+            true => self.writes.borrow_mut().push(sql.to_string()),
+            false => self.kept.written(sql),
+        }
+    }
+
     /// `query` for at-most-one row — the first row, or `None`.
     pub(super) fn query_opt<T>(
         &self,
@@ -356,6 +406,13 @@ impl Db {
 
     /// Run an INSERT/UPDATE/DELETE on the active backend; returns rows affected.
     pub(super) fn execute(&self, sql: &str, params: &[StateParam]) -> Result<usize> {
+        let changed = self.changed_by(sql, params);
+        self.wrote(sql);
+        changed
+    }
+
+    /// How many rows `sql` changes.
+    fn changed_by(&self, sql: &str, params: &[StateParam]) -> Result<usize> {
         note_sent(sql);
         match &self.conn {
             StateConn::Sqlite(c) => {
@@ -393,7 +450,11 @@ impl Db {
         self.in_tx.set(true);
         let open = OpenTx(self);
         let out = work()?;
-        self.batch("COMMIT")?;
+        let committed = self.batch("COMMIT");
+        for sql in self.writes.take() {
+            self.kept.written(&sql);
+        }
+        committed?;
         self.in_tx.set(false);
         drop(open);
         Ok(out)
@@ -434,6 +495,7 @@ impl Db {
         let _turn = self.write_turn();
         self.batch(self.begin_to_write())?;
         self.in_tx.set(true);
+        self.rehearses.set(true);
         let open = OpenTx(self);
         let out = work();
         drop(open);
@@ -462,6 +524,13 @@ impl Db {
 
     /// Run a parameterless statement on the active backend.
     pub(super) fn batch(&self, sql: &str) -> Result<()> {
+        let done = self.sent(sql);
+        self.wrote(sql);
+        done
+    }
+
+    /// Send `sql`, which has no parameters and no rows.
+    fn sent(&self, sql: &str) -> Result<()> {
         note_sent(sql);
         match &self.conn {
             StateConn::Sqlite(c) => c.execute_batch(sql).lite(),
@@ -483,6 +552,8 @@ impl Drop for OpenTx<'_> {
         if self.0.in_tx.get() {
             crate::error::best_effort("rolling a transaction back", self.0.batch("ROLLBACK"));
             self.0.in_tx.set(false);
+            self.0.rehearses.set(false);
+            self.0.writes.take();
         }
     }
 }

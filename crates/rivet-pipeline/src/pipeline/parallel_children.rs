@@ -11,7 +11,6 @@ use crate::error::Result;
 use crate::pipeline::aggregate;
 use crate::pipeline::parent_ui;
 use crate::pipeline::run_set;
-use crate::state::StateStore;
 
 use crate::host_env::EnvVar;
 use crate::pipeline::aggregate::ChildReports;
@@ -241,12 +240,6 @@ pub(super) fn run_exports_as_child_processes(
     let config_arg = Path::new(config_path)
         .canonicalize()
         .unwrap_or_else(|_| std::path::PathBuf::from(config_path));
-
-    if let Err(e) = StateStore::open(config_path) {
-        return none_started(
-            e.context("failed to open / migrate state DB before spawning children"),
-        );
-    }
 
     log::info!(
         "running {} exports as separate rivet processes, at most {} at once (each child: single `--export`; SQLite state WAL allows concurrent writers; IPC card UI on)",

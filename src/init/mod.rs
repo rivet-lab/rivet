@@ -9,6 +9,7 @@ mod yaml_scaffold;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::LoadTargetKind;
 use crate::scalar::{to_f64, to_i64};
+use crate::state::CommandState;
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
 };
@@ -523,8 +524,9 @@ pub(crate) fn init(
             require_explicit_state(path, crate::state::StateStore::names_a_server())?;
             refuse_cdc_names_taken(path, &text)?;
             write_config_output(path, &text)?;
-            record_strategy_snapshots(path, &snapshots);
-            record_primary_keys(path, engine, source_url, tls, &snapshots);
+            let state = CommandState::of(path);
+            record_strategy_snapshots(&state, &snapshots);
+            record_primary_keys(&state, engine, source_url, tls, &snapshots);
             let label_written = match format {
                 InitFormat::Yaml => "Config",
                 InitFormat::DiscoveryJson => "Discovery artifact",
@@ -1138,11 +1140,11 @@ fn require_explicit_state(config_path: &str, server_named: bool) -> Result<()> {
 }
 
 /// Persist the shape each strategy was chosen from, into the state store the runs will use.
-fn record_strategy_snapshots(config_path: &str, snapshots: &[crate::state::StrategySnapshot]) {
+fn record_strategy_snapshots(state: &CommandState, snapshots: &[crate::state::StrategySnapshot]) {
     if snapshots.is_empty() {
         return;
     }
-    let store = match crate::state::StateStore::open(config_path) {
+    let store = match state.store() {
         Ok(s) => s,
         Err(e) => {
             log::debug!("init: strategy snapshot skipped (state store unavailable): {e:#}");
@@ -1161,7 +1163,7 @@ fn record_strategy_snapshots(config_path: &str, snapshots: &[crate::state::Strat
 
 /// Record each scaffolded export's source primary key in key order, so `rivet load` has one for a `query:` export, which `rivet run` cannot read a key from.
 fn record_primary_keys(
-    config_path: &str,
+    state: &CommandState,
     engine: Option<crate::config::SourceType>,
     source_url: &str,
     tls: Option<&crate::config::TlsConfig>,
@@ -1177,7 +1179,7 @@ fn record_primary_keys(
             return;
         }
     };
-    let store = match crate::state::StateStore::open(config_path) {
+    let store = match state.store() {
         Ok(s) => s,
         Err(e) => {
             log::warn!("init: source primary keys not recorded (state store unavailable): {e:#}");

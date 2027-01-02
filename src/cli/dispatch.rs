@@ -14,7 +14,6 @@ use crate::config::Config;
 use crate::engines::ENGINES;
 use crate::error::Result;
 use crate::state::CommandState;
-use crate::state::StateStore;
 use crate::targets::{ASSEMBLY, WAREHOUSES};
 use crate::{init, load, pipeline, preflight};
 
@@ -75,7 +74,7 @@ fn doctor_run_plan(
     let mut verdicts: Vec<(String, Result<()>)> = crate::pipeline::planning::plan_run(
         ASSEMBLY,
         config,
-        config_path,
+        &CommandState::of(config_path),
         None,
         None,
         crate::pipeline::planning::PlanFlags::default(),
@@ -169,7 +168,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             summary_output,
             json,
         } => pipeline::run_apply_command(
-            &plan_file,
+            (&plan_file, CommandState::of),
             pipeline::RunOptions::apply(ASSEMBLY, force, resume),
             parallel_export_processes,
             pool,
@@ -192,13 +191,13 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             export,
             last,
             json,
-        } => pipeline::show_metrics(&config, export.as_deref(), last, json),
+        } => pipeline::show_metrics(&CommandState::of(&config), export.as_deref(), last, json),
         Commands::Journal {
             config,
             export,
             last,
             run_id,
-        } => pipeline::show_journal(&config, &export, last, run_id.as_deref()),
+        } => pipeline::show_journal(&CommandState::of(&config), &export, last, run_id.as_deref()),
         Commands::Schema { what } => dispatch_schema(what),
         Commands::State { action } => dispatch_state(action),
     }
@@ -394,7 +393,7 @@ fn dispatch_run(args: crate::cli::args::RunArgs) -> Result<()> {
     asked.params = p.as_ref();
     asked.strict = strict;
     pipeline::run(
-        &config,
+        &mut CommandState::of(&config),
         export.as_deref(),
         asked,
         (parallel_exports, parallel_export_processes),
@@ -418,9 +417,10 @@ fn dispatch_check(
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
     let sessions = crate::pipeline::sessions::RunSessions::of_questions(ASSEMBLY);
-    let plans = batch_plans(&sessions, &config, export.as_deref(), p.as_ref(), strict)?;
+    let state = CommandState::of(&config);
+    let plans = batch_plans(&sessions, &state, export.as_deref(), p.as_ref(), strict)?;
     let checked = preflight::check(
-        &config,
+        &state,
         export.as_deref(),
         p.as_ref(),
         type_report || json || strict || tgt.is_some(),
@@ -432,6 +432,7 @@ fn dispatch_check(
         &sessions,
     );
     drop(sessions);
+    drop(state);
     let type_clean = match checked {
         Ok(clean) => clean,
         Err(probe) => {
@@ -522,16 +523,16 @@ type BatchPlan = (String, Result<crate::pipeline::planning::AdmittedExport>);
 /// Every selected batch export planned by the function `run` executes, `--strict` as given.
 fn batch_plans(
     sessions: &crate::pipeline::sessions::RunSessions,
-    config_path: &str,
+    state: &CommandState,
     export_name: Option<&str>,
     params: Option<&std::collections::BTreeMap<String, String>>,
     strict: bool,
 ) -> Result<Vec<BatchPlan>> {
-    let config = Config::load_with_params(config_path, params)?;
+    let config = Config::load_with_params(state.config_path(), params)?;
     crate::pipeline::planning::plan_run_over(
         sessions,
         &config,
-        config_path,
+        state,
         export_name,
         params,
         check_plan_flags(strict),
@@ -845,7 +846,7 @@ fn dispatch_plan(args: crate::cli::args::PlanArgs) -> Result<()> {
     };
     pipeline::run_plan_command(
         ASSEMBLY,
-        &config,
+        &CommandState::of(&config),
         export.as_deref(),
         p.as_ref(),
         fmt,
@@ -889,7 +890,13 @@ fn dispatch_validate(args: crate::cli::args::ValidateArgs) -> Result<()> {
         prefix_override: prefix,
         depth,
     };
-    pipeline::run_validate_command(ASSEMBLY, &config, export.as_deref(), fmt, target)
+    pipeline::run_validate_command(
+        ASSEMBLY,
+        &CommandState::of(&config),
+        export.as_deref(),
+        fmt,
+        target,
+    )
 }
 
 fn dispatch_reconcile(
@@ -909,7 +916,13 @@ fn dispatch_reconcile(
         ReconcileFormat::Pretty => pipeline::ReconcileOutputFormat::Pretty,
         ReconcileFormat::Json => pipeline::ReconcileOutputFormat::Json(output),
     };
-    pipeline::run_reconcile_command(ENGINES, &config, &export, p.as_ref(), fmt)
+    pipeline::run_reconcile_command(
+        ENGINES,
+        &CommandState::of(&config),
+        &export,
+        p.as_ref(),
+        fmt,
+    )
 }
 
 fn dispatch_repair(args: crate::cli::args::RepairArgs) -> Result<()> {
@@ -936,13 +949,25 @@ fn dispatch_repair(args: crate::cli::args::RepairArgs) -> Result<()> {
         ReconcileFormat::Pretty => pipeline::RepairOutputFormat::Pretty,
         ReconcileFormat::Json => pipeline::RepairOutputFormat::Json(output),
     };
-    pipeline::run_repair_command(ASSEMBLY, &config, &export, p.as_ref(), source, execute, fmt)
+    pipeline::run_repair_command(
+        ASSEMBLY,
+        &CommandState::of(&config),
+        &export,
+        p.as_ref(),
+        source,
+        execute,
+        fmt,
+    )
 }
 
 fn dispatch_state(action: StateAction) -> Result<()> {
     match action {
-        StateAction::Show { config, json } => pipeline::show_state(&config, json),
-        StateAction::Reset { config, export } => pipeline::reset_state(&config, &export),
+        StateAction::Show { config, json } => {
+            pipeline::show_state(&CommandState::of(&config), json)
+        }
+        StateAction::Reset { config, export } => {
+            pipeline::reset_state(&CommandState::of(&config), &export)
+        }
         StateAction::Accept {
             config,
             export,
@@ -950,9 +975,11 @@ fn dispatch_state(action: StateAction) -> Result<()> {
         } => {
             let p = parse_params(&params)?;
             let p = if p.is_empty() { None } else { Some(p) };
-            pipeline::accept_state(ASSEMBLY, &config, &export, p.as_ref())
+            pipeline::accept_state(ASSEMBLY, &CommandState::of(&config), &export, p.as_ref())
         }
-        StateAction::MoveSlot { config, export } => pipeline::move_slot(ENGINES, &config, &export),
+        StateAction::MoveSlot { config, export } => {
+            pipeline::move_slot(ENGINES, &CommandState::of(&config), &export)
+        }
         StateAction::MoveTarget { config, from, to } => {
             let state = CommandState::of(&config);
             let moved = load::move_target::move_target(WAREHOUSES, &config, &state, &from, &to)?;
@@ -966,16 +993,16 @@ fn dispatch_state(action: StateAction) -> Result<()> {
             export,
             last,
             json,
-        } => pipeline::show_files(&config, export.as_deref(), last, json),
+        } => pipeline::show_files(&CommandState::of(&config), export.as_deref(), last, json),
         StateAction::ResetChunks {
             config,
             export,
             stuck_checkpoints,
         } => {
             if stuck_checkpoints {
-                pipeline::reset_chunk_checkpoints_stuck(&config)
+                pipeline::reset_chunk_checkpoints_stuck(&CommandState::of(&config))
             } else if let Some(name) = export {
-                pipeline::reset_chunk_checkpoint(&config, &name)
+                pipeline::reset_chunk_checkpoint(&CommandState::of(&config), &name)
             } else {
                 Ok(())
             }
@@ -984,9 +1011,9 @@ fn dispatch_state(action: StateAction) -> Result<()> {
             config,
             export,
             json,
-        } => pipeline::show_chunk_checkpoint(&config, &export, json),
+        } => pipeline::show_chunk_checkpoint(&CommandState::of(&config), &export, json),
         StateAction::Progression { config, export } => {
-            pipeline::show_progression(&config, export.as_deref())
+            pipeline::show_progression(&CommandState::of(&config), export.as_deref())
         }
         StateAction::Runs {
             config,
@@ -1019,7 +1046,8 @@ fn require_config_file(config: &str) -> Result<()> {
 
 fn show_runs(config: &str, running_only: bool, last: usize, json: bool) -> Result<()> {
     require_config_file(config)?;
-    let store = StateStore::open(config)?;
+    let state = CommandState::of(config);
+    let store = state.store()?;
     let rows = store.runs().recent_run_status(last, running_only)?;
     if json {
         let arr: Vec<serde_json::Value> = rows
@@ -1119,7 +1147,7 @@ fn checkpoint_files(config: &str) -> Vec<std::path::PathBuf> {
 
 fn vacuum_cmd(config: &str) -> Result<()> {
     require_config_file(config)?;
-    match StateStore::open(config)?.vacuum()? {
+    match CommandState::of(config).store()?.vacuum()? {
         Some((before, after)) => println!(
             "state DB vacuumed: {:.1} MB -> {:.1} MB",
             crate::scalar::to_f64(before) / 1e6,
@@ -1136,7 +1164,7 @@ fn vacuum_cmd(config: &str) -> Result<()> {
 fn finish_run_cmd(config: &str, run_id: &str) -> Result<()> {
     use crate::state::FinishOutcome;
     require_config_file(config)?;
-    match pipeline::finish_run(config, run_id)? {
+    match pipeline::finish_run(&CommandState::of(config), run_id)? {
         FinishOutcome::Stamped => {
             println!(
                 "run '{run_id}' stamped `interrupted` — the ledger no longer counts it as \
@@ -1182,7 +1210,8 @@ fn shown_server(target: &crate::state::TargetTable) -> &str {
 }
 
 fn show_loads(config: &str, target: Option<&str>, last: usize) -> Result<()> {
-    let store = StateStore::open(config)?;
+    let state = CommandState::of(config);
+    let store = state.store()?;
     let loads = store.loads().recent_loads(target, last)?;
     if loads.is_empty() {
         if let Some(msg) = empty_loads_message(target, last) {
@@ -1355,7 +1384,7 @@ mod check_plan_compatibility_tests {
         .unwrap();
         let plans = dispatch::batch_plans(
             &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
-            cfg.to_str().unwrap(),
+            &crate::state::CommandState::of(cfg.to_str().unwrap()),
             None,
             None,
             false,
@@ -1439,6 +1468,7 @@ mod cdc_stream_polarity_tests {
 
 #[cfg(test)]
 mod subcommand_error_tests {
+    use crate::state::CommandState;
     use clap::Parser;
 
     use crate::cli::args::Cli;
@@ -1474,7 +1504,7 @@ mod subcommand_error_tests {
         let path = cfg.to_str().unwrap();
         let plans = dispatch::batch_plans(
             &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
-            path,
+            &crate::state::CommandState::of(path),
             None,
             None,
             false,
@@ -1496,7 +1526,7 @@ mod subcommand_error_tests {
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let one = dispatch::batch_plans(
             &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
-            path,
+            &crate::state::CommandState::of(path),
             Some("whole"),
             None,
             false,
@@ -1524,7 +1554,7 @@ mod subcommand_error_tests {
         let built = |name: &str| {
             let plans = dispatch::batch_plans(
                 &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
-                cfg.to_str().unwrap(),
+                &crate::state::CommandState::of(cfg.to_str().unwrap()),
                 Some(name),
                 None,
                 false,
@@ -1567,7 +1597,7 @@ mod subcommand_error_tests {
         };
         let whole = dispatch::batch_plans(
             &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
-            path,
+            &crate::state::CommandState::of(path),
             None,
             None,
             false,
@@ -1578,7 +1608,7 @@ mod subcommand_error_tests {
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let named = dispatch::batch_plans(
             &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
-            path,
+            &crate::state::CommandState::of(path),
             Some("base"),
             None,
             false,
@@ -1611,7 +1641,7 @@ mod subcommand_error_tests {
         let pending = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "a.yaml");
         let plans = dispatch::batch_plans(
             &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
-            &pending,
+            &crate::state::CommandState::of(&pending),
             None,
             None,
             false,
@@ -1622,7 +1652,7 @@ mod subcommand_error_tests {
         let none = crate::pipeline::planning::plan_run(
             crate::targets::ASSEMBLY,
             &config,
-            &pending,
+            &CommandState::of(&pending),
             None,
             None,
             dispatch::check_plan_flags(false),
@@ -1633,7 +1663,7 @@ mod subcommand_error_tests {
         let stream_only = write("{ slot: s, checkpoint: ./c.ckpt }", "b.yaml");
         let asked = dispatch::batch_plans(
             &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
-            &stream_only,
+            &crate::state::CommandState::of(&stream_only),
             None,
             None,
             false,
@@ -1645,7 +1675,7 @@ mod subcommand_error_tests {
         let done = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "c.yaml");
         let asked = dispatch::batch_plans(
             &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
-            &done,
+            &crate::state::CommandState::of(&done),
             None,
             None,
             false,

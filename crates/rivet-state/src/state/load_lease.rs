@@ -693,6 +693,13 @@ impl<'a> Leases<'a> {
 
     /// Try to take the load lease for `key` (the target table); `None` when another process holds it.
     pub fn try_load_lease(&self, key: &str) -> Result<Option<LoadLease<'a>>> {
+        let granted = self.grant(key)?;
+        self.store.db.kept.forget();
+        Ok(granted)
+    }
+
+    /// The lease for `key`, if no other process holds it.
+    fn grant(&self, key: &str) -> Result<Option<LoadLease<'a>>> {
         match &self.store.db.state_ref {
             StateRef::Postgres(url) => {
                 let ttl = lease_ttl_s();

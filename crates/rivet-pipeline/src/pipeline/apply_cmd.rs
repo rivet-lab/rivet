@@ -10,7 +10,9 @@ use crate::pipeline::load_spec;
 use crate::pipeline::run;
 use crate::pipeline::summary;
 use crate::plan::{ExtractionStrategy, PlanArtifact, ResolvedRunPlan, StalenessCheck};
-use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
+use crate::state::{
+    CommandState, ExportMetric, RunAggregate, RunAggregateEntry, StateOf, StateStore,
+};
 
 use crate::pipeline::chunked::ChunkSource;
 use crate::pipeline::load_spec::record_after_run;
@@ -26,7 +28,7 @@ fn is_config(file: &str) -> bool {
 
 /// Run the exports of a config in waves, or in the pool of `schedule` with its split choice.
 fn apply_config(
-    plan_file: &str,
+    command: &CommandState,
     opts: run::RunOptions<'_>,
     parallel: bool,
     schedule: (Option<usize>, bool),
@@ -41,9 +43,9 @@ fn apply_config(
                  single-export floor); ignored without --pool."
             );
         }
-        return run::run_waves(plan_file, opts, parallel, summary_output, json_output);
+        return run::run_waves(command, opts, parallel, summary_output, json_output);
     };
-    run::run_pool(plan_file, opts, m, split, summary_output, json_output)
+    run::run_pool(command, opts, m, split, summary_output, json_output)
 }
 
 /// Refuse `--pool` for a sealed plan, which holds one export.
@@ -61,7 +63,7 @@ fn refuse_a_pool(pool: Option<usize>) -> Result<()> {
 
 /// Entry point for `rivet apply <plan-file> [--parallel-export-processes] [--resume] [--force] [--summary-output PATH] [--json]`.
 pub fn run_apply_command(
-    plan_file: &str,
+    (plan_file, state_of): (&str, StateOf),
     opts: run::RunOptions<'_>,
     parallel: bool,
     pool: Option<usize>,
@@ -72,7 +74,7 @@ pub fn run_apply_command(
     let (engines, force, resume) = (opts.engines, opts.force, opts.resume);
     if is_config(plan_file) {
         return apply_config(
-            plan_file,
+            &state_of(plan_file),
             opts,
             parallel,
             (pool, split),
@@ -99,7 +101,8 @@ pub fn run_apply_command(
     let plan_dir = Path::new(plan_file)
         .parent()
         .unwrap_or_else(|| Path::new("."));
-    let state = open_state(&artifact, plan_dir)?;
+    let command = state_of(&state_home(&artifact, plan_dir));
+    let state = command.store()?;
 
     if let Some(run_id) = applied_by(&artifact, &state)? {
         if !force {
@@ -165,8 +168,8 @@ pub fn run_apply_command(
     result
 }
 
-/// The state store of the run a plan was made for: beside its config, or beside the plan file when that directory is gone.
-fn open_state(artifact: &PlanArtifact, plan_dir: &Path) -> Result<StateStore> {
+/// The path whose directory holds the state of the run a plan was made for: beside its config, or beside the plan file when that directory is gone.
+fn state_home(artifact: &PlanArtifact, plan_dir: &Path) -> String {
     let state_dir = match artifact
         .config_path
         .as_deref()
@@ -193,8 +196,7 @@ fn open_state(artifact: &PlanArtifact, plan_dir: &Path) -> Result<StateStore> {
             plan_dir.to_path_buf()
         }
     };
-    let state_path = state_dir.join(".rivet_state.db");
-    StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))
+    state_dir.join(".rivet_state.db").display().to_string()
 }
 
 /// Refuse a plan older than 24 hours, or note that `--force` let it pass.
@@ -553,7 +555,7 @@ mod tests {
     use crate::plan::{
         ComputedPlanData, ExtractionStrategy, PlanArtifact, PlanDiagnostics, ResolvedRunPlan,
     };
-    use crate::state::{ExportMetric, StateStore};
+    use crate::state::{CommandState, ExportMetric, StateStore};
     use chrono::{Duration, Utc};
 
     /// A config is told from a plan artifact by its extension, in any case.
@@ -798,7 +800,7 @@ mod tests {
             let dir = tempfile::TempDir::new().unwrap();
             let path = write_artifact(&dir, &artifact);
             let err = run_apply_command(
-                &path,
+                (&path, CommandState::of),
                 crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
                 false,
                 None,
@@ -824,7 +826,7 @@ mod tests {
         let path = write_artifact(&dir, &artifact);
 
         let err = run_apply_command(
-            &path,
+            (&path, CommandState::of),
             crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
@@ -918,7 +920,7 @@ mod tests {
             for cycle in 1..=2 {
                 let summary = dir.path().join(format!("replay-{cycle}.json"));
                 run_apply_command(
-                    &path,
+                    (&path, CommandState::of),
                     crate::pipeline::RunOptions::apply(
                         crate::pipeline::TEST_ASSEMBLY,
                         false,
@@ -1061,7 +1063,7 @@ mod tests {
             applied_state(&dir, &artifact, "success", true);
             for cycle in 1..=2 {
                 let err = run_apply_command(
-                    &path,
+                    (&path, CommandState::of),
                     crate::pipeline::RunOptions::apply(
                         crate::pipeline::TEST_ASSEMBLY,
                         false,
@@ -1106,7 +1108,7 @@ mod tests {
                 state.cursors().update_legacy("orders", "1020").unwrap();
             }
             let err = run_apply_command(
-                &path,
+                (&path, CommandState::of),
                 crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
                 false,
                 None,
@@ -1187,8 +1189,16 @@ mod tests {
             let path = write_artifact(&dir, &artifact);
             let options =
                 crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false);
-            let err =
-                run_apply_command(&path, options, false, None, false, None, false).unwrap_err();
+            let err = run_apply_command(
+                (&path, CommandState::of),
+                options,
+                false,
+                None,
+                false,
+                None,
+                false,
+            )
+            .unwrap_err();
             let ran = format!("{err:#}").contains("max_file_size cannot be used with stdout");
             assert_eq!(ran, !asked, "{version}: {err:#}");
         }
@@ -1214,7 +1224,7 @@ mod tests {
             let path = write_artifact(&dir, &artifact);
             applied_state(&dir, &artifact, status, exit0);
             let err = run_apply_command(
-                &path,
+                (&path, CommandState::of),
                 crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, force, false),
                 false,
                 None,
@@ -1229,7 +1239,7 @@ mod tests {
         let path = write_artifact(&dir, &artifact);
         applied_state(&dir, &validation_refused_artifact(), "success", true);
         let err = run_apply_command(
-            &path,
+            (&path, CommandState::of),
             crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
@@ -1304,7 +1314,7 @@ mod tests {
     #[test]
     fn missing_plan_file_returns_error() {
         let err = run_apply_command(
-            "/tmp/rivet_nonexistent_xyzxyz.json",
+            ("/tmp/rivet_nonexistent_xyzxyz.json", CommandState::of),
             crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
@@ -1326,7 +1336,7 @@ mod tests {
         let path = dir.path().join("plan.json");
         std::fs::write(&path, b"not valid json at all").unwrap();
         let err = run_apply_command(
-            path.to_str().unwrap(),
+            (path.to_str().unwrap(), CommandState::of),
             crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
@@ -1358,7 +1368,7 @@ mod tests {
         std::fs::write(&path, &tampered).unwrap();
 
         let err = run_apply_command(
-            &path,
+            (&path, CommandState::of),
             crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             None,
@@ -1374,7 +1384,7 @@ mod tests {
         );
 
         let err_forced = run_apply_command(
-            &path,
+            (&path, CommandState::of),
             crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, true, false),
             false,
             None,
@@ -1406,7 +1416,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = write_artifact(&dir, &fresh_artifact());
         let err = run_apply_command(
-            &path,
+            (&path, CommandState::of),
             crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             false,
             Some(2),

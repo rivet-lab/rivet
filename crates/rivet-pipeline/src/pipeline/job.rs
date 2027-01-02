@@ -36,7 +36,7 @@ use crate::pipeline::{
     run,
 };
 use crate::plan::{ResolvedRunPlan, validate_plan};
-use crate::state::{LoadLease, StateStore};
+use crate::state::{CommandState, LoadLease, StateStore};
 use std::path::Path;
 
 /// Does this export bypass the batch plan/strategy machinery for the dedicated CDC runner?
@@ -118,13 +118,14 @@ fn run_snapshot_legs(
         let _flags = run::RenderFlags::set(run::multi_export_mode(), Some(true));
         let (harm, _) = run::RunHarmBracket::open(engines, &config.source);
         let legs: Vec<&ExportConfig> = pending.iter().collect();
-        let (outcomes, workers) = run::run_export_pool(config_path, &legs, |synth, own| {
-            let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
-            if baseline_landed(&outcome.0) {
-                record_snapshot_done(own, export, synth, &outcome.1);
-            }
-            outcome
-        });
+        let (outcomes, workers) =
+            run::run_export_pool(&CommandState::beside(state), &legs, |synth, own| {
+                let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
+                if baseline_landed(&outcome.0) {
+                    record_snapshot_done(own, export, synth, &outcome.1);
+                }
+                outcome
+            });
         harm.close_and_warn(run::HarmWindow::Parallel { exports: workers });
         outcomes
     } else {

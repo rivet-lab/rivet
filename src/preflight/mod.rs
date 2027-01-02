@@ -135,9 +135,9 @@ fn overlay_history(
     diagnostics: &mut [ExportDiagnostic],
     described: &[&ExportConfig],
     config: &Config,
-    config_path: &str,
+    command: &crate::state::CommandState,
 ) {
-    let Ok(state) = crate::state::StateStore::open(config_path) else {
+    let Ok(state) = command.store() else {
         return;
     };
     let source = config.source.state_key();
@@ -208,7 +208,7 @@ fn refuse_source_decided_exports(
 
 #[allow(clippy::too_many_arguments)]
 pub fn check(
-    config_path: &str,
+    state: &crate::state::CommandState,
     export_name: Option<&str>,
     params: Option<&std::collections::BTreeMap<String, String>>,
     show_type_report: bool,
@@ -219,6 +219,7 @@ pub fn check(
     admit_load: type_report::AdmitLoad,
     kept: &dyn KeptConnections,
 ) -> Result<bool> {
+    let config_path = state.config_path();
     let config = Config::load_with_params(config_path, params)?;
 
     let declared = if seeded!(
@@ -252,7 +253,7 @@ pub fn check(
         &described,
         kept,
     )?;
-    overlay_history(&mut diagnostics, &described, &config, config_path);
+    overlay_history(&mut diagnostics, &described, &config, state);
     for (d, raw) in diagnostics.iter_mut().zip(&exports) {
         if let Some(note) = one_pass_note(raw, strategies.get(&raw.name)) {
             d.mode = note;
@@ -740,7 +741,7 @@ mod tests {
         )
         .unwrap();
         let checked = crate::preflight::check(
-            path.to_str().unwrap(),
+            &crate::state::CommandState::of(path.to_str().unwrap()),
             None,
             None,
             false,
@@ -792,7 +793,7 @@ mod tests {
             &mut diagnostics,
             &[&config.exports[1]],
             &config,
-            config_path,
+            &crate::state::CommandState::of(config_path),
         );
         assert_eq!(
             diagnostics

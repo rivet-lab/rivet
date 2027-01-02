@@ -128,7 +128,7 @@ fn validate_today_misses_yesterdays_prefix() {
 
     run_validate_command(
         rivet::targets::ASSEMBLY,
-        cfg.to_str().unwrap(),
+        &rivet_state::facade::state::CommandState::of(cfg.to_str().unwrap()),
         Some("orders"),
         ValidateOutputFormat::Json(Some(out.to_string_lossy().into_owned())),
         ValidateTarget::default(),
@@ -166,7 +166,7 @@ fn validate_with_date_finds_yesterdays_manifest() {
 
     run_validate_command(
         rivet::targets::ASSEMBLY,
-        cfg.to_str().unwrap(),
+        &rivet_state::facade::state::CommandState::of(cfg.to_str().unwrap()),
         Some("orders"),
         ValidateOutputFormat::Json(Some(out.to_string_lossy().into_owned())),
         ValidateTarget {
@@ -202,7 +202,7 @@ fn validate_with_prefix_override_bypasses_placeholder_resolution() {
 
     run_validate_command(
         rivet::targets::ASSEMBLY,
-        cfg.to_str().unwrap(),
+        &rivet_state::facade::state::CommandState::of(cfg.to_str().unwrap()),
         Some("orders"),
         ValidateOutputFormat::Json(Some(out.to_string_lossy().into_owned())),
         ValidateTarget {
@@ -238,7 +238,7 @@ fn validate_prefix_requires_single_export() {
 
     let err = run_validate_command(
         rivet::targets::ASSEMBLY,
-        cfg.to_str().unwrap(),
+        &rivet_state::facade::state::CommandState::of(cfg.to_str().unwrap()),
         None,
         ValidateOutputFormat::Json(None),
         ValidateTarget {

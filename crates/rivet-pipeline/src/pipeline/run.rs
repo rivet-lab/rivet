@@ -9,7 +9,7 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::pool;
 use crate::pipeline::split;
-use crate::state::StateStore;
+use crate::state::{CommandState, StateStore};
 
 use crate::pipeline::job::refused::{self, none_started};
 use crate::pipeline::run_set::RunSet;
@@ -129,7 +129,7 @@ pub(crate) type ExportOutcome = (Result<()>, RunSummary);
 
 /// Run every export on the shared worker pool (`workers::run_workers`), one state connection per worker.
 pub(crate) fn run_export_pool(
-    config_path: &str,
+    command: &CommandState,
     exports: &[&ExportConfig],
     run: impl Fn(&ExportConfig, &StateStore) -> ExportOutcome + Sync,
 ) -> (Vec<ExportOutcome>, usize) {
@@ -137,7 +137,7 @@ pub(crate) fn run_export_pool(
     let outcomes = crate::workers::run_workers(
         exports,
         workers,
-        || match StateStore::open(config_path) {
+        || match command.store() {
             Ok(state) => Some(state),
             Err(e) => {
                 log::error!("export worker: failed to open the state database: {e:#}");
@@ -404,16 +404,24 @@ fn longest_name(exports: &[&ExportConfig]) -> usize {
     lengths.max().unwrap_or(0)
 }
 
+/// See that the state opens, then leave it to the child processes.
+fn ready_for_children(command: &mut CommandState) -> Result<()> {
+    let opened = command.store().map(drop);
+    command.close();
+    opened.map_err(|e| e.context("state: failed to initialize state DB before spawning children"))
+}
+
 /// Run each export in a process of its own, then report them as one run.
 fn run_in_children(
     children_ok: crate::pipeline::run_set::ChildProcessesOk,
-    config_path: &str,
+    command: &CommandState,
     source: &crate::config::SourceConfig,
     config_dir: &Path,
     exports: &[&ExportConfig],
     opts: &RunOptions<'_>,
     (summary_output, json_output): (Option<&Path>, bool),
 ) -> Result<()> {
+    let config_path = command.config_path();
     let (run_harm, started_at) = RunHarmBracket::open(opts.engines, source);
     let (result, child_failures, stderr_dump, child_reports) =
         parallel_children::run_exports_as_child_processes(
@@ -434,7 +442,7 @@ fn run_in_children(
     run_harm.close_and_warn(HarmWindow::Parallel {
         exports: parallel_children::at_once(exports),
     });
-    match StateStore::open(config_path) {
+    match command.store() {
         Ok(state) => {
             let entries =
                 aggregate::collect_child_entries(&state, exports, &child_failures, &child_reports);
@@ -475,7 +483,7 @@ struct Done {
 
 /// Run the exports on the shared worker pool.
 fn run_on_threads(
-    config_path: &str,
+    command: &CommandState,
     engines: crate::source::engine_interface::Engines,
     source: &crate::config::SourceConfig,
     exports: &[&ExportConfig],
@@ -486,14 +494,14 @@ fn run_on_threads(
         exports.len(),
         crate::workers::effective_pool(None, exports.len())
     );
-    if let Err(e) = StateStore::open(config_path) {
+    if let Err(e) = command.store() {
         return Err(
             e.context("state: failed to initialize state DB before spawning export threads")
         );
     }
     let card_ui = CardUi::start(longest_name(exports), exports.len());
     let (run_harm, started_at) = RunHarmBracket::open(engines, source);
-    let (outcomes, workers) = run_export_pool(config_path, exports, run_one);
+    let (outcomes, workers) = run_export_pool(command, exports, run_one);
     drop(card_ui);
     let finished_at = chrono::Utc::now();
     run_harm.close_and_warn(HarmWindow::Parallel { exports: workers });
@@ -507,12 +515,12 @@ fn run_on_threads(
 
 /// Run the exports one after another.
 fn run_in_turn(
-    config_path: &str,
+    command: &CommandState,
     exports: &[&ExportConfig],
     started_at: chrono::DateTime<chrono::Utc>,
     run_one: impl Fn(&ExportConfig, &StateStore) -> ExportOutcome,
 ) -> Result<Done> {
-    let state = StateStore::open(config_path)?;
+    let state = command.store()?;
     let card_ui = CardUi::start(longest_name(exports), exports.len());
     let outcomes: Vec<ExportOutcome> = exports.iter().map(|e| run_one(e, &state)).collect();
     drop(card_ui);
@@ -544,12 +552,13 @@ fn ends_of<'a>(config: &'a Config, export: &'a ExportConfig) -> refused::Ends<'a
 
 /// `rivet run`: every export of the config, or the one named; `parallel` holds `--parallel-exports` and `--parallel-export-processes`, `output` the summary file and `--json`.
 pub fn run(
-    config_path: &str,
+    command: &mut CommandState,
     export_name: Option<&str>,
     asked: RunOptions<'_>,
     parallel: (bool, bool),
     output: (Option<&Path>, bool),
 ) -> Result<()> {
+    let config_path = command.config_path();
     let (engines, params) = (asked.engines, asked.params);
     let (parallel_exports_cli, parallel_export_processes_cli) = parallel;
     warn_force_without_resume(asked.force, asked.resume);
@@ -589,12 +598,10 @@ pub fn run(
 
     if let Some(children_ok) = children_ok {
         let source = &config.source;
-        StateStore::open(config_path).map_err(|e| {
-            stopped(e.context("state: failed to initialize state DB before spawning children"))
-        })?;
+        ready_for_children(command).map_err(stopped)?;
         return run_in_children(
             children_ok,
-            config_path,
+            command,
             source,
             &config_dir,
             &exports,
@@ -610,9 +617,9 @@ pub fn run(
         job::run_export_job(config_path, &config, export, state, &config_dir, &opts)
     };
     let done = if run_parallel {
-        run_on_threads(config_path, engines, &config.source, &exports, run_one)
+        run_on_threads(command, engines, &config.source, &exports, run_one)
     } else {
-        run_in_turn(config_path, &exports, started_at, run_one)
+        run_in_turn(command, &exports, started_at, run_one)
     }
     .map_err(stopped)?;
     let (mut summaries, mut failures) = (Vec::with_capacity(exports.len()), Vec::new());
@@ -624,9 +631,9 @@ pub fn run(
 
     let entries = summaries.iter().map(aggregate::entry_from_summary);
     let mode_label = run_mode_label(done.workers, false);
-    let state = StateStore::open(config_path);
+    let state = command.store();
     finish_run_tail(
-        state.as_ref(),
+        state.as_deref(),
         config_path,
         Ended {
             entries: entries.collect(),
@@ -754,12 +761,13 @@ fn wave_label(wave: u32) -> String {
 
 /// `rivet apply -c config.yaml` (plan→apply cycle).
 pub(crate) fn run_waves(
-    config_path: &str,
+    command: &CommandState,
     opts: RunOptions<'_>,
     parallel_cli: bool,
     summary_output: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let config = Config::load_with_params(config_path, None)?;
     let config_dir = dir_of(config_path);
     let (engines, force, resume) = (opts.engines, opts.force, opts.resume);
@@ -793,7 +801,7 @@ pub(crate) fn run_waves(
 
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
 
-    let state = StateStore::open(config_path).map_err(stopped)?;
+    let state = command.store().map_err(stopped)?;
     let (run_harm, started_at) =
         match parallel.then(|| RunHarmBracket::open(engines, &config.source)) {
             Some((bracket, window_start)) => (Some(bracket), window_start),
@@ -1323,7 +1331,7 @@ fn advise_or_realize_split(
 }
 
 struct PoolWorker<'a> {
-    config_path: &'a str,
+    command: &'a CommandState,
     config: &'a Config,
     config_dir: &'a Path,
     opts: RunOptions<'a>,
@@ -1338,7 +1346,7 @@ struct PoolWorker<'a> {
 /// One pool slot: claim the next eligible export, run it, and record its outcome and window until the queue is empty.
 fn pool_worker(w: &PoolWorker<'_>) {
     let PoolWorker {
-        config_path,
+        command,
         config,
         config_dir,
         opts,
@@ -1381,13 +1389,20 @@ fn pool_worker(w: &PoolWorker<'_>) {
         }
         let _heavy = HeavyGuard(heavy_running, !is_parallel_safe(export));
         let claimed_at = chrono::Utc::now();
-        let pair = match StateStore::open(config_path) {
+        let pair = match command.store() {
             Ok(st) => {
                 let mut unit_opts = opts;
                 unit_opts.resume =
                     split::unit_resume(export, &config.source.state_key(), resume, &st);
                 unit_opts.split_quality = split_quality;
-                job::run_export_job(config_path, config, export, &st, config_dir, &unit_opts)
+                job::run_export_job(
+                    command.config_path(),
+                    config,
+                    export,
+                    &st,
+                    config_dir,
+                    &unit_opts,
+                )
             }
             Err(e) => {
                 let err = crate::error::recoded(
@@ -1555,19 +1570,20 @@ fn split_the_giant(
 
 /// `rivet apply <config.yaml> --pool N` (#166).
 pub(crate) fn run_pool(
-    config_path: &str,
+    command: &CommandState,
     opts: RunOptions<'_>,
     m: usize,
     split: bool,
     summary_output: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let m = m.max(1);
     let (engines, resume, force) = (opts.engines, opts.resume, opts.force);
     let config = Config::load_with_params(config_path, None)?;
     let config_dir = dir_of(config_path);
     let stopped = |e| none_started(&config, None, e);
-    let state = StateStore::open(config_path).map_err(stopped)?;
+    let state = command.store().map_err(stopped)?;
 
     let Some(mut effective) = select_pool_exports(
         engines,
@@ -1621,7 +1637,7 @@ pub(crate) fn run_pool(
         std::sync::Mutex::new(Vec::with_capacity(pending.len()));
     let sessions = RunSessions::of_run(opts.assembly(), effective.len());
     let worker = PoolWorker {
-        config_path,
+        command,
         config: &config,
         config_dir: &config_dir,
         opts: opts.sharing(&sessions),
@@ -1929,8 +1945,10 @@ mod run_concurrency_tests {
         )
         .expect("three exports load");
         let exports: Vec<_> = cfg.exports.iter().collect();
-        let (outcomes, workers) =
-            run_export_pool(config_path.to_str().unwrap(), &exports, |export, _state| {
+        let (outcomes, workers) = run_export_pool(
+            &crate::state::CommandState::of(config_path.to_str().unwrap()),
+            &exports,
+            |export, _state| {
                 let summary = RunSummary {
                     export_name: export.name.clone(),
                     ..Default::default()
@@ -1940,7 +1958,8 @@ mod run_concurrency_tests {
                 } else {
                     (Ok(()), summary)
                 }
-            });
+            },
+        );
         assert_eq!(workers, 3, "never wider than the work");
         let names: Vec<_> = outcomes
             .iter()
@@ -3563,10 +3582,8 @@ pub(crate) use crate::error::representative_failure_idx;
 
 #[cfg(test)]
 mod run_end_tests {
-    use crate::pipeline::run::{
-        Ended, RunModes, RunOptions, dir_of, finish_run_tail, run_in_children,
-    };
-    use crate::pipeline::run_set::RunSet;
+    use crate::pipeline::run::{Ended, RunModes, dir_of, finish_run_tail, ready_for_children};
+    use crate::state::CommandState;
 
     /// Relative destinations resolve beside the config.
     #[test]
@@ -3586,20 +3603,19 @@ mod run_end_tests {
         )
         .unwrap();
         let path = dir.path().join("rivet.yaml");
-        let config = crate::config::Config::from_yaml("source: { type: postgres, url: 'postgresql://h/d' }\nexports: [{ name: a, query: 'SELECT 1', format: csv, destination: { type: local, path: ./out } }]\n").unwrap();
-        let set = RunSet::select(&config, None).unwrap();
-        let (children_ok, exports) = set.child_processes(true).unwrap().unwrap();
-        let err = run_in_children(
-            children_ok,
-            path.to_str().unwrap(),
-            &config.source,
-            dir.path(),
-            &exports,
-            &RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
-            (None, false),
-        )
-        .unwrap_err();
+        let mut command = CommandState::of(path.to_str().unwrap());
+        let err = ready_for_children(&mut command).unwrap_err();
         assert!(format!("{err:#}").contains("before spawning children"));
+    }
+
+    #[test]
+    fn no_state_stays_open_while_the_children_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml");
+        let mut command = CommandState::of(path.to_str().unwrap());
+        ready_for_children(&mut command).unwrap();
+        assert!(dir.path().join(".rivet_state.db").exists());
+        assert_eq!(command.open_stores(), 0);
     }
 
     #[test]

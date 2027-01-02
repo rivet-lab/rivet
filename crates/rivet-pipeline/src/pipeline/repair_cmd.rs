@@ -21,7 +21,7 @@ use crate::plan::{
     ExtractionStrategy, ReconcileReport, RepairAction, RepairOutcome, RepairPlan, RepairReport,
     ResolvedRunPlan,
 };
-use crate::state::{REPAIR_MODE, StateStore};
+use crate::state::{CommandState, REPAIR_MODE, StateStore};
 
 use crate::pipeline::RunSummary;
 use crate::pipeline::chunked::{ChunkSource, run_chunked_sequential};
@@ -46,13 +46,14 @@ pub enum RepairReportSource {
 
 pub fn run_repair_command(
     assembly: crate::pipeline::Assembly,
-    config_path: &str,
+    command: &CommandState,
     export_name: &str,
     params: Option<&BTreeMap<String, String>>,
     report_source: RepairReportSource,
     execute: bool,
     format: RepairOutputFormat,
 ) -> Result<()> {
+    let config_path = command.config_path();
     let engines = assembly.engines;
     let config = Config::load_with_params(config_path, params)?;
     let config_dir = Path::new(config_path)
@@ -74,8 +75,7 @@ pub fn run_repair_command(
     if reads_the_source {
         plan = incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
     }
-    let state_path = config_dir.join(".rivet_state.db");
-    let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
+    let state = command.store()?;
 
     reconcile_cmd::latest_chunk_run_under_this_plan(&plan, &state, "repair", config_path)?;
     if execute {
@@ -1018,7 +1018,7 @@ mod tests {
         superseded_parts,
     };
     use crate::plan::{PartitionKind, PartitionResult, ReconcileReport, RepairPlan};
-    use crate::state::StateStore;
+    use crate::state::{CommandState, StateStore};
     use std::collections::BTreeMap;
 
     #[test]
@@ -1070,7 +1070,7 @@ mod tests {
         .unwrap();
         let err = run_repair_command(
             crate::pipeline::TEST_ASSEMBLY,
-            path.to_str().unwrap(),
+            &CommandState::of(path.to_str().unwrap()),
             "absent",
             None,
             RepairReportSource::Auto,
@@ -1723,7 +1723,7 @@ mod tests {
         let repair = |report: String, execute: bool| {
             run_repair_command(
                 crate::pipeline::TEST_ASSEMBLY,
-                cfg.to_str().unwrap(),
+                &CommandState::of(cfg.to_str().unwrap()),
                 "orders",
                 None,
                 RepairReportSource::File(report),

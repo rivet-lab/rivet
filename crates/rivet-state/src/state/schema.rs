@@ -231,12 +231,13 @@ pub struct Schemas<'a> {
 
 impl Schemas<'_> {
     pub fn get_stored_schema(&self, export_name: &str) -> Result<Option<Vec<SchemaColumn>>> {
-        let json = self.store.db.query_opt(
+        let mut json = self.store.db.query_kept(
+            &["export_schema"],
             "SELECT columns_json FROM export_schema WHERE export_name = ?1",
             &[export_name.into()],
             |r| r.text(0),
         )?;
-        Ok(match json {
+        Ok(match json.pop() {
             Some(s) => Some(serde_json::from_str(&s).or_code(&codes::STATE_RECORD_UNREADABLE)?),
             None => None,
         })
@@ -492,8 +493,8 @@ mod tests {
         let asked = |sent: &[String]| sent.iter().filter(|q| q.starts_with("SELECT")).count();
         assert_eq!(
             asked(&sent),
-            2,
-            "its own place, then the name alone: {sent:?}"
+            1,
+            "its own place is the name alone here: {sent:?}"
         );
         own.commit(&s);
         assert_eq!(own.recall(&s, "t").unwrap(), Some(of("Utf8")));

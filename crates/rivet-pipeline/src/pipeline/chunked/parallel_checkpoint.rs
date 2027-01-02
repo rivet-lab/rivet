@@ -17,7 +17,7 @@ use crate::pipeline::run_store;
 use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, Landed, drive_chunk};
 use crate::plan::ResolvedRunPlan;
 use crate::resource;
-use crate::state::StateStore;
+use crate::state::{CommandState, StateStore};
 
 /// The label of this runner's failures, the one `summary::compact_error` reads.
 const RUNNER: &str = "parallel checkpoint worker";
@@ -68,13 +68,14 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     let semaphore = resource::Semaphore::new(parallel.max(1));
     let governor = crate::pipeline::governor::GovernorHarness::arm(meta.engines(), plan, parallel);
 
+    let claims = CommandState::beside(state);
     std::thread::scope(|s| {
         governor.spawn_into(s, &semaphore, fan.finished(), parallel, &plan.export_name);
 
         for _ in 0..parallel {
             let worker = Worker {
                 run: ChunkRun {
-                    state_ref: state.state_ref(),
+                    state: &claims,
                     run_id: &run_id,
                     plan,
                     cp,
@@ -128,7 +129,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
 
 /// The checkpointed run the workers take chunks of.
 struct ChunkRun<'a> {
-    state_ref: &'a crate::state::StateRef,
+    state: &'a CommandState,
     run_id: &'a str,
     plan: &'a ResolvedRunPlan,
     cp: &'a crate::plan::ChunkedPlan,
@@ -151,7 +152,7 @@ impl Worker<'_> {
     /// Claim and export chunks on a state connection of its own.
     fn work(&self) {
         let _finish = crate::pipeline::governor::WorkerFinished::new(self.fan.finished());
-        let st = match StateStore::open_at_ref(self.run.state_ref) {
+        let st = match self.run.state.store() {
             Ok(st) => st,
             Err(e) => {
                 self.fan.fail("state open", e);

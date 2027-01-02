@@ -699,7 +699,8 @@ impl Cursors<'_> {
         Ok(self
             .store
             .db
-            .query_opt(
+            .query_kept(
+                &["export_state"],
                 "SELECT last_cursor_value, last_run_at, cursor_column FROM export_state \
                  WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
                  ORDER BY prefix DESC LIMIT 1",
@@ -711,6 +712,7 @@ impl Cursors<'_> {
                     cursor_column: r.opt_text(2),
                 },
             )?
+            .pop()
             .unwrap_or_else(|| CursorState {
                 export_name: export_name.to_string(),
                 last_cursor_value: None,
@@ -878,7 +880,13 @@ impl Cursors<'_> {
         Ok(self
             .store
             .db
-            .query_opt(sql, &[export_name.into(), scope.into()], |r| r.opt_text(0))?
+            .query_kept(
+                &["export_state"],
+                sql,
+                &[export_name.into(), scope.into()],
+                |r| r.opt_text(0),
+            )?
+            .pop()
             .flatten())
     }
 
@@ -946,7 +954,8 @@ impl Cursors<'_> {
 
     /// The export names that hold progress under a source other than `source`, in byte order.
     pub fn export_names_held_elsewhere(&self, source: &str) -> Result<Vec<String>> {
-        self.store.db.query(
+        self.store.db.query_kept(
+            &["export_state"],
             "SELECT DISTINCT export_name FROM export_state WHERE prefix NOT IN ('', ?1) \
              AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL) \
              ORDER BY export_name",
@@ -1143,7 +1152,8 @@ impl<'a> Progress<'a> {
         let marks = placeholders(2, names.len());
         let mut params: Vec<StateParam> = vec![scope.into()];
         params.extend(names.iter().map(|n| StateParam::from(n.as_str())));
-        let stored = self.store.db.query(
+        let stored = self.store.db.query_kept(
+            &["export_state", "chunk_run", "keyset_range"],
             &format!(
                 "SELECT export_name, prefix, last_run_at FROM export_state \
                  WHERE export_name IN ({marks}) AND prefix NOT IN ('', ?1) \
@@ -1193,13 +1203,14 @@ impl<'a> Progress<'a> {
 
     /// Whether the export holds a cursor or an interrupted run on `key`'s source.
     fn holds_progress(&self, key: &ProgressKey) -> Result<bool> {
-        let held = self.store.db.query_opt(
+        let held = self.store.db.query_kept(
+            &["export_state"],
             "SELECT 1 FROM export_state WHERE export_name = ?1 AND prefix IN (?2, '') \
              AND (last_cursor_value IS NOT NULL OR resume_run_id IS NOT NULL)",
             &[key.export_name.as_str().into(), key.source.as_str().into()],
             |r| r.i64(0),
         )?;
-        Ok(held.is_some())
+        Ok(!held.is_empty())
     }
 
     /// The cursors other export names hold for the rows `key` reads from its source and delivered where `key` delivers, newest first, while its own name holds no progress there.
@@ -1423,7 +1434,8 @@ impl<'a> Progress<'a> {
 
     /// What the row a claim of `key` selects holds.
     fn stored_progress(&self, key: &ProgressKey) -> Result<StoredProgress> {
-        let row = self.store.db.query_opt(
+        let mut rows = self.store.db.query_kept(
+            &["export_state"],
             "SELECT stream, last_cursor_value, resume_run_id, resume_owner, source_schema, \
              population, destination FROM export_state \
              WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
@@ -1437,7 +1449,7 @@ impl<'a> Progress<'a> {
                 )
             },
         )?;
-        let Some(((stream, schema, population), (cursor, run, owner), landing)) = row else {
+        let Some(((stream, schema, population), (cursor, run, owner), landing)) = rows.pop() else {
             return Ok(StoredProgress::default());
         };
         let landed = cursor

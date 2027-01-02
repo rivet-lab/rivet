@@ -1,8 +1,9 @@
 //! The one owner of a command's state: it opens the store at the first use and lends the open one afterwards.
 
 use crate::error::Result;
+use crate::state::kept::Kept;
 use crate::state::{StateRef, StateStore};
-use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// A store on loan; it is free for the next borrower when dropped.
 pub type Lent<'c> = MutexGuard<'c, StateStore>;
@@ -23,12 +24,22 @@ impl Slot {
     }
 }
 
+/// Where `store` is open, and what its command was told by it.
+fn told_to(store: &StateStore) -> (StateRef, std::sync::Arc<Kept>) {
+    (store.state_ref().clone(), store.db.kept.clone())
+}
+
+/// How the state of the config at a path is reached.
+pub type StateOf = fn(&str) -> CommandState;
+
 /// The state of one command: as many open stores as it uses at one time.
 pub struct CommandState {
     config_path: String,
     first: OnceLock<Box<Slot>>,
     /// Where the first store was opened, so that every later one is opened there too.
-    at: OnceLock<StateRef>,
+    at: OnceLock<(StateRef, std::sync::Arc<Kept>)>,
+    #[cfg(test)]
+    dialled: std::sync::atomic::AtomicUsize,
 }
 
 impl CommandState {
@@ -38,25 +49,86 @@ impl CommandState {
             config_path: config_path.to_string(),
             first: OnceLock::new(),
             at: OnceLock::new(),
+            #[cfg(test)]
+            dialled: Default::default(),
         }
+    }
+
+    /// The state `store` is open on, for the threads a step starts; what they open closes with this.
+    pub fn beside(store: &StateStore) -> Self {
+        Self {
+            config_path: String::new(),
+            first: OnceLock::new(),
+            at: OnceLock::from(told_to(store)),
+            #[cfg(test)]
+            dialled: Default::default(),
+        }
+    }
+
+    /// The config whose state this is.
+    pub fn config_path(&self) -> &str {
+        &self.config_path
+    }
+
+    /// The store alone, for a holder that outlives the step that opened it.
+    pub fn into_store(mut self) -> Result<StateStore> {
+        match self.first.take() {
+            Some(slot) if !slot.store.is_poisoned() => Ok(slot
+                .store
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)),
+            Some(_) | None => self.open(),
+        }
+    }
+
+    /// Ask the state again for what other processes wrote.
+    pub fn reread(&self) {
+        if let Some((_, kept)) = self.at.get() {
+            kept.forget();
+        }
+    }
+
+    /// Close every store, before the command leaves its work to other processes.
+    pub fn close(&mut self) {
+        self.reread();
+        self.first = OnceLock::new();
     }
 
     /// A store nobody uses now: an open one, or a new one when each is taken.
     pub fn store(&self) -> Result<Lent<'_>> {
-        let mut link = &self.first;
         loop {
-            let slot = match link.get() {
-                Some(slot) => slot,
-                None => {
-                    let opened = Slot::of(self.open()?);
-                    link.get_or_init(|| opened)
-                }
-            };
-            match slot.store.try_lock() {
+            match self.free() {
                 Ok(store) => return Ok(store),
-                Err(TryLockError::WouldBlock | TryLockError::Poisoned(_)) => link = &slot.next,
+                Err(mut last) => {
+                    let mut opened = Slot::of(self.open()?);
+                    while let Err(taken) = last.set(opened) {
+                        opened = taken;
+                        last = self.last();
+                    }
+                }
             }
         }
+    }
+
+    /// The first open store nobody uses, or where to put one more.
+    fn free(&self) -> std::result::Result<Lent<'_>, &OnceLock<Box<Slot>>> {
+        let mut link = &self.first;
+        while let Some(slot) = link.get() {
+            if let Ok(store) = slot.store.try_lock() {
+                return Ok(store);
+            }
+            link = &slot.next;
+        }
+        Err(link)
+    }
+
+    /// The end of the chain of open stores.
+    fn last(&self) -> &OnceLock<Box<Slot>> {
+        let mut link = &self.first;
+        while let Some(slot) = link.get() {
+            link = &slot.next;
+        }
+        link
     }
 
     /// [`Self::store`] for a reader: `None` when there is no state yet, which is then not created.
@@ -72,11 +144,18 @@ impl CommandState {
 
     /// Open one more store where the first one is.
     fn open(&self) -> Result<StateStore> {
+        #[cfg(test)]
+        self.dialled
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match self.at.get() {
-            Some(at) => StateStore::open_at_ref(at),
+            Some((at, kept)) => {
+                let mut store = StateStore::open_at_ref(at)?;
+                store.db.kept = kept.clone();
+                Ok(store)
+            }
             None => {
                 let store = StateStore::open(&self.config_path)?;
-                self.at.get_or_init(|| store.state_ref().clone());
+                self.at.get_or_init(|| told_to(&store));
                 Ok(store)
             }
         }
@@ -84,7 +163,7 @@ impl CommandState {
 
     /// Take `store` in as the first one.
     fn keep(&self, store: StateStore) {
-        self.at.get_or_init(|| store.state_ref().clone());
+        self.at.get_or_init(|| told_to(&store));
         self.first.get_or_init(|| Slot::of(store));
     }
 
@@ -127,6 +206,26 @@ mod tests {
         let again = (state.store().unwrap(), state.store().unwrap());
         assert_eq!(state.open_stores(), 2, "a returned store is lent again");
         drop(again);
+    }
+
+    #[test]
+    fn workers_that_open_at_once_keep_every_store_they_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = CommandState::of(&config(&dir));
+        drop(state.store().unwrap());
+        let all = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    all.wait();
+                    let store = state.store().unwrap();
+                    all.wait();
+                    drop(store);
+                });
+            }
+        });
+        assert_eq!(state.open_stores(), 8);
+        assert_eq!(state.dialled.into_inner(), 8);
     }
 
     #[test]
