@@ -580,7 +580,7 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
         }
     ));
     let scripted = seed(
-        "      seed: {files: [seeds/postgres.sql], read_back: rows, loaded_by: setup_script, script: dev/a.sh}\n",
+        "      seed: {files: [seeds/postgres.sql], read_back: rows, loaded_by: setup_script, script: dev/a.py}\n",
     );
     assert!(matches!(
         parse(&scripted)
@@ -592,7 +592,7 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
             loaded_by: stand::Loader::SetupScript,
             script: Some(ref script),
             ..
-        } if script == "dev/a.sh"
+        } if script == "dev/a.py"
     ));
     let no_rows = seed("").replace("role: batch", "role: pooler").replace(
         "      seed: {files: [seeds/postgres.sql], read_back: rows}\n",
@@ -641,20 +641,20 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
         ),
         (
             "a script on a loader that runs none",
-            seed("      seed: {files: [a.sql], read_back: rows, script: dev/a.sh}\n"),
+            seed("      seed: {files: [a.sql], read_back: rows, script: dev/a.py}\n"),
             is(|e| matches!(e, E::Seed { why, .. } if why.contains("script"))),
         ),
         (
             "a script out of the repo",
             seed(
-                "      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script, script: ../a.sh}\n",
+                "      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script, script: ../a.py}\n",
             ),
             bad("seed.script"),
         ),
         (
-            "a script that is no shell file",
+            "a script that is no Python file",
             seed(
-                "      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script, script: dev/a.py}\n",
+                "      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script, script: dev/a.sh}\n",
             ),
             bad("seed.script"),
         ),
@@ -835,6 +835,11 @@ fn a_container_without_a_healthcheck_or_a_restart_policy_is_refused_naming_it() 
         (
             "healthcheck disabled",
             with(health, "    healthcheck: {disable: true}\n"),
+            no_health("pg"),
+        ),
+        (
+            "healthcheck NONE",
+            with(health, "    healthcheck: {test: [\"NONE\"]}\n"),
             no_health("pg"),
         ),
         ("no restart policy", with(restart, ""), no_restart("pg")),

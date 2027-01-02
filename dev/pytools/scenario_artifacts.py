@@ -1110,4 +1110,5 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    shell.usage(__doc__)
     shell.main(lambda: main_cli())

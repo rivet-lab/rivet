@@ -350,7 +350,7 @@ fn records_skip(text: &str) -> bool {
 }
 
 /// Every `.rs` file under `dir`, recursively.
-fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
         let p = e.unwrap().path();
         if p.is_dir() {

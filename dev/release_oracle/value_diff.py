@@ -736,11 +736,11 @@ def source_attach(engine: str, url: str) -> tuple[dict, str]:
 
 
 def tuple_mismatches(ora, source: str, dest: str) -> tuple[int, list[str]]:
-    """(rows differing both ways, source columns absent at the destination), the source strictly CAST to the destination's column types — never TRY_CAST, which would read an uncastable value as NULL."""
+    """(rows differing both ways, columns only one side has), the source strictly CAST to the destination's column types — never TRY_CAST, which would read an uncastable value as NULL."""
     dst_types = {r[0]: r[1] for r in ora.db.sql(f"DESCRIBE SELECT * FROM {dest}").fetchall()}
     src_cols = [r[0] for r in ora.db.sql(f"DESCRIBE SELECT * FROM {source}").fetchall()]
     shared = [c for c in src_cols if c in dst_types]
-    missing = [c for c in src_cols if c not in dst_types]
+    one_sided = [f"{c} (source only)" for c in src_cols if c not in dst_types] + [f"{c} (destination only)" for c in dst_types if c not in src_cols]
     s_proj = ", ".join(f'CAST("{c}" AS {dst_types[c]}) AS "{c}"' for c in shared)
     d_proj = ", ".join(f'"{c}"' for c in shared)
     n = ora.db.sql(
@@ -748,7 +748,7 @@ def tuple_mismatches(ora, source: str, dest: str) -> tuple[int, list[str]]:
         "SELECT (SELECT count(*) FROM (SELECT * FROM s EXCEPT ALL SELECT * FROM d)) + "
         "(SELECT count(*) FROM (SELECT * FROM d EXCEPT ALL SELECT * FROM s))"
     ).fetchone()[0]
-    return n, missing
+    return n, one_sided
 
 
 def _mongo_json(**kw):
@@ -1121,6 +1121,8 @@ def _self_test() -> None:
 
     with Oracle() as ora:
         ora.db.sql("CREATE TEMP TABLE s (id INTEGER, v DATE)")
+        narrow, wide = "(SELECT 1 AS id)", "(SELECT 1 AS id, 2 AS extra)"
+        assert tuple_mismatches(ora, narrow, wide) == (0, ["extra (destination only)"]) and tuple_mismatches(ora, wide, narrow) == (0, ["extra (source only)"])
         ora.db.sql("INSERT INTO s VALUES (1, DATE '1999-09-09'), (2, DATE '1999-09-09'), (3, DATE '1999-09-09'), (4, DATE '1999-09-09')")
         ora.db.sql(f"CREATE TEMP TABLE {SOURCE_DATE_TEXT} (id INTEGER, v VARCHAR)")
         ora.db.sql(f"INSERT INTO {SOURCE_DATE_TEXT} VALUES (1, '2026-01-02'), (2, '2026-00-00'), (3, '0000-00-00'), (4, NULL)")

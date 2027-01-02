@@ -2,6 +2,7 @@
 """Differential A/B: does the new binary still behave like the released one, on every engine?
 
     python3 -m dev.pytools.ab_regression <old-binary> <new-binary> [engine ...]
+    python3 -m dev.pytools.ab_regression --self-test
 
 Both binaries run over one source table and everything a user can observe is compared: exit
 code, files, the manifest's accounting, and what DuckDB reads from the Parquet parts (schema,
@@ -36,7 +37,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from .shell import Fail, have, main as shell_main, run, tcp_open
+from .shell import Fail, have, main as shell_main, run, tcp_open, usage
 from dev.release_oracle.journeys.stand import CLIENT_TIMEOUT, ENGINES, Engine
 from dev.release_oracle.parquet_content import content_differs, parts_under
 from dev.release_oracle.perf_matrix import MODES_NA
@@ -651,4 +652,5 @@ def compare(e: Engine, old: Path, new: Path) -> int:
 
 
 if __name__ == "__main__":
+    usage(__doc__)
     shell_main(main)

@@ -240,7 +240,7 @@ A snapshot does not cover everything. A transaction that stamps its rows, commit
 
 **Need to re-export all data** -- `rivet state reset --config ... --export <name>` clears the cursor.
 
-**`rivet apply` fails with `invalid configuration: password missing`** -- A prior `rivet plan` silently stripped the plaintext `password:` from the artifact (ADR-0005 PA9). Migrate to `password_env: DB_PASSWORD` in the config and re-generate the plan. See the WARN line in the plan output.
+**`rivet apply plan.json` cannot log in to the source** -- `rivet plan` strips a plaintext `password:` from the artifact (ADR-0005 PA9) and says so in a WARN line. Use `password_env: DB_PASSWORD` in the config and make the plan again.
 
 ## Composite cursor (nullable primary)
 

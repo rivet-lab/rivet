@@ -11,7 +11,7 @@ Use `mode: chunked` when the table is too large for a single `full` export. Rive
 
 ## Required fields
 
-- `chunk_column` -- a numeric, date, or timestamp column to partition by (typically the primary key). **Auto-resolved from the single-integer primary key** if you use the `table: schema.name` shortcut (works on Postgres, MySQL, and SQL Server) — warn-level log line: `` export 'orders_chunked': chunk_column not set — auto-resolved to 'id' from the single-integer primary key on public.orders. Set `chunk_column:` explicitly to pin the choice and silence this warning. ``
+- `chunk_column` -- an integer column to split into ranges (typically the primary key), or a date or timestamp column with `chunk_by_days`. A decimal, float or text column is refused (`RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER`): page it with `chunk_by_key` instead. **Auto-resolved from the single-integer primary key** if you use the `table: schema.name` shortcut (works on Postgres, MySQL, and SQL Server) — warn-level log line: `` export 'orders_chunked': chunk_column not set — auto-resolved to 'id' from the single-integer primary key on public.orders. Set `chunk_column:` explicitly to pin the choice and silence this warning. ``
 
 ## Chunking strategies — pick one
 

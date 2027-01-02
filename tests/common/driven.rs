@@ -119,14 +119,15 @@ pub fn reach_second_service(kind: SourceType, service: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{
         Driven, Mutex, SourceType, drove, drove_key, drove_url, reach_second_service,
         require_gate_only,
     };
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    /// Held by every test that opens a cell or an endpoint in one process with them.
+    pub(crate) static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     fn message(result: std::thread::Result<()>) -> String {
         let payload = result.expect_err("the cell was not stopped");

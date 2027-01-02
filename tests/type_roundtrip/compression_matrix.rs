@@ -1,6 +1,6 @@
 //! Parquet compression-codec matrix (ADR-0014 §4 extended).
 //!
-//! For each supported codec — `zstd`, `snappy`, `gzip`, `none` — re-export
+//! For each supported codec — each value of `CompressionType` in the config schema — re-export
 //! the PG matrix and replay it through DuckDB. Two reasons:
 //!
 //!   * **Decoder coverage** — a regression in arrow-rs `WriterProperties` or
@@ -9,10 +9,6 @@
 //!   * **No silent value drift** — every codec must reach the same decimal
 //!     sums, count, and row contents. Compression is supposed to be lossless;
 //!     a value-level diff between codecs means an encoding bug.
-//!
-//! `lz4` is intentionally skipped — it is supported by Rivet but DuckDB's
-//! Parquet reader rejects the legacy `LZ4_RAW` page format used by parquet-rs
-//! by default. The other three codecs cover production reality.
 
 use crate::common::need::{DuckDb, Postgres, needs};
 use crate::common::*;
@@ -38,7 +34,13 @@ fn duckdb_validates_postgres_parquet_compression_codecs() {
     const EXPECTED_FEE_SUM: &str = "10000003";
     const EXPECTED_COUNT: &str = "4";
 
-    for codec in ["zstd", "snappy", "gzip", "none"] {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../schemas/rivet.schema.json")).unwrap();
+    let codecs = schema["$defs"]["CompressionType"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(codecs.len() >= 5, "the schema lists the codecs: {codecs:?}");
+    for codec in codecs.iter().map(|c| c.as_str().unwrap()) {
         let (host_dir, container_dir) =
             duckdb_shared_workdir(&format!("{}_{codec}", unique_name("cmp_pg_out")));
         run_pg_matrix_export_with_compression(&table_name, codec, &host_dir);

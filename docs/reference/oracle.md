@@ -58,7 +58,7 @@ trigger that makes the session linguistic).
 |---|---|
 | `full` | any table, view or `query:` |
 | `incremental` | cursor bound as text through the pinned masks |
-| `chunked` range | `chunk_column` must be an integer `NUMBER(p ≤ 18, 0)` |
+| `chunked` range | `chunk_column` must be an integer `NUMBER(p ≤ 19, 0)`; a value past 64 bits is refused |
 | `chunked` keyset (`chunk_by_key`) | single-column unique NOT NULL key: integer `NUMBER` of any precision, bare `NUMBER`, `VARCHAR2`/`CHAR`, `DATE`, `TIMESTAMP(0..6)`; also `parallel > 1`; or the primary key's columns in order (`chunk_by_key: [a, b]`, sequential) |
 | `time_window`, `partition_by` | ANSI `TIMESTAMP '…'` / `DATE '…'` bounds |
 

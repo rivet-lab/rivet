@@ -6,8 +6,8 @@
 
 The lock lives on the open file, which CMD inherits across exec: the slot frees when the
 last process holding it exits, however it dies (SIGKILL included). No pid files.
-A holder exports RIVET_LIVE_SLOT, so a nested call under it (make test-live wraps its own
-nextest run) reuses the held slot instead of waiting for a second one.
+A holder writes its pid into the slot file and exports RIVET_LIVE_SLOT, so a nested call under it
+(make test-live wraps its own nextest run) reuses the held slot instead of waiting for a second one.
 """
 
 from __future__ import annotations
@@ -37,8 +37,20 @@ def try_lock(path: Path) -> int | None:
 
 
 def held_above(root: Path) -> list[Path]:
-    """The slot files under `root` an enclosing live_slot in this process tree already holds."""
-    return [p for p in (Path(s) for s in os.environ.get("RIVET_LIVE_SLOT", "").split(os.pathsep) if s) if p.parent == root]
+    """The slot files under `root` the holder named in RIVET_LIVE_SLOT (`<pid>@<path>`) still holds; a slot freed or taken over since is not held."""
+    named = (s.partition("@") for s in os.environ.get("RIVET_LIVE_SLOT", "").split(os.pathsep) if s)
+    return [Path(p) for pid, _, p in named if Path(p).parent == root and holder(Path(p)) == pid]
+
+
+def holder(path: Path) -> str | None:
+    """The pid written by the process that locked `path`, or None when nobody holds the lock."""
+    if not path.is_file():
+        return None
+    fd = try_lock(path)
+    if fd is not None:
+        os.close(fd)
+        return None
+    return path.read_text()
 
 
 def acquire(slots: int, take_all: bool, root: Path, held: list[Path]) -> tuple[list[int], list[Path], str]:
@@ -83,7 +95,10 @@ def run(argv: list[str]) -> int:
           file=sys.stderr, flush=True)
     for fd in fds:
         os.set_inheritable(fd, True)
-    os.environ["RIVET_LIVE_SLOT"] = os.pathsep.join(str(p) for p in [*held, *paths])
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+    above = [s for s in os.environ.get("RIVET_LIVE_SLOT", "").split(os.pathsep) if Path(s.partition("@")[2]) in held]
+    os.environ["RIVET_LIVE_SLOT"] = os.pathsep.join([*above, *(f"{os.getpid()}@{p}" for p in paths)])
     os.execvp(cmd[0], cmd)
 
 
@@ -108,6 +123,9 @@ def self_test() -> int:
             assert third.wait(timeout=10) == 0, "killing a holder did not free its slot"
             inner = start("--", *nested, "--", *nested, "--", "true")
             assert inner.wait(timeout=10) == 0, "a nested call waited for a second slot while one was held"
+            stale = {**os.environ, "RIVET_LIVE_SLOT": f"{a.pid}@{Path(d).resolve() / 'slot-0.lock'}"}
+            told = subprocess.run([*nested, "--", "true"], env=stale, capture_output=True, text=True, timeout=10).stderr
+            assert "holding slot" in told, f"a slot its holder no longer has was trusted: {told}"
             gate = start("--all", "--", "true")
             time.sleep(2)
             assert gate.poll() is None, "--all ran while a slot was held"

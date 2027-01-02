@@ -18,7 +18,7 @@ code does not count.
 | M8 | Docs: the reference page states prerequisites, refusals and known limits, and a document-driven run of it (followed literally) finds no divergence. | the reference page | a driven run |
 | M9 | Field: a real workload outside the stand has run it. A source with no production database to run on is instead checked on two server versions, with loads into two warehouses compared with the source in every column and an independent CDC reader that agrees. A warehouse with none is instead checked on every supported server version, with every documented type compared with the source. | — | required |
 
-## Where each engine stands (2026-09-28)
+## Where each engine stands
 
 ### Oracle source, batch — GA (2026-12-24, #309)
 

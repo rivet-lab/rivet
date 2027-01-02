@@ -85,12 +85,23 @@ fn rs_files(subdir: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Every ignored live_suite test, keyed `<module>::<fn>` (the module is the file stem).
+/// Every ignored test of the live suite and of the product crates, keyed `<module>::<fn>` (the module is the file stem).
 fn live_tests() -> Vec<IgnoredTest> {
     rs_files("live")
         .iter()
+        .chain(&crate_files())
         .flat_map(|f| ignored_in(f, Some(f.file_stem().unwrap().to_str().unwrap())))
         .collect()
+}
+
+/// The `.rs` files of the product: the nightly archive builds the unit tests of every default member.
+fn crate_files() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for dir in ["src", "crates"] {
+        crate::skip_is_not_a_pass_guard::rs_files(&root().join(dir), &mut files);
+    }
+    files.sort();
+    files
 }
 
 /// Ignored tests of every OTHER test binary, so a filter term aimed at them is not read as stale.

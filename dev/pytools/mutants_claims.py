@@ -1,4 +1,7 @@
-"""The whole-function claims of `.cargo/mutants.toml` `exclude_re`: the one reader the purity gate and live_only_cov.py share."""
+"""The whole-function claims of `.cargo/mutants.toml` `exclude_re`: the one reader the purity gate and live_only_cov.py share.
+
+`--stdin` reads the patterns from stdin instead.
+"""
 from __future__ import annotations
 
 import re
@@ -132,4 +135,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     sys.exit(main(sys.argv))

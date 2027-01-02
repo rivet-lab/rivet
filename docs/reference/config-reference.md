@@ -8,12 +8,12 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 
 | Field | Type | Required | Description |
 |-------|------|:--------:|-------------|
-| `source` | [SourceConfig](#sourceconfig) | **yes** |  |
-| `exports` | array of [ExportConfig](#exportconfig) | **yes** |  |
-| `notifications` | [NotificationsConfig](#notificationsconfig) |  |  |
+| `source` | [SourceConfig](#source) | **yes** |  |
+| `exports` | array of [ExportConfig](#exports) | **yes** |  |
+| `notifications` | [NotificationsConfig](#notifications) |  |  |
 | `parallel_exports` | `boolean` |  | Same as `rivet run --parallel-exports`: the exports run concurrently, at most 16 at once; a CDC export run alone also takes its pending baseline snapshots at most 16 at once. |
 | `parallel_export_processes` | `boolean` |  | Same as `rivet run --parallel-export-processes`: every export is a `rivet` process of its own, at most 16 at once (a CDC export with `until_current: false` is not counted); the next one starts when one ends. |
-| `load` | [LoadSection](#loadsection) |  | The warehouse **load** target — consumed by `rivet load`, so ONE config drives both the export and the downstream load. The extraction commands validate it (a malformed block fails `rivet check` before an extract runs) and otherwise ignore it: it shapes the load, not the extract. |
+| `load` | [LoadSection](#load-the-warehouse-target-consumed-by-rivet-load) |  | The warehouse **load** target — consumed by `rivet load`, so ONE config drives both the export and the downstream load. The extraction commands validate it (a malformed block fails `rivet check` before an extract runs) and otherwise ignore it: it shapes the load, not the extract. |
 
 ### `source`
 
@@ -31,9 +31,9 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `password_env` | `string` |  |  |
 | `password_secret` | `string` |  | Google Secret Manager secret holding the password: `projects/<p>/secrets/<s>[/versions/<n>]`. |
 | `database` | `string` |  |  |
-| `tuning` | [TuningConfig](#tuningconfig) |  |  |
-| `tls` | [TlsConfig](#tlsconfig) |  | Transport security settings (ADR: SecOps). When absent, Rivet connects without TLS — a warning is emitted so operators are aware. See [`TlsConfig`]. |
-| `mongo` | [MongoConfig](#mongoconfig) |  | MongoDB-specific read options (`source.mongo:`). Honoured only when `type: mongo`; ignored by the SQL engines. See [`MongoConfig`]. |
+| `tuning` | [TuningConfig](#exportstuning) |  |  |
+| `tls` | [TlsConfig](#sourcetls) |  | Transport security settings (ADR: SecOps). When absent, Rivet connects without TLS — a warning is emitted so operators are aware. See [`TlsConfig`]. |
+| `mongo` | [MongoConfig](#sourcemongo-mongodb-read-options) |  | MongoDB-specific read options (`source.mongo:`). Honoured only when `type: mongo`; ignored by the SQL engines. See [`MongoConfig`]. |
 | `columns_from` | `grants` |  | `grants`: every export reads and delivers only the columns the source account may read: `SELECT` on MySQL, PostgreSQL, SQL Server and Oracle, the fields of a `$project` view on MongoDB. |
 
 ### `source.mongo` (MongoDB read options)
@@ -66,18 +66,18 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `table` | `string` |  | Shortcut for `query: "SELECT * FROM <schema>.<table>"`.  Accepts `table` or `schema.table` with ASCII-only identifiers (`[A-Za-z_][A-Za-z0-9_]*`). Generates an unquoted single-table query so the Postgres NUMERIC catalog-hint resolver recognises it and auto-types `numeric(p,s)` columns without manual overrides.  Mutually exclusive with `query` and `query_file`. |
 | `tables` | array of `string` |  | CDC only: capture **several** tables through ONE change stream (one PostgreSQL slot / one MySQL binlog connection) instead of one export — and one slot — per table. Each table's parts land under `<destination>/<table>/` with their own `manifest.json` + `_SUCCESS`; the checkpoint (stream position) is shared. Mutually exclusive with `table:`. Not yet supported for SQL Server (capture instances are per-table). |
 | `mode` | `full` \| `incremental` \| `chunked` \| `time_window` \| `cdc` |  |  |
-| `cdc` | [CdcExportConfig](#cdcexportconfig) |  | Change-data-capture settings, required when `mode: cdc`. Reuses the export's `table`, `destination`, and `format`; carries only the CDC-specific knobs (resume checkpoint, per-engine stream params). |
+| `cdc` | [CdcExportConfig](#exportscdc-mode-cdc) |  | Change-data-capture settings, required when `mode: cdc`. Reuses the export's `table`, `destination`, and `format`; carries only the CDC-specific knobs (resume checkpoint, per-engine stream params). |
 | `cursor_column` | `string` |  |  |
 | `cursor_fallback_column` | `string` |  | Secondary column for [`IncrementalCursorMode::Coalesce`] only (see ADR-0007). |
 | `incremental_cursor_mode` | `single_column` \| `coalesce` |  | How primary (and optional fallback) columns drive incremental progression. |
-| `settle` | [SettleConfig](#settleconfig) |  | Incremental only: export a row once it is older than `settle.after` (source clock). |
+| `settle` | [SettleConfig](#exportssettle) |  | Incremental only: export a row once it is older than `settle.after` (source clock). |
 | `chunk_column` | `string` |  |  |
 | `chunk_dense` | `boolean` |  | Removed. Kept only so a config that still sets `chunk_dense: true` is refused at load. |
 | `chunk_size` | `integer` |  |  |
 | `chunk_size_memory_mb` | `integer` |  | Target memory budget per chunk in MB. When set, `chunk_size` is derived from this budget at plan-build time using the engine's row-size estimate (PostgreSQL `pg_relation_size / reltuples`; MySQL `information_schema` average row length; a defensive 512 B/row default when no estimate exists, e.g. SQL Server), clamped to `[10_000, 5_000_000]` rows.  Mutually exclusive with an explicit non-default `chunk_size:`. Requires `mode: chunked` and the `table:` shortcut (the row-size probe needs a known relation); any SQL engine works.  ```yaml exports:   - name: page_views     table: public.page_views     mode: chunked     chunk_size_memory_mb: 256 ``` |
 | `chunk_count` | `integer` |  | Divide the column range into exactly this many equal chunks. Mutually exclusive with `chunk_by_days`. When set, `chunk_size` is computed dynamically from min/max. |
 | `chunk_by_days` | `integer` |  |  |
-| `chunk_by_key` | [ChunkKey](#chunkkey) |  | Keyset (seek) pagination on an index-backed unique key: one column, or the primary key's columns in order. |
+| `chunk_by_key` | `string` \| array of `string` |  | Keyset (seek) pagination on an index-backed unique key: one column, or the primary key's columns in order. |
 | `parallel` | `integer` |  | Concurrent chunk/page workers (default 1). On a RANGE chunk (`chunk_column`) or KEYSET (`chunk_by_key`) export, `parallel: N` fans the table into N key ranges that seek concurrently over separate connections — the half-open intervals partition the key, so the union reads every row exactly once (structural parity, all engines). Extraction is I/O-bound, so the win plateaus early (~3x at N=4, little beyond). `rivet init` writes 2 for a table of 500K rows or more and 1 below; a preflight warns past ~5M rows (peak RSS ~= N x chunk_size). The KEYSET range sampler costs N+1 index seeks at any table size: it splits the key's MIN..MAX evenly by VALUE, so a skewed key (dense in one corner, or a few far outliers) gets uneven ranges, down to one worker with a warning. |
 | `upload_parallelism` | `integer` |  | How many finished files of one read are uploaded at once (default 1, at most 16). A read whose rows make several files (`max_file_size`) writes all of them on this machine's disk first and then uploads them one after another; `4` uploads four at a time, which shortens the run when the store answers slowly. With `parallel` above 1 every worker uploads its own files this way, so up to `parallel` x `upload_parallelism` uploads are on their way. A read that makes one file is not changed. A change stream (`mode: cdc`) does not read it; its `initial: snapshot` does. |
 | `wave` | `integer` |  | Advisory execution wave (1 = highest priority, run first). Written by `rivet plan` from the source-aware prioritization score (see ADR-0006) and consumed by `rivet apply`, which runs exports wave-by-wave in ascending order. `None` = unscheduled (apply treats it as the last wave). Operators may hand-edit it; a later `rivet plan` refreshes it in place. |
@@ -92,23 +92,23 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `compression_level` | `integer` |  |  |
 | `compression_profile` | `none` \| `fast` \| `balanced` \| `compact` |  |  |
 | `skip_empty` | `boolean` |  | Record a batch run that delivers 0 rows as `skipped` (with a reason) instead of `success`, on every batch runner. No file is written for 0 rows either way, and a skipped run leaves the prefix describing the last run that delivered, so a full load keeps the previous data. `mode: cdc` does not read it. |
-| `destination` | [DestinationConfig](#destinationconfig) | **yes** |  |
+| `destination` | [DestinationConfig](#exportsdestination) | **yes** |  |
 | `verify` | `size` \| `content` |  | Integrity depth `--validate` requires: `size` (default), or `content` (every part's MD5 as the store lists it; validation is refused on `local` and `s3`). |
-| `meta_columns` | [MetaColumns](#metacolumns) |  |  |
-| `quality` | [QualityConfig](#qualityconfig) |  |  |
+| `meta_columns` | [MetaColumns](#exportsmeta_columns) |  |  |
+| `quality` | [QualityConfig](#exportsquality) |  |  |
 | `max_file_size` | `string` |  | Rotate to a new part when the current file reaches this size. Accepts `B`/`KB`/`MB`/`GB` (case-insensitive) or a bare byte count; a fractional value is allowed (`1.5GB`). Units are binary (IEC-style): `KB` = 1024 bytes, `MB` = 1024 KB, `GB` = 1024 MB. Example: `256MB`. Parquet row groups are capped at a quarter of it, so a part stays within about one row group of the size whatever `parquet.row_group_strategy` says. |
 | `chunk_checkpoint` | `boolean` |  | Persist per-chunk / per-page progress so a **crashed** run resumes from the last durably committed point instead of re-reading from the start. This is pure crash-recovery: a *clean* re-run (the prior run finished) still does a full pass — it never silently skips already-exported rows. Safe to enable on any table; `rivet init` defaults it on for chunked and keyset exports. |
 | `keyset_incremental` | `boolean` |  | Keyset only (`chunk_by_key`): on a **clean** re-run, continue from the last exported key — pull ONLY rows with a key past the high-water mark. This is incremental-by-key, correct ONLY for APPEND-ONLY tables (a mutable row whose key already passed is silently never re-read, and neither is a row committed after the run under a lower key: `check` and `run` warn). Opt-in and off by default; crash-recovery does not need it (that is `chunk_checkpoint`). For a mutable table use `mode: incremental` on a timestamp cursor instead. |
 | `chunk_max_attempts` | `integer` |  |  |
-| `tuning` | [TuningConfig](#tuningconfig) |  |  |
+| `tuning` | [TuningConfig](#exportstuning) |  |  |
 | `source_group` | `string` |  | Optional logical group for shared source capacity (replica, host). Advisory prioritization only. |
 | `reconcile_required` | `boolean` |  | Hint (Epic C / ADR-0006) that this export should always be treated as reconcile-heavy by planning, independent of the `--reconcile` CLI flag. Advisory only. |
 | `columns` | `object` |  | Per-column type overrides (roadmap §8). Keys are column names; values are short type strings such as `decimal(18,2)`, `timestamp_tz`, `json`.  ```yaml exports:   - name: payments     columns:       amount: decimal(18,2)       fee: decimal(18,6)       created_at: timestamp_tz ```  Overrides take priority over autodetection and are validated at plan time — an invalid type string fails before the export runs.  `rivet load` writes a source JSON column as text. `json` here builds the warehouse's own type instead (BigQuery `JSON`, Snowflake `VARIANT`), which rounds numbers it cannot hold: at your own risk. |
 | `target` | `string` |  | Downstream warehouse this export targets (`bigquery` / `bq`, `duckdb`). When set, `rivet check --type-report` resolves each column against it (native type, honest autoload type, recovery hint) without needing `--target` on the CLI — the CLI flag still wins when both are present. The Parquet interchange stays target-neutral (ADR-0014 T2); `target:` only drives guidance and the future load-schema artifact.  ```yaml exports:   - name: payments     target: bigquery ``` |
-| `load` | [LoadOverride](#loadoverride) |  | Per-export overrides for the top-level `load:` block (`pk`, `cleanup_source`, `gc_orphans`, `cluster_by`, `partition`, `allow_source_drift`); any field omitted here inherits the top-level value. The warehouse `target` is shared and stays in the top-level `load:` — it cannot be overridden per export.  ```yaml load: { target: bigquery, project: p, dataset: d }   # shared default exports:   - name: orders     table: orders     mode: cdc     load:       pk: [id]                                        # this table's pk       partition: { column: created_at, granularity: day, expiration_days: 400 } ``` |
+| `load` | [LoadOverride](#exportsload-and-exportsloadtablestable) |  | Per-export overrides for the top-level `load:` block (`pk`, `cleanup_source`, `gc_orphans`, `cluster_by`, `partition`, `allow_source_drift`); any field omitted here inherits the top-level value. The warehouse `target` is shared and stays in the top-level `load:` — it cannot be overridden per export.  ```yaml load: { target: bigquery, project: p, dataset: d }   # shared default exports:   - name: orders     table: orders     mode: cdc     load:       pk: [id]                                        # this table's pk       partition: { column: created_at, granularity: day, expiration_days: 400 } ``` |
 | `on_schema_drift` | `warn` \| `continue` \| `fail` |  | Policy applied when structural schema drift is detected (column added, removed, or retyped). Defaults to `warn`: log a warning and continue. |
 | `shape_drift_warn_factor` | `number` |  | Growth-factor threshold for data shape drift warnings (Epic 8). When a string/binary column's max observed byte length in the current run exceeds `stored_max * shape_drift_warn_factor`, Rivet logs a warning. `None` uses the default of 2.0. Set to `0.0` to disable shape tracking. Applies to every batch mode — multi-part runs compare the largest value any chunk, page or worker saw. `mode: cdc` does not check it. |
-| `parquet` | [ParquetConfig](#parquetconfig) |  | Parquet row group tuning. Only meaningful when `format: parquet`. When absent, the parquet library default (1,048,576 rows/group) is used. |
+| `parquet` | [ParquetConfig](#exportsparquet) |  | Parquet row group tuning. Only meaningful when `format: parquet`. When absent, the parquet library default (1,048,576 rows/group) is used. |
 
 ### `exports[].cdc` (mode: cdc)
 
@@ -124,7 +124,14 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `slot` | `string` |  | PostgreSQL logical replication slot name (default `rivet_slot`). |
 | `publication` | `string` |  | PostgreSQL publication a `pgoutput` slot is read through (default: the slot name); rivet creates it when its account may. Unused by a `test_decoding` slot. |
 | `capture_instance` | `string` |  | SQL Server CDC capture instance, e.g. `dbo_orders` — required for `sqlserver://` sources. |
-| `backfill` | `auto` |  | Which EXPORTS supply the baseline read (see [`CdcBackfill`]). Absent ⇒ no baseline: the stream captures changes only, and the operator owns the initial load. |
+| `backfill` | `auto` \| array of `string` |  | Which EXPORTS supply the baseline read (see [`CdcBackfill`]). Absent ⇒ no baseline: the stream captures changes only, and the operator owns the initial load. |
+
+### `exports[].settle`
+
+| Field | Type | Required | Description |
+|-------|------|:--------:|-------------|
+| `column` | `string` |  | Date/timestamp column to age; defaults to the cursor. Zone-less values are UTC. |
+| `after` | `string` | **yes** | Minimum age before a row exports: `<n>s`, `<n>m`, `<n>h` or `<n>d`, e.g. `1h`. |
 
 ### `exports[].tuning`
 
@@ -173,6 +180,13 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `unique_columns` | array of `string` |  |  |
 | `unique_max_entries` | `integer` |  | Cap on the number of distinct values tracked per column during uniqueness checks. When the limit is hit, a Warn issue is emitted and tracking stops for that column. Prevents unbounded HashSet growth on high-cardinality columns. |
 
+### `exports[].meta_columns`
+
+| Field | Type | Required | Description |
+|-------|------|:--------:|-------------|
+| `exported_at` | `boolean` |  |  |
+| `row_hash` | `boolean` \| array of `string` |  |  |
+
 ### `exports[].parquet`
 
 | Field | Type | Required | Description |
@@ -203,25 +217,59 @@ Rendered from the JSON Schema `rivet schema config` emits (schemars ← the Rust
 | `ca_file` | `string` |  | ClickHouse: a PEM file of root certificates to trust for an `https://` URL signed by a private CA, beside the built-in public roots; a relative path is read beside the config file. |
 | `allow_plaintext` | `boolean` |  | ClickHouse: allow an `http://` `url` on a remote host, sending the password and every row in cleartext; only for a trusted network. |
 | `cleanup_source` | `boolean` |  | After a successful load, delete the staged Parquet under the export prefix. For `target: iceberg` the load deletes nothing: `rivet compact` deletes the table versions replaced over 5 days ago, and the files only they need. |
-| `pk` | `auto` \| `none` |  | Dedup key of the incremental/CDC current-state view: `auto` (the source primary key `rivet run` recorded), `none`, or explicit columns; ignored for `full`. |
+| `pk` | `auto` \| `none` \| array of `string` |  | Dedup key of the incremental/CDC current-state view: `auto` (the source primary key `rivet run` recorded), `none`, or explicit columns; ignored for `full`. |
 | `layout` | `log_view` \| `base_buffer` |  | `log_view` or `base_buffer` — where the current state lives (`log_view` is deprecated). Absent derives it from the target: on Snowflake an incremental or CDC export is base+buffer (`log_view` keeps the changelog and its view); on BigQuery a CDC stream with a `backfill:` is base+buffer, the rest changelog+view. `base_buffer` needs `target: bigquery` or `snowflake` — `rivet compact` merges the buffer into the base, and ClickHouse has none. |
 | `deleted_flag` | `boolean` |  | Whether the base carries a `__is_deleted` column. Absent derives it from the mode: a CDC stream expresses deletes and gets the flag, a query-based export cannot express one and does not — an extra column per row otherwise. |
 | `allow_source_drift` | `boolean` |  | Load even when a run manifest's source count disagrees with what it extracted (source→file drift): warn instead of blocking. |
 | `gc_orphans` | `boolean` |  | After a successful load, delete staged Parquet under the export prefix that no `Success` manifest references — crash leftovers. Only when no extract writes the prefix concurrently. |
-| `cluster_by` | `auto` \| `none` |  | `CLUSTER BY` of the table the load writes: `auto` (the primary key), `none`, or explicit columns (at most 4 on BigQuery). |
-| `partition` | `none` |  | How the table the load writes is partitioned: `none` (default), or exactly one of `column` (+ `granularity`), an integer `range`, or `ingestion` time. |
+| `cluster_by` | `auto` \| `none` \| array of `string` |  | `CLUSTER BY` of the table the load writes: `auto` (the primary key), `none`, or explicit columns (at most 4 on BigQuery). |
+| `partition` | `none` \| [RawPartition](#loadpartition) |  | How the table the load writes is partitioned: `none` (default), or exactly one of `column` (+ `granularity`), an integer `range`, or `ingestion` time. |
 
 ### `exports[].load` and `exports[].load.tables.<table>`
 
 | Field | Type | Required | Description |
 |-------|------|:--------:|-------------|
-| `pk` | `auto` \| `none` |  | Dedup key of this table's current-state view. |
+| `pk` | `auto` \| `none` \| array of `string` |  | Dedup key of this table's current-state view. |
 | `cleanup_source` | `boolean` |  |  |
 | `gc_orphans` | `boolean` |  |  |
-| `cluster_by` | `auto` \| `none` |  | `CLUSTER BY` of this table. |
+| `cluster_by` | `auto` \| `none` \| array of `string` |  | `CLUSTER BY` of this table. |
 | `allow_source_drift` | `boolean` |  |  |
 | `layout` | `log_view` \| `base_buffer` |  | Where this table's current state lives; inherits when absent. |
 | `deleted_flag` | `boolean` |  | Whether this table's base carries `__is_deleted`; inherits when absent. |
-| `partition` | `none` |  | This table's partitioning; `none` clears an inherited one. |
+| `partition` | `none` \| [RawPartition](#loadpartition) |  | This table's partitioning; `none` clears an inherited one. |
 | `tables` | `object` |  | On a multiplex `tables:` CDC export: the override for ONE captured table, keyed by its name, layered over this block — six tables through one stream rarely share a partition column or a key. Every name must be one of the export's `tables:`; a nested `tables:` is refused. |
+
+### `load.partition`
+
+| Field | Type | Required | Description |
+|-------|------|:--------:|-------------|
+| `column` | `string` |  | A DATE / DATETIME / TIMESTAMP column to partition by. |
+| `granularity` | `hour` \| `day` \| `month` \| `year` |  | `hour` / `day` (default) / `month` / `year`, with `column`. |
+| `range` | [RawRange](#loadpartitionrange) |  | Integer-range partitioning of an INT64 column. |
+| `ingestion` | `hour` \| `day` \| `month` \| `year` |  | Partition by load time at this granularity. |
+| `expiration_days` | `integer` |  | `partition_expiration_days`. |
+| `require_filter` | `boolean` |  | `require_partition_filter` on the full-load table. |
+
+### `load.partition.range`
+
+| Field | Type | Required | Description |
+|-------|------|:--------:|-------------|
+| `column` | `string` | **yes** |  |
+| `start` | `integer` | **yes** |  |
+| `end` | `integer` | **yes** |  |
+| `interval` | `integer` | **yes** |  |
+
+### `notifications`
+
+| Field | Type | Required | Description |
+|-------|------|:--------:|-------------|
+| `slack` | [SlackConfig](#notificationsslack) |  |  |
+
+### `notifications.slack`
+
+| Field | Type | Required | Description |
+|-------|------|:--------:|-------------|
+| `webhook_url` | `string` |  |  |
+| `webhook_url_env` | `string` |  |  |
+| `on` | array of `failure` \| `schema_change` \| `degraded` |  |  |
 

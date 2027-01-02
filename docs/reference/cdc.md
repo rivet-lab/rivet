@@ -239,9 +239,9 @@ names no column of any captured table it applies to stops the run before it writ
 (`RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN`).
 
 **Whole-database CDC across engines — and why the config shape differs.**
-`tables:` multiplexing is for **PostgreSQL, MySQL and Oracle**, and that is a property of the
+`tables:` multiplexing is for **PostgreSQL, MySQL, Oracle and MongoDB**, and that is a property of the
 *engine*, not a rivet or driver limit. MySQL exposes one server-wide binlog,
-PostgreSQL one logical slot and Oracle one redo log per database — a single stream carrying every table's changes, so
+PostgreSQL one logical slot, Oracle one redo log and MongoDB one change stream per database — a single stream carrying every table's changes, so
 rivet reads it once and routes by table (and two exports sharing the
 slot/`server_id` would collide — exactly the scarce resource the one-stream form
 conserves). SQL Server has no such stream: CDC is enabled **per table**
@@ -765,7 +765,11 @@ source:
   columns_from: grants
 exports:
   - name: users
+    table: dbo.users
+    mode: cdc
+    format: parquet
     cdc: { capture_instance: dbo_users_grants }
+    destination: { type: local, path: ./output }
 ```
 
 | What | Behaviour |

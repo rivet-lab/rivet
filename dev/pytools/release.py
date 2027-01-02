@@ -98,6 +98,7 @@ CARGO_TOML = ROOT / "Cargo.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
 
 USAGE = """Usage: python3 -m dev.pytools.release [--dry-run] [--push] [--tag vX.Y.Z] [--message TEXT] [--gate-record FILE] [--recall-record FILE] [--island-record FILE] [--satellite-record DIR] [--graded-sha SHA] [--binary FILE] [--halves [--hosted-record DIR]]
+       python3 -m dev.pytools.release --self-test
 
 Options:
   --dry-run     Validate only; do not create or push a tag
@@ -133,9 +134,11 @@ HARNESS_FILES = ("CHANGELOG.md", ".cargo/mutants.toml")
 
 
 class _Usage(Exception):
-    """`usage()` in the bash: print the help and exit 1 — note it exits 1 even
-    for `-h`, which argparse would not do. Raised so the parse helpers can bail
-    from anywhere without a second return channel."""
+    """Print the help and exit 2."""
+
+
+class _Help(_Usage):
+    """The help was asked for: print it and exit 0."""
 
 
 @dataclass
@@ -155,12 +158,7 @@ class Args:
 
 
 def parse_args(argv: list[str]) -> Args:
-    """Hand-rolled to match the bash `while/case` loop exactly.
-
-    argparse is avoided on purpose here: it exits 0 on `-h` and 2 on a bad flag,
-    while the bash exits 1 for both, and it would accept abbreviations the bash
-    never did. A release gate is the wrong place to change an exit code.
-    """
+    """The flags of a release; an unknown, abbreviated or valueless one is `_Usage`."""
     a = Args()
     i = 0
     while i < len(argv):
@@ -230,7 +228,7 @@ def parse_args(argv: list[str]) -> Args:
             a.hosted_record = value
             i += 2
         elif arg in ("-h", "--help"):
-            raise _Usage()
+            raise _Help()
         else:
             print(f"Unknown option: {arg}", file=sys.stderr)
             raise _Usage()
@@ -956,9 +954,9 @@ def main_cli(argv: list[str] | None = None) -> int:
         return self_test()
     try:
         args = parse_args(list(sys.argv[1:] if argv is None else argv))
-    except _Usage:
+    except _Usage as e:
         print(USAGE)
-        return 1
+        return 0 if isinstance(e, _Help) else 2
 
     # `git` was never checked in the bash — it would have died at the first call
     # with a shell "command not found". Same refusal, named.
@@ -1071,4 +1069,5 @@ def main_cli(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    shell.usage(USAGE)
     shell.main(lambda: main_cli())

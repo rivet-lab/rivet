@@ -66,6 +66,7 @@ change which cells fail.
 
 from __future__ import annotations
 
+import abc
 import os
 import shutil
 import socket
@@ -73,6 +74,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Callable, Sequence
+from unittest import mock
 
 if __package__:
     from . import cdc_soak, cdc_stand, registry, shell, warehouse_env
@@ -87,7 +89,7 @@ else:  # executed as a plain script: `python3 dev/pytools/sweep.py`
     from engine_keys import source_keys  # type: ignore[no-redef]
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from dev.pytools.per_engine import PerEngine  # noqa: E402
+from dev.pytools.per_engine import PerEngine, SomeEngines  # noqa: E402
 
 ROOT = shell.ROOT
 
@@ -344,21 +346,129 @@ def _report(source: str, what: str, dropped: list[str], failed: list[str]) -> No
     print(f"  {source}: {len(dropped)} orphaned {what} dropped" + (f", {len(failed)} FAILED: {failed[:3]}" if failed else ""))
 
 
+def _drop_gone(q, source: str, what: str, listing: str, drop, gone=_orphaned) -> None:
+    """Run `drop(name)` for each name `listing` returns whose test process is `gone`, reporting only when one was found."""
+    listed = q(listing)
+    if not listed.ok:
+        return
+    dropped, failed = [], []
+    for name in filter(gone, _lines(listed)):
+        (dropped if q(drop(name)).ok else failed).append(name)
+    if dropped or failed:
+        _report(source, what, dropped, failed)
+
+
 def _pg_slots(source: str, container: str, db: str | None = "rivet") -> None:
     """Inactive replication slots of gone test processes on one PostgreSQL cluster: each pins WAL."""
     q = lambda sql: shell.docker_exec(container, *cdc_stand.psql_argv(sql, db=db), timeout=300)  # noqa: E731
-    slots = q("SELECT slot_name FROM pg_replication_slots WHERE NOT active")
-    dropped, failed = [], []
-    for slot in _lines(slots) if slots.ok else []:
-        if _orphaned(slot):
-            lit = slot.replace("'", "''")
-            (dropped if q(f"SELECT pg_drop_replication_slot('{lit}')").ok else failed).append(slot)
-    if dropped or failed:
-        _report(source, "replication slots", dropped, failed)
+    _drop_gone(q, source, "replication slots", "SELECT slot_name FROM pg_replication_slots WHERE NOT active",
+               lambda slot: f"SELECT pg_drop_replication_slot({_lit(slot)})")
+
+
+class Admin(SomeEngines):
+    """A runner of one statement as the administrator of a server, outside any test database; a SQL error is a failed result."""
+
+    @abc.abstractmethod
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """The runner over the server in `container`."""
+
+
+class PgAdmin(Admin):
+    """psql in the seeded database."""
+
+    engine = "postgres"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One psql call per statement."""
+        return lambda sql: shell.docker_exec(container, *cdc_stand.psql_argv(sql, db="rivet"), timeout=300)
+
+
+class MyAdmin(Admin):
+    """The mysql client as root."""
+
+    engine = "mysql"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One client call per statement."""
+        root = shell.mysql_client("-N", "-e", user="root", password=os.environ.get("RIVET_MYSQL_ROOT_PASSWORD", "rivet"))
+        return lambda sql: shell.docker_exec(container, *root, sql, timeout=300)
+
+
+class MsAdmin(Admin):
+    """sqlcmd in `master`."""
+
+    engine = "mssql"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One sqlcmd call per statement."""
+        return _ms_query(container, "master")
+
+
+class OraAdmin(Admin):
+    """SQL*Plus as `system`."""
+
+    engine = "oracle"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One SQL*Plus call per statement."""
+        return _ora_query(container, "system")
+
+
+class ChAdmin(Admin):
+    """clickhouse-client as the stand's user."""
+
+    engine = "clickhouse"
+
+    def runner(self, container: str) -> Callable[[str], shell.Proc]:
+        """One client call per statement."""
+        return lambda sql: shell.docker_exec(container, "clickhouse-client", "-u", "rivet", "--password", "rivet", "-q", sql, timeout=300)
+
+
+def _ora_query(container: str, user: str):
+    """A runner of one SQL*Plus statement as `user` in the Oracle stand's pluggable database."""
+    from urllib.parse import urlparse
+
+    u = urlparse(registry.stand_source("oracle")["url"])
+    who = f"{user}/{u.password}@localhost/{u.path.lstrip('/')}"
+    head = "set heading off feedback off pagesize 0 linesize 4000 trimspool on\nwhenever sqlerror exit failure\n"
+    return lambda sql: shell.docker_exec(container, "sqlplus", "-s", "-L", who, stdin=f"{head}{sql}\nexit\n", timeout=300)
+
+
+def _spelled(row: dict, form: str, name: str) -> str:
+    """`form` with `{}` filled by `name`, the closing quote of the row's name form doubled inside it."""
+    close = row["name"].partition("{}")[2][:1]
+    return form.replace("{}", name.replace(close, close * 2))
+
+
+def _sweep_objects(engine: str, source: str, q, *scopes: str, disown=lambda sql: None) -> None:
+    """Drop the objects of gone tests that the registry's `server_objects` rows of `engine` in `scopes` list."""
+    for row in registry.load()["server_objects"][engine]:
+        if row.get("scope", "server") not in scopes:
+            continue
+        stem = lambda n, row=row: n.removesuffix(row.get("suffix", ""))  # noqa: E731
+        gone = lambda n, row=row, stem=stem: (_orphaned_here if row.get("scope") == "here" else _orphaned)(stem(n))  # noqa: E731
+
+        def drop(name: str, row: dict = row) -> str:
+            """The statement that drops `name`, once what it owns is gone."""
+            if "disown" in row:
+                disown(_spelled(row, row["disown"], name))
+            return f"DROP {row['kind']} {_spelled(row, row['name'], name)}{row.get('dropped', '')}"
+
+        _drop_gone(q, source, f"{row['kind'].lower()}s", row["listing"], drop, gone=gone)
+
+
+def _server_cruft(engine: str, source: str, container: str) -> None:
+    """The server-wide objects gone tests left on one server, as its administrator."""
+    def disown(sql: str) -> None:
+        """Run `sql` in each persistent PostgreSQL database."""
+        for db in registry.load()["databases"]:
+            shell.docker_exec(container, *cdc_stand.psql_argv(sql, db=db), timeout=300)
+
+    _sweep_objects(engine, source, Admin.of(engine).runner(container), "server", "here", disown=disown)
 
 
 def _pg_cruft(source: str, container: str, db: str) -> None:
-    """Orphaned tables and inactive replication slots on one PostgreSQL database."""
+    """Orphaned tables, publications and inactive replication slots on one PostgreSQL database."""
     q = lambda sql: shell.docker_exec(container, *cdc_stand.psql_argv(sql, db=db), timeout=300)  # noqa: E731
     listed = q("SELECT schemaname||'.'||tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')")
     if not listed.ok:
@@ -370,6 +480,7 @@ def _pg_cruft(source: str, container: str, db: str) -> None:
             ident = '"' + schema.replace('"', '""') + '"."' + name.replace('"', '""') + '"'
             (dropped if q(f"DROP TABLE IF EXISTS {ident} CASCADE").ok else failed).append(fq)
     _report(f"{source}/{db}", "tables", dropped, failed)
+    _sweep_objects("postgres", f"{source}/{db}", q, "database")
     _pg_slots(source, container, db)
 
 
@@ -388,12 +499,7 @@ def _my_cruft(source: str, container: str, db: str) -> None:
 
 def _ora_cruft(source: str, container: str) -> None:
     """Orphaned tables in the Oracle stand's app schema, dropped with PURGE."""
-    from urllib.parse import urlparse
-
-    u = urlparse(registry.stand_source(source)["url"])
-    login = f"{u.username}/{u.password}@localhost/{u.path.lstrip('/')}"
-    head = "set heading off feedback off pagesize 0 linesize 4000 trimspool on\nwhenever sqlerror exit failure\n"
-    q = lambda sql: shell.docker_exec(container, "sqlplus", "-s", "-L", login, stdin=f"{head}{sql}\nexit\n", timeout=300)  # noqa: E731
+    q = _ora_query(container, "rivet")
     listed = q("SELECT table_name FROM user_tables;")
     if not listed.ok:
         return
@@ -435,25 +541,8 @@ def _ms_cruft(source: str, container: str, db: str) -> None:
 
 
 def _ms_orphans(q, source: str, what: str, listing: str, drop: str) -> None:
-    """Drop each name `listing` returns that this machine's dead process created with `drop <name>`, reporting only when one was found."""
-    listed = q(listing)
-    if not listed.ok:
-        return
-    dropped, failed = [], []
-    for name in _lines(listed):
-        if _orphaned_here(name):
-            ident = "[" + name.replace("]", "]]") + "]"
-            on_server = " ON SERVER" if drop.startswith("DROP EVENT SESSION") else ""
-            (dropped if q(f"{drop} {ident}{on_server}").ok else failed).append(name)
-    if dropped or failed:
-        _report(source, what, dropped, failed)
-
-
-def _ms_server_cruft(source: str, container: str) -> None:
-    """Orphaned Extended Events sessions and logins of one SQL Server instance, after its users are dropped."""
-    q = _ms_query(container, "master")
-    _ms_orphans(q, source, "event sessions", "SELECT name FROM sys.server_event_sessions", "DROP EVENT SESSION")
-    _ms_orphans(q, source, "logins", "SELECT name FROM sys.server_principals WHERE type = 'S'", "DROP LOGIN")
+    """Drop each name `listing` returns that this machine's dead process created with `drop <name>`."""
+    _drop_gone(q, source, what, listing, lambda n: f"{drop} [{n.replace(']', ']]')}]", gone=_orphaned_here)
 
 
 _MONGO_SWEEP_JS = """
@@ -633,6 +722,11 @@ def _fake_gcs_cruft(base: str) -> None:
             _report(f"fake-gcs/{bucket}", "objects", dropped, failed)
 
 
+def _lit(text: str) -> str:
+    """`text` as a SQL string literal."""
+    return "'" + text.replace("'", "''") + "'"
+
+
 def _my_quote(name: str) -> str:
     """MySQL identifier quoting: backticks, internal backticks doubled."""
     return "`" + name.replace("`", "``") + "`"
@@ -669,7 +763,6 @@ class MsCruft(Cruft):
 
     engine = "mssql"
     per_db = staticmethod(_ms_cruft)
-    per_server = staticmethod(_ms_server_cruft)
 
 
 class MongoCruft(Cruft):
@@ -686,6 +779,23 @@ class OraCruft(Cruft):
     per_server = staticmethod(_ora_cruft)
 
 
+def _servers() -> list[tuple[str, str, str]]:
+    """(engine, registry name, container) of every source and every local warehouse of the stand; a source of an engine without a sweep is refused."""
+    warehouses = [(e["subject"]["warehouse"], n, e["container"]) for n, e in registry.stand_entries().items() if e["role"] == "warehouse"]
+    return [(Cruft.of(registry.engine_of(s)).engine, s, registry.stand_source(s)["container"]) for s in registry.sources()] + warehouses
+
+
+def _sweep_server(engine: str, source: str, container: str) -> None:
+    """Every sweep arm of `engine` over one server: each persistent database, then the server."""
+    cruft = Cruft.every().get(engine, Cruft)
+    for db in registry.load()["databases"] if cruft.per_db else []:
+        cruft.per_db(source, container, db)
+    if cruft.per_server:
+        cruft.per_server(source, container)
+    if engine in registry.load()["server_objects"]:
+        _server_cruft(engine, source, container)
+
+
 def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     """Drop test objects whose creating process is gone, on every source in the stand registry.
 
@@ -693,16 +803,11 @@ def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     Objects of a live process are never touched, so a concurrent run is safe.
     """
     print("sweep-test-cruft: dropping objects `<prefix>_<pid>r<n>` whose pid is gone")
-    for source in registry.sources():
-        cruft = Cruft.of(registry.engine_of(source))
-        container = registry.stand_source(source)["container"]
-        if not _container_up(container):
+    for engine, source, container in _servers():
+        if _container_up(container):
+            _sweep_server(engine, source, container)
+        else:
             print(f"  {source}: not up — skipped")
-            continue
-        for db in registry.load()["databases"] if cruft.per_db else []:
-            cruft.per_db(source, container, db)
-        if cruft.per_server:
-            cruft.per_server(source, container)
     for container in registry.load().get("slot_hosts", []):
         if _container_up(container):
             _pg_slots(container, container)
@@ -759,8 +864,37 @@ def _sweep_live_tmp(max_age_days: float = 2.0) -> None:
         print(f"  live-tmp: pruned {removed} entries older than {max_age_days:g} days")
 
 
+def _server_objects_live() -> tuple[list[str], list[str]]:
+    """Plant one object of a dead process and one of this process per kind on every server that is up, sweep, and return what was graded and what the sweep got wrong."""
+    graded, wrong = [], []
+    for engine, source, container in _servers():
+        rows = [r for r in registry.load()["server_objects"].get(engine, []) if r.get("scope") != "here"]
+        if not rows or not _container_up(container):
+            continue
+        q = Admin.of(engine).runner(container)
+        gone, mine = f"SWEEP_{2**22 + 12345}R1", f"SWEEP_{os.getpid()}R1"
+        for row in rows:
+            for name in (gone + row.get("suffix", ""), mine + row.get("suffix", "")):
+                made = q(f"CREATE {row['kind']} {_spelled(row, row['name'] + row.get('made', ''), name)}")
+                wrong += [] if made.ok else [f"{source}: could not make a {row['kind']}: {made.out[-200:]}"]
+        _sweep_server(engine, source, container)
+        for row in rows:
+            left = " ".join(_lines(q(row["listing"])))
+            graded.append(f"{source} {row['kind'].lower()}")
+            wrong += [f"{source}: the {row['kind']} of a gone process is still there"] if gone in left else []
+            wrong += [] if mine in left else [f"{source}: the {row['kind']} of a live process was dropped"]
+        with mock.patch.object(registry, "_gone", lambda pid: pid == os.getpid()):
+            _sweep_server(engine, source, container)
+    return graded, wrong
+
+
 def _live_self_test() -> int:
-    """Live: a dead process's MySQL table whose name holds a non-ASCII character is swept, and gone when read back."""
+    """Live: the server objects and a MySQL table with a non-ASCII name left by a dead process are swept, those of a live one stay."""
+    graded, wrong = _server_objects_live()
+    if wrong or not graded:
+        print("sweep live-self-test FAILED: " + ("; ".join(wrong) or "no server is up, nothing was graded"))
+        return 1
+    print(f"sweep live-self-test: {len(graded)} kinds swept: {', '.join(graded)}")
     container = registry.stand_source("mysql-cdc")["container"]
     if not _container_up(container):
         print(f"sweep live-self-test FAILED: {container} is not up, nothing was graded")
@@ -836,7 +970,7 @@ def _ms_sweep_through_entry() -> str:
     import io
     from unittest import mock
 
-    narrow = {"databases": ["rivet"], **{k: registry.load()[k] for k in ("object_name", "legacy_object_names")}}
+    narrow = {"databases": ["rivet"], **{k: registry.load()[k] for k in ("object_name", "legacy_object_names", "server_objects")}}
     out = io.StringIO()
     with mock.patch.object(registry, "load", lambda: narrow), mock.patch.object(registry, "sources", lambda: ["mssql"]), \
             mock.patch.object(registry, "stand_source", lambda _name: {"container": "fake-container"}), \
@@ -1009,4 +1143,5 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    shell.usage(USAGE)
     shell.main(lambda: main_cli())

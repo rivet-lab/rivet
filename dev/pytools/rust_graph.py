@@ -169,5 +169,9 @@ def check() -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     sys.exit({"index": index, "apply": apply, "check": check}.get(cmd, lambda: print(__doc__) or 2)())

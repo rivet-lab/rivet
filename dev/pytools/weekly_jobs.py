@@ -106,7 +106,7 @@ def run_gate(wt: Path, logs: Path, cmd: list[str], dry_run: bool, snap: Callable
     if wt.resolve() != devbox_load.GATE_WORKTREE.resolve() and cmd == GATE_CMD:
         return verdict(False, f"refused: {wt} is not the gate worktree {devbox_load.GATE_WORKTREE}; run it with --worktree {devbox_load.GATE_WORKTREE}")
     why = devbox_load.wait_gate_quiet(snap, quiet_load, time.monotonic() + (0 if dry_run else wait_min * 60), poll_s)
-    if why:
+    if why and not dry_run:
         return busy(why)
     if git(wt, "status", "--porcelain"):
         return verdict(False, f"refused: {wt} has uncommitted changes; commit or discard them, the weekly gate never touches a dirty tree")
@@ -114,13 +114,13 @@ def run_gate(wt: Path, logs: Path, cmd: list[str], dry_run: bool, snap: Callable
         git(wt, "fetch", "-q", "origin", "main")
     sha = git(wt, "rev-parse", "--short=8", "origin/main")
     head = git(wt, "rev-parse", "--short=8", "HEAD")
-    why = switch_refusal(wt, head, sha, switch) if head != sha else ""
-    if why:
-        return verdict(False, f"refused: {why}")
+    unmoved = switch_refusal(wt, head, sha, switch) if head != sha else ""
+    if unmoved:
+        return verdict(False, f"refused: {unmoved}")
     logdir = logs / sha
     log = logdir / "weekly-full.log"
     if dry_run:
-        return verdict(True, f"dry-run: would run `{' '.join(cmd)}` in {wt} at {sha} into {log}")
+        return verdict(True, f"dry-run: would {f'wait ({why}), then ' if why else ''}run `{' '.join(cmd)}` in {wt} at {sha} into {log}")
     if sentinel_rc(log) == 0:
         return verdict(True, f"already graded green at {sha}: {log}")
     why = devbox_load.wait_gate_quiet(snap, quiet_load, 0.0, poll_s)
@@ -486,6 +486,8 @@ def gate_selftest(t: Path, snap: dict) -> None:
         assert rc != 0 and word in out and "VERDICT: blocked" in out and not (logs / sha).exists(), (bad, out)
     rc, out = go(ok, dry=True)
     assert rc == 0 and "dry-run" in out and not (logs / sha).exists()
+    rc, out = go(ok, {**snap, "load1": 9.0}, dry=True)
+    assert rc == 0 and "would wait" in out and not (logs / sha).exists(), f"a dry run on a busy machine shows the plan: {out}"
     rc, out = go(ok)
     assert rc == 0 and "RELEASE-READY" in out and "VERDICT: done" in out, out
     assert sentinel_rc(logs / sha / "weekly-full.log") == 0
