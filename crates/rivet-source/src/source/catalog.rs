@@ -2,7 +2,7 @@ use crate::answer::{Answer, Evidence, Why};
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cursor_plan::IncrementalCursorPlan;
-use crate::sql::{FoundRelation, NamePart, TableName};
+use crate::sql::{FoundRelation, NamePart, Statement, TableName};
 use crate::types::{ColumnOverrides, TypeMapping};
 
 /// Why a column of a query is not free of NULL.
@@ -130,14 +130,14 @@ pub trait Catalog {
     /// The `TypeMapping` of every column of `query`, without fetching rows.
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>>;
 
     /// The `TypeMapping` of every column of a run that sends `query` itself; [`Catalog::type_mappings`] answers for one that reads it as a derived table.
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>>;
 
@@ -148,16 +148,21 @@ pub trait Catalog {
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>>;
 
     /// Whether no row of `query` can hold NULL in `column`, as far as the catalog proves it of the rows of the query and not of a table under it.
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>>;
+    fn column_nullable(&mut self, query: &Statement, column: &str)
+    -> Result<Answer<(), HoldsNull>>;
 
     /// The `datetime2` / `datetimeoffset` / `TIMESTAMP` columns of `table` the catalog declares finer than a microsecond.
     fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>>;
 
     /// The `timestamp` columns of the result of `query` the engine describes finer than a microsecond.
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>>;
+    fn finer_than_microsecond_in_query(&mut self, query: &Statement) -> Result<Vec<String>>;
 
     /// The refusal a read of `query`, incremental by `cursor` when there is one, meets over the form of the statement or the type of its cursor column.
-    fn refuse_read(&mut self, query: &str, cursor: Option<&IncrementalCursorPlan>) -> Result<()>;
+    fn refuse_read(
+        &mut self,
+        query: &Statement,
+        cursor: Option<&IncrementalCursorPlan>,
+    ) -> Result<()>;
 
     /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels.
     fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
@@ -169,6 +174,10 @@ pub trait Catalog {
         added: &[String],
         under_grants: bool,
     ) -> Result<Vec<Filled>>;
+
+    /// The columns among `added` of `table` that rows older than the column may hold a value of (a default, an identity, a generated value), each with the one value the server keeps for all of them; asked for an export that reads no row twice.
+    fn held_by_older_rows(&mut self, table: TableName<'_>, added: &[String])
+    -> Result<Vec<Filled>>;
 
     /// The mark of every column of `table`; an engine whose catalog keeps no number of a column for its whole life, or whose capture tells a replaced one, answers with an empty list, and one whose log tells the alters gives marks without a number.
     fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
@@ -381,7 +390,7 @@ mod tests {
         let mut c = ScriptedCatalog::default();
         let no_overrides = ColumnOverrides::default();
         assert!(
-            c.type_mappings("select 1", &no_overrides)
+            c.type_mappings(&crate::sql::Statement::in_test("select 1"), &no_overrides)
                 .unwrap()
                 .is_empty()
         );
@@ -391,7 +400,9 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let said = c.column_nullable("select 1", "a").unwrap();
+        let said = c
+            .column_nullable(&crate::sql::Statement::in_test("select 1"), "a")
+            .unwrap();
         assert_eq!(said.settle(|no| no), Err(No::NotKnown(Why::NotSaid)));
         assert!(
             c.finer_than_microsecond_columns(TableName::written("t"))
@@ -399,7 +410,7 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            c.finer_than_microsecond_in_query("select 1")
+            c.finer_than_microsecond_in_query(&crate::sql::Statement::in_test("select 1"))
                 .unwrap()
                 .is_empty()
         );

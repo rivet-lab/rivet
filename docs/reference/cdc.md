@@ -717,6 +717,12 @@ Notes:
   longer than retention, the saved LSN falls below `sys.fn_cdc_get_min_lsn()` and
   the read errors — [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream.
 
+- **A captured text that is not valid in its own encoding stops the stream.** SQL Server stores an
+  `nvarchar` with half of a surrogate pair, which has no UTF-8 form. The run stops with
+  `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) and names the column. The change table keeps the
+  old value, so correct it at the source, then
+  [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream.
+
 #### SQL Server — column grants (`source.columns_from: grants`)
 
 SQL Server enforces the policy itself. Batch reads (and the baseline snapshot) `SELECT` an
@@ -1081,7 +1087,7 @@ the PK + `__op` above.
 
 Verified cross-engine on a CDC part: **DuckDB** reads `json` natively, **ClickHouse**
 as `String` (`JSONExtract*` parses it), **BigQuery** as `BYTES` (`PARSE_JSON` after
-`SAFE_CONVERT_BYTES_TO_STRING`); integers keep their width (`INT32`/`INT64`) and
+`SAFE_CONVERT_BYTES_TO_STRING`) where it guesses the type, and as `STRING` through `rivet load`; integers keep their width (`INT32`/`INT64`) and
 timestamps their microseconds. The JSON text round-trips losslessly in all three — the
 type that auto-detects differs, the data does not.
 

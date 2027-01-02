@@ -8,9 +8,13 @@ closes it, and stops excusing on its expiry day, at the gate and again at the ta
 
 from __future__ import annotations
 
+import ast
 import datetime as _dt
+import functools
+import re
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 
 from .core import SkipCause
 from .known_red import RENEWED
@@ -92,6 +96,34 @@ EXCUSES: tuple[Excuse, ...] = (
     *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}"), _EXPIRES)
       for scenario, engine, why, closes in STAND_SKIPS),
 )
+
+
+@functools.cache
+def _spellings() -> dict[str, tuple[frozenset[str], tuple[re.Pattern[str], ...]]]:
+    """Per module of the gate that records a skip: the strings it spells, and its f-strings as patterns whose holes are groups."""
+    out = {}
+    for path in sorted(Path(__file__).resolve().parent.glob("*.py")):
+        text = path.read_text()
+        if ".skipped(" not in text or path.stem in ("skip_allow", "known_red", "__main__"):
+            continue
+        nodes = list(ast.walk(ast.parse(text)))
+        words = frozenset(n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str))
+        forms = ("".join(re.escape(v.value) if isinstance(v, ast.Constant) else "(.+)" for v in n.values) for n in nodes if isinstance(n, ast.JoinedStr))
+        out[path.stem] = (words, tuple(re.compile(f) for f in sorted(set(forms)) if f.replace("(.+)", "")))
+    return out
+
+
+def recorded(scenario: str, store: str) -> bool:
+    """Whether one module of the gate that records skips spells both names: as a string, or as an f-string whose every hole is a string it spells."""
+    def spelled(name: str, words: frozenset[str], forms: tuple[re.Pattern[str], ...]) -> bool:
+        """`name` as the module can print it."""
+        return name in words or any(m and set(m.groups()) <= words for m in (f.fullmatch(name) for f in forms))
+    return any(spelled(scenario, *spells) and spelled(store, *spells) for spells in _spellings().values())
+
+
+def unrecorded(entries: tuple[Excuse, ...] | None = None) -> list[str]:
+    """The entries whose cell no stage of the gate can record: a renamed or deleted stage leaves its excuse behind."""
+    return [f"{a.scenario}/{a.store}: no module of the gate records a skip of this cell" for a in (EXCUSES if entries is None else entries) if not recorded(a.scenario, a.store)]
 
 
 def excused(scenario: str, engine: str, store: str, today: _dt.date | None = None, cause: SkipCause = SkipCause.ENV) -> Excuse | None:

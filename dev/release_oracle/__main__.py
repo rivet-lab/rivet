@@ -48,8 +48,10 @@ from pathlib import Path
 from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, REPLICAS, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, read_yaml, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
 from ..pytools import registry
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
-from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
+from ..pytools.engines import on_a_server
+from .engine_boot import Boot
+from .engines import SOURCES
 from .journeys import stand as walk_stand
 from .halves import FIX_STAGES, FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
 from . import (
@@ -818,6 +820,9 @@ def _skip_cause_self_test() -> None:
     assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("cloud_legs", "postgress", "-") is None, \
         "no excuse names another cell or a misspelled engine"
     assert skip_allow.excused("cloud_legs", "-", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
+    assert skip_allow.unrecorded() == [], "an excuse no stage of the gate can use is deleted with its stage"
+    dead = tuple(skip_allow.Excuse(sc, skip_allow.Scope.NONE, st, "2026-12-18: x", "2027-01-31") for sc, st in (("cloud_leg", "-"), ("cloud_legs", "bucket-of-nobody"), ("no_secret_in_output/slot-reach/nobody", "-")))
+    assert len(skip_allow.unrecorded(dead)) == len(dead), "a misspelled stage, store or name inside an f-string is found without a run"
     for bad in (lambda: skip_allow.Excuse("memory", "postgres", "-", "2026-12-18: x", "2027-01-31"), lambda: skip_allow.SourceEngine("postgress"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "*", "2026-12-18: x", "2027-01-31"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "-", "2026-12-18: x", "2027-01-31", "ENV")):
@@ -1199,12 +1204,13 @@ def _stages_self_test() -> None:
     bigquery.self_test()
     gifs.self_test()
     _matrix_exit_code_self_test()
+    graded, other = SOURCES[:2]
     doc = {
         "preflights": [{"id": "a", "status": "test"}, {"id": "off", "status": "gap"}],
         "infra": [{"id": "undriven", "status": "test"}],
-        "scenarios": [{"id": "b", "what": "w", "postgres": "test", "mysql": {"na": "r"}},
-                      {"id": "c", "what": "w", "postgres": {"gap": "r"}},
-                      {"id": "never", "what": "w", "postgres": "test"}],
+        "scenarios": [{"id": "b", "what": "w", graded: "test", other: {"na": "r"}},
+                      {"id": "c", "what": "w", graded: {"gap": "r"}},
+                      {"id": "never", "what": "w", graded: "test"}],
     }
     assert matrix_test_stages(doc, {"verify_a", "sc_b"}) == {
         "verify_a": "preflight `a`", "sc_b": "scenario `b`", "sc_never": "scenario `never`"}, \
@@ -1328,7 +1334,7 @@ def _stand_down_self_test() -> None:
     led = led_of()
     with mock.patch.object(sys.modules[__name__], "bring_up", side_effect=stand_health.BringUpError("never became ready: not ready after 90s: refused")), contextlib.redirect_stdout(io.StringIO()):
         _run_one_version(led, argparse.Namespace(keep=True), "mysql", "8.0 img 3306")
-    rows = [(c.engine, c.status) for c in led.cells if c.engine == "mysql"]
+    rows = [(c.engine, c.status) for c in led.cells if c.engine in SOURCES]
     assert rows == [("mysql", Status.FAIL)] and "refused" in led.cells[0].detail, f"a never-ready engine writes exactly one FAIL row naming the probe: {led.cells}"
     with mock.patch.object(sys.modules[__name__], "docker", lambda *a, **k: Proc(list(a), 1, "", "no space left on device")):
         try:
@@ -1720,7 +1726,7 @@ def _self_test() -> int:
             _legs.append(expr)
             if len(_legs) % 2:
                 return ({f"m::{t}": "PASS" for t in "abcde"}, 5, {**{f"m::{t}": "set RIVET_GATE_STATE_URL" for t in "abe"}, "m::d": "X unset"}, {})
-            here = (env or {}).get("RIVET_GATE_STATE_URL", "").startswith("postgres")
+            here = on_a_server((env or {}).get("RIVET_GATE_STATE_URL", ""))
             return {"m::a": "PASS", "m::b": "PASS"}, 2, {"m::b": "still"} if here else {"m::a": "still", "m::b": "still"}, {}
         _sc.nextest_live = _two_legs
         try:
@@ -1976,8 +1982,9 @@ def _self_test() -> int:
     from .live_owners import SOURCE_ENGINES
     from .perf import SCEN, _cells
     assert perf_matrix.problems() == [], perf_matrix.problems()
-    without_mongo = {st: {e: c for e, c in row.items() if e != "mongo"} for st, row in perf_matrix.PERF_MATRIX.items()}
-    assert ("mongo", "cdc", "no cell in PERF_MATRIX") in perf_matrix.problems(without_mongo), "a source engine dropped from the matrix is a problem"
+    without = {gone: {st: {e: c for e, c in row.items() if e != gone} for st, row in perf_matrix.PERF_MATRIX.items()} for gone in SOURCE_ENGINES}
+    for gone, row in without.items():
+        assert (gone, "cdc", "no cell in PERF_MATRIX") in perf_matrix.problems(row), "a source engine dropped from the matrix is a problem"
     assert perf_matrix.problems({**perf_matrix.PERF_MATRIX, "cdc-extra": {}}) and perf_matrix.problems({"cdc": {}}), "a row no loop runs, or a stage without a row, is a problem"
     assert perf_matrix.problems(perf_matrix.PERF_MATRIX, SOURCE_ENGINES[:-1]), "an engine the gate does not name is a problem"
     seen = Ledger(colour=False)
@@ -1991,10 +1998,10 @@ def _self_test() -> int:
     assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "a full export has no declared N/A"
     dropped = Ledger(colour=False)
     dropped._buf = []
-    assert list(_cells(dropped, "cdc-spill", without_mongo)) == [] and any(c.status is Status.NA for c in dropped.cells)
+    assert list(_cells(dropped, "cdc-spill", without["mongo"])) == [] and any(c.status is Status.NA for c in dropped.cells)
     absent = Ledger(colour=False)
     absent._buf = []
-    list(_cells(absent, "harm", without_mongo))
+    list(_cells(absent, "harm", without["mongo"]))
     assert absent.red and [(c.engine, c.detail) for c in absent.cells if c.status is Status.FAIL] == [("mongo", perf_matrix.MISSING)], "an engine a row lacks fails its own stage"
     # A path graded without its wall still fails on CPU, and passes a slower wall alone.
     from .perf import _grade
@@ -2626,7 +2633,7 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
         serial("no silent null load", lambda led: property_no_silent_null_load.verify_no_silent_null_load(led),
                *nsn, *at(property_no_silent_null_load.CH_URL, property_no_silent_null_load.GCS)),
         *(serial(FULL_TIER + e, lambda led, e=e: property_no_silent_null.verify_no_silent_null_full(led, e),
-                 *at(url, *(property_no_silent_null.SPATIAL_STANDS if e == "mysql" else ()))) for e, url in property_no_silent_null.STAND.items()),
+                 *at(url, *(property_no_silent_null.SPATIAL_STANDS if url in property_no_silent_null.SPATIAL_STANDS else ()))) for e, url in property_no_silent_null.STAND.items()),
         serial("cdc e2e", lambda led: cdc.verify_cdc_e2e(led)),
         *(serial(f"{cdc_versions.STAGE}{s.engine} {tag}", lambda led, s=s, tag=tag: cdc_versions.verify_cdc_versions(led, s, tag), s.service)
           for s in cdc_versions.declared() for tag in s.tags),
@@ -2697,8 +2704,6 @@ def _usable_port(port: int) -> int:
     return port
 
 
-#: Seconds a slow image gets to answer after its first start (300 for any other): emulated amd64 beside five other servers took SQL Server over 90 s and Oracle over 300 s on 2026-12-27, and MySQL 8.0 over 90 s on 2026-12-30.
-READY_SECONDS = {"mssql": 600.0, "oracle": 900.0}
 #: The image's own init-finished marker (healthcheck.sh exits non-zero while its user scripts run), then the app user's session.
 ORACLE_READY_PROBE = registry.dialect("oracle")["ready"][0][-1]
 
@@ -2728,65 +2733,12 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # start the container. They are reached through published ports, so nothing else changes.
     docker("network", "create", "rivet-gate-engines")
 
-    # Every engine ran with NO memory limit, and each then sized itself off the
-    # WHOLE Docker VM rather than off what a 150k-row fixture needs. Measured on
-    # this stand: SQL Server held 4,226 MiB with `max server memory` unbounded
-    # (SQLOS target 9,954 MiB and climbing), and MongoDB's WiredTiger ceiling came
-    # out at 19,544 MiB — exactly its documented default of 50% of (RAM − 1 GiB),
-    # so the engine was obeying its own rule applied to a 39 GiB VM. PostgreSQL is
-    # the counter-case and the reason this is about POLICY, not weight: 7 MiB of
-    # its own plus reclaimable page cache, because `shared_buffers` is a fixed
-    # 128 MB and does not scale with RAM.
-    #
-    # So the ceiling goes on the CONTAINER (kernel-enforced) and, where the engine
-    # has its own knob, on the engine too — below the container limit, which is
-    # Microsoft's own guidance, so the OS keeps headroom. 2 GB is the documented
-    # minimum to START SQL Server on Linux.
-    #
-    # Tightened 2026-09-20 against what the engines ACTUALLY take under this
-    # gate's 150k-row fixture, measured live during the matrix and cross-checked
-    # against the long-lived stand containers (two independent samples each):
-    #
-    #   postgres  145-176 MiB (gate) / 146 MiB (stand)  -> 512m, ~3x headroom
-    #   mongo     901 MiB (7) / 977 MiB (8) on a hosted runner, 2026-12-27
-    #             -> 2g, ~2x; under 1g MongoDB 6 was OOM-killed there
-    #   mssql     1.67 GiB   (gate) / 2.91 GiB uncapped -> 3g/2048, still over
-    #                                                      the documented floor
-    #   mysql     509 MiB (8.0) / 644 MiB (8.4), measured in the 2026-09-21
-    #             matrix — the "real number" the previous note said 2g was
-    #             waiting for. 1g keeps ~1.5x over the larger sample, the same
-    #             multiple the other three carry.
-    #
-    # Multiples, not tight fits: those samples are moments during the matrix, not
-    # proven peaks, and a cap that OOM-kills a container mid-run surfaces as a
-    # product failure rather than as a resource decision.
-    args: list[str] = ["run", "-d", "--name", name, "--network", "rivet-gate-engines"]
-    cmd: list[str] = []
-    if engine == "postgres":
-        args += ["--memory", "512m",
-                 "-e", "POSTGRES_USER=rivet", "-e", "POSTGRES_PASSWORD=rivet",
-                 "-e", "POSTGRES_DB=rivet", *loopback_publish(port, 5432)]
-    elif engine == "mysql":
-        args += ["--memory", "2g",
-                 "-e", "MYSQL_ROOT_PASSWORD=rivet", "-e", "MYSQL_DATABASE=rivet",
-                 "-e", "MYSQL_USER=rivet", "-e", "MYSQL_PASSWORD=rivet", *loopback_publish(port, 3306)]
-    elif engine == "mssql":
-        from . import stand_memory
-        args += ["--memory", stand_memory.MSSQL_MEM_LIMIT, "-e", f"MSSQL_MEMORY_LIMIT_MB={stand_memory.MSSQL_LIMIT_MB}",
-                 "-e", "ACCEPT_EULA=Y", "-e", "MSSQL_SA_PASSWORD=Rivet_Passw0rd!", *loopback_publish(port, 1433)]
-    elif engine == "mongo":
-        args += ["--memory", "2g", *loopback_publish(port, 27017)]
-        cmd = ["--wiredTigerCacheSizeGB", "0.5"]
-    elif engine == "oracle":
-        # The compose `oracle` service's settings, grants script included (harm counters).
-        args += ["--memory", "3g", "-e", "ORACLE_PASSWORD=rivet", "-e", "APP_USER=rivet",
-                 "-e", "APP_USER_PASSWORD=rivet",
-                 "-v", f"{ROOT / 'dev' / 'oracle' / 'init'}:/container-entrypoint-initdb.d:ro",
-                 *loopback_publish(port, 1521)]
-    else:
+    boot = Boot.every().get(engine)
+    if boot is None:
         raise stand_health.BringUpError(f"unknown engine kind {engine!r}")
+    args = ["run", "-d", "--name", name, "--network", "rivet-gate-engines", *boot.options(port)]
 
-    started = docker(*args, image, *cmd)
+    started = docker(*args, image, *boot.command)
     if not started.ok:
         raise stand_health.BringUpError(f"could not start ({image}): {started.stderr.strip()[-200:]}")
     stand_images.record_to_target()
@@ -2837,24 +2789,19 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # that never came up, which surfaced as a seed error blaming the SQL rather
     # than the bring-up — the same "ignored boolean" shape this gate exists to
     # catch elsewhere.
-    why = readiness.ready(f"{engine}:{tag}", answers, READY_SECONDS.get(engine, 300.0), every=2.0)
+    why = readiness.ready(f"{engine}:{tag}", answers, boot.ready_seconds, every=2.0)
     if why:
         state = docker("inspect", "-f", "{{.State.Status}}, exit {{.State.ExitCode}}, OOM-killed {{.State.OOMKilled}}", name).stdout.strip()
         last = " / ".join(docker("logs", "--tail", "5", name).out.splitlines())
         raise stand_health.BringUpError(f"never became ready: {why}; the container is {state}; its last lines: {last[-1500:]}")
 
-    if engine == "mssql":
-        docker("cp", str(ROOT / "dev/mssql/stand-init.sql"), f"{name}:/tmp/stand-init.sql")
-        docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa",
-                    "-P", "Rivet_Passw0rd!", "-b", "-i", "/tmp/stand-init.sql")
-
+    boot.prepare(name)
     return scenarios.cfg("url", engine).replace("%PORT%", str(port))
 
 
 def seed_engine(engine: str, tag: str, url: str) -> str:
     """Seed one engine through its own client inside the container; returns an error summary ("" when clean)."""
-    from .core import docker_exec
-
+    boot = Boot.of(engine)
     name = engine_container(engine, tag)
     seed = ROOT / scenarios.cfg("seed", engine)
     body = seed.read_text(encoding="utf-8")
@@ -2863,27 +2810,10 @@ def seed_engine(engine: str, tag: str, url: str) -> str:
         body += "\n" + typed_seed.out_path(engine).read_text() + typed_seed.batch_end(engine)
     wide = ROOT / "seeds" / "wide_rows" / f"{engine}{seed.suffix}"
     body += "\n" + wide.read_text(encoding="utf-8") if wide.is_file() else ""
-    lits = seed_charset.literals(body) if engine != "mongo" else []
+    lits = seed_charset.literals(body) if boot.checked_text else []
     body += seed_charset.statements(engine, lits) if lits else ""
 
-    if engine == "postgres":
-        p = docker_exec(name, "psql", "-U", "rivet", "-d", "rivet", "-q",
-                        "-v", "ON_ERROR_STOP=1", stdin=body, timeout=900)
-    elif engine == "mysql":
-        p = docker_exec(name, *mysql_client("rivet"), stdin=body, timeout=900)
-    elif engine == "oracle":
-        p = docker_exec(name, "sqlplus", "-s", "-L", "rivet/rivet@localhost/FREEPDB1",
-                        stdin=body, timeout=900)
-    elif engine == "mssql":
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "s.sql").write_text(body, encoding="utf-8")
-            docker("cp", str(Path(tmp) / "s.sql"), f"{name}:/tmp/s.sql")
-        p = docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa", "-w", "2000",
-                        "-P", "Rivet_Passw0rd!", "-d", "rivet", "-i", "/tmp/s.sql", timeout=900)
-    else:
-        p = docker_exec(name, "sh", "-c", 'cli=$(command -v mongosh || command -v mongo) && exec "$cli" --quiet', stdin=body, timeout=1800)
-
-    hay = p.out.lower()
+    p = boot.feed(name, body)
     hits = [ln for ln in p.out.splitlines() if "error" in ln.lower() or "msg " in ln.lower()][:3]
     if p.ok and not hits:
         return seed_charset.verify(engine, lits, p.out) if lits else ""
@@ -3125,17 +3055,11 @@ def main(argv: list[str] | None = None) -> int:
         print("the pinned duckdb package is not importable — run the gate through `uv run` (make does)", file=sys.stderr)
         return 2
     engines_wanted = live_modules.engines_arg(ns.engines)
-    if (not engines_wanted or "postgres" in engines_wanted) and "psql" in find_keg_tools():
-        print("the postgres cells shell to `psql` and none is on PATH or in a Homebrew keg (libpq) — install libpq "
-              "and add its bin to PATH.",
-              file=sys.stderr)
-        return 2
-    if (not engines_wanted or "mongo" in engines_wanted) and not run(["python3", "-c", "import pymongo"]).ok:
-        exe = shutil.which("python3") or "python3"
-        print(f"the mongo cells need pymongo but `{exe}` can't import it — `pip install pymongo`, "
-              "or fix PATH (a login shell may shadow a pyenv shim with /usr/local/bin/python3).",
-              file=sys.stderr)
-        return 2
+    for engine, boot in Boot.every().items():
+        lacks = boot.host_lacks() if not engines_wanted or engine in engines_wanted else ""
+        if lacks:
+            print(lacks, file=sys.stderr)
+            return 2
 
     for line in _warehouse_lines(ns):
         print(f"  {line}")
