@@ -1757,6 +1757,9 @@ mod tests {
             "SELECT 1 AS id; SELECT 2 AS id",
             "SELECT 1 AS id\nSELECT 2 AS id",
             "SELECT id INTO #z FROM t; SELECT id FROM #z",
+            "SELECT (1) AS id; SELECT ((2)) AS id; SELECT 3 AS id",
+            "SELECT (1) AS id; SELECT 2 AS id",
+            "SELECT 1) SELECT 2",
         ] {
             assert!(may_return_more_results(q), "{q:?}");
         }

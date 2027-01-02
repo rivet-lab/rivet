@@ -175,6 +175,18 @@ fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bo
         )
 }
 
+/// What was captured of `export`, or nothing when the server tells the columns only as the statement runs.
+fn described<T>(export: &str, captured: Result<T>) -> Result<Option<T>> {
+    match captured {
+        Ok(units) => Ok(Some(units)),
+        Err(e) if e.is::<crate::error::StatementNotDescribed>() => {
+            log::debug!("export '{export}': no load shape to check: {e}");
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The refusals the run meets from the source for each declared export: a `columns:` override the converter refuses, a load shape or key the warehouse does not take.
 fn refuse_source_decided_exports(
     config: &Config,
@@ -199,13 +211,9 @@ fn refuse_source_decided_exports(
                 kept,
             )?;
         }
-        match type_report::load_units(config, export, &column_overrides, config_dir, params, kept) {
-            Ok(units) => captured.push((*export, units)),
-            Err(e) if e.is::<crate::error::StatementNotDescribed>() => {
-                log::debug!("export '{}': no load shape to check: {e}", export.name);
-            }
-            Err(e) => return Err(e),
-        }
+        let units =
+            type_report::load_units(config, export, &column_overrides, config_dir, params, kept);
+        captured.extend(described(&export.name, units)?.map(|units| (*export, units)));
     }
     type_report::refuse_unloadable_shape(config, captured, admit_load)
 }
@@ -1811,6 +1819,16 @@ mod tests {
             &partitioned,
             &strategies
         ));
+    }
+
+    /// A statement the server describes only as it runs leaves no load shape to check; any other failure of the capture ends the check.
+    #[test]
+    fn only_an_undescribed_statement_leaves_the_load_shape_unchecked() {
+        let undescribed = crate::error::StatementNotDescribed::new("a temporary table");
+        let described = crate::preflight::described::<u8>;
+        assert_eq!(described("e", Ok(7)).unwrap(), Some(7));
+        assert_eq!(described("e", Err(undescribed.into())).unwrap(), None);
+        assert!(described("e", Err(test_anyhow!("login failed"))).is_err());
     }
 
     /// The source-decided refusals read the source for an export the plan did not admit and skip it for one the plan admitted.

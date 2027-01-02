@@ -1290,6 +1290,8 @@ mod type_map_tests {
             set(&[("id", T::Int4), ("v", T::NVarchar)]),
             set(&[("v", T::NVarchar), ("id", T::Int4), ("d", T::Numericn)]),
             set(&[("id", T::Int8), ("v", T::NVarchar), ("d", T::Numericn)]),
+            set(&[("id", T::Numericn), ("v", T::NVarchar), ("d", T::Numericn)]),
+            set(&[("id", T::Int4), ("v", T::NVarchar), ("d", T::Int4)]),
             set(&[("id", T::Int4), ("v", T::NVarchar), ("e", T::Numericn)]),
         ] {
             let why = arrow_convert::other_result(&first, &later).expect("another result");
