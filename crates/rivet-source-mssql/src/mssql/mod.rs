@@ -1485,7 +1485,7 @@ fn rows_into(
         {
             match item {
                 tiberius::QueryItem::Row(row) => read.push(row)?,
-                tiberius::QueryItem::Metadata(next) => read.next_result(next.columns()),
+                tiberius::QueryItem::Metadata(next) => read.results.next(next.columns()),
             }
         }
         read.finish()
@@ -1717,6 +1717,38 @@ fn query_failed(e: tiberius::error::Error) -> anyhow::Error {
     )
 }
 
+/// The columns an export describes, which are those of its first result.
+#[derive(Default)]
+struct ResultColumns {
+    first: Vec<tiberius::Column>,
+    /// Why the rows of the result being read are no rows of the first one.
+    other: Option<String>,
+}
+
+impl ResultColumns {
+    /// Hold the columns of the next result against those of the first, whose rows alone the export describes.
+    fn next(&mut self, columns: &[tiberius::Column]) {
+        self.other = seeded!(
+            "mssql-later-result-read-under-the-first-columns",
+            None,
+            arrow_convert::other_result(&self.first, columns)
+        );
+    }
+
+    /// Refuse a row of a result whose columns are not those of the first.
+    fn refuse_other(&self) -> Result<()> {
+        let Some(why) = &self.other else {
+            return Ok(());
+        };
+        crate::rivet_bail!(
+            crate::error::codes::SOURCE_QUERY_FAILED,
+            "mssql: the query returns a later result set whose columns are not those of the first: {why}. \
+             One export delivers one set of columns: make the query return one result set, or results \
+             with the same names and types in the same order"
+        );
+    }
+}
+
 /// The rows of one export on their way to its sink.
 struct BatchRead<'r, 's> {
     request: &'r ExportRequest<'r>,
@@ -1724,13 +1756,11 @@ struct BatchRead<'r, 's> {
     hints: Option<Arc<arrow_convert::CatalogHints>>,
     sink: &'s mut dyn BatchSink,
     ctl: AdaptiveBatchController,
-    columns: Vec<tiberius::Column>,
+    results: ResultColumns,
     held: Held<tiberius::Row>,
     schema: Option<SchemaRef>,
     /// The first batch is held by its row count, because a column's type is read from its values.
     types_wait: bool,
-    /// Why the rows of the result being read are no rows of the first one.
-    other_columns: Option<String>,
     /// A batch of this read ended on a cursor value finer than its column delivers.
     cursor_is_cut: bool,
 }
@@ -1748,29 +1778,19 @@ impl<'r, 's> BatchRead<'r, 's> {
             uuid_keys,
             hints,
             sink,
-            columns: Vec::new(),
+            results: ResultColumns::default(),
             held: Held::default(),
             ctl,
             schema: None,
             types_wait: false,
-            other_columns: None,
             cursor_is_cut: false,
         }
     }
 
-    /// Hold the columns of the next result against those of the first, whose rows alone the export describes.
-    fn next_result(&mut self, columns: &[tiberius::Column]) {
-        self.other_columns = seeded!(
-            "mssql-later-result-read-under-the-first-columns",
-            None,
-            arrow_convert::other_result(&self.columns, columns)
-        );
-    }
-
     /// Take the columns of the first result, and the batch size their width allows.
     fn describe(&mut self, columns: Vec<tiberius::Column>) -> Result<()> {
-        self.columns = columns;
-        let columns = self.columns.as_slice();
+        self.results.first = columns;
+        let columns = self.results.first.as_slice();
         self.types_wait = arrow_convert::types_wait_for_values(
             columns,
             self.request.column_overrides,
@@ -1782,7 +1802,7 @@ impl<'r, 's> BatchRead<'r, 's> {
             hints.and_then(arrow_convert::CatalogHints::finer),
         )?;
         if let Ok((provisional, _)) = arrow_convert::mssql_columns_to_schema(
-            &self.columns,
+            &self.results.first,
             self.request.column_overrides,
             &[],
             self.hints.as_deref(),
@@ -1796,14 +1816,7 @@ impl<'r, 's> BatchRead<'r, 's> {
 
     /// Hold one row, and hand a full batch to the sink.
     fn push(&mut self, row: tiberius::Row) -> Result<()> {
-        if let Some(why) = &self.other_columns {
-            crate::rivet_bail!(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                "mssql: the query returns a later result set whose columns are not those of the first: {why}. \
-                 One export delivers one set of columns: make the query return one result set, or results \
-                 with the same names and types in the same order"
-            );
-        }
+        self.results.refuse_other()?;
         let bytes = if self.types_wait {
             0
         } else {
@@ -1835,7 +1848,7 @@ impl<'r, 's> BatchRead<'r, 's> {
     fn emit(&mut self) -> Result<Option<FirstBatch>> {
         let first = emit_mssql_batch(
             (self.request, &self.uuid_keys),
-            &self.columns,
+            &self.results.first,
             self.hints.as_deref(),
             &mut self.schema,
             self.held.rows(),
