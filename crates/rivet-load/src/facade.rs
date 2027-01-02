@@ -30,6 +30,9 @@ pub mod load {
             closing_status, ledger_load_id, ledger_status, ownership_of, target_of,
         };
     }
+    pub mod looks {
+        pub use crate::load::looks::{Look, Looks};
+    }
     pub mod renamed {
         pub use crate::load::renamed::{
             HeldColumn, PartGroup, RenameControl, Renames, name_taken_over,
