@@ -85,6 +85,12 @@ impl TypeMapping {
         }
     }
 
+    /// This mapping under the `number` the source's catalog gives its column.
+    pub fn numbered(mut self, number: Option<i64>) -> Self {
+        self.number = number;
+        self
+    }
+
     /// Refuse this column unless the operator declares it under `columns:`; `remedy` names the declarations.
     pub fn with_refusal(mut self, remedy: impl Into<String>) -> Self {
         self.refusal = Some(remedy.into());
@@ -288,6 +294,16 @@ mod tests {
     };
     use crate::types::{Delivery, RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity};
     use arrow::datatypes::{DataType, TimeUnit as ArrowTimeUnit};
+
+    #[test]
+    fn a_mapping_keeps_the_number_it_is_given() {
+        let id = SourceColumn::simple("id", "int8", true);
+        let mapped = TypeMapping::from_source(&id, RivetType::Int64).numbered(Some(3));
+        assert_eq!(
+            (mapped.number, mapped.column_name.as_str()),
+            (Some(3), "id")
+        );
+    }
 
     #[test]
     fn list_fidelity_propagates_unsupported_element() {
