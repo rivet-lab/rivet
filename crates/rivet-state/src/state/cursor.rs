@@ -1055,15 +1055,6 @@ impl Cursors<'_> {
                     ),
                     &params,
                 )?;
-                params.push(chrono::Utc::now().to_rfc3339().into());
-                self.store.db.execute(
-                    &format!(
-                        "UPDATE cdc_position SET position = NULL, updated_at = ?{} \
-                         WHERE source = ?1 AND export_name IN ({marks})",
-                        params.len()
-                    ),
-                    &params,
-                )?;
             }
             Ok(())
         })

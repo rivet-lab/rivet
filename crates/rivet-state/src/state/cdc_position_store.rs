@@ -10,7 +10,7 @@ pub struct CdcStream {
     pub export: String,
     pub source: String,
     pub destination: String,
-    /// The checkpoint the config names, its variables filled in: inside the folder of the config as it lies there, else in full; empty where none is named.
+    /// The checkpoint the config names, its variables filled in: inside the folder of the state as it lies there, else in full, and in a state several hosts share the id of its mark; empty where none is named.
     pub checkpoint: String,
 }
 
@@ -249,6 +249,21 @@ impl CdcPositions<'_> {
         )
     }
 
+    /// The last row written under the name, source and destination of `stream` that is kept at a checkpoint, whichever that is.
+    pub fn of_another_checkpoint(&self, stream: &CdcStream) -> Result<Option<CdcPositionRow>> {
+        let [export, source, destination, _] = key(stream);
+        self.store.db.query_opt(
+            &format!(
+                "SELECT {COLUMNS} FROM cdc_position
+                 WHERE export_name = ?1 AND source = ?2 AND destination = ?3
+                   AND checkpoint <> '' AND config IS NOT NULL
+                 ORDER BY updated_at DESC, checkpoint LIMIT 1"
+            ),
+            &[export, source, destination],
+            row_of,
+        )
+    }
+
     /// The rows release 0.35 left of `stream`, which name no config: it kept one under the destination as written and one under each day or name a run filled in.
     pub fn of_0_35(&self, stream: &CdcStream) -> Result<Vec<CdcPositionRow>> {
         let mut rows = self.store.db.query(
@@ -292,6 +307,31 @@ impl CdcPositions<'_> {
             &[config.into()],
             row_of,
         )
+    }
+
+    /// Have every stream of `export` on `source` start over but those `kept` by another; how many were kept.
+    pub fn start_over(
+        &self,
+        export: &str,
+        source: &str,
+        kept: impl Fn(&CdcStream) -> bool,
+    ) -> Result<usize> {
+        let rows = self.store.db.query(
+            &format!("SELECT {COLUMNS} FROM cdc_position WHERE export_name = ?1 AND source = ?2"),
+            &[export.into(), source.into()],
+            row_of,
+        )?;
+        let (others, own): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| kept(&r.stream));
+        for row in own {
+            let [export, source, destination, checkpoint] = key(&row.stream);
+            let now = chrono::Utc::now().to_rfc3339().into();
+            self.store.db.execute(
+                "UPDATE cdc_position SET position = NULL, updated_at = ?5
+                 WHERE export_name = ?1 AND source = ?2 AND destination = ?3 AND checkpoint = ?4",
+                &[export, source, destination, checkpoint, now],
+            )?;
+        }
+        Ok(others.len())
     }
 
     /// Record `position` as where `stream` goes on from, in the place of what its checkpoint held under another name, source or destination, `None` when it starts over, and `came_from` as the rows it went on from.
@@ -452,24 +492,29 @@ mod tests {
         }
     }
 
-    /// `rivet state reset` of an export clears its position on that source, and no other export's.
+    /// A start over clears the positions of an export on that source, and no other export's and none kept by another.
     #[test]
-    fn a_reset_clears_the_position_of_its_export() {
+    fn a_start_over_clears_the_position_of_its_export() {
         let (stores, e) = stores();
         for s in &stores {
             let (e, f) = (format!("{e}_r"), format!("{e}_s"));
             let (gone, kept) = (stream(&e, "h", "out"), stream(&f, "h", "out"));
             let elsewhere = stream(&e, "other", "out");
-            for of in [&gone, &kept, &elsewhere] {
+            let mut another = stream(&e, "h", "out");
+            another.checkpoint = "ck".into();
+            for of in [&gone, &kept, &elsewhere, &another] {
                 s.cdc_positions()
                     .record(of, &by("c"), Some("1"), &[])
                     .unwrap();
             }
-            s.cursors().reset(&e, &gone.source).unwrap();
+            let left = s.cdc_positions();
+            let left = left.start_over(&e, &gone.source, |of| !of.checkpoint.is_empty());
+            assert_eq!(left.unwrap(), 1);
             let at = |of: &CdcStream| s.cdc_positions().of(of).unwrap().unwrap().position;
             assert_eq!(at(&gone), None);
             assert_eq!(at(&kept).as_deref(), Some("1"));
             assert_eq!(at(&elsewhere).as_deref(), Some("1"));
+            assert_eq!(at(&another).as_deref(), Some("1"));
         }
     }
 
@@ -499,7 +544,7 @@ mod tests {
                     .max_by(|x, y| x.updated_at.cmp(&y.updated_at))
             };
             assert_eq!(last().unwrap().stream, a);
-            s.cursors().reset(&a.export, &a.source).unwrap();
+            p.start_over(&a.export, &a.source, |_| false).unwrap();
             assert!(last().unwrap().position.is_none());
         }
     }

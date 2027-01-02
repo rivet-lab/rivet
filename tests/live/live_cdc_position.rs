@@ -377,47 +377,30 @@ fn two_exports_of_a_config_with_a_param_are_two_streams(kind: SourceType) {
     });
 }
 
-/// A destination takes a variable whose values come back, as the days of a week do, and the checkpoint does not: on a state one host holds every value goes on from the last one, as the one file of an older release had it; on one that hosts may share it goes on from its own, or stops where the slot was read on.
+/// A destination takes a variable whose values come back, as the days of a week do, and the checkpoint does not: every value goes on from the last one, as the one file of an older release had it.
 fn a_value_that_comes_back_goes_on_from_the_last(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
-        let one_host = url.is_none() && state_url_under_test().is_none();
         let mut scn = naming_a_file(kind, "pos_week", url);
         let out = scn.rig.out_dir();
         scn.rig.rebuilt(|rig| rig.dest_path(out.join("${V}")));
-        let stops = kind.pins_log_for_reader() && !one_host;
         let run = |scn: &CdcScenario, day: &str| {
             let ran = scn.rig.run_with_env("V", day);
-            let came_back = stops && day == "mo" && out.join("tu").exists();
-            let code = if came_back { 5 } else { 0 };
-            assert_eq!(ran.status.code(), Some(code), "{kind:?}, {day}: {ran:?}");
-            let said = String::from_utf8_lossy(&ran.stderr);
-            assert_eq!(came_back, said.contains("into `slot:` too"), "{said}");
+            assert!(ran.status.success(), "{kind:?}, {day}: {ran:?}");
         };
         run(&scn, "mo");
-        for (id, day) in (1..).zip(["tu", "mo"]) {
+        for (id, day) in (1..).zip(["tu", "mo", "tu", "mo"]) {
             scn.insert(id);
             scn.settle();
             run(&scn, day);
         }
-        if stops {
-            return;
+        for (day, ids) in [("mo", [2, 4]), ("tu", [1, 3])] {
+            assert_eq!(delivered(kind, &out.join(day)), ids, "{kind:?}, {day}");
         }
-        for (id, day) in (3..).zip(["tu", "mo"]) {
-            scn.insert(id);
-            scn.settle();
-            run(&scn, day);
-        }
-        let [mo, tu]: [&[i64]; 2] = match one_host {
-            true => [&[2, 4], &[1, 3]],
-            false => [&[1, 2, 3, 4], &[1, 2, 3]],
-        };
-        assert_eq!(delivered(kind, &out.join("mo")), mo, "{kind:?}");
-        assert_eq!(delivered(kind, &out.join("tu")), tu, "{kind:?}");
     });
 }
 
-/// Hosts with one config at one path, one PostgreSQL state and a checkpoint file each, a variable names the place of each: upgraded from 0.35, every host gets each change, also once one more host joins them.
+/// Hosts with one config at one path, one PostgreSQL state and a checkpoint file each, a variable names the place of each: upgraded from 0.35, every host gets each change, also where a run gives the place a value of its own, and one more host that joins them starts only once it is told to, as it may be one of them on a new disk.
 fn hosts_that_share_a_state_read_apart(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     let scratch = ScratchStateDb::new("cdchosts");
@@ -433,33 +416,67 @@ fn hosts_that_share_a_state_read_apart(kind: SourceType) {
             Some(_) | None => line.clone(),
         });
         let lines: Vec<String> = lines.collect();
-        let rig = rig.dest_path(out.join("${V}"));
+        let rig = rig.dest_path(out.join("${V}").join("${RUN}"));
         lines.iter().fold(rig, |rig, line| rig.cdc_line(line))
     });
     let Some(old) = scn.rig.as_previous_release() else {
         return;
     };
     let file = scn.rig.checkpoint();
-    let run = |rig: &Rig, host: &str| {
-        let own = beside(&file, host);
-        let _ = std::fs::rename(&own, &file);
-        let ran = rig.cli(&["run", "--param", &format!("V={host}")]);
+    let mark = beside(&file, ".stream");
+    let mut runs = 0;
+    let mut on = |rig: &Rig, host: &str, args: &[&str]| {
+        runs += 1;
+        let own = [&file, &mark].map(|of| (of, beside(of, host)));
+        for (of, kept) in &own {
+            let _ = std::fs::rename(kept, of);
+        }
+        let run = format!("r{runs}");
+        let ran = rig.cli_env(args, &[("V", host), ("RUN", &run)]);
+        for (of, kept) in &own {
+            let _ = std::fs::rename(of, kept);
+        }
+        ran
+    };
+    let mut run = |rig: &Rig, host: &str| {
+        let ran = on(rig, host, &["run"]);
         assert!(ran.status.success(), "{kind:?}, {host}: {ran:?}");
-        let _ = std::fs::rename(&file, &own);
     };
     scn.insert(0);
     scn.settle();
     for host in [&h1, &h2] {
         run(&old, host);
     }
-    let turns = [&h1, &h2, &h3, &h1, &h2, &h3];
-    for (id, host) in (1..).zip(turns) {
+    for (id, host) in (1..).zip([&h1, &h2]) {
         scn.insert(id);
         scn.settle();
         run(&scn.rig, host);
     }
-    for (host, every) in [(&h1, 1..=4), (&h2, 1..=5), (&h3, 4..=6)] {
-        let ids = delivered(kind, &out.join(host));
+    if !kind.pins_log_for_reader() {
+        let joins = on(&scn.rig, &h3, &["run"]);
+        assert_refused(
+            &joins,
+            Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5),
+        );
+        let reset = ["state", "reset", "--export", scn.rig.export_name()];
+        let reset = on(&scn.rig, &h3, &reset);
+        assert!(reset.status.success(), "{kind:?}: {reset:?}");
+    }
+    let mut run = |rig: &Rig, host: &str| {
+        let ran = on(rig, host, &["run"]);
+        assert!(ran.status.success(), "{kind:?}, {host}: {ran:?}");
+    };
+    run(&scn.rig, &h3);
+    scn.insert(3);
+    scn.settle();
+    for (id, host) in (4..).zip([&h1, &h2, &h3]) {
+        scn.insert(id);
+        scn.settle();
+        run(&scn.rig, host);
+    }
+    for (host, every) in [(&h1, 1..=4), (&h2, 1..=5), (&h3, 3..=6)] {
+        let runs = (1..=runs).map(|run| out.join(host).join(format!("r{run}")));
+        let ids: Vec<i64> = runs.flat_map(|place| delivered(kind, &place)).collect();
         let got: Vec<i64> = every.clone().filter(|id| ids.contains(id)).collect();
         let every: Vec<i64> = every.collect();
         assert_eq!(got, every, "{kind:?}: {host} misses some of {ids:?}");

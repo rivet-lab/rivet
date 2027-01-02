@@ -2,11 +2,12 @@
   exists, a `mode: cdc` export kept its position in the file `cdc.checkpoint` names, beside a state
   database that held everything else, so a worker that lost its disk lost the stream, and two records
   of one stream could disagree. **Now** the position is one row of the state database (SQLite or
-  PostgreSQL) on all five sources, and no file is written. `cdc.checkpoint` is optional, also for
-  `cdc.initial: snapshot` and `cdc.backfill:`, and `rivet init` does not write it. With the state in a
-  SQLite file a config with a `checkpoint:` line goes on from the position of that path, as from the file
-  before, whatever else in the config is changed and changed back. Without that line, or with the state in
-  PostgreSQL, a changed export name, destination or source address finds the position the stream had before.
+  PostgreSQL) on all five sources, and no file holds one. `cdc.checkpoint` is optional, also for
+  `cdc.initial: snapshot` and `cdc.backfill:`, and `rivet init` does not write it. A config with a
+  `checkpoint:` line goes on from the position of that path, as from the file
+  before, whatever else in the config is changed and changed back. With the state in PostgreSQL, which several
+  hosts may share, a small file `<checkpoint>.stream` on the disk of each says whose position is whose; it
+  holds an id and no position. Without that line a changed export name, destination or source address finds the position the stream had before.
   There a changed name that is put back goes on from where the stream stands by then; a changed destination
   that is put back goes on from its own position, so it also gets what the other place was given, and on a
   PostgreSQL source, where the slot no longer holds that, the run is refused with
@@ -21,12 +22,10 @@
   run moves the position out of the old file and renames it to `<file>.moved-to-state`, which is the way
   back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
   every stream ran once, and for good where it takes a variable (`./ck_${REGION}`), as it then says which
-  values are streams of their own. **Check three things:** with the state in PostgreSQL and a destination that
-  takes a weekday or another variable whose values come back, use `{date}` or put the variable into
-  `slot:` and `checkpoint:` too, as each value now keeps a position of its own there and gets the changes of the others too, or is refused on a PostgreSQL source
-  with one slot; hosts that share one state, each with a checkpoint file on its own disk, and run one config from one
-  folder or into a local folder of one path, now have one position: where the files differ the run is refused
-  with `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), so give each host a state of its own; and the state database must outlive the run. A pod whose
+  values are streams of their own. **Check two things:** a host that
+  joins others on one state in PostgreSQL with the same config is refused once with
+  `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5) when nothing tells it from them, and the message says how to
+  go on; and the state database must outlive the run. A pod whose
   only volume held the checkpoint file needs the state there too, or `RIVET_STATE_URL`.
 - **A CDC stream that lost the whole state database stops instead of starting again at the current
   position.** The state now holds the position, so a MySQL, SQL Server, Oracle or MongoDB stream without

@@ -26,6 +26,7 @@ rivet-state = { workspace = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 rivet-config = { workspace = true, features = ["testkit"] }

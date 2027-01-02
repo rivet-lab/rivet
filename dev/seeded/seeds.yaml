@@ -4238,25 +4238,65 @@ seeds:
         cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_oracle]
 
   - name: cdc-values-of-several-hosts-take-turns
-    class: "hosts with one unedited config at one path and one state in PostgreSQL, each with a value of its own for the variable of the destination: the first run of one goes on from another, and from then on each takes the position of the last, so every host loses what the others read, exit 0"
+    class: "hosts with one unedited config at one path and one state in PostgreSQL, each with a checkpoint on its own disk: the streams of the hosts are taken for one, so each run goes on from that of another host and every host loses what the others read, exit 0"
     history: "0.36 before its release: found by an independent check of PR 2209, 2027-01-02; 0.35.0 kept a file per host"
     scope: source
     engines:
       mysql:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mysql, hosts_that_share_a_state_read_apart_mysql]
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mysql]
       mssql:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mssql, hosts_that_share_a_state_read_apart_mssql]
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mssql]
       mongo:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mongo, hosts_that_share_a_state_read_apart_mongo]
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mongo]
       oracle:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_oracle, hosts_that_share_a_state_read_apart_oracle]
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_oracle]
       postgres:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_postgres]
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_postgres]
+
+  - name: cdc-position-of-another-disk-taken
+    class: "a host that joins others on one state in PostgreSQL, with the same config and a place no run wrote before, goes on from the position of another host and lacks what that one read, exit 0"
+    history: "0.36 before its release: found by an independent check of PR 2209, 2027-01-02; 0.35.0 started a stream of its own"
+    scope: source
+    engines:
+      postgres:
+        na: "its server holds the log for the slot, and the slot says where the stream goes on"
+      mysql:
+        switch: cdc-position-of-another-disk-taken
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mysql]
+      mssql:
+        switch: cdc-position-of-another-disk-taken
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mssql]
+      mongo:
+        switch: cdc-position-of-another-disk-taken
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mongo]
+      oracle:
+        switch: cdc-position-of-another-disk-taken
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_oracle]
+
+  - name: cdc-reset-takes-the-positions-of-other-hosts
+    class: "`rivet state reset` on one host of several that share a state in PostgreSQL clears the positions of all: the others start at the current end of the log and lack what was written since their last run, exit 0"
+    history: "0.36 before its release: found by the live cell of PR 2209, 2027-01-02; 0.35.0 left the checkpoint file of each host alone"
+    scope: source
+    engines:
+      postgres:
+        na: "its server holds the log for the slot, so a stream that starts over reads on from there"
+      mysql:
+        switch: cdc-reset-takes-the-positions-of-other-hosts
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mysql]
+      mssql:
+        switch: cdc-reset-takes-the-positions-of-other-hosts
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mssql]
+      mongo:
+        switch: cdc-reset-takes-the-positions-of-other-hosts
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mongo]
+      oracle:
+        switch: cdc-reset-takes-the-positions-of-other-hosts
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_oracle]
 
   - name: cdc-checkpoint-file-of-another-host-ignored
     class: "hosts share one folder with a SQLite state and keep a checkpoint file each on a disk of their own: the upgrade moves the file of the first, and the file of the next is renamed unread, so that host skips what the first read past it, exit 0"

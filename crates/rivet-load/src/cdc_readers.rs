@@ -5,33 +5,49 @@ use std::path::{Path, PathBuf};
 use crate::config::{Config, DestinationType, ExportConfig, Spelling, cdc_captured_tables};
 use crate::source::cdc::checkpoint_identity::canonical_place;
 use crate::state::{CdcPositionRow, CdcStream, StateRef};
+use crate::stream_mark::StreamMark;
 
 /// The folder of the state where one host alone reads and writes it, a SQLite file.
 pub(crate) fn folder_of(state: &StateRef) -> Option<PathBuf> {
     match state {
         StateRef::Sqlite(file) => canonical_place(file).parent().map(Path::to_path_buf),
-        StateRef::Postgres(_) => seeded!(
-            "cdc-values-of-several-hosts-take-turns",
-            Some(PathBuf::from("/")),
-            None
-        ),
+        StateRef::Postgres(_) => None,
     }
 }
 
-/// The checkpoint `export` of the config at `config_path` names, as the state in `folder` keeps it: inside that folder as it lies there, else in full; a state several hosts share keeps none, as the one path is a file of each.
-fn checkpoint_of(export: &ExportConfig, config_path: &str, folder: Option<&Path>) -> String {
+/// The checkpoint file `export` of the config at `config_path` names.
+fn named_checkpoint(export: &ExportConfig, config_path: &str) -> Option<PathBuf> {
     let named = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref());
     let named = seeded!(
         "cdc-value-that-comes-back-goes-on-from-its-old-row",
         None,
         named
     );
-    let (Some(named), Some(folder)) = (named, folder) else {
+    let beside = Path::new(config_path).parent().unwrap_or(Path::new("."));
+    named.map(|named| beside.join(named))
+}
+
+/// The mark of the stream of `export` of the config at `config_path`: one where it names a checkpoint and several hosts share the state, the one in no `folder`.
+pub(crate) fn mark_of(
+    export: &ExportConfig,
+    config_path: &str,
+    folder: Option<&Path>,
+) -> Option<StreamMark> {
+    let named = named_checkpoint(export, config_path).filter(|_| folder.is_none());
+    named.as_deref().map(StreamMark::beside)
+}
+
+/// What tells the checkpoint `export` of the config at `config_path` names from others in the state: its path, inside the `folder` of the state as it lies there, else in full; in a state several hosts share, where the one path is a file of each, the id of its mark, if it has one yet.
+fn checkpoint_of(export: &ExportConfig, config_path: &str, folder: Option<&Path>) -> String {
+    let Some(folder) = folder else {
+        let mark = mark_of(export, config_path, folder);
+        let id = mark.and_then(|mark| mark.id().ok().flatten());
+        return id.unwrap_or_default();
+    };
+    let Some(full) = named_checkpoint(export, config_path) else {
         return String::new();
     };
-    let beside = Path::new(config_path).parent().unwrap_or(Path::new("."));
-    let full = beside.join(named);
-    let up = canonical_place(full.parent().unwrap_or(beside));
+    let up = canonical_place(full.parent().unwrap_or(Path::new(".")));
     let full = full.file_name().map_or(up.clone(), |name| up.join(name));
     let inside = full.strip_prefix(folder).unwrap_or(&full);
     inside.display().to_string()

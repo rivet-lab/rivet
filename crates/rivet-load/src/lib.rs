@@ -36,6 +36,7 @@ mod key_admission;
 mod load;
 mod load_settings;
 mod rollover;
+mod stream_mark;
 mod type_report;
 
 pub(crate) use rivet_config::facade::config;
