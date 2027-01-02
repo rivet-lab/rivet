@@ -916,7 +916,6 @@ fn parallel_keyset_incremental_on_an_mssql_datetime_key_exports_the_newest_row()
             "2024-01-01 00:00:00.5",
             Some("columns: {ts: timestamp_ns}"),
         ),
-        ("DATETIME2(7)", "2024-01-01 00:00:00.5", None),
         ("DATETIME", "2024-01-01 00:00:00.997", None),
     ] {
         let table = unique_name("ks_dtinc");
@@ -952,7 +951,7 @@ fn parallel_keyset_incremental_on_an_mssql_datetime_key_exports_the_newest_row()
     }
 }
 
-/// Parallel keyset incremental over a `datetime2(7)` key declared microsecond `timestamp` is refused by code before any read.
+/// Parallel keyset incremental over a `datetime2(7)` key landing at microseconds, undeclared or declared `timestamp`, is refused by code before any read.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn parallel_keyset_incremental_on_an_mssql_datetime2_7_key_declared_timestamp_is_refused() {
@@ -969,19 +968,28 @@ fn parallel_keyset_incremental_on_an_mssql_datetime2_7_key_declared_timestamp_is
          CREATE TABLE dbo.{table} (ts DATETIME2(7) NOT NULL PRIMARY KEY, id INT NOT NULL); \
          INSERT INTO dbo.{table} VALUES {values}"
     ));
-    let rig = Rig::mssql_batch(&table)
-        .mode("chunked")
-        .export_line("chunk_by_key: ts")
-        .export_line("parallel: 3")
-        .export_line("chunk_checkpoint: true")
-        .export_line("keyset_incremental: true")
-        .export_line("columns: {ts: timestamp}")
-        .export_line("chunk_size: 40");
-    let out = rig.run();
-    let parts = files_with_extension(&rig.out_dir(), "parquet").len();
-    mssql_exec(&format!("DROP TABLE dbo.{table}"));
-    assert_refused(&out, Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1));
-    assert_eq!(parts, 0, "nothing is written before the refusal");
+    let _guard = MssqlTable::adopt(table.clone());
+    for declared in [None, Some("columns: {ts: timestamp}")] {
+        let mut rig = Rig::mssql_batch(&table)
+            .mode("chunked")
+            .export_line("chunk_by_key: ts")
+            .export_line("parallel: 3")
+            .export_line("chunk_checkpoint: true")
+            .export_line("keyset_incremental: true")
+            .export_line("chunk_size: 40");
+        if let Some(line) = declared {
+            rig = rig.export_line(line);
+        }
+        assert_refused(
+            &rig.run(),
+            Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1),
+        );
+        assert_eq!(
+            files_with_extension(&rig.out_dir(), "parquet").len(),
+            0,
+            "{declared:?}: nothing is written before the refusal"
+        );
+    }
 }
 
 /// `rivet check` under a `db_datareader` login still reports the MSSQL row estimate: it
@@ -1182,7 +1190,7 @@ fn pg_csv_export_of_a_date_chrono_cannot_name_is_refused_not_written_as_an_empty
     }
 }
 
-/// A DATETIMEOFFSET's 7th fractional digit is graded at the microsecond delivery through the ledger's `today_render`, not failed for the known ns gap.
+/// A DATETIMEOFFSET's 7th fractional digit is graded at the microsecond delivery through the ledger's render, not failed for the digit the default cuts.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn mssql_datetimeoffset_seventh_digit_is_graded_at_todays_precision() {

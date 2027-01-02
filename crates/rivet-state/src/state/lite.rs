@@ -1,12 +1,13 @@
 //! A failure of the SQLite state: its code, and whether another attempt can pass.
 
 use crate::error::retry::RetryClass;
-use crate::error::{Driver, NO_DRIVER, Result, codes};
+use crate::error::{Driver, FailureGroup, NO_DRIVER, Result, codes};
 use rusqlite::ErrorCode;
 
 /// How to read a SQLite error of the state.
 static SQLITE: Driver = Driver {
     retry: classify,
+    group,
     ..NO_DRIVER
 };
 
@@ -17,6 +18,15 @@ fn classify(e: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
         needs_reconnect: false,
         extra_delay_ms: 0,
     })
+}
+
+/// The cause a SQLite error of the state names: a lock another connection holds, or a full disk.
+fn group(e: &(dyn std::error::Error + 'static)) -> Option<FailureGroup> {
+    let e = e.downcast_ref::<rusqlite::Error>()?;
+    match held(e) {
+        true => Some(FailureGroup::LockTimeout),
+        false => full(e).then_some(FailureGroup::DiskFull),
+    }
 }
 
 /// Whether SQLite gave up on a lock another connection holds.
@@ -73,15 +83,17 @@ mod tests {
     /// A statement a held lock stopped is retryable and says who to look for, one a full disk stopped is retryable; any other SQLite failure is final.
     #[test]
     fn a_lock_another_program_holds_is_retryable_and_any_other_failure_is_not() {
-        for (code, held, exit) in [
-            (rusqlite::ffi::SQLITE_BUSY, true, 2),
-            (rusqlite::ffi::SQLITE_LOCKED, true, 2),
-            (rusqlite::ffi::SQLITE_FULL, false, 2),
-            (rusqlite::ffi::SQLITE_CONSTRAINT, false, 1),
+        use crate::error::FailureGroup::{DiskFull, LockTimeout};
+        for (code, held, exit, group) in [
+            (rusqlite::ffi::SQLITE_BUSY, true, 2, Some(LockTimeout)),
+            (rusqlite::ffi::SQLITE_LOCKED, true, 2, Some(LockTimeout)),
+            (rusqlite::ffi::SQLITE_FULL, false, 2, Some(DiskFull)),
+            (rusqlite::ffi::SQLITE_CONSTRAINT, false, 1, None),
         ] {
             let met = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
             let e = Err::<(), _>(met).lite().unwrap_err();
             crate::error::assert_coded(&e, "RIVET_STATE_BACKEND_FAILED", exit);
+            assert_eq!(crate::error::failure_group(&e), group, "{e:#}");
             let said = format!("{e:#}").contains("another program held the SQLite state");
             assert_eq!(said, held, "{e:#}");
         }

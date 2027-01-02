@@ -47,7 +47,8 @@ const SIBLING_FAMILY_CEILING: u64 = 5; // ratchet-pin: harness-sibling-families 
 // 2769 -> 2757 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 2757 -> 1720 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
 // 1720 -> 1696 (2027-01-01): ADR-0043 H15, the old chain tests that repeated an operator journey are gone.
-const COPIED_LINE_CEILING: u64 = 1696; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 1696 -> 1686 (2027-01-01): the cells of an undeclared fine timestamp no longer repeat the nanosecond steps.
+const COPIED_LINE_CEILING: u64 = 1686; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -116,7 +117,8 @@ const HAND_CELL_CEILING: u64 = 0; // ratchet-pin: harness-hand-cells (review 202
 // 1192 -> 1184 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 1184 -> 1183 (2027-01-01): dev/cdc-oracle asks a class per engine.
 // 1183 -> 1182 (2027-01-01): one opener of the state for both backends.
-const ENGINE_NAMED_FN_CEILING: u64 = 1182; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1182 -> 1181 (2027-01-01): the cells of an undeclared fine timestamp carry no engine in their names.
+const ENGINE_NAMED_FN_CEILING: u64 = 1181; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

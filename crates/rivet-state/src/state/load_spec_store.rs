@@ -146,6 +146,13 @@ pub struct LoadSpecs<'a> {
     pub(super) store: &'a StateStore,
 }
 
+/// The recorded columns `json` holds.
+fn columns_of_json(export_name: &str, json: &str) -> Result<Vec<LoadSpecColumn>> {
+    serde_json::from_str(json)
+        .or_code(&codes::STATE_RECORD_UNREADABLE)
+        .with_context(|| format!("export '{export_name}': unreadable loaded columns"))
+}
+
 impl LoadSpecs<'_> {
     /// Upsert the columns and primary key a successful run captured for one unit.
     pub fn record_load_spec(
@@ -311,15 +318,15 @@ impl LoadSpecs<'_> {
         }))
     }
 
-    /// The key recorded by the run last loaded into `target`, of the runs of this unit that recorded one.
-    pub fn last_loaded_key(
+    /// What the run last loaded into `target` recorded, of the runs of this unit that recorded a key.
+    pub fn last_loaded(
         &self,
         export_name: &str,
         unit: Option<&str>,
         target: &TargetTable,
-    ) -> Result<Option<Vec<String>>> {
-        let key = self.store.db.query_opt(
-            "SELECT v.primary_key_json FROM loaded_source_run l
+    ) -> Result<Option<LoadSpec>> {
+        let run = self.store.db.query_opt(
+            "SELECT r.run_id FROM loaded_source_run l
              JOIN export_load_spec_run r ON r.run_id = l.source_run_id
              JOIN load_spec_version v ON v.spec_id = r.spec_id
              WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
@@ -333,12 +340,10 @@ impl LoadSpecs<'_> {
             ],
             |r| r.text(0),
         )?;
-        key.map(|json| {
-            serde_json::from_str(&json)
-                .or_code(&codes::STATE_RECORD_UNREADABLE)
-                .with_context(|| format!("export '{export_name}': unreadable loaded primary key"))
-        })
-        .transpose()
+        match run {
+            Some(run) => self.load_spec_of_run(export_name, unit, &run),
+            None => Ok(None),
+        }
     }
 
     /// The key the run last loaded into `target` was read by, of the runs of this unit that recorded their columns.
@@ -412,12 +417,51 @@ impl LoadSpecs<'_> {
             ],
             |r| r.text(0),
         )?;
-        let parsed = |json: String| {
-            serde_json::from_str(&json)
-                .or_code(&codes::STATE_RECORD_UNREADABLE)
-                .with_context(|| format!("export '{export_name}': unreadable loaded columns"))
-        };
-        sets.into_iter().map(parsed).collect()
+        let parsed = |json: &String| columns_of_json(export_name, json);
+        sets.iter().map(parsed).collect()
+    }
+
+    /// The columns of each load of this unit into `target` that carried a row, the newest first, back to the last one its base took: the newest a `rivet compact` merged, or the first. Each is that of the load's newest run, each different set stands once, and `None` is for a load that recorded none.
+    pub fn columns_since_the_base(
+        &self,
+        export_name: &str,
+        unit: Option<&str>,
+        target: &TargetTable,
+    ) -> Result<Vec<Option<Vec<LoadSpecColumn>>>> {
+        let sets = self.store.db.query(
+            "WITH runs AS (
+                 SELECT l.loaded_at, r.spec_id, ROW_NUMBER() OVER (
+                     PARTITION BY l.load_id
+                     ORDER BY CASE WHEN r.spec_id IS NULL THEN 1 ELSE 0 END, r.captured_at DESC
+                 ) AS nth
+                 FROM loaded_source_run l
+                 JOIN load_run w ON w.load_id = l.load_id AND w.rows_loaded > 0
+                 LEFT JOIN export_load_spec_run r
+                     ON r.run_id = l.source_run_id AND r.export_name = ?3 AND r.unit = ?4
+                 WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
+             ),
+             merged AS (
+                 SELECT MAX(loaded_at) AS at FROM runs WHERE loaded_at <= (
+                     SELECT MAX(finished_at) FROM load_run
+                     WHERE target_table = ?1 AND target_server IN (?2, '')
+                       AND mode = 'compact' AND status = 'success' AND rows_loaded > 0
+                 )
+             )
+             SELECT v.columns_json FROM runs
+             LEFT JOIN load_spec_version v ON v.spec_id = runs.spec_id
+             WHERE runs.nth = 1 AND runs.loaded_at >= COALESCE((SELECT at FROM merged), '')
+             GROUP BY v.spec_id, v.columns_json
+             ORDER BY MAX(runs.loaded_at) DESC",
+            &[
+                target.table.as_str().into(),
+                target.server.as_str().into(),
+                export_name.into(),
+                unit.unwrap_or("").into(),
+            ],
+            |r| r.opt_text(0),
+        )?;
+        let parsed = |json: Option<String>| json.map(|j| columns_of_json(export_name, &j));
+        sets.into_iter().map(|s| parsed(s).transpose()).collect()
     }
 
     /// The key `rivet init` recorded for `export_name` reading `source`.
@@ -723,8 +767,8 @@ mod tests {
                 table: "db.t".into(),
                 server: "one".into(),
             };
-            let key = s.load_specs().last_loaded_key("t", unit, &target).unwrap();
-            key.map(|k| k.join(","))
+            let spec = s.load_specs().last_loaded("t", unit, &target).unwrap();
+            spec.and_then(|s| s.primary_key).map(|k| k.join(","))
         };
         spec("t", None, "waiting", Some("z"), "9");
         assert_eq!(last(None), None, "nothing loaded");
@@ -832,6 +876,81 @@ mod tests {
             .unwrap();
             let order = [RivetType::Date, RivetType::Int64, RivetType::Int32];
             assert_eq!(last(None), order, "a set loaded again is the newest");
+        }
+    }
+
+    /// The loads back to the one the base last took are those since the newest a compaction merged, each by its newest run, on both state databases; a load of no row is none, and one of a run that recorded nothing says so.
+    #[test]
+    fn the_columns_since_the_base_go_back_to_the_last_merged_load() {
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        for s in &stores {
+            let id = std::process::id();
+            let (mine, table) = (format!("based_{id}"), format!("db.based_{id}"));
+            let store =
+                |step: &str, server: &str, mode: &str, runs: &[&str], rows: i64, status: &str| {
+                    let record = crate::state::LoadRecord {
+                        load_id: format!("L{step}_{server}_{id}"),
+                        export_name: mine.clone(),
+                        target: crate::state::TargetTable {
+                            table: table.clone(),
+                            server: server.into(),
+                        },
+                        warehouse: "w".into(),
+                        mode: mode.into(),
+                        source_run_ids: runs.iter().map(|r| format!("{r}_{id}")).collect(),
+                        rows_loaded: rows,
+                        status: status.into(),
+                        finished_at: step.into(),
+                        source_ident: String::new(),
+                    };
+                    s.loads().store_load(&record).unwrap();
+                };
+            let spec = |run: &str, column: &str, at: &str| {
+                let run = format!("{run}_{id}");
+                s.load_specs()
+                    .record_load_spec(&mine, None, "", &[col(column, RivetType::Text)], None, &run)
+                    .unwrap();
+                s.db.execute(
+                    "UPDATE export_load_spec_run SET captured_at = ?1 WHERE run_id = ?2",
+                    &[at.into(), run.into()],
+                )
+                .unwrap();
+            };
+            let since = || {
+                let target = crate::state::TargetTable {
+                    table: table.clone(),
+                    server: "one".into(),
+                };
+                let loads = s.load_specs().columns_since_the_base(&mine, None, &target);
+                let of = |c: Option<Vec<LoadSpecColumn>>| c.map(|c| c[0].name.clone());
+                let names: Vec<_> = loads.unwrap().into_iter().map(of).collect();
+                names
+                    .iter()
+                    .map(|n| n.clone().unwrap_or("?".into()))
+                    .collect::<Vec<_>>()
+            };
+            assert!(since().is_empty(), "nothing loaded");
+            spec("a", "a", "1");
+            spec("b", "b", "2");
+            spec("none", "none", "3");
+            spec("other", "other", "3");
+            store("1", "one", "cdc", &["a"], 3, "success");
+            store("2", "one", "cdc", &["b", "a2", "silent"], 3, "success");
+            store("3", "one", "cdc", &["none"], 0, "success");
+            store("3", "two", "cdc", &["other"], 3, "success");
+            assert_eq!(since(), ["b", "a"], "every load that carried a row");
+            store("4", "one", "compact", &[], 0, "success");
+            store("5", "one", "compact", &[], 3, "failed");
+            assert_eq!(since(), ["b", "a"], "a compaction that merged nothing");
+            store("6", "one", "compact", &[], 3, "success");
+            assert_eq!(since(), ["b"], "the load it merged last");
+            store("7", "one", "cdc", &["silent7"], 3, "success");
+            assert_eq!(since(), ["?", "b"], "a load that recorded no columns");
+            spec("late", "late", "8");
+            spec("later", "later", "9");
+            store("8", "one", "cdc", &["later", "late"], 3, "success");
+            assert_eq!(since(), ["later", "?", "b"], "the newest run of a load");
         }
     }
 

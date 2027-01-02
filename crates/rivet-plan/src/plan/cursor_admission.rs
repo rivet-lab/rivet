@@ -1,7 +1,5 @@
 //! The incremental cursor admission seam: which `cursor_column` the cursor can advance past without losing a row.
 
-use arrow::datatypes::{DataType, TimeUnit};
-
 use std::path::Path;
 
 use crate::answer::{Answer, Evidence, No, Why};
@@ -9,38 +7,14 @@ use crate::config::capability::{Capability, EngineCapabilities as _};
 use crate::config::{Config, ExportConfig, ExportMode, IncrementalCursorMode, SourceType};
 use crate::error::Result;
 use crate::plan::build;
+use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::source::Source;
 use crate::source::catalog::HoldsNull;
 use crate::source::engine_interface::EngineInterface;
+use crate::source::keyset_key::{CursorRefusal, Held, KeyShape, column_refusal, cursor_refusal};
 use crate::sql::Statement;
+use crate::sql::dialect::{SqlEngine, bytes_as_hex, unquoted};
 use crate::types::{TypeMapping, parse_column_overrides};
-
-/// Whether an array of `data_type` is a type the cursor renderer reads.
-pub fn cursor_renders(data_type: &DataType) -> bool {
-    matches!(
-        data_type,
-        DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt64
-            | DataType::Float32
-            | DataType::Float64
-            | DataType::Decimal128(_, _)
-            | DataType::Utf8
-            | DataType::Date32
-            | DataType::FixedSizeBinary(16)
-            | DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, _)
-    )
-}
-
-/// Why the type of `mapping` cannot be the primary cursor, or `None` when it can.
-pub(crate) fn unrendered_type(mapping: &TypeMapping) -> Option<String> {
-    match mapping.arrow_type.as_ref() {
-        Some(t) if cursor_renders(t) => None,
-        Some(t) => Some(format!("lands as {t}, a type the cursor cannot render")),
-        None => Some("has no type the cursor can render".to_string()),
-    }
-}
 
 /// Whether some of the cursor columns of each row of the export's `query` hold a value: what the catalog proves, and the rows themselves, asked anew on each run within `seconds`, where it does not. A single nullable cursor is refused as declared; of a pair only the rows tell.
 fn free_of_null(
@@ -149,12 +123,11 @@ pub(crate) fn admit_incremental_cursor(
     Ok(())
 }
 
-/// Refuses a cursor `column` the export declares `text` over a date, time or timestamp the server renders: its text order is not its time order.
+/// Refuses a cursor `column` the export declares `text` over a date, time or timestamp of `stored` the server renders: its text order is not its time order.
 fn refuse_text_declared_temporal(
-    src: &mut dyn Source,
+    stored: &[TypeMapping],
     types: &dyn crate::types::EngineTypes,
     export: &ExportConfig,
-    query: &Statement,
     column: &str,
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
@@ -169,13 +142,7 @@ fn refuse_text_declared_temporal(
         return Ok(());
     };
     let only = crate::types::ColumnOverrides::from([(column.to_string(), target.clone())]);
-    let Ok(detected) = src
-        .catalog()
-        .type_mappings(query, &crate::types::ColumnOverrides::new())
-    else {
-        return Ok(());
-    };
-    let Some(declared) = first_declared_text(&detected, &only, |m| unordered(&m.rivet_type)) else {
+    let Some(declared) = first_declared_text(stored, &only, |m| unordered(&m.rivet_type)) else {
         return Ok(());
     };
     crate::rivet_bail!(
@@ -229,34 +196,171 @@ pub(crate) fn admission(
         return Ok(Admission::Admitted);
     };
     let types = engines(config.source.source_type).types();
-    refuse_text_declared_temporal(src, types, export, query, column, &overrides)?;
+    let source = config.source.source_type;
+    let fallback = export.cursor_fallback_column.as_deref();
+    let keys: Vec<&str> = std::iter::once(column).chain(fallback).collect();
+    let stored = match crate::source::stored_mappings(src, query, &overrides, &keys) {
+        Ok(stored) => stored,
+        Err(e) => return Ok(unverified(export, column, &e)),
+    };
+    refuse_text_declared_temporal(&stored, types, export, column, &overrides)?;
+    if let Some(fallback) = fallback
+        && let Some(mapping) = mappings.iter().find(|m| m.column_name == fallback)
+        && let Some(refusal) = cursor_refusal(source, mapping, &stored, true)
+    {
+        return Err(type_refusal(
+            source,
+            &export.name,
+            "cursor_fallback_column",
+            fallback,
+            &refusal,
+        ));
+    }
     if seeded!("cursor-column-admitted-at-plan", true, false) {
         return Ok(Admission::Admitted);
     }
-    if let Some(cause) = unrendered_type(mapping) {
-        crate::rivet_bail!(
-            crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED,
-            "export '{}': cursor_column '{column}' {cause}, so the cursor could never advance past it \
-             and every run would re-read the whole table; nothing was read or written. Use an integer, \
-             decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: chunked` or `mode: full`",
-            export.name
-        );
+    let coalesced = export.incremental_cursor_mode == IncrementalCursorMode::Coalesce;
+    if let Some(refusal) = cursor_refusal(source, mapping, &stored, coalesced) {
+        return Err(type_refusal(
+            source,
+            &export.name,
+            "cursor_column",
+            column,
+            &refusal,
+        ));
     }
     let cursor = Cursor {
         column,
-        fallback: (export.incremental_cursor_mode == IncrementalCursorMode::Coalesce)
-            .then_some(export.cursor_fallback_column.as_deref())
-            .flatten(),
+        fallback: coalesced.then_some(fallback).flatten(),
     };
-    let tuning = build::batch_tuning(config, config.source.tuning_of(export).as_ref());
+    let tuning = build::batch_tuning(&config.source, config.source.tuning_of(export).as_ref());
     let seconds = tuning.probe_limits().statement_timeout_s;
-    let engine = crate::sql::dialect::SqlEngine::try_from(config.source.source_type)?;
+    let engine = SqlEngine::try_from(config.source.source_type)?;
     match free_of_null(src, engine, query, &cursor, seconds) {
         Ok(answer) => answer
             .settle(|no| null_in_the_cursor(engine, &export.name, &cursor, &no))
             .map(|_| Admission::Admitted),
         Err(e) => Ok(unverified(export, column, &e)),
     }
+}
+
+/// The refusal of the cursor `column` of `setting`, whose type the cursor cannot advance past.
+fn type_refusal(
+    source: SourceType,
+    export: &str,
+    setting: &str,
+    column: &str,
+    refusal: &CursorRefusal,
+) -> anyhow::Error {
+    match refusal {
+        CursorRefusal::Unordered(key) => {
+            unordered_cursor(export, setting, column, key.cause, key.cursor_remedy)
+        }
+        CursorRefusal::Declared(held) => {
+            let remedy = declared_remedy(source, setting, column, *held);
+            unordered_cursor(export, setting, column, held.cause(), &remedy)
+        }
+        CursorRefusal::Unrendered(cause) => crate::error::coded(
+            crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED,
+            format!(
+                "export '{export}': {setting} '{column}' {cause}, so the cursor could never advance past it \
+                 and every run would re-read the whole table; nothing was read or written. Use an integer, \
+                 decimal, text, date, timestamp or uuid `{setting}:`, or use `mode: chunked` or `mode: full`",
+            ),
+        ),
+    }
+}
+
+/// The way on from a cursor `column` that holds `held` and is declared another type: a second column of `query:` the server sorts as it compares.
+fn declared_remedy(source: SourceType, setting: &str, column: &str, held: Held) -> String {
+    let Ok(engine) = SqlEngine::try_from(source) else {
+        return "use another column as the cursor".to_string();
+    };
+    let second = |suffix: &str| unquoted(engine, &format!("{column}_{suffix}"));
+    let (read, name) = match held {
+        Held::Bool => {
+            return "remove it from `columns:`, or use another column as the cursor".to_string();
+        }
+        Held::Bytes => (bytes_as_hex(engine, column), second("text")),
+        Held::Text => {
+            let cast = format!("COALESCE(CAST({column} AS <declared type>), <its lowest value>)");
+            (cast, second("value"))
+        }
+    };
+    format!(
+        "read the column a second time in `query:`, as `{read} AS {name}`, and name `{name}` in \
+         `{setting}:`, so `{column}` keeps its declared type"
+    )
+}
+
+/// The refusal of the cursor `column` of `setting`, which the server sorts otherwise than it compares.
+fn unordered_cursor(
+    export: &str,
+    setting: &str,
+    column: &str,
+    cause: &str,
+    remedy: &str,
+) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED,
+        format!(
+            "export '{export}': {setting} '{column}' {cause}, so a run could pass rows it never delivers; \
+             nothing was read or written. To go on, {remedy}, or use `mode: full`. If the export has run \
+             before, run `rivet state reset -c <config> --export {export}` once: the next run then reads \
+             every row, with those an earlier run passed"
+        ),
+    )
+}
+
+/// Refuse a plan another rivet sealed whose seek this one would not plan: a key the server sorts by another relation than it compares.
+pub fn readmit_sealed_seek(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    sealed_by: &str,
+) -> Result<()> {
+    let source = plan.source.source_type;
+    if SqlEngine::try_from(source).is_err() {
+        return Ok(());
+    }
+    let keys: Vec<&str> = match &plan.strategy {
+        ExtractionStrategy::Incremental(cursor) => std::iter::once(cursor.primary_column.as_str())
+            .chain(cursor.fallback_column.as_deref())
+            .collect(),
+        ExtractionStrategy::Keyset(keyset) => keyset.columns().collect(),
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::TimeWindow { .. } => return Ok(()),
+    };
+    let (query, overrides) = (plan.typed_query(), &plan.column_overrides);
+    let mappings = src.catalog().type_mappings(query, overrides)?;
+    let stored = crate::source::stored_mappings(src, query, overrides, &keys)?;
+    for key in keys {
+        let Some(mapping) = mappings.iter().find(|m| m.column_name == key) else {
+            continue;
+        };
+        if let ExtractionStrategy::Incremental(cursor) = &plan.strategy {
+            let coalesced = cursor.mode == IncrementalCursorMode::Coalesce;
+            if let Some(refusal) = cursor_refusal(source, mapping, &stored, coalesced) {
+                return Err(type_refusal(
+                    source,
+                    &plan.export_name,
+                    "cursor_column",
+                    key,
+                    &refusal,
+                ));
+            }
+        } else if let Some(cause) =
+            column_refusal(source, &mappings, &stored, &[], KeyShape::Single, key)
+        {
+            crate::rivet_bail!(
+                crate::error::codes::PLAN_CHUNK_KEY_UNUSABLE,
+                "export '{}': the plan was made by rivet {sealed_by} and pages by '{key}', which {cause}; \
+                 nothing was read or written. Run `rivet plan` again, which names the keys it can page by",
+                plan.export_name
+            );
+        }
+    }
+    Ok(())
 }
 
 /// One incremental export's cursor column and the verdict on it.
@@ -312,12 +416,14 @@ mod tests {
     use crate::config::{Config, IncrementalCursorMode, SourceType};
     use crate::error::Result;
     use crate::plan::cursor_admission::{
-        Admission, admission, admit_exports, admit_incremental_cursor, cursor_renders,
-        unrendered_type,
+        Admission, admission, admit_exports, admit_incremental_cursor, readmit_sealed_seek,
     };
     use crate::plan::test_support::engines;
     use crate::source::keyset_key::samples::{mapping_of, rivet_type_samples};
+    use crate::source::keyset_key::{CursorRefusal, cursor_refusal, cursor_renders};
     use crate::types::RivetType;
+
+    const PG: SourceType = SourceType::Postgres;
     use std::path::Path;
 
     /// A type the cursor cannot render is refused with its cause, every other one is not.
@@ -326,11 +432,10 @@ mod tests {
         for rivet_type in rivet_type_samples() {
             let mapping = mapping_of(rivet_type.clone());
             let renders = mapping.arrow_type.as_ref().is_some_and(cursor_renders);
-            assert_eq!(
-                unrendered_type(&mapping).is_none(),
-                renders,
-                "{rivet_type:?}"
-            );
+            for coalesced in [false, true] {
+                let got = cursor_refusal(PG, &mapping, &[], coalesced);
+                assert_eq!(got.is_none(), renders, "{rivet_type:?} {coalesced}");
+            }
         }
     }
 
@@ -338,8 +443,10 @@ mod tests {
     #[test]
     fn the_cause_names_the_landed_type() {
         assert_eq!(
-            unrendered_type(&mapping_of(RivetType::Bool)).as_deref(),
-            Some("lands as Boolean, a type the cursor cannot render")
+            cursor_refusal(PG, &mapping_of(RivetType::Bool), &[], false),
+            Some(CursorRefusal::Unrendered(
+                "lands as Boolean, a type the cursor cannot render".to_string()
+            ))
         );
     }
 
@@ -350,7 +457,7 @@ mod tests {
             precision: 18,
             scale: 2,
         };
-        assert_eq!(unrendered_type(&mapping_of(decimal)), None);
+        assert_eq!(cursor_refusal(PG, &mapping_of(decimal), &[], false), None);
     }
 
     use crate::plan::test_support::describing;
@@ -358,7 +465,7 @@ mod tests {
 
     fn config_of(source_type: &str) -> Config {
         Config::from_yaml(&format!(
-            "source:\n  type: {source_type}\n  url: \"postgresql://localhost/test\"\nexports:\n\
+            "source:\n  type: {source_type}\n  url: \"{source_type}://localhost/test\"\nexports:\n\
              \x20 - name: orders\n    query: SELECT k FROM t\n    mode: incremental\n    cursor_column: k\n\
              \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
         ))
@@ -636,5 +743,302 @@ mod tests {
             Path::new("/nonexistent-dir"),
         );
         assert!(matches!(got[0].verdict, Ok(Admission::Unverified(_))));
+    }
+
+    /// A MySQL column sorted otherwise than compared is refused as the cursor and as its fallback, with the cause and the way on; an ENUM under `COALESCE` is text and admitted.
+    #[test]
+    fn a_cursor_sorted_otherwise_than_compared_is_refused_with_its_way_on() {
+        let config = config_of("mysql");
+        let (single, coalesce) = (
+            IncrementalCursorMode::SingleColumn,
+            IncrementalCursorMode::Coalesce,
+        );
+        let described = |k: &str, f: &str| {
+            let column = |name: &str, native: &str| {
+                let source = crate::types::SourceColumn::simple(name, native, false);
+                crate::types::TypeMapping::from_source(&source, RivetType::Int64)
+            };
+            ScriptedSource::over(
+                ScriptedCatalog::default()
+                    .mapping(vec![column("k", k), column("f", f)])
+                    .nullable(false),
+            )
+        };
+        for (k, f, mode, refused) in [
+            (
+                "enum",
+                "bigint",
+                single,
+                Some(("cursor_column 'k'", "COALESCE(<column>, '')")),
+            ),
+            (
+                "bit",
+                "bigint",
+                single,
+                Some(("cursor_column 'k'", "AS UNSIGNED")),
+            ),
+            (
+                "bit",
+                "bigint",
+                coalesce,
+                Some(("cursor_column 'k'", "AS UNSIGNED")),
+            ),
+            (
+                "bigint",
+                "bit",
+                coalesce,
+                Some(("cursor_fallback_column 'f'", "AS UNSIGNED")),
+            ),
+            ("enum", "enum", coalesce, None),
+            ("bigint", "bigint", single, None),
+        ] {
+            let mut export = config.exports[0].clone();
+            export.incremental_cursor_mode = mode;
+            export.cursor_fallback_column = (mode == coalesce).then(|| "f".to_string());
+            let mut probe = described(k, f);
+            let query = "SELECT k, f FROM t";
+            let got = admission(
+                Some(&mut probe),
+                engines,
+                &config,
+                &export,
+                &crate::sql::Statement::in_test(query),
+                "k",
+            );
+            match (got, refused) {
+                (Ok(Admission::Admitted), None) => {}
+                (Err(e), Some((column, way_on))) => {
+                    let text = e.to_string();
+                    assert!(text.contains(column) && text.contains(way_on), "{text}");
+                    assert_eq!(
+                        crate::error::code_of(&e).map(|c| c.id),
+                        Some(crate::error::codes::PLAN_CURSOR_TYPE_UNSUPPORTED.id)
+                    );
+                }
+                (got, _) => panic!("{k} {f} {mode:?}: {got:?}"),
+            }
+        }
+    }
+
+    /// A source whose `k` and `f` are of type `own` and arrive as `columns:` declares them, and the queries it is asked.
+    fn stored_as(own: RivetType) -> ScriptedSource {
+        ScriptedSource::over(
+            ScriptedCatalog::default()
+                .mapping_with(move |_, declared| {
+                    let column = |name: &str| {
+                        crate::types::TypeMapping::from_source(
+                            &crate::types::SourceColumn::simple(name, "native", false),
+                            declared.get(name).cloned().unwrap_or_else(|| own.clone()),
+                        )
+                    };
+                    Ok(vec![column("k"), column("f")])
+                })
+                .nullable(false),
+        )
+    }
+
+    /// A cursor or a fallback `columns:` declares a type it is not sorted by is refused with the way on, and only a declared one is asked about twice.
+    #[test]
+    fn a_cursor_declared_out_of_its_own_order_is_refused() {
+        let config = config_of("mysql");
+        for (declares, mode, named) in [
+            (
+                "k",
+                IncrementalCursorMode::SingleColumn,
+                "cursor_column 'k'",
+            ),
+            (
+                "f",
+                IncrementalCursorMode::Coalesce,
+                "cursor_fallback_column 'f'",
+            ),
+        ] {
+            let mut export = config.exports[0].clone();
+            export.incremental_cursor_mode = mode;
+            export.cursor_fallback_column = Some("f".into());
+            export.columns = [(declares.to_string(), "timestamp".to_string())].into();
+            let mut probe = stored_as(RivetType::Text);
+            let err = admission(
+                Some(&mut probe),
+                engines,
+                &config,
+                &export,
+                &crate::sql::Statement::in_test("q"),
+                "k",
+            )
+            .unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5);
+            let text = err.to_string();
+            assert!(text.contains(named), "{text}");
+            assert!(
+                text.contains(&format!("CAST({declares} AS <declared type>)")),
+                "{text}"
+            );
+            assert_eq!(probe.catalog.seen_queries.len(), 2);
+        }
+        let export = config.exports[0].clone();
+        let mut plain = stored_as(RivetType::Text);
+        let got = admission(
+            Some(&mut plain),
+            engines,
+            &config,
+            &export,
+            &crate::sql::Statement::in_test("q"),
+            "k",
+        )
+        .unwrap();
+        assert_eq!(got, Admission::Admitted);
+        assert_eq!(plain.catalog.seen_queries.len(), 1);
+    }
+
+    /// The way on from a cursor of bytes is their hex text, as each engine writes it.
+    #[test]
+    fn a_cursor_of_bytes_is_told_its_engines_hex_text() {
+        for (source, hex) in [
+            ("postgres", "encode(k, 'hex') AS k_text"),
+            ("mysql", "COALESCE(HEX(k), '') AS k_text"),
+            ("mssql", "ISNULL(CONVERT(VARCHAR(64), k, 2), '') AS k_text"),
+        ] {
+            let config = config_of(source);
+            let mut export = config.exports[0].clone();
+            export.columns = [("k".to_string(), "uuid".to_string())].into();
+            let mut probe = stored_as(RivetType::Binary);
+            let err = admission(
+                Some(&mut probe),
+                engines,
+                &config,
+                &export,
+                &crate::sql::Statement::in_test("q"),
+                "k",
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains(hex), "{err}");
+        }
+    }
+
+    /// A fallback the cursor cannot render is refused like a cursor.
+    #[test]
+    fn a_fallback_the_cursor_cannot_render_is_refused() {
+        let config = config_of("postgres");
+        let mut export = config.exports[0].clone();
+        export.incremental_cursor_mode = IncrementalCursorMode::Coalesce;
+        export.cursor_fallback_column = Some("f".into());
+        export.columns = [("k".to_string(), "int64".to_string())].into();
+        let mut probe = ScriptedSource::over(
+            ScriptedCatalog::default()
+                .mapping(vec![
+                    crate::types::TypeMapping::from_source(
+                        &crate::types::SourceColumn::simple("k", "bigint", false),
+                        RivetType::Int64,
+                    ),
+                    crate::types::TypeMapping::from_source(
+                        &crate::types::SourceColumn::simple("f", "bytea", false),
+                        RivetType::Binary,
+                    ),
+                ])
+                .nullable(false),
+        );
+        let err = admission(
+            Some(&mut probe),
+            engines,
+            &config,
+            &export,
+            &crate::sql::Statement::in_test("q"),
+            "k",
+        )
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("cursor_fallback_column 'f' lands as Binary"),
+            "{text}"
+        );
+    }
+
+    /// A plan of another rivet over a key this one does not page or continue by is refused by code; a sound one, and a read that seeks nothing, pass.
+    #[test]
+    fn a_sealed_plan_is_judged_by_the_keys_of_this_rivet() {
+        use crate::plan::ExtractionStrategy;
+        use crate::plan::contract::KeysetPlan;
+        use crate::source::cursor_plan::IncrementalCursorPlan;
+        let cursor = || {
+            ExtractionStrategy::Incremental(IncrementalCursorPlan {
+                primary_column: "k".into(),
+                fallback_column: None,
+                mode: IncrementalCursorMode::SingleColumn,
+                settle: None,
+            })
+        };
+        let page = || {
+            ExtractionStrategy::Keyset(KeysetPlan {
+                key_column: "k".into(),
+                chunk_size: 10,
+                checkpoint: false,
+                incremental: false,
+                parallel: 1,
+                key_rest: Vec::new(),
+            })
+        };
+        let unusable = [
+            ("RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5),
+            ("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1),
+        ];
+        for (strategy, own, refused) in [
+            (cursor(), RivetType::Binary, Some(unusable[0])),
+            (page(), RivetType::Binary, Some(unusable[1])),
+            (cursor(), RivetType::Int64, None),
+            (page(), RivetType::Int64, None),
+            (ExtractionStrategy::Snapshot, RivetType::Binary, None),
+        ] {
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.strategy = strategy;
+            let got = readmit_sealed_seek(&mut stored_as(own), &plan, "0.35.0");
+            match refused {
+                Some((code, exit)) => {
+                    crate::error::assert_coded(&got.unwrap_err(), code, exit);
+                }
+                None => got.unwrap(),
+            }
+        }
+    }
+
+    /// A sealed cursor is judged by its own column and by the way its plan reads it: a boolean declared text is refused under `COALESCE` alone.
+    #[test]
+    fn a_sealed_cursor_is_judged_as_its_plan_reads_it() {
+        use crate::plan::ExtractionStrategy;
+        use crate::source::cursor_plan::IncrementalCursorPlan;
+        let (single, coalesce) = (
+            IncrementalCursorMode::SingleColumn,
+            IncrementalCursorMode::Coalesce,
+        );
+        for (own, declared, mode, refused) in [
+            (RivetType::Binary, None, single, true),
+            (RivetType::Bool, Some(RivetType::Text), coalesce, true),
+            (RivetType::Bool, Some(RivetType::Text), single, false),
+        ] {
+            let case = format!("{own:?} {mode:?}");
+            let mut plan = crate::plan::test_support::test_plan();
+            plan.strategy = ExtractionStrategy::Incremental(IncrementalCursorPlan {
+                primary_column: "k".into(),
+                fallback_column: (mode == coalesce).then(|| "f".to_string()),
+                mode,
+                settle: None,
+            });
+            plan.column_overrides = declared.map(|d| ("k".to_string(), d)).into_iter().collect();
+            let mut src = ScriptedSource::over(
+                ScriptedCatalog::default()
+                    .mapping_with(move |_, declared| {
+                        let column = |name: &str, own: &RivetType| {
+                            crate::types::TypeMapping::from_source(
+                                &crate::types::SourceColumn::simple(name, "native", false),
+                                declared.get(name).unwrap_or(own).clone(),
+                            )
+                        };
+                        Ok(vec![column("f", &RivetType::Int64), column("k", &own)])
+                    })
+                    .nullable(false),
+            );
+            let got = readmit_sealed_seek(&mut src, &plan, "0.35.0");
+            assert_eq!(got.is_err(), refused, "{case}");
+        }
     }
 }
