@@ -19,7 +19,7 @@ use crate::load::staging::{cleanup_target, retire_manifests};
 use crate::load::{ObjectKind, Ownership};
 use crate::manifest::ManifestStatus;
 use crate::scalar::to_i64;
-use crate::state::{HeldRows, LoadRecord, StateStore, TargetTable};
+use crate::state::{HeldRows, LoadRecord, LoadStatus, StateStore, TargetTable};
 use anyhow::Context as _;
 
 /// `rivet compact` arguments.
@@ -287,6 +287,7 @@ impl TableCompactions<'_> {
             )));
         }
         let pk = require_pk(&pinned, pinned.mode.ledger_str())?;
+        let load_id = ledger_load_id(self.run_id, "compact", &plan.table);
         let report = match compact_preflight(loader.as_ref(), &pinned.table, state)
             .and_then(|()| refuse_merge_by_another_key(&pinned, state, &target))
             .and_then(|()| {
@@ -298,19 +299,17 @@ impl TableCompactions<'_> {
                 lease_still_held(lease.is_held(), &target.table, false).map(|()| order)
             }) {
             Err(e) => Err(e),
-            Ok(order) => {
-                let mut specs = pinned.specs.clone();
-                if load::plan::base_carries_delete_flag(true, pinned.deleted_flag) {
-                    specs.push(load::cdc::flag_spec(loader.warehouse()));
-                }
-                loader
-                    .compact(&pinned.table, &specs, pk, order)
-                    .and_then(|merged| {
-                        lease_still_held(lease.is_held(), &target.table, true).map(|()| merged)
-                    })
-            }
+            Ok(order) => merge_on_record(
+                &pinned,
+                loader.as_ref(),
+                (state, &target, &load_id),
+                pk,
+                order,
+            )
+            .and_then(|merged| {
+                lease_still_held(lease.is_held(), &target.table, true).map(|()| merged)
+            }),
         };
-        let load_id = ledger_load_id(self.run_id, "compact", &plan.table);
         let rows = report
             .as_ref()
             .map(|r| r.changes_rows)
@@ -393,6 +392,24 @@ fn by_load(
     })
 }
 
+/// Merge the buffer of `plan` into its base; a merge that deletes rows is first recorded as being written, so that a killed one leaves no row count to compare the base with.
+pub fn merge_on_record(
+    plan: &load::plan::LoadPlan,
+    loader: &dyn load::TargetLoader,
+    (state, target, load_id): (&StateStore, &TargetTable, &str),
+    pk: &[String],
+    order: load::cdc::CompactOrder,
+) -> Result<load::CompactReport> {
+    let mut specs = plan.specs.clone();
+    if load::plan::base_carries_delete_flag(true, plan.deleted_flag) {
+        specs.push(load::cdc::flag_spec(loader.warehouse()));
+    } else {
+        let writing = Err(LoadStatus::Writing.as_str());
+        record_compaction(state, load_id.into(), (plan, target.clone()), writing, None);
+    }
+    loader.compact(&plan.table, &specs, pk, order)
+}
+
 /// Write one compaction's row to the load ledger, with the rows it moved or the status it failed with, and what the base `held` after it.
 fn record_compaction(
     s: &crate::state::StateStore,
@@ -412,7 +429,7 @@ fn record_compaction(
         source_ident: String::new(),
         rows_loaded: rows.map_or(0, to_i64),
         status: match rows {
-            Ok(_) => crate::state::LoadStatus::Success.as_str().to_string(),
+            Ok(_) => LoadStatus::Success.as_str().to_string(),
             Err(status) => status.to_string(),
         },
         finished_at: chrono::Utc::now().to_rfc3339(),

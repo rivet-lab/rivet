@@ -1880,6 +1880,49 @@ mod load_ledger_tests {
         earlier.record_success(&[run.to_string()], u64::try_from(rows).unwrap());
     }
 
+    /// A merge that deletes rows and was killed leaves no row count to compare the base with; one that only flags them keeps the count.
+    #[test]
+    fn a_killed_merge_that_deletes_rows_leaves_no_count_to_compare_with() {
+        use load::plan::{CdcLayout, LoadMode};
+        for (flagged, left) in [(false, None), (true, Some(6))] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut plan = plan_of(&dir, "merged", LoadMode::Cdc, CdcLayout::BaseAndBuffer);
+            plan.deleted_flag = flagged;
+            delivered_before(&state, &plan, "db.merged", "r-0", "cdc", 6);
+            let target = crate::state::TargetTable::from("db.merged");
+            let held = |rows| crate::state::HeldRows { rows, made: None };
+            let record = crate::state::LoadRecord {
+                held: Some(held(6)),
+                load_id: "L-before".into(),
+                export_name: plan.table.clone(),
+                target: target.clone(),
+                warehouse: "bigquery".into(),
+                mode: "compact".into(),
+                source_run_ids: Vec::new(),
+                source_ident: String::new(),
+                rows_loaded: 1,
+                status: "success".into(),
+                finished_at: chrono::Utc::now().to_rfc3339(),
+            };
+            state.loads().store_load(&record).unwrap();
+            let order = load::cdc::CompactOrder::Cdc(crate::config::SourceType::Postgres);
+            load::compact::merge_on_record(
+                &plan,
+                &crate::load_tests::fake_loader(1),
+                (&state, &target, "L-killed"),
+                &plan.pk,
+                order,
+            )
+            .expect_err("the fake merges nothing");
+            let loads = state.loads();
+            let (_, found) = loads
+                .delivered_into(&plan.table, &plan.gcs_prefix, &target)
+                .unwrap();
+            assert_eq!(found, left.map(held), "flagged: {flagged}");
+        }
+    }
+
     /// A table an earlier load wrote and the warehouse no longer has stops every load that brings only what changed since, in both layouts and modes, with something new to load or nothing, and also when the earlier load wrote another database.
     #[test]
     fn a_missing_table_stops_a_load_of_changes_on_every_cycle() {

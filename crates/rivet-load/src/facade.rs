@@ -23,7 +23,8 @@ pub mod load {
     pub mod compact {
         pub use crate::load::compact::{
             CompactArgs, CompactGate, base_rows_after, compact_gate, compact_gate_of,
-            compact_order_of, compact_preflight, compact_skip_reason, run_compacts, several_failed,
+            compact_order_of, compact_preflight, compact_skip_reason, merge_on_record,
+            run_compacts, several_failed,
         };
     }
     pub mod ledger {
