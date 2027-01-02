@@ -9,7 +9,7 @@
   seconds since 1970 kept as text too. **Now** the run looks for one by a few seeks where an index starts
   with the column and the query reads every row of the table, and refuses the export with
   `RIVET_CONFIG_MODE_SETTING_INVALID`. Anywhere else it does not look, since that would read the table once
-  more, and warns that the days were not checked. One old stray such as `01/01/1900` does not stop it.
+  more, and `rivet check` warns that the days were not checked. One old stray such as `01/01/1900` does not stop it.
   `chunk_by_days` and `partition_by` over text refuse a lowest or highest day without its zeros
   (`2026-12-5`), whose rows they left out. **What to do:** read the column as a date through `query:`.
 - **A parallel read by a uuid key no longer stops with an internal error** when the highest key is

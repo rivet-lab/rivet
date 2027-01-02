@@ -191,7 +191,7 @@ fn admit_days(
     of: (&Config, &ExportConfig),
     query: &crate::sql::Statement,
     tuning: &SourceTuning,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let limits = tuning.probe_limits();
     if let Some(src) = probe.as_deref_mut() {
         src.limit_statements(limits)?;
@@ -291,7 +291,7 @@ pub fn build_plan_on(
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
     let base_query = bounded(resolved)?;
 
-    admit_days(
+    let days_not_checked = admit_days(
         probe.as_deref_mut(),
         engines,
         (config, export),
@@ -331,6 +331,7 @@ pub fn build_plan_on(
         single_pass_of,
         collection_incarnation: None,
         found_tables: Vec::new(),
+        days_not_checked,
         partition_rollover: partition_rollover_of(config, export),
         source_table: export
             .snapshot_label

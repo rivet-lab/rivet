@@ -444,12 +444,23 @@ fn dispatch_check(
         eprintln!("{note}");
     }
     let unvalidatable = warn_unvalidatable_exports(&declared);
+    for said in days_not_checked(&plans) {
+        log::warn!("{said}");
+    }
     report_plan_compatibility(plans, json)?;
     refuse_after_errors(crate::redact::errors_logged())?;
     if let Some(hint) = closing_hint(type_clean, json, &config, unvalidatable) {
         println!("{hint}");
     }
     Ok(())
+}
+
+/// What the plans say of a text `time_column` whose days were not judged; a run does not repeat it.
+fn days_not_checked(plans: &[BatchPlan]) -> Vec<&str> {
+    plans
+        .iter()
+        .filter_map(|(_, plan)| plan.as_ref().ok()?.planned.plan.days_not_checked.as_deref())
+        .collect()
 }
 
 /// Warns of each export a validation would refuse, and says whether any was warned of.
@@ -1283,6 +1294,19 @@ mod check_plan_report_tests {
             rule,
             message: format!("{rule} said"),
         }
+    }
+
+    /// `check` says of each built plan what was not judged of its days.
+    #[test]
+    fn check_tells_the_days_it_did_not_judge() {
+        let mut one = planned(vec![]);
+        one.planned.plan.days_not_checked = Some("not checked".into());
+        let plans = [
+            ("a".to_string(), Ok(one)),
+            ("b".to_string(), Ok(planned(vec![]))),
+            ("c".to_string(), Err(test_anyhow!("refused"))),
+        ];
+        assert_eq!(dispatch::days_not_checked(&plans), ["not checked"]);
     }
 
     /// A refused plan prints its `Rejected: export` line in text mode, nothing under `--json`, and refuses in both.

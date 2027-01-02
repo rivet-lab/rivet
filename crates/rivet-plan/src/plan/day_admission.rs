@@ -195,12 +195,12 @@ fn iso_days(
     Ok(Answer::unknown(Why::NotSaid))
 }
 
-/// Refuse a `window` whose column is text in the source, whatever `columns:` declares it, and holds a day in another form that the comparison leaves out.
+/// Refuse a `window` whose column is text in the source, whatever `columns:` declares it, and holds a day in another form that the comparison leaves out; what was not checked is returned in words.
 fn refuse_other_day_form(
     src: &mut dyn Source,
     source: SourceType,
     window: &Window<'_>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let (export, column) = (window.export, window.column);
     let mappings = src
         .catalog()
@@ -209,7 +209,7 @@ fn refuse_other_day_form(
         m.column_name == column && matches!(m.rivet_type, RivetType::String | RivetType::Text)
     };
     if !mappings.iter().any(text) {
-        return Ok(());
+        return Ok(None);
     }
     let engine = SqlEngine::try_from(source)?;
     let judged = match sorted_rows(src, engine, window)? {
@@ -217,12 +217,11 @@ fn refuse_other_day_form(
         None => Answer::unknown(Why::NotSaid),
     };
     match judged.settle(|no| no) {
-        Ok(_) => Ok(()),
-        Err(No::NotKnown(_)) => {
-            let why = "a few seeks on an index that starts with it do not answer";
-            log::warn!(target: "rivet::plan::day_admission", "{}", not_checked(window, why));
-            Ok(())
-        }
+        Ok(_) => Ok(None),
+        Err(No::NotKnown(_)) => Ok(Some(not_checked(
+            window,
+            "a few seeks on an index that starts with it do not answer",
+        ))),
         Err(No::Cause(OtherForm(text))) => Err(crate::error::coded(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
             format!(
@@ -235,7 +234,7 @@ fn refuse_other_day_form(
     }
 }
 
-/// What a run says when the days of `window` were not judged, by `why`.
+/// What `check` says when the days of `window` were not judged, by `why`.
 fn not_checked(window: &Window<'_>, why: &str) -> String {
     format!(
         "export '{}': time_column `{}` is text, and whether it holds its days as `YYYY-MM-DD` was not \
@@ -245,21 +244,21 @@ fn not_checked(window: &Window<'_>, why: &str) -> String {
     )
 }
 
-/// Judges the column the `time_window` of `export` compares with a day, on the plan's own connection or on a new one.
+/// Judges the column the `time_window` of `export` compares with a day, on the plan's own connection or on a new one; what was not checked is returned in words.
 pub(crate) fn admit_window(
     probe: Option<&mut (dyn Source + '_)>,
     engines: fn(SourceType) -> &'static dyn EngineInterface,
     (config, export): (&Config, &ExportConfig),
     query: &Statement,
     seconds: u64,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let (Some(column), ExportMode::TimeWindow) = (export.time_column.as_deref(), export.mode)
     else {
-        return Ok(());
+        return Ok(None);
     };
     let source = config.source.source_type;
     if !compares_text(source, export.time_column_type) {
-        return Ok(());
+        return Ok(None);
     }
     let window = Window {
         export: &export.name,
@@ -303,7 +302,7 @@ pub(crate) fn readmit_sealed_window(src: &mut dyn Source, plan: &ResolvedRunPlan
         opens: window_opens(plan.window_day.get(), *days_window),
         seconds: plan.tuning.probe_limits().statement_timeout_s,
     };
-    or_go_on(refuse_other_day_form(src, source, &window), &window)
+    or_go_on(refuse_other_day_form(src, source, &window), &window).map(drop)
 }
 
 /// Whether `source` compares a text column with the day a window of `time_type` opens with as text.
@@ -313,16 +312,15 @@ fn compares_text(source: SourceType, time_type: TimeColumnType) -> bool {
             .is_ok_and(|engine| !crate::sql::dialect::window_reads_text_as_time(engine))
 }
 
-/// The refusal `judged` holds; what the source did not answer is a warning.
-fn or_go_on(judged: Result<()>, window: &Window<'_>) -> Result<()> {
+/// The refusal `judged` holds; what the source did not answer was not checked.
+fn or_go_on(judged: Result<Option<String>>, window: &Window<'_>) -> Result<Option<String>> {
     judged.or_else(|e| {
         let refused = crate::error::code_of(&e)
             .is_some_and(|c| c.id == crate::error::codes::CONFIG_MODE_SETTING_INVALID.id);
         if refused {
             return Err(e);
         }
-        log::warn!(target: "rivet::plan::day_admission", "{}", not_checked(window, &format!("{e:#}")));
-        Ok(())
+        Ok(Some(not_checked(window, &format!("{e:#}"))))
     })
 }
 
@@ -379,7 +377,7 @@ mod tests {
     fn judged(
         src: &mut ScriptedSource,
         config: &crate::config::Config,
-    ) -> crate::error::Result<()> {
+    ) -> crate::error::Result<Option<String>> {
         let none = |_| panic!("the plan's own connection is asked");
         let query = crate::sql::Statement::in_test("SELECT d FROM t");
         admit_window(Some(src), none, (config, &config.exports[0]), &query, 7)

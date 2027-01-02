@@ -56,10 +56,10 @@ written first (`01/12/2026`), a day behind a space or a quote, or a count of sec
 stray (`01/01/1900`), a zero date (`0000-00-00`) and a text that is no day (`n/a`, `-`, `0`, an empty one)
 do not stop the run; a text built like a day (`10:30:00`, `1.2.3`) or a second old stray does.
 
-Everywhere else it does not look, because that would read the table once more, and the run warns that the
-days were not checked: no such index, a `WHERE`, a `LIMIT` or an expression in `query:`, a join, a view, a
-partitioned table, a table with row security (PostgreSQL). To be sure, read the column as a date through
-`query:`.
+Everywhere else it does not look, because that would read the table once more, and `rivet check` warns
+that the days were not checked: no such index, a `WHERE`, a `LIMIT` or an expression in `query:`, a join,
+a view, a partitioned table, a table with row security (PostgreSQL). To be sure, read the column as a
+date through `query:`.
 
 Even with the index it does not find a text that starts with a year in another form (`2026/12/30`,
 `2026 12 30`, `2026-12`), which can sort below the window too, nor every day behind other marks

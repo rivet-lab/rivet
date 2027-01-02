@@ -153,6 +153,9 @@ pub struct ResolvedRunPlan {
     /// The query's tables as the server finds them for the login the run reads as, found before the progress claim.
     #[serde(skip)]
     pub found_tables: Vec<FoundTable>,
+    /// What `check` says of a text `time_column` whose days no index let it judge.
+    #[serde(skip)]
+    pub days_not_checked: Option<String>,
     pub strategy: ExtractionStrategy,
     pub format: FormatType,
     pub compression: CompressionType,

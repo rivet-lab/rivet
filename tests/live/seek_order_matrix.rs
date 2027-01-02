@@ -673,7 +673,7 @@ fn a_window_over_a_number_is_refused(engine: SqlEngine) {
     assert_eq!((ids.into_iter().collect::<Vec<_>>(), rows), (vec![0], 1));
 }
 
-/// A window over text that no index starts with reads nothing more: the run delivers and says that the days were not checked.
+/// A window over text that no index starts with reads nothing more: the run delivers, and only `check` says that the days were not checked.
 fn a_window_without_an_index_is_not_checked(engine: SqlEngine) {
     let columns = format!("k VARCHAR(40) NOT NULL, id {} PRIMARY KEY", engine.int32());
     let (table, _guard) = engine.create("oes_ind", &columns);
@@ -681,8 +681,12 @@ fn a_window_without_an_index_is_not_checked(engine: SqlEngine) {
     insert_keys(engine, &table, &[format!("'{today}'")], 0);
     let window = ["time_column: k", "days_window: 5"];
     let rig = engine.staged(engine.rig(&table), "time_window", &window);
-    let said = rig.run_ok_capture();
     let warned = "whether it holds its days as `YYYY-MM-DD` was not checked";
+    let said = rig.run_ok_capture();
+    assert!(!said.contains(warned), "{said}");
+    let checked = rig.cli(&["check"]);
+    let said = String::from_utf8_lossy(&checked.stderr);
+    assert!(checked.status.success(), "{said}");
     assert!(said.contains(warned), "{said}");
 }
 
