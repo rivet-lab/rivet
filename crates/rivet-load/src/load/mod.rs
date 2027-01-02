@@ -750,6 +750,17 @@ pub fn ensure_target_own(
     appends: bool,
     ownership: Ownership,
 ) -> Result<()> {
+    let asked = |name: &str| loader.object_kind(name);
+    ensure_target_own_by(loader, (table, appends), ownership, asked)
+}
+
+/// [`ensure_target_own`], where `kind_of` tells what a name is.
+pub(crate) fn ensure_target_own_by(
+    loader: &dyn TargetLoader,
+    (table, appends): (&str, bool),
+    ownership: Ownership,
+    kind_of: impl Fn(&str) -> Result<ObjectKind>,
+) -> Result<()> {
     let ownership = vouched(loader, ownership)?;
     if ownership == Ownership::Own {
         return Ok(());
@@ -761,7 +772,7 @@ pub fn ensure_target_own(
     let names = std::iter::once((table.to_string(), at_table))
         .chain(log.into_iter().map(|name| (name, "append to")));
     for (name, verb) in names {
-        let kind = loader.object_kind(&name)?;
+        let kind = kind_of(&name)?;
         if kind != ObjectKind::Absent {
             ensure_own(&loader.fqtn(&name), &ownership, verb, kind)?;
         }
