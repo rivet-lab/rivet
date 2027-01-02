@@ -286,6 +286,9 @@ fn pg_int(row: &postgres::Row, i: usize) -> Result<Option<i64>> {
     })
 }
 
+/// How long a repeated unit of work waits for a lock, in PostgreSQL's words.
+const GHOST_WAIT: &str = "5s";
+
 impl Db {
     /// Run a SELECT on the active backend and map every row through `map`.
     pub(super) fn query<T>(
@@ -370,6 +373,36 @@ impl Db {
         self.in_tx.set(false);
         drop(open);
         Ok(out)
+    }
+
+    /// [`Db::transaction`] of a `work` that leaves the same rows however often it runs: begun once more when its session ended under it, waiting [`GHOST_WAIT`] at most for the rows a server still holds for that session.
+    pub(super) fn repeatable<T>(&self, work: impl Fn() -> Result<T>) -> Result<T> {
+        let done = self.transaction(&work);
+        let cut = done.is_err()
+            && !self.in_tx.get()
+            && seeded!(
+                "ledger-row-lost-with-its-session",
+                false,
+                self.session_ended()
+            );
+        match cut {
+            true => self.transaction(|| {
+                self.batch(&format!("SET LOCAL lock_timeout = '{GHOST_WAIT}'"))?;
+                work()
+            }),
+            false => done,
+        }
+    }
+
+    /// Whether the session with a state server is gone.
+    fn session_ended(&self) -> bool {
+        match &self.conn {
+            StateConn::Sqlite(_) => false,
+            StateConn::Postgres(session) => {
+                let session = session.lock().unwrap_or_else(PoisonError::into_inner);
+                !session.is_open().unwrap_or(false)
+            }
+        }
     }
 
     /// Run `work` inside a unit of work that is always rolled back, so what it decides is read and nothing it would write stays.
@@ -589,6 +622,50 @@ mod tests {
             &[name.as_str().into()],
         )
         .unwrap();
+    }
+
+    /// A repeat meets the rows of its own lost session, which the server still holds, and gives up instead of waiting for it.
+    #[test]
+    fn pg_a_repeated_unit_of_work_does_not_wait_for_its_lost_session() {
+        let url = match crate::host_env::EnvVar::TestStateUrl.var() {
+            Ok(url) if url.starts_with("postgres") => url,
+            _ => return crate::skip_log::skip_live("RIVET_TEST_STATE_URL names no postgres URL"),
+        };
+        let s = StateStore::open_at_ref(&crate::state::StateRef::Postgres(url.as_str().into()))
+            .unwrap();
+        let name = format!("pg_ghost_{}", std::process::id());
+        let insert = format!(
+            "INSERT INTO export_state (export_name, last_cursor_value, last_run_at) \
+             VALUES ('{name}', '1', 'now')"
+        );
+        let (tell, told) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = insert.clone();
+        let ghost = std::thread::spawn(move || {
+            let mut lost = crate::state::connect_pg(&url).unwrap();
+            lost.batch_execute(&format!("BEGIN; {held}")).unwrap();
+            tell.send(()).unwrap();
+            released
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .ok();
+            lost.batch_execute("ROLLBACK").unwrap();
+        });
+        told.recv().unwrap();
+        let ran = std::cell::Cell::new(0);
+        let out = s.db.repeatable(|| {
+            ran.set(ran.get() + 1);
+            match ran.get() {
+                1 => s.db.batch("SELECT pg_terminate_backend(pg_backend_pid())"),
+                _ => s.db.batch(&insert),
+            }
+        });
+        release.send(()).ok();
+        ghost.join().unwrap();
+        let said = format!("{:#}", out.expect_err("the row is held by another session"));
+        assert!(said.contains("lock timeout"), "{said}");
+        assert_eq!(ran.get(), 2);
+        s.db.batch("SELECT 1")
+            .expect("the session goes on after the refusal");
     }
 
     /// The Postgres accessor reads every integer width, NULL as None, and refuses a non-integer by name and type.

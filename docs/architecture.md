@@ -253,7 +253,7 @@ src/
   error.rs                Result type alias
   journal.rs              RunJournal / RunEvent / JournalEntry / PlanSnapshot (top-level
                             so state/journal_store does not have to import from pipeline)
-  mcp.rs                  Stdio JSON-RPC server (read-only PG/MySQL/pgBouncer diagnostics);
+  mcp.rs                  Stdio JSON-RPC server (read-only questions to the source servers);
                             wrapped by the dedicated bin/rivet-mcp.rs binary
   notify.rs               Slack webhook notifications
   quality.rs              Data quality checks (row count, null ratio, uniqueness)

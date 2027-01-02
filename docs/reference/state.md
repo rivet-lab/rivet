@@ -151,6 +151,9 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   on too, as long as the line stays, and so does a changed line, as long as the name, the source and the destination
   stay. Any other edit of these makes a new stream, which starts as a first run does (on PostgreSQL where the
   slot stands).
+  Each line keeps its own row, so a line changed and later changed back goes on from where the first line
+  stood: the changes read in between arrive a second time, and on PostgreSQL the run is refused with
+  `RIVET_SOURCE_CDC_LOG_GAP`.
 - **Another config under the same name.** A config that gives an export the name, the source and the line of
   another config's stream, and reads other tables or delivers to another place, is refused before it reads,
   `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5): give the export a name of its own. An old checkpoint file

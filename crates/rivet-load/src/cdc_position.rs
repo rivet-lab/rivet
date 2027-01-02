@@ -533,6 +533,8 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         let moved = positions.move_on(&self.stream, &from, &to)?;
         if moved {
             self.saw_own(Some(&to));
+        } else {
+            self.seen.held().take();
         }
         Ok(moved)
     }
@@ -561,7 +563,6 @@ impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
         if self.move_on(position)? {
             return Ok(());
         }
-        self.seen.held().take();
         never_back(self, position, || {
             self.keep(Some(&position.json().to_string()))
         })
