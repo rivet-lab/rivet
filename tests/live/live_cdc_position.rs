@@ -162,7 +162,7 @@ fn deliver_again(kind: SourceType, scn: &mut CdcScenario, id: i64, other: &Path)
     deliver(scn, id);
 }
 
-/// A stream whose export name, destination or server address is edited in its config goes on from the position it had. With the edits taken back it goes on from the one position the checkpoint it names has; where it names none a place that missed changes goes on from its own, so none is skipped, and a name put back in one place does so where hosts may share the state.
+/// A stream whose export name, destination or server address is edited in its config goes on from the position it had. With the edits taken back it goes on from the one position the checkpoint it names has; where it names none a place that missed changes goes on from its own, so none is skipped, and a name put back in one place does so where hosts may share the state, as do a name and a place edited together.
 fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
@@ -242,6 +242,14 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
             back.sort_unstable();
             assert_eq!(sorted(), back, "every edit taken back");
             assert_eq!(delivered(kind, &second), [4, 5, 6, 7]);
+            let third = first.with_file_name("third");
+            scn.insert(14);
+            scn.rig
+                .rebuilt(|rig| rig.export_named("both").dest_path(third.clone()));
+            deliver(&mut scn, 15);
+            let from = if one_for_names || pinned { 14 } else { 12 };
+            let both: Vec<i64> = (from..16).collect();
+            assert_eq!(delivered(kind, &third), both, "a name and a place");
         }
     });
 }
@@ -664,6 +672,120 @@ fn a_table_that_joins_a_stream_brings_its_position(kind: SourceType) {
     });
 }
 
+/// `lines` as the rig takes them.
+fn borrowed(lines: &[String]) -> Vec<&str> {
+    lines.iter().map(String::as_str).collect()
+}
+
+/// One table of a stream moves to an export of its own, into a place of its own, and the stream keeps its name: whichever of the two runs first, the changes since the stream last read the table are delivered, and PostgreSQL, where the new export has its own slot, stops until it is told to start over. Then the new export gets another name and another place in one edit, and goes on.
+fn a_table_moved_out_of_a_stream_brings_its_position(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut trio = cdc_trio(kind, "cdc_moved");
+        let [a, b, _] = &trio.names;
+        let pinned = kind == SourceType::Postgres;
+        let second = unique_name("rivet_moved_slot");
+        let _slot = pinned.then(|| Slot::new(second.clone()));
+        let order = match url.is_some() {
+            true => ["shop", "moved"],
+            false => ["moved", "shop"],
+        };
+        let mut rig = trio.rig.export_named("shop").tables(&[a, b]);
+        let shares = (url.is_some() || state_url_under_test().is_some()) && !pinned;
+        if let Some(url) = url {
+            rig = rig.on_state(url);
+        }
+        if shares {
+            rig = rig.cdc_line("checkpoint: ./ck_shop");
+        }
+        for id in 0..3 {
+            for table in [a, b] {
+                (trio.exec)(table, Churn::Insert(id));
+            }
+            if id < 2 {
+                rig.run_ok();
+            }
+        }
+        let mut cdc_of_moved = Vec::new();
+        rig.rebuilt(|mut rig| {
+            let lines = rig.take_cdc_lines();
+            let of_moved = lines.iter().filter_map(|line| match line.split_once(": ") {
+                Some(("slot", _)) => Some(format!("slot: {second}")),
+                Some(("server_id", _)) | None => None,
+                Some(_) => Some(line.clone()),
+            });
+            let mut of_moved: Vec<String> = of_moved.collect();
+            if kind == SourceType::Mysql {
+                of_moved.push(format!("server_id: {}", server_id_for(b)));
+            }
+            if shares {
+                of_moved.retain(|line| !line.starts_with("checkpoint"));
+                of_moved.push("checkpoint: ./ck_moved".to_string());
+            }
+            let rig = rig
+                .tables(&[a])
+                .also_cdc_export("moved", b, &borrowed(&of_moved));
+            cdc_of_moved = of_moved;
+            lines.iter().fold(rig, |rig, line| rig.cdc_line(line))
+        });
+        let run = |rig: &Rig, name: &str| {
+            let ran = rig.run_args(&["--export", name]);
+            assert!(ran.status.success(), "{kind:?}, {name}: {ran:?}");
+        };
+        for name in order {
+            if pinned && name == "moved" {
+                for _ in 0..2 {
+                    let refused = rig.run_args(&["--export", name]);
+                    assert_refused(&refused, Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5));
+                }
+                let reset = rig.cli(&["state", "reset", "--export", name]);
+                assert!(reset.status.success(), "{reset:?}");
+            }
+            run(&rig, name);
+        }
+        for table in [a, b] {
+            (trio.exec)(table, Churn::Insert(3));
+        }
+        for name in order {
+            run(&rig, name);
+        }
+        for table in [a, b] {
+            (trio.exec)(table, Churn::Insert(4));
+        }
+        rig.rebuilt(|rig| {
+            let rig = rig.without_other_exports();
+            rig.also_cdc_export("placed", b, &borrowed(&cdc_of_moved))
+        });
+        for name in ["placed", "shop"] {
+            run(&rig, name);
+        }
+        let ids = |of: &Path| {
+            let (key, value) = id_and_value(kind);
+            let pairs = Warehouse::declared_pairs(of, key, value, false);
+            pairs.into_iter().map(|(id, _)| id).collect::<Vec<i64>>()
+        };
+        let sorted = |mut ids: Vec<i64>| {
+            ids.sort_unstable();
+            ids
+        };
+        let shop = rig.out_dir();
+        let of_a = [ids(&shop), ids(&shop.join(a))].concat();
+        assert_eq!(sorted(of_a), [1, 2, 3, 4], "{kind:?}: the table that stays");
+        let of_b = [
+            ids(&shop.join(b)),
+            ids(&rig.out_dir_for("moved")),
+            ids(&rig.out_dir_for("placed")),
+        ]
+        .concat();
+        let want = if pinned {
+            vec![1, 3, 4]
+        } else {
+            vec![1, 2, 3, 4]
+        };
+        assert_eq!(sorted(of_b), want, "{kind:?}: the table that moved");
+    });
+}
+
 /// With the whole state gone, its files or its database, the manifests say the stream was read: a changes-only stream stops until it is told to start over, and PostgreSQL goes on from its slot.
 fn a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
@@ -894,6 +1016,35 @@ fn a_table_that_joins_a_stream_brings_its_position_oracle() {
 fn a_table_that_joins_a_stream_brings_its_position_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_table_that_joins_a_stream_brings_its_position(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_moved_out_of_a_stream_brings_its_position_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_table_moved_out_of_a_stream_brings_its_position(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_moved_out_of_a_stream_brings_its_position_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_table_moved_out_of_a_stream_brings_its_position(SourceType::Mysql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_moved_out_of_a_stream_brings_its_position_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_table_moved_out_of_a_stream_brings_its_position(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_table_moved_out_of_a_stream_brings_its_position_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_table_moved_out_of_a_stream_brings_its_position(SourceType::Mongo)
 }
 
 #[test]

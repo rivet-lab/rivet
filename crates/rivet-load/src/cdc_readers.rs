@@ -99,6 +99,12 @@ impl ConfigStreams {
         Self(streams.map(reads).collect())
     }
 
+    /// The tables the exports other than `export` capture.
+    pub(crate) fn read_beside(&self, export: &str) -> Vec<String> {
+        let others = self.0.iter().filter(|of| of.export != export);
+        others.flat_map(|of| of.tables.iter().cloned()).collect()
+    }
+
     /// Whether this config keeps the position of an export `name` at `checkpoint`.
     pub(crate) fn keep_at(&self, name: &str, checkpoint: &str) -> bool {
         let mut all = self.0.iter();

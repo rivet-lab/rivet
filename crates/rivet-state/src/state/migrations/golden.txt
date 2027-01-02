@@ -44,6 +44,7 @@ v42 sqlite a868945b5de07154 pg v42 4e56994ea607f209
 v43 sqlite 675ed34402797e56 pg v43 995c35bd339492e6
 v44 sqlite 6401b5d925fa2e58 pg v44 5673d2c2ab110fbb
 v45 sqlite a4ab2b55ff41e87c pg v45 e375dd2d2f1279cc
+v46 sqlite 0ddc2fc1576e56c9 pg v46 dbb426a7c6516682
 # schema
 index export_metrics_one_running_per_run on export_metrics: CREATE UNIQUE INDEX export_metrics_one_running_per_run
              ON export_metrics(run_id) WHERE status = 'running'
@@ -96,7 +97,7 @@ table cdc_position on cdc_position: CREATE TABLE cdc_position (
             slot TEXT,
             position TEXT,
             came_from TEXT,
-            updated_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '', left_behind TEXT,
             PRIMARY KEY (export_name, source, destination, checkpoint)
         )
 table cdc_snapshot on cdc_snapshot: CREATE TABLE cdc_snapshot (
@@ -333,6 +334,6 @@ chunk_task: id=2 | run_id="run-2" | chunk_index=1 | start_key="100" | end_key="1
 export_state: export_name="cdc_all" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-3" | cursor_column=NULL | stream="[\"public.a\",\"public.b\"]" | resume_owner="cdc" | source_schema="" | population="" | destination=NULL
 export_state: export_name="events" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-2" | cursor_column=NULL | stream="" | resume_owner="chunked" | source_schema="" | population="" | destination=NULL
 export_state: export_name="orders" | prefix="postgres://db.host:5432/app" | last_cursor_value="2026-12-01 00:00:00" | last_run_at=<varies> | resume_run_id=NULL | cursor_column="updated_at" | stream="public.orders" | resume_owner=NULL | source_schema="public" | population="" | destination="{\"destination\":\"s3://b/runs/{date}/{export}/\",\"format\":\"parquet\"}"
-schema_version: version=45
+schema_version: version=46
 sqlite_sequence: name="chunk_task" | seq=2
 sqlite_sequence: name="load_spec_version" | seq=0
