@@ -34,6 +34,7 @@ from . import type_declared as tmd
 from . import type_edges as te
 from . import type_matrix as tm
 from .core import Ledger, SkipCause
+from .engines import SOURCES, SQL_SOURCES
 from .property_no_silent_null import DELIVERED, NOT_GRADED, REFUSED, Result
 from .type_matrix import Chunk, Column, Unit
 
@@ -71,7 +72,7 @@ MISSING = object()
 
 def load_targets() -> list[str]:
     """The warehouses `rivet load` writes, from `LoadTarget`; each is graded here as a stand or a cloud target."""
-    found = nsn._enum_variants("crates/rivet-config/src/config/load.rs", "LoadTarget")
+    found = nsn._enum_variants("crates/rivet-config/src/config/load_target.rs", "LoadTarget")
     if set(found) != {*STAND_TARGETS, *CLOUD_TARGETS} - {"duck"}:
         raise AssertionError(f"LoadTarget variants {found}: a target is in neither STAND_TARGETS nor CLOUD_TARGETS")
     return found
@@ -1161,7 +1162,7 @@ def self_test_verdicts() -> None:
     """Grade the verdict table: a column type off the ledger is red, a row names source type, column type, read-back and status, and the declared rows hold."""
     from unittest import mock
 
-    for engine in ("postgres", "mysql", "mssql", "oracle"):
+    for engine in SQL_SOURCES:
         assert tmd.chunks(engine) and all(c.declared for c in tmd.chunks(engine)[0].cols), engine
     assert [{c.declared for c in k.cols} for k in tmd.chunks("postgres")] == [{"json"}, {"keyset"}, {"keyset"}] and tmd.chunks("mongo") == []
     assert _bq_value("ARRAY<STRUCT<item JSON>>", "ARRAY", '[{"item":"null"},{"item":null},{"item":"{\\"a\\":1}"}]') == ["null", None, '{"a":1}'] and _bq_cell("JSON", "c") == "TO_JSON_STRING(`c`)" and "e.item IS NULL" in _bq_cell("ARRAY<STRUCT<item JSON>>", "c")
@@ -1246,7 +1247,7 @@ def main() -> int:
 
     ap = argparse.ArgumentParser(prog="no_silent_null_load")
     ap.add_argument("--self-test", action="store_true")
-    ap.add_argument("--engines", default="postgres,mysql,mssql,oracle,mongo")
+    ap.add_argument("--engines", default=",".join(SOURCES))
     ap.add_argument("--targets", default=",".join(STAND_TARGETS))
     ap.add_argument("--url", action="append", default=[], help="engine=URL to run an engine on another server")
     ap.add_argument("--only", default="", help="only the columns whose native type contains this text")

@@ -185,7 +185,7 @@ impl Renames {
 
     /// The names of `step` as the warehouse of `plan` spells them.
     fn in_warehouse(plan: &LoadPlan, (from, to): &Rename) -> Rename {
-        match plan.load.target.renames_lookalikes() {
+        match plan.warehouse().renames_lookalikes() {
             true => (folded(from), folded(to)),
             false => (from.clone(), to.clone()),
         }

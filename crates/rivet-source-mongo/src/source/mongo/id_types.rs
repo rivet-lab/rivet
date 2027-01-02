@@ -3,10 +3,11 @@
 use crate::source::mongo::errors::Mongo as _;
 use std::collections::{BTreeMap, BTreeSet};
 
-use mongodb::bson::{Bson, Document, doc};
+use mongodb::bson::{Bson, Document, RawDocumentBuf, doc};
 
 use crate::error::Result;
 use crate::source::cdc::Position;
+use crate::source::mongo::broken_text::{Reader, document};
 use crate::source::mongo::{MongoSession, id_bracket};
 use crate::types::TypeFidelity;
 
@@ -194,7 +195,7 @@ pub(crate) fn id_span_on(
     let coll = session
         .client()
         .database(session.db())
-        .collection::<Document>(collection);
+        .collection::<RawDocumentBuf>(collection);
     session.block_on(async {
         let lo = coll
             .find_one(doc! {})
@@ -208,7 +209,8 @@ pub(crate) fn id_span_on(
             .sort(doc! { "_id": -1 })
             .await
             .mongo()?;
-        Ok::<_, anyhow::Error>(lo.zip(hi))
+        let read = |raw: RawDocumentBuf| document(&raw, Reader::Collection(collection));
+        Ok::<_, anyhow::Error>(lo.map(read).transpose()?.zip(hi.map(read).transpose()?))
     })
 }
 

@@ -30,6 +30,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE` | usage | 1 | key the keyset on another unique column, or use `mode: full` for this table |
 | `RIVET_CONFIG_CURSOR_COLUMN_CASE` | usage | 1 | spell `cursor_column` exactly as the result set names the column |
 | `RIVET_CONFIG_COLUMN_OVERRIDE_CASE` | usage | 1 | spell the `columns:` key exactly as the result set names the column |
+| `RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN` | usage | 1 | correct the `columns:` key to a column the message lists, or remove it when the column is gone |
 | `RIVET_CONFIG_FILE_UNREADABLE` | environment | 1 | check the config path and its read permission, or run `rivet init` to generate one |
 | `RIVET_CONFIG_YAML_INVALID` | usage | 1 | fix the YAML syntax or the key the message names, moving it to where the message shows |
 | `RIVET_CONFIG_SOURCE_CONNECTION_INVALID` | usage | 1 | give `source:` exactly one connection method (`url_env`, `url`, `url_file`, `url_secret` or complete host/user/database fields) and one password setting |
@@ -150,7 +151,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_WAREHOUSE_ACCESS_DENIED` | environment | 1 | grant the load's identity the warehouse permission the message names |
 | `RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND` | environment | 1 | create the dataset or database the load writes into, or correct the names of the `load:` target |
 | `RIVET_LOAD_WAREHOUSE_REJECTED` | environment | 2 if its cause is transient, else 1 | read the warehouse's reason in the message and fix what it names, then re-run |
-| `RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED` | environment | 1 | check the job the message names in the warehouse before running again: it may still be running, and an append would land twice |
+| `RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED` | environment | 1 | check the job the message names in the warehouse before running again, unless the message says rivet cancelled it: it may still be running, and an append would land twice |
 | `RIVET_LOAD_WAREHOUSE_UNAVAILABLE` | transient | 2 | re-run the same command later; the warehouse failed with a transient error (HTTP 5xx or 429, or a job reason it documents as retryable) that rivet's retries did not outlast |
 | `RIVET_LOAD_WAREHOUSE_ANSWER_UNREADABLE` | internal | 6 | the warehouse answered in a shape rivet does not read — report it with the message |
 | `RIVET_INTERNAL_LOAD_INVARIANT` | internal | 6 | a load invariant did not hold — a bug; report it with the message |
@@ -177,7 +178,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_PLAN_REJECTED` | usage | 1 | fix the config so the rule the message names passes; `rivet check` reports the same rules |
 | `RIVET_PLAN_CHUNK_KEY_SPARSE` | usage | 1 | set an explicit `chunk_count:` (or a larger `chunk_size:`), page by `chunk_by_key:`, or use `mode: full` |
 | `RIVET_PLAN_CHUNK_KEY_NULL` | refusal | 5 | chunk on a NOT NULL column, drop the NULL rows with `WHERE <column> IS NOT NULL` in the query, or use `mode: full` |
-| `RIVET_PLAN_CURSOR_NULLABLE` | refusal | 5 | make the cursor column NOT NULL, or set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` and run `rivet state reset -c <config> --export <name>` once |
+| `RIVET_PLAN_CURSOR_NULLABLE` | refusal | 5 | make the cursor column NOT NULL, leave its NULL rows out as the message says, or set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` that grows together with the cursor and run `rivet state reset -c <config> --export <name>` once |
 | `RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED` | refusal | 5 | use an integer, decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: chunked` or `mode: full` |
 | `RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL` | usage | 1 | point `settle.column` at a date or timestamp column, or omit it to settle on the cursor |
 | `RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE` | usage | 1 | set `verify: size`, or do not ask for the validation (`run` without `--validate` / `--reconcile`; `validate --depth light`) |
@@ -250,7 +251,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_INIT_NO_TABLES` | usage | 1 | point `--schema` at a schema the user can read, and loosen `--include` / `--exclude` |
 | `RIVET_INIT_NOTHING_EXPORTABLE` | refusal | 5 | fix what each skip reason names (an Oracle CDC skip clears with a batch `--mode`), or init the schema with `--include` naming a table it can export |
 | `RIVET_LOAD_SPLIT_GENERATIONS_MIXED` | refusal | 5 | load from a fresh destination prefix, or clear the stale split generation, and run again |
-| `RIVET_LOAD_SPEC_MISSING` | refusal | 5 | run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first |
+| `RIVET_LOAD_SPEC_MISSING` | refusal | 5 | run `rivet run` for the export the message names so its column types are recorded, then load again; when the run stops, do what its message says first; when `rivet apply --pool --split` wrote the export's destination prefix, empty the prefix before the run |
 | `RIVET_MCP_REQUEST_INVALID` | usage | 1 | send a method and tool name `tools/list` advertises, with `params` |
 | `RIVET_PLAN_ARTIFACT_INVALID` | usage | 1 | pass a plan file `rivet plan` wrote, unedited; run `rivet plan` again to regenerate it |
 | `RIVET_PLAN_CHUNK_KEY_UNUSABLE` | usage | 1 | set `chunk_column:` (integer) or `chunk_by_key:` (a NOT NULL unique column of a supported type, or the primary key's columns in order), add such an index, or use `mode: full` |

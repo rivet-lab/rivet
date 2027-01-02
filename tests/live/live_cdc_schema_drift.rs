@@ -1877,6 +1877,25 @@ fn a_replaced_or_rewritten_column_stops(scn: CdcScenario, on: Moving<'_>) {
     stops_until_accepted_or_re_baselined(scn, on.exec, unlogged);
 }
 
+/// MySQL: a type change after which the server holds another value in the rows already delivered stops the stream, twice: the members of a SET in another order, and digits cut, by an ALTER in what it shows and by the copy of a schema-change tool in what it holds.
+fn a_value_the_new_type_spells_anew_stops(exec: &dyn Fn(&str)) {
+    for (from, value, to) in [
+        ("SET('a','b')", "'a,b'", "SET('b','a')"),
+        ("DOUBLE", "1.234", "DOUBLE(5,1)"),
+    ] {
+        let cols = format!("id BIGINT PRIMARY KEY, v BIGINT, w {from}");
+        let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);
+        let mut scn = CdcScenario::mysql_with("mv_spell", &cols, baselined);
+        let t = scn.table.clone();
+        exec(&insert_into(&t, "id, v, w", &format!("1, 1, {value}")));
+        scn.rig.run_ok();
+        exec(&format!("ALTER TABLE {t} MODIFY w {to}"));
+        scn.insert(2);
+        scn.rig
+            .refuses_twice_then(&["run"], &[], NOT_LOGGED, vec![]);
+    }
+}
+
 /// Run `q` on the CDC PostgreSQL server.
 fn pg_exec(q: &str) {
     postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
@@ -1923,25 +1942,29 @@ fn columns_move_on(kind: SourceType, db: &Db, slot: fn(CdcScenario) -> CdcScenar
             scn: &|label, cols, shape| slot(CdcScenario::pg_with(label, cols, shape)),
             stays_open: true,
         }),
-        LiveSource::Sql(SqlEngine::Mysql) => a_moved_column_is_carried_or_stops(Moving {
-            db,
-            exec: &|q| {
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            let exec = |q: &str| {
                 for q in q.split("; ") {
                     cdc_conn().query_drop(q).expect(q);
                 }
-            },
-            rows: &|q| {
-                let mut conn = cdc_conn();
-                conn.query_drop("SET sql_mode = 'PIPES_AS_CONCAT'")
-                    .and_then(|()| conn.query(q))
-                    .expect(q)
-            },
-            text: "CHAR",
-            cols: COLS,
-            rewrite: "MODIFY COLUMN w CHAR(16)",
-            scn: &|label, cols, shape| CdcScenario::mysql_with(label, cols, shape),
-            stays_open: true,
-        }),
+            };
+            a_value_the_new_type_spells_anew_stops(&exec);
+            a_moved_column_is_carried_or_stops(Moving {
+                db,
+                exec: &exec,
+                rows: &|q| {
+                    let mut conn = cdc_conn();
+                    conn.query_drop("SET sql_mode = 'PIPES_AS_CONCAT'")
+                        .and_then(|()| conn.query(q))
+                        .expect(q)
+                },
+                text: "CHAR",
+                cols: COLS,
+                rewrite: "MODIFY COLUMN w CHAR(16)",
+                scn: &|label, cols, shape| CdcScenario::mysql_with(label, cols, shape),
+                stays_open: true,
+            })
+        }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => a_moved_column_is_carried_or_stops(Moving {
             db,
@@ -1959,7 +1982,51 @@ fn columns_move_on(kind: SourceType, db: &Db, slot: fn(CdcScenario) -> CdcScenar
     }
 }
 
-/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`. Fix cell of #1951 (postgres, mysql, mssql).
+/// An interval column added with a default is loaded for the rows older than it, and a wider precision stops nothing.
+#[cfg(feature = "oracle")]
+fn an_interval_reaches_the_earlier_rows_and_widens(mut scn: CdcScenario, db: &Db) {
+    let t = scn.table.clone();
+    let mut loading = MINIO_ENV.to_vec();
+    loading.push((PASSWORD_ENV, CLICKHOUSE_PASSWORD.get()));
+    let mut delivered = |id: i64, change: &str| {
+        if !change.is_empty() {
+            ora_exec(&format!("ALTER TABLE {t} {change}"));
+        }
+        scn.insert(id);
+        let run = scn.rig.run_args_env(&[], &MINIO_ENV);
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{change}: {said}");
+        scn.rig.load_ok(&[], &loading);
+    };
+    let held = |want: &[&str]| {
+        let rows = ch(&format!(
+            "SELECT concat_ws(' ', toString(ID), Y, S) FROM {}.RIVET_{t} ORDER BY ID FORMAT TSVRaw",
+            db.0
+        ));
+        assert_eq!(rows.lines().collect::<Vec<_>>(), want);
+    };
+    delivered(1, "");
+    let (y, s) = (
+        "INTERVAL '-12-3' YEAR TO MONTH",
+        "INTERVAL '-5 04:03:02.500000005' DAY TO SECOND(9)",
+    );
+    delivered(
+        2,
+        &format!(
+            "ADD (y INTERVAL YEAR TO MONTH DEFAULT {y}, s INTERVAL DAY TO SECOND(9) DEFAULT {s})"
+        ),
+    );
+    let filled = "P-12Y-3M P-5DT-4H-3M-2.500000005S";
+    let [one, two, three] = [1, 2, 3].map(|id| format!("{id} {filled}"));
+    held(&[&one, &two]);
+    delivered(
+        3,
+        "MODIFY (y INTERVAL YEAR(4) TO MONTH, s INTERVAL DAY(4) TO SECOND(9))",
+    );
+    held(&[&one, &two, &three]);
+}
+
+/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`. Fix cell of #1951 (postgres, mysql, mssql). Fix cell of #2233 (mysql).
 fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
     const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
     let add = |name: &str, filled: bool| {
@@ -2093,6 +2160,8 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 threads.spawn(|| columns_move_on(kind, &db, |s| s));
                 let scn = CdcScenario::oracle_with("add_dflt_or", loaded);
                 a_default_reaches_the_earlier_rows(scn, &db, &ora_exec, &add, &source);
+                let scn = CdcScenario::oracle_with("add_ivl_or", loaded);
+                an_interval_reaches_the_earlier_rows_and_widens(scn, &db);
                 let scn = CdcScenario::oracle_with("add_rows_or", baselined);
                 stops_at_two_added_columns(scn, &ora_exec, &|t, name| {
                     format!("ALTER TABLE {t} ADD ({name} RAW(16) DEFAULT SYS_GUID())")

@@ -465,11 +465,12 @@ fn acceptance(journal: &crate::journal::RunJournal) -> Option<&str> {
 
 /// `rivet state accept`: keep the stored progress of one export under the stream it reads now, and journal that the operator said so.
 pub fn accept_state(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     config_path: &str,
     export_name: &str,
     params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<()> {
+    let engines = assembly.engines;
     let config = Config::load_with_params(config_path, params)?;
     require_known_export(&config, config_path, export_name)?;
     let partitioned = match owner_of(&config, export_name) {
@@ -490,7 +491,7 @@ pub fn accept_state(
     }
     let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
     if export.mode == crate::config::ExportMode::Cdc {
-        return accept_captured_tables(engines, &config, export, config_path);
+        return accept_captured_tables(assembly, &config, export, config_path);
     }
     let source = source_to_accept_on(&config, export_name)?;
     let config_dir = std::path::Path::new(config_path).parent();
@@ -641,11 +642,12 @@ fn moved_onto(held: &str, from: &str, source: &str) -> String {
 
 /// Keep a CDC stream whose captured name now stands for another table; its log position is not touched.
 fn accept_captured_tables(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     config: &Config,
     export: &crate::config::ExportConfig,
     config_path: &str,
 ) -> Result<()> {
+    let engines = assembly.engines;
     let state = StateStore::open(config_path)?;
     let source = config.source.state_key();
     let what = "accept its replaced table or changed columns";
@@ -654,7 +656,7 @@ fn accept_captured_tables(
         cdc_tables::CapturedNumbers::read(engines, config, export, &state, None, &[])?;
     let replaced = tables.accept(engines, &was, config, export, &state, config_path)?;
     let added = crate::pipeline::cdc_added::accept(
-        crate::pipeline::cdc_admission::Stream::alone(engines, config, export, config_path),
+        crate::pipeline::cdc_admission::Stream::alone(assembly, config, export, config_path),
         &state,
     )?;
     let kept: Vec<String> = replaced.into_iter().chain(added).collect();
@@ -2299,7 +2301,7 @@ exports:
         let (_dir, config_path, state) = partition_setup(&["a__2026-01-01"]);
         for name in ["a", "a__2026-01-01"] {
             let err =
-                accept_state(crate::pipeline::TEST_ENGINES, &config_path, name, None).unwrap_err();
+                accept_state(crate::pipeline::TEST_ASSEMBLY, &config_path, name, None).unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),
                 Some("RIVET_STATE_ACCEPT_PARTITIONED"),
@@ -2343,7 +2345,7 @@ exports:
                 };
                 state.cursors().update_with_column(&key, "7").unwrap();
             }
-            let accept = || accept_state(crate::pipeline::TEST_ENGINES, &config_path, asked, None);
+            let accept = || accept_state(crate::pipeline::TEST_ASSEMBLY, &config_path, asked, None);
             let run = state
                 .leases()
                 .try_load_lease(&chunked::run_lease_key(NULL, LOOPBACK))
@@ -2402,7 +2404,7 @@ exports:
         let by = [("cursor".to_string(), "id".to_string())].into();
         let accept = || {
             accept_state(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config_path,
                 "changes",
                 Some(&by),
@@ -2513,12 +2515,12 @@ exports:
             assert_eq!(acceptances(&state), [], "{want}");
         };
         stopped(
-            accept_state(crate::pipeline::TEST_ENGINES, &config_path, "orders", None),
+            accept_state(crate::pipeline::TEST_ASSEMBLY, &config_path, "orders", None),
             "'${cursor}' in the config is unresolved",
         );
         stopped(
             accept_state(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config_path,
                 "ghost",
                 Some(&by("id")),
@@ -2526,7 +2528,7 @@ exports:
             "export 'ghost' is not defined",
         );
         accept_state(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &config_path,
             "changes",
             Some(&by("id")),
@@ -2543,7 +2545,7 @@ exports:
         );
         stopped(
             accept_state(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config_path,
                 "orders",
                 Some(&by("updated_at")),
@@ -2553,7 +2555,7 @@ exports:
         write_accept_config(&config_path, "url_env: RIVET_ACC_UNSET_URL", "spent = 0");
         stopped(
             accept_state(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config_path,
                 "orders",
                 Some(&by("id")),
@@ -2570,7 +2572,7 @@ exports:
             .expect("a live run's lease");
         for _cycle in 1..=2 {
             let refused = accept_state(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config_path,
                 "orders",
                 Some(&by("id")),
@@ -2585,7 +2587,7 @@ exports:
         drop(held);
 
         accept_state(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &config_path,
             "orders",
             Some(&by("id")),
@@ -2604,7 +2606,7 @@ exports:
              kept for `orders (from ? where spent = 0)` by `rivet state accept`"
         );
         let again = accept_state(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &config_path,
             "orders",
             Some(&by("id")),
@@ -2636,7 +2638,7 @@ exports:
         std::fs::write(&config_path, postgres).unwrap();
         let by_id = [("cursor".to_string(), "id".to_string())].into();
         let refused = accept_state(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &config_path,
             "orders",
             Some(&by_id),
