@@ -93,6 +93,8 @@ impl SchemaChange {
 #[derive(Debug, Clone, Default)]
 pub struct PendingBaselines {
     held: std::collections::BTreeMap<String, Vec<SchemaColumn>>,
+    /// What the state holds for the keys [`Self::learn`] asked for.
+    known: std::collections::BTreeMap<String, Option<Vec<SchemaColumn>>>,
     /// The source and destination whose baselines these are; empty when the keys name them already.
     place: String,
 }
@@ -102,6 +104,7 @@ impl PendingBaselines {
     pub fn of(source: &str, destination: &str) -> Self {
         Self {
             held: Default::default(),
+            known: Default::default(),
             place: seeded!(
                 "schema-baseline-shared-by-name",
                 String::new(),
@@ -117,23 +120,45 @@ impl PendingBaselines {
 
     /// The baseline stored for `key`, else the one a release up to 0.35 stored under the name alone.
     fn stored(&self, state: &StateStore, key: &str) -> Result<Option<Vec<SchemaColumn>>> {
+        if let Some(known) = self.known.get(key) {
+            return Ok(known.clone());
+        }
         match state.schemas().get_stored_schema(&self.stored_key(key))? {
             Some(columns) => Ok(Some(columns)),
             None => state.schemas().get_stored_schema(key),
         }
     }
 
+    /// Read the stored baselines of two keys in one question to the state, which is not asked for them again.
+    pub fn learn(&mut self, state: &StateStore, keys: [&str; 2]) -> Result<()> {
+        let [a, b] = keys.map(|key| self.stored_key(key));
+        let [stored_a, stored_b, plain_a, plain_b] =
+            (state.schemas()).get_stored_schemas([&a, &b, keys[0], keys[1]])?;
+        self.known.insert(keys[0].into(), stored_a.or(plain_a));
+        self.known.insert(keys[1].into(), stored_b.or(plain_b));
+        Ok(())
+    }
+
+    /// Store `columns` as the baseline of `key` at once.
+    pub fn store(&mut self, state: &StateStore, key: &str, columns: &[SchemaColumn]) -> Result<()> {
+        state
+            .schemas()
+            .store_schema(&self.stored_key(key), columns)?;
+        self.known.insert(key.into(), Some(columns.to_vec()));
+        Ok(())
+    }
+
     /// Store `columns` as the baseline of `key` when there is none yet.
     pub fn store_if_absent(
-        &self,
+        &mut self,
         state: &StateStore,
         key: &str,
         columns: &[SchemaColumn],
     ) -> Result<()> {
-        if self.stored(state, key)?.is_some() {
-            return Ok(());
+        match self.stored(state, key)? {
+            Some(_) => Ok(()),
+            None => self.store(state, key, columns),
         }
-        state.schemas().store_schema(&self.stored_key(key), columns)
     }
 
     /// The baseline a check judges against: this run's pending one, else the stored one.
@@ -162,10 +187,7 @@ impl PendingBaselines {
     /// Store every held baseline, a failure logged and not raised, then forget them.
     pub fn commit(&mut self, state: &StateStore) {
         for (key, columns) in std::mem::take(&mut self.held) {
-            if let Err(e) = state
-                .schemas()
-                .store_schema(&self.stored_key(&key), &columns)
-            {
+            if let Err(e) = self.store(state, &key, &columns) {
                 log::warn!(target: "rivet::state::schema", "export '{key}': schema store update failed: {e:#}");
             }
         }
@@ -192,6 +214,25 @@ impl Schemas<'_> {
             Some(s) => Some(serde_json::from_str(&s).or_code(&codes::STATE_RECORD_UNREADABLE)?),
             None => None,
         })
+    }
+
+    /// The stored schemas of four names, asked for at once.
+    fn get_stored_schemas(&self, names: [&str; 4]) -> Result<[Option<Vec<SchemaColumn>>; 4]> {
+        let rows = self.store.db.query(
+            "SELECT export_name, columns_json FROM export_schema
+             WHERE export_name IN (?1, ?2, ?3, ?4)",
+            &names.map(Into::into),
+            |r| (r.text(0), r.text(1)),
+        )?;
+        let mut found = [None, None, None, None];
+        for (name, json) in rows {
+            let columns: Vec<SchemaColumn> =
+                serde_json::from_str(&json).or_code(&codes::STATE_RECORD_UNREADABLE)?;
+            for (at, _) in names.iter().enumerate().filter(|(_, n)| **n == name) {
+                found[at] = Some(columns.clone());
+            }
+        }
+        Ok(found)
     }
 
     pub fn store_schema(&self, export_name: &str, columns: &[SchemaColumn]) -> Result<()> {
@@ -367,7 +408,7 @@ mod tests {
                 mark: None,
             },
         ];
-        let own = PendingBaselines::default();
+        let mut own = PendingBaselines::default();
         own.store_if_absent(&s, "t", &v1).unwrap();
         own.store_if_absent(&s, "t", &v2).unwrap();
         assert_eq!(s.schemas().get_stored_schema("t").unwrap(), Some(v1));
@@ -403,6 +444,44 @@ mod tests {
             let other = place(source, to).effective(&s, "e").unwrap();
             assert_eq!(other, Some(of("old")), "{source} {to}");
         }
+    }
+
+    /// Two baselines read at once are those each is read as alone, the state is not asked for them again, and what the run stores is known too.
+    #[test]
+    fn learned_baselines_are_not_asked_for_again() {
+        let s = store();
+        let of = |name: &str| {
+            vec![SchemaColumn {
+                name: name.into(),
+                data_type: "Int64".into(),
+                fill: None,
+                mark: None,
+            }]
+        };
+        let mut a = PendingBaselines::of("a", "gs://b/a");
+        let own = a.stored_key("both");
+        for (key, name) in [("plain", "p"), ("both", "b"), (own.as_str(), "own")] {
+            s.schemas().store_schema(key, &of(name)).unwrap();
+        }
+        for (keys, want) in [
+            (["plain", "both"], [Some(of("p")), Some(of("own"))]),
+            (["both", "none"], [Some(of("own")), None]),
+        ] {
+            let mut learned = PendingBaselines::of("a", "gs://b/a");
+            let alone = keys.map(|key| learned.effective(&s, key).unwrap());
+            assert_eq!(alone, want);
+            learned.learn(&s, keys).unwrap();
+            assert_eq!(keys.map(|key| learned.effective(&s, key).unwrap()), want);
+        }
+        a.learn(&s, ["both", "plain"]).unwrap();
+        s.schemas().store_schema(&own, &of("other")).unwrap();
+        assert_eq!(a.effective(&s, "both").unwrap(), Some(of("own")));
+        a.store(&s, "both", &of("now")).unwrap();
+        assert_eq!(a.effective(&s, "both").unwrap(), Some(of("now")));
+        assert_eq!(
+            s.schemas().get_stored_schema(&own).unwrap(),
+            Some(of("now"))
+        );
     }
 
     #[test]
