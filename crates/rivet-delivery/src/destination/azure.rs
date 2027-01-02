@@ -6,6 +6,7 @@ use opendal::services::Azblob;
 use crate::config::{DestinationConfig, DestinationCredential};
 use crate::destination::cloud::{CloudBackend, CloudDestination};
 use crate::destination::transport::through_rivet_http;
+use crate::destination::uploads::Uploads;
 use crate::error::Result;
 
 /// Threshold under which a SAS token is considered "near expiry" and a warning is logged.
@@ -183,6 +184,11 @@ impl CloudBackend for AzureBackend {
             config,
             None,
         )
+    }
+
+    /// Azure discards blocks that no commit named within a week, and has no request that removes them alone.
+    fn uploads(_config: &DestinationConfig) -> Result<Option<Uploads>> {
+        Ok(None)
     }
 }
 

@@ -36,7 +36,7 @@ use tokio_util::compat::Compat;
 use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::answer::Answer;
-use crate::config::{TlsConfig, TlsMode};
+use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::{Catalog, Declared, HoldsNull, declared_nullability, nullability};
@@ -205,7 +205,7 @@ pub(crate) fn tiberius_config(
     user: &str,
     password: &crate::secret::Secret,
     tls: Option<&TlsConfig>,
-) -> Config {
+) -> Result<Config> {
     let mut config = Config::new();
     config.host(host);
     config.port(port);
@@ -217,6 +217,7 @@ pub(crate) fn tiberius_config(
     match tls {
         Some(cfg) if mssql_trusts_cert_without_verify(cfg) => config.trust_cert(),
         Some(cfg) => {
+            crate::source::require_readable_ca(Some(cfg))?;
             if let Some(ca) = cfg.ca_file.as_deref() {
                 config.trust_cert_ca(ca);
             }
@@ -235,12 +236,12 @@ pub(crate) fn tiberius_config(
             config.trust_cert();
         }
     }
-    config
+    Ok(config)
 }
 
 /// Does this TLS posture mean "encrypt, but do NOT verify the certificate"?
 pub(crate) fn mssql_trusts_cert_without_verify(cfg: &TlsConfig) -> bool {
-    cfg.mode == TlsMode::Disable || cfg.mode == TlsMode::Require || cfg.accept_invalid_certs
+    !cfg.checks_certificate()
 }
 
 pub(crate) fn parse_mssql_url(url: &str) -> Result<MssqlUrl> {
@@ -328,7 +329,7 @@ impl MssqlSource {
             &parts.user,
             &parts.password,
             tls,
-        );
+        )?;
 
         let rt = crate::source::driver_runtime(
             "mssql",

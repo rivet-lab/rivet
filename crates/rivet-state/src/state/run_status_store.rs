@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use crate::state::StateStore;
 use crate::state::cursor::placeholders;
+use crate::state::metrics::whole_runs;
 use crate::state::row::StateParam;
 
 /// The `run_status` ledger — a best-effort ADVISORY record of each export run's lifecycle.
@@ -56,6 +57,8 @@ impl OnLeaseLoss {
 pub struct RecordedRun {
     pub run_id: String,
     pub on_lease_loss: OnLeaseLoss,
+    /// The URI of the destination prefix it wrote under.
+    pub prefix: String,
     /// The mode the run read in, when it recorded a part or its end.
     pub mode: Option<String>,
 }
@@ -64,7 +67,7 @@ pub struct RecordedRun {
 const MODE_OF_THE_RUN: &str = "(SELECT MAX(m.mode) FROM export_metrics m WHERE m.run_id = run_status.run_id AND m.mode <> '')";
 
 /// The `run_status` rows of `?1` (export) reading `?2` (source), or recorded before sources were: the one place a run history is scoped.
-fn own_runs() -> &'static str {
+pub(super) fn own_runs() -> &'static str {
     seeded!(
         "prefix-verdict-keyed-by-export",
         "export_name = ?1 AND (source = ?2 OR source IS NOT NULL OR source IS NULL)",
@@ -84,7 +87,7 @@ fn is_at(prefix: &str, uri: &str, export: &str) -> bool {
 }
 
 /// The `export_metrics` rows of `?1` whose run is among the `run_status` rows `runs` selects, has no run, or is a run the ledger lost: the one place a metric history is scoped.
-fn scoped_metrics(runs: &str) -> String {
+pub(super) fn scoped_metrics(runs: &str) -> String {
     format!(
         "export_name = ?1 AND ( \
          run_id IN (SELECT run_id FROM run_status WHERE {runs}) \
@@ -332,12 +335,13 @@ impl Runs<'_> {
         )
     }
 
-    /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts, and one of a run refused before it began (an empty `mode`) does not.
+    /// Whether the newest `export_metrics` row of `scope`'s runs is `failed`; a row of no run, or of a run the ledger lost, counts, and one of a run refused before it began (an empty `mode`) does not. A good repair settles the failed run before it; one that failed or died leaves it as it was.
     pub fn last_run_failed(&self, scope: RunScope<'_>) -> Result<bool> {
         let newest = self.store.db.query_opt(
             &format!(
-                "SELECT status FROM export_metrics WHERE {} {} ORDER BY id DESC LIMIT 1",
+                "SELECT status FROM export_metrics WHERE {} AND ({} OR status = 'success') {} ORDER BY id DESC LIMIT 1",
                 scoped_metrics(own_runs()),
+                whole_runs(),
                 seeded!(
                     "refusal-counted-as-a-failed-run",
                     "",
@@ -566,13 +570,14 @@ impl Runs<'_> {
     pub fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
         self.store.db.query(
             &format!(
-                "SELECT run_id, stops_on_lost_lease, {MODE_OF_THE_RUN} FROM run_status WHERE {}",
+                "SELECT run_id, stops_on_lost_lease, {MODE_OF_THE_RUN}, COALESCE(prefix, '') FROM run_status WHERE {}",
                 dead_run_rows()
             ),
             &[export_name.into(), source.into()],
             |r| RecordedRun {
                 run_id: r.text(0),
                 on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+                prefix: r.text(3),
                 mode: r.opt_text(2),
             },
         )
@@ -601,6 +606,7 @@ impl Runs<'_> {
                 let run = RecordedRun {
                     run_id: r.text(0),
                     on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+                    prefix: prefix.to_string(),
                     mode: r.opt_text(3),
                 };
                 (run, r.text(2))
@@ -653,14 +659,9 @@ impl Runs<'_> {
         finished_at: &str,
     ) -> Result<usize> {
         self.store.db.transaction(|| {
-            self.store.db.execute(
-                &format!(
-                    "UPDATE export_metrics SET status = 'interrupted' \
-                     WHERE status = 'running' AND {}",
-                    scoped_metrics(own_runs())
-                ),
-                &[export_name.into(), source.into()],
-            )?;
+            self.store
+                .metrics()
+                .interrupt_open_rows(export_name, source)?;
             self.store.db.execute(
                 &format!(
                     "UPDATE run_status SET status = 'interrupted', finished_at = ?3 WHERE {}",
@@ -1027,11 +1028,13 @@ mod tests {
                 RecordedRun {
                     run_id: "new".into(),
                     on_lease_loss: OnLeaseLoss::Stops,
+                    prefix: "file:///out".into(),
                     mode: None,
                 },
                 RecordedRun {
                     run_id: "old".into(),
                     on_lease_loss: OnLeaseLoss::NotRecorded,
+                    prefix: "file:///out".into(),
                     mode: None,
                 },
             ]
@@ -1441,6 +1444,46 @@ mod tests {
         assert_eq!(rows[0].run_id, "r1");
         assert_eq!(rows[0].status, "interrupted");
         assert!(s.runs().recent_run_status(10, true).unwrap().is_empty());
+    }
+
+    /// A repair is shown among the runs and predicts nothing: no reader of whole runs returns it, a good one settles the failed run before it, and one that failed changes no verdict.
+    #[test]
+    fn a_repair_is_no_whole_run() {
+        let at = RunScope::new("orders", "pg/a");
+        for (run, repair, failed) in [
+            ("success", "success", false),
+            ("success", "failed", false),
+            ("failed", "success", false),
+            ("failed", "failed", true),
+            ("failed", "running", true),
+        ] {
+            let s = StateStore::open_in_memory().unwrap();
+            for (id, mode, status) in [
+                ("r1", "chunked", "success"),
+                ("r2", "chunked", run),
+                ("fix", crate::state::REPAIR_MODE, repair),
+            ] {
+                let row = crate::state::MetricRow {
+                    export_name: "orders".into(),
+                    run_id: id.into(),
+                    status: status.into(),
+                    mode: Some(mode.into()),
+                    total_rows: 1,
+                    schema_fingerprint: Some(id.into()),
+                    ..Default::default()
+                };
+                s.metrics().record_metric_full(&row).unwrap();
+            }
+            let case = format!("a {repair} repair after a {run} run");
+            assert_eq!(s.runs().last_run_failed(at).unwrap(), failed, "{case}");
+            let good = Some(if run == "success" { "r2" } else { "r1" });
+            let newest = s.metrics().get_last_success_metric(at).unwrap();
+            assert_eq!(newest.unwrap().run_id.as_deref(), good, "{case}");
+            let beside = s.metrics().last_success_beside("orders", "r3").unwrap();
+            assert_eq!(beside.unwrap().run_id.as_deref(), good, "{case}");
+            assert_eq!(s.metrics().whole_run_history(at, 9).unwrap().len(), 2);
+            assert_eq!(s.metrics().get_metrics(Some(at), 9).unwrap().len(), 3);
+        }
     }
 
     /// Closing a run closes its metric row and no other run's.

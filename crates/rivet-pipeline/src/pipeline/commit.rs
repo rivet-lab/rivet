@@ -551,7 +551,7 @@ pub(crate) fn record_part(
             bytes: to_i64(part.bytes),
             format: plan.format.label(),
             compression: Some(plan.compression.label()),
-            mode: plan.strategy.mode_label(),
+            mode: &summary.mode,
             cursor_high,
             content_fingerprint: &part.fingerprint,
             content_md5: &part.md5,
@@ -992,6 +992,10 @@ pub(crate) mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     /// A destination that reports a fixed content checksum (no real upload).
@@ -1053,6 +1057,10 @@ pub(crate) mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 

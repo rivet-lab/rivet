@@ -5831,6 +5831,30 @@ define_scenarios! {
             stem: "a_repair_the_manifest_does_not_name_is_still_owed",
         }),
     };
+    ContractRepairRecorded => {
+        matrix: OperatorContract,
+        id: "repair_recorded_as_it_ended",
+        what: "`rivet metrics` holds one row per `repair --execute`, in the mode `repair`, that says how it ended: refused, killed (closed as interrupted by the next repair) and good; MongoDB has no range chunks to repair",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_repair_is_recorded_as_it_ended",
+            stem: "a_repair_is_recorded_as_it_ended",
+        }),
+    };
+    ContractRepairFailedChunk => {
+        matrix: OperatorContract,
+        id: "repair_failed_chunk",
+        what: "`repair --execute` whose chunk failed ends with that chunk's error, alone or beside a chunk it repaired: the report names both, `reconcile` still flags the failed one, and the repair run again brings the listed parts to the source; MongoDB has no range chunks to repair",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_operator_contract.rs",
+            body: "a_repair_with_a_failed_chunk_is_a_failure",
+            stem: "a_repair_with_a_failed_chunk_is_a_failure",
+        }),
+    };
     ContractQualityContinued => {
         matrix: OperatorContract,
         id: "quality_continued",
@@ -7300,6 +7324,167 @@ define_scenarios! {
             file: "tests/live/live_reserved_column.rs",
             body: "reserved_column_is_refused_into_snowflake",
             stem: "reserved_column_is_refused_into_snowflake",
+        }),
+    };
+    ContractWayOutValidateIncremental => {
+        matrix: OperatorContract,
+        id: "way_out_validate_incremental",
+        what: "`rivet validate` finds a part of an incremental export gone or cut, its manifest gone, or the whole prefix gone: it prints that this export needs a new `destination.prefix` and `rivet state reset`; done as printed, the new prefix holds every row of the source once and `validate` passes",
+        codes: &[codes::VALIDATE_FAILED],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "validate_says_how_an_incremental_export_delivers_lost_rows_again",
+            stem: "validate_says_how_an_incremental_export_delivers_lost_rows_again",
+        }),
+    };
+    ContractWayOutValidateWindow => {
+        matrix: OperatorContract,
+        id: "way_out_validate_window",
+        what: "`rivet validate` finds a part of a `time_window` export gone after the window moved past its rows: it prints that `days_window` must first reach them; done as printed, the run delivers every row of the source and `validate` passes",
+        codes: &[codes::VALIDATE_FAILED],
+        needs: TIME_WINDOW,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "validate_says_how_a_window_delivers_lost_rows_again",
+            stem: "validate_says_how_a_window_delivers_lost_rows_again",
+        }),
+    };
+    ContractWayOutValidateCdc => {
+        matrix: OperatorContract,
+        id: "way_out_validate_cdc",
+        what: "`rivet validate` finds a part of a change stream gone: it prints that the stream needs a new baseline under a new `destination.prefix`; done as printed, the baseline and the stream hold every row of the source and `validate` passes",
+        codes: &[codes::VALIDATE_FAILED],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "validate_says_how_a_stream_delivers_lost_rows_again",
+            stem: "validate_says_how_a_stream_delivers_lost_rows_again",
+        }),
+    };
+    ContractWayOutStoreLost => {
+        matrix: OperatorContract,
+        id: "way_out_store_lost",
+        what: "RIVET_DEST_MANIFEST_NOT_WRITTEN: the store goes away after a run that reads one query delivered parts (`mode: full`, with partitions too, and `incremental`): once it is back, `rivet run` again delivers every row of the source once",
+        codes: &[codes::DEST_MANIFEST_NOT_WRITTEN],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "a_run_again_delivers_what_a_lost_store_cut_off",
+            stem: "a_run_again_delivers_what_a_lost_store_cut_off",
+        }),
+    };
+    ContractWayOutSpillDir => {
+        matrix: OperatorContract,
+        id: "way_out_spill_dir",
+        what: "RIVET_SOURCE_CDC_SPILL_UNWRITABLE: a transaction past the memory cap and a spill directory that cannot be made: the stop names the directory and RIVET_CDC_SPILL_DIR, and a writable one delivers every change",
+        codes: &[codes::SOURCE_CDC_SPILL_UNWRITABLE],
+        needs: CDC_COLUMNS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "an_unusable_spill_directory_is_named_with_its_variable",
+            stem: "an_unusable_spill_directory_is_named_with_its_variable",
+        }),
+    };
+    ContractWayOutCaFileMissing => {
+        matrix: OperatorContract,
+        id: "way_out_ca_file_missing",
+        what: "RIVET_CONFIG_TLS_CA_INVALID: `source.tls.ca_file` names a file that is not there: the run stops before any dial and names the setting (Oracle, which takes no `ca_file`, by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), and the source is delivered once the `tls:` block is right",
+        codes: &[codes::CONFIG_TLS_CA_INVALID],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "a_ca_file_that_is_not_there_is_named_before_the_dial",
+            stem: "a_ca_file_that_is_not_there_is_named_before_the_dial",
+        }),
+    };
+    ContractWayOutStateNotADatabase => {
+        matrix: OperatorContract,
+        id: "way_out_state_not_a_database",
+        what: "RIVET_STATE_FILE_CORRUPT: the SQLite state file is no database: moved aside as the stop says, the next run of an incremental export stops with RIVET_STATE_PROGRESS_LOST, and `rivet state accept` keeps the progress and delivers the rest",
+        codes: &[codes::STATE_FILE_CORRUPT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "a_state_file_that_is_no_database_is_moved_aside_and_the_progress_kept",
+            stem: "a_state_file_that_is_no_database_is_moved_aside_and_the_progress_kept",
+        }),
+    };
+    ContractWayOutMongoView => {
+        matrix: OperatorContract,
+        id: "way_out_mongo_view",
+        what: "MongoDB: RIVET_CONFIG_EXPORT_SOURCE_INVALID for a collection whose name `table:` cannot spell names a view under a plain name, which delivers the collection",
+        codes: &[codes::CONFIG_EXPORT_SOURCE_INVALID],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_dashed_collection_is_exported_through_a_view",
+        }),
+    };
+    ContractWayOutMongoRename => {
+        matrix: OperatorContract,
+        id: "way_out_mongo_rename",
+        what: "MongoDB stream: RIVET_CONFIG_EXPORT_SOURCE_INVALID for a collection whose name `table:` cannot spell names a rename, after which the stream delivers the baseline and a change",
+        codes: &[codes::CONFIG_EXPORT_SOURCE_INVALID],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_dashed_collection_is_streamed_after_a_rename",
+        }),
+    };
+    ContractWayOutMongoStreamOverView => {
+        matrix: OperatorContract,
+        id: "way_out_mongo_stream_over_view",
+        what: "MongoDB stream over a view, a time series collection or a `system.` collection, which no change event names: `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_TABLE_UNRESOLVED (exit 1) where 0.35.0 delivered no change at exit 0; the collection under the view streams, and `mode: full` delivers the view",
+        codes: &[codes::SOURCE_CDC_TABLE_UNRESOLVED],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_stream_over_a_view_is_refused_before_it_stays_empty",
+        }),
+    };
+    ContractWayOutCdcOffMssql => {
+        matrix: OperatorContract,
+        id: "way_out_cdc_off_mssql",
+        what: "SQL Server: change data capture is off for the whole database: `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_PREREQUISITE (exit 1), name `sp_cdc_enable_db` and no missing grant, and the two named procedures make the stream deliver",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "change_data_capture_off_for_the_database_is_named_as_that",
+        }),
+    };
+    ContractWayOutCdcBfileOracle => {
+        matrix: OperatorContract,
+        id: "way_out_cdc_bfile_oracle",
+        what: "Oracle: RIVET_SOURCE_CDC_TABLE_UNSUPPORTED for a table with a BFILE names a batch export whose `query:` leaves the column out, which delivers the table",
+        codes: &[codes::SOURCE_CDC_TABLE_UNSUPPORTED],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_stream_over_a_bfile_is_exported_in_batch_without_it",
+        }),
+    };
+    ContractWayOutTooManyPartitions => {
+        matrix: OperatorContract,
+        id: "way_out_too_many_partitions",
+        what: "RIVET_LOAD_WAREHOUSE_REJECTED: ClickHouse refuses a first load over more days than one insert takes: the stop names a coarser `granularity:` for a first load and the user's `max_partitions_per_insert_block` for a table already loaded, and each loads every row",
+        codes: &[codes::LOAD_WAREHOUSE_REJECTED],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_load_over_too_many_partitions_names_the_coarser_granularity",
+        }),
+    };
+    ContractWayOutNumericCursorPostgres => {
+        matrix: OperatorContract,
+        id: "way_out_numeric_cursor_postgres",
+        what: "PostgreSQL: an incremental cursor of type `numeric` with no precision lands as text: `check` and `load` refuse it with RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), and the named `decimal(20,0)` orders the rows as numbers and loads them",
+        codes: &[codes::LOAD_KEY_COLUMN_LANDS_INEXACT],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_key_admission.rs",
+            test: "a_numeric_cursor_with_no_precision_is_refused",
         }),
     };
     ContractLoadPrimaryKeyLandingFinerThanMicrosecond => {
@@ -9684,6 +9869,27 @@ define_scenarios! {
         codes: &[],
         body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
     };
+    SabotageKilledExportUpload => {
+        matrix: Sabotage,
+        id: "killed_export_upload",
+        what: "a batch run of each mode killed with SIGKILL while it sends a part in pieces, in S3 and, for `mode: full`, in GCS: a run started beside it takes nothing from it, the next run aborts every upload the killed one left and none of another name, and each row is delivered once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_unfinished_upload.rs", body: "a_killed_export_leaves_no_upload", stem: "a_killed_export_leaves_no_upload" }),
+    };
+    SabotageKilledStreamUpload => {
+        matrix: Sabotage,
+        id: "killed_stream_upload",
+        what: "a `mode: cdc` run killed with SIGKILL while it sends a part in pieces to S3: the next run aborts the upload and none of another name, and each change is delivered once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_unfinished_upload.rs", body: "a_killed_stream_leaves_no_upload", stem: "a_killed_stream_leaves_no_upload" }),
+    };
+    SabotageLiveRunUpload => {
+        matrix: Sabotage,
+        id: "live_run_upload",
+        what: "an export started a second time while its first run sends a part in pieces: the second run is refused and aborts nothing, the first one delivers every row",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_unfinished_upload.rs", test: "a_live_run_keeps_its_upload_and_delivers" }),
+    };
     SabotageLoadLosesItsState => {
         matrix: Sabotage,
         id: "takeaway_postgres_state_of_a_load",
@@ -11488,7 +11694,7 @@ define_scenarios! {
     WarehouseRecoveryCastsSnowflake => {
         matrix: WarehouseLoad,
         id: "recovery_casts_snowflake",
-        what: "Snowflake: JSON, uuid, time, naive timestamp and list columns name the type a plain load reads and the cast that recovers the native one",
+        what: "Snowflake: uuid, time, naive timestamp and list columns name the type a plain load reads and the cast that recovers the native one",
         codes: &[],
         body: Body::External(External {
             file: "crates/rivet-core/src/types/target.rs",
@@ -11565,14 +11771,24 @@ define_scenarios! {
             test: "clickhouse_nanosecond_timestamp_is_datetime64_9",
         }),
     };
-    WarehouseJsonBigquery => {
+    WarehouseJsonAsText => {
         matrix: WarehouseLoad,
-        id: "json_bigquery",
-        what: "BigQuery: a JSON document is declared JSON, a plain load reads BYTES and PARSE_JSON recovers it",
+        id: "json_as_text",
+        what: "BigQuery and Snowflake: a JSON document lands as text, and as JSON or VARIANT only where `columns:` declares the column `json`",
         codes: &[],
         body: Body::External(External {
             file: "crates/rivet-core/src/types/target.rs",
-            test: "bq_json_native_is_json_autoload_is_bytes",
+            test: "json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared",
+        }),
+    };
+    WarehouseHeldJsonClash => {
+        matrix: WarehouseLoad,
+        id: "held_json_clash",
+        what: "a table whose column is JSON while the load writes text, or the other way round → RIVET_LOAD_TARGET_OBJECT_CONFLICT (exit 5) before any write, with both ways on; a whole-table load replaces the column",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        body: Body::External(External {
+            file: "src/load_tests/orchestrate.rs",
+            test: "a_json_column_of_the_other_form_stops_a_load_that_adds_rows",
         }),
     };
     WarehouseUuidBigquery => {
