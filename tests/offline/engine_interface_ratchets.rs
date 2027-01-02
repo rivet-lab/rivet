@@ -32,11 +32,40 @@ const ENGINE_INTERFACE_HOMES: &[&str] = &[
     "tests/common/readiness.rs",
 ];
 
+/// Name and defining file of every enum whose variants name a warehouse.
+const WAREHOUSE_ENUMS: &[(&str, &str)] = &[
+    (
+        "LoadTargetKind",
+        "crates/rivet-config/src/config/load_target.rs",
+    ),
+    (
+        "LoadTarget",
+        "crates/rivet-config/src/config/load_target.rs",
+    ),
+    ("ExportTarget", "crates/rivet-core/src/types/target.rs"),
+];
+
+/// The `load:` target as the config reads it, the type resolver, the capability seam and the warehouse assembly: the shared files whose warehouse matches are the interface itself.
+const WAREHOUSE_INTERFACE_HOMES: &[&str] = &[
+    "crates/rivet-config/src/config/load_target.rs",
+    "crates/rivet-core/src/types/target.rs",
+    "crates/rivet-config/src/config/capability.rs",
+    "src/targets.rs",
+];
+
+/// The column type of any warehouse, one variant per warehouse, with its defining file.
+const TARGET_TYPE: (&str, &str) = ("TargetType", "crates/rivet-core/src/types/target.rs");
+
+/// Where each warehouse's own crate begins.
+const WAREHOUSE_CRATES: &str = "crates/rivet-load-";
+
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
 
 const REMEDY_PARTIAL: &str = "inside a home or an engine's own code a question on the engine is one `match` that names every variant: no `==`, `matches!` or catch-all arm";
 const REMEDY_ENGINE: &str = "a decision on the engine belongs behind the engine interface (a trait step, the dialect module or a capability answer), not in shared code";
+
+const REMEDY_WAREHOUSE: &str = "a decision on the warehouse belongs behind the `Warehouse` trait, in the warehouse's own crate, not in shared code";
 
 const REMEDY_EVASION: &str = "an engine enum is named by its own name so the ledger can read it: no alias, rename, re-export, const or qualified path of it";
 
@@ -236,9 +265,13 @@ fn parse_all(sources: &[(String, String)]) -> Vec<(String, syn::File)> {
 
 /// The engine enums, read from the parse of their defining files only.
 fn engine_enums_of(sources: &[(String, String)]) -> Vec<EngineEnum> {
-    engine_enums(&parse_where(sources, |r| {
-        ENGINE_ENUMS.iter().any(|(_, home)| *home == r)
-    }))
+    enums_of(sources, ENGINE_ENUMS)
+}
+
+/// The enums of `listed`, read from the parse of their defining files only.
+fn enums_of(sources: &[(String, String)], listed: &[(&str, &str)]) -> Vec<EngineEnum> {
+    let files = parse_where(sources, |r| listed.iter().any(|(_, home)| *home == r));
+    read_enums(&files, listed)
 }
 
 /// The engine module names under `source`: the variants of the dispatch enum, lower-cased, read from its definition in `sources`.
@@ -268,14 +301,15 @@ fn expand_enum_declarations(mut ast: syn::File) -> syn::File {
     ast
 }
 
-/// The engine enums, their variants read from the files that define them.
-fn engine_enums(files: &[(String, syn::File)]) -> Vec<EngineEnum> {
-    ENGINE_ENUMS
+/// The enums of `listed`, their variants read from the files that define them.
+fn read_enums(files: &[(String, syn::File)], listed: &[(&str, &str)]) -> Vec<EngineEnum> {
+    listed
         .iter()
         .map(|(name, home)| {
-            let (_, ast) = files.iter().find(|(f, _)| f == home).unwrap_or_else(|| {
-                panic!("{home} is not a product file: the engine enum {name} moved")
-            });
+            let (_, ast) = files
+                .iter()
+                .find(|(f, _)| f == home)
+                .unwrap_or_else(|| panic!("{home} is not a product file: the enum {name} moved"));
             let def = ast
                 .items
                 .iter()
@@ -1346,6 +1380,34 @@ fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String
     drift
 }
 
+/// Each branch `enums` takes in `homes`, by home; every home must hold one, or the reader is blind there and zero would read as green.
+fn home_branches(homes: &[&str], enums: &[EngineEnum]) -> Vec<String> {
+    let read: Vec<(String, String)> = homes
+        .iter()
+        .map(|h| {
+            let text = crate::source_tree::text(&crate::nonvacuity::repo_root().join(h));
+            (h.to_string(), text.expect("read a home").to_string())
+        })
+        .collect();
+    let in_homes: Vec<Vec<String>> = parse_all(&read)
+        .iter()
+        .map(|(f, ast)| read_engine_sites(f, ast, enums))
+        .collect();
+    assert!(
+        in_homes.iter().all(|sites| !sites.is_empty()),
+        "the reader finds no branch in one of the homes, so it is blind there and zero would read as green: {in_homes:?}"
+    );
+    in_homes.into_iter().flatten().collect()
+}
+
+/// The branches of `sites` that do not name every variant.
+fn partial(sites: impl IntoIterator<Item = String>) -> Vec<String> {
+    sites
+        .into_iter()
+        .filter(|s| s.contains(": compare ") || s.contains(": wildcard "))
+        .collect()
+}
+
 /// Shared product code branches on no engine, the homes answer by whole matches, and the reader still finds their branches.
 #[test]
 fn shared_code_branches_on_no_engine() {
@@ -1356,34 +1418,91 @@ fn shared_code_branches_on_no_engine() {
         !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| f.starts_with(d))
     });
     assert!(!shared.is_empty(), "no shared product file was read");
-    let homes: Vec<(String, String)> = ENGINE_INTERFACE_HOMES
-        .iter()
-        .map(|h| {
-            let text = crate::source_tree::text(&crate::nonvacuity::repo_root().join(h));
-            (h.to_string(), text.expect("read a home").to_string())
-        })
-        .collect();
-    let in_homes: Vec<Vec<String>> = parse_all(&homes)
-        .iter()
-        .map(|(f, ast)| read_engine_sites(f, ast, &enums))
-        .collect();
-    assert!(
-        in_homes.iter().all(|sites| !sites.is_empty()),
-        "the reader finds no branch in one of the homes, so it is blind there and zero would read as green: {in_homes:?}"
-    );
+    let in_homes = home_branches(ENGINE_INTERFACE_HOMES, &enums);
     let in_engines = parse_where(&sources, |f| dirs.iter().any(|d| f.starts_with(d)));
-    let partial: Vec<String> = in_engines
+    let in_engines = in_engines
         .iter()
-        .flat_map(|(f, ast)| read_engine_sites(f, ast, &enums))
-        .chain(in_homes.into_iter().flatten())
-        .filter(|s| s.contains(": compare ") || s.contains(": wildcard "))
-        .collect();
-    assert_eq!(partial, Vec::<String>::new(), "{REMEDY_PARTIAL}");
+        .flat_map(|(f, ast)| read_engine_sites(f, ast, &enums));
+    assert_eq!(
+        partial(in_engines.chain(in_homes)),
+        Vec::<String>::new(),
+        "{REMEDY_PARTIAL}"
+    );
     assert_eq!(
         engine_branch_sites(&shared, &enums),
         Vec::<String>::new(),
         "{REMEDY_ENGINE}"
     );
+}
+
+/// Code outside the homes, a warehouse's own crate included, branches on no warehouse and names no warehouse enum by another name; the homes answer by whole matches.
+#[test]
+fn no_code_outside_the_homes_branches_on_a_warehouse() {
+    let sources = product_sources();
+    let enums = enums_of(&sources, WAREHOUSE_ENUMS);
+    let in_homes = home_branches(WAREHOUSE_INTERFACE_HOMES, &enums);
+    assert_eq!(partial(in_homes), Vec::<String>::new(), "{REMEDY_PARTIAL}");
+    let files = parse_all(&sources);
+    let outside: Vec<String> = files
+        .iter()
+        .filter(|(f, _)| !WAREHOUSE_INTERFACE_HOMES.contains(&f.as_str()))
+        .flat_map(|(f, ast)| read_engine_sites(f, ast, &enums))
+        .collect();
+    assert_eq!(outside, Vec::<String>::new(), "{REMEDY_WAREHOUSE}");
+    let evasions: Vec<String> = files
+        .iter()
+        .flat_map(|(f, ast)| read_evasions(f, ast, &enums))
+        .collect();
+    assert_eq!(evasions, Vec::<String>::new(), "{REMEDY_EVASION}");
+}
+
+/// The enums a warehouse's column types are spelled with, read from the definition of `TARGET_TYPE`, so a new warehouse is covered with no edit here: itself by the variants that hold a type, and each type held.
+fn warehouse_types(sources: &[(String, String)]) -> Vec<EngineEnum> {
+    let home = parse_where(sources, |f| f == TARGET_TYPE.1);
+    let defined = home.iter().flat_map(|(_, ast)| &ast.items).find_map(|i| {
+        if let Item::Enum(e) = i
+            && e.ident == TARGET_TYPE.0
+        {
+            return Some(e);
+        }
+        None
+    });
+    let holding: Vec<(String, String)> = defined
+        .expect("the target type is an enum of its home")
+        .variants
+        .iter()
+        .filter_map(|v| Some((v.ident.to_string(), type_name(&v.fields.iter().next()?.ty))))
+        .collect();
+    assert!(holding.len() > 1, "no warehouse type was read: {holding:?}");
+    let listed: Vec<(&str, &str)> = holding
+        .iter()
+        .map(|(_, t)| (t.as_str(), TARGET_TYPE.1))
+        .collect();
+    let mut enums = enums_of(sources, &listed);
+    enums.push(EngineEnum {
+        name: TARGET_TYPE.0.to_string(),
+        variants: holding.into_iter().map(|(v, _)| v).collect(),
+    });
+    enums
+}
+
+/// Only the type resolver and a warehouse's own crate branch on the column types of a warehouse, and the resolver asks which warehouse by whole matches; a type spelled in a text is a source's as often and is not read.
+#[test]
+fn no_shared_code_branches_on_the_column_types_of_a_warehouse() {
+    let sources = product_sources();
+    let in_home = home_branches(&[TARGET_TYPE.1], &enums_of(&sources, &[TARGET_TYPE]));
+    assert_eq!(partial(in_home), Vec::<String>::new(), "{REMEDY_PARTIAL}");
+    let enums = warehouse_types(&sources);
+    let own = |f: &str| f == TARGET_TYPE.1 || f.starts_with(WAREHOUSE_CRATES);
+    let sites: Vec<String> = parse_where(&sources, |f| !own(f))
+        .iter()
+        .flat_map(|(f, ast)| {
+            let branches = read_engine_sites(f, ast, &enums);
+            let typed = branches.into_iter().filter(|s| !s.contains(": text "));
+            typed.chain(read_evasions(f, ast, &enums))
+        })
+        .collect();
+    assert_eq!(sites, Vec::<String>::new(), "{REMEDY_WAREHOUSE}");
 }
 
 #[test]

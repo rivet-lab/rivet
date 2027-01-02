@@ -1,7 +1,9 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
+use crate::answer::Answer;
 use crate::error::codes;
 use crate::scalar::{to_i64, whole_i64};
+use crate::source::mongo::broken_text::{Reader, readable};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::{Arc, Weak};
@@ -21,13 +23,14 @@ use crate::config::{MongoConfig, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
 use crate::secret::Secret;
 use crate::source::batch_controller::{AdaptiveBatchController, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, HoldsNull, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, KeySampler, Source};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 use crate::unreachable::cause_by_wire;
 
+mod broken_text;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod doctor;
@@ -41,6 +44,8 @@ pub(crate) use document_text::DocumentText;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
 mod stored;
+mod stream_cursor;
+use stream_cursor::{HeldStream, PoolTraffic};
 
 /// Map rivet's [`TlsConfig`] onto the mongodb driver's `Tls`, mirroring the SQL engines' posture.
 fn tls_to_mongo(cfg: &TlsConfig) -> mongodb::options::Tls {
@@ -63,6 +68,8 @@ struct SharedClient {
     /// Database resolved from the connection URL path (`mongodb://…/<db>`).
     db: String,
     heartbeat: KeptHeartbeat,
+    /// What its connection pool does; `None` behind a load balancer.
+    traffic: Option<Arc<PoolTraffic>>,
 }
 
 /// The server a [`SharedClient`] talks to: its URL and TLS policy.
@@ -107,7 +114,7 @@ impl SharedClient {
         )?;
         let heartbeat = KeptHeartbeat::default();
         let kept = Arc::clone(&heartbeat);
-        let (client, db) = rt.block_on(async {
+        let (client, db, traffic) = rt.block_on(async {
             let mut opts = ClientOptions::parse(url).await.mongo()?;
             default_server_selection_timeout(&mut opts);
             default_pool_ceiling(&mut opts);
@@ -115,6 +122,7 @@ impl SharedClient {
                 opts.tls = Some(tls_to_mongo(cfg));
             }
             opts.sdam_event_handler = Some(keep_heartbeat(kept));
+            let traffic = PoolTraffic::watched(&mut opts);
             let db = opts.default_database.clone().ok_or_else(|| {
                 crate::error::coded(
                     crate::error::codes::CONFIG_SOURCE_URL_INVALID,
@@ -122,13 +130,14 @@ impl SharedClient {
                         .to_string(),
                 )
             })?;
-            Ok::<_, anyhow::Error>((Client::with_options(opts).mongo()?, db))
+            Ok::<_, anyhow::Error>((Client::with_options(opts).mongo()?, db, traffic))
         })?;
         Ok(Self {
             rt,
             client,
             db,
             heartbeat,
+            traffic,
         })
     }
 
@@ -184,6 +193,13 @@ impl MongoSession {
     }
     pub fn db(&self) -> &str {
         &self.shared.db
+    }
+    /// `driver`, a change stream of this session, as one that is over at the server once dropped.
+    fn held<T: serde::de::DeserializeOwned>(
+        &self,
+        driver: mongodb::change_stream::ChangeStream<T>,
+    ) -> HeldStream<T> {
+        HeldStream::new(driver, self.shared.traffic.clone())
     }
     /// Drive a future to completion on the client's runtime.
     pub fn block_on<T>(&self, fut: impl std::future::Future<Output = T>) -> T {
@@ -607,7 +623,7 @@ impl MongoSource {
             .session
             .client()
             .database(self.session.db())
-            .collection::<Document>(collection);
+            .collection::<RawDocumentBuf>(collection);
         self.session.block_on(async move {
             let mut cursor = coll
                 .aggregate([
@@ -618,9 +634,11 @@ impl MongoSource {
                 ])
                 .optional(server_limit(limit_s), |read, t| read.max_time(t))
                 .await
-                .within(limit_s)?;
+                .within(limit_s)?
+                .with_type::<RawDocumentBuf>();
             let mut ids = Vec::new();
-            while let Some(d) = cursor.try_next().await.within(limit_s)? {
+            while let Some(raw) = cursor.try_next().await.within(limit_s)? {
+                let d = broken_text::document(&raw, Reader::Collection(collection))?;
                 ids.extend(d.get("_id").cloned());
             }
             Ok(ids)
@@ -653,7 +671,7 @@ impl KeySampler for MongoSource {
             .session
             .client()
             .database(self.session.db())
-            .collection::<Document>(relation);
+            .collection::<RawDocumentBuf>(relation);
         let newest = coll
             .find_one(id_filter("$gt", after.as_ref(), None))
             .sort(doc! { "_id": -1 })
@@ -663,7 +681,10 @@ impl KeySampler for MongoSource {
             .session
             .block_on(async { newest.await })
             .within(limit_s)?;
+        let reading = Reader::Collection(relation);
+        let newest = newest.map(|raw| broken_text::document(&raw, reading));
         newest
+            .transpose()?
             .and_then(|d| d.get("_id").map(encode_id_cursor))
             .transpose()
     }
@@ -978,8 +999,8 @@ impl Catalog for MongoSource {
         column_grants::readable_columns_for_batch(&self.session, table.as_written()).map(Some)
     }
 
-    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
-        Ok(None)
+    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Answer<(), HoldsNull>> {
+        Ok(nullability(None))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -1216,9 +1237,14 @@ impl Source for MongoSource {
             };
             let mut max_id: Option<Bson> = None;
             while let Some(raw) = cursor.try_next().await.within(limit_s)? {
-                let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
-                let id = id.map(document_text::bson_of).transpose()?;
-                let json = text.render(&raw)?;
+                let read = || {
+                    let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
+                    Ok((
+                        id.map(document_text::bson_of).transpose()?,
+                        text.render(&raw)?,
+                    ))
+                };
+                let (id, json) = readable(&raw, Reader::Collection(coll_name), read())?;
                 let id_text = id_to_string(id.as_ref());
                 if page_limit.is_some() {
                     max_id = id;
@@ -1331,6 +1357,20 @@ fn harm_from_server_status(status: &Document) -> Vec<(String, i64)> {
 }
 
 impl MongoSession {
+    /// Whether this login may run `serverStatus`, the command the harm metrics are read from; `None` when the server gave another answer.
+    pub(crate) fn may_read_server_status(&self) -> Option<bool> {
+        let db = self.client().database(self.db());
+        let asked = self.block_on(async { db.run_command(doc! { "serverStatus": 1 }).await });
+        match asked {
+            Ok(_) => Some(true),
+            Err(e) => not_allowed(&e).then_some(seeded!(
+                "mongo-doctor-silent-without-server-status",
+                true,
+                false
+            )),
+        }
+    }
+
     /// The connections the server can still take, from `serverStatus`; `None` when the account may not ask.
     pub(crate) fn available_connections(&self) -> Option<u32> {
         self.block_on(async {

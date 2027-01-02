@@ -1,4 +1,4 @@
-//! The ISO 8601 duration text of a (months, days, microseconds) interval, shared by the PostgreSQL and Oracle readers.
+//! The ISO 8601 duration text of an interval of months, days and a part of a day, shared by the PostgreSQL and Oracle readers.
 
 /// Serialise a PostgreSQL INTERVAL to an ISO 8601 duration string; the all-maximum and all-minimum fields are the server's `infinity` and `-infinity`.
 pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> String {
@@ -15,7 +15,20 @@ pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> Stri
     IsoDuration {
         months,
         days,
-        microseconds,
+        nanoseconds: i128::from(microseconds) * 1_000,
+    }
+    .to_string()
+}
+
+/// Serialise an interval of `days` and `nanoseconds` to an ISO 8601 duration string; a fraction finer than a microsecond is written in nine digits.
+pub fn day_interval_to_iso8601(days: i32, nanoseconds: i64) -> String {
+    if nanoseconds % 1_000 == 0 {
+        return pg_interval_to_iso8601(0, days, nanoseconds / 1_000);
+    }
+    IsoDuration {
+        months: 0,
+        days,
+        nanoseconds: nanoseconds.into(),
     }
     .to_string()
 }
@@ -24,7 +37,7 @@ pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> Stri
 struct IsoDuration {
     months: i32,
     days: i32,
-    microseconds: i64,
+    nanoseconds: i128,
 }
 
 impl std::fmt::Display for IsoDuration {
@@ -39,17 +52,17 @@ impl std::fmt::Display for IsoDuration {
                 write!(f, "{n}{unit}")?;
             }
         }
-        if self.microseconds == 0 {
+        if self.nanoseconds == 0 {
             return Ok(());
         }
-        let sign = if self.microseconds.is_negative() {
+        let sign = if self.nanoseconds.is_negative() {
             "-"
         } else {
             ""
         };
-        let abs = self.microseconds.unsigned_abs();
-        let (h, mi) = (abs / 3_600_000_000, abs % 3_600_000_000 / 60_000_000);
-        let (sec, us) = (abs % 60_000_000 / 1_000_000, abs % 1_000_000);
+        let abs = self.nanoseconds.unsigned_abs();
+        let (seconds, ns) = (abs / 1_000_000_000, abs % 1_000_000_000);
+        let (h, mi, sec) = (seconds / 3_600, seconds % 3_600 / 60, seconds % 60);
         f.write_str("T")?;
         if h != 0 {
             write!(f, "{sign}{h}H")?;
@@ -57,8 +70,10 @@ impl std::fmt::Display for IsoDuration {
         if mi != 0 {
             write!(f, "{sign}{mi}M")?;
         }
-        if us != 0 {
-            write!(f, "{sign}{sec}.{us:06}S")?;
+        if ns % 1_000 != 0 {
+            write!(f, "{sign}{sec}.{ns:09}S")?;
+        } else if ns != 0 {
+            write!(f, "{sign}{sec}.{:06}S", ns / 1_000)?;
         } else if sec != 0 {
             write!(f, "{sign}{sec}S")?;
         }
@@ -77,7 +92,7 @@ fn endless_interval(months: i32, days: i32, microseconds: i64) -> Option<&'stati
 
 #[cfg(test)]
 mod interval_render_tests {
-    use crate::source::interval_iso::pg_interval_to_iso8601;
+    use crate::source::interval_iso::{day_interval_to_iso8601, pg_interval_to_iso8601};
 
     /// Only the all-maximum and the all-minimum fields are infinite; one field short of them is a duration.
     #[test]
@@ -93,6 +108,25 @@ mod interval_render_tests {
             assert!(said.starts_with('P'), "{said}");
         }
         assert!(pg_interval_to_iso8601(i32::MIN, i32::MIN, 0).starts_with('P'));
+    }
+
+    /// Nine digits only where six would drop one, so a microsecond value keeps the text it always had.
+    #[test]
+    fn a_fraction_finer_than_a_microsecond_is_written_in_nine_digits() {
+        for (days, nanoseconds, iso) in [
+            (0, 1, "PT0.000000001S"),
+            (0, -1, "PT-0.000000001S"),
+            (1, 7_384_000_000_005, "P1DT2H3M4.000000005S"),
+            (-1, -7_384_000_000_005, "P-1DT-2H-3M-4.000000005S"),
+            (0, 86_399_999_999_999, "PT23H59M59.999999999S"),
+            (0, 1_000, "PT0.000001S"),
+            (3, 0, "P3D"),
+            (0, 0, "PT0S"),
+        ] {
+            assert_eq!(day_interval_to_iso8601(days, nanoseconds), iso);
+        }
+        let widest = pg_interval_to_iso8601(0, 0, i64::MAX);
+        assert_eq!(widest, "PT2562047788H54.775807S");
     }
 
     /// `pg_interval_to_iso8601` is a pure renderer with seven arithmetic steps and, until now, no direct test.
