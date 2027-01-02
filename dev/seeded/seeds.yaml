@@ -9427,6 +9427,7 @@ seeds:
       mssql:
         cells:
           - a_connection_cut_mid_read_is_retried_mssql
+          - a_connection_lost_at_any_request_is_told_as_lost
       mongo:
         cells:
           - mongo_export_recovers_after_mid_stream_connection_cut_with_retries
