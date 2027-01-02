@@ -1,5 +1,5 @@
 use crate::config::Spelling;
-use crate::config::destination::continues_at;
+use crate::config::destination::{continues_at, in_any_store};
 use crate::error::Result;
 use crate::state::StateStore;
 use crate::state::row::StateParam;
@@ -344,7 +344,8 @@ impl CdcPositions<'_> {
             row_of,
         )?;
         rows.retain(|row| {
-            continues_at(&row.stream.destination, &stream.destination, &stream.export)
+            let now = in_any_store(&stream.destination);
+            continues_at(&row.stream.destination, now, &stream.export)
         });
         Ok(rows)
     }

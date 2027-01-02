@@ -815,7 +815,7 @@
           "default": null
         },
         "checkpoint": {
-          "description": "The file releases before 0.36 kept the stream's log position in. The\nposition is kept in the state DB now, with or without this key: when the\nfile is there, the first run reads the position from it and renames it to\n`<file>.moved-to-state`. Omit it in a new config, unless the state is in\nPostgreSQL, the destination is a local folder or stdout and the source is\nnot PostgreSQL: such a run is refused without it. While it is set, the path\nnames the stream in the state DB (with a PostgreSQL state by a small file\n`<file>.stream`, which holds an id), and the files a large transaction\nspills to go beside it.",
+          "description": "The file releases before 0.36 kept the stream's log position in. The\nposition is kept in the state DB now, with or without this key: when the\nfile is there, the first run reads the position from it and renames it to\n`<file>.moved-to-state`. Omit it in a new config, unless the state is in\nPostgreSQL, the destination is a local folder, stdout or a store on localhost\nand the source is not PostgreSQL: such a run is refused without it. While it is set, the path\nnames the stream in the state DB (with a PostgreSQL state by a small file\n`<file>.stream`, which holds an id), and the files a large transaction\nspills to go beside it.",
           "type": [
             "string",
             "null"

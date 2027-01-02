@@ -92,8 +92,8 @@ pub struct CdcExportConfig {
     /// position is kept in the state DB now, with or without this key: when the
     /// file is there, the first run reads the position from it and renames it to
     /// `<file>.moved-to-state`. Omit it in a new config, unless the state is in
-    /// PostgreSQL, the destination is a local folder or stdout and the source is
-    /// not PostgreSQL: such a run is refused without it. While it is set, the path
+    /// PostgreSQL, the destination is a local folder, stdout or a store on localhost
+    /// and the source is not PostgreSQL: such a run is refused without it. While it is set, the path
     /// names the stream in the state DB (with a PostgreSQL state by a small file
     /// `<file>.stream`, which holds an id), and the files a large transaction
     /// spills to go beside it.

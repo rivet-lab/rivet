@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::config::cdc::cdc_captured_tables;
-use crate::config::destination::{Placeholder, normalized};
+use crate::config::destination::{DestinationConfig, Placeholder, normalized};
 use crate::config::unit_name::{family_of, partition_label};
 use crate::config::{ExportConfig, ExportMode};
 
@@ -14,6 +14,26 @@ pub fn named_place(written: &str, name: &str) -> String {
         .fold(written.to_string(), |place, p| {
             place.replace(p.token(), name)
         })
+}
+
+/// Where a stream delivers to `to`, told from a place of the same name in another store: the endpoint and the account it names come first, in brackets.
+pub fn stream_place(to: &DestinationConfig) -> String {
+    let store = [&to.endpoint, &to.account_name].map(|part| part.as_deref().unwrap_or_default());
+    let store = store.join(" ");
+    match seeded!(
+        "cdc-one-bucket-name-in-two-stores-is-one-place",
+        "",
+        store.trim()
+    ) {
+        "" => to.state_key(),
+        store => format!("[{store}] {}", to.state_key()),
+    }
+}
+
+/// The stream place `place` without the store it names, as release 0.35 kept it.
+pub fn in_any_store(place: &str) -> &str {
+    let named = place.strip_prefix('[').and_then(|at| at.split_once("] "));
+    named.map_or(place, |(_, within)| within)
 }
 
 /// Whether what `export` delivered to `was` lies where it delivers at `now`: the same destination as written, or one a run of `now` resolves to.

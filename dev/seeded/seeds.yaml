@@ -4356,6 +4356,26 @@ seeds:
       postgres:
         na: "the server holds the log for one slot, so hosts with one config read one stream whatever the state says"
 
+  - name: cdc-one-bucket-name-in-two-stores-is-one-place
+    class: "one config delivers to a bucket of the same name in two object stores by a variable in `endpoint`, or to two Azure accounts, with no `cdc.checkpoint`: the state takes the two for one stream, so each place lacks what the other got, exit 0"
+    history: "0.36 before its release: found by an independent check of PR 2209, 2027-01-02; 0.35.0 gave every row to each on SQL Server and refused the config on MySQL, Oracle and MongoDB"
+    scope: source
+    engines:
+      mysql:
+        switch: cdc-one-bucket-name-in-two-stores-is-one-place
+        cells: ["lib:one_bucket_name_in_two_stores_is_two_places"]
+      mssql:
+        switch: cdc-one-bucket-name-in-two-stores-is-one-place
+        cells: ["lib:one_bucket_name_in_two_stores_is_two_places"]
+      mongo:
+        switch: cdc-one-bucket-name-in-two-stores-is-one-place
+        cells: ["lib:one_bucket_name_in_two_stores_is_two_places"]
+      oracle:
+        switch: cdc-one-bucket-name-in-two-stores-is-one-place
+        cells: ["lib:one_bucket_name_in_two_stores_is_two_places"]
+      postgres:
+        na: "the server holds the log for one slot, so one config reads one stream whatever place it delivers to"
+
   - name: cdc-values-of-several-hosts-take-turns
     class: "hosts with one unedited config at one path and one state in PostgreSQL, each with a checkpoint on its own disk: the streams of the hosts are taken for one, so each run goes on from that of another host and every host loses what the others read, exit 0"
     history: "0.36 before its release: found by an independent check of PR 2209, 2027-01-02; 0.35.0 kept a file per host"

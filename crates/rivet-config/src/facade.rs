@@ -33,7 +33,7 @@ pub mod config {
     }
     pub mod destination {
         pub use crate::config::destination::Placeholder;
-        pub use crate::config::place::{continues_at, named_place};
+        pub use crate::config::place::{continues_at, in_any_store, named_place, stream_place};
     }
     pub mod dial {
         pub use crate::config::dial::{
