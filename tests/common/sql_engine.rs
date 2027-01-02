@@ -303,7 +303,9 @@ impl SqlEngine {
     pub fn standing_after(self, column: &str) -> String {
         match self {
             SqlEngine::Mysql => format!(" AFTER {column}"),
-            _ => String::new(),
+            SqlEngine::Pg | SqlEngine::Mssql => String::new(),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => String::new(),
         }
     }
 
