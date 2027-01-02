@@ -249,6 +249,8 @@ def cause_of(line: RedKey) -> CauseClass:
 
 Verdict = Enum("Verdict", {c: c for c in FAIL_CLASSES})
 Verdict.__doc__ = "The failure class a no-silent-null cell set prints, from the producer's own `FAIL_CLASSES`."
+#: The words nextest ends a failed test with.
+RUNNER_ENDS = ("FAIL", "TIMEOUT", "SIGABRT", "SIGSEGV", "SIGKILL", "SIGTERM", "LEAK-FAIL")
 
 
 class Panic(Enum):
@@ -593,10 +595,12 @@ def renewal_problems(entries: tuple[KnownRed, ...]) -> list[str]:
 
 
 def _typed(key: RedKey) -> bool:
-    """Whether a key names a typed code: a typed pin its recorded line carries, a perf counter reading, or a nightly class (its matrix prints free text)."""
+    """Whether a key names a typed code: a typed pin its recorded line carries, a perf counter reading, or a nightly class whose cause is a declared one (a `Verdict` or a runner's end), never the first word of a sentence."""
     if key.stage is Stage.PERF and code_of(key).shape is Shape.PERF:
         return True
-    return key.stage is Stage.NIGHTLY or (key.pin is not None and key.pin in code_of(key.recorded).members() and label(key.pin) == key.detail)
+    if key.stage is Stage.NIGHTLY:
+        return key.detail in (*Verdict.__members__, *RUNNER_ENDS)
+    return (key.pin is not None and key.pin in code_of(key.recorded).members() and label(key.pin) == key.detail)
 
 
 def problems(entries: tuple[KnownRed, ...] | None = None) -> list[str]:
@@ -786,6 +790,8 @@ def _keys_are_typed() -> None:
     assert said.getvalue().splitlines() == [k for e in _GATE_LINES for k in e.keys()] and "perf[mssql/incremental]: mssql_logical_reads <" in said.getvalue(), \
         f"the ledger prints its keys whole, as the stage prints them: {said.getvalue()}"
     assert nightly_red("m", "k", "c").text == nightly_key("m", "k", "c"), "a nightly key prints the nightly class"
+    worded, *typed = (_entry(nightly_red(m, "mysql", c), "2026-11-04 why", "2026-11-15") for m, c in (("refusal_names_true_cause", "printed"), ("no_silent_null", "CHECK_RUN_SPLIT"), ("test", "TIMEOUT")))
+    assert any("fragment of printed text" in p for p in problems((worded,))) and not problems(tuple(typed)), "a nightly class keyed by the first word of a sentence must fail"
     assert RedKey.parse("upgrade[way-back]: x").engine is None and RedKey.parse("upgrade[oracle/cdc-load]: x").engine is Engine.ORACLE, "a stage that prints a non-engine bracket reads an engine only when one is named"
     for line in ("perf[orcle/cdc]: x", "perf[mssqll/incremental]: x", "upgrades[oracle/cdc-load]: x", "ab-diff[]: x", "no line at all"):
         try:

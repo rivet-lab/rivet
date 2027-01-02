@@ -394,6 +394,11 @@ def mssql_nanosecond_columns(ora, table: str) -> frozenset:
     return frozenset(r[0] for r in ora.db.sql(f"SELECT * FROM mssql_scan('ms', '{inner}')").fetchall())
 
 
+def int64_columns(ora, rel: str) -> frozenset:
+    """The BIGINT columns of a relation: where BigQuery holds a nanosecond instant, a declared `timestamp_ns`."""
+    return frozenset(r[0] for r in ora.db.sql(f"DESCRIBE SELECT * FROM {rel}").fetchall() if r[1] == "BIGINT")
+
+
 def mysql_bit_columns(ora, database: str, table: str) -> frozenset:
     """The BIT(n) columns of a MySQL table attached as `my`, from its own catalog."""
     inner = (
@@ -516,8 +521,14 @@ def oracle_result(url: str, sql: str) -> tuple[list[str], list[tuple]]:
         return names, [row for batch in batches for row in batch]
 
 
+ORACLE_INTERVAL_DS = (
+    "CASE WHEN {c} IS NOT NULL THEN 'P' || EXTRACT(DAY FROM {c}) || 'DT' || EXTRACT(HOUR FROM {c}) || 'H' || EXTRACT(MINUTE FROM {c})"
+    " || 'M' || RTRIM(TO_CHAR(EXTRACT(SECOND FROM {c}), 'FM90.999999999'), '.') || 'S' END"
+)
+
+
 def oracle_table_select(url: str, table: str, renders: dict | None = None) -> str:
-    """`SELECT` of every column `SELECT *` returns of `table` (`OWNER.TABLE` allowed; an INVISIBLE column is not one), DATE/TIMESTAMP as ISO text with every fractional digit (python-oracledb would truncate TIMESTAMP(9) to microseconds and refuses BC years), a WITH TIME ZONE column rendered at UTC; `renders` maps a column name to its own `{c}` expression."""
+    """`SELECT` of every column `SELECT *` returns of `table` (`OWNER.TABLE` allowed; an INVISIBLE column is not one), DATE/TIMESTAMP as ISO text with every fractional digit (python-oracledb would truncate TIMESTAMP(9) to microseconds and refuses BC years), an INTERVAL DAY TO SECOND as ISO text of the server's own fields (its timedelta drops nanoseconds), a WITH TIME ZONE column rendered at UTC; `renders` maps a column name to its own `{c}` expression."""
     owner, name = table.split(".", 1) if "." in table else (None, table)
     where = f"owner = '{owner.upper()}' AND " if owner else "owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AND "
     cols = oracle_rows(
@@ -536,6 +547,8 @@ def oracle_table_select(url: str, table: str, renders: dict | None = None) -> st
             return f"TO_CHAR({q}, 'SYYYY-MM-DD HH24:MI:SS.FF9') AS {q}"
         if typ == "DATE":
             return f"TO_CHAR({q}, 'SYYYY-MM-DD HH24:MI:SS') AS {q}"
+        if typ.startswith("INTERVAL DAY"):
+            return f"{ORACLE_INTERVAL_DS.replace('{c}', q)} AS {q}"
         return q
 
     proj = ", ".join(one(c["COLUMN_NAME"], c["DATA_TYPE"]) for c in cols)
@@ -639,16 +652,29 @@ def mongo_id_text(v: object) -> str:
     return json_util.dumps(v, json_options=_mongo_json(json_mode=json_util.JSONMode.RELAXED), separators=(",", ":"))
 
 
-def mongo_table(ids: list, documents: list[str]):
-    """The Arrow table of a collection: `_id` as BIGINT when every one is an integer, else as `mongo_id_text`; `document` in `mongo_form`."""
+def mongo_id_type(v: object) -> str:
+    """The BSON type of one `_id` as rivet's `_id_type` column names it: MongoDB's `$type` alias, one name for every number."""
+    import uuid
+
+    from bson import Binary, Code, Decimal128, MaxKey, MinKey, ObjectId, Regex, Timestamp
+    from bson.datetime_ms import DatetimeMS
+
+    named = ((Code, "other"), (bool, "bool"), ((int, float, Decimal128), "number"), (str, "string"), (dict, "object"), ((bytes, Binary, uuid.UUID), "binData"),
+             (ObjectId, "objectId"), ((dt.datetime, DatetimeMS), "date"), (Timestamp, "timestamp"), (Regex, "regex"), (type(None), "null"), (MinKey, "minKey"), (MaxKey, "maxKey"))
+    return next((name for kind, name in named if isinstance(v, kind)), "other")
+
+
+def mongo_table(ids: list, documents: list[str], typed: bool = False):
+    """The Arrow table of a collection: `_id` as BIGINT when every one is an integer, else as `mongo_id_text`; `document` in `mongo_form`; when `typed`, `_id_type` too."""
     import pyarrow as pa
 
     number = bool(ids) and all(isinstance(v, int) and not isinstance(v, bool) for v in ids)
     shown = pa.array([int(v) for v in ids], pa.int64()) if number else pa.array([mongo_id_text(v) for v in ids], pa.string())
-    return pa.table({"_id": shown, "document": pa.array(documents, pa.string())})
+    types = {"_id_type": pa.array([mongo_id_type(v) for v in ids], pa.string())} if typed else {}
+    return pa.table({"_id": shown, **types, "document": pa.array(documents, pa.string())})
 
 
-def mongo_source(ora, url: str, database: str, collection: str, grants: bool = False, name: str = "mongo_source_rows") -> str:
+def mongo_source(ora, url: str, database: str, collection: str, grants: bool = False, name: str = "mongo_source_rows", typed: bool = False) -> str:
     """Every document of `collection` (with `grants`, as the only view over it shows it), read by pymongo, as the relation `name` of `_id` and `document` (`mongo_table`); an absent collection is an error."""
     import pymongo
 
@@ -659,7 +685,7 @@ def mongo_source(ora, url: str, database: str, collection: str, grants: bool = F
         rows = [(d["_id"], mongo_form(d)) for d in client[database][collection].find({})]
         if not rows and collection not in client[database].list_collection_names():
             raise LookupError(f"collection {database}.{collection} does not exist")
-    ora.db.register(name, mongo_table([i for i, _ in rows], [d for _, d in rows]))
+    ora.db.register(name, mongo_table([i for i, _ in rows], [d for _, d in rows], typed))
     return name
 
 
@@ -791,8 +817,9 @@ def compare_to_bigquery(
             return _oracle_against_dest(ora, url, table, f"bq.{dataset}.{warehouse_table or table}")
     attach, prefix = source_attach(engine, url)
     with Oracle(bigquery=True, bq_dataset=dataset, **attach) as ora:
-        nanos = mssql_nanosecond_columns(ora, table) if engine == "mssql" else frozenset()
-        return _rows_against_source(ora, engine, prefix, table, f"bq.{dataset}.{warehouse_table or table}", nanos=nanos)
+        dest = f"bq.{dataset}.{warehouse_table or table}"
+        nanos = mssql_nanosecond_columns(ora, table) & int64_columns(ora, dest) if engine == "mssql" else frozenset()
+        return _rows_against_source(ora, engine, prefix, table, dest, nanos=nanos)
 
 
 def compare_rows_to_parquet(
@@ -897,6 +924,8 @@ def _self_test() -> None:
 
     assert not graded(seventh), "the exact INT64 nanoseconds of a datetime2(7) are the source instant"
     assert graded(seventh - 300), "a dropped 7th digit is a difference"
+    with_types = _SevenDigitSource(t, seventh)
+    assert int64_columns(with_types, "bq.d.m") == {"id"}, "only a BIGINT column holds a nanosecond count"
     nums = frozenset({"v"})
     for spec in NUMERIC_SPECIALS:
         assert not diff_rows([{"id": 1, "v": spec}], [{"id": 1, "v": spec}], numerics=nums)

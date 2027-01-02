@@ -1,9 +1,23 @@
-<!-- Lets the stand's `rivet` user read through the named collections (ADR-0035) and create the users a no-grant cell grades. -->
+<!-- Lets the stand's `rivet` user read through the named collections (ADR-0035) and create the users a no-grant cell grades; `rivet_wide_insert` is a load's user whose inserts may touch many partitions. -->
 <clickhouse>
+  <profiles>
+    <wide_insert>
+      <max_partitions_per_insert_block>1000</max_partitions_per_insert_block>
+    </wide_insert>
+  </profiles>
   <users>
     <rivet>
       <named_collection_control>1</named_collection_control>
       <access_management>1</access_management>
     </rivet>
+    <rivet_wide_insert>
+      <profile>wide_insert</profile>
+      <networks>
+        <ip>::/0</ip>
+      </networks>
+      <password>rivet</password>
+      <quota>default</quota>
+      <named_collection_control>1</named_collection_control>
+    </rivet_wide_insert>
   </users>
 </clickhouse>

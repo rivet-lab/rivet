@@ -221,6 +221,61 @@ fn full_export<N: Needs>(kind: SourceType) -> Option<Served> {
     }
 }
 
+/// The connection to the PostgreSQL state is cut at each step of a load, the second time the load opens its store included: none exits 0, and the table another state's loads made keeps its rows.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_that_loses_its_state_writes_nothing() {
+    let served = Served::batch_export::<PostgresState>(SourceType::Postgres, |e, rig| {
+        Pipeline::Full.stage(e, rig)
+    });
+    let Some(mut s) = served else { return };
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    s.export_a_round();
+    let held = || {
+        clickhouse_run_sql_json(&format!(
+            "SELECT * FROM {}.{} ORDER BY id",
+            s.w.database(),
+            s.landed()
+        ))
+    };
+    let before = held();
+    let db = ScratchStateDb::new("state_lost");
+    let front = TcpForward::start(([127, 0, 0, 1], 5433).into());
+    let url = front.respell(&db.url());
+    let cfg = s.export_rig().config_path();
+    let rivet = |verb: &str| {
+        let envs = [&s.w.load_envs()[..], &[("RIVET_STATE_URL", url.as_str())]].concat();
+        let args = [verb.as_ref(), "-c".as_ref(), cfg.as_os_str()];
+        rivet_command(&args, &envs).output().expect("spawn rivet")
+    };
+    let run = rivet("run");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let mut opened = std::collections::BTreeSet::new();
+    for cut in (0..1600).step_by(80) {
+        let so_far = front.accepted();
+        front.cut_requests_after(front.sent_bytes() + cut);
+        let out = rivet("load");
+        front.heal();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "cut after {cut} bytes:\n{said}");
+        assert_eq!(held(), before, "cut after {cut} bytes:\n{said}");
+        opened.insert(front.accepted() - so_far);
+    }
+    assert!(
+        opened.contains(&2),
+        "no cut met the second open: {opened:?}"
+    );
+    let refused = rivet("load");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(5), "{said}");
+    assert!(said.contains("RIVET_LOAD_TARGET_NOT_RIVETS"), "{said}");
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
