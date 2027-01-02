@@ -4,7 +4,7 @@ use crate::config::dial::silence::{KEEPALIVE, Server};
 use socket2::SockRef;
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, SocketAddr};
-use std::os::fd::{BorrowedFd, RawFd};
+use std::os::fd::{AsRawFd as _, BorrowedFd, RawFd};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -12,52 +12,36 @@ use std::time::{Duration, Instant};
 /// How often the sockets are looked at.
 const LOOK: Duration = Duration::from_millis(100);
 
-/// What the system tells of a TCP connection.
+/// The option that tells the counters of a TCP connection, and where in the answer, in words of 8 bytes, stand the bytes received.
 #[cfg(target_os = "linux")]
-type Told = libc::tcp_info;
+const COUNTERS: Option<(libc::c_int, usize)> = Some((
+    libc::TCP_INFO,
+    std::mem::offset_of!(libc::tcp_info, tcpi_bytes_received) / 8,
+));
+/// As on Linux; the place is that of `tcpi_rxbytes` in Apple's `netinet/tcp.h`, which `libc` lays out wrong: it gives each one-bit flag a word.
 #[cfg(target_os = "macos")]
-type Told = libc::tcp_connection_info;
+const COUNTERS: Option<(libc::c_int, usize)> = Some((libc::TCP_CONNECTION_INFO, 11));
+/// A system whose counters rivet does not know.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const COUNTERS: Option<(libc::c_int, usize)> = None;
 
-/// The bytes `socket` has received since it was opened; a system that does not count them tells 0.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// The bytes `socket` has received since it was opened; 0 where the system does not tell.
 #[expect(
     unsafe_code,
     reason = "no safe call asks the system for its counters of a connection"
 )]
 fn received(socket: &SockRef<'_>) -> u64 {
-    use std::os::fd::AsRawFd as _;
-    #[cfg(target_os = "linux")]
-    let asked = libc::TCP_INFO;
-    #[cfg(target_os = "macos")]
-    let asked = libc::TCP_CONNECTION_INFO;
-    let mut told = MaybeUninit::<Told>::zeroed();
-    let mut size = libc::socklen_t::try_from(size_of::<Told>()).unwrap_or(0);
-    // SAFETY: the call writes at most `size` bytes into `told`, whose size that is.
-    let failed = unsafe {
-        let to = told.as_mut_ptr().cast();
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::IPPROTO_TCP,
-            asked,
-            to,
-            &raw mut size,
-        )
-    };
-    if failed != 0 {
+    let Some((counters, place)) = COUNTERS else {
         return 0;
+    };
+    let mut told = [0_u64; 32];
+    let mut size = libc::socklen_t::try_from(size_of_val(&told)).unwrap_or(0);
+    // SAFETY: the call writes at most `size` bytes into `told`, whose size that is, and any bytes are a number.
+    unsafe {
+        let (fd, to) = (socket.as_raw_fd(), told.as_mut_ptr().cast());
+        libc::getsockopt(fd, libc::IPPROTO_TCP, counters, to, &raw mut size);
     }
-    // SAFETY: zeroed above, and every field is a plain number, for which zeros and what the system wrote are values.
-    let told = unsafe { told.assume_init() };
-    #[cfg(target_os = "linux")]
-    return told.tcpi_bytes_received;
-    #[cfg(target_os = "macos")]
-    return told.tcpi_rxbytes;
-}
-
-/// Nothing is asked of a system whose counters rivet does not know.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn received(_socket: &SockRef<'_>) -> u64 {
-    0
+    told.get(place).copied().unwrap_or(0)
 }
 
 /// A driver's TCP connection, known by its descriptor and both its ends; the driver may close it at any time.
