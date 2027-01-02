@@ -82,6 +82,7 @@ pub mod without_oracle {
     };
     use crate::source::init::InitEngine;
     use crate::source::oracle_feature_missing;
+    use crate::source::server_stats::ServerStats;
     use crate::types::{EngineTypes, UnreadTypes};
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
@@ -132,6 +133,10 @@ pub mod without_oracle {
             _tls: Option<&TlsConfig>,
             _mongo: Option<&MongoConfig>,
         ) -> Result<Box<dyn Source>> {
+            Err(oracle_feature_missing())
+        }
+
+        fn server_stats(&self, _source: SourceLink<'_>) -> Result<Box<dyn ServerStats>> {
             Err(oracle_feature_missing())
         }
 

@@ -65,6 +65,15 @@ impl EngineInterface for PostgresEngine {
         )?))
     }
 
+    fn server_stats(
+        &self,
+        source: SourceLink<'_>,
+    ) -> Result<Box<dyn crate::source::server_stats::ServerStats>> {
+        Ok(Box::new(
+            crate::source::postgres::server_stats::PgStats::open(source)?,
+        ))
+    }
+
     fn columns_from_grants_boundary(&self) -> &'static str {
         column_grants::BOUNDARY
     }

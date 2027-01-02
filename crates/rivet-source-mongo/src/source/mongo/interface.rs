@@ -51,6 +51,15 @@ impl EngineInterface for MongoEngine {
         Ok(Box::new(mongo::MongoSource::connect(url, tls, mongo)?))
     }
 
+    fn server_stats(
+        &self,
+        source: SourceLink<'_>,
+    ) -> Result<Box<dyn crate::source::server_stats::ServerStats>> {
+        Ok(Box::new(
+            crate::source::mongo::server_stats::MongoStats::open(source)?,
+        ))
+    }
+
     fn columns_from_grants_boundary(&self) -> &'static str {
         column_grants::BOUNDARY
     }

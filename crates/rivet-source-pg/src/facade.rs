@@ -19,10 +19,7 @@ pub mod source {
             pub use crate::source::postgres::cdc::types::Domains;
         }
         pub mod server_stats {
-            pub use crate::source::postgres::server_stats::{
-                active_sessions, checkpoint_pressure, pgbouncer_pools, pgbouncer_stats,
-                relation_locks, table_stats, top_queries_by_io,
-            };
+            pub use crate::source::postgres::server_stats::{pgbouncer_pools, pgbouncer_stats};
         }
         pub mod pgoutput {
             pub use crate::source::postgres::wire_types::read_any_bytes;

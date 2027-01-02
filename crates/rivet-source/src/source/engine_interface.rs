@@ -14,6 +14,7 @@ use crate::source::cdc::{
 };
 use crate::source::init::InitEngine;
 use crate::source::preflight::{ExportProbe, ProbedSource};
+use crate::source::server_stats::ServerStats;
 #[cfg(any(test, feature = "testkit"))]
 use crate::types::UnreadTypes;
 use crate::types::{EngineTypes, TypeMapping};
@@ -135,6 +136,9 @@ pub trait EngineInterface: Sync {
         tls: Option<&TlsConfig>,
         mongo: Option<&MongoConfig>,
     ) -> Result<Box<dyn Source>>;
+
+    /// A session that answers what an operator asks the server at `source`; it only reads.
+    fn server_stats(&self, source: SourceLink<'_>) -> Result<Box<dyn ServerStats>>;
 
     /// What `columns_from: grants` guarantees on this engine, said at `rivet check` and at the start of a change-stream run.
     fn columns_from_grants_boundary(&self) -> &'static str;
@@ -450,6 +454,10 @@ impl EngineInterface for ReadsNothing {
 
     fn init(&self) -> InitEngine {
         crate::source::init::oracle_without_driver()
+    }
+
+    fn server_stats(&self, _source: SourceLink<'_>) -> Result<Box<dyn ServerStats>> {
+        Err(test_anyhow!("the test engine reads nothing"))
     }
 
     fn connect(
