@@ -116,6 +116,9 @@ else:  # executed as a plain script: `python3 dev/pytools/dev_scripts.py …`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import shell  # type: ignore[no-redef]
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import SomeEngines  # noqa: E402
+
 ROOT = shell.ROOT
 Fail = shell.Fail
 
@@ -828,20 +831,20 @@ def _curl_sf(url: str, *, timeout: float = 5.0) -> bool:
         return False
 
 
-def _mysql_container_listed() -> bool:
-    """`docker compose ps mysql 2>/dev/null | grep -q mysql`.
+def _container_listed(service: str) -> bool:
+    """`docker compose ps <service> 2>/dev/null | grep -q <service>`.
 
     Parsed row-wise so the `NAME IMAGE … SERVICE …` header can never satisfy the
     match. Still a NAME test, not a health test — see the module docstring for
     why that is kept.
     """
-    p = shell.compose("ps", "mysql", cwd=ROOT)
+    p = shell.compose("ps", service, cwd=ROOT)
     if not p.ok:
         return False
     rows = p.stdout.splitlines()
     if rows and rows[0].lstrip().startswith("NAME"):
         rows = rows[1:]
-    return any("mysql" in row for row in rows if row.strip())
+    return any(service in row for row in rows if row.strip())
 
 
 def uat_smoke(argv: Sequence[str] = ()) -> int:
@@ -885,7 +888,7 @@ def uat_smoke(argv: Sequence[str] = ()) -> int:
             text = text.splitlines()[0] if text.splitlines() else ""
         L.verdict(re.search(pattern, text, flags) is not None, label)
 
-    mysql_up = _mysql_container_listed()
+    mysql_up = _container_listed("mysql")
     if not mysql_up:
         # The bash skipped silently on `docker compose ps` failing for ANY reason,
         # including docker being absent. Named, since a skip is not a pass.
@@ -1075,6 +1078,25 @@ def _build_release() -> None:
     )
 
 
+class LiveEngine(SomeEngines):
+    """An engine `live` takes by name: the other word for it and the host port of its service."""
+
+    also: tuple[str, ...] = ()
+    port: int
+
+
+class LivePg(LiveEngine):
+    """PostgreSQL."""
+
+    engine, also, port = "postgres", ("pg",), 5432
+
+
+class LiveMy(LiveEngine):
+    """MySQL."""
+
+    engine, port = "mysql", 3306
+
+
 def live(argv: Sequence[str] = ()) -> int:
     """One-command live integration test runner (`cargo test --release -- --ignored`).
 
@@ -1089,23 +1111,15 @@ def live(argv: Sequence[str] = ()) -> int:
     selector = argv[0] if argv else ""
     extra = list(argv[1:])
 
-    if selector in ("pg", "postgres"):
+    named = next((e for e in LiveEngine.every().values() if selector in (e.engine, *e.also)), None)
+    if named:
         if extra:
             raise Fail(f"live {selector} takes no further arguments\n{_LIVE_USAGE}", code=2)
-        _require_service("postgres", "127.0.0.1", 5432)
+        _require_service(named.engine, "127.0.0.1", named.port)
         _build_release()
-        _say("▶ running postgres live tests...")
+        _say(f"▶ running {named.engine} live tests...")
         p = _run_filtered(
-            ["cargo", "test", "--release", "--", "--ignored", "postgres"], _LIVE_FILTER
-        )
-    elif selector == "mysql":
-        if extra:
-            raise Fail(f"live mysql takes no further arguments\n{_LIVE_USAGE}", code=2)
-        _require_service("mysql", "127.0.0.1", 3306)
-        _build_release()
-        _say("▶ running mysql live tests...")
-        p = _run_filtered(
-            ["cargo", "test", "--release", "--", "--ignored", "mysql"], _LIVE_FILTER
+            ["cargo", "test", "--release", "--", "--ignored", named.engine], _LIVE_FILTER
         )
     elif selector == "filter":
         # `pattern="${2:?usage: test_live.sh filter <pattern>}"`

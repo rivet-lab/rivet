@@ -119,6 +119,9 @@ else:  # executed as a plain script: `python3 dev/pytools/parallel_keyset.py`
     import shell  # type: ignore[no-redef]
     from duckcli import ARGV as DUCKDB  # type: ignore[no-redef]
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engines import Engine  # noqa: E402
+
 ROOT = shell.ROOT
 
 
@@ -157,7 +160,10 @@ exports:
       path: {out}/
 """
 # SQL Server stands use a self-signed cert — accept it (the URL scheme is sqlserver://).
-TLS_BLOCK = "\n  tls:\n    accept_invalid_certs: true"
+def _tls_block(engine: str) -> str:
+    """The `tls:` lines of a source config, empty for an engine read without any."""
+    lines = "".join(f"\n    {key}: {str(on).lower()}" for key, on in (Engine.of(engine).tls or {}).items())
+    return lines and "\n  tls:" + lines
 
 
 # ── dev/parallel_keyset/golden/verify.sh ───────────────────────────────────────
@@ -235,7 +241,7 @@ def verify(
             GOLDEN_CFG.format(
                 engine=engine,
                 url=url,
-                tls=TLS_BLOCK if engine == "mssql" else "",
+                tls=_tls_block(engine),
                 table=table,
                 out=out,
             ),

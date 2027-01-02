@@ -13,9 +13,14 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engines import Engine
+from dev.pytools.per_engine import PerEngine
 
 try:
     from .core import Ledger, SkipCause, rivet
@@ -43,6 +48,52 @@ CASES = [
 ]
 
 
+class Refused(PerEngine):
+    """What one engine's config needs for the handshake to be what fails."""
+
+    stream = ""
+
+    def url(self, url: str) -> str:
+        """The stand's URL."""
+        return url
+
+
+class PostgresRefused(Refused):
+    """Nothing."""
+
+    engine = "postgres"
+
+
+class MysqlRefused(Refused):
+    """A replica id of its own."""
+
+    engine = "mysql"
+    stream = f", server_id: {7000 + os.getpid() % 1000}"
+
+
+class MssqlRefused(Refused):
+    """The seeded capture instance."""
+
+    engine = "mssql"
+    stream = ", capture_instance: dbo_users"
+
+
+class OracleRefused(Refused):
+    """Nothing."""
+
+    engine = "oracle"
+
+
+class MongoRefused(Refused):
+    """The refused handshake surfaces as a server-selection timeout, retried 3x: 3 s, not the driver's 30 s."""
+
+    engine = "mongo"
+
+    def url(self, url: str) -> str:
+        """One server, a short timeout."""
+        return urlsplit(url)._replace(path="/rivet", query="directConnection=true&serverSelectionTimeoutMS=3000").geturl()
+
+
 def _drop_slot(url: str, slot: str) -> None:
     """Remove the PostgreSQL slot the refused run must never have created."""
     _psql(url, sql=f"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name='{slot}';")
@@ -51,17 +102,12 @@ def _drop_slot(url: str, slot: str) -> None:
 def _config(src: str, url: str, name: str, out: Path, cdc: bool) -> str:
     """One export under `tls: {mode: verify-full}` — the only non-default line is the enforced mode."""
     engine = registry.engine_of(src)
-    if engine == "mongo":
-        # The refused handshake surfaces as a server-selection timeout, retried 3x: 3 s, not the driver's 30 s.
-        url = urlsplit(url)._replace(path="/rivet", query="directConnection=true&serverSelectionTimeoutMS=3000").geturl()
+    refused = Refused.of(engine)
+    url = refused.url(url)
     mode = "    mode: full\n"
     if cdc:
-        block = f"slot: {name}" if engine == "postgres" else f'checkpoint: "{out.parent}/{name}.ckpt"'
-        if engine == "mysql":
-            block += f", server_id: {7000 + os.getpid() % 1000}"
-        if engine == "mssql":
-            block += ", capture_instance: dbo_users"
-        mode = f"    mode: cdc\n    cdc: {{ {block}, until_current: true }}\n"
+        anchor = f"slot: {name}" if Engine.of(engine).holds_slot else f'checkpoint: "{out.parent}/{name}.ckpt"'
+        mode = f"    mode: cdc\n    cdc: {{ {anchor}{refused.stream}, until_current: true }}\n"
     return (
         f"source:\n  type: {engine}\n  url: \"{url}\"\n  tls: {{ mode: verify-full }}\n"
         f"exports:\n  - name: {name}\n    table: {registry.qualified(engine, 'users')}\n{mode}"
@@ -102,5 +148,5 @@ def verify_tls_downgrade_refused(led: Ledger) -> None:
                 _passed(led, "infra", src, scen, "-",
                         f"tls-downgrade[{label}]: refused in {dt:.0f}s (exit {p.returncode}, 0 parts): {tail[0][:160]}")
         finally:
-            if src.startswith("postgres"):
+            if Engine.of(registry.engine_of(src)).holds_slot:
                 _drop_slot(url, name)
