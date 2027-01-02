@@ -426,6 +426,7 @@ impl TargetLoader for FakeLoader {
         let of_named = |held: &&crate::load::HeldType| names.contains(&held.table);
         Ok(self.held.types.iter().filter(of_named).cloned().collect())
     }
+
     fn column_names(&self, table: &str) -> Result<Vec<String>> {
         let held = self.columns.get(table).into_iter().flatten();
         Ok(held.map(|c| c.name.clone()).collect())
@@ -1217,6 +1218,7 @@ fn a_rename_that_loses_rows_is_reported() {
         fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
             self.0.held_types(names)
         }
+
         fn column_names(&self, t: &str) -> Result<Vec<String>> {
             self.0.column_names(t)
         }

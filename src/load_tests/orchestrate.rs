@@ -1901,7 +1901,7 @@ mod load_ledger_tests {
                     plan.specs[0].column_name = "doc".into();
                     plan.specs[0].target_type = ty.clone().into();
                     stage_incremental_run(&dir, "r-1", "2026-08-22T00:00:00Z", None);
-                    let mut fake = crate::load_tests::fake_loader(1);
+                    let mut fake = crate::load_tests::fake_loader(1).that_folds_column_names();
                     fake.held.types = vec![load::HeldType {
                         table: at.into(),
                         column: "DOC".into(),
