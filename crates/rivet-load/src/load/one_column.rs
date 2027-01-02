@@ -1,11 +1,11 @@
 //! The stop for a source table with two columns the warehouse takes for one.
 
 use crate::error::Result;
+use crate::load::TargetLoader;
 use crate::load::missing_tables::whole_table_again;
 use crate::load::plan::LoadPlan;
-use crate::load::{TargetLoader, before_write};
+use crate::load::run_specs::RunSpecs;
 use crate::manifest::RunManifest;
-use crate::state::StateStore;
 
 /// The first two of `names` that `loader` takes for one column.
 fn one_name(loader: &dyn TargetLoader, names: &[String]) -> Option<(String, String)> {
@@ -19,7 +19,7 @@ fn one_name(loader: &dyn TargetLoader, names: &[String]) -> Option<(String, Stri
 /// Refuse to load `plan` when it, or one of its `runs`, has two columns the warehouse does not tell apart: one of them would be lost, or read as NULL.
 pub(crate) fn refuse_columns_of_one_name(
     plan: &LoadPlan,
-    state: &StateStore,
+    specs: &RunSpecs<'_>,
     loader: &dyn TargetLoader,
     runs: &[(String, RunManifest)],
 ) -> Result<()> {
@@ -32,11 +32,8 @@ pub(crate) fn refuse_columns_of_one_name(
         if pair.is_some() {
             break;
         }
-        let specs = state.load_specs();
-        let unit = plan.unit.as_deref();
-        let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, &run.run_id))?;
-        let columns = spec.map(|s| s.columns).unwrap_or_default();
-        let names: Vec<String> = columns.into_iter().map(|c| c.name).collect();
+        let columns = specs.of(&run.run_id)?.map_or(&[][..], |s| &s.columns);
+        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
         pair = one_name(loader, &names);
     }
     let Some((a, b)) = pair else {

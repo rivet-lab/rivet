@@ -4648,6 +4648,30 @@ mod load_ledger_tests {
         }
     }
 
+    /// A load asks the state each question once, apart from who still writes under its prefix, which it asks around each listing.
+    #[test]
+    fn a_load_asks_the_state_each_question_once() {
+        for staged in STAGED {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (plan, _) = staged.plan(&dir, &state, "asked_once");
+            for id in ["L1", "L2"] {
+                let sent = StateStore::sent_by(|| {
+                    staged.load(&dir, &state, &plan, id, fake_one());
+                });
+                let recorded = sent.iter().rposition(|sql| sql == "COMMIT").unwrap();
+                let mut asked: Vec<&String> = sent[..recorded]
+                    .iter()
+                    .filter(|sql| sql.starts_with("SELECT") && !sql.contains("FROM run_status"))
+                    .collect();
+                asked.sort();
+                let times = asked.len();
+                asked.dedup();
+                assert_eq!(times, asked.len(), "{staged:?} {id}: {sent:#?}");
+            }
+        }
+    }
+
     /// The staged runs reach each of two servers with one table name, and a third that holds such a table keeps it.
     #[test]
     fn a_second_server_gets_every_staged_run_and_a_third_keeps_its_own_table() {
@@ -6837,6 +6861,7 @@ mod live_only_decisions {
             specs: Vec::new(),
             cleanable: Vec::new(),
             ownership: load::Ownership::Own,
+            first_load: false,
             renames: Default::default(),
         };
 

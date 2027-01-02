@@ -1,0 +1,1 @@
+- **`rivet load` asks the state database each question once.** What the runs of a load recorded of their columns, the runs already loaded and whether rivet owns the table are read once for all checks, so a load sends the state no more requests than in 0.35.0. Nothing to do.

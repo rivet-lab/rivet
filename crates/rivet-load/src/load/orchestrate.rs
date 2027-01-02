@@ -15,12 +15,13 @@ use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partitio
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::renamed::{self, Renames};
 use crate::load::result::{TableDone, Work};
+use crate::load::run_specs::RunSpecs;
 use crate::load::staging::{
     StagedCleanup, bucket_writers, maybe_gc_orphans, writers_at_record, writers_before_fetch,
 };
 use crate::load::type_change::refuse_retyped_columns;
 use crate::state::LoadStatus;
-use crate::state::{LoadRecord, StateRef, StateStore, TargetTable};
+use crate::state::{LeftBehind, LoadRecord, LoadedRuns, StateRef, StateStore, TargetTable};
 use anyhow::{Context as _, OrCode as _};
 use rivet_core::facade::sql::UNHELD_KEY;
 
@@ -639,39 +640,44 @@ pub fn take_table_lease<'a>(
     target: &TargetTable,
     filed: &str,
 ) -> Result<TableLease<'a>> {
-    let mut lease = take_leases_of(state, &target.table, &[&target.server])?;
+    let (mut lease, left) = take_leases_of(state, target, &[])?;
     if filed != target.table && seeded!("snowflake-ledger-tells-case-apart", false, true) {
         let key = TargetTable::new(target.server.as_str(), filed).lease_key();
         lease.0.push(take_lease(state, &key, &target.table)?);
     }
-    crate::error::best_effort(
-        "closing the loads of this table that a stopped process left open",
-        state.loads().close_dead(target),
-    );
+    if left.writing || left.unnamed_server {
+        crate::error::best_effort(
+            "closing the loads of this table that a stopped process left open",
+            state.loads().close_dead(target),
+        );
+    }
     Ok(lease)
 }
 
-/// The lease of the table `fqtn` on each of `servers`, and the one of its loads that name no server while there are any.
+/// The lease of `target`'s table on its server and on those `beside` it, and the one of its loads that name no server while there are any; with what earlier loads left behind.
 pub(crate) fn take_leases_of<'a>(
     state: &'a StateStore,
-    fqtn: &str,
-    servers: &[&str],
-) -> Result<TableLease<'a>> {
+    target: &TargetTable,
+    beside: &[&str],
+) -> Result<(TableLease<'a>, LeftBehind)> {
+    let fqtn = target.table.as_str();
+    let servers = [&[target.server.as_str()], beside].concat();
     let mut held = Vec::new();
-    for server in servers {
+    for server in &servers {
         let key = TargetTable::new(*server, fqtn).lease_key();
         held.push(take_lease(state, &key, fqtn)?);
     }
+    let left = state.loads().left_behind(target)?;
     if !servers.contains(&"")
         && seeded!(
             "unnamed-loads-taken-by-two-servers",
             false,
-            state.loads().has_unnamed_server(fqtn)?
+            left.unnamed_server
         )
     {
         held.push(take_lease(state, fqtn, fqtn)?);
     }
-    Ok(TableLease(held))
+    Ok((TableLease(held), left))
 }
 
 /// The lease `key` of the table `fqtn`, or the refusal that another process holds it.
@@ -774,6 +780,8 @@ pub struct LoadInputs {
     pub cleanable: Vec<(String, crate::manifest::RunManifest)>,
     /// Whether the target table, if it exists, is one rivet loaded (per the ledger).
     pub ownership: load::Ownership,
+    /// Whether the ledger answered that no run is loaded into the target yet.
+    pub first_load: bool,
     /// The renames the runs state.
     pub renames: Renames,
 }
@@ -863,11 +871,15 @@ fn superseded_runs(
 fn refuse_another_source(
     state: &StateStore,
     target: &TargetTable,
-    new: &[(String, crate::manifest::RunManifest)],
+    (new, loaded): (
+        &[(String, crate::manifest::RunManifest)],
+        Option<LoadedRuns>,
+    ),
 ) -> Result<()> {
     if let Some((_, m)) = new.first() {
         let mine = crate::manifest::identity_source(m);
-        let prior = state.loads().loaded_source_idents(target).map_err(|e| {
+        let known = loaded.map_or_else(|| state.loads().loaded_runs(target), Ok);
+        let prior = known.map_err(|e| {
             e.context(format!(
                 "load: the ledger could not say which source last loaded `{}`, so this \
                  load cannot rule out replacing another source's rows — nothing was written; fix \
@@ -875,7 +887,7 @@ fn refuse_another_source(
                 target.table
             ))
         })?;
-        if let Some(other) = conflicting_source_ident(&mine, &prior) {
+        if let Some(other) = conflicting_source_ident(&mine, &prior.sources) {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_SOURCES_SHARED,
                 "{}",
@@ -886,14 +898,14 @@ fn refuse_another_source(
     Ok(())
 }
 
-/// The extraction runs `target` already holds, by the ledger.
+/// The extraction runs `target` already holds, by the ledger; `None` (warned) when it cannot be read and the mode overwrites.
 pub(crate) fn already_loaded(
     state: &StateStore,
     plan: &load::plan::LoadPlan,
     target: &TargetTable,
-) -> Result<std::collections::HashSet<String>> {
-    Ok(match state.loads().loaded_source_run_ids(target) {
-        Ok(set) => set,
+) -> Result<Option<LoadedRuns>> {
+    Ok(match state.loads().loaded_runs(target) {
+        Ok(loaded) => Some(loaded),
         Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
             return Err(crate::error::coded_over(
                 crate::error::codes::LOAD_LEDGER_UNREADABLE,
@@ -914,7 +926,7 @@ pub(crate) fn already_loaded(
                  consults the set",
                 target.table
             );
-            std::collections::HashSet::new()
+            None
         }
     })
 }
@@ -988,7 +1000,11 @@ pub fn prepare_load(
         active_at_fetch,
         marker_active,
     } = staged_runs(store, plan, state)?;
-    let loaded = already_loaded(state, plan, target)?;
+    let known = already_loaded(state, plan, target)?;
+    let loaded = known
+        .as_ref()
+        .map(|k| k.run_ids.clone())
+        .unwrap_or_default();
     if let Some(note) = empty_prefix_note(&plan.table, &plan.gcs_prefix, keyed.is_empty(), &loaded)
     {
         eprintln!("{note}");
@@ -1028,6 +1044,7 @@ pub fn prepare_load(
                 runs: new,
                 cleanable: Vec::new(),
                 ownership: ownership_of(state, target, "load"),
+                first_load: false,
                 renames: Renames::default(),
             }),
             None
@@ -1036,7 +1053,8 @@ pub fn prepare_load(
     late_runs_stop(&plan.table, &new, plan.pinned_run.as_ref())?;
     let renames = Renames::of(plan, &new)?;
     let specs = filled_specs(plan, &new, &renames)?;
-    refuse_another_source(state, target, &new)?;
+    let first_load = known.as_ref().is_some_and(|k| k.run_ids.is_empty());
+    refuse_another_source(state, target, (&new, known))?;
     let manifests: Vec<_> = new.iter().map(|(_, m)| m.clone()).collect();
     print_column_notes(plan, &renames, &manifests);
     let integrity = load::reconcile::reconcile(&manifests, allow_source_drift)?;
@@ -1074,6 +1092,7 @@ pub fn prepare_load(
         runs: new,
         cleanable,
         ownership,
+        first_load,
         renames,
     }))
 }
@@ -1322,11 +1341,14 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         }
         if let Some(i) = &inputs {
             let warehouse = (&*job.loader, target);
-            refuse_columns_of_one_name(job.plan, job.state, &*job.loader, &i.runs)?;
-            refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_wider_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            let specs = RunSpecs::new(job.plan, job.state, (&i.runs, i.first_load));
+            refuse_columns_of_one_name(job.plan, &specs, &*job.loader, &i.runs)?;
+            refuse_changed_key(job.plan, &specs, warehouse, (&i.runs, &i.renames))?;
+            refuse_wider_key(job.plan, &specs, warehouse, (&i.runs, &i.renames))?;
+            refuse_retyped_columns(job.plan, &specs, warehouse, (&i.runs, &i.renames))?;
+            if !i.first_load {
+                refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            }
         }
         Ok(inputs)
     })

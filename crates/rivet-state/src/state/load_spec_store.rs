@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use super::row::StateParam;
 use crate::error::codes;
 use anyhow::{Context, OrCode as _};
 use serde::{Deserialize, Serialize};
@@ -161,6 +164,33 @@ fn columns_of_json(export_name: &str, json: &str) -> Result<Vec<LoadSpecColumn>>
         .with_context(|| format!("export '{export_name}': unreadable loaded columns"))
 }
 
+/// The most runs one statement asks the specs of.
+const RUNS_ASKED_TOGETHER: usize = 500;
+
+/// The spec the `run` of one unit recorded, from its stored columns, key and time.
+fn spec_of_run(
+    (export_name, unit, run): (&str, Option<&str>, &str),
+    (columns_json, primary_key_json, captured_at): (&str, Option<String>, String),
+) -> Result<LoadSpec> {
+    let unreadable =
+        |what: &str| format!("export '{export_name}' run '{run}': unreadable load spec {what}");
+    Ok(LoadSpec {
+        export_name: export_name.to_string(),
+        unit: unit.map(str::to_string),
+        columns: serde_json::from_str(columns_json)
+            .or_code(&codes::STATE_RECORD_UNREADABLE)
+            .with_context(|| unreadable("columns"))?,
+        primary_key: primary_key_json
+            .map(|p| serde_json::from_str(&p))
+            .transpose()
+            .or_code(&codes::STATE_RECORD_UNREADABLE)
+            .with_context(|| unreadable("primary key"))?,
+        run_id: Some(run.to_string()),
+        origin: "run".to_string(),
+        captured_at,
+    })
+}
+
 impl LoadSpecs<'_> {
     /// Upsert the columns and primary key a successful run captured for one unit.
     pub fn record_load_spec(
@@ -280,37 +310,42 @@ impl LoadSpecs<'_> {
         unit: Option<&str>,
         run_id: &str,
     ) -> Result<Option<LoadSpec>> {
-        let row = self.store.db.query_opt(
-            "SELECT v.columns_json, v.primary_key_json, r.captured_at
-             FROM export_load_spec_run r JOIN load_spec_version v ON v.spec_id = r.spec_id
-             WHERE r.export_name = ?1 AND r.unit = ?2 AND r.run_id = ?3",
-            &[export_name.into(), unit.unwrap_or("").into(), run_id.into()],
-            |r| (r.text(0), r.opt_text(1), r.text(2)),
-        )?;
-        let Some((columns_json, primary_key_json, captured_at)) = row else {
-            return Ok(None);
-        };
-        Ok(Some(LoadSpec {
-            export_name: export_name.to_string(),
-            unit: unit.map(str::to_string),
-            columns: serde_json::from_str(&columns_json)
-                .or_code(&codes::STATE_RECORD_UNREADABLE)
-                .with_context(|| {
-                    format!("export '{export_name}' run '{run_id}': unreadable load spec columns")
-                })?,
-            primary_key: primary_key_json
-                .map(|p| serde_json::from_str(&p))
-                .transpose()
-                .or_code(&codes::STATE_RECORD_UNREADABLE)
-                .with_context(|| {
-                    format!(
-                        "export '{export_name}' run '{run_id}': unreadable load spec primary key"
-                    )
-                })?,
-            run_id: Some(run_id.to_string()),
-            origin: "run".to_string(),
-            captured_at,
-        }))
+        Ok(self
+            .load_specs_of_runs(export_name, unit, &[run_id])?
+            .remove(run_id))
+    }
+
+    /// What each of `run_ids` recorded for one unit, by run; a run that recorded nothing is absent.
+    pub fn load_specs_of_runs(
+        &self,
+        export_name: &str,
+        unit: Option<&str>,
+        run_ids: &[&str],
+    ) -> Result<HashMap<String, LoadSpec>> {
+        let mut specs = HashMap::new();
+        for some in run_ids.chunks(RUNS_ASKED_TOGETHER) {
+            let places: Vec<String> = (3..).take(some.len()).map(|n| format!("?{n}")).collect();
+            let mut params = vec![export_name.into(), unit.unwrap_or("").into()];
+            params.extend(some.iter().map(|id| StateParam::from(*id)));
+            let rows = self.store.db.query(
+                &format!(
+                    "SELECT r.run_id, v.columns_json, v.primary_key_json, r.captured_at
+                     FROM export_load_spec_run r JOIN load_spec_version v ON v.spec_id = r.spec_id
+                     WHERE r.export_name = ?1 AND r.unit = ?2 AND r.run_id IN ({})",
+                    places.join(", ")
+                ),
+                &params,
+                |r| (r.text(0), r.text(1), r.opt_text(2), r.text(3)),
+            )?;
+            for (run, columns_json, primary_key_json, captured_at) in rows {
+                let spec = spec_of_run(
+                    (export_name, unit, &run),
+                    (&columns_json, primary_key_json, captured_at),
+                )?;
+                specs.insert(run, spec);
+            }
+        }
+        Ok(specs)
     }
 
     /// What the run last loaded into `target` recorded, of the runs of this unit that recorded a key.
@@ -320,8 +355,9 @@ impl LoadSpecs<'_> {
         unit: Option<&str>,
         target: &TargetTable,
     ) -> Result<Option<LoadSpec>> {
-        let run = self.store.db.query_opt(
-            "SELECT r.run_id FROM loaded_source_run l
+        let last = self.store.db.query_opt(
+            "SELECT r.run_id, v.columns_json, v.primary_key_json, r.captured_at
+             FROM loaded_source_run l
              JOIN export_load_spec_run r ON r.run_id = l.source_run_id
              JOIN load_spec_version v ON v.spec_id = r.spec_id
              WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
@@ -333,12 +369,15 @@ impl LoadSpecs<'_> {
                 export_name.into(),
                 unit.unwrap_or("").into(),
             ],
-            |r| r.text(0),
+            |r| (r.text(0), r.text(1), r.opt_text(2), r.text(3)),
         )?;
-        match run {
-            Some(run) => self.load_spec_of_run(export_name, unit, &run),
-            None => Ok(None),
-        }
+        last.map(|(run, columns_json, primary_key_json, captured_at)| {
+            spec_of_run(
+                (export_name, unit, &run),
+                (&columns_json, primary_key_json, captured_at),
+            )
+        })
+        .transpose()
     }
 
     /// The key the run last loaded into `target` was read by, of the runs of this unit that recorded their columns.

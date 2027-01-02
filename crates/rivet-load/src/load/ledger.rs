@@ -21,12 +21,14 @@ fn recorded_spelling(
     written: &TargetTable,
 ) -> crate::error::Result<Option<TargetTable>> {
     let loads = state.loads();
-    if seeded!("snowflake-ledger-tells-case-apart", true, false)
+    let filed = |table: &str| loader.warehouse().table_identity(table);
+    let folds_case = filed(&written.table.to_lowercase()) == filed(&written.table.to_uppercase());
+    if !(folds_case || seeded!("load-asks-the-state-twice", true, false))
+        || seeded!("snowflake-ledger-tells-case-apart", true, false)
         || loads.has_landed_load(written)?
     {
         return Ok(None);
     }
-    let filed = |table: &str| loader.warehouse().table_identity(table);
     for known in loads.targets()? {
         if filed(&known.table) != filed(&written.table) {
             continue;
@@ -51,10 +53,15 @@ fn written_target(loader: &dyn load::TargetLoader, table: &str) -> TargetTable {
 
 /// Whose the ledger says `target` is: loaded by rivet, loaded on another server, or only begun; `Unreadable` (warned) when the probe fails.
 pub fn ownership_of(state: &StateStore, target: &TargetTable, op: &str) -> load::Ownership {
-    match state.loads().has_landed_load(target).and_then(|landed| {
-        let unfinished = state.loads().has_unfinished_load(target)?;
-        Ok((landed, unfinished, state.loads().other_servers(target)?))
-    }) {
+    let loads = state.loads();
+    let probed = loads.has_landed_load(target).and_then(|landed| {
+        if landed {
+            return Ok((true, false, Vec::new()));
+        }
+        let unfinished = loads.has_unfinished_load(target)?;
+        Ok((false, unfinished, loads.other_servers(target)?))
+    });
+    match probed {
         Ok((true, _, _)) => load::Ownership::Own,
         Ok((false, true, _)) => seeded!(
             "unfinished-first-load-reads-as-foreign",

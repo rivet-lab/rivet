@@ -348,7 +348,9 @@ fn sweep(
 ) -> Result<load::merge::Swept> {
     let before = chrono::Utc::now() - KEPT_FOR;
     let runs = staged_runs(store, plan, state)?.keyed;
-    let recorded = already_loaded(state, plan, target)?;
+    let recorded = already_loaded(state, plan, target)?
+        .unwrap_or_default()
+        .run_ids;
     let (loaded, pending) = by_load(runs, &recorded, plan.mode);
     let long_ago = |m: &crate::manifest::RunManifest| {
         chrono::DateTime::parse_from_rfc3339(&m.finished_at).is_ok_and(|at| at <= before)

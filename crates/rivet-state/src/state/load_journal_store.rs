@@ -1,6 +1,6 @@
 use crate::scalar::to_i64;
 use anyhow::OrCode as _;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::error::Result;
 
@@ -76,6 +76,23 @@ pub struct DeliveredRun {
     pub export_leg: bool,
     /// Whether the load that consumed it, or the run itself, carried a row.
     pub carried_rows: bool,
+}
+
+/// The extraction runs a table already holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadedRuns {
+    pub run_ids: HashSet<String>,
+    /// The sources the runs came from, each once, in order.
+    pub sources: Vec<String>,
+}
+
+/// What earlier loads of a table left for the one that holds its lease.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftBehind {
+    /// Loads of the table that name no server.
+    pub unnamed_server: bool,
+    /// A load that began and never said how it ended.
+    pub writing: bool,
 }
 
 /// The status of one `load_run` row — the one vocabulary the writers and the ownership rule share.
@@ -222,15 +239,24 @@ impl Loads<'_> {
         self.store.db.transaction(|| self.set_server(to, from))
     }
 
-    /// Whether loads of `table` are on record with no server named.
-    pub fn has_unnamed_server(&self, table: &str) -> Result<bool> {
-        self.any(
-            "SELECT COUNT(*) FROM (SELECT 1 AS x FROM load_run \
-             WHERE target_table = ?1 AND target_server = '' \
-             UNION ALL SELECT 1 AS x FROM loaded_source_run \
-             WHERE target_table = ?1 AND target_server = '') unnamed",
-            &[table.into()],
-        )
+    /// Whether loads of `target`'s table are on record with no server named, and whether one into `target` is left as `writing`, in one answer.
+    pub fn left_behind(&self, target: &TargetTable) -> Result<LeftBehind> {
+        let found = self.store.db.query_opt(
+            &format!(
+                "SELECT COUNT(CASE WHEN target_server = '' THEN 1 END), \
+                        COUNT(CASE WHEN target_server IN (?2, '') AND status = '{}' THEN 1 END) \
+                 FROM (SELECT target_server, status FROM load_run WHERE target_table = ?1 \
+                       UNION ALL SELECT target_server, '' FROM loaded_source_run \
+                       WHERE target_table = ?1 AND target_server = '') of_table",
+                LoadStatus::Writing.as_str(),
+            ),
+            &target.params(),
+            |r| LeftBehind {
+                unnamed_server: r.i64(0) > 0,
+                writing: r.i64(1) > 0,
+            },
+        )?;
+        Ok(found.unwrap_or_default())
     }
 
     /// The servers a load of `target`'s table landed on, other than its own, in order.
@@ -257,21 +283,6 @@ impl Loads<'_> {
     fn any(&self, sql: &str, params: &[StateParam]) -> Result<bool> {
         let found = self.store.db.query_opt(sql, params, |r| r.i64(0))?;
         Ok(found.unwrap_or(0) > 0)
-    }
-
-    /// The sources whose runs are loaded into `target`.
-    pub fn loaded_source_idents(&self, target: &TargetTable) -> Result<Vec<String>> {
-        let mut out = self.store.db.query(
-            &format!(
-                "SELECT DISTINCT source_ident FROM loaded_source_run \
-                 WHERE {OF_TARGET} AND source_ident IS NOT NULL AND source_ident <> ''"
-            ),
-            &target.params(),
-            |r| r.text(0),
-        )?;
-        out.sort();
-        out.dedup();
-        Ok(out)
     }
 
     /// Whether a load into `target` ever succeeded with a run read or a row written, the only record that makes the table rivet's own.
@@ -357,18 +368,33 @@ impl Loads<'_> {
             })
     }
 
+    /// The extraction runs already loaded into `target`, and the sources they came from.
+    pub fn loaded_runs(&self, target: &TargetTable) -> Result<LoadedRuns> {
+        let rows = self.store.db.query(
+            &format!(
+                "SELECT source_run_id, COALESCE(source_ident, '') FROM loaded_source_run \
+                 WHERE {OF_TARGET}"
+            ),
+            &target.params(),
+            |r| (r.text(0), r.text(1)),
+        )?;
+        let mut run_ids = HashSet::new();
+        let mut sources = BTreeSet::new();
+        for (run, source) in rows {
+            run_ids.insert(run);
+            if !source.is_empty() {
+                sources.insert(source);
+            }
+        }
+        Ok(LoadedRuns {
+            run_ids,
+            sources: sources.into_iter().collect(),
+        })
+    }
+
     /// The extraction runs already loaded into `target`.
     pub fn loaded_source_run_ids(&self, target: &TargetTable) -> Result<HashSet<String>> {
-        Ok(self
-            .store
-            .db
-            .query(
-                &format!("SELECT source_run_id FROM loaded_source_run WHERE {OF_TARGET}"),
-                &target.params(),
-                |r| r.text(0),
-            )?
-            .into_iter()
-            .collect())
+        Ok(self.loaded_runs(target)?.run_ids)
     }
 
     /// Whether a load recorded the extraction run `run_id` as loaded, into any table.
@@ -657,7 +683,7 @@ mod tests {
         }
     }
 
-    /// The source-ownership guard reads `loaded_source_idents`.
+    /// The source-ownership guard reads `loaded_runs`.
     #[test]
     fn a_load_records_the_source_identity_the_ownership_guard_reads_back() {
         let s = StateStore::open_in_memory().unwrap();
@@ -666,9 +692,7 @@ mod tests {
         s.loads().store_load(&r).unwrap();
 
         assert_eq!(
-            s.loads()
-                .loaded_source_idents(&"p.d.orders".into())
-                .unwrap(),
+            s.loads().loaded_runs(&"p.d.orders".into()).unwrap().sources,
             vec!["postgres:public.orders".to_string()],
             "the guard cannot refuse a second source if the first one's identity was never stored"
         );
@@ -676,11 +700,7 @@ mod tests {
         let mut r2 = rec("L2", "p.d.orders", &["r2"], 50, "success");
         r2.source_ident = "mysql:rivet.orders".into();
         s.loads().store_load(&r2).unwrap();
-        let mut got = s
-            .loads()
-            .loaded_source_idents(&"p.d.orders".into())
-            .unwrap();
-        got.sort();
+        let got = s.loads().loaded_runs(&"p.d.orders".into()).unwrap().sources;
         assert_eq!(
             got,
             vec![
@@ -695,8 +715,9 @@ mod tests {
         s.loads().store_load(&r3).unwrap();
         assert!(
             s.loads()
-                .loaded_source_idents(&"p.d.other".into())
+                .loaded_runs(&"p.d.other".into())
                 .unwrap()
+                .sources
                 .is_empty(),
             "an unidentified load must not manufacture a phantom owner"
         );
@@ -906,7 +927,7 @@ mod tests {
         let owned = |server: &str| s.loads().has_landed_load(&at(server)).unwrap();
 
         load("old", "", &["r1"], "success");
-        assert!(s.loads().has_unnamed_server(&table).unwrap());
+        assert!(s.loads().left_behind(&at("a")).unwrap().unnamed_server);
         assert!(
             owned("a") && owned("b"),
             "a row that names no server is anyone's"
@@ -922,7 +943,7 @@ mod tests {
         );
 
         load("first", "a", &["r1", "r2"], "success");
-        assert!(!s.loads().has_unnamed_server(&table).unwrap());
+        assert!(!s.loads().left_behind(&at("a")).unwrap().unnamed_server);
         assert_eq!((runs("a"), runs("b")), (vec![id("r1"), id("r2")], vec![]));
         assert_eq!((owned("a"), owned("b")), (true, false));
         assert!(s.loads().has_unfinished_load(&at("b")).unwrap());
@@ -937,7 +958,7 @@ mod tests {
             (vec![id("r1"), id("r2")], vec![id("r1")])
         );
         assert_eq!(
-            s.loads().loaded_source_idents(&at("b")).unwrap(),
+            s.loads().loaded_runs(&at("b")).unwrap().sources,
             ["postgres:second"]
         );
 

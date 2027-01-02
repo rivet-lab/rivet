@@ -55,7 +55,9 @@ pub use keyset_range::KeysetRanges;
 #[allow(unused_imports)]
 pub use keyset_range::{KeysetRangePart, KeysetRangeRow};
 pub use load_journal_store::Loads;
-pub use load_journal_store::{DeliveredRun, LoadRecord, LoadStatus, TargetTable};
+pub use load_journal_store::{
+    DeliveredRun, LeftBehind, LoadRecord, LoadStatus, LoadedRuns, TargetTable,
+};
 pub use load_lease::Leases;
 pub use load_spec_store::LoadSpecs;
 #[allow(unused_imports)]

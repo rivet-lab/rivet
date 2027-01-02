@@ -15551,6 +15551,17 @@ seeds:
       postgres-state:
         cells: ["lib:a_key_of_no_source_goes_to_the_only_source_that_runs"]
 
+  - name: load-asks-the-state-twice
+    class: "each check of a load reads the state on its own, so one question is asked once per check, and a load sends the state more requests than the release before"
+    history: "2027-01-02 - main 26b4781 against 0.35.0 on a PostgreSQL state: 35 statements for 24 in the first load of an incremental table, 34 for 25 in the second"
+    scope: state
+    switch: load-asks-the-state-twice
+    engines:
+      sqlite-state:
+        cells: ["lib:a_load_asks_the_state_each_question_once"]
+      postgres-state:
+        na: "the switch is in the load, above the backend; the statements are the same on both"
+
   - name: adoption-asked-of-the-state-every-run
     class: "the adoption of a record an older release left is asked of the state on every run, also where no such record is, so every export sends more requests than the release before"
     history: "2027-01-02 - main 26b4781 against 0.35.0 on a PostgreSQL state: 57 statements for 51 in a full run of one table, 1,103 for 983 with 20"

@@ -7,9 +7,10 @@ use crate::load::key_change::keeps_older_rows;
 use crate::load::missing_tables::whole_table_again;
 use crate::load::plan::{LoadMode, LoadPlan};
 use crate::load::renamed::{Renames, oldest_first};
+use crate::load::run_specs::RunSpecs;
 use crate::load::{TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
-use crate::state::{LoadSpecColumn, StateStore, TargetTable};
+use crate::state::{LoadSpecColumn, TargetTable};
 
 /// A column the run `run` wrote as `was`, and this load takes for `now`.
 struct Retyped {
@@ -96,7 +97,7 @@ fn still_held(plan: &LoadPlan, loader: &dyn TargetLoader, column: &str) -> Resul
 /// Refuse to build one table from values of two types: of the `runs` to load that wrote a row (a run that recorded no columns, such as a baseline, is of the next one that did), and of the newest loaded one that has the column where the warehouse holds its rows, whether or not its own types would take both.
 pub(crate) fn refuse_retyped_columns(
     plan: &LoadPlan,
-    state: &StateStore,
+    read: &RunSpecs<'_>,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
@@ -106,9 +107,8 @@ pub(crate) fn refuse_retyped_columns(
     if plan.mode == LoadMode::Full || seeded!("load-over-a-changed-type", true, false) {
         return Ok(());
     }
-    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
     let columns_of = |run: &str| -> Result<Option<Vec<LoadSpecColumn>>> {
-        let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, run))?;
+        let spec = read.of(run)?.cloned();
         let manifest = runs.iter().find(|(_, m)| m.run_id == run);
         Ok(spec.map(|s| match manifest {
             Some((key, _)) => renamed(s.columns, |name| renames.name_now(key, name)),
@@ -142,7 +142,8 @@ pub(crate) fn refuse_retyped_columns(
     }
     let mut held = Vec::new();
     let mut compared = BTreeSet::new();
-    let loaded = before_write(specs.loaded_columns(&plan.export_name, unit, target))?;
+    let loaded =
+        read.of_loaded(|s| s.loaded_columns(&plan.export_name, plan.unit.as_deref(), target))?;
     for (older_loads, columns) in loaded.into_iter().enumerate() {
         let mut columns = renamed(columns, |name| renames.name_of_loaded(name));
         columns.retain(|c| compared.insert(c.name.clone()));
