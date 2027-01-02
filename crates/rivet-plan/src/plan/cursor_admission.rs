@@ -265,7 +265,8 @@ fn type_refusal(
             format!(
                 "export '{export}': {setting} '{column}' {cause}, so the cursor could never advance past it \
                  and every run would re-read the whole table; nothing was read or written. Use an integer, \
-                 decimal, text, date, timestamp or uuid `{setting}:`, or use `mode: chunked` or `mode: full`",
+                 decimal, text, date, timestamp or uuid `{setting}:`, or use `mode: full`, or `mode: chunked` \
+                 where the table has a key",
             ),
         ),
     }

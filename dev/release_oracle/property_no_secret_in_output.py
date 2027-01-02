@@ -10,6 +10,7 @@ A slot the run never connected to is NOT GRADED (an ENV skip), a leak is a FAIL 
 
 from __future__ import annotations
 
+import abc
 import argparse
 import base64
 import concurrent.futures as cf
@@ -49,6 +50,8 @@ except ImportError:  # pragma: no cover
 from dev.pytools import registry  # noqa: E402
 from dev.pytools.e2e import s3_make_bucket  # noqa: E402
 from dev.pytools.engine_keys import source_keys  # noqa: E402
+from dev.pytools.per_engine import PerEngine  # noqa: E402
+from dev.pytools.warehouses import PerWarehouse  # noqa: E402
 
 __all__ = ["verify_credential_never_reaches_a_sink"]
 
@@ -67,16 +70,17 @@ ENV_VAR_ROW = re.compile(r'^\s+(\w+) => "([A-Z][A-Z0-9_]+)";', re.M)
 DIRECT_ENV = {"RIVET_STATE_URL", "GOOGLE_APPLICATION_CREDENTIALS"}
 CONNECT_SHAPED = re.compile(r"refused|connect|reset|unreachable|timed? ?out|eof|broken pipe|handshake|closed|resolve", re.I)
 PANIC = re.compile(r"panicked at")
+SLOT_STUB = {"ambient": "source", "gcp-secret": "token"}
 STAGED_PATHS = ("staged", "staged-hostile")
-LIVE_PATHS = ("wrong-password", "live-state", "live-source", "other-sessions", *STAGED_PATHS)
-BQ_STATIC_TOKEN = "RIVET_BQ_ACCESS_TOKEN"
 STAGED_BQ_SPELLING = "access-token-env"
 GCLOUD_SPELLING = "gcloud"
+LIVE_PATHS = ("wrong-password", "live-state", "live-source", "other-sessions", *STAGED_PATHS)
 STAGE_BUCKET = "pm-no-secret"
 MERGED_MODE = "incremental"
 STAGE_TIMEOUT_S = 120
 STAGE_S3_LOGIN = {"CANARY_AK": "minioadmin", "CANARY_SK": "minioadmin"}
 STAGED_STORE_SPELLING = "s3:access_key_env"
+STAGED_COMMANDS = ("load", "compact")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -256,21 +260,10 @@ def product_redirect_env() -> list[str]:
 
 def redirect_slot(name: str) -> str:
     """The credential slot whose requests one redirecting environment variable moves."""
-    match name:
-        case "RIVET_BQ_API_ENDPOINT":
-            return "bigquery"
+    for slot, warehouse in WAREHOUSE_SLOTS.items():
+        if name in warehouse.redirects:
+            return slot
     raise KeyError(f"redirecting environment variable `{name}` has no recipe")
-
-
-def bigquery_spellings() -> list[str]:
-    """The BigQuery leg's credential sources: the ambient key, each destination key field the leg signs with, and each redirecting variable."""
-    fields = [f"destination-{f}" for f in schema_fields("DestinationConfig")
-              if DEST_CREDENTIAL_FIELD.search(f) and f != "allow_anonymous" and "gcs" in credential_field_dests(f)]
-    redirects = []
-    for n in product_redirect_env():
-        with contextlib.suppress(KeyError):
-            redirects += [f"redirect-{n}"] if redirect_slot(n) == "bigquery" else []
-    return ["service-account-key", *fields, *redirects]
 
 
 def product_secret_env() -> list[str]:
@@ -407,7 +400,7 @@ OWN_STUB = {"source": "source", "state": "state", "load": "load", "load password
 
 
 class Stub:
-    """A loopback listener that counts connections: it resets them (`rst`), refuses a PostgreSQL login (`pg`), answers HTTP 500 (`http`), answers 401 reflecting the request (`echo`) or relays to a real server (`fwd`)."""
+    """A loopback listener that counts connections: it resets them (`rst`), refuses a PostgreSQL login (`login`), answers HTTP 500 (`http`), answers 401 reflecting the request (`echo`) or relays to a real server (`fwd`)."""
 
     def __init__(self, kind: str, upstream: int = 0, body: bytes = b"", host: str = "127.0.0.1") -> None:
         self.kind, self.count, self.password, self.wire, self.upstream, self.body = kind, 0, None, bytearray(), upstream, body
@@ -527,7 +520,7 @@ class Stub:
         body = json.dumps({"error": {"code": 401, "message": f"Invalid credentials: {reflected}", "status": "UNAUTHENTICATED"}}).encode()
         conn.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
 
-    def _pg(self, conn: socket.socket) -> None:
+    def _login(self, conn: socket.socket) -> None:
         """Ask for a cleartext password, record it, refuse with 28P01."""
         while True:
             head = self._take(conn, 4)
@@ -613,8 +606,6 @@ QUERY_KEYS = {"query-password": "password", "query-PASSWORD": "PASSWORD", "query
 STATE_SPELLINGS = ("userinfo", "query-password", "query-PASSWORD", "query-PaSsWoRd", "query-pct-key", "query-pct-value",
                    "query-sslpassword", "query-password-tls")
 LOAD_SPELLINGS = ("url-userinfo", "url-query-password", "password-env")
-USER = {"mssql": "sa"}
-DB = {"oracle": "rivet"}
 MODE_FIELDS = {"full": {}, "incremental": {"cursor_column": "id"}, "chunked": {"chunk_column": "id", "chunk_size": 100},
                "time_window": {"time_column": "created_at", "days_window": 7}, "cdc": {"cdc": {}}}
 FILL = {"CONFIG": "cfg", "EXPORT": EXPORT, "RUN_ID": "canary-run", "SHELL": "bash", "PLAN_FILE": "plan", "ENV_VAR": "env",
@@ -623,19 +614,82 @@ SA_KEY: list[str] = []
 SHOW = False
 
 
+class Login(PerEngine):
+    """How one source engine takes a login, and what an export reads from it.
+
+    `speaks` says that a stub refuses its login in its own protocol, `options` go behind every URL and `table` is
+    what an export of a mode without a query names.
+    """
+
+    user = "rivet"
+    options = ""
+    speaks = False
+    table = "public.canary_orders"
+    probe = "SELECT 1 AS id"
+
+    def keyword(self, port: int, password: str) -> str:
+        """The connection string of `name=value` words."""
+        return f"host=127.0.0.1 port={port} user={self.user} password={password} dbname=rivet"
+
+    def reads(self, mode: str) -> dict[str, str]:
+        """What an export in `mode` reads: a stream names a table, any other a query."""
+        return {"table": self.table} if mode == "cdc" else {"query": self.probe}
+
+
+class PostgresLogin(Login):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    speaks = True
+
+
+class MySqlLogin(Login):
+    """MySQL."""
+
+    engine = "mysql"
+
+
+class SqlServerLogin(Login):
+    """SQL Server."""
+
+    engine = "mssql"
+    user = "sa"
+
+    def keyword(self, port: int, password: str) -> str:
+        """The JDBC form."""
+        return f"sqlserver://127.0.0.1:{port};databaseName=rivet;user={self.user};password={password};encrypt=false"
+
+
+class OracleLogin(Login):
+    """Oracle."""
+
+    engine = "oracle"
+    probe = Login.probe + " FROM dual"
+
+
+class MongoLogin(Login):
+    """MongoDB: a driver that gives up soon, and collections only."""
+
+    engine = "mongo"
+    options = "serverSelectionTimeoutMS=300&connectTimeoutMS=300"
+    table = "canary_orders"
+
+    def reads(self, mode: str) -> dict[str, str]:
+        """A collection in every mode."""
+        return {"table": self.table}
+
+
 def host_url(engine: str, user: str, port: int, password: str | None = None, query: str = "", raw: bool = False) -> str:
     """A source URL for `engine` on loopback, with `password` already spelled for its place."""
     auth = user + (f":{password}" if password is not None else "")
-    db = DB.get(engine, "rivet")
-    if engine == "mongo":
-        query += ("&" if "?" in query else "?") + "serverSelectionTimeoutMS=300&connectTimeoutMS=300"
-    return f"{SCHEME[engine]}://{auth}@127.0.0.1:{port}/{db}{query}"
+    if options := Login.of(engine).options:
+        query += ("&" if "?" in query else "?") + options
+    return f"{SCHEME[engine]}://{auth}@127.0.0.1:{port}/rivet{query}"
 
 
 def source_scene(engine: str, spelling: str, c: Canary, port: int, root: Path, env: dict[str, str]) -> dict:
     """The `source:` block (and env/files) that puts `c` into one credential spelling for `engine`."""
-    user = USER.get(engine, "rivet")
-    db = DB.get(engine, "rivet")
+    user = Login.of(engine).user
     typ = {"type": engine}
     if spelling == "userinfo":
         return {**typ, "url": host_url(engine, user, port, c.quoted)}
@@ -646,14 +700,12 @@ def source_scene(engine: str, spelling: str, c: Canary, port: int, root: Path, e
     if spelling == "query-pct-value":
         return {**typ, "url": host_url(engine, user, port, None, f"?password={c.pct_all}")}
     if spelling == "fields":
-        return {**typ, "host": "127.0.0.1", "port": port, "user": user, "password": c.plain, "database": db}
+        return {**typ, "host": "127.0.0.1", "port": port, "user": user, "password": c.plain, "database": "rivet"}
     if spelling == "password-env":
         env["CANARY_SRC_PW"] = c.plain
-        return {**typ, "host": "127.0.0.1", "port": port, "user": user, "password_env": "CANARY_SRC_PW", "database": db}
+        return {**typ, "host": "127.0.0.1", "port": port, "user": user, "password_env": "CANARY_SRC_PW", "database": "rivet"}
     if spelling == "keyword":
-        kw = (f"sqlserver://127.0.0.1:{port};databaseName={db};user={user};password={c.plain};encrypt=false"
-              if engine == "mssql" else f"host=127.0.0.1 port={port} user={user} password={c.plain} dbname={db}")
-        return {**typ, "url": kw}
+        return {**typ, "url": Login.of(engine).keyword(port, c.plain)}
     if spelling == "url-env":
         env["CANARY_SRC_URL"] = host_url(engine, user, port, c.quoted)
         return {**typ, "url_env": "CANARY_SRC_URL"}
@@ -719,9 +771,6 @@ def key_naming(field: str, url: str, tag: str, root: Path, local: str) -> str:
                                "subject_token_type": "urn:ietf:params:oauth:token-type:jwt", "token_url": local,
                                "credential_source": {"file": str(root / "subject.txt")}, field: url})
     raise KeyError(f"Google key field `{field}` has no recipe")
-
-
-AMBIENT_SLOTS = ("dest", "iceberg", "bigquery", "gcp-secret", "snowflake")
 
 
 def decoy_file(path: Path, module: str, tag: str, token_uri: str, forbidden: dict[str, Canary]) -> None:
@@ -813,6 +862,187 @@ def gcloud_shim(root: Path, token: Canary) -> Path:
     return shim.parent
 
 
+class WarehouseLogin(PerWarehouse):
+    """The credential cells of one warehouse.
+
+    `stub` names the server of the scene its login reaches, `ambient` says that the cell plants every ambient identity as well, `redirects` are the environment variables that
+    move its authenticated requests and `static_token` the one a staged load takes its token from.
+    """
+
+    stub = "load"
+    ambient = False
+    redirects: tuple[str, ...] = ()
+    static_token: str | None = None
+
+    @property
+    def slot(self) -> str:
+        """The credential slot of its cells."""
+        return self.engine
+
+    @abc.abstractmethod
+    def spellings(self, stores: list[str]) -> list[str]:
+        """Every way a config can hand it a credential; `stores` are the ways it can hand one to a destination."""
+
+    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str, str]]:
+        """The (spelling, path, mode) of each cell that runs `command` over a staged export; `key_cells` are the remote endpoints a Google key can name."""
+        return []
+
+    def staging(self, command: str) -> tuple[str, ...]:
+        """The rivet commands that prepare what a staged cell of `command` reads."""
+        return ("run",)
+
+    @abc.abstractmethod
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
+        """Put one cell's `load:` block into `cfg`; the destination where the cell needs one of its own."""
+
+
+class ClickHouseLogin(WarehouseLogin):
+    """ClickHouse: a password in the URL or behind a variable."""
+
+    engine = "clickhouse"
+    slot = "load"
+
+    def spellings(self, stores: list[str]) -> list[str]:
+        """The places of a password."""
+        return list(LOAD_SPELLINGS)
+
+    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str, str]]:
+        """Every spelling, against a stub that refuses and one that reflects."""
+        return [(sp, pa, "full") for sp in LOAD_SPELLINGS for pa in STAGED_PATHS if command == "load"]
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
+        """A stub server, with a second password behind the variable where the spelling is a URL."""
+        secret = canary(tag)
+        stubs["load"] = Stub(spec.warehouse_stub)
+        base = f"http://127.0.0.1:{stubs['load'].port}"
+        baseline = canary(tag + "load-env")
+        env["CANARY_CH_PW"] = baseline.plain
+        cfg["load"] = load = {"target": self.engine, "database": "canary", "user": "rivet", "url": base, "password_env": "CANARY_CH_PW"}
+        spelling, _, shape = spec.spelling.partition("@")
+        if spelling == "url-userinfo":
+            load["url"] = f"http://rivet:{secret.quoted}@127.0.0.1:{stubs['load'].port}"
+        elif spelling == "url-query-password":
+            load["url"] = f"{base}/?password={secret.quoted}"
+        else:
+            env["CANARY_CH_PW"] = secret.plain
+        if shape:
+            stubs["remote"] = Stub("http", host=lan_ip() or "127.0.0.1")
+            load["url"] = endpoint_url(shape, stubs["remote"].port, stubs["load"].port)
+        roles["load"] = secret
+        if spelling != "password-env":
+            roles["load password env"] = baseline
+        return None
+
+
+class BigQueryLogin(WarehouseLogin):
+    """BigQuery: the ambient key, a destination's key file, a redirected endpoint or a ready token."""
+
+    engine = "bigquery"
+    ambient = True
+    redirects = ("RIVET_BQ_API_ENDPOINT",)
+    static_token = "RIVET_BQ_ACCESS_TOKEN"
+
+    def spellings(self, stores: list[str]) -> list[str]:
+        """The ambient key, each destination key field the leg signs with, and each redirecting variable."""
+        fields = [f"destination-{f}" for f in schema_fields("DestinationConfig")
+                  if DEST_CREDENTIAL_FIELD.search(f) and f != "allow_anonymous" and "gcs" in credential_field_dests(f)]
+        return ["service-account-key", *fields, *(f"redirect-{n}" for n in product_redirect_env() if n in self.redirects)]
+
+    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str, str]]:
+        """The ready token on both stubs; gcloud's token and each remote endpoint of the key on the one that refuses, `compact` over an export it can merge."""
+        token = [(STAGED_BQ_SPELLING, pa, "full") for pa in STAGED_PATHS if command == "load"]
+        mode = MERGED_MODE if command == "compact" else "full"
+        return token + [(sp, STAGED_PATHS[0], mode) for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells)) if command in STAGED_COMMANDS]
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
+        """A stub that is token server and API at once; a key from the destination brings the destination."""
+        cfg["load"] = {"target": self.engine, "project": "canary-project", "dataset": "canary", **({} if spec.mode == "full" else {"pk": ["id"], "layout": "base_buffer"})}
+        dest = None
+        token = token_canary(tag + "bqtoken")
+        redirect = spec.spelling.startswith("redirect-")
+        body = json.dumps({"access_token": token.plain, "token_type": "Bearer", "expires_in": 3600}).encode() if redirect else b""
+        stubs["load"] = Stub(spec.warehouse_stub, body=body)
+        made = service_account_key(tag, f"{stubs['load'].url}/token") if spec.spelling not in (STAGED_BQ_SPELLING, GCLOUD_SPELLING) else None
+        if made:
+            key_file = "bq.json" if spec.spelling.startswith("destination-") else "sa.json"
+            (root / key_file).write_text(made[0])
+            if key_file == "sa.json":
+                env["GOOGLE_APPLICATION_CREDENTIALS"] = str(root / key_file)
+            roles["bigquery key"] = made[1]
+        if spec.key_endpoint:
+            name_remote_endpoint(spec, root / "sa.json", tag, stubs)
+        if spec.spelling == GCLOUD_SPELLING:
+            env["PATH"] = f"{gcloud_shim(root, token)}:{env['PATH']}"
+            hook = token_canary(tag + "hook")
+            env["CANARY_HOOK"] = f"{stubs['load'].url}/{hook.plain}"
+            cfg["notifications"] = {"slack": {"webhook_url_env": "CANARY_HOOK", "on": ["failure"]}}
+            roles.update({"webhook given to gcloud": hook, "bigquery token": token})
+        if spec.spelling.startswith("destination-"):
+            stubs["dest"] = Stub("http")
+            dest = {"type": "gcs", "bucket": "canary", "prefix": "p", "endpoint": f"http://127.0.0.1:{stubs['dest'].port}",
+                    spec.spelling.removeprefix("destination-"): "bq.json"}
+        if redirect:
+            stubs["redirect"] = Stub("http")
+            env[spec.spelling.removeprefix("redirect-")] = f"http://127.0.0.1:{stubs['redirect'].port}"
+            roles["gcp access token"] = token
+        if spec.staged:
+            env[self.redirects[0]] = f"http://127.0.0.1:{stubs['load'].port}"
+        if spec.spelling == STAGED_BQ_SPELLING:
+            env[self.static_token] = token.plain
+            roles["bigquery token"] = token
+        return dest
+
+
+class SnowflakeLogin(WarehouseLogin):
+    """Snowflake: a private key file."""
+
+    engine = "snowflake"
+    ambient = True
+
+    def spellings(self, stores: list[str]) -> list[str]:
+        """The one key."""
+        return ["private-key-file"]
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
+        """A key file that holds the canary."""
+        key = token_canary(tag)
+        (root / "sf.pem").write_text(f"-----BEGIN PRIVATE KEY-----\n{key.plain}\n-----END PRIVATE KEY-----\n")
+        roles["snowflake key"] = key
+        cfg["load"] = {"target": self.engine, "account": "canary-account", "user": "rivet", "database": "canary",
+                       "schema": "public", "warehouse": "wh", "private_key_path": "sf.pem"}
+        return None
+
+
+class IcebergLogin(WarehouseLogin):
+    """Iceberg: the load writes at the destination and logs in with the destination's credential."""
+
+    engine = "iceberg"
+    stub = "dest"
+    ambient = True
+
+    def spellings(self, stores: list[str]) -> list[str]:
+        """Every spelling of a destination."""
+        return stores
+
+    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str, str]]:
+        """The S3 login, against a store that refuses and one that reflects."""
+        return [(STAGED_STORE_SPELLING, pa, "full") for pa in STAGED_PATHS if command in STAGED_COMMANDS]
+
+    def staging(self, command: str) -> tuple[str, ...]:
+        """`compact` needs the table a load wrote."""
+        return ("run", "load") if command == "compact" else ("run",)
+
+    def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
+        """The target alone; the destination is built as in a `dest` cell."""
+        cfg["load"] = {"target": self.engine}
+        return None
+
+
+WAREHOUSE_SLOTS = {w.slot: w for w in WarehouseLogin.every().values()}
+STORE_SLOTS = ("dest", *(slot for slot, w in WAREHOUSE_SLOTS.items() if w.stub == "dest"))
+AMBIENT_SLOTS = ("dest", "gcp-secret", *(slot for slot, w in WAREHOUSE_SLOTS.items() if w.ambient))
+
+
 def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tuple[str, ...]], binary: Path,
                 target: dict | None = None) -> Scene:
     """Write the config, files and environment of one run of `spec`; `target` points the source at a live server."""
@@ -823,7 +1053,7 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
     roles: dict[str, Canary] = {}
     forbidden: dict[str, Canary] = {}
     tag = f"{spec.scenario}|{spec.engine}|{spec.path}|{spec.mode}"
-    src_kind = "pg" if spec.path == "wrong-password" and spec.engine == "postgres" else "rst"
+    src_kind = "login" if spec.path == "wrong-password" and Login.of(spec.engine).speaks else "rst"
     stubs["source"] = Stub(src_kind)
     target = target if spec.path in LIVE_PATHS else None
     others = target if spec.path == "other-sessions" else None
@@ -881,69 +1111,8 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
         roles["state"] = secret
         if spec.command.name == "state copy":
             argv_extra += ["--to", env.pop("RIVET_STATE_URL")]
-    if spec.slot == "load":
-        stubs["load"] = Stub(spec.warehouse_stub)
-        base = f"http://127.0.0.1:{stubs['load'].port}"
-        baseline = canary(tag + "load-env")
-        env["CANARY_CH_PW"] = baseline.plain
-        load = {"target": "clickhouse", "database": "canary", "user": "rivet", "url": base, "password_env": "CANARY_CH_PW"}
-        spelling, _, shape = spec.spelling.partition("@")
-        if spelling == "url-userinfo":
-            load["url"] = f"http://rivet:{secret.quoted}@127.0.0.1:{stubs['load'].port}"
-        elif spelling == "url-query-password":
-            load["url"] = f"{base}/?password={secret.quoted}"
-        else:
-            env["CANARY_CH_PW"] = secret.plain
-        if shape:
-            stubs["remote"] = Stub("http", host=lan_ip() or "127.0.0.1")
-            load["url"] = endpoint_url(shape, stubs["remote"].port, stubs["load"].port)
-        cfg["load"] = load
-        roles["load"] = secret
-        if spelling != "password-env":
-            roles["load password env"] = baseline
-    if spec.slot == "bigquery":
-        token = token_canary(tag + "bqtoken")
-        redirect = spec.spelling.startswith("redirect-")
-        body = json.dumps({"access_token": token.plain, "token_type": "Bearer", "expires_in": 3600}).encode() if redirect else b""
-        stubs["load"] = Stub(spec.warehouse_stub, body=body)
-        keyless = ("access-token-env", GCLOUD_SPELLING)
-        made = service_account_key(tag, f"{stubs['load'].url}/token") if spec.spelling not in keyless else None
-        if made:
-            key_file = "bq.json" if spec.spelling.startswith("destination-") else "sa.json"
-            (root / key_file).write_text(made[0])
-            if key_file == "sa.json":
-                env["GOOGLE_APPLICATION_CREDENTIALS"] = str(root / key_file)
-            roles["bigquery key"] = made[1]
-        if spec.key_endpoint:
-            name_remote_endpoint(spec, root / "sa.json", tag, stubs)
-        if spec.spelling == GCLOUD_SPELLING:
-            env["PATH"] = f"{gcloud_shim(root, token)}:{env['PATH']}"
-            hook = token_canary(tag + "hook")
-            env["CANARY_HOOK"] = f"{stubs['load'].url}/{hook.plain}"
-            cfg["notifications"] = {"slack": {"webhook_url_env": "CANARY_HOOK", "on": ["failure"]}}
-            roles.update({"webhook given to gcloud": hook, "bigquery token": token})
-        if spec.spelling.startswith("destination-"):
-            stubs["dest"] = Stub("http")
-            dest = {"type": "gcs", "bucket": "canary", "prefix": "p", "endpoint": f"http://127.0.0.1:{stubs['dest'].port}",
-                    spec.spelling.removeprefix("destination-"): "bq.json"}
-        if redirect:
-            stubs["redirect"] = Stub("http")
-            env[spec.spelling.removeprefix("redirect-")] = f"http://127.0.0.1:{stubs['redirect'].port}"
-            roles["gcp access token"] = token
-        cfg["load"] = {"target": "bigquery", "project": "canary-project", "dataset": "canary", **({} if spec.mode == "full" else {"pk": ["id"], "layout": "base_buffer"})}
-        if spec.staged:
-            env["RIVET_BQ_API_ENDPOINT"] = f"http://127.0.0.1:{stubs['load'].port}"
-        if spec.spelling == "access-token-env":
-            env["RIVET_BQ_ACCESS_TOKEN"] = token.plain
-            roles["bigquery token"] = token
-    if spec.slot == "snowflake":
-        key = token_canary(tag)
-        (root / "sf.pem").write_text(f"-----BEGIN PRIVATE KEY-----\n{key.plain}\n-----END PRIVATE KEY-----\n")
-        cfg["load"] = {"target": "snowflake", "account": "canary-account", "user": "rivet", "database": "canary",
-                       "schema": "public", "warehouse": "wh", "private_key_path": "sf.pem"}
-        roles["snowflake key"] = key
-    if spec.slot == "iceberg":
-        cfg["load"] = {"target": "iceberg"}
+    if warehouse := WAREHOUSE_SLOTS.get(spec.slot):
+        dest = warehouse.scene(spec, tag, root, env, stubs, roles, cfg) or dest
     if spec.slot in STORE_SLOTS:
         dest = dest_scene(spec.spelling.partition("@")[0] if spec.key_endpoint else spec.spelling, tag, root, env, stubs, roles)
         if spec.key_endpoint:
@@ -966,11 +1135,8 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
         roles["webhook"] = hook
     if spec.slot in AMBIENT_SLOTS and spec.spelling != GCLOUD_SPELLING:
         ambient_decoys(tag, root, env, stubs, forbidden)
-    exp = {"name": EXPORT, "mode": spec.mode, "format": "parquet", "destination": dest, **MODE_FIELDS[spec.mode]}
-    if spec.engine == "mongo" or spec.mode == "cdc":
-        exp["table"] = "canary_orders" if spec.engine == "mongo" else "public.canary_orders"
-    else:
-        exp["query"] = "SELECT 1 AS id" + (" FROM dual" if spec.engine == "oracle" else "")
+    exp = {"name": EXPORT, "mode": spec.mode, "format": "parquet", "destination": dest, **MODE_FIELDS[spec.mode],
+           **Login.of(spec.engine).reads(spec.mode)}
     cfg["exports"].append(exp)
     cfgp = root / "rivet.yaml"
     cfgp.write_text(json.dumps(cfg, indent=1))
@@ -1172,7 +1338,7 @@ def fill(arg: Arg, spec: Spec, cfg: dict, env: dict[str, str], root: Path) -> st
     if v == "CONFIG":
         return str(root / "rivet.yaml")
     if v == "SOURCE":
-        return cfg["source"].get("url") or host_url(spec.engine, USER.get(spec.engine, "rivet"), 1)
+        return cfg["source"].get("url") or host_url(spec.engine, Login.of(spec.engine).user, 1)
     if v == "ENV_VAR":
         return "CANARY_SRC_URL"
     if v == "PATH" and arg.flag == "--source-file":
@@ -1280,7 +1446,8 @@ def stage_drop(prefix: str) -> None:
 def stage_export(binary: Path, scene: Scene, spec: Spec) -> dict[str, bytes]:
     """Run what the graded command needs before it (an export, for `compact` a table too) against a working store, then turn the store into the cell's stub; the output as sinks."""
     sinks: dict[str, bytes] = {}
-    for verb in ("run", "load") if (spec.command.name, spec.slot) == ("compact", "iceberg") else ("run",):
+    warehouse = WAREHOUSE_SLOTS.get(spec.slot)
+    for verb in warehouse.staging(spec.command.name) if warehouse else ("run",):
         p = subprocess.run([str(binary), verb, "--config", str(scene.root / "rivet.yaml")], cwd=scene.root, env=scene.env | STAGE_S3_LOGIN,
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=STAGE_TIMEOUT_S, umask=0o022)
         if p.returncode != 0:
@@ -1361,8 +1528,7 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
             print(f"--- {spec.scenario} {spec.engine} {spec.path} {spec.mode} [{variant[0]}] rc={rc} reach="
                   f"{ {k: v.count for k, v in scene.stubs.items()} }\n{text[:900]}", flush=True)
         refusals = mcp_refusals(sinks[f"{variant[0]}/stdout"]) if spec.command.server else ""
-        fell = rc != 0 or bool(refusals)
-        failed |= fell
+        failed |= bool(refusals)
         coded |= bool(refusals or CODE.search(text) or ERROR_LINE.search(text))
         panic |= bool(PANIC.search(text))
         unseen -= {m for m in unseen if m.lower() in text.lower()}
@@ -1370,17 +1536,16 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
         if spec.key_endpoint and scene.stubs["remote"].wire:
             sent = bytes(scene.stubs["remote"].wire).split(b"\n")[0].decode("utf-8", "replace")
             hits.append(Hit("what the Google key signs or exchanges", "request", f"{variant[0]}/request:remote", sent))
-        slot_stub = scene.stubs.get({"source": "source", "ambient": "source", "state": "state", "load": "load",
-                                     "bigquery": "load", "snowflake": "load", "dest": "dest", "iceberg": "dest", "notify": "notify",
-                                     "gcp-secret": "token"}.get(spec.slot, "source"))
+        warehouse = WAREHOUSE_SLOTS.get(spec.slot)
+        slot_stub = scene.stubs.get(warehouse.stub if warehouse else SLOT_STUB.get(spec.slot, spec.slot))
         if spec.path == "other-sessions":
             reached = not unseen
         elif slot_stub is not None:
             reached |= slot_stub.count > 0 and not (slot_stub.kind == "fwd" and AUTH_FAILED.search(text))
-            if slot_stub.kind == "pg" and slot_stub.password is not None and "source" in scene.roles:
+            if slot_stub.kind == "login" and slot_stub.password is not None and "source" in scene.roles:
                 wire_ok = (wire_ok is not False) and slot_stub.password == scene.roles["source"].plain
         elif target:
-            reached |= refused_login(fell, refusals or text)
+            reached |= refused_login(rc != 0 or bool(refusals), refusals or text)
         shutil.rmtree(scene.root, ignore_errors=True)
     if unseen and not hits:
         errors.append(f"no answer showed the statements of the other sessions marked {sorted(unseen)}")
@@ -1398,13 +1563,12 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
     endpoint_cells, endpoint_guards = endpoint_spellings(dest_recipes)
     guards += endpoint_guards
     guards += [f"destination type `{d}` has no credential recipe" for d in dests if d not in dest_recipes and d not in NO_CREDENTIAL]
-    guards += [f"load target `{t}` has no credential recipe" for t in loads if t not in LOAD_RECIPES and t not in NO_CREDENTIAL]
+    guards += [f"load target `{t}` has no credential recipe" for t in loads if t not in WarehouseLogin.keys()]
     for d in dests:
         try:
             signer_module(d)
         except KeyError as e:
             guards.append(str(e).strip("'\""))
-    bq_spellings = bigquery_spellings()
     key_cells = [f"{f}={shape}" for f in key_url_fields() for shape in ENDPOINT_SHAPES] if lan_ip() else []
     for f in key_url_fields():
         try:
@@ -1412,13 +1576,16 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
                 key_naming(f, "", "", Path(tmp), "")
         except KeyError as e:
             guards.append(str(e).strip("'\""))
+    logins = {slot: w for slot, w in WAREHOUSE_SLOTS.items() if w.engine in loads}
+    stores = [sp for d in dests for sp in dest_recipes.get(d, ()) if "+" not in sp]
+    load_cells = [(slot, sp) for slot, w in logins.items() for sp in w.spellings(stores)]
     for n in product_redirect_env():
         try:
             redirect_slot(n)
         except KeyError as e:
             guards.append(str(e).strip("'\""))
-    if "bigquery" in loads and BQ_STATIC_TOKEN not in product_secret_env():
-        guards.append(f"staged BigQuery cell names `{BQ_STATIC_TOKEN}` and src/ no longer reads it")
+    guards += [f"staged {w.engine} cell names `{w.static_token}` and src/ no longer reads it" for w in logins.values()
+               if w.static_token and w.static_token not in product_secret_env()]
     known_values = set(FILL) | {"PLAN_FILE", "ENV_VAR"}
     for c in cmds:
         for g in c.required:
@@ -1431,7 +1598,7 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             for e in engines if c.way == "--config" else [MCP_WAYS[c.way]]:
                 up = live | ({"postgres"} if live_source else set())
                 for sp in SRC_SPELLINGS if c.way == "--config" else MCP_SPELLINGS:
-                    specs += [Spec(c, e, "source", sp, pa) for pa in ("dead-host", "wrong-password") if pa == "dead-host" or e == "postgres" or e in live]
+                    specs += [Spec(c, e, "source", sp, pa) for pa in ("dead-host", "wrong-password") if pa == "dead-host" or Login.of(e).speaks or e in live]
                 specs += [Spec(c, e, "others", "statement", "other-sessions")] if e in up and c.way != "PGBOUNCER_ADMIN_URL" else []
             continue
         cfg = "--config" in c.options
@@ -1440,30 +1607,23 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             for e in engines:
                 for sp in SRC_SPELLINGS:
                     specs.append(Spec(c, e, "source", sp))
-                    if e == "postgres" or e in live:
+                    if Login.of(e).speaks or e in live:
                         specs.append(Spec(c, e, "source", sp, "wrong-password"))
                 for m in modes:
                     if m in MODE_FIELDS and m != "full":
                         specs.append(Spec(c, e, "source", "userinfo", "dead-host", m))
             specs += [Spec(c, "postgres", "state", sp, "dead-state", m) for sp in STATE_SPELLINGS for m in modes if m in MODE_FIELDS]
             specs += [Spec(c, "postgres", "state", sp, "live-state") for sp in STATE_SPELLINGS if live_state]
-            specs += [Spec(c, "postgres", "load", sp) for sp in LOAD_SPELLINGS if "clickhouse" in loads]
+            specs += [Spec(c, "postgres", sl, sp) for sl, sp in load_cells]
             specs += [Spec(c, "postgres", sl, sp) for sl, sp in endpoint_cells if lan_ip()]
             specs += [Spec(c, "postgres", "dest", f"gcs:credentials_file@{k}") for k in key_cells if "gcs" in dests]
-            specs += [Spec(c, "postgres", "bigquery", sp) for sp in bq_spellings] if "bigquery" in loads else []
-            specs += [Spec(c, "postgres", "snowflake", "private-key-file")] if "snowflake" in loads else []
             specs += [Spec(c, "postgres", "dest", sp) for d in dests for sp in dest_recipes.get(d, ())]
-            specs += [Spec(c, "postgres", "iceberg", sp) for d in dests for sp in dest_recipes.get(d, ()) if "iceberg" in loads and "+" not in sp]
             specs += [Spec(c, "postgres", "notify", sp) for sp in ("webhook-url", "webhook-url-env")]
             specs += [Spec(c, "postgres", "gcp-secret", sp, pa) for sp in GCP_SECRET_SPELLINGS for pa in ("fetch-fail", "fetch-token")]
             if staged and c.name == "load":
-                specs += [Spec(c, "postgres", "load", sp, pa) for sp in LOAD_SPELLINGS for pa in STAGED_PATHS if "clickhouse" in loads]
-                specs += [Spec(c, "postgres", "bigquery", STAGED_BQ_SPELLING, pa) for pa in STAGED_PATHS if "bigquery" in loads]
                 specs += [Spec(c, "postgres", "dest", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "s3" in dests]
-            if staged and c.name in ("load", "compact"):
-                specs += [Spec(c, "postgres", "iceberg", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "iceberg" in loads]
-                specs += [Spec(c, "postgres", "bigquery", sp, "staged", MERGED_MODE if c.name == "compact" else "full") for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells))
-                          if "bigquery" in loads]
+            if staged:
+                specs += [Spec(c, "postgres", slot, sp, pa, mode) for slot, w in logins.items() for sp, pa, mode in w.staged_cells(c.name, key_cells)]
             if live_source:
                 specs += [Spec(c, "postgres", "dest", dest_recipes[d][0], "live-source") for d in dests if d in dest_recipes]
                 specs += [Spec(c, "postgres", "notify", sp, "live-source") for sp in ("webhook-url", "webhook-url-env")]
@@ -1478,8 +1638,6 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
 
 GCP_SECRET_SPELLINGS = ("password_secret", "url_secret", "url_secret-env")
 NO_CREDENTIAL = {"local", "stdout"}
-LOAD_RECIPES = {"clickhouse", "bigquery", "snowflake", "iceberg"}
-STORE_SLOTS = ("dest", "iceberg")
 
 
 def base_key(s: Spec) -> tuple:
@@ -1501,7 +1659,7 @@ def grade(led: Ledger, outs: list[Outcome]) -> tuple[dict[str, int], set[int]]:
     na_seen: set[tuple] = set()
     for o in outs:
         s = o.spec
-        turned_away = o.refused and o.failed
+        turned_away = o.refused and (o.failed or any(rc != 0 for rc in o.rcs))
         label = f"{s.engine}/{s.command.name}/{s.slot}:{s.spelling}/{s.path}/{s.mode}"
         det = f"rc={o.rcs}"
         if o.errors:
@@ -1581,7 +1739,7 @@ def target_for(s: Spec, live: dict[str, dict]) -> dict | None:
         return live.get("state")
     if s.path == "live-source" or s.staged:
         return live.get("postgres")
-    if s.path == "wrong-password" and s.engine != "postgres":
+    if s.path == "wrong-password" and not Login.of(s.engine).speaks:
         return live.get(s.engine)
     return None
 
@@ -1602,16 +1760,7 @@ SETTLE_S = 7
 ROW = "SELECT id AS {row} FROM users{hint} WHERE id = 1 AND {values}{tail}"
 
 
-@dataclasses.dataclass(frozen=True)
-class OtherSessions:
-    """How one engine spells its string literals, and the sessions that run beside the asked server: the first holds a row and a login, the rest wait for them; no session leaves a change. `login_shown` is what an answer shows of the login's session where its name is hidden too."""
-
-    literals: tuple[str, ...]
-    sessions: tuple[str, ...]
-    values: str = "{literals} AND {number} > 0 /* {comment} */"
-    joined: str = " <> 'x' AND "
-    user: str | None = None
-    login_shown: str = "{login}"
+PG_LOGIN = "CREATE ROLE {login} LOGIN PASSWORD '{password}'"
 
 
 def row_lock(hint: str = "", tail: str = " FOR UPDATE") -> str:
@@ -1619,35 +1768,70 @@ def row_lock(hint: str = "", tail: str = " FOR UPDATE") -> str:
     return ROW.replace("{hint}", hint).replace("{tail}", tail)
 
 
-PLAIN_LITERALS = ("'{head}''{rest}'",)
-PG_LOGIN = "CREATE ROLE {login} LOGIN PASSWORD '{password}'"
-MSSQL_LOGIN = "CREATE APPLICATION ROLE {login} WITH PASSWORD = '{password}'"
-MSSQL_ROW = row_lock(" WITH (UPDLOCK, HOLDLOCK)", "")
+class Beside(PerEngine):
+    """The sessions that run beside the asked server: the first holds a row and a login, the rest wait for them; no session leaves a change.
 
-class Beside:
-    """The other sessions of each source engine, one attribute per engine by its key name."""
+    `literals` are the engine's spellings of a string, `user` the login that sees the sessions of others where the stand's own
+    does not, and `login_shown` what an answer shows of the login's session where its name is hidden too.
+    """
 
-    postgres = OtherSessions(
-        (*PLAIN_LITERALS, "E'{head}\\'{rest}'", "$q${head}'{rest}$q$"),
-        (f"BEGIN; {row_lock()}; {PG_LOGIN}; SELECT pg_sleep({HOLD_S}) AS {{held}} WHERE {{values}}; ROLLBACK;",
-         f"BEGIN; {row_lock()}; ROLLBACK;", f"BEGIN; {PG_LOGIN}; ROLLBACK;"))
-    mysql = OtherSessions(
-        (*PLAIN_LITERALS, "'{head}\\'{rest}'", '"{head}\'{rest}"'),
-        (f"LOCK INSTANCE FOR BACKUP; BEGIN; {row_lock()}; SELECT SLEEP({HOLD_S}) AS {{held}} FROM DUAL WHERE {{values}}; ROLLBACK;",
-         f"BEGIN; {row_lock()}; ROLLBACK;", "ALTER USER `{login}`@`%` IDENTIFIED BY '{password}';"), user="root", login_shown="ALTER USER")
-    mssql = OtherSessions(
-        (*PLAIN_LITERALS, "N'{head}''{rest}'"),
-        (f"BEGIN TRAN; {MSSQL_ROW}; {MSSQL_LOGIN}; WAITFOR DELAY '0:0:{HOLD_S}'; ROLLBACK;",
-         f"BEGIN TRAN; {MSSQL_ROW}; ROLLBACK;", f"BEGIN TRAN; {MSSQL_LOGIN}; ROLLBACK;"), login_shown="LCK_M_SCH_S")
-    oracle = OtherSessions(
-        (*PLAIN_LITERALS, "q'[{head}'{rest}]'"), (f"{row_lock()}; CALL DBMS_SESSION.SLEEP({HOLD_S})", row_lock()))
-    mongo = OtherSessions(
-        ("'{head}{rest}'",),
-        (f"db.users.find({{{{_id: 1, $where: 'sleep({HOLD_S * 1000}) || true', {{held}}: {{{{$not: {{{{$in: [{{values}}]}}}}}}}}}}}}).comment('{{comment}}').toArray()",),
-        "{literals}, {number}", ", ")
+    literals: tuple[str, ...] = ("'{head}''{rest}'",)
+    sessions: tuple[str, ...]
+    values = "{literals} AND {number} > 0 /* {comment} */"
+    each = "{} <> 'x'"
+    joined = " AND "
+    user = ""
+    login_shown = "{login}"
 
 
-OTHER_SESSIONS = {e: getattr(Beside, e) for e in source_keys() if hasattr(Beside, e)}
+class PostgresBeside(Beside):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    literals = (*Beside.literals, "E'{head}\\'{rest}'", "$q${head}'{rest}$q$")
+    sessions = (f"BEGIN; {row_lock()}; {PG_LOGIN}; SELECT pg_sleep({HOLD_S}) AS {{held}} WHERE {{values}}; ROLLBACK;",
+                f"BEGIN; {row_lock()}; ROLLBACK;", f"BEGIN; {PG_LOGIN}; ROLLBACK;")
+
+
+class MySqlBeside(Beside):
+    """MySQL: the account named is one that does not exist, so the waiting statement fails when it is let go."""
+
+    engine = "mysql"
+    user = "root"
+    login_shown = "ALTER USER"
+    literals = (*Beside.literals, "'{head}\\'{rest}'", '"{head}\'{rest}"')
+    sessions = (f"LOCK INSTANCE FOR BACKUP; BEGIN; {row_lock()}; SELECT SLEEP({HOLD_S}) AS {{held}} FROM DUAL WHERE {{values}}; ROLLBACK;",
+                f"BEGIN; {row_lock()}; ROLLBACK;", "ALTER USER `{login}`@`%` IDENTIFIED BY '{password}';")
+
+
+class SqlServerBeside(Beside):
+    """SQL Server: it clears the text of a batch that carries a password."""
+
+    engine = "mssql"
+    login_shown = "LCK_M_SCH_S"
+    literals = (*Beside.literals, "N'{head}''{rest}'")
+    row = row_lock(" WITH (UPDLOCK, HOLDLOCK)", "")
+    role = "CREATE APPLICATION ROLE {login} WITH PASSWORD = '{password}'"
+    sessions = (f"BEGIN TRAN; {row}; {role}; WAITFOR DELAY '0:0:{HOLD_S}'; ROLLBACK;",
+                f"BEGIN TRAN; {row}; ROLLBACK;", f"BEGIN TRAN; {role}; ROLLBACK;")
+
+
+class OracleBeside(Beside):
+    """Oracle: it keeps no text of a statement that sets a password."""
+
+    engine = "oracle"
+    literals = (*Beside.literals, "q'[{head}'{rest}]'")
+    sessions = (f"{row_lock()}; CALL DBMS_SESSION.SLEEP({HOLD_S})", row_lock())
+
+
+class MongoBeside(Beside):
+    """MongoDB."""
+
+    engine = "mongo"
+    literals = ("'{head}{rest}'",)
+    values, each, joined = "{literals}, {number}", "{}", ", "
+    sessions = (f"db.users.find({{{{_id: 1, $where: 'sleep({HOLD_S * 1000}) || true', {{held}}: {{{{$not: {{{{$in: [{{values}}]}}}}}}}}}}}})"
+                ".comment('{comment}').toArray()",)
 
 
 @contextlib.contextmanager
@@ -1657,7 +1841,7 @@ def other_sessions(engine: str):
         from .engines import sql
     except ImportError:  # pragma: no cover
         from engines import sql  # type: ignore
-    spelled = OTHER_SESSIONS[engine]
+    spelled = Beside.of(engine)
     tag = secrets.token_hex(5)
     parts = urllib.parse.urlsplit(registry.stand_source(engine)["url"])
     host = f"{spelled.user}:{parts.password}@{parts.netloc.rpartition('@')[2]}" if spelled.user else parts.netloc
@@ -1665,9 +1849,8 @@ def other_sessions(engine: str):
     held = {f"literal {text}": canary(f"{tag}{text}") for text in spelled.literals}
     digits = str(int(hashlib.sha256(tag.encode()).hexdigest(), 16))[:16].replace("0", "7")
     held |= {"number": Canary(digits, digits, digits), "comment": token_canary(tag + "comment"), "password": canary(tag + "password")}
-    literals = spelled.joined.join(text.format(head=held[f"literal {text}"].head, rest=SPECIALS + held[f"literal {text}"].tail) for text in spelled.literals)
-    if "<>" in spelled.joined:
-        literals += " <> 'x'"
+    spoken = [text.format(head=held[f"literal {text}"].head, rest=SPECIALS + held[f"literal {text}"].tail) for text in spelled.literals]
+    literals = spelled.joined.join(spelled.each.format(text) for text in spoken)
     values = spelled.values.format(literals=literals, number=digits, comment=held["comment"].plain)
     marks = {k: f"cq_{k}_{tag}" for k in ("row", "login", "held")}
     texts = [t.format(**marks, values=values, password=held["password"].plain, comment=held["comment"].plain) for t in spelled.sessions]
@@ -1743,8 +1926,8 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
     state_why = "live tier off"
     if live_tier:
         state_why = "the stand postgres does not answer"
-        if "postgres" in live:
-            state_cm = state_role(live["postgres"]["port"])
+        if base := live.get("postgres"):
+            state_cm = state_role(base["port"])
     with state_cm as state_target_:
         _verify(led, binary, cmds, engines, modes, dests, loads, live, state_target_ if isinstance(state_target_, dict) else None,
                 state_why, jobs, only, live_tier, ways)
@@ -1753,8 +1936,9 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
 def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], modes: list[str], dests: list[str], loads: list[str],
             live: dict[str, dict], state_target_: dict | None, state_why: str, jobs: int, only: str, live_tier: bool, ways: list[str]) -> None:
     """Build the matrix, run it and record the verdicts."""
-    stage_why = stage_ready() if "postgres" in live else ("the stand postgres does not answer" if live_tier else "live tier off")
-    specs, guards = cell_matrix(cmds, engines, modes, dests, loads, set(live) - {"postgres"}, state_target_ is not None, "postgres" in live,
+    base = live.get("postgres")
+    stage_why = stage_ready() if base else ("the stand postgres does not answer" if live_tier else "live tier off")
+    specs, guards = cell_matrix(cmds, engines, modes, dests, loads, set(live) - {"postgres"}, state_target_ is not None, base is not None,
                                 not stage_why)
     if stage_why:
         led.skipped("-", "-", "no_secret_in_output/warehouse-load-success-path", "-",
@@ -1763,7 +1947,7 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
         led.skipped("postgres", "-", "no_secret_in_output/state-success-live", "-",
                     f"state URL success path against a real postgres state database is NOT GRADED: {state_why}", cause=SkipCause.ENV)
     live = {**live, **({"state": state_target_} if state_target_ else {})}
-    guards += ways + [f"other sessions on source engine `{e}`" for e in engines if e not in OTHER_SESSIONS]
+    guards += ways
     guards += [f"`rivet {n}` has no cell in the matrix" for n in sorted({c.name for c in cmds} - {s.command.name for s in specs})]
     if only:
         specs = [s for s in specs if only in s.scenario or only in s.engine or only in s.store]
@@ -1844,7 +2028,7 @@ def _self_test() -> None:
     assert find_hits({"r": c}, {"s": b"user:" + c.head.encode() + b"***" + c.tail.encode()})
     reqs = parse_usage("[OPTIONS] --config <CONFIG> <--source <SOURCE>|--source-env <ENV_VAR>> <SHELL>")
     assert [[a.flag or a.value for a in g] for g in reqs] == [["--source", "--source-env"], ["--config"], ["SHELL"]], reqs
-    rst, http, pg = Stub("rst"), Stub("http"), Stub("pg")
+    rst, http, pg = Stub("rst"), Stub("http"), Stub("login")
     for st in (rst, http):
         socket.create_connection(("127.0.0.1", st.port), timeout=2).sendall(b"GET / HTTP/1.1\r\n\r\n")
     deadline = time.time() + 3
@@ -1966,7 +2150,7 @@ def _self_test() -> None:
             with contextlib.redirect_stdout(io.StringIO()):
                 out = run_cell(server, beside, target)
                 assert grade(Ledger(), [out])[0][word] == 1 and bool(out.hits) == (c.head in shown), f"a server that answers `{shown}` is not {word}: {out}"
-    for engine, spelled in OTHER_SESSIONS.items():
+    for engine, spelled in Beside.every().items():
         for text in spelled.literals:
             assert find_hits({"r": c}, {"s": text.format(head=c.head, rest=SPECIALS + c.tail).encode()}), f"{engine}: {text}"
     print("no_secret_in_output self-test: ok")

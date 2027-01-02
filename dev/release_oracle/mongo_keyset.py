@@ -9,7 +9,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engines import Engine
 
 try:
     from .core import Ledger, SkipCause, rivet
@@ -45,7 +49,7 @@ def _export(url: str, coll: str, dest: Path, parallel: int | None) -> tuple[int,
 
 def sc_mongo_keyset(led: Ledger, engine: str, tag: str, url: str) -> None:
     """Sequential + parallel:4 keyset deliver the source exactly (DuckDB over declared parts, >=2 range parts); mixed `_id` is refused with zero parts."""
-    if engine != "mongo" or tag != MONGO_KEYSET_TAG:
+    if not Engine.of(engine).documents or tag != MONGO_KEYSET_TAG:
         return
     try:
         import pymongo

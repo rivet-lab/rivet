@@ -92,6 +92,8 @@ class Engine:
     truncates = True
     #: The flags `rivet cdc` needs beside the table.
     cdc_flags = ""
+    #: The keyword the DSN of `dev/correctness/verify_export.py` names the database by, None where it does not read the engine.
+    verifier_database: str | None = None
     #: What two streams over the same changes have in common of a delivered row, as DuckDB selects it.
     streamed = "*"
     #: Whether parallel pages of the key are cut at the same keys in every run.
@@ -183,6 +185,9 @@ class Engine:
     def stream_ready(self, table: str) -> None:
         """Make `table` a CDC source."""
 
+    def drop_slots(self, like: str) -> None:
+        """Drop what an idle stream named like `like` left on the server."""
+
     def settle(self) -> None:
         """Wait until the changes already committed are in the change stream."""
 
@@ -193,6 +198,7 @@ class Postgres(Engine):
     name, batch, stream = "postgres", "postgres", "postgres-cdc"
     touched = "timestamp '2026-02-01'+({k}*100+id)*interval '1 second'"
     cdc_flags = " --slot {t}_slot"
+    verifier_database = "dbname"
 
     def client_args(self) -> list[str]:
         """psql, tuples only, stopping at the first error."""
@@ -219,6 +225,7 @@ class MySql(Engine):
     decimal_as_float = True
     touched = "'2026-02-01'+INTERVAL ({k}*100+id) SECOND"
     cdc_flags = " --server-id 990811"
+    verifier_database = "database"
 
     def client_args(self) -> list[str]:
         """mysql, raw rows without a header."""
@@ -315,11 +322,11 @@ class Mongo(Engine):
 
     def keyset(self, table: str, page: int) -> dict:
         """MongoDB pages by `_id` inside its one mode; the page size is a source setting."""
-        return {"table": table, "mode": "full", "parallel": 4, "source": {"mongo": {"page_size": page}}}
+        return {"table": table, "mode": "full", "parallel": 4, "source": {self.name: {"page_size": page}}}
 
     def incremental(self, table: str, page: int) -> dict:
         """MongoDB goes on after the last `_id` it read."""
-        return {"table": table, "mode": "full", "source": {"mongo": {"page_size": page, "resume": True}}}
+        return {"table": table, "mode": "full", "source": {self.name: {"page_size": page, "resume": True}}}
 
     def sql(self, text: str, cdc: bool = False) -> str:
         """Run a mongosh script."""

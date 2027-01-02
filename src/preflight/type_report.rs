@@ -96,6 +96,7 @@ fn reports_through(
                 export,
                 unit.table,
                 mappings,
+                &overrides,
                 policy,
                 target,
                 &[],
@@ -172,10 +173,13 @@ pub(crate) fn refuse_unloadable_shape(
             if let Some(pk) = unit.primary_key {
                 keys.insert((export.name.clone(), unit.table.clone()), pk);
             }
+            let declared =
+                crate::config::declared_types(export, &config.exports, unit.table.as_deref())?;
             reports.push(report_from_mappings(
                 export,
                 unit.table,
                 unit.mappings,
+                &declared,
                 &TypePolicy::warn_only(),
                 target,
                 &unit.finer_than_microsecond,
@@ -369,6 +373,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }
     }
 
