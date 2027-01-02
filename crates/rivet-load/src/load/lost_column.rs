@@ -3,12 +3,14 @@
 use std::collections::BTreeSet;
 
 use crate::error::Result;
+use crate::load::looks::Looks;
 use crate::load::missing_tables::{delivers_the_whole_table, whole_table_again};
 use crate::load::plan::{LoadMode, LoadPlan, file_name, folded};
 use crate::load::renamed::Renames;
-use crate::load::{TargetLoader, before_write, refused};
+use crate::load::run_specs::RunSpecs;
+use crate::load::{before_write, refused};
 use crate::manifest::RunManifest;
-use crate::state::{LoadSpecColumn, StateStore, TargetTable};
+use crate::state::LoadSpecColumn;
 
 /// A column `plan` loads under `now`, which an earlier load may have filled under one of `names`.
 struct Expected {
@@ -44,15 +46,11 @@ fn filled_by_all(loads: Vec<Option<Vec<LoadSpecColumn>>>) -> Vec<LoadSpecColumn>
 }
 
 /// The columns of `expected` that `table` has none of, while it holds rows.
-fn lost_from(
-    loader: &dyn TargetLoader,
-    table: &str,
-    expected: Vec<Expected>,
-) -> Result<Vec<String>> {
+fn lost_from(looks: &Looks<'_>, table: &str, expected: Vec<Expected>) -> Result<Vec<String>> {
     if expected.is_empty() {
         return Ok(Vec::new());
     }
-    let held = loader.column_names(table)?;
+    let (loader, held) = (looks.loader, looks.at(table)?.columns);
     if held.is_empty() {
         return Ok(Vec::new());
     }
@@ -62,7 +60,7 @@ fn lost_from(
     };
     let lost = expected.into_iter().filter(|e| !is_held(e)).map(|e| e.now);
     let lost: Vec<String> = lost.collect();
-    match lost.is_empty() || loader.row_count(table)? == 0 {
+    match lost.is_empty() || before_write(loader.row_count(table))? == 0 {
         true => Ok(Vec::new()),
         false => Ok(lost),
     }
@@ -86,8 +84,8 @@ fn refusal(fqtn: &str, plan: &LoadPlan, lost: &[String]) -> String {
 /// Refuse to write `plan` into a table that lost a column earlier loads filled: the table each load appends to has every column of the newest load, and a base `rivet compact` merges into has those of every load since it last did.
 pub(crate) fn refuse_lost_columns(
     plan: &LoadPlan,
-    state: &StateStore,
-    (loader, target): (&dyn TargetLoader, &TargetTable),
+    specs: &RunSpecs<'_>,
+    looks: &Looks<'_>,
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
     if plan.mode == LoadMode::Full
@@ -96,12 +94,11 @@ pub(crate) fn refuse_lost_columns(
     {
         return Ok(());
     }
-    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
-    let loads = before_write(specs.columns_since_the_base(&plan.export_name, unit, target))?;
-    let Some(Some(newest)) = loads.first() else {
+    let loader = looks.loader;
+    let Some(newest) = specs.loaded_by()?.carried else {
         return Ok(());
     };
-    let appended = expected(plan, renames, newest);
+    let appended = expected(plan, renames, &newest);
     let changes = format!("{}__changes", plan.table);
     let mut tables = Vec::new();
     match loader.merges() {
@@ -109,13 +106,13 @@ pub(crate) fn refuse_lost_columns(
         None => {
             tables.push((changes, appended));
             if plan.layout.log_is_disposable() {
-                let filled = filled_by_all(loads);
+                let filled = filled_by_all(specs.columns_since_the_base()?);
                 tables.push((plan.table.clone(), expected(plan, renames, &filled)));
             }
         }
     }
     for (table, expected) in tables {
-        let lost = before_write(lost_from(loader, &table, expected))?;
+        let lost = lost_from(looks, &table, expected)?;
         if !lost.is_empty() {
             return Err(refused(
                 crate::error::codes::LOAD_ADOPTION_COLUMN_MISMATCH,

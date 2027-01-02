@@ -116,8 +116,9 @@ pub fn pin_plan_to_its_run(
         state,
         &plan.table,
     )?;
-    let loaded = match state.loads().loaded_source_run_ids(&target) {
-        Ok(loaded) => loaded,
+    let asked: Vec<&str> = newest_first.iter().map(|(_, run)| run.as_str()).collect();
+    let loaded = match state.loads().loaded_among(&target, &asked) {
+        Ok(loaded) => loaded.run_ids,
         Err(e) => {
             return unpinned(&format!(
                 "the ledger could not list the runs already loaded ({e:#}), so the \

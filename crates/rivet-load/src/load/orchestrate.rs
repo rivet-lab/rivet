@@ -4,8 +4,9 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
-use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
+use crate::load::key_change::{refuse_changed_key, refuse_rows_without_the_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
+use crate::load::looks::Looks;
 use crate::load::lost_column::refuse_lost_columns;
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
@@ -15,12 +16,13 @@ use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partitio
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::renamed::{self, Renames};
 use crate::load::result::{TableDone, Work};
+use crate::load::run_specs::RunSpecs;
 use crate::load::staging::{
     StagedCleanup, bucket_writers, maybe_gc_orphans, writers_at_record, writers_before_fetch,
 };
 use crate::load::type_change::refuse_retyped_columns;
 use crate::state::LoadStatus;
-use crate::state::{LoadRecord, StateRef, StateStore, TargetTable};
+use crate::state::{LeftBehind, LoadRecord, LoadedRuns, StateRef, StateStore, TargetTable};
 use anyhow::{Context as _, OrCode as _};
 use rivet_core::facade::sql::UNHELD_KEY;
 
@@ -280,9 +282,9 @@ pub fn empty_prefix_note(
     table: &str,
     prefix: &str,
     empty: bool,
-    loaded: &std::collections::HashSet<String>,
+    any_loaded: bool,
 ) -> Option<String> {
-    (empty && loaded.is_empty()).then(|| {
+    (empty && !any_loaded).then(|| {
         format!(
             "  load [{table}]: found NO manifests under {prefix} — nothing was ever staged \
              here. If an export should have landed, check the prefix for typos \
@@ -639,39 +641,44 @@ pub fn take_table_lease<'a>(
     target: &TargetTable,
     filed: &str,
 ) -> Result<TableLease<'a>> {
-    let mut lease = take_leases_of(state, &target.table, &[&target.server])?;
+    let (mut lease, left) = take_leases_of(state, target, &[])?;
     if filed != target.table && seeded!("snowflake-ledger-tells-case-apart", false, true) {
         let key = TargetTable::new(target.server.as_str(), filed).lease_key();
         lease.0.push(take_lease(state, &key, &target.table)?);
     }
-    crate::error::best_effort(
-        "closing the loads of this table that a stopped process left open",
-        state.loads().close_dead(target),
-    );
+    if left.writing || left.unnamed_server {
+        crate::error::best_effort(
+            "closing the loads of this table that a stopped process left open",
+            state.loads().close_dead(target),
+        );
+    }
     Ok(lease)
 }
 
-/// The lease of the table `fqtn` on each of `servers`, and the one of its loads that name no server while there are any.
+/// The lease of `target`'s table on its server and on those `beside` it, and the one of its loads that name no server while there are any; with what earlier loads left behind.
 pub(crate) fn take_leases_of<'a>(
     state: &'a StateStore,
-    fqtn: &str,
-    servers: &[&str],
-) -> Result<TableLease<'a>> {
+    target: &TargetTable,
+    beside: &[&str],
+) -> Result<(TableLease<'a>, LeftBehind)> {
+    let fqtn = target.table.as_str();
+    let servers = [&[target.server.as_str()], beside].concat();
     let mut held = Vec::new();
-    for server in servers {
+    for server in &servers {
         let key = TargetTable::new(*server, fqtn).lease_key();
         held.push(take_lease(state, &key, fqtn)?);
     }
+    let left = state.loads().left_behind(target)?;
     if !servers.contains(&"")
         && seeded!(
             "unnamed-loads-taken-by-two-servers",
             false,
-            state.loads().has_unnamed_server(fqtn)?
+            left.unnamed_server
         )
     {
         held.push(take_lease(state, fqtn, fqtn)?);
     }
-    Ok(TableLease(held))
+    Ok((TableLease(held), left))
 }
 
 /// The lease `key` of the table `fqtn`, or the refusal that another process holds it.
@@ -774,6 +781,8 @@ pub struct LoadInputs {
     pub cleanable: Vec<(String, crate::manifest::RunManifest)>,
     /// Whether the target table, if it exists, is one rivet loaded (per the ledger).
     pub ownership: load::Ownership,
+    /// Whether the ledger answered that no run is loaded into the target yet.
+    pub first_load: bool,
     /// The renames the runs state.
     pub renames: Renames,
 }
@@ -807,11 +816,11 @@ pub fn no_success_note(
     prefix: &str,
     manifests_seen: usize,
     success_runs: usize,
-    loaded_runs: usize,
+    any_loaded: bool,
 ) -> Option<String> {
-    let so_far = match loaded_runs {
-        0 => "nothing has been loaded",
-        _ => {
+    let so_far = match any_loaded {
+        false => "nothing has been loaded",
+        true => {
             "this load adds nothing to what earlier loads left in the table, which may lack newer rows"
         }
     };
@@ -863,11 +872,15 @@ fn superseded_runs(
 fn refuse_another_source(
     state: &StateStore,
     target: &TargetTable,
-    new: &[(String, crate::manifest::RunManifest)],
+    (new, loaded): (
+        &[(String, crate::manifest::RunManifest)],
+        Option<LoadedRuns>,
+    ),
 ) -> Result<()> {
     if let Some((_, m)) = new.first() {
         let mine = crate::manifest::identity_source(m);
-        let prior = state.loads().loaded_source_idents(target).map_err(|e| {
+        let known = loaded.map_or_else(|| state.loads().loaded_among(target, &[]), Ok);
+        let prior = known.map_err(|e| {
             e.context(format!(
                 "load: the ledger could not say which source last loaded `{}`, so this \
                  load cannot rule out replacing another source's rows — nothing was written; fix \
@@ -875,7 +888,7 @@ fn refuse_another_source(
                 target.table
             ))
         })?;
-        if let Some(other) = conflicting_source_ident(&mine, &prior) {
+        if let Some(other) = conflicting_source_ident(&mine, &prior.sources) {
             crate::rivet_bail!(
                 crate::error::codes::LOAD_SOURCES_SHARED,
                 "{}",
@@ -886,14 +899,16 @@ fn refuse_another_source(
     Ok(())
 }
 
-/// The extraction runs `target` already holds, by the ledger.
+/// Those of `runs` `target` already holds, by the ledger, and that answer whole; none and `None` (warned) when it cannot be read and the mode overwrites.
 pub(crate) fn already_loaded(
     state: &StateStore,
     plan: &load::plan::LoadPlan,
     target: &TargetTable,
-) -> Result<std::collections::HashSet<String>> {
-    Ok(match state.loads().loaded_source_run_ids(target) {
-        Ok(set) => set,
+    runs: &[(String, crate::manifest::RunManifest)],
+) -> Result<(std::collections::HashSet<String>, Option<LoadedRuns>)> {
+    let asked: Vec<&str> = runs.iter().map(|(_, m)| m.run_id.as_str()).collect();
+    Ok(match state.loads().loaded_among(target, &asked) {
+        Ok(known) => (known.run_ids.clone(), Some(known)),
         Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
             return Err(crate::error::coded_over(
                 crate::error::codes::LOAD_LEDGER_UNREADABLE,
@@ -914,7 +929,7 @@ pub(crate) fn already_loaded(
                  consults the set",
                 target.table
             );
-            std::collections::HashSet::new()
+            Default::default()
         }
     })
 }
@@ -988,8 +1003,10 @@ pub fn prepare_load(
         active_at_fetch,
         marker_active,
     } = staged_runs(store, plan, state)?;
-    let loaded = already_loaded(state, plan, target)?;
-    if let Some(note) = empty_prefix_note(&plan.table, &plan.gcs_prefix, keyed.is_empty(), &loaded)
+    let (loaded, known) = already_loaded(state, plan, target, &keyed)?;
+    let any_loaded = known.as_ref().is_some_and(|k| k.any);
+    if let Some(note) =
+        empty_prefix_note(&plan.table, &plan.gcs_prefix, keyed.is_empty(), any_loaded)
     {
         eprintln!("{note}");
     }
@@ -1006,7 +1023,7 @@ pub fn prepare_load(
             &plan.gcs_prefix,
             manifests_seen,
             success_runs,
-            loaded.len(),
+            any_loaded,
         ) {
             eprintln!("{note}");
             journal.no_success_staged();
@@ -1028,6 +1045,7 @@ pub fn prepare_load(
                 runs: new,
                 cleanable: Vec::new(),
                 ownership: ownership_of(state, target, "load"),
+                first_load: false,
                 renames: Renames::default(),
             }),
             None
@@ -1036,7 +1054,8 @@ pub fn prepare_load(
     late_runs_stop(&plan.table, &new, plan.pinned_run.as_ref())?;
     let renames = Renames::of(plan, &new)?;
     let specs = filled_specs(plan, &new, &renames)?;
-    refuse_another_source(state, target, &new)?;
+    let first_load = known.as_ref().is_some_and(|k| !k.any);
+    refuse_another_source(state, target, (&new, known))?;
     let manifests: Vec<_> = new.iter().map(|(_, m)| m.clone()).collect();
     print_column_notes(plan, &renames, &manifests);
     let integrity = load::reconcile::reconcile(&manifests, allow_source_drift)?;
@@ -1074,6 +1093,7 @@ pub fn prepare_load(
         runs: new,
         cleanable,
         ownership,
+        first_load,
         renames,
     }))
 }
@@ -1305,7 +1325,11 @@ fn parts_fit_target(
 }
 
 /// Prepare a load's inputs, refusing runs whose target table has gone missing or is keyed otherwise.
-fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<LoadInputs>> {
+fn prepare_for_target(
+    job: &LoadJob<'_>,
+    target: &TargetTable,
+    looks: &Looks<'_>,
+) -> Result<Option<LoadInputs>> {
     prepare_load(
         &job.store,
         job.plan,
@@ -1316,24 +1340,27 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
     )
     .and_then(|inputs| {
         let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
-        let note = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
+        let note = refuse_missing_table(job.plan, job.state, looks, runs)?;
         if let Some(note) = note {
             log::warn!(target: "rivet::load::missing_tables", "{note}");
         }
         if let Some(i) = &inputs {
-            let warehouse = (&*job.loader, target);
-            refuse_columns_of_one_name(job.plan, job.state, &*job.loader, &i.runs)?;
-            refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_wider_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            let loader = &*job.loader;
+            let specs = &RunSpecs::new(job.plan, job.state, target, (&i.runs, i.first_load));
+            refuse_columns_of_one_name(job.plan, specs, loader, &i.runs)?;
+            refuse_changed_key(job.plan, specs, loader, (&i.runs, &i.renames))?;
+            refuse_wider_key(job.plan, specs, loader, (&i.runs, &i.renames))?;
+            refuse_retyped_columns(job.plan, specs, loader, (&i.runs, &i.renames))?;
+            let given = (&i.runs[..], &i.renames);
+            refuse_lost_columns(job.plan, specs, looks, given)?;
+            refuse_rows_without_the_key(job.plan, (specs, &job.store), looks, given)?;
         }
         Ok(inputs)
     })
 }
 
 /// Refuse, before anything is written, a load its target cannot take.
-fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
+fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs, looks: &Looks<'_>) -> Result<()> {
     let loader = &*job.loader;
     let budgeted = budgeted_uris(job.plan.layout, &inputs.runs, &inputs.uris);
     let appends = job.mode != load::plan::LoadMode::Full;
@@ -1342,11 +1369,11 @@ fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
             seeded!(
                 "load-append-writes-before-asking",
                 Ok(()),
-                load::before_write(load::ensure_target_own(
+                load::before_write(load::ensure_target_own_by(
                     loader,
-                    &job.plan.table,
-                    appends,
+                    (&job.plan.table, appends),
                     inputs.ownership.clone(),
+                    |name| looks.kind_of(name),
                 ))
             )
         })
@@ -1396,7 +1423,8 @@ pub fn execute_load<R>(
         active_at_fetch: None,
         marker_active: std::collections::HashSet::new(),
     };
-    let prepared = prepare_for_target(&job, &target);
+    let looks = Looks::through(&**loader);
+    let prepared = prepare_for_target(&job, &target, &looks);
     let inputs = match seeded!(
         "load-refusal-not-journaled",
         prepared,
@@ -1441,7 +1469,7 @@ pub fn execute_load<R>(
         consumed: Vec::new(),
         unrecorded: Vec::new(),
     };
-    let (rows, mut report, staged) = match may_write(&job, &inputs).and_then(|()| {
+    let (rows, mut report, staged) = match may_write(&job, &inputs, &looks).and_then(|()| {
         lease_still_held(lease.is_held(), &target.table, false)?;
         carry_renames(&job, &ctx, &inputs)?;
         load::before_write(ctx.record_writing())?;
@@ -2585,10 +2613,10 @@ mod load_message_tests {
     /// A prefix without one Success run says what the table holds and never calls it up to date.
     #[test]
     fn a_prefix_with_no_success_run_is_not_up_to_date() {
-        assert_eq!(no_success_note("t", "gs://b/p/", 0, 0, 0), None);
-        assert_eq!(no_success_note("t", "gs://b/p/", 2, 1, 0), None);
-        let first = no_success_note("t", "gs://b/p/", 2, 0, 0).unwrap();
-        let later = no_success_note("t", "gs://b/p/", 2, 0, 1).unwrap();
+        assert_eq!(no_success_note("t", "gs://b/p/", 0, 0, false), None);
+        assert_eq!(no_success_note("t", "gs://b/p/", 2, 1, false), None);
+        let first = no_success_note("t", "gs://b/p/", 2, 0, false).unwrap();
+        let later = no_success_note("t", "gs://b/p/", 2, 0, true).unwrap();
         assert!(
             first.contains("so nothing has been loaded. Run `rivet run`"),
             "{first}"

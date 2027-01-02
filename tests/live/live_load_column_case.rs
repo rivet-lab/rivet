@@ -5,7 +5,7 @@ use rivet::config::SourceType;
 use rivet_core::facade::types::target::ExportTarget;
 
 /// `rivet` with `args` on the config of `rig` ends well.
-fn cli_ok(rig: &Rig, args: &[&str]) {
+pub(crate) fn cli_ok(rig: &Rig, args: &[&str]) {
     let out = rig.cli(args);
     assert!(out.status.success(), "{args:?}: {out:?}");
 }
@@ -67,7 +67,16 @@ fn a_column_named_in_another_case_keeps_its_values(kind: SourceType, into: Expor
     }
 }
 
-/// A column is renamed in the Iceberg table by another writer: a compaction before the next load, the load of a source that dropped its exported rows and took the new name too, and a compaction after it keep every value, and so does the name given back. A source that then has both names as two columns is refused twice, and the whole table delivered again under a new prefix has both.
+/// A source that numbers no column stops a run that meets a name its older rows had, until it is accepted.
+fn a_name_that_came_back_is_accepted(e: SqlEngine, rig: &Rig) {
+    if !e.numbers_columns() {
+        let said = rig.run_expect_fail();
+        assert!(said.contains("[RIVET_RUN_COLUMN_REPLACED]"), "{said}");
+        cli_ok(rig, &["state", "accept", "--export", rig.export_name()]);
+    }
+}
+
+/// A column is renamed in the Iceberg table by another writer: a compaction before the next load, the load of a source that dropped its exported rows and took the new name too, and a compaction after it keep every value, and so does the name given back, which a source that numbers no column stops for once. A source that then has both names as two columns is refused twice, and the whole table delivered again under a new prefix has both.
 fn a_column_renamed_in_the_table_keeps_its_values(kind: SourceType, into: ExportTarget) {
     let into = WarehouseKind::from(into);
     into.needs_source::<()>(kind);
@@ -89,14 +98,20 @@ fn a_column_renamed_in_the_table_keeps_its_values(kind: SourceType, into: Export
             e.staged(e.rig(&table), "incremental", &["cursor_column: id"]),
             key,
         );
-        let round = |id: i64, column: &str| {
+        let add = |id: i64, column: &str| {
             e.insert(&table, id..=id, 10, Some(1));
             let column = e.quoted(column);
             e.exec(&format!(
                 "UPDATE {table} SET {column} = 'v{id}' WHERE id = {id}"
             ));
+        };
+        let deliver = || {
             rig.run_ok();
             w.load(&rig);
+        };
+        let round = |id: i64, column: &str| {
+            add(id, column);
+            deliver();
         };
         let rename_in_source = |from: &str, to: &str| {
             e.exec(&format!("DELETE FROM {table}"));
@@ -121,7 +136,9 @@ fn a_column_renamed_in_the_table_keeps_its_values(kind: SourceType, into: Export
         holds(new, 6, "compacted");
         Warehouse::rename_iceberg_column(&rig.out_dir(), new, old);
         rename_in_source(new, old);
-        round(7, old);
+        add(7, old);
+        a_name_that_came_back_is_accepted(e, &rig);
+        deliver();
         holds(old, 7, "the name given back");
 
         e.exec(&format!("ALTER TABLE {table} ADD note VARCHAR(40)"));
@@ -129,6 +146,7 @@ fn a_column_renamed_in_the_table_keeps_its_values(kind: SourceType, into: Export
         e.exec(&format!(
             "UPDATE {table} SET note = 'both', t0 = 'v' WHERE id = 8"
         ));
+        a_name_that_came_back_is_accepted(e, &rig);
         rig.run_ok();
         let held = w.fingerprint(&rig, &table);
         let both = Refused::by_code("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH", 5);

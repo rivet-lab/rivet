@@ -2323,6 +2323,27 @@ fn a_column_is_renamed_unless_the_table_is_laid_out_by_it() {
     assert_eq!(loader.column_names("t").unwrap().len(), held.len());
 }
 
+/// What a name holds and a table's columns come from one `tables.get`.
+#[test]
+fn one_metadata_read_tells_the_object_and_its_columns() {
+    const TABLE: &str = r#"{"type":"TABLE","schema":{"fields":[{"name":"id"},{"name":"w"}]}}"#;
+    const VIEW: &str = r#"{"type":"VIEW","schema":{"fields":[{"name":"id"}]}}"#;
+    let stand = world(&[("t", TABLE), ("v", VIEW)], |_| Job::Scalar(0));
+    let loader = on(&stand);
+    let loader: &dyn TargetLoader = &loader;
+    for (name, kind, columns) in [
+        ("t", crate::load::ObjectKind::Table, "id,w"),
+        ("v", crate::load::ObjectKind::View, ""),
+        ("gone", crate::load::ObjectKind::Absent, ""),
+    ] {
+        let before = stand.seen().len();
+        let look = loader.look_at(name).unwrap();
+        let told = (look.kind, look.columns.join(","));
+        assert_eq!(told, (kind, columns.to_string()), "{name}");
+        assert_eq!(stand.seen().len() - before, 1, "{name}");
+    }
+}
+
 /// The columns of the tables that exist, an array by its element, come typed from metadata without a query.
 #[test]
 fn the_type_of_each_held_column_is_read_from_the_metadata() {

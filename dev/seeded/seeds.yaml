@@ -222,6 +222,40 @@ seeds:
       mongo:
         na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
 
+  - name: batch-gone-column-forgotten
+    class: "a column dropped from the table of an export that reads on from a cursor is forgotten after the next run, so one added later under its name shows the values of the dropped one in the older rows, exit 0"
+    history: "found 2027-01-01 in the review of the stop for replaced columns"
+    scope: source
+    switch: batch-gone-column-forgotten
+    engines:
+      postgres:
+        cells: [a_replaced_column_stops_a_partitioned_export_postgres]
+      mysql:
+        cells: [a_replaced_column_stops_a_partitioned_export_mysql]
+      oracle:
+        cells: [a_replaced_column_stops_a_partitioned_export_oracle]
+      mssql:
+        cells: [a_replaced_column_stops_a_partitioned_export_mssql]
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
+  - name: batch-view-compared-as-a-table
+    class: "the columns of a view an export reads are told apart by their place in it: a view made anew with a column left out stops the export, or gives a new column the values of another"
+    history: "found 2027-01-01 in the review of the stop for replaced columns"
+    scope: source
+    switch: batch-view-compared-as-a-table
+    engines:
+      postgres:
+        cells: [a_view_made_anew_is_read_on_postgres]
+      oracle:
+        cells: [a_view_made_anew_is_read_on_oracle]
+      mssql:
+        cells: [a_view_made_anew_is_read_on_mssql]
+      mysql:
+        na: "one more question would be needed to tell a view from a table, so a view is compared by the order of its columns, as docs/modes/incremental.md says"
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
   - name: batch-added-column-left-null
     class: "a column added with a default between two runs of an export that reads on from a cursor is NULL in every row delivered before, exit 0"
     history: "found 2027-01-01 in the walk of changes between two commands"
@@ -14478,6 +14512,43 @@ seeds:
       mongo:
         na: "a collection lands as its `_id` and one document column, which is text under every type `columns:` takes; a_load_of_types_that_read_equal_is_not_stopped asserts its runs load together"
 
+  - name: load-over-rows-without-the-key
+    class: "the key column of a batch export is renamed in the source: the rows loaded before have no column of the new name, so `rivet load` serves them all as one row, or beside the same rows read again, exit 0"
+    history: "2027-01-01 - the critic of the rule for changed columns: 2 rows of 4 served without a reset, 4 of 3 after one, on the four SQL engines into ClickHouse, 0.35.0 too"
+    scope: source
+    switch: load-over-rows-without-the-key
+    engines:
+      postgres:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_postgres
+          - a_key_older_rows_lack_stops_the_load_postgres
+          - a_key_a_waiting_run_lacks_stops_the_load_postgres
+          - a_renamed_key_stops_a_keyset_load_postgres
+          - "lib:rows_without_the_key_stop_every_load_that_folds_by_it"
+          - "lib:rows_without_a_value_of_a_new_key_stop_the_load"
+      mysql:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_mysql
+          - a_key_older_rows_lack_stops_the_load_mysql
+          - a_key_a_waiting_run_lacks_stops_the_load_mysql
+          - a_renamed_key_stops_a_keyset_load_mysql
+          - a_renamed_key_beside_the_cursor_stops_the_load_mysql
+      mssql:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_mssql
+          - a_key_older_rows_lack_stops_the_load_mssql
+          - a_key_a_waiting_run_lacks_stops_the_load_mssql
+          - a_renamed_key_stops_a_keyset_load_mssql
+      oracle:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_oracle
+          - a_key_older_rows_lack_stops_the_load_oracle
+          - a_key_a_waiting_run_lacks_stops_the_load_oracle
+          - a_renamed_key_stops_a_keyset_load_oracle
+          - a_renamed_key_beside_the_cursor_stops_the_load_oracle
+      mongo:
+        na: "the key of a collection is `_id`, which no command renames"
+
   - name: load-adds-a-lost-column-again
     class: "a column of the warehouse table that earlier loads filled is dropped or renamed by hand, and `rivet load` adds it again as a new one: every row loaded before reads NULL there, exit 0"
     history: "2027-01-01 - the walk of changes between two commands: a dropped column on five engines and a renamed one on the four SQL engines into ClickHouse, 0.35.0 too"
@@ -15637,6 +15708,39 @@ seeds:
         cells: ["lib:a_key_of_no_source_goes_to_the_only_source_that_runs"]
       postgres-state:
         cells: ["lib:a_key_of_no_source_goes_to_the_only_source_that_runs"]
+
+  - name: load-asks-the-state-twice
+    class: "each check of a load reads the state on its own, so one question is asked once per check, and a load sends the state more requests than the release before"
+    history: "2027-01-02 - main 26b4781 against 0.35.0 on a PostgreSQL state: 35 statements for 24 in the first load of an incremental table, 34 for 25 in the second"
+    scope: state
+    switch: load-asks-the-state-twice
+    engines:
+      sqlite-state:
+        cells: ["lib:a_load_asks_the_state_each_question_once"]
+      postgres-state:
+        na: "the switch is in the load, above the backend; the statements are the same on both"
+
+  - name: load-reads-its-whole-history
+    class: "a check of a load reads what every load before it recorded, so each load takes longer the more loads there were"
+    history: "2027-01-02 - main 26b4781 against 0.35.0 with 20,000 loads on record, SQLite: 0.37 s for 0.24 s"
+    scope: state
+    switch: load-reads-its-whole-history
+    engines:
+      sqlite-state:
+        cells: ["lib:the_newest_loads_tell_what_the_whole_history_does"]
+      postgres-state:
+        cells: ["lib:the_newest_loads_tell_what_the_whole_history_does"]
+
+  - name: adoption-asked-of-the-state-every-run
+    class: "the adoption of a record an older release left is asked of the state on every run, also where no such record is, so every export sends more requests than the release before"
+    history: "2027-01-02 - main 26b4781 against 0.35.0 on a PostgreSQL state: 57 statements for 51 in a full run of one table, 1,103 for 983 with 20"
+    scope: state
+    switch: adoption-asked-of-the-state-every-run
+    engines:
+      sqlite-state:
+        cells: ["lib:a_run_asks_for_no_adoption_where_every_spec_has_a_source"]
+      postgres-state:
+        cells: ["lib:a_run_asks_for_no_adoption_where_every_spec_has_a_source"]
 
   - name: state-copy-shared-by-the-database
     class: "the copy a PostgreSQL state migration leaves is named by the old version alone, so of two states in two schemas of one database only the first upgraded has a way back"

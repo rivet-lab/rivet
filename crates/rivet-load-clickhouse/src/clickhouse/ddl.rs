@@ -119,11 +119,23 @@ pub(super) fn object_kind_of(engine: &str) -> ObjectKind {
     }
 }
 
+/// What `answer` says of an object: a line per column, each with the engine before it.
+pub(super) fn look_of(answer: &str) -> crate::load::looks::Look {
+    let rows = answer.lines().filter_map(|l| l.split_once('\t'));
+    let (engines, names): (Vec<&str>, Vec<&str>) = rows.unzip();
+    let kind = object_kind_of(engines.first().copied().unwrap_or_default());
+    let columns = match kind {
+        ObjectKind::Table => names.into_iter().map(String::from).collect(),
+        ObjectKind::Absent | ObjectKind::View | ObjectKind::Other => Vec::new(),
+    };
+    crate::load::looks::Look { kind, columns }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::clickhouse::ddl::{
-        alter_add_columns_sql, columns_ddl, create_table_sql, object_kind_of, order_by, swap_in,
-        unsafe_column,
+        alter_add_columns_sql, columns_ddl, create_table_sql, look_of, object_kind_of, order_by,
+        swap_in, unsafe_column,
     };
     use crate::clickhouse::server::Repeat;
     use crate::clickhouse::test_support::{list, spec, utc_micros};
@@ -198,6 +210,20 @@ mod tests {
             order_by(&["id".to_string(), "order".to_string()]),
             "(`id`, `order`)"
         );
+    }
+
+    /// A table is told with its columns, in their order, and everything else with none.
+    #[test]
+    fn one_answer_tells_the_object_and_its_columns() {
+        let told = |answer: &str| {
+            let look = look_of(answer);
+            (look.kind, look.columns.join(","))
+        };
+        let table = told("ReplacingMergeTree\t__op\nReplacingMergeTree\tid");
+        assert_eq!(table, (ObjectKind::Table, "__op,id".into()));
+        assert_eq!(told("View\tid\nView\tv"), (ObjectKind::View, String::new()));
+        assert_eq!(told("Log\tid"), (ObjectKind::Other, String::new()));
+        assert_eq!(told(""), (ObjectKind::Absent, String::new()));
     }
 
     #[test]

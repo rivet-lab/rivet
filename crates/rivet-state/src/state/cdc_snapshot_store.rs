@@ -10,6 +10,26 @@ pub fn joins_capture(captured: &[String], table: &str) -> bool {
     captured.iter().all(|c| cursor::streams_differ(c, table))
 }
 
+/// Where a completed baseline is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaselineRecord {
+    Nowhere,
+    /// Under the destination the stream writes to.
+    Here,
+    /// Also or only under none, as a release before destinations were recorded it.
+    Unplaced,
+}
+
+impl BaselineRecord {
+    /// Whether the baseline is recorded at all.
+    pub fn is_done(self) -> bool {
+        match self {
+            Self::Nowhere => false,
+            Self::Here | Self::Unplaced => true,
+        }
+    }
+}
+
 /// What the store knows of the baselines of a change stream.
 pub struct BaselineLog<'a> {
     pub(super) store: &'a StateStore,
@@ -42,19 +62,24 @@ impl BaselineLog<'_> {
         Ok(())
     }
 
-    /// Whether `(export_name, table_name)`'s baseline under `prefix` has completed per the state DB.
-    pub fn snapshot_done(&self, export_name: &str, table_name: &str, prefix: &str) -> Result<bool> {
-        Ok(self
-            .store
-            .db
-            .query_opt(
-                "SELECT COUNT(*) FROM cdc_snapshot
-                 WHERE export_name = ?1 AND table_name = ?2 AND (prefix = ?3 OR prefix = '')",
-                &[export_name.into(), table_name.into(), prefix.into()],
-                |r| r.i64(0),
-            )?
-            .unwrap_or(0)
-            > 0)
+    /// Where the state DB records that `(export_name, table_name)`'s baseline under `prefix` has completed.
+    pub fn recorded(
+        &self,
+        export_name: &str,
+        table_name: &str,
+        prefix: &str,
+    ) -> Result<BaselineRecord> {
+        let at = self.store.db.query(
+            "SELECT prefix FROM cdc_snapshot
+             WHERE export_name = ?1 AND table_name = ?2 AND (prefix = ?3 OR prefix = '')",
+            &[export_name.into(), table_name.into(), prefix.into()],
+            |r| r.text(0),
+        )?;
+        Ok(match at.iter().any(String::is_empty) {
+            _ if at.is_empty() => BaselineRecord::Nowhere,
+            true => BaselineRecord::Unplaced,
+            false => BaselineRecord::Here,
+        })
     }
 
     /// Give a baseline recorded before destinations were to `prefix`, where `(export_name, table_name)` streams now, so that it answers for no other one.
@@ -239,21 +264,24 @@ mod tests {
         let s = StateStore::open_in_memory().unwrap();
         assert!(
             !s.baselines()
-                .snapshot_done("customers", "customers", P)
+                .recorded("customers", "customers", P)
                 .unwrap()
+                .is_done()
         );
         s.baselines()
             .mark_snapshot_done("customers", "customers", P, "run_1")
             .unwrap();
         assert!(
             s.baselines()
-                .snapshot_done("customers", "customers", P)
+                .recorded("customers", "customers", P)
                 .unwrap()
+                .is_done()
         );
         assert!(
             !s.baselines()
-                .snapshot_done("customers", "orders", P)
+                .recorded("customers", "orders", P)
                 .unwrap()
+                .is_done()
         );
     }
 
@@ -266,7 +294,7 @@ mod tests {
         s.baselines()
             .mark_snapshot_done("e", "t", P, "run_2")
             .unwrap();
-        assert!(s.baselines().snapshot_done("e", "t", P).unwrap());
+        assert!(s.baselines().recorded("e", "t", P).unwrap().is_done());
     }
 
     /// Two configs on one state DB, both exporting `users` into different destinations.
@@ -278,21 +306,24 @@ mod tests {
             .unwrap();
         assert!(
             !s.baselines()
-                .snapshot_done("users", "users", "b/pb/users/snapshot")
+                .recorded("users", "users", "b/pb/users/snapshot")
                 .unwrap()
+                .is_done()
         );
         s.baselines()
             .mark_snapshot_done("users", "users", "b/pb/users/snapshot", "b1")
             .unwrap();
         assert!(
             s.baselines()
-                .snapshot_done("users", "users", "b/pa/users/snapshot")
+                .recorded("users", "users", "b/pa/users/snapshot")
                 .unwrap()
+                .is_done()
         );
         assert!(
             s.baselines()
-                .snapshot_done("users", "users", "b/pb/users/snapshot")
+                .recorded("users", "users", "b/pb/users/snapshot")
                 .unwrap()
+                .is_done()
         );
     }
 
@@ -311,12 +342,12 @@ mod tests {
             assert_eq!(run_of("").as_deref(), Some("old"));
             b.claim_unplaced(&e, "t", "one").unwrap();
             assert_eq!(run_of("one").as_deref(), Some("old"));
-            assert!(!b.snapshot_done(&e, "t", "two").unwrap());
-            assert!(b.snapshot_done(&e, "u", "two").unwrap());
+            assert!(!b.recorded(&e, "t", "two").unwrap().is_done());
+            assert!(b.recorded(&e, "u", "two").unwrap().is_done());
             b.mark_snapshot_done(&e, "t", "", "older").unwrap();
             b.claim_unplaced(&e, "t", "one").unwrap();
             assert_eq!(run_of("one").as_deref(), Some("old"));
-            assert!(!b.snapshot_done(&e, "t", "two").unwrap());
+            assert!(!b.recorded(&e, "t", "two").unwrap().is_done());
         }
     }
 
@@ -548,8 +579,9 @@ mod tests {
             .unwrap();
         assert!(
             s.baselines()
-                .snapshot_done("orders", "orders", "b/anything/snapshot")
+                .recorded("orders", "orders", "b/anything/snapshot")
                 .unwrap()
+                .is_done()
         );
     }
 }

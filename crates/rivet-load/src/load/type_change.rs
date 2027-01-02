@@ -7,9 +7,10 @@ use crate::load::key_change::keeps_older_rows;
 use crate::load::missing_tables::whole_table_again;
 use crate::load::plan::{LoadMode, LoadPlan};
 use crate::load::renamed::{Renames, oldest_first};
+use crate::load::run_specs::RunSpecs;
 use crate::load::{TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
-use crate::state::{LoadSpecColumn, StateStore, TargetTable};
+use crate::state::{LoadSpec, LoadSpecColumn, LoadedBy};
 
 /// A column the run `run` wrote as `was`, and this load takes for `now`.
 struct Retyped {
@@ -93,11 +94,23 @@ fn still_held(plan: &LoadPlan, loader: &dyn TargetLoader, column: &str) -> Resul
     Ok(false)
 }
 
+/// Whether the age of the `older` sets of `loaded` says which of them a column of `now` was last loaded by.
+fn order_matters(loaded: &LoadedBy, now: &[LoadSpecColumn], renames: &Renames) -> bool {
+    let holds = |spec: &LoadSpec, name: &str| {
+        let mut names = spec.columns.iter().map(|c| renames.name_of_loaded(&c.name));
+        names.any(|held| held == name)
+    };
+    let only_older = |name: &str| !loaded.recent.iter().any(|spec| holds(spec, name));
+    let several = |name: &str| loaded.older.iter().filter(|s| holds(s, name)).count() > 1;
+    (loaded.recent.is_empty() && loaded.older.len() > 1)
+        || now.iter().any(|c| only_older(&c.name) && several(&c.name))
+}
+
 /// Refuse to build one table from values of two types: of the `runs` to load that wrote a row (a run that recorded no columns, such as a baseline, is of the next one that did), and of the newest loaded one that has the column where the warehouse holds its rows, whether or not its own types would take both.
 pub(crate) fn refuse_retyped_columns(
     plan: &LoadPlan,
-    state: &StateStore,
-    (loader, target): (&dyn TargetLoader, &TargetTable),
+    specs: &RunSpecs<'_>,
+    loader: &dyn TargetLoader,
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
     let Some((pinned, _)) = &plan.pinned_run else {
@@ -106,9 +119,8 @@ pub(crate) fn refuse_retyped_columns(
     if plan.mode == LoadMode::Full || seeded!("load-over-a-changed-type", true, false) {
         return Ok(());
     }
-    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
     let columns_of = |run: &str| -> Result<Option<Vec<LoadSpecColumn>>> {
-        let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, run))?;
+        let spec = specs.of_run(run)?;
         let manifest = runs.iter().find(|(_, m)| m.run_id == run);
         Ok(spec.map(|s| match manifest {
             Some((key, _)) => renamed(s.columns, |name| renames.name_now(key, name)),
@@ -142,9 +154,12 @@ pub(crate) fn refuse_retyped_columns(
     }
     let mut held = Vec::new();
     let mut compared = BTreeSet::new();
-    let loaded = before_write(specs.loaded_columns(&plan.export_name, unit, target))?;
-    for (older_loads, columns) in loaded.into_iter().enumerate() {
-        let mut columns = renamed(columns, |name| renames.name_of_loaded(name));
+    let mut loaded = specs.loaded_by()?;
+    if order_matters(&loaded, &now, renames) {
+        loaded = specs.ever_loaded_by()?;
+    }
+    for (older_loads, spec) in loaded.sets().enumerate() {
+        let mut columns = renamed(spec.columns.clone(), |name| renames.name_of_loaded(name));
         columns.retain(|c| compared.insert(c.name.clone()));
         for change in retyped(loader, None, &columns, &now, |was, now| {
             was.is_kind_of(now) || reads_equal(was, now)
@@ -163,5 +178,61 @@ pub(crate) fn refuse_retyped_columns(
             crate::error::codes::LOAD_COLUMN_TYPE_CHANGED,
             refusal(&loader.fqtn(&plan.table), plan, &changes),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::load::renamed::Renames;
+    use crate::load::type_change::order_matters;
+    use crate::state::{LoadSpec, LoadSpecColumn, LoadedBy};
+    use crate::types::{RivetType, TypeFidelity};
+
+    /// A set of text columns of these `names`.
+    fn set(names: &[&str]) -> Vec<LoadSpecColumn> {
+        let column = |name: &&str| LoadSpecColumn {
+            name: name.to_string(),
+            source_type: "text".into(),
+            rivet_type: RivetType::Text,
+            fidelity: TypeFidelity::Exact,
+            nullable: true,
+            warnings: Vec::new(),
+            finer_than_microsecond: false,
+            in_read_key: false,
+        };
+        names.iter().map(column).collect()
+    }
+
+    /// The age of older sets is asked for only where two of them hold a column the newest loads lack, or where no newest load recorded any.
+    #[test]
+    fn the_age_of_older_sets_matters_only_where_two_hold_a_column_the_newest_lack() {
+        for (recent, older, want) in [
+            (vec!["a b"], vec!["a v", "v b"], true),
+            (vec!["a b", "v"], vec!["a v", "v b"], false),
+            (vec!["a b"], vec!["a v", "a b"], false),
+            (vec!["a b"], vec![], false),
+            (vec![], vec!["a"], false),
+            (vec![], vec!["a", "b"], true),
+        ] {
+            let sets = |of: &[&str]| -> Vec<LoadSpec> {
+                let spec = |names: &&str| LoadSpec {
+                    export_name: "e".into(),
+                    unit: None,
+                    columns: set(&names.split(' ').collect::<Vec<_>>()),
+                    primary_key: None,
+                    run_id: None,
+                    origin: "run".into(),
+                    captured_at: String::new(),
+                };
+                of.iter().map(spec).collect()
+            };
+            let loaded = LoadedBy {
+                recent: sets(&recent),
+                older: sets(&older),
+                ..LoadedBy::default()
+            };
+            let got = order_matters(&loaded, &set(&["a", "v"]), &Renames::default());
+            assert_eq!(got, want, "{recent:?} {older:?}");
+        }
     }
 }

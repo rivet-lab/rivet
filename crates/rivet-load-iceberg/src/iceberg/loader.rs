@@ -10,7 +10,7 @@ use crate::config::DestinationConfig;
 use crate::error::codes;
 use crate::iceberg::commit::{Change, DataFile, How};
 use crate::iceberg::expire::sweep;
-use crate::iceberg::merge::{Part, Sources, parts_at, rows_in, vectors_of};
+use crate::iceberg::merge::{Part, Sources, parts_at, rows_in, vectors_of, visible_nulls};
 use crate::iceberg::names::Names;
 use crate::iceberg::rewrite::compact;
 use crate::iceberg::schema::one_name;
@@ -368,6 +368,10 @@ impl TargetLoader for IcebergLoader {
         }))
     }
 
+    fn look_at(&self, table: &str) -> Result<crate::load::looks::Look> {
+        crate::load::looks::Look::by_columns(self, table)
+    }
+
     fn same_column(&self, a: &str, b: &str) -> bool {
         one_name(a, b)
     }
@@ -379,6 +383,13 @@ impl TargetLoader for IcebergLoader {
         let rows: i64 = held.files.iter().map(|f| f.data_file.record_count).sum();
         let gone = held.vectors.iter().map(|v| v.data_file.record_count);
         Ok(crate::scalar::count_u64(rows - gone.sum::<i64>()))
+    }
+
+    fn rows_without(&self, _table: &str, column: &str) -> Result<u64> {
+        let place = self.place()?;
+        place
+            .open()?
+            .map_or(Ok(0), |held| visible_nulls(place, &held, column))
     }
 
     fn adopt_as_changelog(&self, _table: &str) -> Result<()> {

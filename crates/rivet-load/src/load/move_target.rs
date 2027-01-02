@@ -28,7 +28,7 @@ pub(crate) fn move_tables(state: &StateStore, from: &str, to: &str) -> Result<Ve
     let mut moved = Vec::new();
     for was in tables {
         let now = TargetTable::new(to, was.table.as_str());
-        let _held = take_leases_of(state, &was.table, &[from, to])?;
+        let _held = take_leases_of(state, was, &[to])?;
         if seeded!(
             "move-target-merges-two-servers",
             false,
@@ -195,7 +195,8 @@ mod tests {
     fn a_table_under_a_load_is_not_moved() {
         let state = state_with(&[("a", "db.move_busy")]);
         for server in ["a", "b"] {
-            let _load = take_leases_of(&state, "db.move_busy", &[server]).unwrap();
+            let _load =
+                take_leases_of(&state, &TargetTable::new(server, "db.move_busy"), &[]).unwrap();
             let err = move_tables(&state, "a", "b").unwrap_err();
             assert_eq!(
                 crate::error::error_code(&err),

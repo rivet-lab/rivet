@@ -120,7 +120,7 @@ impl Metrics<'_> {
         )
     }
 
-    /// Refresh the run's in-flight aggregate FROM `file_log`.
+    /// Refresh the run's in-flight aggregate FROM `file_log`, or begin it; one another worker began in between is refreshed after it.
     pub fn project_running_aggregate(
         &self,
         run_id: &str,
@@ -143,7 +143,15 @@ impl Metrics<'_> {
                           count(*), count(*), coalesce(sum(bytes),0), 0 \
                    FROM file_log WHERE run_id = ?2 \
                    ON CONFLICT DO NOTHING";
-        self.store.db.execute(
+        let update = || {
+            self.store
+                .db
+                .execute(upd, &[run_id.into(), now.as_str().into()])
+        };
+        if update()? > 0 {
+            return Ok(());
+        }
+        let begun = self.store.db.execute(
             ins,
             &[
                 export_name.into(),
@@ -153,7 +161,9 @@ impl Metrics<'_> {
                 format.into(),
             ],
         )?;
-        self.store.db.execute(upd, &[run_id.into(), now.into()])?;
+        if begun == 0 {
+            update()?;
+        }
         Ok(())
     }
 
@@ -528,9 +538,14 @@ mod tests {
             })
             .expect("seed a durable part");
 
-        st.metrics()
-            .project_running_aggregate("r1", "orders", "chunked", "parquet")
-            .expect("first projection");
+        for statements in [2, 1] {
+            let sent = StateStore::sent_by(|| {
+                st.metrics()
+                    .project_running_aggregate("r1", "orders", "chunked", "parquet")
+                    .expect("a projection");
+            });
+            assert_eq!(sent.len(), statements, "{sent:?}");
+        }
 
         let second = st.db.execute(
             "INSERT INTO export_metrics (export_name, run_id, run_at, duration_ms, total_rows, \
