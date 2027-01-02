@@ -7985,22 +7985,22 @@ seeds:
       mongo:
         na: "a member writes every drop and rename to the oplog the stream reads"
 
-  - name: mysql-twin-tables-not-told-apart
-    class: "two MySQL tables made in one second show one CREATE_TIME, so a table swapped with its twin looks like the table that was read: the next incremental run goes on from the cursor of the other table and leaves its rows out, exit 0"
-    history: "2027-01-01 - found by the review of PR 2259 on MySQL 8.0.46; this seed looks for no twin"
+  - name: mysql-log-read-again-for-every-table
+    class: "each MySQL table altered since the last run has the binary log read for it alone over a connection of its own, so 40 tables altered by one migration make the source send the same log 40 times"
+    history: "2027-01-02 - measured on PR 2259 before it merged: 40 tables and 100 MB of log were 4 GB of traffic and 41 connections in one run; this seed shares no read"
     scope: source
     engines:
       mysql:
-        switch: mysql-twin-tables-not-told-apart
-        cells: [incremental_table_dropped_and_created_again_mysql]
+        switch: mysql-log-read-again-for-every-table
+        cells: ["lib:a_log_read_once_answers_for_every_table", incremental_table_dropped_and_created_again_mysql]
       postgres:
-        na: "the catalog numbers every table, so no two share a number"
+        na: "the catalog numbers every table, so no log is read"
       mssql:
-        na: "the catalog numbers every table, so no two share a number"
+        na: "the catalog numbers every table, so no log is read"
       oracle:
-        na: "the catalog numbers every table, so no two share a number"
+        na: "the catalog numbers every table, so no log is read"
       mongo:
-        na: "every collection has a UUID of its own"
+        na: "every collection has a UUID of its own, so no log is read"
 
   - name: mysql-unlogged-change-behind-an-alter
     class: "a logged ALTER is taken for the cause of any later time of the table, so a table created again after it with the log turned off passes: a CDC stream keeps the old table's rows and misses the new one's, exit 0"

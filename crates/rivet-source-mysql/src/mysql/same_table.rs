@@ -1,4 +1,4 @@
-//! Whether a name finds the table it found before: by the second the table was last altered in and, when that moved, by what the binary log says was done to it.
+//! Whether a name finds the table it found before: by the second the table was last altered in and, when that moved, by what the binary log says was done to it. An equal second costs nothing: two tables made in one second with the same columns are not told apart.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -40,6 +40,13 @@ pub(super) struct LogPlace {
     pos: u64,
 }
 
+impl LogPlace {
+    /// Whether this place is at or before `file:pos` of the same log; the number that ends a file's name grows a digit when it has to.
+    fn is_by(&self, file: &str, pos: u64) -> bool {
+        (self.file.len(), self.file.as_str(), self.pos) <= (file.len(), file, pos)
+    }
+}
+
 /// Where the log ends now, as file and position, of a server that gave itself an id and tells this login; a connection that broke says so at its next question.
 fn end_of_log(conn: &mut mysql::Conn) -> Option<(String, u64)> {
     let keeps_an_id = conn.server_version().0 < FIRST_MARIADB;
@@ -54,9 +61,6 @@ struct Kept {
     /// Where the log stood before the look.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     at: Option<LogPlace>,
-    /// Whether a table with all its columns was last altered in the same second, so the two could swap their names unseen.
-    #[serde(default)]
-    has_twin: bool,
 }
 
 impl Kept {
@@ -86,26 +90,29 @@ pub(super) fn found(
     own: &str,
     relations: &[Vec<NamePart>],
 ) -> Result<Vec<Option<FoundRelation>>> {
-    let end = end_of_log(conn);
-    let mut all = Vec::with_capacity(relations.len());
-    for relation in relations {
-        let (schema, table) = schema_and_table(own, relation);
-        let mut seen = look(conn, schema, table, &end)?;
-        if seen.as_ref().is_some_and(|look| look.over == Some(false)) {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            seen = look(conn, schema, table, &end)?;
-        }
-        all.push(
-            seen.filter(|_| seeded!("progress-not-bound-to-the-url-database", false, true))
-                .map(|look| FoundRelation {
-                    schema: schema.to_string(),
-                    log: look.kept.stored().filter(|_| look.altered_at.is_some()),
-                    number: look.altered_at,
-                    database: None,
-                }),
-        );
+    let names: Vec<(&str, &str)> = relations
+        .iter()
+        .map(|relation| schema_and_table(own, relation))
+        .collect();
+    if names.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(all)
+    let end = end_of_log(conn);
+    let mut looks = look(conn, &names, &end)?;
+    if looks.iter().flatten().any(|look| look.over == Some(false)) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        looks = look(conn, &names, &end)?;
+    }
+    let found = |((schema, _), look): (&(&str, &str), Option<Look>)| {
+        look.filter(|_| seeded!("progress-not-bound-to-the-url-database", false, true))
+            .map(|look| FoundRelation {
+                schema: (*schema).to_string(),
+                log: look.kept.stored().filter(|_| look.altered_at.is_some()),
+                number: look.altered_at,
+                database: None,
+            })
+    };
+    Ok(names.iter().zip(looks).map(found).collect())
 }
 
 /// The database and the name `relation` spells, `own` for one written without a database.
@@ -127,65 +134,47 @@ struct Look {
 }
 
 /// `name` as a literal no SQL mode reads another way.
-fn literal(name: &str) -> String {
+pub(super) fn literal(name: &str) -> String {
     format!("_utf8mb4 X'{}'", crate::types::hex_bytes(name.as_bytes()))
 }
 
-/// The table `schema.table` as the catalog tells it now, its log ending at `end`; `None` when there is no such relation.
+/// Each of the tables `names` as the catalog tells it now, in one question, its log ending at `end`; `None` when there is no such relation.
 fn look(
     conn: &mut mysql::Conn,
-    schema: &str,
-    table: &str,
+    names: &[(&str, &str)],
     end: &Option<(String, u64)>,
-) -> Result<Option<Look>> {
-    let (schema, table) = (literal(schema), literal(table));
+) -> Result<Vec<Option<Look>>> {
     let server = end.as_ref().map_or("NULL", |_| "@@server_uuid");
-    type Told = (Option<i64>, Option<bool>, Option<String>, bool);
-    let told: Option<Told> = conn
-        .query_first(format!(
-            "SELECT UNIX_TIMESTAMP(t.CREATE_TIME), t.CREATE_TIME < NOW(), {server}, \
-                    CASE WHEN EXISTS (SELECT 1 FROM information_schema.TABLES o \
-                                       WHERE o.CREATE_TIME = t.CREATE_TIME \
-                                         AND NOT (o.TABLE_SCHEMA = t.TABLE_SCHEMA \
-                                                  AND o.TABLE_NAME = t.TABLE_NAME)) \
-                         THEN EXISTS ({twin}) ELSE FALSE END \
-               FROM information_schema.TABLES t \
-              WHERE t.TABLE_SCHEMA = {schema} AND t.TABLE_NAME = {table}",
-            twin = twin_of(&schema, &table)
-        ))
-        .my()?;
-    let Some((at, over, server, has_twin)) = told else {
-        return Ok(None);
+    let one = |(nth, (schema, table)): (usize, &(&str, &str))| {
+        format!(
+            "SELECT {nth}, UNIX_TIMESTAMP(CREATE_TIME), CREATE_TIME < NOW(), {server} \
+               FROM information_schema.TABLES \
+              WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {}",
+            literal(schema),
+            literal(table)
+        )
     };
-    let place = server.zip(end.clone());
+    let each: Vec<String> = names.iter().enumerate().map(one).collect();
+    type Told = (usize, Option<i64>, Option<bool>, Option<String>);
+    let told: Vec<Told> = conn.query(each.join(" UNION ALL ")).my()?;
     let second = |at| {
         let at = chrono::DateTime::from_timestamp(at, 0)?;
         Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
     };
-    Ok(Some(Look {
-        altered_at: at.and_then(second),
-        over,
-        kept: Kept {
-            at: place.map(|(server, (file, pos))| LogPlace { server, file, pos }),
-            has_twin: seeded!("mysql-twin-tables-not-told-apart", false, has_twin),
-        },
-    }))
-}
-
-/// The query of the tables last altered in the second of `t` that have every column of it; `t` is the table that the literals `schema` and `table` name.
-fn twin_of(schema: &str, table: &str) -> String {
-    format!(
-        "SELECT 1 FROM information_schema.TABLES o \
-           JOIN information_schema.COLUMNS c \
-             ON c.TABLE_SCHEMA = o.TABLE_SCHEMA AND c.TABLE_NAME = o.TABLE_NAME \
-           JOIN information_schema.COLUMNS m ON m.COLUMN_NAME = c.COLUMN_NAME \
-            AND m.TABLE_SCHEMA = {schema} AND m.TABLE_NAME = {table} \
-          WHERE o.CREATE_TIME = t.CREATE_TIME \
-            AND NOT (o.TABLE_SCHEMA = {schema} AND o.TABLE_NAME = {table}) \
-          GROUP BY o.TABLE_SCHEMA, o.TABLE_NAME \
-         HAVING COUNT(*) = (SELECT COUNT(*) FROM information_schema.COLUMNS \
-                             WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = {table})"
-    )
+    let mut looks: Vec<Option<Look>> = names.iter().map(|_| None).collect();
+    for (nth, at, over, server) in told {
+        let place = server.zip(end.clone());
+        if let Some(look) = looks.get_mut(nth) {
+            *look = Some(Look {
+                altered_at: at.and_then(second),
+                over,
+                kept: Kept {
+                    at: place.map(|(server, (file, pos))| LogPlace { server, file, pos }),
+                },
+            });
+        }
+    }
+    Ok(looks)
 }
 
 /// A statement of the log that may have made, altered, renamed or dropped a table.
@@ -195,68 +184,109 @@ struct Logged {
     mode: SqlMode,
     /// The second its server began it in, which a table it writes down anew is then told to be altered in.
     at: i64,
+    /// The file it is in, and where it ends there.
+    ends: (String, u64),
 }
 
-/// The statements about tables that the log of one server holds from a place on.
-pub(super) struct LogSince {
+impl Logged {
+    /// Whether the log held it only after `place`.
+    fn is_after(&self, place: &LogPlace) -> bool {
+        let ended = (self.ends.0.as_str(), self.ends.1);
+        place.is_by(ended.0, ended.1) && ended != (place.file.as_str(), place.pos)
+    }
+}
+
+/// The statements about tables that the log of one server holds between two places.
+pub(super) struct LogRead {
     from: LogPlace,
+    to: LogPlace,
     statements: Vec<Logged>,
     folds: bool,
     /// Whether the catalog tells the second of the statement that altered a table; before MySQL 8.0 it is the one a file was made in.
     tells_the_statement: bool,
 }
 
-/// What the log of the server behind `conn` holds about tables from `from` on, or why it cannot be read.
-fn log_since(
-    mut conn: mysql::Conn,
-    from: LogPlace,
-) -> Result<std::result::Result<LogSince, String>> {
-    if let Some(why) = unreadable(&mut conn, &from)? {
-        return Ok(Err(why));
-    }
-    let folds = folds_names_on(&mut conn)?;
-    let tells_the_statement = conn.server_version().0 >= 8;
-    let mut statements = Vec::new();
-    let read = each_statement(conn, (&from.file, from.pos), |sql, db, mode, at| {
-        let toks = significant(sql, mode);
-        let of_tables = ["alter", "create", "drop", "rename", "optimize"];
-        if of_tables.iter().any(|word| word_is(&toks, 0, word)) {
-            let (sql, db) = (sql.to_string(), db.to_string());
-            statements.push(Logged { sql, db, mode, at });
-        }
-    })?;
-    Ok(match read {
-        Ok(()) => Ok(LogSince {
+impl LogRead {
+    /// Nothing read yet of the log of the server behind `conn`, from `from` on.
+    fn none_yet(conn: &mut mysql::Conn, from: LogPlace) -> Result<Self> {
+        Ok(Self {
+            to: from.clone(),
             from,
-            statements,
-            folds,
-            tells_the_statement,
-        }),
-        Err(refused) => Err(format!("{refused}; {LET_IT_READ}")),
-    })
+            statements: Vec::new(),
+            folds: folds_names_on(conn)?,
+            tells_the_statement: conn.server_version().0 >= 8,
+        })
+    }
+
+    /// Whether what was read holds the log of the same server from `place` on.
+    fn starts_by(&self, place: &LogPlace) -> bool {
+        self.from.server == place.server && self.from.is_by(&place.file, place.pos)
+    }
+
+    /// Whether what was read goes up to `end`, where the log ended before a look at a table.
+    fn reaches(&self, end: Option<&LogPlace>) -> bool {
+        end.is_some_and(|end| end.server == self.to.server && end.is_by(&self.to.file, self.to.pos))
+    }
+
+    /// Read on from where the last read ended to the end of the log now, or say why it cannot be read.
+    fn read_on(mut self, mut conn: mysql::Conn) -> Result<std::result::Result<Self, String>> {
+        if let Some(why) = unreadable(&mut conn, &self.to)? {
+            return Ok(Err(why));
+        }
+        let statements = &mut self.statements;
+        let read = each_statement(conn, (&self.to.file, self.to.pos), |said, mode, ends| {
+            let toks = significant(said.sql, mode);
+            let of_tables = ["alter", "create", "drop", "rename", "optimize"];
+            if of_tables.iter().any(|word| word_is(&toks, 0, word)) {
+                statements.push(Logged {
+                    sql: said.sql.to_string(),
+                    db: said.db.to_string(),
+                    mode,
+                    at: said.at,
+                    ends: (ends.0.to_string(), ends.1),
+                });
+            }
+        })?;
+        Ok(match read {
+            Ok((file, pos)) => {
+                (self.to.file, self.to.pos) = (file, pos);
+                Ok(self)
+            }
+            Err(refused) => Err(format!("{refused}; {LET_IT_READ}")),
+        })
+    }
 }
 
-/// Whether the table seen `now` is the one seen as `was`: `conn` gives the connection the log is read over, asked for only when the table was altered since or had a twin it could have been swapped with, and only when `kept` is not already what the log holds from that place on.
+/// Whether the table seen `now` is the one seen as `was`: `conn` gives the connection the log is read over, asked for only when the table was altered since, and only for the part of the log that `kept` does not hold, so the tables of one run share one read.
 pub(super) fn answered(
-    conn: impl FnOnce() -> Result<mysql::Conn>,
-    kept: &mut Option<LogSince>,
+    mut conn: impl FnMut() -> Result<mysql::Conn>,
+    kept: &mut Option<LogRead>,
     (own, table): (&str, &[NamePart]),
     (was, now): (&Sighting, &Sighting),
 ) -> Result<Answer<(), Replaced>> {
-    let same_second = was.number == now.number;
-    let before = Kept::read(was.log.as_deref());
-    if same_second && !before.has_twin {
+    if was.number == now.number {
         return Ok(Answer::proven((), Evidence::Catalog));
     }
-    let Some(place) = before.at else {
+    let Some(place) = Kept::read(was.log.as_deref()).at else {
         return Ok(Answer::unknown(Why::LogUnread(no_place(&mut conn()?)?)));
     };
-    let log = match kept.take().filter(|log| log.from == place) {
-        Some(log) => log,
-        None => match log_since(conn()?, place)? {
-            Ok(log) => log,
-            Err(why) => return Ok(Answer::unknown(Why::LogUnread(why))),
-        },
+    let end = Kept::read(now.log.as_deref()).at;
+    let shared = kept.take().filter(|log| {
+        log.starts_by(&place) && seeded!("mysql-log-read-again-for-every-table", false, true)
+    });
+    let log = match shared {
+        Some(log) if log.reaches(end.as_ref()) => log,
+        shared => {
+            let mut conn = conn()?;
+            let log = match shared {
+                Some(log) => log,
+                None => LogRead::none_yet(&mut conn, place.clone())?,
+            };
+            match log.read_on(conn)? {
+                Ok(log) => log,
+                Err(why) => return Ok(Answer::unknown(Why::LogUnread(why))),
+            }
+        }
     };
     let (schema, table) = schema_and_table(own, table);
     let altered_at = chrono::DateTime::parse_from_rfc3339(&now.number).ok();
@@ -270,8 +300,7 @@ pub(super) fn answered(
             .filter(|_| log.tells_the_statement)
             .map(|at| at.timestamp()),
     );
-    followed.accounted = same_second;
-    for said in &log.statements {
+    for said in log.statements.iter().filter(|said| said.is_after(&place)) {
         followed.read(&said.sql, &said.db, said.mode, said.at);
     }
     *kept = Some(log);
@@ -325,12 +354,19 @@ fn unreadable(conn: &mut mysql::Conn, place: &LogPlace) -> Result<Option<String>
     }))
 }
 
-/// Hand every statement the binary log holds from `file:pos` to its end now to `each`, with the database it ran in, its SQL mode and the second it began in; the inner error is the server's refusal to send the log.
+/// A statement as the binary log holds it, with the database it ran in and the second it began in.
+pub(super) struct Said<'a> {
+    pub(super) sql: &'a str,
+    pub(super) db: &'a str,
+    pub(super) at: i64,
+}
+
+/// Hand every statement the binary log holds from `file:pos` to its end now to `each`, with its SQL mode and where it ends, and tell where the log ended; the inner error is the server's refusal to send the log.
 pub(super) fn each_statement(
     conn: mysql::Conn,
     (file, pos): (&str, u64),
-    mut each: impl FnMut(&str, &str, SqlMode, i64),
-) -> Result<std::result::Result<(), mysql::MySqlError>> {
+    mut each: impl FnMut(Said<'_>, SqlMode, (&str, u64)),
+) -> Result<std::result::Result<(String, u64), mysql::MySqlError>> {
     static READERS: AtomicU32 = AtomicU32::new(0);
     let id = look_id().wrapping_add(READERS.fetch_add(1, Ordering::Relaxed));
     let request = BinlogRequest::new(id)
@@ -343,25 +379,34 @@ pub(super) fn each_statement(
         Err(mysql::Error::MySqlError(refused)) => return Ok(Err(refused)),
         Err(e) => return Err(met(e)),
     };
+    let (mut file, mut pos) = (file.to_string(), pos);
     for event in log {
         let event = match event {
             Ok(event) => event,
             Err(mysql::Error::MySqlError(refused)) => return Ok(Err(refused)),
             Err(e) => return Err(met(e)),
         };
-        if !matches!(event.header().event_type(), Ok(EventType::QUERY_EVENT)) {
+        if event.header().log_pos() != 0 {
+            pos += u64::from(event.header().event_size());
+        }
+        let kind = event.header().event_type();
+        if !matches!(kind, Ok(EventType::QUERY_EVENT | EventType::ROTATE_EVENT)) {
             continue;
         }
         let at = i64::from(event.header().timestamp());
         let data = event.read_data().or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
+        if let Some(EventData::RotateEvent(next)) = &data {
+            (file, pos) = (next.name().into_owned(), next.position());
+        }
         if let Some(EventData::QueryEvent(said)) = data {
             let spelling = Spelling::of_collation(client_collation(said.status_vars_raw()));
             let (sql, _) = lossless_text(said.query_raw(), spelling);
             let (db, _) = lossless_text(said.schema_raw(), Spelling::Utf8);
-            each(&sql, &db, event_mode(&said), at);
+            let (sql, db) = (&*sql, &*db);
+            each(Said { sql, db, at }, event_mode(&said), (&file, pos));
         }
     }
-    Ok(Ok(()))
+    Ok(Ok((file, pos)))
 }
 
 /// One table followed through the statements of a log, under whatever name it has.
@@ -508,7 +553,7 @@ mod tests {
     use crate::answer::{Evidence, No, Why};
     use crate::mysql::column_alters::Watched;
     use crate::mysql::same_table::{
-        Followed, Kept, LogPlace, LogSince, Logged, answered, literal, no_place,
+        Followed, Kept, LogPlace, LogRead, Logged, answered, literal, no_place,
     };
     use crate::mysql::statement::SqlMode;
     use crate::source::catalog::Replaced;
@@ -702,91 +747,118 @@ mod tests {
         assert_eq!(literal("t'\\é"), "_utf8mb4 X'74275cc3a9'");
     }
 
-    /// A connection for the log is opened only when the time moved, or a twin makes an equal time no evidence.
-    #[test]
-    fn a_table_that_was_not_altered_costs_no_connection() {
-        let table = [NamePart {
-            name: "t".into(),
-            quoted: false,
-        }];
-        let seen = |number: &str, log: Option<&str>| Sighting {
-            number: number.into(),
-            log: log.map(str::to_string),
-        };
-        let asked = |was: &Sighting, now: &Sighting| {
-            let dials = || -> crate::error::Result<mysql::Conn> { Err(test_anyhow!("dialled")) };
-            answered(dials, &mut None, ("d", &table), (was, now))
-        };
-        let place = LogPlace {
+    fn place(file: &str, pos: u64) -> LogPlace {
+        LogPlace {
             server: "u".into(),
-            file: "b.1".into(),
-            pos: 4,
-        };
-        let kept = |at: Option<LogPlace>, has_twin| Kept { at, has_twin };
-        let stored = kept(Some(place.clone()), false).stored().unwrap();
-        let twin = kept(Some(place.clone()), true).stored().unwrap();
-        let twin_alone = kept(None, true).stored().unwrap();
-        assert_eq!(Kept::read(Some(&twin)), kept(Some(place), true));
-        assert_eq!(kept(None, false).stored(), None);
-        let same = asked(&seen("1", Some(&stored)), &seen("1", None)).unwrap();
-        let same = same.settle(|no| no).map(|same| same.evidence());
-        assert_eq!(same, Ok(Evidence::Catalog));
-        for (log, now) in [
-            (None, "2"),
-            (Some("not a place"), "2"),
-            (Some(twin_alone.as_str()), "1"),
-        ] {
-            assert!(asked(&seen("1", log), &seen(now, None)).is_err());
+            file: file.into(),
+            pos,
         }
-        assert!(asked(&seen("1", Some(&stored)), &seen("2", None)).is_err());
-        assert!(asked(&seen("1", Some(&twin)), &seen("1", None)).is_err());
     }
 
-    /// What the log held from a place on answers for every table seen at that place, each under the database its name means.
+    /// A look at a table altered at `second`, with the log ending at `at` then.
+    fn seen(second: u32, at: Option<LogPlace>) -> Sighting {
+        Sighting {
+            number: format!("2027-01-01T00:00:0{second}Z"),
+            log: Kept { at }.stored(),
+        }
+    }
+
+    fn named(name: &[&str]) -> Vec<NamePart> {
+        let part = |part: &&str| NamePart {
+            name: part.to_string(),
+            quoted: false,
+        };
+        name.iter().map(part).collect()
+    }
+
+    /// A server that lets no one read its log is not dialled for it.
+    fn no_dial() -> crate::error::Result<mysql::Conn> {
+        Err(test_anyhow!("dialled"))
+    }
+
+    /// A connection for the log is opened only when the time moved, whatever the state kept of the last look.
+    #[test]
+    fn a_table_that_was_not_altered_costs_no_connection() {
+        let table = named(&["t"]);
+        let at = Some(place("b.1", 4));
+        let older = Sighting {
+            log: Some(r#"{"at":{"server":"u","file":"b.1","pos":4},"has_twin":true}"#.into()),
+            ..seen(1, None)
+        };
+        assert_eq!(Kept::read(older.log.as_deref()), Kept { at: at.clone() });
+        assert_eq!(Kept { at: None }.stored(), None);
+        let garbled = Sighting {
+            log: Some("not a place".into()),
+            ..seen(1, None)
+        };
+        for was in [&seen(1, at), &seen(1, None), &older, &garbled] {
+            let asked = |now| answered(no_dial, &mut None, ("d", &table), (was, &now));
+            let same = asked(seen(1, None)).unwrap().settle(|no| no);
+            assert_eq!(same.map(|s| s.evidence()), Ok(Evidence::Catalog));
+            assert!(asked(seen(2, None)).is_err(), "{was:?}");
+        }
+    }
+
+    /// The log read once answers for every table seen at a place it holds, each from its own place on and under the database its name means.
     #[test]
     fn a_log_read_once_answers_for_every_table() {
-        let place = LogPlace {
-            server: "u".into(),
-            file: "b.1".into(),
-            pos: 4,
-        };
-        let twin = Kept {
-            at: Some(place.clone()),
-            has_twin: true,
-        };
-        let seen = |second: u32| Sighting {
-            number: format!("2027-01-01T00:00:0{second}Z"),
-            log: twin.stored(),
-        };
-        let altered = Logged {
-            sql: "ALTER TABLE t ADD w INT".into(),
+        let logged = |sql: &str, second: i64, end: (&str, u64)| Logged {
+            sql: sql.into(),
             db: "d".into(),
             mode: SqlMode::default(),
-            at: 1_798_761_607,
+            at: 1_798_761_600 + second,
+            ends: (end.0.into(), end.1),
         };
-        let mut kept = Some(LogSince {
-            from: place,
-            statements: vec![altered],
+        let mut kept = Some(LogRead {
+            from: place("b.9", 50),
+            to: place("b.10", 90),
+            statements: vec![
+                logged("DROP TABLE t", 2, ("b.9", 60)),
+                logged("CREATE TABLE t (id INT)", 3, ("b.9", 70)),
+                logged("ALTER TABLE t ADD w INT", 7, ("b.10", 80)),
+            ],
             folds: false,
             tells_the_statement: true,
         });
         let not_told = Err(No::NotKnown(Why::NotLogged));
-        for (own, name, now, want) in [
-            ("d", &["t"][..], 7, Ok(Evidence::Log)),
-            ("d2", &["d", "t"], 7, Ok(Evidence::Log)),
-            ("d2", &["t"], 7, not_told.clone()),
-            ("d", &["t"], 8, not_told),
-            ("d2", &["t"], 1, Ok(Evidence::Log)),
+        let another = Err(No::Cause(Replaced::Logged));
+        for (own, name, from, now, want) in [
+            ("d", &["t"][..], ("b.9", 70), 7, Ok(Evidence::Log)),
+            ("d", &["t"], ("b.10", 79), 7, Ok(Evidence::Log)),
+            ("d", &["t"], ("b.9", 69), 7, Ok(Evidence::Log)),
+            ("d", &["t"], ("b.9", 50), 7, another),
+            ("d", &["t"], ("b.10", 80), 7, not_told.clone()),
+            ("d2", &["d", "t"], ("b.9", 70), 7, Ok(Evidence::Log)),
+            ("d2", &["t"], ("b.9", 50), 7, not_told.clone()),
+            ("d", &["t"], ("b.9", 70), 8, not_told),
         ] {
-            let parts = name.iter().map(|part| NamePart {
-                name: part.to_string(),
-                quoted: false,
-            });
-            let table: Vec<NamePart> = parts.collect();
-            let dials = || -> crate::error::Result<mysql::Conn> { Err(test_anyhow!("dialled")) };
-            let told = answered(dials, &mut kept, (own, &table), (&seen(1), &seen(now)));
+            let was = seen(1, Some(place(from.0, from.1)));
+            let now = seen(now, Some(place("b.10", 90)));
+            let told = answered(no_dial, &mut kept, (own, &named(name)), (&was, &now));
             let told = told.unwrap().settle(|no| no).map(|same| same.evidence());
-            assert_eq!(told, want, "{own} {name:?} {now}");
+            assert_eq!(told, want, "{own} {name:?} {from:?}");
+        }
+        let was = seen(1, Some(place("b.9", 70)));
+        let on_another = LogPlace {
+            server: "v".into(),
+            ..place("b.10", 90)
+        };
+        for end in [
+            Some(place("b.10", 91)),
+            Some(place("b.11", 4)),
+            Some(on_another),
+            None,
+        ] {
+            let mut kept = Some(LogRead {
+                from: place("b.9", 50),
+                to: place("b.10", 90),
+                statements: Vec::new(),
+                folds: false,
+                tells_the_statement: true,
+            });
+            let now = seen(7, end);
+            let told = answered(no_dial, &mut kept, ("d", &named(&["t"])), (&was, &now));
+            assert!(told.is_err(), "a log that grew is read on: {now:?}");
         }
     }
 
