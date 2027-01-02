@@ -51,7 +51,8 @@ looks below the window for a text that means a day but sorts on the wrong side o
 export with `RIVET_CONFIG_MODE_SETTING_INVALID` when it finds one: a day or a month written first
 (`01/12/2026`), a day behind a space or a quote, seconds since 1970, a column of `2026/12/05` where the
 server sorts that below `2026-12-01`, or a column of months (`2026-12`). One old stray (`01/01/1900`), a
-zero date (`0000-00-00`) and a text that is no day (`n/a`, `-`, `0`, an empty one) do not stop the run.
+zero date (`0000-00-00`) and a text that is no day (`n/a`, `-`, `0`, an empty one) do not stop the run; a
+text built like a day (`10:30:00`, `1.2.3`) or a second old stray does.
 
 Keep an index on the column: with one the look is one or two seeks. Without one it is one more scan of the
 source, two when the column holds days of two centuries, and never more than five; a `query:` with a join
@@ -59,7 +60,8 @@ runs its join once more even with the index. All of it together is bound by `sta
 the scans or the seconds run out, the run goes on with a warning.
 
 It does not find a stray such as `2026 12 30`, `2026/12/30` or `2026-12` in a column that is otherwise
-`YYYY-MM-DD`: such a text can sort below the window and is then left out.
+`YYYY-MM-DD`: such a text can sort below the window and is then left out. Nor does it find every day
+behind other marks (`"20261231"`, `+1767312000`, a tab on some collations).
 
 Oracle reads the text as a time in its own format and stops on any other.
 
