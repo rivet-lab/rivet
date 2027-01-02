@@ -36,7 +36,7 @@ pub(crate) use crate::config::dial::require_url_has_host;
 /// Summary of a source table relevant to chunked-mode planning.
 #[derive(Debug, Clone, Default)]
 pub struct TableIntrospection {
-    /// Name of the single integer-family PK column, if present and safe to range-chunk.
+    /// Name of the single integer-family column of the declared primary key, for ranges; its values may repeat, and the run refuses a NULL among them.
     pub single_int_pk: Option<String>,
     /// Single-column, NOT NULL, **unique** index columns of the table, PK first then the rest by name (OPT-4).
     pub keyset_keys: Vec<String>,
@@ -72,9 +72,15 @@ impl TableIntrospection {
         &mut self,
         source: crate::config::SourceType,
         mappings: &[TypeMapping],
+        stored: &[TypeMapping],
     ) {
         for key in std::mem::take(&mut self.keyset_keys) {
-            match self.keyset_key_refusal(source, mappings, keyset_key::KeyShape::Single, &key) {
+            match self.keyset_key_refusal(
+                source,
+                (mappings, stored),
+                keyset_key::KeyShape::Single,
+                &key,
+            ) {
                 None => self.keyset_keys.push(key),
                 Some(cause) => self.refused_keyset_keys.push((key, cause)),
             }
@@ -85,13 +91,14 @@ impl TableIntrospection {
     fn keyset_key_refusal(
         &self,
         source: crate::config::SourceType,
-        mappings: &[TypeMapping],
+        (mappings, stored): (&[TypeMapping], &[TypeMapping]),
         shape: keyset_key::KeyShape,
         column: &str,
     ) -> Option<&'static str> {
         keyset_key::column_refusal(
             source,
             mappings,
+            stored,
             seeded!(
                 "keyset-key-composite-ignores-the-catalog-fact",
                 match shape {
@@ -145,13 +152,15 @@ impl TableIntrospection {
     ) -> Result<()> {
         self.primary_key = catalog::primary_key_or_empty(src.catalog(), table)?;
         let mappings = src.catalog().type_mappings(base, column_overrides)?;
+        let keys: Vec<&str> = self.primary_key.iter().map(String::as_str).collect();
+        let stored = stored_mappings(src, base, column_overrides, &keys)?;
         self.tuple_cursor_columns = mappings
             .iter()
             .filter(|m| m.arrow_type.as_ref().is_some_and(is_tuple_cursor_type))
             .filter(|m| {
                 self.keyset_key_refusal(
                     source,
-                    &mappings,
+                    (&mappings, &stored),
                     keyset_key::KeyShape::Composite,
                     &m.column_name,
                 )
@@ -161,6 +170,23 @@ impl TableIntrospection {
             .collect();
         Ok(())
     }
+}
+
+/// The columns of `query` under their own types where `overrides` declares one of `keys` another type; empty where it does not.
+pub fn stored_mappings(
+    src: &mut dyn Source,
+    query: &Statement,
+    overrides: &ColumnOverrides,
+    keys: &[&str],
+) -> Result<Vec<TypeMapping>> {
+    let declared = overrides.keys().any(|name| {
+        let column = name.rsplit('.').next().unwrap_or(name);
+        keys.iter().any(|key| key.eq_ignore_ascii_case(column))
+    });
+    if !declared {
+        return Ok(Vec::new());
+    }
+    src.catalog().type_mappings(query, &ColumnOverrides::new())
 }
 
 /// Whether a composite keyset cursor reads and re-binds a value of this type exactly on every engine.
@@ -244,6 +270,16 @@ pub struct ExportRequest<'a> {
 }
 
 impl<'a> ExportRequest<'a> {
+    /// The cursor, fallback or key part the read seeks by that `column` names, as the read spells it.
+    fn sought(&self, column: &str) -> Option<&'a str> {
+        let plan = self.incremental;
+        let cursor = plan.map(|p| p.primary_column.as_str());
+        let fallback = plan.and_then(|p| p.fallback_column.as_deref());
+        let rest = self.key_rest.iter().map(String::as_str);
+        let mut all = cursor.into_iter().chain(fallback).chain(rest);
+        all.find(|c| c.eq_ignore_ascii_case(column))
+    }
+
     /// A request whose `query` is already the **unwrapped base** form, so catalog type hints resolve directly from it.
     pub fn unwrapped(
         query: &'a Statement,
@@ -1570,6 +1606,42 @@ mod composite_key_read_tests {
         let (intro, res, _) = read(ScriptedCatalog::default().key_with(|_| Ok(None)));
         res.unwrap();
         assert!(intro.primary_key.is_empty());
+    }
+
+    /// A column of the key declared another type is checked against its own type, asked for once more; any other declared column asks nothing.
+    #[test]
+    fn a_key_declared_another_type_is_checked_against_its_own() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        for (declares, queries, usable) in [("t.B", 2, false), ("other", 1, true)] {
+            let catalog = ScriptedCatalog::default()
+                .key_with(|_| Ok(Some(vec!["b".into()])))
+                .mapping_with(|_, declared| {
+                    let held = if declared.is_empty() {
+                        RivetType::Text
+                    } else {
+                        RivetType::Int64
+                    };
+                    let column = SourceColumn::simple("b", "varchar", false);
+                    Ok(vec![TypeMapping::from_source(&column, held)])
+                });
+            let mut src = ScriptedSource::over(catalog);
+            let mut intro = TableIntrospection::default();
+            intro
+                .read_composite_key(
+                    SourceType::Mysql,
+                    &mut src,
+                    crate::sql::TableName::written("t"),
+                    &crate::sql::Statement::in_test("SELECT * FROM t"),
+                    &ColumnOverrides::from([(declares.to_string(), RivetType::Int64)]),
+                )
+                .unwrap();
+            assert_eq!(src.catalog.seen_queries.len(), queries, "{declares}");
+            assert_eq!(
+                intro.tuple_cursor_columns.len(),
+                usize::from(usable),
+                "{declares}"
+            );
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::pipeline::aggregate;
 use crate::pipeline::load_spec;
 use crate::pipeline::run;
 use crate::pipeline::summary;
-use crate::plan::{PlanArtifact, ResolvedRunPlan, StalenessCheck};
+use crate::plan::{ExtractionStrategy, PlanArtifact, ResolvedRunPlan, StalenessCheck};
 use crate::state::{ExportMetric, RunAggregate, RunAggregateEntry, StateStore};
 
 use crate::pipeline::chunked::ChunkSource;
@@ -125,6 +125,8 @@ pub fn run_apply_command(
     admit_age(&artifact, force, &mut force_bypassed)?;
 
     admit_cursor(&artifact, &state, force, &mut force_bypassed)?;
+
+    readmit_sealed(engines, &artifact)?;
 
     let apply_context = ApplyContext {
         plan_id: artifact.plan_id.clone(),
@@ -367,9 +369,35 @@ fn applied_by(artifact: &PlanArtifact, state: &StateStore) -> Result<Option<Stri
     ))
 }
 
+/// Whether another version of rivet made the plan, which may have admitted a key or counted days as this one does not.
+fn sealed_elsewhere(artifact: &PlanArtifact) -> bool {
+    seeded!(
+        "sealed-plan-seek-unchecked",
+        false,
+        artifact.rivet_version != env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// Judges the key of a plan another version made against the source, before the run.
+fn readmit_sealed(
+    engines: crate::source::engine_interface::Engines,
+    artifact: &PlanArtifact,
+) -> Result<()> {
+    if !sealed_elsewhere(artifact) {
+        return Ok(());
+    }
+    let mut src = engines.create_source(&artifact.resolved_plan.source)?;
+    crate::plan::cursor_admission::readmit_sealed_seek(
+        src.as_mut(),
+        &artifact.resolved_plan,
+        &artifact.rivet_version,
+    )
+}
+
 /// The chunks the plan was sealed with, detected again when it holds none.
 fn planned_chunks(artifact: &PlanArtifact) -> ChunkSource {
-    if artifact.computed.chunk_ranges.is_empty() {
+    let days = matches!(&artifact.resolved_plan.strategy, ExtractionStrategy::Chunked(c) if c.by_days.is_some());
+    if artifact.computed.chunk_ranges.is_empty() || days && sealed_elsewhere(artifact) {
         ChunkSource::Detect
     } else {
         ChunkSource::Precomputed(artifact.computed.chunk_ranges.clone())
@@ -1118,6 +1146,52 @@ mod tests {
             a.computed,
             a.diagnostics,
         )
+    }
+
+    /// The day chunks a plan of another rivet holds are read again from the source, and its key is judged before the run; a plan of this rivet keeps both.
+    #[test]
+    fn a_plan_of_another_rivet_reads_its_day_chunks_again() {
+        use crate::pipeline::chunked::ChunkSource;
+        let chunked = |by_days| {
+            let mut artifact = validation_refused_artifact_of(ExtractionStrategy::Chunked(
+                crate::plan::ChunkedPlan {
+                    column: "at".into(),
+                    chunk_size: 10,
+                    chunk_count: None,
+                    parallel: 1,
+                    by_days,
+                    checkpoint: false,
+                    max_attempts: 1,
+                },
+            ));
+            artifact.computed.chunk_ranges = vec![(1, 2)];
+            artifact
+        };
+        for (by_days, version, again) in [
+            (Some(1), "0.35.0-older", true),
+            (Some(1), env!("CARGO_PKG_VERSION"), false),
+            (None, "0.35.0-older", false),
+        ] {
+            let mut artifact = chunked(by_days);
+            artifact.rivet_version = version.into();
+            let detects = matches!(
+                crate::pipeline::apply_cmd::planned_chunks(&artifact),
+                ChunkSource::Detect
+            );
+            assert_eq!(detects, again, "{by_days:?} {version}");
+        }
+        for (version, asked) in [("0.35.0-older", true), (env!("CARGO_PKG_VERSION"), false)] {
+            let mut artifact = validation_refused_artifact();
+            artifact.rivet_version = version.into();
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = write_artifact(&dir, &artifact);
+            let options =
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false);
+            let err =
+                run_apply_command(&path, options, false, None, false, None, false).unwrap_err();
+            let ran = format!("{err:#}").contains("max_file_size cannot be used with stdout");
+            assert_eq!(ran, !asked, "{version}: {err:#}");
+        }
     }
 
     /// A plan whose run did not exit 0, another plan's run, and `--force` still run the plan.

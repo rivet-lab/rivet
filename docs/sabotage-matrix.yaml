@@ -961,6 +961,40 @@ scenarios:
     varies: none
     cell: { test: a_change_log_over_a_table_without_a_new_column_is_refused_and_walked_out }
 
+  - id: warehouse_column_lost__incremental
+    what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of an incremental export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too"
+    code: [RIVET_LOAD_ADOPTION_COLUMN_MISMATCH]
+    needs: [mode_incremental]
+    postgres: { test: a_lost_column_stops_an_incremental_load_postgres }
+    mysql: { test: a_lost_column_stops_an_incremental_load_mysql }
+    mssql: { test: a_lost_column_stops_an_incremental_load_mssql }
+    oracle: { test: a_lost_column_stops_an_incremental_load_oracle }
+
+  - id: warehouse_column_lost__keyset_incremental
+    what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a `keyset_incremental` export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too"
+    code: [RIVET_LOAD_ADOPTION_COLUMN_MISMATCH]
+    needs: [mode_chunked]
+    postgres: { test: a_lost_column_stops_a_keyset_load_postgres }
+    mysql: { test: a_lost_column_stops_a_keyset_load_mysql }
+    mssql: { test: a_lost_column_stops_a_keyset_load_mssql }
+    oracle: { test: a_lost_column_stops_a_keyset_load_oracle }
+
+  - id: warehouse_column_lost__resume
+    what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a MongoDB `resume: true` export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too"
+    code: [RIVET_LOAD_ADOPTION_COLUMN_MISMATCH]
+    varies: none
+    cell: { test: a_lost_column_stops_a_resume_load }
+
+  - id: warehouse_column_lost__cdc
+    what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a change stream is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too"
+    code: [RIVET_LOAD_ADOPTION_COLUMN_MISMATCH]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_lost_column_stops_a_stream_load_postgres }
+    mysql: { test: a_lost_column_stops_a_stream_load_mysql }
+    mssql: { test: a_lost_column_stops_a_stream_load_mssql }
+    oracle: { test: a_lost_column_stops_a_stream_load_oracle }
+    mongo: { test: a_lost_column_stops_a_stream_load_mongo }
+
   - id: warehouse_table_dropped__incremental
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of an incremental export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
     code: [RIVET_LOAD_TARGET_MISSING]
@@ -1336,6 +1370,15 @@ scenarios:
     mysql: { test: a_changed_column_type_stops_an_incremental_load_mysql }
     mssql: { test: a_changed_column_type_stops_an_incremental_load_mssql }
     oracle: { test: a_changed_column_type_stops_an_incremental_load_oracle }
+
+  - id: refusal_load_primary_key_missing__unheld
+    what: "RIVET_LOAD_PRIMARY_KEY_MISSING into ClickHouse: an incremental export with no `pk:` over a table of every `TableShape` (tests/common/shaped.rs): a primary key the server enforces over every row merges two cycles without losing a row; over one it has switched off, never validated or enforces in a parent table alone, and over no key, two loads are refused, exit 1, and `pk:` naming the columns that tell the rows apart serves every row"
+    code: [RIVET_LOAD_PRIMARY_KEY_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: a_key_the_server_does_not_hold_stops_the_load_postgres }
+    mysql: { test: a_key_the_server_does_not_hold_stops_the_load_mysql }
+    mssql: { test: a_key_the_server_does_not_hold_stops_the_load_mssql }
+    oracle: { test: a_key_the_server_does_not_hold_stops_the_load_oracle }
 
   - id: refusal_load_column_type_changed__cdc
     what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of a change stream that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers; MongoDB has one document column, which is text under every type it may declare"
