@@ -1,7 +1,7 @@
 //! The question asked of the mined log, and what one row of the answer is.
 
 use crate::source::cdc::ChangeOp;
-use crate::source::oracle::cdc::byte_text::{first_piece, lengths_of, second_piece};
+use crate::source::oracle::cdc::byte_text::{first_piece, functions, lengths_of, second_piece};
 use crate::source::oracle::cdc::query::lit;
 use crate::source::oracle::cdc::tables::Captured;
 
@@ -161,8 +161,12 @@ pub(super) fn contents_sql(
         Ask::Text | Ask::Marked => "",
         Ask::Calls => "CSF = 0 AND ",
     };
+    let declared = match ask {
+        Ask::Text | Ask::Marked => functions(tables),
+        Ask::Calls => String::new(),
+    };
     format!(
-        "SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
+        "{declared}SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
          (COMMIT_SCN > {after_commit} OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND (OPERATION = 'DDL' OR \
          (OPERATION NOT IN ({rowless}) AND {whole}({}))))",
         contents_select(tables, ask).join(", "),
@@ -376,7 +380,8 @@ mod tests {
     fn the_marked_query_reads_two_pieces_and_the_lengths_of_each_image() {
         let mut t = captured("APP", "T", &["K", "V", "W"]);
         t.byte_texts = vec![0, 2];
-        let select = contents_select(&[t, captured("APP", "U", &["K"])], Ask::Marked);
+        let tables = [captured("APP", "U", &["K"]), t];
+        let select = contents_select(&tables, Ask::Marked);
         assert_eq!(select.len(), SECOND_PIECE + 1);
         assert_eq!(select[8], "TO_NCHAR(SUBSTR(SQL_REDO, 1, 2000))");
         assert_eq!(select[SECOND_PIECE], "TO_NCHAR(SUBSTR(SQL_REDO, 2001))");
@@ -384,19 +389,29 @@ mod tests {
             (Side::Redo, "REDO_VALUE", "DELETE"),
             (Side::Undo, "UNDO_VALUE", "INSERT"),
         ] {
-            let of = |c: &str| {
-                format!("LENGTHB(SYS.DBMS_LOGMNR.MINE_VALUE({values}, '\"APP\".\"T\".\"{c}\"'))")
-            };
             assert_eq!(
                 select[length_slot(side)],
                 format!(
-                    "CASE WHEN OPERATION = '{without}' THEN NULL \
-                     WHEN SEG_OWNER = 'APP' AND TABLE_NAME = 'T' THEN {} || ',' || {} END",
-                    of("K"),
-                    of("W")
+                    "CASE WHEN CSF <> 0 OR OPERATION = '{without}' THEN NULL \
+                     WHEN SEG_OWNER = 'APP' AND TABLE_NAME = 'T' THEN rivet_lengths_1({values}) END"
                 )
             );
         }
+        let of = |c: &str| {
+            format!(
+                "NCHR(1 + NVL(LENGTHB(SYS.DBMS_LOGMNR.MINE_VALUE(v, '\"APP\".\"T\".\"{c}\"')), 0))"
+            )
+        };
+        let declared = format!(
+            "WITH FUNCTION rivet_lengths_1(v NUMBER) RETURN NVARCHAR2 IS PRAGMA UDF; \
+             BEGIN RETURN {} || {}; END; SELECT ",
+            of("K"),
+            of("W")
+        );
+        for ask in [Ask::Text, Ask::Marked] {
+            assert!(contents_sql(&tables, "", 7, ask).starts_with(&declared));
+        }
+        assert!(contents_sql(&tables, "", 7, Ask::Calls).starts_with("SELECT "));
     }
 
     /// The query for the SQL text calls no LogMiner function and reads every row a long text is split over.

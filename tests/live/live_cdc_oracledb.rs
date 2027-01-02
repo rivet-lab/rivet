@@ -1356,23 +1356,28 @@ fn oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaseline
     run_and_assert_complete(&s.rig, 1, "the re-baselined stream goes on with the row");
 }
 
-/// A captured text whose bytes are no UTF-8 stops the stream by code and column, where LogMiner drops its last character as well as where the driver cannot read one inside it; the re-baseline the text names delivers the source.
+/// A captured text whose bytes are no UTF-8 stops the stream by code and column, where LogMiner drops its last character, in a text of one row and of several, as well as where the driver cannot read one inside it; the re-baseline the text names delivers the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_captured_text_of_broken_bytes_is_refused_until_the_stream_is_rebaselined() {
     let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
     let bytes = |hex: &str| format!("UTL_RAW.CAST_TO_VARCHAR2('{hex}')");
     let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
-    for (column, hex) in [("N", "4A6F73E9"), ("C", "636166E92061752E")] {
+    let cases = [
+        ("N", "4A6F73E9", 1),
+        ("N", "4A6F73E9", 4_000),
+        ("C", "636166E92061752E", 1),
+    ];
+    for (column, hex, beside) in cases {
         let mut s = graded(
             "ora_bytes",
-            "id NUMBER(18) PRIMARY KEY, v NUMBER(18), n VARCHAR2(20), c CHAR(8)",
+            "id NUMBER(18) PRIMARY KEY, v NUMBER(18), n VARCHAR2(20), c CHAR(8), w VARCHAR2(4000)",
         );
         s.rig.run_ok();
         s.insert(1);
         let t = s.table.clone();
         s.sql(&format!(
-            "UPDATE {t} SET n = {}, c = {} WHERE id = 1",
+            "UPDATE {t} SET n = {}, c = {}, w = RPAD('w', {beside}, 'w') WHERE id = 1",
             bytes("4A6F73C3A9"),
             bytes("EFBFBD")
         ));
@@ -1400,7 +1405,7 @@ fn a_captured_text_of_broken_bytes_is_refused_until_the_stream_is_rebaselined() 
             ],
         );
         let named = format!(".{column} holds a text with bytes");
-        assert!(said.contains(&named), "{hex}: {said}");
+        assert!(said.contains(&named), "{hex} beside {beside}: {said}");
         run_and_assert_complete(&s.rig, 1, "the re-baselined stream goes on with the row");
     }
 }

@@ -1,6 +1,7 @@
 //! Texts whose bytes are not UTF-8: LogMiner drops a character cut at the end of a value, and the driver cannot read one inside it.
 
 use crate::error::Result;
+use crate::scalar::to_u32;
 use crate::source::oracle::Ora;
 use crate::source::oracle::cdc::query::lit;
 use crate::source::oracle::cdc::redo_text::{NoUtf8, Printed};
@@ -10,6 +11,9 @@ use oracledb::Row;
 
 /// The characters of `SQL_REDO` one piece of its marked form holds, so that the form fits 4,000 bytes.
 const PIECE: usize = 2_000;
+
+/// The name of a table's function in the contents query, ahead of the table's number.
+const FUNCTION: &str = "rivet_lengths_";
 
 /// What the server puts in the place of bytes that are no character.
 const MARK: char = '\u{FFFD}';
@@ -45,32 +49,53 @@ pub(super) fn second_piece() -> String {
     format!("TO_NCHAR(SUBSTR(SQL_REDO, {}))", PIECE + 1)
 }
 
-/// The select expression of the byte lengths `side` stores for the byte texts of each table, joined by commas.
-pub(super) fn lengths_of(tables: &[Captured], side: Side) -> String {
-    let (values, without) = match side {
-        Side::Redo => ("REDO_VALUE", "DELETE"),
-        Side::Undo => ("UNDO_VALUE", "INSERT"),
-    };
-    let arms: String = tables
-        .iter()
-        .filter(|t| !t.byte_texts.is_empty())
-        .map(|t| {
-            let each: Vec<String> = t
+/// The functions the contents query declares, one a table with byte texts: a character a text, whose code is one more than the bytes the database stores.
+pub(super) fn functions(tables: &[Captured]) -> String {
+    let each: String = with_byte_texts(tables)
+        .map(|(i, t)| {
+            let lengths: Vec<String> = t
                 .byte_texts
                 .iter()
                 .filter_map(|j| t.columns.get(*j))
                 .map(|(c, _)| {
                     let spec = lit(&mined_column(&t.owner, &t.table, c));
-                    format!("LENGTHB(SYS.DBMS_LOGMNR.MINE_VALUE({values}, {spec}))")
+                    format!("NCHR(1 + NVL(LENGTHB(SYS.DBMS_LOGMNR.MINE_VALUE(v, {spec})), 0))")
                 })
                 .collect();
-            format!(" WHEN {} THEN {}", is(t), each.join(" || ',' || "))
+            format!(
+                "FUNCTION {FUNCTION}{i}(v NUMBER) RETURN NVARCHAR2 IS PRAGMA UDF; \
+                 BEGIN RETURN {}; END; ",
+                lengths.join(" || ")
+            )
         })
+        .collect();
+    match each.is_empty() {
+        true => String::new(),
+        false => format!("WITH {each}"),
+    }
+}
+
+/// The select expression of the byte lengths `side` stores for the byte texts of each table, asked once a change, on the last row of its text.
+pub(super) fn lengths_of(tables: &[Captured], side: Side) -> String {
+    let (values, without) = match side {
+        Side::Redo => ("REDO_VALUE", "DELETE"),
+        Side::Undo => ("UNDO_VALUE", "INSERT"),
+    };
+    let arms: String = with_byte_texts(tables)
+        .map(|(i, t)| format!(" WHEN {} THEN {FUNCTION}{i}({values})", is(t)))
         .collect();
     match arms.is_empty() {
         true => "NULL".into(),
-        false => format!("CASE WHEN OPERATION = '{without}' THEN NULL{arms} END"),
+        false => format!("CASE WHEN CSF <> 0 OR OPERATION = '{without}' THEN NULL{arms} END"),
     }
+}
+
+/// The tables with byte texts, each with the number its function is named by.
+fn with_byte_texts(tables: &[Captured]) -> impl Iterator<Item = (usize, &Captured)> {
+    tables
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.byte_texts.is_empty())
 }
 
 /// The driver cannot read a text of the log: bytes of it are no character.
@@ -99,13 +124,13 @@ pub(super) fn legible<T>(read: std::result::Result<T, oracledb::Error>) -> Resul
 /// The byte lengths one image stores for the byte texts of a table.
 pub(super) struct Stored<'a> {
     columns: &'a [usize],
-    lengths: Vec<usize>,
+    lengths: Vec<u32>,
     /// Whether the text was read with its broken characters marked.
     marked: bool,
 }
 
 impl<'a> Stored<'a> {
-    /// The lengths `row` answers for the byte texts of `t` in the image of `side`.
+    /// The lengths `row`, the last of the change, answers for the byte texts of `t` in the image of `side`.
     pub(super) fn of(t: &'a Captured, row: &Row, side: Side, ask: Ask) -> Result<Self> {
         let answer = row.get::<Option<String>>(length_slot(side)).ora()?;
         Ok(Self::read(
@@ -115,12 +140,12 @@ impl<'a> Stored<'a> {
         ))
     }
 
-    /// The lengths `answer` lists for `columns`, a NULL being empty.
+    /// The lengths `answer` holds for `columns`, one character each; a NULL is empty.
     fn read(columns: &'a [usize], answer: Option<&str>, marked: bool) -> Self {
         let lengths = answer
             .unwrap_or_default()
-            .split(',')
-            .map(|n| n.parse().unwrap_or(0))
+            .chars()
+            .map(|c| u32::from(c).saturating_sub(1))
             .collect();
         Self {
             columns,
@@ -138,7 +163,11 @@ impl<'a> Stored<'a> {
         printed.map(|value| {
             let value = value?;
             let text = value.as_deref().unwrap_or_default();
-            let cut = seeded!("oracle-cdc-cut-text-delivered", false, text.len() < stored);
+            let cut = seeded!(
+                "oracle-cdc-cut-text-delivered",
+                false,
+                to_u32(text.len()) < stored
+            );
             if cut || (self.marked && text.contains(MARK)) {
                 return Err(NoUtf8::Bytes);
             }
@@ -168,7 +197,7 @@ mod tests {
         let columns = [1, 3];
         let value = |text: &str| Some(Ok(Some(text.to_string())));
         let refused = Some(Err(NoUtf8::Bytes));
-        let plain = Stored::read(&columns, Some("4,"), false);
+        let plain = Stored::read(&columns, Some("\u{5}\u{1}"), false);
         assert_eq!(plain.whole(1, value("Jos")), refused);
         assert_eq!(plain.whole(1, value("Jos\u{e9}")), value("Jos\u{e9}"));
         assert_eq!(plain.whole(1, Some(Ok(None))), refused);
@@ -176,7 +205,7 @@ mod tests {
         assert_eq!(plain.whole(2, value("")), value(""));
         assert_eq!(plain.whole(1, None), None);
         assert_eq!(plain.whole(1, value("a\u{fffd}")), value("a\u{fffd}"));
-        let marked = Stored::read(&columns, Some("4,2"), true);
+        let marked = Stored::read(&columns, Some("\u{5}\u{3}"), true);
         assert_eq!(marked.whole(1, value("a\u{fffd}")), refused);
         assert_eq!(marked.whole(3, value("ab")), value("ab"));
         assert_eq!(
