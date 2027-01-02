@@ -27,8 +27,8 @@
   nothing else tells its hosts apart: without it the run stops with
   `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1), which on SQL Server is new; a host that
   joins others on one state in PostgreSQL with the same config is refused once with
-  `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5) when nothing tells it from them, and the message says how to
-  go on; and the state database must outlive the run. A pod whose
+  `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5) when nothing tells it from them, as 0.35 refused it where both
+  deliver to one destination as written, and the message says how to go on; and the state database must outlive the run. A pod whose
   only volume held the checkpoint file needs the state there too, or `RIVET_STATE_URL`.
 - **A CDC stream that lost the whole state database stops instead of starting again at the current
   position.** The state now holds the position, so a MySQL, SQL Server, Oracle or MongoDB stream without
