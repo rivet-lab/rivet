@@ -5394,14 +5394,11 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
                 s.rig.table_names()[0]
             ));
         });
-        let named = match kind {
-            SourceType::Mssql => Some(recaptured),
-            SourceType::Postgres if !text => Some(republished),
-            SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
-                None
-            }
-        };
-        for vanish in events.into_iter().chain(named) {
+        let named = [
+            (kind == SourceType::Mssql).then_some(recaptured),
+            (kind == SourceType::Postgres && !text).then_some(republished),
+        ];
+        for vanish in events.into_iter().chain(named.into_iter().flatten()) {
             let s = match LiveSource::of(kind) {
                 LiveSource::Sql(SqlEngine::Pg) => pg_on_its_own_slot("oc_told", text),
                 LiveSource::Sql(SqlEngine::Mysql) => {
