@@ -84,6 +84,8 @@ impl FanIn {
         let mut kept = locked(&self.kept);
         kept.keep_beyond(columns, plan, run)?;
         kept.merge(columns);
+        let before = &mut locked(&self.observed).columns.before;
+        *before = before.take().or_else(|| kept.before.clone());
         Ok(())
     }
 
@@ -169,13 +171,11 @@ impl FanIn {
         if let Some(g) = governor {
             g.drain_into(summary);
         }
-        let mut observed = inner(self.observed);
-        observed.columns.merge(&inner(self.kept));
         record_units(
             plan,
             summary,
             file_log,
-            observed,
+            inner(self.observed),
             inner(self.parts),
             kind,
             inner(self.committed),

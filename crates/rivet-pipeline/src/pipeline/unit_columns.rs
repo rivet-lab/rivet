@@ -30,7 +30,7 @@ pub(crate) struct UnitColumns {
     /// The unit taken in last: one equal to it tells nothing, for one comparison and no copy.
     last: Option<Box<UnitColumns>>,
     /// What the state held of the run before this process kept its first unit.
-    before: Option<Box<(ReadColumns, UnitColumns)>>,
+    pub(super) before: Option<Box<(ReadColumns, UnitColumns)>>,
 }
 
 /// [`UnitColumns`] as a run keeps them in the state for a process that continues it.
