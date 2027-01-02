@@ -127,6 +127,30 @@ pub(super) fn unresolved_as_text(
     .flatten()
 }
 
+/// Put each cell of a user's type under the type its column holds when it held no other since before the change; a list read as the server's text keeps its label.
+pub(super) fn read_by_settled_columns(domains: &Domains, line: &mut td_line::Line<'_>) {
+    if seeded!(
+        "pg-cdc-settled-column-read-by-the-printed-name",
+        true,
+        false
+    ) {
+        return;
+    }
+    let (schema, table) = split_qualified_ident(line.relations);
+    let Some(current) = domains.current(&schema, &table) else {
+        return;
+    };
+    for c in line.new.iter_mut().chain(line.old.iter_mut().flatten()) {
+        let held = current.get(&c.name).filter(|now| {
+            let server_text_list = now.text && now.base.ends_with("[]");
+            now.settled && !server_text_list && now.label != c.typ && domains.reads_current(&c.typ)
+        });
+        if let Some(now) = held {
+            c.typ.clone_from(&now.base);
+        }
+    }
+}
+
 /// The name a label's type stands on: an array type is named after its element.
 pub(super) fn owned_name(label: &str) -> &str {
     label.strip_suffix("[]").unwrap_or(label)
@@ -223,8 +247,38 @@ pub(super) fn spells_only_its_own_text(base: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::postgres::cdc::label::domain_base;
-    use crate::source::postgres::cdc::test_support::{absorbed, reached};
+    use crate::source::postgres::cdc::label::{domain_base, read_by_settled_columns};
+    use crate::source::postgres::cdc::test_support::{absorbed, column, reached, tokenized};
+    use crate::source::postgres::cdc::types::{ColumnNow, Domains};
+
+    /// A cell of a user's type is read as the type its column has held all along, under any name; a column that changed, a built-in label and a list read as text keep the printed name.
+    #[test]
+    fn a_settled_column_says_what_its_cells_were_written_as() {
+        let now = |base: &str, text: bool, settled: bool| ColumnNow {
+            base: base.to_string(),
+            settled,
+            ..column("d_new", false, text).unwrap()
+        };
+        let read = |typ: &str, now: ColumnNow| {
+            let mut d: Domains = [("d".to_string(), "boolean".to_string())].into();
+            d.unresolved.insert("gone[]".to_string());
+            let table = ("public".to_string(), "t".to_string());
+            d.columns.insert(table, [("b".to_string(), now)].into());
+            let printed = format!("table public.t: INSERT: b[{typ}]:'1' c[d]:'1'");
+            let mut line = tokenized(&printed);
+            read_by_settled_columns(&d, &mut line);
+            line.new.into_iter().map(|c| c.typ).collect::<Vec<_>>()
+        };
+        for (typ, now, want) in [
+            ("d", now("date", false, true), "date"),
+            ("gone[]", now("text[]", false, true), "text[]"),
+            ("gone[]", now("inet[]", true, true), "gone[]"),
+            ("d", now("date", false, false), "d"),
+            ("integer", now("date", false, true), "integer"),
+        ] {
+            assert_eq!(read(typ, now.clone()), [want, "d"], "{typ} {now:?}");
+        }
+    }
 
     /// The map holds each domain at its base label, each server-text array at `text`, and nothing for a mapped array or a plain type.
     #[test]

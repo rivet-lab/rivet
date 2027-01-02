@@ -7,6 +7,8 @@ use crate::config::DestinationConfig;
 
 /// The relations between the runs that live under one prefix.
 pub(crate) mod census;
+/// One part against the object listed at its key.
+pub(crate) mod presence;
 
 /// Current manifest schema version.  See ADR-0012 §Manifest schema.
 pub const MANIFEST_VERSION: u32 = 1;
@@ -19,23 +21,6 @@ pub const SUCCESS_FILENAME: &str = "_SUCCESS";
 
 /// Prefix untracked or corrupt parts move under on resume: `<prefix>/_quarantine/<run_id>/<original-name>`.
 pub const QUARANTINE_PREFIX: &str = "_quarantine";
-
-/// The directory of an Iceberg table's own files, beside the parts the table is made of.
-const TABLE_METADATA_DIR: &str = "metadata";
-
-/// The start of the names, under a table's location, of the files `rivet compact` writes.
-pub const COMPACTED_PREFIX: &str = "data/compact-";
-
-/// Whether `key` is a metadata file of the Iceberg table `rivet load` keeps in `manifest_dir`.
-pub fn is_table_metadata(key: &str, manifest_dir: &str) -> bool {
-    let dir = format!("{}/", join_key(manifest_dir, TABLE_METADATA_DIR));
-    key.strip_prefix(&dir).is_some_and(|name| {
-        name == "version-hint.text"
-            || [".metadata.json", ".avro", ".puffin"]
-                .iter()
-                .any(|end| name.ends_with(end))
-    })
-}
 
 /// `manifest-<sanitized run_id>.json`, the immutable per-run copy written beside the canonical [`MANIFEST_FILENAME`].
 pub fn run_unique_manifest_name(run_id: &str) -> String {
@@ -350,16 +335,94 @@ impl RunManifest {
     }
 }
 
+/// Where a run's read of its table began; `NotRecorded` is an answer of its own, never one of the other two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadStart {
+    FirstKey,
+    PastAnEarlierRun,
+    NotRecorded,
+}
+
+/// What the name of a keyset part says about the page it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeysetPage {
+    First,
+    Later,
+    OfARange,
+}
+
+impl KeysetPage {
+    /// Read `<export>_<tag>_keyset_<start|hash>` or `<export>_<tag>_pk_w<range>_<page>`, with `_p<n>` after it where a page took several files.
+    fn of_part(path: &str) -> Option<KeysetPage> {
+        let name = path.rsplit('/').next()?;
+        let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let whole_tail = |rest: &str| {
+            let (file, ext) = rest.split_once('.').unwrap_or((rest, ""));
+            let file_of_page = file.is_empty() || file.strip_prefix("_p").is_some_and(number);
+            file_of_page && !ext.contains('_')
+        };
+        let token = |tail: &str| -> Option<(String, bool)> {
+            let end = tail.find(['_', '.']).unwrap_or(tail.len());
+            let (token, rest) = tail.split_at_checked(end)?;
+            Some((token.to_string(), whole_tail(rest)))
+        };
+        if let Some((_, tail)) = name.rsplit_once("_keyset_")
+            && let Some((key, true)) = token(tail)
+        {
+            let hash = key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit());
+            return match key.as_str() {
+                "start" => Some(KeysetPage::First),
+                _ => hash.then_some(KeysetPage::Later),
+            };
+        }
+        let (range, page) = name.rsplit_once("_pk_w")?.1.split_once('_')?;
+        let (page, whole) = token(page)?;
+        (number(range) && number(&page) && whole).then_some(KeysetPage::OfARange)
+    }
+}
+
 impl RunManifest {
+    /// Where this run's read began, from what its manifest recorded.
+    pub fn read_start(&self) -> ReadStart {
+        let Some(read) = self.source.extraction.as_ref() else {
+            return ReadStart::NotRecorded;
+        };
+        let bounded = read.cursor_low.is_some();
+        match (read.from_first_key, &read.cursor_column) {
+            (Some(true), _) => ReadStart::FirstKey,
+            (Some(false), _) => ReadStart::PastAnEarlierRun,
+            (None, Some(_)) if bounded => ReadStart::PastAnEarlierRun,
+            (None, Some(_)) => ReadStart::FirstKey,
+            (None, None) if read.strategy == "keyset" => seeded!(
+                "unrecorded-start-not-looked-for",
+                ReadStart::NotRecorded,
+                self.keyset_start_by_part_names(bounded)
+            ),
+            (None, None) => ReadStart::NotRecorded,
+        }
+    }
+
+    /// Where a keyset run of rivet 0.34 or older began: its parts are named after the key their page was read from.
+    fn keyset_start_by_part_names(&self, bounded: bool) -> ReadStart {
+        let pages: Vec<Option<KeysetPage>> = self
+            .parts
+            .iter()
+            .filter(|p| p.status == PartStatus::Committed)
+            .map(|p| KeysetPage::of_part(&p.path))
+            .collect();
+        let every = |page| !pages.is_empty() && pages.iter().all(|p| *p == Some(page));
+        if pages.contains(&Some(KeysetPage::First)) || (every(KeysetPage::OfARange) && !bounded) {
+            ReadStart::FirstKey
+        } else if every(KeysetPage::Later) {
+            ReadStart::PastAnEarlierRun
+        } else {
+            ReadStart::NotRecorded
+        }
+    }
+
     /// Whether this run read only the rows past an earlier run's cursor, so the prefix is whole only with that run's parts.
     pub fn continues_an_earlier_run(&self) -> bool {
-        self.source
-            .extraction
-            .as_ref()
-            .is_some_and(|e| match e.from_first_key {
-                Some(from_first_key) => !from_first_key,
-                None => e.cursor_column.is_some() && e.cursor_low.is_some(),
-            })
+        self.read_start() == ReadStart::PastAnEarlierRun
     }
 
     /// Sum of `rows` across `Committed` parts.
@@ -433,7 +496,6 @@ pub use crate::error::ManifestInconsistency;
 #[cfg(test)]
 mod tests {
     use crate::error::ManifestInconsistency;
-    use crate::manifest::is_table_metadata;
     use crate::manifest::{
         MANIFEST_FILENAME, MANIFEST_MAX_BYTES, MANIFEST_VERSION, ManifestDestination, ManifestPart,
         ManifestSource, ManifestStatus, PartStatus, QUARANTINE_PREFIX, RunManifest,
@@ -442,34 +504,6 @@ mod tests {
         success_marker_body,
     };
     use crate::state::file_token;
-
-    /// The files of an Iceberg table are known by their directory and their endings; a part or a stranger's file there is not one.
-    #[test]
-    fn the_files_of_a_table_are_known_by_place_and_ending() {
-        for name in [
-            "version-hint.text",
-            "v1.metadata.json",
-            "a-m0.avro",
-            "a-dv0.puffin",
-        ] {
-            assert!(
-                is_table_metadata(&format!("p/metadata/{name}"), "p"),
-                "{name}"
-            );
-            assert!(is_table_metadata(&format!("metadata/{name}"), ""), "{name}");
-            assert!(!is_table_metadata(&format!("p/{name}"), "p"), "{name}");
-            assert!(
-                !is_table_metadata(&format!("q/metadata/{name}"), "p"),
-                "{name}"
-            );
-        }
-        for name in ["part-000000.parquet", "other.text", "v1.json"] {
-            assert!(
-                !is_table_metadata(&format!("p/metadata/{name}"), "p"),
-                "{name}"
-            );
-        }
-    }
 
     #[test]
     fn the_manifest_read_cap_is_64_mib() {
@@ -871,6 +905,79 @@ mod mode_guard_tests {
         .expect("compat fixture");
         let m: RunManifest = serde_json::from_str(&old).expect("parses");
         assert!(m.source.extraction.is_none());
+    }
+
+    /// A run that does not record where it began is placed by its bounds and the names of its parts, and by nothing less.
+    #[test]
+    fn a_run_says_where_it_began_or_that_it_is_not_recorded() {
+        use crate::manifest::ReadStart::{FirstKey, NotRecorded, PastAnEarlierRun};
+        let (start, later) = (
+            "o_t_1_keyset_start.parquet",
+            "o_t_1_keyset_456fc3181822c68e.csv.gz",
+        );
+        let (range, split) = (
+            "o_t_1_pk_w3_0.parquet",
+            "day=1/o_t_1_keyset_start_p0.parquet",
+        );
+        let named_start = "a_keyset_start.b_t_1_pk_w0_0.parquet";
+        let starts = |strategy: &str, low: Option<&str>, parts: &[&str]| {
+            let parts: Vec<(&str, i64)> = parts.iter().map(|p| (*p, 1)).collect();
+            let mut m = RunManifest::for_test("r", &parts);
+            m.source.extraction = Some(ExtractionMetadata {
+                strategy: strategy.into(),
+                cursor_column: (strategy == "incremental").then(|| "id".into()),
+                cursor_type: None,
+                cursor_low: low.map(String::from),
+                cursor_high: Some("9".into()),
+                source_row_count: None,
+                from_first_key: None,
+            });
+            m
+        };
+        for (strategy, low, parts, want) in [
+            ("keyset", Some("1"), &[start, later][..], FirstKey),
+            ("keyset", Some("1"), &[later, split], FirstKey),
+            ("keyset", Some("1"), &[later], PastAnEarlierRun),
+            ("keyset", Some("1"), &[], NotRecorded),
+            ("keyset", None, &[], NotRecorded),
+            (
+                "keyset",
+                None,
+                &[range, "o_t_1_pk_w0_12_p1.parquet"],
+                FirstKey,
+            ),
+            ("keyset", Some("1"), &[range], NotRecorded),
+            ("keyset", Some("1"), &[named_start], NotRecorded),
+            ("keyset", None, &[named_start], FirstKey),
+            ("keyset", None, &[range, later], NotRecorded),
+            ("keyset", None, &["o_t_1_pk_wx_0.parquet"], NotRecorded),
+            ("keyset", None, &["o_t_1_w0_keyset0.parquet"], NotRecorded),
+            (
+                "keyset",
+                Some("1"),
+                &["o_t_1_keyset_3.parquet"],
+                NotRecorded,
+            ),
+            ("full", None, &[start], NotRecorded),
+            ("incremental", None, &[], FirstKey),
+            ("incremental", Some("1"), &[start], PastAnEarlierRun),
+        ] {
+            let mut m = starts(strategy, low, parts);
+            assert_eq!(m.read_start(), want, "{strategy} {low:?} {parts:?}");
+            for (told, want) in [(true, FirstKey), (false, PastAnEarlierRun)] {
+                m.source.extraction.as_mut().unwrap().from_first_key = Some(told);
+                assert_eq!(m.read_start(), want, "{strategy} {low:?} {parts:?} {told}");
+            }
+        }
+        let mut lost = starts("keyset", Some("1"), &[start, later]);
+        lost.parts[0].status = crate::manifest::PartStatus::Quarantined;
+        assert_eq!(
+            lost.read_start(),
+            PastAnEarlierRun,
+            "the first page is not delivered"
+        );
+        lost.source.extraction = None;
+        assert_eq!(lost.read_start(), NotRecorded, "no read recorded");
     }
 
     #[test]

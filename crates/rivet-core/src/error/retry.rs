@@ -620,7 +620,11 @@ mod tests {
         use crate::error::{JobWaitTimeout, StatementDurationTimeout};
         let markers = [
             anyhow::Error::uncoded(StatementDurationTimeout::postgres(10)),
-            anyhow::Error::uncoded(JobWaitTimeout::bigquery("job_1", 900)),
+            anyhow::Error::uncoded(JobWaitTimeout::bigquery(
+                "job_1",
+                900,
+                crate::error::JobLeft::Cancelled,
+            )),
         ];
         for marker in &markers {
             assert_eq!(classify_marker(marker), Some(PERMANENT), "{marker:#}");

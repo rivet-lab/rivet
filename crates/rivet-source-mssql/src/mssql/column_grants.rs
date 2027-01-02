@@ -398,7 +398,7 @@ mod tests {
     fn a_table_is_checked_against_its_own_grants_or_refused() {
         let own = ReadableColumns {
             columns: s(&["id", "name"]),
-            select: String::new(),
+            select: crate::sql::Statement::in_test(String::new()),
             unreadable: Vec::new(),
         };
         let read = HashMap::from([("dbo.t".to_string(), own)]);

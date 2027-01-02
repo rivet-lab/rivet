@@ -71,8 +71,12 @@ mod gremlin_cdc;
 mod journal_manifest_gap;
 #[path = "live/journeys.rs"]
 mod journeys;
+#[path = "live/kept_types.rs"]
+mod kept_types;
 #[path = "live/live_apply_pool_stops.rs"]
 mod live_apply_pool_stops;
+#[path = "live/live_around.rs"]
+mod live_around;
 #[path = "live/live_audit_suspects.rs"]
 mod live_audit_suspects;
 #[path = "live/live_azure_multipart.rs"]
@@ -224,6 +228,8 @@ mod live_keyset_key_type;
 mod live_keyset_metrics;
 #[path = "live/live_keyset_parallel.rs"]
 mod live_keyset_parallel;
+#[path = "live/live_load_changed_type.rs"]
+mod live_load_changed_type;
 #[path = "live/live_load_ended_run.rs"]
 mod live_load_ended_run;
 #[path = "live/live_load_key_admission.rs"]

@@ -56,8 +56,8 @@ pub mod plan {
     }
     pub mod partition {
         pub use crate::plan::partition::{
-            HIVE_NULL_PARTITION, NULL_BUCKET_LABEL, build_chunk_query_sql, build_null_count_query,
-            generate_ranges, is_child_label,
+            HIVE_NULL_PARTITION, NULL_BUCKET_LABEL, build_chunk_query_sql, generate_ranges,
+            is_child_label,
         };
     }
     pub mod preflight {

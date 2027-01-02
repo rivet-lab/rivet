@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 use crate::pipeline::chunked::attempt;
-use crate::pipeline::keyset::anchor::{reads_from_first_key, resume_anchor};
+use crate::pipeline::keyset::anchor::{reads_from_first_key, resume_anchor, without_a_misread_run};
 use crate::pipeline::keyset::boundaries::{ranges_for, sample_key_boundaries, sampled_relation};
 use crate::pipeline::keyset::pages::{
     key_plan_of, keyset_plan, next_seek, rehydrate_keyset_pages_probed,
@@ -28,7 +28,13 @@ fn sample_parallel_ranges(
     ceil: Option<&str>,
 ) -> Result<Vec<StoredRange>> {
     let bounds = match src.key_sampler() {
-        Some(sampler) => sampler.key_bounds(sampled_relation(plan)?, parallel, floor, ceil)?,
+        Some(sampler) => sampler.key_bounds(
+            sampled_relation(plan)?,
+            parallel,
+            floor,
+            ceil,
+            plan.tuning.statement_timeout_s,
+        )?,
         None => {
             let ranges = ranges_for(parallel);
             sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?
@@ -47,11 +53,7 @@ fn range_source(
         if open.key_sampler().is_some() {
             return Ok(open);
         }
-        let no_rows = format!(
-            "SELECT COUNT(*) FROM ({}) {} WHERE 1 = 0",
-            plan.base_query,
-            crate::sql::derived(plan.sql_engine()?, "_rivet_live")
-        );
+        let no_rows = crate::sql::answering_sql(plan.sql_engine()?, &plan.base_query);
         if open.query_scalar(&no_rows).is_ok() {
             return Ok(open);
         }
@@ -287,6 +289,7 @@ fn planned_ranges(
         None
     };
     let cursor = progress.cursor()?.last_cursor_value;
+    let resume_run_id = without_a_misread_run(state, plan, kp, resume_run_id)?;
     let resume_run_id = resume_anchor(
         state,
         (&plan.export_name, &scope),
@@ -580,8 +583,13 @@ mod tests {
     struct Echo;
 
     impl crate::source::KeySampler for Echo {
-        fn key_ceiling(&mut self, relation: &str, anchor: Option<&str>) -> Result<Option<String>> {
-            Ok(Some(format!("{relation} past {anchor:?}")))
+        fn key_ceiling(
+            &mut self,
+            relation: &str,
+            anchor: Option<&str>,
+            limit_s: u64,
+        ) -> Result<Option<String>> {
+            Ok(Some(format!("{relation} past {anchor:?} in {limit_s} s")))
         }
 
         fn key_bounds(
@@ -590,9 +598,10 @@ mod tests {
             parts: usize,
             floor: Option<&str>,
             ceil: Option<&str>,
+            limit_s: u64,
         ) -> Result<Vec<String>> {
             Ok(vec![format!(
-                "{relation} in {parts}, {floor:?} to {ceil:?}"
+                "{relation} in {parts}, {floor:?} to {ceil:?} in {limit_s} s"
             )])
         }
 
@@ -619,13 +628,13 @@ mod tests {
     fn a_source_with_its_own_sampler_answers_the_ceiling_and_the_ranges() {
         let dir = tempfile::tempdir().unwrap();
         let mut plan = crate::pipeline::chunked::m8_plan(dir.path());
-        plan.base_query = "SELECT * FROM orders".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT * FROM orders");
         let mut src = of_its_own_keys();
         assert_eq!(
             keyset::boundaries::ceiling_past(&mut src, &plan, "_id", Some("a")).unwrap(),
-            Some("orders past Some(\"a\")".to_string())
+            Some("orders past Some(\"a\") in 300 s".to_string())
         );
-        let cut = "orders in 3, Some(\"a\") to Some(\"z\")".to_string();
+        let cut = "orders in 3, Some(\"a\") to Some(\"z\") in 300 s".to_string();
         let ranges = keyset::parallel::sample_parallel_ranges(
             &mut src,
             &plan,
@@ -641,7 +650,7 @@ mod tests {
                 (1, Some(cut), Some("z".to_string()), false)
             ]
         );
-        plan.base_query = "SELECT * FROM orders WHERE x = 1".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT * FROM orders WHERE x = 1");
         let refused = keyset::boundaries::ceiling_past(&mut src, &plan, "_id", None).unwrap_err();
         crate::error::assert_coded(&refused, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
     }

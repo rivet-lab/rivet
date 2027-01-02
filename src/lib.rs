@@ -181,7 +181,7 @@ pub(crate) use rivet_core::facade::sql;
 mod load_tests;
 #[cfg(test)]
 mod pipeline_tests;
-pub(crate) mod targets;
+pub mod targets;
 pub(crate) use rivet_load_bigquery::facade::{bigquery, bq_rest};
 pub(crate) use rivet_load_clickhouse::facade::clickhouse;
 pub(crate) use rivet_load_iceberg::facade::iceberg;

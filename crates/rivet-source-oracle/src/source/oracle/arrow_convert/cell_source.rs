@@ -76,8 +76,7 @@ impl Cells for FetchedCells<'_> {
                 instant.map(|t| Cell::Stamp(Stamp::of(&t)))
             }
             OraKind::IntervalDs | OraKind::IntervalYm => {
-                let name = row.columns().get(at).map_or("", |meta| meta.name());
-                interval_iso(row, at, kind, name)?.map(Cell::Interval)
+                interval_iso(row, at, kind)?.map(Cell::Interval)
             }
             OraKind::Raw | OraKind::Blob => match row.get::<Option<_>>(at).ora()? {
                 Some(bytes) => Some(Cell::Bytes(bytes)),

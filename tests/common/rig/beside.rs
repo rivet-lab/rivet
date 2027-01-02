@@ -36,9 +36,8 @@ fn no_open_transaction(url: &str) -> bool {
         .is_ok_and(|row| row.get::<_, i64>(0) == 0)
 }
 
-/// Hold the run `pid` at a moment it is inside no write to its state: the SQLite file `db`, or the Postgres backend under test.
-fn held_between_state_writes(pid: u32, db: &Path) -> Held {
-    let url = crate::common::state::state_url_under_test();
+/// Hold the run `pid` at a moment it is inside no write to its state: the Postgres state `url`, or the SQLite file `db`.
+fn held_between_writes(pid: u32, db: &Path, url: Option<String>) -> Held {
     let t0 = std::time::Instant::now();
     loop {
         let held = Held::stop(pid);
@@ -57,6 +56,11 @@ fn held_between_state_writes(pid: u32, db: &Path) -> Held {
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+/// [`held_between_writes`] to the state backend under test.
+fn held_between_state_writes(pid: u32, db: &Path) -> Held {
+    held_between_writes(pid, db, crate::common::state::state_url_under_test())
 }
 
 /// How many parquet parts the directory `out` holds.
@@ -374,6 +378,34 @@ impl Rig {
         parts_under(&self.out_dir()) > 0
     }
 
+    /// The run `pid` of this rig held still, inside no write to the Postgres state `state_url` (empty: the SQLite state beside the config), until the guard goes.
+    pub fn held_still(&self, pid: u32, state_url: &str) -> Held {
+        let db = self.config_path().with_file_name(".rivet_state.db");
+        let url = (!state_url.is_empty()).then(|| state_url.to_string());
+        held_between_writes(pid, &db, url)
+    }
+
+    /// Counts the parquet parts at this rig's fake-gcs destination that `before` does not name, for [`crate::common::forward::TcpForward::hold_reads_once`].
+    pub fn new_gcs_parts_counter(
+        &self,
+        before: &[String],
+    ) -> impl Fn() -> usize + Send + Sync + 'static {
+        let (bucket, prefix) = self.fake_gcs_destination();
+        let (bucket, before) = (bucket.to_string(), before.to_vec());
+        move || {
+            let names = crate::common::fake_gcs_names(&bucket, &prefix).into_iter();
+            names
+                .filter(|n| n.ends_with(".parquet") && !before.contains(n))
+                .count()
+        }
+    }
+
+    /// Counts the parquet parts at this rig's local destination, for [`crate::common::forward::TcpForward::hold_reads_once`].
+    pub fn parts_counter(&self) -> impl Fn() -> usize + Send + Sync + 'static {
+        let out = self.out_dir();
+        move || parts_under(&out)
+    }
+
     /// Start `rivet run` and hand it back alive once `ready`; panics when it exits first.
     pub fn spawn_mid_run(
         &self,
@@ -420,6 +452,50 @@ impl Rig {
         act: impl FnOnce(&Rig) -> T,
     ) -> Met<T> {
         self.beside(envs, ready, |r, _| act(r), |_| false, |_, _| {})
+    }
+
+    /// Do `act` beside a run of this rig in the middle of its read through `front`: after its first part, or within its only one when the table is a megabyte or more. The run is handed back ungraded, and [`Met::answered_while_alive`] says it was still reading.
+    pub fn mid_read<T>(
+        &self,
+        front: &crate::common::forward::TcpForward,
+        envs: &[(&str, &str)],
+        act: impl FnOnce(&Rig) -> T,
+    ) -> Met<T> {
+        let held = front.hold_mid_read(self.parts_counter());
+        self.beside_a_live_run(envs, |_| held.reached(), |r| held.during(|| act(r)))
+    }
+
+    /// Do `act` beside a `rivet compact` of this rig that waits in the middle of reading a file of the table through `store`; `act` itself may read no file that long. The compact is handed back ungraded.
+    pub fn mid_compact<T>(
+        &self,
+        store: &crate::common::forward::TcpForward,
+        envs: &[(&str, &str)],
+        act: impl FnOnce(&Rig) -> T,
+    ) -> Met<T> {
+        store.hold_answers_after(crate::common::forward::MID_READ);
+        let mut compact = self
+            .signalable_command(&self.cli_argv(&["compact"]), envs)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn rivet compact");
+        let ended = |c: &mut std::process::Child| c.try_wait().expect("try_wait").is_some();
+        let reached = wait_mid_run(|| store.holds_an_answer(), || ended(&mut compact), CEILING);
+        let acted = reached.map(|()| act(self));
+        let outlived = !ended(&mut compact);
+        store.let_answers_through();
+        let run = compact.wait_with_output().expect("reap the compact");
+        let acted = acted.unwrap_or_else(|e| {
+            panic!(
+                "compact: {e}; it said {}",
+                String::from_utf8_lossy(&run.stderr)
+            )
+        });
+        Met {
+            run,
+            acted,
+            outlived,
+        }
     }
 
     /// [`Rig::beside_a_live_run`] with the run held still while `act` runs, so the run cannot end or move before `act` has.

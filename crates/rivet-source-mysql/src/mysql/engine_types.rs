@@ -17,6 +17,10 @@ impl EngineTypes for MysqlEngine {
         arrow_convert::common_kinds()
     }
 
+    fn declares_types(&self) -> bool {
+        true
+    }
+
     fn native_types(&self) -> Vec<String> {
         arrow_convert::native_types()
     }
@@ -43,6 +47,10 @@ impl EngineTypes for MysqlEngine {
 
     fn is_never_json_bytes(&self, native: &str, t: &RivetType) -> bool {
         *t == RivetType::Binary || is_bit_native(native)
+    }
+
+    fn is_never_json_unmapped(&self, _t: &RivetType) -> bool {
+        false
     }
 
     fn is_xml_document(&self, _native: &str) -> bool {
