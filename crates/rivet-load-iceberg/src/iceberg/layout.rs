@@ -46,6 +46,7 @@ pub(crate) struct Bound {
     pub(crate) column: String,
     pub(crate) low: i64,
     pub(crate) high: i64,
+    pub(crate) nulls: i64,
 }
 
 /// Whether the values of `ty` are bounded in a manifest.
@@ -86,6 +87,8 @@ pub(crate) fn bounds_of(meta: &ArrowReaderMetadata) -> Result<Vec<Bound>> {
                 column: field.name().clone(),
                 low,
                 high,
+                nulls: i64::try_from(nulls.iter().flatten().sum::<u64>())
+                    .or_code(&codes::LOAD_COLUMN_TYPE_UNSUPPORTED)?,
             });
         }
     }
@@ -492,25 +495,42 @@ pub(crate) fn laid_out(
 /// Files cut at once.
 const SPLITTERS: usize = 4;
 
+/// Give the rows of `columns` of `part` to `write` until it takes no more; whether it took all.
+fn all_taken(
+    place: Place<'_>,
+    part: &Part,
+    columns: &[&str],
+    mut write: impl FnMut(&RecordBatch) -> Result<bool>,
+) -> Result<bool> {
+    let mut refused = false;
+    let source = (part.key.as_str(), &part.meta);
+    let names = Names::default();
+    let each = |_, batch: &RecordBatch| {
+        refused = !write(batch)?;
+        match refused {
+            true => rivet_bail!(
+                codes::INTERNAL_LOAD_INVARIANT,
+                "the file holds more than {MOST_OPEN} partitions"
+            ),
+            false => Ok(()),
+        }
+    };
+    let read = batches(place.store, source, (columns, &names), |_| Ok(true), each);
+    if refused {
+        Ok(false)
+    } else {
+        read.map(|()| true)
+    }
+}
+
 /// Whether `part` holds few enough partitions of `layout` to be cut.
 pub(crate) fn fits(layout: &PartitionLayout, place: Place<'_>, part: &Part) -> Result<bool> {
     let columns: Vec<&str> = layout.columns().collect();
-    let names = Names::default();
     let mut seen = HashSet::new();
-    let source = (part.key.as_str(), &part.meta);
-    batches(
-        place.store,
-        source,
-        (&columns, &names),
-        |_| Ok(true),
-        |_, batch| {
-            if seen.len() <= MOST_OPEN {
-                seen.extend(layout.groups(batch)?.into_iter().map(|g| g.key));
-            }
-            Ok(())
-        },
-    )?;
-    Ok(seen.len() <= MOST_OPEN)
+    all_taken(place, part, &columns, |batch| {
+        seen.extend(layout.groups(batch)?.into_iter().map(|g| g.key));
+        Ok(seen.len() <= MOST_OPEN)
+    })
 }
 
 /// The rows of `part` in a file for each partition, `None` when it holds more partitions than a file is cut into.
@@ -529,21 +549,7 @@ fn split(layout: &PartitionLayout, place: Place<'_>, part: &Part) -> Result<Opti
         Arc::clone(&schema),
         format!("{SPLIT}{stem}."),
     );
-    let mut fits = true;
-    let source = (part.key.as_str(), &part.meta);
-    let names = Names::default();
-    batches(
-        place.store,
-        source,
-        (&columns, &names),
-        |_| Ok(true),
-        |_, batch| {
-            if fits {
-                fits = cutter.write(batch)?;
-            }
-            Ok(())
-        },
-    )?;
+    let fits = all_taken(place, part, &columns, |batch| cutter.write(batch))?;
     if !fits {
         return Ok(None);
     }
