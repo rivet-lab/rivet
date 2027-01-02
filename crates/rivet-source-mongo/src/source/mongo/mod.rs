@@ -1062,6 +1062,14 @@ impl Catalog for MongoSource {
         Ok(Vec::new())
     }
 
+    fn held_by_older_rows(
+        &mut self,
+        _table: TableName<'_>,
+        _added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        Ok(Vec::new())
+    }
+
     fn column_marks(
         &mut self,
         _table: TableName<'_>,

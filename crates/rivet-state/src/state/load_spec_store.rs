@@ -97,6 +97,7 @@ impl LoadSpecColumn {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }
     }
 }
@@ -1379,6 +1380,7 @@ mod tests {
             delivery: crate::types::Delivery::Text(crate::types::TextForm::ServerText),
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         assert_eq!(
             LoadSpecColumn::from_mapping(&mapping).rivet_type,
