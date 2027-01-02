@@ -88,12 +88,11 @@ def _pg_one(url: str, sql: str, args: tuple):
 def state_one(spec: dict, sql: str, args: tuple):
     """The first value of `sql` over the spec's state, by raw SQL on its tables."""
     state = spec["state"]
-    kind = state["kind"]
-    if kind == "sqlite":
+    if "path" in state:
         return _sqlite_one(state["path"], sql, args)
-    if kind == "postgres":
+    if "url" in state:
         return _pg_one(state["url"], sql, args)
-    raise ShapeError(f"unknown state kind {kind!r}")
+    raise ShapeError(f"a state is a file's `path` or a server's `url`, not {sorted(state)}")
 
 
 RUNNING_SQL = "SELECT COUNT(*) FROM run_status WHERE status = 'running' AND export_name = ?"
@@ -270,7 +269,7 @@ def _fixture(root: str, debris: bool) -> dict:
         open(os.path.join(out, "_SUCCESS"), "w").close()
     return {
         "out_dir": out,
-        "state": {"kind": "sqlite", "path": db},
+        "state": {"path": db},
         "export": "e",
         "lease_key": "k",
         "expected_ids": [1, 2, 3],

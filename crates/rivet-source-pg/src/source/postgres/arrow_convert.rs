@@ -539,7 +539,8 @@ pub(super) fn pg_column_mapping(
     column_overrides: &ColumnOverrides,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> crate::error::Result<TypeMapping> {
-    pg_type_mapping(col.name(), col.type_(), column_overrides, numeric_hints)
+    let mapping = pg_type_mapping(col.name(), col.type_(), column_overrides, numeric_hints)?;
+    Ok(mapping.numbered(col.column_id().map(i64::from)))
 }
 
 /// [`pg_column_mapping`] of a column named `name` of wire type `t`.

@@ -139,7 +139,7 @@ fn a_prefix_of_a_recorded_delivery_that_holds_nothing_exits_3_by_code() {
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));
     assert!(text(&o).contains(CODE), "{}", text(&o));
     assert!(
-        text(&o).contains("rivet run --export orders"),
+        text(&o).contains("way out:   restore the files from a copy, or: run `rivet run` again"),
         "the refusal names the remedy: {}",
         text(&o)
     );

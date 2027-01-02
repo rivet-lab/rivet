@@ -379,6 +379,13 @@ impl Warehouse {
         rig.replace_top_line("load:", &self.clickhouse_load_line(url, pk));
     }
 
+    /// `rig`'s ClickHouse `load:` line logging in as `user`, over the same config and state.
+    pub fn load_as_clickhouse_user(&self, rig: &mut Rig, pk: &str, user: &str) {
+        let line = self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk);
+        let own = format!("user: {CLICKHOUSE_USER},");
+        rig.replace_top_line("load:", &line.replace(&own, &format!("user: {user},")));
+    }
+
     /// The database a cell's ClickHouse tables land in.
     pub fn database(&self) -> &str {
         &self.ch.as_ref().expect("a ClickHouse database").0

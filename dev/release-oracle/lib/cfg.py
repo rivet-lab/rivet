@@ -6,7 +6,7 @@ matrix.yaml shape is enough; matrix.yaml stays the human-readable spec.
 
 Usage: cfg.py <matrix.yaml> <query> [args]
   engines | versions <eng> | url <eng> | seed <eng> | tls <eng>
-  stores  | store <name> <field> | bq <field>
+  stores  | store <name> <field> | final <field>
 """
 import re
 import sys
@@ -91,9 +91,9 @@ def main():
         line = next((s for i, s, _ in st if i == 2 and s.startswith(a[0] + ":")), "")
         m = re.search(rf"{a[1]}\s*:\s*\"?([^\",}}]+)", line)
         print(m.group(1).strip() if m else "")
-    elif q == "bq":
-        bq = sub_block(top_block(rows, "final"), "bigquery", base_indent=2)
-        v = scalar(bq, a[0])
+    elif q == "final":
+        block = sub_block(top_block(rows, "final"), "bigquery", base_indent=2)
+        v = scalar(block, a[0])
         # a flow list `[x, y]` → comma-joined bare
         print(re.sub(r"[\[\]\s]", "", v) if v.startswith("[") else v)
     else:
