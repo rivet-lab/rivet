@@ -874,7 +874,7 @@ mod tests {
     fn make_plan(export_name: &str) -> ResolvedRunPlan {
         ResolvedRunPlan {
             export_name: export_name.into(),
-            base_query: "SELECT id FROM orders".into(),
+            base_query: crate::sql::Statement::in_test("SELECT id FROM orders"),
             strategy: ExtractionStrategy::Chunked(ChunkedPlan {
                 column: "id".into(),
                 chunk_size: 100,
@@ -1564,7 +1564,11 @@ mod tests {
         idle.give(Box::new(keys_to_230()));
         let mut reused = idle.take(&cfg).expect("the idle connection, not a dial");
         assert_eq!(
-            reused.query_scalar("SELECT max(id) FROM orders").unwrap(),
+            reused
+                .query_scalar(&crate::sql::Statement::in_test(
+                    "SELECT max(id) FROM orders"
+                ))
+                .unwrap(),
             Some("230".to_string())
         );
         assert!(

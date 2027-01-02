@@ -3,16 +3,27 @@
 use crate::error::Result;
 use crate::pipeline::key_space::Axis;
 use crate::pipeline::keyset::density::{DENSITY_RATIO, Recut, balance_by_density};
-use crate::pipeline::keyset::sampler::{SeekOutcome, sampler_scalar, seek_key};
+use crate::pipeline::keyset::sampler::{SeekOutcome, key_seeks, sampler_scalar, seek_key};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::scalar::to_i64;
 use crate::source::Source;
-use crate::sql::row_at;
+use crate::sql::{KeyBound, KeySeeks, KeySide};
 use crate::state::StateStore;
 
 /// The 0-indexed ROW offset of the i-th of `parts` percentile boundaries over `total` rows (i in 1..parts).
 fn percentile_offset(total: i64, i: usize, parts: usize) -> i64 {
     total * to_i64(i) / to_i64(parts)
+}
+
+/// The keys past `floor` and up to `ceil`.
+fn fence_of(floor: Option<&str>, ceil: Option<&str>) -> Vec<KeyBound> {
+    [
+        floor.map(|v| KeyBound::new(KeySide::Past, v)),
+        ceil.map(|v| KeyBound::new(KeySide::UpTo, v)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// N−1 ROW-percentile boundaries of the keyset key: the key values at row offsets `total*i/N`, by one count and N−1 offset reads.
@@ -24,51 +35,19 @@ fn percentile_boundaries(
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<String>> {
-    let st = plan.sql_engine()?;
-    let base = &plan.base_query;
-    let k = crate::sql::quote_ident(st, key);
-    let mut preds: Vec<String> = Vec::new();
-    let of = crate::source::query::KeyOf { base, expr: &k };
-    if let Some(lo) = floor {
-        preds.push(format!(
-            "{k} > {}",
-            crate::source::query::inline_literal(st, lo, of)
-        ));
-    }
-    if let Some(hi) = ceil {
-        preds.push(format!(
-            "{k} <= {}",
-            crate::source::query::inline_literal(st, hi, of)
-        ));
-    }
-    let where_clause = if preds.is_empty() {
-        String::new()
-    } else {
-        format!("WHERE {}", preds.join(" AND "))
-    };
-    let total: i64 = sampler_scalar(
-        src,
-        plan,
-        &format!(
-            "SELECT COUNT(*) FROM ({base}) {} {where_clause}",
-            crate::sql::derived(st, "_rivet_pk_cnt")
-        ),
-    )?
-    .as_deref()
-    .and_then(|s| s.trim().parse::<i64>().ok())
-    .unwrap_or(0);
+    let key = key_seeks(plan, key)?;
+    let fence = fence_of(floor, ceil);
+    let total: i64 = sampler_scalar(src, plan, &key.row_count(&fence))?
+        .as_deref()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0);
     if total <= 1 {
         return Ok(vec![]);
     }
     let mut bounds: Vec<String> = Vec::with_capacity(parts);
     for i in 1..parts {
         let off = percentile_offset(total, i, parts);
-        let nth = row_at(st, off);
-        let sql = format!(
-            "SELECT {k} FROM ({base}) {} {where_clause} ORDER BY {k} {nth}",
-            crate::sql::derived(st, "_rivet_pk")
-        );
-        if let Some(v) = sampler_scalar(src, plan, &sql)?
+        if let Some(v) = sampler_scalar(src, plan, &key.at_row(&fence, off))?
             && bounds.last().map(String::as_str) != Some(v.as_str())
         {
             bounds.push(v);
@@ -166,28 +145,11 @@ fn read_key_boundaries(
     ceil: Option<&str>,
 ) -> Result<Vec<String>> {
     let st = plan.sql_engine()?;
-    let base = &plan.base_query;
-    let k = crate::sql::quote_ident(st, key);
-    let of = crate::source::query::KeyOf { base, expr: &k };
-    let lit = |v: &str| crate::source::query::inline_literal(st, v, of);
-    let fence: Vec<String> = [
-        floor.map(|v| format!("{k} > {}", lit(v))),
-        ceil.map(|v| format!("{k} <= {}", lit(v))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let k = key_seeks(plan, key)?;
+    let fence = fence_of(floor, ceil);
     seeded!(
         "keyset-sampler-scans-the-table",
-        sampler_scalar(
-            src,
-            plan,
-            &format!(
-                "SELECT COUNT(*) FROM ({base}) {}",
-                crate::sql::derived(st, "_rivet_pk_cnt")
-            )
-        )
-        .map(drop)?,
+        sampler_scalar(src, plan, &k.row_count(&[])).map(drop)?,
         ()
     );
     let mut bounds: Vec<String> = Vec::with_capacity(parts);
@@ -248,8 +210,8 @@ fn read_key_boundaries(
 
 /// The key a sampler seeks, its fence, and whether the key is an integer or a uuid.
 struct KeySpan<'a> {
-    k: &'a str,
-    fence: &'a [String],
+    k: &'a KeySeeks<'a>,
+    fence: &'a [KeyBound],
     on_axis: bool,
 }
 
@@ -263,19 +225,17 @@ fn cut_span(
     bounds: &mut Vec<String>,
 ) -> Result<()> {
     let st = plan.sql_engine()?;
-    let (k, base) = (span.k, &plan.base_query);
-    let of = crate::source::query::KeyOf { base, expr: k };
     let mut after = lo.to_string();
     for cut in crate::pipeline::key_space::split_as_sorted(st, (lo, hi), parts) {
         if !span.on_axis && crate::pipeline::key_space::passed(st, &cut, &after) {
             continue;
         }
-        let mut preds = span.fence.to_vec();
-        for (op, key) in [(">=", &cut), (">", &after)] {
-            let key = crate::source::query::inline_literal(st, key, of);
-            preds.push(format!("{k} {op} {key}"));
-        }
-        match seek_key(src, plan, k, &preds, false)? {
+        let past = [
+            KeyBound::new(KeySide::From, cut.as_str()),
+            KeyBound::new(KeySide::Past, after.as_str()),
+        ];
+        let bounds_of_cut = [span.fence, &past].concat();
+        match seek_key(src, plan, span.k, &bounds_of_cut, false)? {
             Some(b) if b != hi => {
                 bounds.push(b.clone());
                 after = b;
@@ -298,9 +258,6 @@ fn cut_clusters(
     parts: usize,
     bounds: &mut Vec<String>,
 ) -> Result<()> {
-    let st = plan.sql_engine()?;
-    let (k, base) = (span.k, &plan.base_query);
-    let of = crate::source::query::KeyOf { base, expr: k };
     for _ in 0..seeded!("keyset-clusters-stay-whole", 0, CLUSTER_ROUNDS) {
         let share = parts / (bounds.len() + 1);
         if share < 2 {
@@ -310,9 +267,8 @@ fn cut_clusters(
         let mut from = lo.to_string();
         for end in bounds.iter() {
             let mut fence = span.fence.to_vec();
-            let below = crate::source::query::inline_literal(st, end, of);
-            fence.push(format!("{k} < {below}"));
-            if let Some(last) = seek_key(src, plan, k, &fence, true)? {
+            fence.push(KeyBound::new(KeySide::Below, end.as_str()));
+            if let Some(last) = seek_key(src, plan, span.k, &fence, true)? {
                 let within = KeySpan {
                     fence: &fence,
                     ..*span
@@ -335,8 +291,8 @@ fn cut_clusters(
 fn seek_bounds(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
-    k: &str,
-    fence: &[String],
+    k: &KeySeeks<'_>,
+    fence: &[KeyBound],
     parts: usize,
     bounds: &mut Vec<String>,
 ) -> Result<SeekOutcome> {
@@ -384,22 +340,8 @@ pub(super) fn ceiling_past(
         let limit_s = plan.tuning.statement_timeout_s;
         return sampler.key_ceiling(sampled_relation(plan)?, anchor, limit_s);
     }
-    let st = plan.sql_engine()?;
-    let key_q = crate::sql::quote_ident(st, key);
-    let of = crate::source::query::KeyOf {
-        base: &plan.base_query,
-        expr: &key_q,
-    };
-    let past_anchor: Vec<String> = anchor
-        .map(|a| {
-            format!(
-                "{key_q} > {}",
-                crate::source::query::inline_literal(st, a, of)
-            )
-        })
-        .into_iter()
-        .collect();
-    seek_key(src, plan, &key_q, &past_anchor, true)
+    let past_anchor = fence_of(anchor, None);
+    seek_key(src, plan, &key_seeks(plan, key)?, &past_anchor, true)
 }
 
 /// The refusal a fresh parallel `keyset_incremental` run of `plan` meets when it reads the key it stops at; a run that resumes stored ranges does not read it.
@@ -449,7 +391,7 @@ mod tests {
     use crate::plan::{ExtractionStrategy, KeysetPlan};
     use crate::source::catalog::scripted::ScriptedSource;
     use crate::sql::dialect::SqlEngine;
-    use crate::sql::{first_rows, row_at};
+    use crate::sql::{first_rows_clause, row_at_clause};
     use crate::state::StateStore;
 
     /// Every worker has sixteen ranges until the cap, and never less than one.
@@ -483,7 +425,7 @@ mod tests {
             if sql.contains("COUNT(*)") {
                 return Ok(Some("1000".into()));
             }
-            if sql.ends_with(&first_rows(st, 1)) {
+            if sql.ends_with(&first_rows_clause(st, 1)) {
                 return Ok(Some(if sql.contains("DESC") { "z" } else { "a" }.into()));
             }
             Ok(sql.split_once(" OFFSET ").map(|(_, off)| {
@@ -497,7 +439,7 @@ mod tests {
     #[test]
     fn the_catalog_estimate_picks_row_percentiles_or_seeks() {
         let mut plan = crate::plan::test_support::test_plan();
-        plan.base_query = "SELECT * FROM public.t".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT * FROM public.t");
         let mut small = cataloged("9999999");
         let got = sample_key_boundaries(&mut small, &plan, "k", 4, 64, None, None).unwrap();
         assert_eq!(got, keys([251, 501, 751]));
@@ -529,7 +471,7 @@ mod tests {
                 large.seen_sql
             );
         }
-        plan.base_query = "SELECT * FROM public.t WHERE k > 0".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT * FROM public.t WHERE k > 0");
         let mut query = cataloged("5");
         sample_key_boundaries(&mut query, &plan, "k", 4, 64, None, None).unwrap();
         assert!(
@@ -597,7 +539,7 @@ mod tests {
         for st in SqlEngine::ALL {
             plan.source.source_type = st.source_type();
             let mut table = plan.clone();
-            table.base_query = "SELECT * FROM public.t".into();
+            table.base_query = crate::sql::Statement::in_test("SELECT * FROM public.t");
             for seconds in [0u64, 10] {
                 plan.tuning.statement_timeout_s = seconds;
                 table.tuning.statement_timeout_s = seconds;
@@ -612,7 +554,7 @@ mod tests {
                         "{st:?} {name}: {:?}",
                         src.seen_timeouts
                     );
-                    let quarter = row_at(st, 250);
+                    let quarter = row_at_clause(st, 250);
                     assert_eq!(
                         src.seen_sql.iter().any(|q| q.contains(&quarter)),
                         name == "percentile",
@@ -678,7 +620,7 @@ mod tests {
     #[test]
     fn a_percentile_read_that_times_out_fails_with_the_statement_timeout_code() {
         let mut plan = crate::plan::test_support::test_plan();
-        plan.base_query = "SELECT * FROM public.t".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT * FROM public.t");
         plan.tuning.statement_timeout_s = 10;
         for expire_at in [3, 4, 6] {
             let mut src = cataloged("9999999").expiring(Some(expire_at));
