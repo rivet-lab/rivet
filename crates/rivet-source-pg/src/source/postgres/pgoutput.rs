@@ -5,6 +5,7 @@ use crate::scalar::to_usize;
 use crate::source::cdc::tx_buffer::{SpooledTail, TxBuffer};
 use crate::source::postgres::arrow_convert;
 use crate::source::postgres::cdc::TX_TERMS;
+use crate::source::postgres::cdc::decode::lost_value_steps;
 use crate::source::postgres::column_grants;
 use crate::source::postgres::wire_types;
 
@@ -481,7 +482,7 @@ pub(crate) fn is_our_barrier(msg: &Message, nonce: &str) -> bool {
     )
 }
 
-/// Fill an UPDATE's unchanged-TOAST cells from the pre-image, where it has them.
+/// Fill an UPDATE's unchanged-TOAST cells from the pre-image, where it has them: a large value is never NULL, so a NULL there is a column the pre-image does not carry.
 fn merge_unchanged_toast(after: &[Cell], before: Option<&[Cell]>) -> Vec<Cell> {
     let Some(before) = before else {
         return after.to_vec();
@@ -490,7 +491,12 @@ fn merge_unchanged_toast(after: &[Cell], before: Option<&[Cell]>) -> Vec<Cell> {
         .iter()
         .enumerate()
         .map(|(i, cell)| match (cell, before.get(i)) {
-            (Cell::ToastUnchanged, Some(pre)) => pre.clone(),
+            (Cell::ToastUnchanged, Some(pre))
+                if *pre != Cell::Null
+                    || seeded!("pg-unsent-old-value-read-as-null", true, false) =>
+            {
+                pre.clone()
+            }
             _ => cell.clone(),
         })
         .collect()
@@ -985,9 +991,9 @@ impl Image {
         if !self.unrecovered.is_empty() {
             return Some(format!(
                 "pgoutput: {schema}.{table}: column(s) [{}] are an unchanged-TOAST value this \
-                 UPDATE did not carry, and no pre-image holds it. Capture the old row with the \
-                 change: `ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;`",
-                self.unrecovered.join(", ")
+                 UPDATE did not carry, and no pre-image holds it. {}",
+                self.unrecovered.join(", "),
+                lost_value_steps(schema, table, slot)
             ));
         }
         if !self.unrepresentable.is_empty() {
@@ -2064,20 +2070,26 @@ mod tests {
             ],
         })
         .expect("relation");
-        a.push(Message::Begin {
-            final_lsn: 1,
-            xid: 1,
-        })
-        .expect("begin");
-
         let id = Cell::Binary(7i64.to_be_bytes().to_vec());
-        a.push(Message::Update {
-            relation_id: 1,
-            before: Some(vec![id.clone(), Cell::ToastUnchanged]),
-            after: vec![id, Cell::ToastUnchanged],
-        })
-        .expect("the refusal waits for the change's turn");
-        let text = only_poison(&mut a);
+        let mut refused = |unsent: Cell| {
+            let open = Message::Begin {
+                final_lsn: 1,
+                xid: 1,
+            };
+            a.push(open).expect("begin");
+            a.push(Message::Update {
+                relation_id: 1,
+                before: Some(vec![id.clone(), unsent]),
+                after: vec![id.clone(), Cell::ToastUnchanged],
+            })
+            .expect("the refusal waits for the change's turn");
+            only_poison(&mut a)
+        };
+        assert!(
+            refused(Cell::Null).contains("no pre-image holds it"),
+            "a key-only pre-image writes NULL for every other column"
+        );
+        let text = refused(Cell::ToastUnchanged);
         assert!(
             text.contains("big") && text.contains("no pre-image holds it"),
             "the refusal must name the column and say the pre-image is no help — \

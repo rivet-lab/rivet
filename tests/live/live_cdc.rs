@@ -616,43 +616,61 @@ fn pg_cdc_unchanged_toast_recovers_from_replica_identity_full() {
     );
 }
 
+/// An UPDATE that leaves a large value as it was is refused under a key-only identity, a key moved by it or not: the value is in neither image.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_cdc_unchanged_toast_without_full_identity_fails_loud() {
     let postgres_cdc = needs::<PostgresCdc>();
     use postgres::NoTls;
-    let d = tempfile::tempdir().unwrap();
-    let tbl = unique_name("cdc_toast_default");
-    let slot = unique_name("rivet_toast_default_slot");
-    let _slot = Slot::new(slot.clone());
     let mut c = postgres::Client::connect(&postgres_cdc.url(), NoTls).expect("connect postgres");
-    c.batch_execute(&format!(
-        "DROP TABLE IF EXISTS {tbl}; \
-         CREATE TABLE {tbl} (id INT PRIMARY KEY, small TEXT, big TEXT); \
-         ALTER TABLE {tbl} ALTER COLUMN big SET STORAGE EXTERNAL;"
-    ))
-    .unwrap();
-    anchor_slot(&mut c, &slot, &[&tbl]);
-    let _tbl = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
-    c.batch_execute(&format!(
-        "INSERT INTO {tbl} (id, small, big) VALUES \
-           (1, 'a', (SELECT string_agg(md5(g::text || random()::text), '') \
-                     FROM generate_series(1, 200) g)); \
-         UPDATE {tbl} SET small = 'b' WHERE id = 1;"
-    ))
-    .unwrap();
+    for change in ["small = 'b'", "id = 2"] {
+        let d = tempfile::tempdir().unwrap();
+        let tbl = unique_name("cdc_toast_default");
+        let other = unique_name("cdc_toast_other");
+        let slot = unique_name("rivet_toast_default_slot");
+        let _slot = Slot::new(slot.clone());
+        let _tables = [&tbl, &other].map(|t| {
+            c.batch_execute(&format!(
+                "DROP TABLE IF EXISTS {t}; \
+                 CREATE TABLE {t} (id INT PRIMARY KEY, small TEXT, big TEXT); \
+                 ALTER TABLE {t} ALTER COLUMN big SET STORAGE EXTERNAL;"
+            ))
+            .unwrap();
+            PgTable::adopt_on(&postgres_cdc.url(), t.clone())
+        });
+        anchor_slot(&mut c, &slot, &[&tbl, &other]);
+        for (t, id) in [(&tbl, 1), (&other, 7)] {
+            c.batch_execute(&format!(
+                "INSERT INTO {t} (id, small, big) VALUES \
+                   ({id}, 'a', (SELECT string_agg(md5(g::text || random()::text), '') \
+                                FROM generate_series(1, 200) g)); \
+                 UPDATE {t} SET {change} WHERE id = 1;"
+            ))
+            .unwrap();
+        }
 
-    let out = d.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    let err = Rig::pg_cdc(&tbl, &slot).dest_path(out).run_expect_fail();
-    assert!(
-        err.contains("unchanged-TOAST"),
-        "must fail loud on an unrecoverable TOAST datum; got: {err}"
-    );
-    assert!(
-        err.contains("REPLICA IDENTITY FULL"),
-        "must name the upstream fix; got: {err}"
-    );
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let stream = Rig::pg_cdc(&tbl, &slot)
+            .tables(&[&tbl, &other])
+            .dest_path(out.clone());
+        let err = stream.run_expect_fail();
+        assert!(
+            err.contains("unchanged-TOAST")
+                && err.contains("REPLICA IDENTITY FULL")
+                && err.contains("take it out of this export and give it an export of its own")
+                && err.contains(&format!("pg_drop_replication_slot('{slot}')")),
+            "{change}: must fail loud on an unrecoverable TOAST datum and name the whole way out; got: {err}"
+        );
+
+        stream.tables(&[&other]).run_ok();
+        assert_eq!(dir_parquet_ids(&out), [7], "{change}");
+        let own = unique_name("rivet_toast_own_slot");
+        let _own = Slot::new(own.clone());
+        Rig::pg_cdc(&tbl, &own)
+            .cdc_line("initial: snapshot")
+            .run_ok();
+    }
 }
 
 #[test]
