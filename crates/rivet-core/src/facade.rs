@@ -206,9 +206,9 @@ pub mod sql {
     pub use crate::sql::{
         BuiltQuery, COALESCED_CURSOR, ChunkWindow, CursorColumns, CursorEdge, FoundRelation,
         KeyBound, KeyEnd, KeySeeks, KeySide, NamePart, Projection, Settling, Since, Statement,
-        TableName, aggregate_sql, answering_sql, answers_of, bare_column_source, bounded_count_sql,
-        bucket_sql, chunk_count_sql, chunk_sql, cursor_edge_sql, first_relation, first_row_sql,
-        incremental_rows_sql, incremental_sql, key_window_sql, keyset_page_sql,
+        TableName, UNHELD_KEY, aggregate_sql, answering_sql, answers_of, bare_column_source,
+        bounded_count_sql, bucket_sql, chunk_count_sql, chunk_sql, cursor_edge_sql, first_relation,
+        first_row_sql, incremental_rows_sql, incremental_sql, key_window_sql, keyset_page_sql,
         may_return_more_results, null_count_sql, null_key_probe_sql, null_row_probe_sql,
         oracle_catalog_name, oracle_catalog_preds, outer_from_relation, quote_ident,
         reconcile_count_sql, relations_read, row_count_sql, row_estimate_sql, row_set,
@@ -220,9 +220,9 @@ pub mod sql {
     pub use crate::sql::{first_rows_clause, row_at_clause};
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors,
-            default_batch_rows, quote_for_source, sampler_estimate_sql, spelled_dialect,
-            uuid_byte_order,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, bytes_as_hex, cap_floors,
+            default_batch_rows, quote_for_source, sampler_estimate_sql, spelled_dialect, unquoted,
+            uuid_byte_order, uuid_text_in_any_case_sql,
         };
     }
 }

@@ -15,8 +15,8 @@ pub mod source {
         code_read_failure, keyset_keys_primary_first, missing_relation_refusal,
         names_a_missing_relation, non_empty_keys, oracle_feature_missing, primitive_column,
         read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
-        refuse_unbuildable_override, split_key_list, unheld_decimal, unsafe_mapping_refusal,
-        value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
+        refuse_unbuildable_override, split_key_list, stored_mappings, unheld_decimal,
+        unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
         pub use crate::source::batch_controller::{
@@ -138,7 +138,8 @@ pub mod source {
     }
     pub mod keyset_key {
         pub use crate::source::keyset_key::{
-            KeyShape, MICROSECOND_DIGITS, Wider, keyset_key_refusal,
+            CursorRefusal, Held, KeyShape, MICROSECOND_DIGITS, UuidKey, Wider, column_refusal,
+            cursor_refusal, cursor_renders, day_split_refusal, keyset_key_refusal, uuid_keys,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod samples {

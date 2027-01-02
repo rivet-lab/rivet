@@ -203,9 +203,6 @@ impl renamed::RenameControl for FakeLoader {
         self.wrote(format!("rename {table} {from} {to}"));
         Ok(())
     }
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a == b
-    }
 }
 
 /// What the fake warehouse holds.
@@ -219,6 +216,8 @@ pub(crate) struct Held {
     prior_changes: bool,
     /// Whether a table that takes merges says rivet made it; no such table when unset.
     says_rivets: Option<bool>,
+    /// Whether the target takes two column names that differ only in letter case for one.
+    folds_names: bool,
 }
 
 /// What the load asked of the fake.
@@ -263,6 +262,12 @@ impl FakeLoader {
     /// A loader of a target that takes merges, whose tables say rivet made them.
     pub(crate) fn that_merges(mut self) -> Self {
         self.held.says_rivets = Some(true);
+        self
+    }
+
+    /// A loader of a target that does not tell column names apart by letter case.
+    pub(crate) fn that_folds_column_names(mut self) -> Self {
+        self.held.folds_names = true;
         self
     }
 
@@ -414,6 +419,13 @@ impl TargetLoader for FakeLoader {
         self.seen.overlap_asked.borrow_mut().push(names.join(","));
         let n = u64::try_from(names.len()).unwrap();
         Ok(self.held.overlap.unwrap_or((n, n)))
+    }
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        let held = self.columns.get(table).into_iter().flatten();
+        Ok(held.map(|c| c.name.clone()).collect())
+    }
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a == b || (self.held.folds_names && a.eq_ignore_ascii_case(b))
     }
     fn row_count(&self, table: &str) -> Result<u64> {
         Ok(self.held.counts.borrow().get(table).copied().unwrap_or(0))
@@ -1211,6 +1223,12 @@ fn a_rename_that_loses_rows_is_reported() {
         }
         fn column_overlap(&self, t: &str, n: &[&str]) -> Result<(u64, u64)> {
             self.0.column_overlap(t, n)
+        }
+        fn column_names(&self, t: &str) -> Result<Vec<String>> {
+            self.0.column_names(t)
+        }
+        fn same_column(&self, a: &str, b: &str) -> bool {
+            self.0.same_column(a, b)
         }
         fn row_count(&self, t: &str) -> Result<u64> {
             Ok(self.0.row_count(t)? - u64::from(t.ends_with("__changes")))
