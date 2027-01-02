@@ -93,6 +93,18 @@ pub(crate) enum UnitId {
     Range(i64),
 }
 
+impl std::fmt::Display for UnitId {
+    /// The unit as a run's error and log name it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Run => f.write_str("run"),
+            Self::Chunk(i) => write!(f, "chunk {i}"),
+            Self::Page(i) => write!(f, "page {i}"),
+            Self::Range(i) => write!(f, "range {i}"),
+        }
+    }
+}
+
 /// ADR-0029 half 1 — facts that describe what the runner SAW.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Observations {
@@ -322,7 +334,7 @@ pub(crate) fn write_part_file(
     landed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (fingerprint, md5) = part.checksums();
     if let Some(stored) = &outcome.content_md5 {
-        use crate::pipeline::manifest_reconcile::md5_digest_bytes;
+        use crate::manifest::presence::md5_digest_bytes;
         if let (Some(local), Some(remote)) = (md5_digest_bytes(&md5), md5_digest_bytes(stored))
             && local != remote
         {

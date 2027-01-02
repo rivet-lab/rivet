@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::destination::ObjectMeta;
 use crate::error::Code;
 use crate::manifest::{ManifestStatus, RunManifest};
-use crate::pipeline::manifest_reconcile::{PartPresence, reconcile_manifest_against_listing};
+use crate::pipeline::manifest_reconcile::{PartPresence, parts_against_listing};
 
 /// One read of the prefix: its value, or why it could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,13 +86,6 @@ pub enum PrefixVerdict {
 pub enum Foreign {
     Mode { mode: String, run_id: String },
     Export { family: String, run_id: String },
-}
-
-/// A verdict and the objects under the prefix no manifest names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrefixInspection {
-    pub verdict: PrefixVerdict,
-    pub untracked: Vec<String>,
 }
 
 /// The verdict without its evidence: one row of the resume table.
@@ -205,32 +198,28 @@ impl Refusal {
 }
 
 /// Classify what the prefix holds from evidence the caller read once (ADR-0041 D1, R2).
-pub fn inspect(ev: &PrefixEvidence) -> PrefixInspection {
-    let verdict_only = |verdict| PrefixInspection {
-        verdict,
-        untracked: Vec::new(),
-    };
+pub fn inspect(ev: &PrefixEvidence) -> PrefixVerdict {
     if !ev.inspectable {
-        return verdict_only(PrefixVerdict::NotInspectable);
+        return PrefixVerdict::NotInspectable;
     }
     let marker = match &ev.marker {
         Read::Done(m) => *m,
-        Read::Failed(cause) => return verdict_only(unreadable(ReadStep::Marker, cause)),
+        Read::Failed(cause) => return unreadable(ReadStep::Marker, cause),
     };
     let manifest = match &ev.manifest {
         Read::Done(m) => m.as_ref(),
-        Read::Failed(cause) => return verdict_only(unreadable(ReadStep::Manifest, cause)),
+        Read::Failed(cause) => return unreadable(ReadStep::Manifest, cause),
     };
     let listing = match &ev.listing {
         Read::Done(l) => l.as_slice(),
-        Read::Failed(cause) => return verdict_only(unreadable(ReadStep::Listing, cause)),
+        Read::Failed(cause) => return unreadable(ReadStep::Listing, cause),
     };
     if let Read::Failed(cause) = &ev.last_delivery {
-        return verdict_only(unreadable(ReadStep::Manifest, cause));
+        return unreadable(ReadStep::Manifest, cause);
     }
     match manifest {
         Some(m) => inspect_with_manifest(ev, m, marker, listing),
-        None => verdict_only(inspect_without_manifest(&ev.state, marker, listing)),
+        None => inspect_without_manifest(&ev.state, marker, listing),
     }
 }
 
@@ -248,15 +237,10 @@ fn inspect_with_manifest(
     m: &RunManifest,
     marker: bool,
     listing: &[ObjectMeta],
-) -> PrefixInspection {
+) -> PrefixVerdict {
     if let Some(found) = foreign(ev, m) {
-        return PrefixInspection {
-            verdict: PrefixVerdict::Foreign(found),
-            untracked: Vec::new(),
-        };
+        return PrefixVerdict::Foreign(found);
     }
-    let rec = reconcile_manifest_against_listing(m, listing, "");
-    let untracked = rec.untracked.iter().map(|o| o.key.clone()).collect();
     let delivered = m.status == ManifestStatus::Success && marker;
     let unfinished = !delivered || ev.state.unfinished_run.is_some() || ev.state.last_run_failed;
     let partial = || PrefixVerdict::Partial {
@@ -268,7 +252,7 @@ fn inspect_with_manifest(
     } else {
         last_delivery(ev)
     };
-    let verdict = match last {
+    match last {
         Some(d) => {
             let parts = gone_parts(ev, d, listing);
             if !parts.is_empty() {
@@ -281,8 +265,7 @@ fn inspect_with_manifest(
         }
         None if ev.state.recorded_success => PrefixVerdict::Lost,
         None => partial(),
-    };
-    PrefixInspection { verdict, untracked }
+    }
 }
 
 /// The success manifest copy of the state's newest successful run, when the canonical manifest is no longer it.
@@ -295,8 +278,7 @@ fn last_delivery(ev: &PrefixEvidence) -> Option<&RunManifest> {
 
 /// The parts `d` names that are not at the prefix as recorded, each with its range.
 fn gone_parts(ev: &PrefixEvidence, d: &RunManifest, listing: &[ObjectMeta]) -> Vec<GonePart> {
-    reconcile_manifest_against_listing(d, listing, "")
-        .per_part
+    parts_against_listing(d, listing, "")
         .into_iter()
         .filter(|c| !matches!(c.presence, PartPresence::Present { .. }))
         .map(|c| GonePart {
@@ -505,7 +487,7 @@ mod tests {
     /// Every part in place under a marker and a success manifest is Complete.
     #[test]
     fn a_marked_prefix_with_every_part_in_place_is_complete() {
-        assert_eq!(inspect(&complete_prefix()).verdict, PrefixVerdict::Complete);
+        assert_eq!(inspect(&complete_prefix()), PrefixVerdict::Complete);
     }
 
     /// A removed part turns Complete into CompleteGone naming the part (#1342).
@@ -517,7 +499,7 @@ mod tests {
             obj("manifest.json", 1),
             obj("_SUCCESS", 1),
         ]);
-        let PrefixVerdict::CompleteGone { parts } = inspect(&ev).verdict else {
+        let PrefixVerdict::CompleteGone { parts } = inspect(&ev) else {
             panic!("a removed part must not read as complete");
         };
         assert_eq!(parts.len(), 1);
@@ -531,7 +513,7 @@ mod tests {
     fn a_part_at_another_size_is_complete_gone() {
         let mut ev = complete_prefix();
         ev.listing = Read::Done(vec![obj("a.parquet", 10), obj("b.parquet", 7)]);
-        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::CompleteGone);
+        assert_eq!(inspect(&ev).kind(), VerdictKind::CompleteGone);
     }
 
     /// A gone part carries its own recorded range, else the run's cursor range.
@@ -560,7 +542,7 @@ mod tests {
                 hi: Some("150".into()),
             },
         );
-        let PrefixVerdict::CompleteGone { parts } = inspect(&ev).verdict else {
+        let PrefixVerdict::CompleteGone { parts } = inspect(&ev) else {
             panic!("both parts are gone");
         };
         assert_eq!(
@@ -615,7 +597,7 @@ mod tests {
                 from_first_key: None,
             });
             ev.manifest = Read::Done(Some(m));
-            let PrefixVerdict::CompleteGone { parts } = inspect(&ev).verdict else {
+            let PrefixVerdict::CompleteGone { parts } = inspect(&ev) else {
                 panic!("the part is gone");
             };
             assert_eq!(parts[0].range, want, "lo={lo:?} hi={hi:?}");
@@ -633,7 +615,7 @@ mod tests {
                 ReadStep::Listing => ev.listing = Read::Failed("denied".into()),
             }
             assert_eq!(
-                inspect(&ev).verdict,
+                inspect(&ev),
                 PrefixVerdict::Unreadable {
                     step,
                     cause: "denied".into()
@@ -647,7 +629,7 @@ mod tests {
     fn a_manifest_of_the_other_mode_is_foreign() {
         let mut ev = complete_prefix();
         ev.manifest_mode = "cdc".into();
-        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::ForeignMode);
+        assert_eq!(inspect(&ev).kind(), VerdictKind::ForeignMode);
     }
 
     /// A complete manifest of another export's recorded family is Foreign, never Complete.
@@ -656,7 +638,7 @@ mod tests {
         let mut ev = complete_prefix();
         ev.export_family = "customers".into();
         assert_eq!(
-            inspect(&ev).verdict,
+            inspect(&ev),
             PrefixVerdict::Foreign(Foreign::Export {
                 family: "orders".into(),
                 run_id: "r1".into()
@@ -675,7 +657,7 @@ mod tests {
                 m.export_family.clear();
                 m.mode = mode.into();
             }
-            inspect(&ev).verdict.kind()
+            inspect(&ev).kind()
         };
         assert_eq!(legacy("batch"), VerdictKind::ForeignExport);
         assert_eq!(legacy("cdc"), VerdictKind::Complete);
@@ -688,14 +670,14 @@ mod tests {
         ev.state.last_run_failed = true;
         ev.state.last_run_id = Some("r7".into());
         assert_eq!(
-            inspect(&ev).verdict,
+            inspect(&ev),
             PrefixVerdict::Partial {
                 run_id: Some("r7".into())
             }
         );
         let mut empty = evidence(false, None, vec![]);
         empty.state.last_run_failed = true;
-        assert_eq!(inspect(&empty).verdict, PrefixVerdict::Absent);
+        assert_eq!(inspect(&empty), PrefixVerdict::Absent);
     }
 
     /// Only the quarantine folder is bookkeeping; a user file whose name starts with it is not.
@@ -706,12 +688,11 @@ mod tests {
                 false,
                 None,
                 vec![obj("_quarantine_old.parquet", 1)]
-            ))
-            .verdict,
+            )),
             PrefixVerdict::Untracked
         );
         assert_eq!(
-            inspect(&evidence(false, None, vec![obj("manifest-r1.json", 1)])).verdict,
+            inspect(&evidence(false, None, vec![obj("manifest-r1.json", 1)])),
             PrefixVerdict::Absent
         );
     }
@@ -731,7 +712,7 @@ mod tests {
         let mut unmarked = complete_prefix();
         unmarked.marker = Read::Done(false);
         for ev in [failed, open, running, unmarked] {
-            assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::Partial, "{ev:?}");
+            assert_eq!(inspect(&ev).kind(), VerdictKind::Partial, "{ev:?}");
         }
     }
 
@@ -748,7 +729,7 @@ mod tests {
             gone.state.unfinished_run = open.clone();
             gone.listing = Read::Done(Vec::new());
             assert_eq!(
-                inspect(&gone).verdict.kind(),
+                inspect(&gone).kind(),
                 VerdictKind::CompleteGone,
                 "{failed} {open:?}"
             );
@@ -756,7 +737,7 @@ mod tests {
             lost.state.recorded_success = true;
             lost.state.last_run_failed = failed;
             lost.state.unfinished_run = open;
-            assert_eq!(inspect(&lost).verdict.kind(), VerdictKind::Lost);
+            assert_eq!(inspect(&lost).kind(), VerdictKind::Lost);
         }
     }
 
@@ -777,7 +758,7 @@ mod tests {
             ManifestStatus::Success,
             &[("a.parquet", 10), ("b.parquet", 20)],
         )));
-        assert_eq!(inspect(&gone).verdict.kind(), VerdictKind::CompleteGone);
+        assert_eq!(inspect(&gone).kind(), VerdictKind::CompleteGone);
         let mut whole = failed();
         whole.listing = Read::Done(vec![
             obj("a.parquet", 10),
@@ -785,19 +766,19 @@ mod tests {
             obj("c.parquet", 30),
         ]);
         whole.last_delivery = gone.last_delivery.clone();
-        assert_eq!(inspect(&whole).verdict.kind(), VerdictKind::Partial);
-        assert_eq!(inspect(&failed()).verdict.kind(), VerdictKind::Lost);
+        assert_eq!(inspect(&whole).kind(), VerdictKind::Partial);
+        assert_eq!(inspect(&failed()).kind(), VerdictKind::Lost);
         let mut unmarked = complete_prefix();
         unmarked.marker = Read::Done(false);
         unmarked.state.recorded_success = true;
         assert_eq!(
-            inspect(&unmarked).verdict.kind(),
+            inspect(&unmarked).kind(),
             VerdictKind::Partial,
             "a success manifest without its marker is the delivery, not a lost one"
         );
         let mut unread = failed();
         unread.last_delivery = Read::Failed("denied".into());
-        assert_eq!(inspect(&unread).verdict.kind(), VerdictKind::Unreadable);
+        assert_eq!(inspect(&unread).kind(), VerdictKind::Unreadable);
     }
 
     /// A success that delivered no part does not hide the last run that did: that run's gone part refuses (amendment to owner decision 8).
@@ -813,11 +794,11 @@ mod tests {
             ManifestStatus::Success,
             &[("a.parquet", 10), ("b.parquet", 20)],
         )));
-        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::CompleteGone);
+        assert_eq!(inspect(&ev).kind(), VerdictKind::CompleteGone);
         ev.listing = Read::Done(vec![obj("a.parquet", 10), obj("b.parquet", 20)]);
-        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::Complete);
+        assert_eq!(inspect(&ev).kind(), VerdictKind::Complete);
         ev.last_delivery = Read::Done(None);
-        assert_eq!(inspect(&ev).verdict.kind(), VerdictKind::Complete);
+        assert_eq!(inspect(&ev).kind(), VerdictKind::Complete);
     }
 
     /// A run killed after its first part, before any manifest, is Partial when the state records it (owner decision 5).
@@ -826,7 +807,7 @@ mod tests {
         let mut ev = evidence(false, None, vec![obj("part-1.parquet", 10)]);
         ev.state.unfinished_run = Some("r9".into());
         assert_eq!(
-            inspect(&ev).verdict,
+            inspect(&ev),
             PrefixVerdict::Partial {
                 run_id: Some("r9".into())
             }
@@ -837,11 +818,11 @@ mod tests {
     #[test]
     fn a_prefix_without_a_manifest_is_absent_untracked_or_lost() {
         assert_eq!(
-            inspect(&evidence(false, None, vec![])).verdict,
+            inspect(&evidence(false, None, vec![])),
             PrefixVerdict::Absent
         );
         assert_eq!(
-            inspect(&evidence(false, None, vec![obj("old.parquet", 1)])).verdict,
+            inspect(&evidence(false, None, vec![obj("old.parquet", 1)])),
             PrefixVerdict::Untracked
         );
         assert_eq!(
@@ -849,13 +830,12 @@ mod tests {
                 false,
                 None,
                 vec![obj("_quarantine/x/old.parquet", 1)]
-            ))
-            .verdict,
+            )),
             PrefixVerdict::Absent
         );
         let mut lost = evidence(false, None, vec![]);
         lost.state.recorded_success = true;
-        assert_eq!(inspect(&lost).verdict, PrefixVerdict::Lost);
+        assert_eq!(inspect(&lost), PrefixVerdict::Lost);
     }
 
     /// A streaming destination is not inspected.
@@ -864,19 +844,17 @@ mod tests {
         let mut ev = evidence(false, None, vec![]);
         ev.inspectable = false;
         ev.listing = Read::Failed("no prefix".into());
-        assert_eq!(inspect(&ev).verdict, PrefixVerdict::NotInspectable);
+        assert_eq!(inspect(&ev), PrefixVerdict::NotInspectable);
     }
 
-    /// Objects no manifest names are reported beside a Complete verdict.
+    /// Objects no manifest names leave the verdict Complete.
     #[test]
-    fn surplus_objects_ride_beside_the_verdict() {
+    fn surplus_objects_leave_the_verdict_complete() {
         let mut ev = complete_prefix();
         if let Read::Done(l) = &mut ev.listing {
             l.push(obj("stray.parquet", 3));
         }
-        let got = inspect(&ev);
-        assert_eq!(got.verdict, PrefixVerdict::Complete);
-        assert_eq!(got.untracked, vec!["stray.parquet".to_string()]);
+        assert_eq!(inspect(&ev), PrefixVerdict::Complete);
     }
 
     /// The resume table cell by cell, as ADR-0041 D2 writes it (S P N C D U columns).

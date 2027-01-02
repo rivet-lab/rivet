@@ -191,6 +191,7 @@ impl PgStats {
         let limits = crate::tuning::StatementLimits {
             statement_timeout_s: seconds,
             lock_timeout_s: seconds,
+            question_timeout_s: seconds,
         };
         let rows = read_pinned_within(&mut self.0, limits, |c| {
             c.batch_execute(ONLY_THE_SERVERS_OWN)?;

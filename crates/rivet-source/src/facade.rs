@@ -7,6 +7,7 @@ pub mod source {
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
+    pub use crate::source::at_fault::first_at_fault;
     pub use crate::source::server_rows::ServerRows;
     pub use crate::source::{
         BatchSink, CursorEdge, Described, ExportRequest, Finer, Judge, KeySampler,
@@ -14,8 +15,8 @@ pub mod source {
         code_read_failure, keyset_keys_primary_first, missing_relation_refusal,
         names_a_missing_relation, non_empty_keys, oracle_feature_missing, primitive_column,
         read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
-        refuse_unbuildable_override, split_key_list, unheld_decimal, unsafe_mapping_refusal,
-        value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
+        refuse_unbuildable_override, split_key_list, stored_mappings, unheld_decimal,
+        unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
         pub use crate::source::batch_controller::{
@@ -24,7 +25,8 @@ pub mod source {
     }
     pub mod catalog {
         pub use crate::source::catalog::{
-            CapturedFacts, CapturedTable, Catalog, ColumnAlter, ColumnMark, Filled, LastDescribed,
+            CapturedFacts, CapturedTable, Catalog, ColumnAlter, ColumnMark, Declared, Filled,
+            HoldsNull, LastDescribed, column_named, declared_nullability, nullability,
             primary_key_of, primary_key_or_empty,
         };
         #[cfg(any(test, feature = "testkit"))]
@@ -117,7 +119,7 @@ pub mod source {
             TableInfo, TableRequest, Unquoted, catalog_order, is_coarse_stamp_type,
             is_integer_type, is_timestamp_type, named_schema, oracle_without_driver,
             probe_keyset_refusals, quoted_schema_table, require_readable, retain_filtered,
-            scan_step, select_all, table_not_found,
+            scan_step, table_not_found,
         };
         pub mod density {
             pub use crate::source::init::density::{
@@ -129,14 +131,15 @@ pub mod source {
         pub use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
     }
     pub mod interval_iso {
-        pub use crate::source::interval_iso::pg_interval_to_iso8601;
+        pub use crate::source::interval_iso::{day_interval_to_iso8601, pg_interval_to_iso8601};
     }
     pub mod key_landing {
         pub use crate::source::key_landing::KeyLanding;
     }
     pub mod keyset_key {
         pub use crate::source::keyset_key::{
-            KeyShape, MICROSECOND_DIGITS, Wider, keyset_key_refusal,
+            CursorRefusal, Held, KeyShape, MICROSECOND_DIGITS, UuidKey, Wider, column_refusal,
+            cursor_refusal, cursor_renders, day_split_refusal, keyset_key_refusal, uuid_keys,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod samples {
@@ -156,10 +159,7 @@ pub mod source {
         };
     }
     pub mod query {
-        pub use crate::source::query::{
-            BuiltQuery, KeyOf, build_export_query, incremental_rows_query, inline_literal,
-            wrap_key_range,
-        };
+        pub use crate::source::query::{BuiltQuery, build_export_query, incremental_rows_query};
     }
     pub mod server_stats {
         pub use crate::source::server_stats::{

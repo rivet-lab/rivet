@@ -3,7 +3,7 @@ x-stand:
   services:
     postgres:
       role: batch
-      seed: {files: [seeds/postgres.sql, seeds/generated/postgres.sql, seeds/wide_rows/postgres.sql], read_back: rows}
+      seed: {files: [seeds/postgres.sql, seeds/generated/postgres.sql, seeds/wide_rows/postgres.sql, seeds/perf/postgres.sql], read_back: rows}
       source: true
       primary: true
       engine: postgres
@@ -36,7 +36,7 @@ x-stand:
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     mysql:
       role: batch
-      seed: {files: [seeds/mysql.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql], read_back: rows}
+      seed: {files: [seeds/mysql.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql, seeds/perf/mysql.sql], read_back: rows}
       source: true
       primary: true
       engine: mysql
@@ -45,7 +45,7 @@ x-stand:
       live: {Mysql: 3306}
     mssql:
       role: batch
-      seed: {files: [seeds/mssql.sql, seeds/generated/mssql.sql, seeds/wide_rows/mssql.sql], read_back: rows}
+      seed: {files: [seeds/mssql.sql, seeds/generated/mssql.sql, seeds/wide_rows/mssql.sql, seeds/perf/mssql.sql], read_back: rows}
       source: true
       primary: true
       engine: mssql
@@ -54,7 +54,7 @@ x-stand:
       live: {Mssql: 1433}
     oracle:
       role: batch
-      seed: {files: [seeds/oracle.sql, seeds/generated/oracle.sql], read_back: rows}
+      seed: {files: [seeds/oracle.sql, seeds/generated/oracle.sql, seeds/perf/oracle.sql], read_back: rows}
       source: true
       primary: true
       engine: oracle
@@ -229,7 +229,7 @@ x-stand:
       live: {ClickHouseReplica: 8123}
     mongo:
       role: batch
-      seed: {files: [seeds/mongo.js, seeds/wide_rows/mongo.js], read_back: rows}
+      seed: {files: [seeds/mongo.js, seeds/wide_rows/mongo.js, seeds/perf/mongo.js], read_back: rows}
       source: true
       primary: true
       engine: mongo
@@ -502,6 +502,7 @@ services:
       - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
       - ./seeds/generated/postgres.sql:/docker-entrypoint-initdb.d/01-typed_seed.sql:ro
       - ./seeds/wide_rows/postgres.sql:/docker-entrypoint-initdb.d/02-wide_rows.sql:ro
+      - ./seeds/perf/postgres.sql:/docker-entrypoint-initdb.d/03-perf.sql:ro
     healthcheck: *postgres-seeded-health
 
   # ---- Rivet state backend (RIVET_STATE_URL) -----------------------------------
@@ -610,6 +611,7 @@ services:
       - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
       - ./seeds/generated/mysql.sql:/docker-entrypoint-initdb.d/01-typed_seed.sql:ro
       - ./seeds/wide_rows/mysql.sql:/docker-entrypoint-initdb.d/02-wide_rows.sql:ro
+      - ./seeds/perf/mysql.sql:/docker-entrypoint-initdb.d/03-perf.sql:ro
     healthcheck: *mysql-seeded-health
 
   # ---- SQL Server -----------------------------------------------------------
@@ -627,6 +629,7 @@ services:
       - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
       - ./seeds/generated/mssql.sql:/docker-entrypoint-initdb.d/03-typed_seed.sql:ro
       - ./seeds/wide_rows/mssql.sql:/docker-entrypoint-initdb.d/04-wide_rows.sql:ro
+      - ./seeds/perf/mssql.sql:/docker-entrypoint-initdb.d/05-perf.sql:ro
       - ./dev/mssql/seed_entrypoint.py:/rivet-seed-entrypoint.py:ro
 
   oracle:
@@ -644,6 +647,7 @@ services:
       - ./dev/oracle/seed-load.sql:/container-entrypoint-initdb.d/10-seed-load.sql:ro
       - ./seeds/oracle.sql:/container-entrypoint-initdb.d/seeds/00-seed.seed:ro
       - ./seeds/generated/oracle.sql:/container-entrypoint-initdb.d/seeds/01-typed_seed.seed:ro
+      - ./seeds/perf/oracle.sql:/container-entrypoint-initdb.d/seeds/02-perf.seed:ro
     healthcheck: *oracle-seeded-health
 
   # A second Oracle Free whose LATIN1PDB has the WE8ISO8859P1 character set, for the
@@ -1253,7 +1257,7 @@ services:
       # Versions come from the repo's uv.lock (one pin for the Python gate and this
       # container), exported at start; `pyarrow` is the third independent Parquet reader.
       - "pip install --quiet --disable-pip-version-check uv && \
-         uv export --directory /pin --frozen --no-hashes --no-emit-project --no-group snowflake > /tmp/req.txt && \
+         uv export --directory /pin --frozen --no-hashes --no-emit-project --no-group snowflake --no-group iceberg > /tmp/req.txt && \
          pip install --quiet --disable-pip-version-check -r /tmp/req.txt && \
          python -c 'import duckdb, pytz, pyarrow; print(\"duckdb\", duckdb.__version__, \"pyarrow\", pyarrow.__version__)' && \
          exec tail -f /dev/null"
@@ -1375,6 +1379,7 @@ services:
     volumes:
       - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
       - ./seeds/wide_rows/mongo.js:/docker-entrypoint-initdb.d/02-wide_rows.js:ro
+      - ./seeds/perf/mongo.js:/docker-entrypoint-initdb.d/03-perf.js:ro
     healthcheck: *mongo-seeded-health
 
   mongo-rs:

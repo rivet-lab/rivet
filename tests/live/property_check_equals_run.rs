@@ -1070,7 +1070,11 @@ fn the_axes_come_from_the_code() {
         );
     }
     assert_eq!(
-        enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind").len(),
+        enum_idents(
+            "crates/rivet-config/src/config/load_target.rs",
+            "LoadTargetKind"
+        )
+        .len(),
         4
     );
     let leaves = config_leaves("/nonexistent.yaml");
@@ -1851,7 +1855,7 @@ fn natives(ty: &str) -> [Native; 4] {
         "Timestamp" => [
             Some(("TIMESTAMPTZ", "'2024-01-02 03:04:05+00'")),
             Some(("DATETIME(6)", "'2024-01-02 03:04:05'")),
-            Some(("DATETIME2", "'2024-01-02T03:04:05'")),
+            Some(("DATETIME2(6)", "'2024-01-02T03:04:05'")),
             Some(("TIMESTAMP", "TIMESTAMP '2024-01-02 03:04:05'")),
         ],
         "String" => [
@@ -3012,7 +3016,10 @@ fn run_dest_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
 
 /// A NOT_GRADED row per warehouse adapter of `load:`, read from `LoadTargetKind`.
 fn emit_load_rows(rows: &mut Vec<String>) {
-    for k in enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind") {
+    for k in enum_idents(
+        "crates/rivet-config/src/config/load_target.rs",
+        "LoadTargetKind",
+    ) {
         emit(
             rows,
             &format!("any/full/load-{}/-/load-run", k.to_lowercase()),

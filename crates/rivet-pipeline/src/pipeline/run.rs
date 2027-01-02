@@ -32,6 +32,8 @@ pub struct RunOptions<'a> {
     pub strict: bool,
     /// The engine assembly the bin hands to the run.
     pub engines: crate::source::engine_interface::Engines,
+    /// The warehouse assembly the bin hands to the run.
+    pub warehouses: crate::load::target::Warehouses,
     /// The quality measurements the units of a split export share.
     pub(crate) split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
     /// The source connections the exports of the run share; `None` gives each export its own.
@@ -39,6 +41,14 @@ pub struct RunOptions<'a> {
 }
 
 impl<'a> RunOptions<'a> {
+    /// The assemblies the run was handed.
+    pub(crate) fn assembly(&self) -> crate::pipeline::Assembly {
+        crate::pipeline::Assembly {
+            engines: self.engines,
+            warehouses: self.warehouses,
+        }
+    }
+
     /// These options with the connections of `sessions` shared by the exports of the run.
     fn sharing<'s>(self, sessions: &'s RunSessions) -> RunOptions<'s>
     where
@@ -54,7 +64,10 @@ impl<'a> RunOptions<'a> {
 impl RunOptions<'_> {
     /// The options of an `apply` of a whole config: no validate, reconcile, params, parallel snapshots or strict.
     pub fn apply(
-        engines: crate::source::engine_interface::Engines,
+        crate::pipeline::Assembly {
+            engines,
+            warehouses,
+        }: crate::pipeline::Assembly,
         force: bool,
         resume: bool,
     ) -> Self {
@@ -67,6 +80,7 @@ impl RunOptions<'_> {
             parallel_snapshots: false,
             strict: false,
             engines,
+            warehouses,
             split_quality: None,
             sessions: None,
         }
@@ -557,7 +571,7 @@ pub fn run(
         exports: exports.len(),
         sibling_child: multi_export_concurrent(),
     });
-    let sessions = RunSessions::of_run(engines, exports.len());
+    let sessions = RunSessions::of_run(asked.assembly(), exports.len());
     let opts = RunOptions {
         parallel_snapshots,
         ..asked
@@ -774,7 +788,7 @@ pub(crate) fn run_waves(
         log::warn!("apply: config '{config_path}' defines no exports");
         return Ok(());
     }
-    let sessions = RunSessions::of_run(engines, runnable.len());
+    let sessions = RunSessions::of_run(opts.assembly(), runnable.len());
     let opts = opts.sharing(&sessions);
 
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
@@ -792,7 +806,7 @@ pub(crate) fn run_waves(
         let pending: Vec<&ExportConfig> = exports
             .iter()
             .copied()
-            .filter(|e| finalize::needs_run(&config, e, resume, "apply", &state))
+            .filter(|e| finalize::needs_run(&config, e, (resume, force), "apply", &state))
             .collect();
         sessions.wait_no_more(exports.len().abs_diff(pending.len()));
         if pending.is_empty() {
@@ -1203,6 +1217,7 @@ fn next_eligible(safe_flags: &[bool], heavy_running: bool) -> Option<usize> {
     safe_flags.iter().position(|&safe| safe || !heavy_running)
 }
 
+#[derive(Clone, Copy)]
 struct PoolSplitCtx<'a> {
     m: usize,
     split: bool,
@@ -1210,6 +1225,27 @@ struct PoolSplitCtx<'a> {
     config: &'a Config,
     config_dir: &'a Path,
     state: &'a StateStore,
+}
+
+/// Drop from `effective` the split units an earlier run finished and return their manifests, `None` when nothing is left to run; `force` is [`split::skip_completed`]'s.
+fn units_done_before(
+    ctx: &PoolSplitCtx<'_>,
+    realized: Option<&split::Realized>,
+    effective: &mut Vec<ExportConfig>,
+    force: bool,
+) -> Result<Option<Vec<crate::manifest::RunManifest>>> {
+    if !per_unit_skip_applies(ctx.split, ctx.resume) {
+        return Ok(Some(Vec::new()));
+    }
+    let done = split::skip_completed(ctx.config, realized, effective, force, ctx.state);
+    if !effective.is_empty() {
+        return Ok(Some(done));
+    }
+    if let Some(r) = realized {
+        finalize::repair_missing_split_marker(&r.dest, &r.family)?;
+    }
+    log::warn!("{}", nothing_to_run_message(realized.is_some()));
+    Ok(None)
 }
 
 /// Advise on, or under `--split` realize, the split of the export that dominates the pool floor.
@@ -1461,7 +1497,7 @@ fn select_pool_exports(
     config: &Config,
     config_dir: &Path,
     split: bool,
-    resume: bool,
+    asked: (bool, bool),
     state: &StateStore,
 ) -> Result<Option<Vec<ExportConfig>>> {
     let effective: Vec<ExportConfig> = seeded!(
@@ -1474,7 +1510,7 @@ fn select_pool_exports(
         if split {
             return true;
         }
-        finalize::needs_run(config, e, resume, "apply --pool", state)
+        finalize::needs_run(config, e, asked, "apply --pool", state)
     })
     .collect();
     if effective.is_empty() {
@@ -1527,15 +1563,21 @@ pub(crate) fn run_pool(
     json_output: bool,
 ) -> Result<()> {
     let m = m.max(1);
-    let (engines, resume) = (opts.engines, opts.resume);
+    let (engines, resume, force) = (opts.engines, opts.resume, opts.force);
     let config = Config::load_with_params(config_path, None)?;
     let config_dir = dir_of(config_path);
     let stopped = |e| none_started(&config, None, e);
     let state = StateStore::open(config_path).map_err(stopped)?;
 
-    let Some(mut effective) =
-        select_pool_exports(engines, &config, &config_dir, split, resume, &state)
-            .map_err(stopped)?
+    let Some(mut effective) = select_pool_exports(
+        engines,
+        &config,
+        &config_dir,
+        split,
+        (resume, force),
+        &state,
+    )
+    .map_err(stopped)?
     else {
         return Ok(());
     };
@@ -1550,17 +1592,11 @@ pub(crate) fn run_pool(
     };
     let realized = split_the_giant(engines, &mut effective, split_ctx).map_err(stopped)?;
 
-    let mut done_units = Vec::new();
-    if per_unit_skip_applies(split, resume) {
-        done_units = split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
-        if effective.is_empty() {
-            if let Some(r) = &realized {
-                finalize::repair_missing_split_marker(&r.dest, &r.family).map_err(stopped)?;
-            }
-            log::warn!("{}", nothing_to_run_message(realized.is_some()));
-            return Ok(());
-        }
-    }
+    let Some(done_units) =
+        units_done_before(&split_ctx, realized.as_ref(), &mut effective, force).map_err(stopped)?
+    else {
+        return Ok(());
+    };
 
     let split_quality = split::share_quality(&realized, &effective, done_units);
 
@@ -1583,7 +1619,7 @@ pub(crate) fn run_pool(
     let (run_harm, started_at) = RunHarmBracket::open(engines, &config.source);
     let collected: std::sync::Mutex<Vec<PoolOutcome>> =
         std::sync::Mutex::new(Vec::with_capacity(pending.len()));
-    let sessions = RunSessions::of_run(engines, effective.len());
+    let sessions = RunSessions::of_run(opts.assembly(), effective.len());
     let worker = PoolWorker {
         config_path,
         config: &config,
@@ -1762,8 +1798,8 @@ mod sharing_tests {
     /// The options of a wave or of a pool carry the connections of their run and stay as they were otherwise.
     #[test]
     fn shared_options_carry_the_connections_of_the_run() {
-        let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
-        let alone = RunOptions::apply(crate::pipeline::TEST_ENGINES, true, true);
+        let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 2);
+        let alone = RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, true, true);
         assert!(alone.sessions.is_none());
         let shared = alone.sharing(&sessions);
         assert!(
@@ -3559,7 +3595,7 @@ mod run_end_tests {
             &config.source,
             dir.path(),
             &exports,
-            &RunOptions::apply(crate::pipeline::TEST_ENGINES, false, false),
+            &RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, false, false),
             (None, false),
         )
         .unwrap_err();

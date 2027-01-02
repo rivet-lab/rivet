@@ -73,6 +73,7 @@ BQ_STATIC_TOKEN = "RIVET_BQ_ACCESS_TOKEN"
 STAGED_BQ_SPELLING = "access-token-env"
 GCLOUD_SPELLING = "gcloud"
 STAGE_BUCKET = "pm-no-secret"
+MERGED_MODE = "incremental"
 STAGE_TIMEOUT_S = 120
 STAGE_S3_LOGIN = {"CANARY_AK": "minioadmin", "CANARY_SK": "minioadmin"}
 STAGED_STORE_SPELLING = "s3:access_key_env"
@@ -929,7 +930,7 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
             stubs["redirect"] = Stub("http")
             env[spec.spelling.removeprefix("redirect-")] = f"http://127.0.0.1:{stubs['redirect'].port}"
             roles["gcp access token"] = token
-        cfg["load"] = {"target": "bigquery", "project": "canary-project", "dataset": "canary"}
+        cfg["load"] = {"target": "bigquery", "project": "canary-project", "dataset": "canary", **({} if spec.mode == "full" else {"pk": ["id"], "layout": "base_buffer"})}
         if spec.staged:
             env["RIVET_BQ_API_ENDPOINT"] = f"http://127.0.0.1:{stubs['load'].port}"
         if spec.spelling == "access-token-env":
@@ -1461,7 +1462,7 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
                 specs += [Spec(c, "postgres", "dest", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "s3" in dests]
             if staged and c.name in ("load", "compact"):
                 specs += [Spec(c, "postgres", "iceberg", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "iceberg" in loads]
-                specs += [Spec(c, "postgres", "bigquery", sp, "staged") for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells))
+                specs += [Spec(c, "postgres", "bigquery", sp, "staged", MERGED_MODE if c.name == "compact" else "full") for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells))
                           if "bigquery" in loads]
             if live_source:
                 specs += [Spec(c, "postgres", "dest", dest_recipes[d][0], "live-source") for d in dests if d in dest_recipes]
@@ -1534,7 +1535,7 @@ def grade(led: Ledger, outs: list[Outcome]) -> tuple[dict[str, int], set[int]]:
             led.skipped(s.engine, "-", s.scenario, s.store,
                         f"{label}: NOT GRADED, the staged load never reached the {s.slot} warehouse stub {det}", cause=SkipCause.ENV)
             counts["SKIP"] += 1
-        elif not s.key_endpoint and base_key(s) not in by_base or (dest_login(s) not in logins and not turned_away and not s.key_endpoint):
+        elif base_key(s) not in by_base and not (s.key_endpoint and turned_away) or (dest_login(s) not in logins and not turned_away and not s.key_endpoint):
             counts["N/A"] += 1
             row = (*base_key(s), dest_login(s) if base_key(s) in by_base else "")
             if row in na_seen:
@@ -1937,6 +1938,11 @@ def _self_test() -> None:
         assert grade(Ledger(), [dest(check, "s3", True), dest(check, "gcs", False)])[0]["N/A"] == 1, "a login no command takes to its store is not judged by another store's"
         lost = grade(Ledger(), [dest(plan, "s3", True), dest(check, "azure", True), dest(check, "s3", False)])[0]
         assert lost["SKIP"] == 1 and lost["N/A"] == 0, "a login another command takes to its store stays ungraded where it is missed"
+    keyed = lambda cmd, rc: Outcome(Spec(cmd, "postgres", "dest", "gcs:credentials_file@token_uri=remote-http"), [], False, None, [rc], rc != 0, False, False, [])
+    stored = Outcome(Spec(plan, "postgres", "dest", "s3:x"), [], True, None, [1], True, False, False, [])
+    for outs, word in (([keyed(check, 0), stored], "N/A"), ([keyed(plan, 0), stored], "SKIP"), ([keyed(plan, 1), stored], "PASS"), ([keyed(check, 1), stored], "PASS")):
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert grade(Ledger(), outs)[0][word] == (2 if word == "PASS" else 1), f"a key's endpoint is asked only of a command that opens the store: {outs[0]} is not {word}"
     for spelling in LOAD_SPELLINGS:
         root = Path(tempfile.mkdtemp(prefix="ss-"))
         sc = build_scene(Spec(load, "postgres", "load", spelling, "staged-hostile"), root, CONNECT_VARIANTS[0], Path("rivet"), {"port": 1})

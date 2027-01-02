@@ -72,7 +72,7 @@ MISSING = object()
 
 def load_targets() -> list[str]:
     """The warehouses `rivet load` writes, from `LoadTarget`; each is graded here as a stand or a cloud target."""
-    found = nsn._enum_variants("crates/rivet-config/src/config/load.rs", "LoadTarget")
+    found = nsn._enum_variants("crates/rivet-config/src/config/load_target.rs", "LoadTarget")
     if set(found) != {*STAND_TARGETS, *CLOUD_TARGETS} - {"duck"}:
         raise AssertionError(f"LoadTarget variants {found}: a target is in neither STAND_TARGETS nor CLOUD_TARGETS")
     return found
@@ -358,7 +358,7 @@ class Iceberg(Target):
         return {"target": "iceberg", "pk": ["id"]}
 
     def read(self, table: str, col: str, key: str = "id") -> dict[int, object]:
-        """Read by DuckDB's Iceberg reader."""
+        """Read by DuckDB's Iceberg reader, or by PyIceberg where DuckDB has none for a type."""
         import duckdb
 
         with duckdb.connect() as con:
@@ -366,10 +366,18 @@ class Iceberg(Target):
             try:
                 held = con.execute("FROM iceberg_scan(?)", [str(self.root / table)]).to_arrow_table()
             except duckdb.Error as e:
-                if "Unrecognized primitive type" in str(e):
-                    raise Unreachable(f"DuckDB {duckdb.__version__} has no reader for this Iceberg type: {str(e).splitlines()[0]}") from e
-                raise
+                if "Unrecognized primitive type" not in str(e):
+                    raise
+                held = self.second_read(self.root / table)
         return {i: r[col.lower()] for i, r in nsn.read_arrow(held, key)[1].items()}
+
+    @staticmethod
+    def second_read(at: Path):
+        """The Arrow table PyIceberg reads from the newest metadata of the table in `at`."""
+        from pyiceberg.table import StaticTable
+
+        version = (at / "metadata" / "version-hint.text").read_text().strip()
+        return StaticTable.from_metadata(str(at / "metadata" / f"v{version}.metadata.json")).scan().to_arrow()
 
     def clean(self, tables: list[str], prefixes: list[str]) -> None:
         """Delete the directory."""

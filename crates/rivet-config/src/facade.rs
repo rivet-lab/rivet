@@ -12,15 +12,15 @@ pub mod config {
         QualityConfig, RowGroupStrategy, RowHash, SchemaDriftPolicy, SlackConfig, SourceConfig,
         SourceType, SplitSynth, TimeColumnType, TlsConfig, TlsMode, VerifyMode,
         any_declares_columns, backfill_recipe_for, batch_plan_skip_reason, canonical_source_key,
-        cdc_captured_tables, cdc_slot, declared_exports, effective_columns,
+        cdc_captured_tables, cdc_slot, declared_exports, effective_columns, export_name_for,
         generate_config_schema_pretty, key_cut_in_a_password, literal_parts, parallel_fans_out,
-        refuse_backfill_type_conflict, resolve_backfill, resolve_vars, source_state_key,
-        unset_vars,
+        refuse_backfill_type_conflict, resolve_backfill, resolve_document, resolve_vars,
+        source_state_key, unset_vars,
     };
     pub mod capability {
         pub use crate::config::capability::{
-            Answer, Capability, EngineCapabilities, KeysetRules, ProgressIdentity,
-            RunnerCapabilities, TableNames, table_names,
+            Answer, Capability, EngineCapabilities, KeyForm, KeysetRules, ProgressIdentity,
+            RunnerCapabilities, TableNames, UnorderedKey, table_names,
         };
     }
     pub mod capability_cells {
@@ -32,7 +32,8 @@ pub mod config {
         pub use crate::config::credential_file::google_key;
     }
     pub mod destination {
-        pub use crate::config::destination::{Placeholder, anchors, literal_parts};
+        pub use crate::config::destination::Placeholder;
+        pub use crate::config::place::{continues_at, named_place};
     }
     pub mod dial {
         pub use crate::config::dial::{
@@ -53,10 +54,10 @@ pub mod config {
     }
     pub mod load {
         pub use crate::config::load::{
-            BaseSupport, Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LayoutChoice, LoadSection,
-            LoadTarget, LoadTargetKind, MAX_TABLE_PARTITIONS, PartitionForm, PartitionSpec,
-            effective_load,
+            Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LayoutChoice, LoadSection,
+            MAX_TABLE_PARTITIONS, PartitionForm, PartitionSpec, effective_load,
         };
+        pub use crate::config::load_target::{BaseSupport, LoadTarget, LoadTargetKind};
     }
     pub mod quantity {
         pub use crate::config::quantity::{DEFAULT_COUNT, Knob};
@@ -69,6 +70,12 @@ pub mod config {
     }
     pub mod snowflake_account {
         pub use crate::config::snowflake_account::Account;
+    }
+    pub mod unit_name {
+        pub use crate::config::unit_name::{
+            NULL_BUCKET_LABEL, SNAPSHOT_LEG_INFIX, is_child_label, partition_label,
+            snapshot_family, split_giant,
+        };
     }
     pub mod url {
         pub use crate::config::url::{

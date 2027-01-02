@@ -166,7 +166,7 @@ fn annotate(
 }
 
 pub fn run_plan_command(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     config_path: &str,
     export_name: Option<&str>,
     params: Option<&BTreeMap<String, String>>,
@@ -187,7 +187,8 @@ pub fn run_plan_command(
 
     let exports = plannable_exports(&config, export_name)?;
 
-    refuse_what_run_refuses(engines, &config, config_path, export_name, params)?;
+    let engines = assembly.engines;
+    refuse_what_run_refuses(assembly, &config, config_path, export_name, params)?;
 
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
@@ -319,14 +320,14 @@ fn source_unreadable(export: &str, cause: anyhow::Error) -> anyhow::Error {
 
 /// Stop with the first refusal `rivet run` would raise for the selected exports.
 fn refuse_what_run_refuses(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     config: &Config,
     config_path: &str,
     export_name: Option<&str>,
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<()> {
     for (_, verdict) in planning::plan_run(
-        engines,
+        assembly,
         config,
         config_path,
         export_name,
@@ -566,7 +567,7 @@ fn compute_plan_data(
 ) -> Result<ComputedPlanData> {
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => {
-            let mut src = engines.create_source(&plan.source)?;
+            let mut src = plan.connect(engines)?;
             let chunk_ranges = chunk_windows(&mut *src, plan, cp)?;
             let chunk_count = chunk_ranges.len();
             let chunked_estimate = chunk_ranges
@@ -1510,7 +1511,7 @@ mod tests {
     #[test]
     fn annotate_waves_refuses_to_be_scoped_to_one_export() {
         let err = plan_cmd::run_plan_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             "/nonexistent/rivet.yaml",
             Some("just_me"),
             None,
@@ -2117,7 +2118,7 @@ mod tests {
         };
         let refuse = |cfg: &crate::config::Config| {
             plan_cmd::refuse_what_run_refuses(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 cfg,
                 "rivet.yaml",
                 None,

@@ -344,6 +344,33 @@ fn roast_uncaptured_collection_drop_does_not_wedge_capture() {
     );
 }
 
+/// Under writes to other collections every first baseline still starts from a position, so the changes made while it is read are in the stream.
+fn assert_a_baseline_under_writes_has_a_position(db: &str) {
+    let m = MongoTest::connect(mongo_rs_port(), db);
+    let _others: Vec<BgWriter> = (0..6)
+        .map(|k| {
+            let w = MongoTest::connect(mongo_rs_port(), db);
+            BgWriter::spawn(move |stop| {
+                let mut i = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    i += 1;
+                    w.append_one(&format!("other{k}"), i, "x");
+                }
+            })
+        })
+        .collect();
+    for round in 0..10 {
+        let coll = format!("t{round}");
+        m.seed_int_id(&coll, 5);
+        let rig = cdc(db, &coll).cdc("initial: snapshot");
+        rig.run_ok();
+        assert!(
+            dir_parquet_has_column(&rig.out_dir().join("snapshot"), "__pos"),
+            "round {round}: the baseline rows carry no position"
+        );
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
@@ -367,6 +394,106 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
     assert_ne!(
         ckpt_after_pin, ckpt_after_run,
         "the checkpoint must advance past uncaptured-only traffic, not stall"
+    );
+    assert_a_baseline_under_writes_has_a_position(&db);
+}
+
+/// Updates of 9 MB fields and replaced 9 MB documents, in a captured collection and in one no export names, pass the 16 MB limit of an event.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_an_event_over_16_mb_of_two_images_does_not_stop_the_stream() {
+    let _mongo = needs::<MongoRs>();
+    let db = unique_name("cdc_big");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    for collection in ["orders", "audit"] {
+        m.create_empty_collection(collection);
+        m.upsert_set(collection, 1, "v", "small");
+        m.upsert_set(collection, 2, "v", "small");
+        assert_eq!(
+            m.enable_pre_images(collection),
+            m.server_major() >= 6,
+            "pre-images follow the server version"
+        );
+    }
+    let rig = cdc(&db, "orders");
+    rig.run_ok();
+
+    let body = |letter: &str| letter.repeat(9_000_000);
+    m.upsert_set("audit", 1, "v", &body("a"));
+    m.upsert_set("audit", 1, "v", &body("b"));
+    m.upsert_set("orders", 1, "v", &body("c"));
+    m.upsert_set("orders", 1, "v", &body("d"));
+    m.upsert_set("orders", 2, "v", &body("e"));
+    m.delete_one("orders", 2);
+    rig.run_ok();
+
+    let changes = read_mongo_cdc_changes(&rig.out_dir());
+    let told = |id: &str| -> Vec<(String, Option<char>, usize)> {
+        let of = changes.iter().filter(|c| c.id == id);
+        of.map(|c| {
+            let body = c.document.split("\"v\":\"").nth(1);
+            let letter = body.and_then(|b| b.chars().next());
+            (c.op.clone(), letter, c.document.len())
+        })
+        .collect()
+    };
+    let updates = told("1");
+    assert_eq!(updates.len(), 2, "both updates of document 1: {updates:?}");
+    assert!(
+        updates
+            .iter()
+            .all(|(op, letter, size)| op == "update" && *letter == Some('d') && *size > 9_000_000),
+        "{updates:?}"
+    );
+    let removed = told("2");
+    let (op, letter, _) = removed.last().expect("the delete of document 2");
+    let image = (m.server_major() >= 6).then_some('e');
+    assert_eq!((op.as_str(), *letter), ("delete", image), "{removed:?}");
+    let whole = "\"_id\" = '1' AND length(document) > 9000000";
+    assert_eq!(
+        duckdb_dir_scalar(&rig.out_dir(), "count(*)", Some(whole)),
+        2,
+        "DuckDB reads both updates of document 1 whole"
+    );
+}
+
+/// A checkpoint that stands on an event of a collection the config no longer names still resumes, and each later change arrives once.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_resumes_from_an_event_of_a_collection_no_longer_captured() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    let db = unique_name("cdc_left");
+    let m = MongoTest::connect(mongo_rs_port(), &db);
+    m.create_empty_collection("orders");
+    m.create_empty_collection("audit");
+    m.create_empty_collection("items");
+    let mut rig = cdc(&db, "orders")
+        .tables(&["orders", "audit"])
+        .cdc_line("max_events: 2");
+    rig.run_ok();
+
+    m.upsert_set("orders", 1, "v", "a");
+    m.upsert_set("audit", 1, "v", "log");
+    rig.run_ok();
+    let delivered = |rig: &Rig| {
+        let said = "count(*) * 10 + count(DISTINCT _id)";
+        duckdb_dir_scalar(&rig.out_dir().join("orders"), said, None)
+    };
+    assert_eq!(
+        delivered(&rig),
+        11,
+        "the capped run ends on the event of `audit`"
+    );
+
+    m.upsert_set("orders", 2, "v", "b");
+    rig = rig.tables(&["orders", "items"]);
+    rig.run_ok();
+    m.upsert_set("orders", 3, "v", "c");
+    rig.run_ok();
+    assert_eq!(
+        delivered(&rig),
+        33,
+        "DuckDB reads three changes of three orders"
     );
 }
 
@@ -616,18 +743,18 @@ fn mongo_cdc_crash_after_the_checkpoint_still_delivers_every_change() {
         "the fault hook must crash the run — a fault that did not fire leaves this \
          asserting an ordinary two-run export"
     );
-    let leg1 = duckdb_declared_rows(rig.duckdb_dir());
+    let ids = |rig: &Rig| duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
+    let leg1_ids = ids(&rig);
+    let leg1 = leg1_ids.len();
     assert!(
         leg1 < 6,
         "run 1 delivered {leg1} of 6 before the crash — nothing was left for the \
          resume, so the union below would pass over a resume that captured zero"
     );
 
-    let leg1_ids = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
-
     rig.resume_into_fresh_dest();
     rig.run_ok();
-    let resumed = duckdb_declared_distinct_set(rig.duckdb_dir(), "_id");
+    let resumed = ids(&rig);
     assert!(
         !resumed.is_empty(),
         "the resume leg delivered NOTHING — with four changes left unread after the \
@@ -1114,4 +1241,58 @@ fn mongo_cdc_added_collection_snapshot_that_failed_validate_is_taken_again() {
         "_id",
         &mut |t, op| mongo_churn(&m, t, op),
     );
+}
+
+/// A captured document with a text that is not UTF-8 stops the stream by code, by its field and by its `_id`, and the document corrected at the source alone does not lift it, because the oplog keeps the old one; the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined() {
+    let (_mongo, _duckdb) = needs::<(MongoRs, DuckDb)>();
+    use mongodb::bson::doc;
+    let db = unique_name("cdc_badtext");
+    let _guard = MongoDbGuard {
+        port: mongo_rs_port(),
+        db: db.clone(),
+    };
+    let mongo = MongoTest::connect(mongo_rs_port(), &db);
+    mongo.append_one("t", 1_i64, "a");
+    let mut rig = Rig::mongo_cdc("t")
+        .source_url(&MongoTest::url(mongo_rs_port(), &db))
+        .cdc("initial: snapshot");
+    rig.run_ok();
+    let ids = |rig: &Rig| walkdir_parquet_ids(&rig.out_dir(), "");
+    mongo.store_broken("t", doc! { "_id": 7_i64, "v": "ZZ" });
+    mongo.delete_one("t", 7);
+    mongo.append_one("t", 7_i64, "x");
+    let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let said = rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        same,
+        vec![
+            Remedy::wrong(
+                "corrects the document and runs again",
+                Then::Refuses(same),
+                |_| {},
+            ),
+            Remedy::new(
+                "Re-baseline the stream in one run",
+                Then::DeliversTheSource,
+                |r| apply_rebaseline_remedy(r, true),
+            ),
+        ],
+    );
+    assert!(
+        said.contains("document _id=7 of collection `t`: field `v` holds"),
+        "{said}"
+    );
+    assert_eq!(ids(&rig), ["1", "7"].map(String::from).into());
+    mongo.store_broken("t", doc! { "_id": "ZZ" });
+    let deleted =
+        doc! { "delete": "t", "deletes": [{ "q": { "_id": { "$type": "string" } }, "limit": 1 }] };
+    mongo.run_command_on(&db, deleted).expect("the delete");
+    let out = rig.run();
+    assert_refused(&out, same);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(said.contains("collection `t`: field `_id` holds"), "{said}");
 }

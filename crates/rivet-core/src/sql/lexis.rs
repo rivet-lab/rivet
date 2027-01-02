@@ -76,8 +76,72 @@ fn starts_with_word(rest: &str, word: &str) -> bool {
     head.eq_ignore_ascii_case(word) && !tail.starts_with(word_char)
 }
 
-/// The words after which `SET name = value` gives an account or a server a setting.
-const SETTINGS_OF: [&str; 5] = ["ROLE", "USER", "LOGIN", "DATABASE", "SYSTEM"];
+/// What `ALTER` or `CREATE … SET name = value` gives a setting.
+const SETTINGS_OF: [&str; 8] = [
+    "ROLE",
+    "USER",
+    "LOGIN",
+    "DATABASE",
+    "SYSTEM",
+    "FUNCTION",
+    "PROCEDURE",
+    "ROUTINE",
+];
+
+/// The words a batch with bracketed names starts with when it does not call a procedure by its bare name.
+const NOT_A_PROCEDURE: [&str; 51] = [
+    "ADD",
+    "ALTER",
+    "BACKUP",
+    "BEGIN",
+    "BREAK",
+    "BULK",
+    "CHECKPOINT",
+    "CLOSE",
+    "COMMIT",
+    "CONTINUE",
+    "CREATE",
+    "DBCC",
+    "DEALLOCATE",
+    "DECLARE",
+    "DELETE",
+    "DENY",
+    "DISABLE",
+    "DROP",
+    "ELSE",
+    "ENABLE",
+    "END",
+    "EXEC",
+    "EXECUTE",
+    "FETCH",
+    "GOTO",
+    "GRANT",
+    "IF",
+    "INSERT",
+    "KILL",
+    "MERGE",
+    "OPEN",
+    "PRINT",
+    "RAISERROR",
+    "RECEIVE",
+    "RECONFIGURE",
+    "RESTORE",
+    "RETURN",
+    "REVERT",
+    "REVOKE",
+    "ROLLBACK",
+    "SAVE",
+    "SELECT",
+    "SET",
+    "SHUTDOWN",
+    "THROW",
+    "TRUNCATE",
+    "UPDATE",
+    "USE",
+    "WAITFOR",
+    "WHILE",
+    "WITH",
+];
 
 /// Whether the last statement of `shown` gives settings: `SET …`, or `ALTER ROLE … SET …` and its like.
 fn gives_settings(shown: &str) -> bool {
@@ -88,21 +152,23 @@ fn gives_settings(shown: &str) -> bool {
     if is(first, "SET") {
         return true;
     }
-    let of = words.next();
-    is(first, "ALTER")
-        && SETTINGS_OF.iter().any(|name| is(of, name))
+    (is(first, "ALTER") || is(first, "CREATE"))
+        && words
+            .by_ref()
+            .take(3)
+            .any(|word| SETTINGS_OF.iter().any(|name| is(Some(word), name)))
         && words.any(|word| is(Some(word), "SET"))
 }
 
-/// Byte length of the procedure name `rest` starts with, the blanks and the `@status =` before it included.
-fn procedure(rest: &str) -> usize {
+/// Byte length of the procedure name `rest` starts with, the blanks and the `@status =` before it included; a variable starts with `mark`.
+fn procedure(rest: &str, mark: &str) -> usize {
     let blanks = |s: &str| s.len() - s.trim_start().len();
     let name = |s: &str| {
         let mut len = 0;
         while let Some(c) = s.get(len..).and_then(|tail| tail.chars().next()) {
             len += match c {
                 '[' => bracket_name(s.get(len..).unwrap_or_default()),
-                c if word_char(c) || matches!(c, '.' | '#' | '@') => c.len_utf8(),
+                c if word_char(c) || matches!(c, '.' | '#') || mark.starts_with(c) => c.len_utf8(),
                 _ => break,
             };
         }
@@ -113,7 +179,7 @@ fn procedure(rest: &str) -> usize {
     let end = start + name(word);
     let after = rest.get(end..).unwrap_or_default();
     match after.trim_start().strip_prefix('=') {
-        Some(called) if word.starts_with('@') => {
+        Some(called) if word.starts_with(mark) => {
             let at = rest.len() - called.len();
             at + blanks(called) + name(called.trim_start())
         }
@@ -209,12 +275,19 @@ impl Lexis {
         if starts_with_word(rest, "TO") {
             return gives_settings(shown).then_some(2);
         }
+        let opens = self.bracket_names && shown.trim().is_empty();
+        if opens
+            && rest.starts_with(|c| word_char(c) || c == '[')
+            && !NOT_A_PROCEDURE.iter().any(|w| starts_with_word(rest, w))
+        {
+            return Some(procedure(rest, self.parameter_mark));
+        }
         let word = ["EXECUTE", "EXEC"]
             .into_iter()
             .find(|word| self.bracket_names && starts_with_word(rest, word))?;
         let called = rest.get(word.len()..)?;
         let granted = starts_with_word(called.trim_start(), "ON");
-        (!granted).then(|| word.len() + procedure(called))
+        (!granted).then(|| word.len() + procedure(called, self.parameter_mark))
     }
 
     /// Whether a backslash in the string `rest` starts with moves its end by a setting of the session, which the text does not tell.
@@ -525,6 +598,21 @@ mod tests {
             (Mssql, "EXECUTE @rc = dbo.p secret", "EXECUTE @rc = dbo.p ?"),
             (Mssql, "EXEC('SELECT secret')", "EXEC ?"),
             (Mssql, "EXEC sp_who", "EXEC sp_who"),
+            (Mssql, "/* a */ [my p] secret", "  [my p] ?"),
+            (Mssql, "dbo.p @a = secret", "dbo.p ?"),
+            (Mssql, "sp_who", "sp_who"),
+            (Mssql, "SELECT a FROM t", "SELECT a FROM t"),
+            (Postgres, "VACUUM t", "VACUUM t"),
+            (
+                Postgres,
+                "CREATE OR REPLACE FUNCTION f() RETURNS int SET app.key TO secret AS $$x$$",
+                "CREATE OR REPLACE FUNCTION f() RETURNS int SET app.key TO ?",
+            ),
+            (
+                Postgres,
+                "ALTER TABLE t ALTER COLUMN c SET DATA TYPE text",
+                "ALTER TABLE t ALTER COLUMN c SET DATA TYPE text",
+            ),
             (Mssql, "GRANT EXECUTE ON p TO u", "GRANT EXECUTE ON p TO u"),
             (Mysql, "SELECT 1", "SELECT ?"),
             (

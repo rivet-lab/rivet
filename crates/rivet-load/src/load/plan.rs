@@ -2,7 +2,7 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::load::target;
-use crate::load::target::Targets;
+use crate::load::target::{Targets, Warehouse};
 use crate::types::target::{TargetColumnSpec, TargetType};
 use anyhow::{Context, OrCode as _, Result};
 
@@ -293,6 +293,11 @@ pub struct LoadPlan {
 }
 
 impl LoadPlan {
+    /// The warehouse this table loads into.
+    pub fn warehouse(&self) -> &'static dyn Warehouse {
+        self.targets.warehouse_of(&self.load.target)
+    }
+
     /// This table's plan-time refusal, as its own error.
     pub fn refused(&self) -> Result<()> {
         if let Some(why) = &self.refusal {
@@ -642,11 +647,12 @@ fn bucket_of<'d>(dest: &'d crate::config::DestinationConfig, name: &str) -> Resu
 
 /// Refuse an export staged where the warehouse does not read.
 fn refuse_unreadable_destination(
+    warehouse: &dyn Warehouse,
     load: &LoadSection,
     export: &crate::config::ExportConfig,
 ) -> Result<()> {
     let dest = &export.destination;
-    if !load.target.reads_from(dest.destination_type) {
+    if !warehouse.reads_from(dest.destination_type) {
         crate::rivet_bail!(
             crate::error::codes::LOAD_DESTINATION_TYPE_UNSUPPORTED,
             "export `{}` has `load:` but its destination is `type: {}` — a {} load \
@@ -654,7 +660,7 @@ fn refuse_unreadable_destination(
             export.name,
             dest.destination_type.label(),
             load.target.name(),
-            load.target.readable_destinations()
+            warehouse.readable_destinations()
         );
     }
     Ok(())
@@ -688,7 +694,8 @@ fn build_plan_of(
     let table = warehouse_table_name(&source_table, &export.name);
 
     let dest = &export.destination;
-    refuse_unreadable_destination(load, export)?;
+    let warehouse = targets.warehouse_of(&load.target);
+    refuse_unreadable_destination(warehouse, load, export)?;
     let bucket = bucket_of(dest, &export.name)?;
     let base_prefix = resolve_load_prefix(dest, &export.name, bucket)?;
     let gcs_prefix = match &report.table {
@@ -697,6 +704,8 @@ fn build_plan_of(
     };
 
     let landings = crate::key_admission::landings(&report.columns);
+    let eff_load = overlay(load, export, unit.as_deref());
+    let typed = with_typed_key(&eff_load, &report.columns);
     let mut specs: Vec<TargetColumnSpec> = report
         .columns
         .into_iter()
@@ -704,29 +713,27 @@ fn build_plan_of(
         .collect::<Result<_>>()?;
 
     let source_table = unit.as_deref().or(export.table.as_deref());
-    let fold = fold_lookalike_columns(&export.name, load, &mut specs, |file, latin| {
+    let fold = fold_lookalike_columns(&export.name, warehouse, &mut specs, |file, latin| {
         rename_note(cfg.source.source_type, export, source_table, (file, latin))
     });
     let mut refusal = fold.as_ref().err().map(|e| format!("{e:#}"));
-    let (renames, rename_warnings) = fold.unwrap_or_default();
+    let (renames, mut rename_warnings) = fold.unwrap_or_default();
 
     push_meta_columns(export, load, &mut specs)?;
 
     let mode = load_mode_of(cfg, export);
     note_time_window(export);
-    let eff_load = overlay(load, export, unit.as_deref());
     let recorded_pk: Option<Vec<String>> = keys
         .get(&(export.name.clone(), unit))
         .map(|k| k.iter().map(|c| folded(c)).collect());
     let (pk, mut cluster_by) = resolve_keys(
         &export.name,
-        &eff_load,
+        &typed,
         recorded_pk.as_deref(),
         &specs,
         fit,
         targets.as_ref(),
     )?;
-    let mut rename_warnings = rename_warnings;
     if matches!(eff_load.cluster_by, KeyColumns::Auto) {
         for col in unclustered_renames(&mut cluster_by, &renames) {
             rename_warnings.push(format!(
@@ -850,7 +857,7 @@ pub fn lookalike_spelling_changes(pinned: &[&str], older: &[&str]) -> Vec<(Strin
 /// Renames each column whose Cyrillic look-alikes fold to a plain identifier, warning once per column.
 pub fn fold_lookalike_columns(
     export: &str,
-    load: &LoadSection,
+    warehouse: &dyn Warehouse,
     specs: &mut [TargetColumnSpec],
     action: impl Fn(&str, &str) -> String,
 ) -> Result<(Vec<Rename>, Vec<String>)> {
@@ -866,7 +873,7 @@ pub fn fold_lookalike_columns(
     if renames.is_empty() {
         return Ok((renames, Vec::new()));
     }
-    if !load.target.renames_lookalikes() {
+    if !warehouse.renames_lookalikes() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_LOOKALIKE_COLUMN,
             "export `{export}`: column(s) {} have Cyrillic look-alike letters; only a BigQuery \
@@ -1074,6 +1081,34 @@ pub fn build_plans(
         SpecFit::Strict,
         targets,
     )
+}
+
+/// The written key `pk` with the column that types one of its columns, of `columns` given as (name, native type).
+pub(crate) fn key_with_types<'a>(
+    pk: &KeyColumns,
+    columns: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> KeyColumns {
+    match pk {
+        KeyColumns::Columns(written) => {
+            let written = written.iter().map(|c| folded(c)).collect();
+            KeyColumns::Columns(crate::types::with_key_types(written, columns))
+        }
+        KeyColumns::Auto | KeyColumns::None => pk.clone(),
+    }
+}
+
+/// `load` with its written key completed by [`key_with_types`] over the delivered `columns`.
+fn with_typed_key(
+    load: &LoadSection,
+    columns: &[crate::type_report::TypeReportRow],
+) -> LoadSection {
+    let named: Vec<_> = (columns.iter())
+        .map(|c| (folded(&c.column), c.source_type.as_str()))
+        .collect();
+    LoadSection {
+        pk: key_with_types(&load.pk, named.iter().map(|(name, t)| (name.as_str(), *t))),
+        ..load.clone()
+    }
 }
 
 /// Resolve `pk` and `cluster_by` for one export from its `load:` block, the key `rivet run` recorded, and the warehouse column types.
@@ -1371,7 +1406,7 @@ fn refuse_writing_over_an_unselected_target(
     let Some(first) = plans.first() else {
         return Ok(());
     };
-    let warehouse = first.targets.warehouse_of(&first.load.target);
+    let warehouse = first.warehouse();
     let mut held: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     for export in &declared {
         let tables = match export.multiplex_tables() {

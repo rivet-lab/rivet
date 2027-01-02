@@ -19,6 +19,8 @@ pub(super) struct Shelf {
     pub docs: Vec<Document>,
     pub listing_denied: bool,
     pub listing_fails: bool,
+    /// The refusal `serverStatus` answers with.
+    pub status_refused: Option<Document>,
     pub listed: usize,
     pub view: bool,
     pub finds: usize,
@@ -27,6 +29,16 @@ pub(super) struct Shelf {
     /// The id a change stream's cursor stays open under; 0 closes it at once.
     pub stream_cursor: i64,
     pub cursors_killed: usize,
+    /// A change stream opens on a batch that holds an event, unless its pipeline matches none.
+    pub busy: bool,
+    /// A change stream opens without saying how far its first batch goes.
+    pub tokenless: bool,
+    /// The batches an open change stream gets next, each with the token it was read up to; an empty one at `00` after them.
+    pub stream_batches: std::collections::VecDeque<(Vec<Document>, &'static str)>,
+    /// The cluster time `hello` tells.
+    pub operation_time: Option<mongodb::bson::Timestamp>,
+    /// How long the server takes before it closes a cursor.
+    pub kill_takes: std::time::Duration,
     /// The last aggregate that drew a sample.
     pub sampled: Option<Document>,
     /// How long the server works on a command, against the limit the command carries.
@@ -84,11 +96,32 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
     }
     let first = command.keys().next().map(String::as_str).unwrap_or("");
     match first.to_ascii_lowercase().as_str() {
-        "ismaster" | "hello" => doc! {
-            "ismaster": true, "isWritablePrimary": true, "helloOk": true,
-            "maxBsonObjectSize": 16_777_216, "maxMessageSizeBytes": 48_000_000,
-            "maxWriteBatchSize": 100_000, "minWireVersion": 0, "maxWireVersion": 17, "ok": 1.0,
-        },
+        "ismaster" | "hello" => {
+            let mut hello = doc! {
+                "ismaster": true, "isWritablePrimary": true, "helloOk": true,
+                "maxBsonObjectSize": 16_777_216, "maxMessageSizeBytes": 48_000_000,
+                "maxWriteBatchSize": 100_000, "minWireVersion": 0, "maxWireVersion": 17, "ok": 1.0,
+            };
+            hello.extend(
+                shelf
+                    .operation_time
+                    .map(|at| ("operationTime".to_string(), at.into())),
+            );
+            hello
+        }
+        "getmore" => {
+            let (events, token) = shelf
+                .stream_batches
+                .pop_front()
+                .unwrap_or((Vec::new(), "00"));
+            doc! { "cursor": {
+                "id": shelf.stream_cursor, "ns": format!("{db}.$cmd.aggregate"),
+                "nextBatch": events, "postBatchResumeToken": { "_data": token },
+            }, "ok": 1.0 }
+        }
+        "serverstatus" if shelf.status_refused.is_some() => {
+            shelf.status_refused.clone().unwrap_or_default()
+        }
         "listcollections" if shelf.listing_denied => doc! {
             "ok": 0.0, "errmsg": "not authorized on db to execute command listCollections",
             "code": 13, "codeName": "Unauthorized",
@@ -153,7 +186,19 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                 let rows: Vec<Bson> = shelf.docs.iter().cloned().map(Bson::Document).collect();
                 doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": rows }, "ok": 1.0 }
             } else if watch {
-                doc! { "cursor": { "id": shelf.stream_cursor, "ns": ns, "firstBatch": [], "postBatchResumeToken": { "_data": "00" } }, "ok": 1.0 }
+                let none = doc! { "$match": { "operationType": { "$in": [] } } };
+                let matches_none = command
+                    .get_array("pipeline")
+                    .is_ok_and(|stages| stages.contains(&Bson::Document(none)));
+                let batch = match shelf.busy && !matches_none {
+                    true => vec![Bson::Document(doc! { "_id": { "_data": "01" } })],
+                    false => Vec::new(),
+                };
+                let mut cursor = doc! { "id": shelf.stream_cursor, "ns": ns, "firstBatch": batch };
+                if !shelf.tokenless {
+                    cursor.insert("postBatchResumeToken", doc! { "_data": "00" });
+                }
+                doc! { "cursor": cursor, "ok": 1.0 }
             } else {
                 let n = i64::try_from(shelf.docs.len()).unwrap_or(i64::MAX);
                 doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": [{ "_id": 1, "n": n }] }, "ok": 1.0 }
@@ -175,6 +220,10 @@ fn serve(mut client: TcpStream, shelf: Arc<Mutex<Shelf>>) {
             continue;
         };
         let db = command.get_str("$db").unwrap_or("db").to_string();
+        if command.contains_key("killCursors") {
+            let takes = shelf.lock().unwrap().kill_takes;
+            std::thread::sleep(takes);
+        }
         let (body, cut) = {
             let mut shelf = shelf.lock().unwrap();
             let body = answer(&mut shelf, &db, &command);

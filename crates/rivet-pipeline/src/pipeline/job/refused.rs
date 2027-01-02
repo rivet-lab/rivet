@@ -105,7 +105,7 @@ mod tests {
             destination: &plan.destination,
             notifications: None,
         };
-        let e = test_anyhow!("connection refused");
+        let e = crate::error::coded(crate::error::codes::RUN_SCHEMA_DRIFT, "x");
         let summary = synthetic_failed_summary("orders", &e);
         let class = summary.error_class().map(str::to_string);
         assert!(class.is_some() && !summary.run_id.is_empty());

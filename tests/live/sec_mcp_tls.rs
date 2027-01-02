@@ -484,8 +484,8 @@ fn mcp_postgres_tools_agree_with_the_server() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn every_listed_mcp_tool_agrees_with_the_server_it_asks() {
-    let (old, my57, pool) =
-        need::needs_streams::<(Postgres12, Mysql57, PgBouncer)>(&SourceType::ALL);
+    let streams = SourceType::ALL.map(need::stream_entry);
+    let (old, my57, pool) = need::needs_beside::<(Postgres12, Mysql57, PgBouncer)>(&streams);
     for kind in SourceType::ALL {
         every_question_agrees(kind, &need::stream_url(kind));
     }
