@@ -223,16 +223,18 @@ pub(crate) fn event_at(
 
 /// What the server's error 1220 says of the event asked for at `file:at`; any other failure is the read's own stop.
 fn event_unread(e: mysql::Error, file: &str, at: u64) -> Result<EventUnread> {
-    match e {
-        mysql::Error::MySqlError(e) if e.code == 1220 => Ok(EventUnread::of(e.message)),
-        e => Err(
-            anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e).context(
-                crate::source::cdc::Step(format!(
-                    "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
-                )),
-            ),
-        ),
+    if let mysql::Error::MySqlError(said) = &e
+        && said.code == 1220
+    {
+        return Ok(EventUnread::of(said.message.clone()));
     }
+    Err(
+        anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e).context(
+            crate::source::cdc::Step(format!(
+                "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
+            )),
+        ),
+    )
 }
 
 pub(crate) fn current_coordinates(c: &mut mysql::Conn) -> Result<(String, u64)> {
