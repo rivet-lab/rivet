@@ -36,8 +36,8 @@ use crate::mysql::cdc::rows_event::{
 use crate::mysql::cdc::session::{Dial, binlog_read_error, connect_conn};
 use crate::mysql::cdc_names::refuse_absent_tables_on;
 use crate::mysql::cdc_server::{
-    current_coordinates, event_at, gtid_is_contained, keeps_utc, refuse_unmet_prerequisites_on,
-    row_image_on, server_identity,
+    current_coordinates, event_at, gtid_is_contained, refuse_unmet_prerequisites_on, row_image_on,
+    server_identity,
 };
 use crate::mysql::errors::{MYSQL, My};
 use crate::source::cdc::tx_buffer::Committed;
@@ -215,7 +215,7 @@ impl MysqlChangeStream {
         };
         let row_image = row_image_on(&mut conn)?;
         let scope = Scope::read(&mut conn, configured_tables)?;
-        let utc = keeps_utc(&mut conn)?;
+        let maps = TableMaps::asked_at_open(&mut conn, &scope.named(), scope.utc)?;
         conn.query_drop(format!(
             "SET SESSION net_write_timeout = {DUMP_WRITE_TIMEOUT_SECS}, \
              @master_heartbeat_period = {HEARTBEAT_NANOS}, \
@@ -253,7 +253,7 @@ impl MysqlChangeStream {
                 identity,
             },
             scope,
-            maps: TableMaps::new(utc),
+            maps,
             grants: GrantWatch::default(),
             tx: OpenTx::new(None),
             committed: Committed::default(),
@@ -677,6 +677,9 @@ impl MysqlChangeStream {
                 self.place.file = re.name().to_string();
             }
             Some(EventData::TableMapEvent(tme)) => {
+                if self.place.past_the_open(log_pos) {
+                    self.maps.pass_the_open();
+                }
                 self.maps
                     .keep(tme.into_owned(), &self.scope.named, &self.dial)?;
             }
@@ -810,6 +813,10 @@ impl ChangeStream for MysqlChangeStream {
 
     fn engine(&self) -> crate::config::SourceType {
         crate::config::SourceType::Mysql
+    }
+
+    fn columns_read(&mut self, configured: &str, columns: &[crate::types::TypeMapping]) {
+        self.maps.compare_with_read(configured, columns);
     }
 
     fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {

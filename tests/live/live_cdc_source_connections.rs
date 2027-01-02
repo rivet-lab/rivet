@@ -99,6 +99,40 @@ fn mysql_cdc_table(c: &mut mysql::Conn, column: &str) -> MysqlCdcTable {
     table
 }
 
+/// One change of a table of [`mysql_cdc_table`].
+fn mysql_cdc_change(c: &mut mysql::Conn, table: &str) {
+    let change = format!("INSERT INTO {table} (v) VALUES (10)");
+    mysql::prelude::Queryable::query_drop(c, change).unwrap();
+}
+
+/// The connections of a continuous run of `rig` that meets the first changes of `names` after its open.
+fn opened_by_a_continuous_mysql_run(
+    rig: Rig,
+    c: &mut mysql::Conn,
+    names: &[&str],
+    connections: impl Fn(&mut mysql::Conn) -> i64,
+) -> i64 {
+    use mysql::prelude::Queryable;
+    let limit = format!("max_events: {}", names.len());
+    let rig = rig.cdc(&limit).continuous();
+    fewest(|| {
+        let before = connections(c);
+        let dumps = format!(
+            "SELECT COUNT(*) FROM information_schema.PROCESSLIST \
+             WHERE COMMAND LIKE 'Binlog Dump%' AND ID > {before}"
+        );
+        let watch = std::cell::RefCell::new(&mut *c);
+        let mut live = rig.spawn_mid_run(&[], |_| {
+            watch.borrow_mut().query_first(&dumps).unwrap() == Some(1)
+        });
+        for table in names {
+            mysql_cdc_change(c, table);
+        }
+        assert!(live.wait().unwrap().success(), "{}", live.stderr_so_far());
+        connections(c) - before
+    })
+}
+
 #[test]
 #[ignore = "live+exclusive: requires mysql-cdc; counts server-wide connections"]
 fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
@@ -115,7 +149,7 @@ fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
             .unwrap();
         row.1.parse().unwrap()
     };
-    for (tables, column, needed) in [(1, "INT", 2), (4, "BLOB", 3)] {
+    for (tables, column, needed) in [(1, "INT", 2), (4, "BLOB", 2)] {
         let own: Vec<_> = (0..tables)
             .map(|_| mysql_cdc_table(&mut c, column))
             .collect();
@@ -125,8 +159,7 @@ fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
         rig.run_ok();
         let opened = fewest(|| {
             for tbl in &names {
-                c.query_drop(format!("INSERT INTO {tbl} (v) VALUES (10)"))
-                    .unwrap();
+                mysql_cdc_change(&mut c, tbl);
             }
             let before = connections(&mut c);
             rig.run_ok();
@@ -145,7 +178,12 @@ fn a_mysql_cdc_run_opens_a_fixed_number_of_source_connections() {
         );
         assert!(
             opened <= needed,
-            "a bounded CDC run over {tables} tables of {column} opened {opened} MySQL connections; it needs {needed}: metadata, binlog, and one for the questions about a BLOB column"
+            "a bounded CDC run over {tables} tables of {column} opened {opened} MySQL connections; it needs {needed}: metadata and binlog"
+        );
+        let opened = opened_by_a_continuous_mysql_run(rig, &mut c, &names, connections);
+        assert!(
+            opened <= needed,
+            "a continuous CDC run over {tables} tables of {column} opened {opened} MySQL connections; it needs {needed}: metadata and binlog"
         );
     }
 }

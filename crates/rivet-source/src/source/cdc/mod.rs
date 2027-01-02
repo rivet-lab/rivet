@@ -480,6 +480,9 @@ pub trait ChangeStream {
     /// `columns_from: grants`: the columns of `configured` this run may deliver; `None` = all.
     fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns>;
 
+    /// Takes the `columns` the files of `configured` are written with, read after the open: an answer of the open they contradict is asked for again.
+    fn columns_read(&mut self, configured: &str, columns: &[crate::types::TypeMapping]);
+
     /// After a clean drain, a position past everything read that nothing captured can precede; never past a change the stream read and did not hand out.
     fn drained_frontier(&self) -> Option<Position>;
 
@@ -2013,6 +2016,8 @@ mod mod_decisions {
                 SourceType::Mongo
             }
 
+            fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
+
             fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
                 None
             }
@@ -2531,6 +2536,8 @@ mod tests {
                 SourceType::Postgres
             }
 
+            fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
+
             fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
                 None
             }
@@ -2888,6 +2895,8 @@ mod tests {
             crate::config::SourceType::Postgres
         }
 
+        fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
+
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
         }
@@ -2972,6 +2981,8 @@ mod tests {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
         }
+
+        fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
 
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
@@ -3138,6 +3149,8 @@ mod tests {
             crate::config::SourceType::Mysql
         }
 
+        fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
+
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
         }
@@ -3188,6 +3201,8 @@ mod tests {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Mysql
         }
+
+        fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
 
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
@@ -3577,6 +3592,8 @@ mod tests {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Postgres
         }
+
+        fn columns_read(&mut self, _configured: &str, _columns: &[crate::types::TypeMapping]) {}
 
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None

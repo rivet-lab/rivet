@@ -114,10 +114,9 @@ class PostgresConnections(CdcConnections):
 
 
 class MySqlConnections(CdcConnections):
-    """One more asks for the charset of a table with a binary column."""
+    """The default."""
 
     engine = "mysql"
-    most = 3
 
 
 class SqlServerConnections(CdcConnections):

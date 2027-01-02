@@ -4,7 +4,8 @@ use crate::error::Result;
 use crate::mysql::cdc::routing::undecodable_event_is_ours;
 use crate::mysql::cdc::session::Dial;
 use crate::mysql::column_charset::{
-    Charset, ColumnCharsets, HeldNow, foreign_collations, held_now, into_utf8, read_by,
+    Charset, ColumnCharsets, HeldByTable, HeldNow, foreign_collations, foreign_in, held_by_table,
+    held_now, held_since, into_utf8, read_by,
 };
 use crate::mysql::table_map_labels;
 use crate::source::cdc::ChangeOp;
@@ -12,7 +13,6 @@ use crate::source::cdc::value::{RivetValue, WireLabels};
 use crate::source::column_grants as grants;
 use mysql::binlog::events::{RowsEventData, TableMapEvent};
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 
 /// One table map and what its optional metadata says of the columns, parsed once.
 pub(super) type CachedTableMap = (
@@ -64,6 +64,10 @@ pub(super) struct TableMaps {
     pub(super) foreign_text: HashMap<u64, ColumnCharsets>,
     /// What the text and binary columns of a captured table are now, by the id of the table map.
     held_now: HashMap<u64, HashMap<String, HeldNow>>,
+    /// The same, read as the stream was opened: it answers for what was written before, and after for a table whose columns are still written that way.
+    at_open: HeldByTable,
+    /// The log is read past the place it ended at when the stream was opened.
+    past_the_open: bool,
     /// The server's time zone is UTC.
     utc: bool,
     /// The connection the questions about the table maps are asked on, kept for the run.
@@ -78,9 +82,66 @@ impl TableMaps {
             charsets: HashMap::new(),
             foreign_text: HashMap::new(),
             held_now: HashMap::new(),
+            at_open: HeldByTable::new(),
+            past_the_open: false,
             utc,
             asked_on: None,
         }
+    }
+
+    /// No table map yet, with what the columns of `tables` are and the character sets they read by asked on `conn`.
+    pub(super) fn asked_at_open(
+        conn: &mut mysql::Conn,
+        tables: &[(String, String)],
+        utc: bool,
+    ) -> Result<Self> {
+        let at_open = held_by_table(conn, tables)?;
+        let mut maps = Self::new(utc);
+        for collation in foreign_in(&at_open) {
+            let read = std::sync::Arc::new(Charset::read(conn, collation)?);
+            maps.charsets.insert(collation, read);
+        }
+        maps.at_open = at_open;
+        Ok(maps)
+    }
+
+    /// What is read from here on was written after the open: a table may have been altered since.
+    pub(super) fn pass_the_open(&mut self) {
+        self.past_the_open = true;
+    }
+
+    /// Forgets what the open read of `configured` when its `columns`, read since, hold bytes where it saw text or text where it saw bytes: the table was altered in between, and is asked about again.
+    pub(super) fn compare_with_read(
+        &mut self,
+        configured: &str,
+        columns: &[crate::types::TypeMapping],
+    ) {
+        if seeded!("mysql-cdc-open-answer-not-compared", true, false) {
+            return;
+        }
+        let configured = [configured.to_string()];
+        self.at_open.retain(|(schema, table), held| {
+            let agrees = |column: &crate::types::TypeMapping| {
+                held.get(&column.column_name)
+                    .is_none_or(|now| now.agrees_with(&column.rivet_type))
+            };
+            !undecodable_event_is_ours(Some((schema, table)), &configured)
+                || columns.iter().all(agrees)
+        });
+    }
+
+    /// What the open read of `named` says of the columns of a table map, `foreign` by position and written as `names`; `None` when one of them was altered since.
+    fn known_at_open(
+        &self,
+        named: &(String, String),
+        foreign: &[(usize, u16)],
+        names: &[String],
+    ) -> Option<&HashMap<String, HeldNow>> {
+        let held = self.at_open.get(named)?;
+        let as_written = |(at, written): &(usize, u16)| {
+            held_since(*written, names.get(*at).and_then(|n| held.get(n)).copied())
+        };
+        (!self.past_the_open || foreign.iter().all(as_written)).then_some(held)
     }
 
     /// Keeps `tme` for the rows that follow under its id, with the character sets they read by.
@@ -115,6 +176,7 @@ impl TableMaps {
         let names = table_map_labels::column_names(tme).unwrap_or_default();
         if seeded!("mysql-cdc-question-connection-per-table", true, false) {
             self.asked_on = None;
+            self.at_open.clear();
         }
         if !seeded!("mysql-cdc-foreign-label-from-the-catalog", true, false) {
             for collation in table_map_labels::foreign_label_collations(tme, &names) {
@@ -128,12 +190,13 @@ impl TableMaps {
         if seeded!("mysql-cdc-column-charset-unread", true, false) {
             return Ok(());
         }
-        if let Entry::Vacant(unread) = self.held_now.entry(id) {
-            unread.insert(held_now(
-                dial.question(&mut self.asked_on)?,
-                &schema,
-                &table,
-            )?);
+        if !self.held_now.contains_key(&id) {
+            let named = (schema.to_string(), table.to_string());
+            let now = match self.known_at_open(&named, &foreign, &names) {
+                Some(held) => held.clone(),
+                None => held_now(dial.question(&mut self.asked_on)?, &schema, &table)?,
+            };
+            self.held_now.insert(id, now);
         }
         let mut columns = vec![None; last + 1];
         for (at, written) in foreign {
@@ -552,6 +615,62 @@ mod tests {
             crate::error::code_of(&err),
             Some(crate::error::codes::INTERNAL_SOURCE_INVARIANT)
         );
+    }
+
+    /// What the open read answers without another connection for a table map written before it, and for one written after as long as its columns are written as they were.
+    #[test]
+    fn a_table_map_the_open_knows_asks_nothing_more() {
+        use crate::mysql::table_map_labels::tests::{table_map, tlv};
+        let url = crate::mysql::fake_server::scripted(&[(
+            "c.COLUMN_NAME",
+            Ok(&["db", "t", "c", "blob", "63"]),
+        )]);
+        let nowhere = cdc::Dial::of("mysql://root@127.0.0.1:1/db", None);
+        let of = [("db".to_string(), "t".to_string())];
+        for (past, name, noted) in [
+            (false, b'c', true),
+            (true, b'c', true),
+            (false, b'd', true),
+            (true, b'd', false),
+        ] {
+            let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+            let mut maps = cdc::TableMaps::asked_at_open(&mut conn, &of, true).unwrap();
+            if past {
+                maps.pass_the_open();
+            }
+            let blob = table_map("v", [tlv(2, vec![63]), tlv(4, vec![1, name])].concat());
+            let told = maps.note_foreign_text(&blob, &["db.t".to_string()], &nowhere);
+            assert_eq!(told.is_ok(), noted, "past the open {past}, column {name}");
+        }
+    }
+
+    /// An open answer stands while the columns read since hold bytes or text as it does, and is forgotten for the one table they contradict.
+    #[test]
+    fn an_open_answer_the_read_columns_contradict_is_forgotten() {
+        use crate::mysql::column_charset::HeldNow;
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let named = |table: &str| ("db".to_string(), table.to_string());
+        for (held, read, stands) in [
+            (HeldNow::Bytes, RivetType::Binary, true),
+            (HeldNow::Bytes, RivetType::Uuid, true),
+            (HeldNow::Bytes, RivetType::String, false),
+            (HeldNow::Bytes, RivetType::Text, false),
+            (HeldNow::Text(8), RivetType::String, true),
+            (HeldNow::Text(8), RivetType::Enum, true),
+            (HeldNow::Text(8), RivetType::Binary, false),
+        ] {
+            let mut maps = cdc::TableMaps::new(true);
+            for table in ["t", "other"] {
+                let columns = [("c".to_string(), held)].into();
+                maps.at_open.insert(named(table), columns);
+            }
+            let columns = [("id", RivetType::Int64), ("c", read.clone())].map(|(name, ty)| {
+                TypeMapping::from_source(&SourceColumn::simple(name, "x", true), ty)
+            });
+            maps.compare_with_read("db.t", &columns);
+            let kept = [named("t"), named("other")].map(|t| maps.at_open.contains_key(&t));
+            assert_eq!(kept, [stands, true], "{held:?} read as {read:?}");
+        }
     }
 
     /// The questions about every table map are asked on one connection, opened again only once the server has closed it.

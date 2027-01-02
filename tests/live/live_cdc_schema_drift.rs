@@ -1214,6 +1214,32 @@ fn written_before_the_retype(
     assert_eq!(got, want, "each value as it was written");
 }
 
+/// Row 1 is written and its column is retyped while a run is parked after its open: bytes stay the bytes written, and text is what the server converts them to.
+fn retyped_between_the_open_and_the_read_of_the_types(exec: &dyn Fn(&str), alter: &str) {
+    const LATIN: &str = "VARCHAR(8) CHARACTER SET latin1";
+    for (from, to, written, want) in [
+        (LATIN, "VARBINARY(8)", "'\u{e9}'", "e9"),
+        ("VARBINARY(8)", LATIN, "x'C3A9'", "\u{c3}\u{a9}"),
+    ] {
+        let mut scn = CdcScenario::mysql(
+            "open_type_my",
+            &format!("id BIGINT PRIMARY KEY, v {from} NULL"),
+        );
+        let t = scn.table.clone();
+        scn.sql(&insert_into(&t, "id, v", &format!("1, {written}")));
+        let out = crate::live_cdc_column_grants_postgres::run_parked_after_open(&scn.rig, || {
+            exec(&retype(alter, &t, "v", to));
+        });
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{from} -> {to}:\n{said}");
+        assert_eq!(
+            delivered_cells(&read_all_parts(&scn.rig.out_dir()), "v"),
+            [("1".to_string(), want.to_string())],
+            "{from} -> {to}"
+        );
+    }
+}
+
 /// The run stops at a column whose earlier rows no log tells of, and `rivet state accept` takes it.
 pub(crate) fn accepts_what_no_log_tells(rig: &mut Rig) {
     assert_refused(&rig.run(), NOT_LOGGED);
@@ -1462,6 +1488,7 @@ fn a_value_written_before_a_type_change_lands_as_written(kind: SourceType) {
                 ALTER,
                 &accepts_what_no_log_tells,
             );
+            retyped_between_the_open_and_the_read_of_the_types(&exec, ALTER);
         }
         LiveSource::Sql(SqlEngine::Mssql) => {
             const ALTER: &str = "ALTER COLUMN {c} {t}";

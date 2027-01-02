@@ -211,6 +211,14 @@ pub(super) fn tells_of_the_position(code: Option<&str>) -> bool {
     of_the_position.iter().any(|c| code == Some(c.id))
 }
 
+impl LogPlace {
+    /// Whether the event that ends at `log_pos` of this file was written after the stream was opened.
+    pub(super) fn past_the_open(&self, log_pos: u64) -> bool {
+        let opened_at = self.follow.as_ref().map(|f| &f.opened_at);
+        commit_past_bound(&self.file, log_pos, self.bound.as_ref().or(opened_at))
+    }
+}
+
 /// Is the commit at `(file, pos)` past the open-time bound?
 fn commit_past_bound(file: &str, pos: u64, bound: Option<&(String, u64)>) -> bool {
     let Some((bound_file, bound_pos)) = bound else {
@@ -300,6 +308,28 @@ mod tests {
             99,
             Some(&("garbage".to_string(), 0))
         ));
+    }
+
+    /// An event is past the open by the end a bounded drain stops at, or by where a continuous one was opened.
+    #[test]
+    fn an_event_written_after_the_open_is_past_it() {
+        let end = ("binlog.000042".to_string(), 1000u64);
+        let follow = crate::mysql::cdc::place::Follow {
+            opened_at: end.clone(),
+            caught_up: false,
+            woke: false,
+        };
+        let place = |bound, follow| LogPlace {
+            file: "binlog.000042".into(),
+            bound,
+            past_bound: false,
+            follow,
+            quiet: QuietEnd::default(),
+            identity: Default::default(),
+        };
+        for at in [place(Some(end), None), place(None, Some(follow))] {
+            assert!(!at.past_the_open(1000) && at.past_the_open(1001));
+        }
     }
 
     /// A drain that ended in the bound's file, last held in `held`.

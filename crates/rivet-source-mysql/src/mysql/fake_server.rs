@@ -298,7 +298,8 @@ pub(crate) fn dumping_quiet_files(
             } else if asks(b"SHOW BINARY LOG STATUS") {
                 try_write_row(&mut s, &[Some(end.0), Some(end.1)]).expect("the end of the log");
             } else if asks(b"lower_case_table_names") {
-                try_write_row(&mut s, &[Some("0")]).expect("the case rule");
+                try_write_row(&mut s, &[Some("0"), Some("UTC"), Some("UTC")])
+                    .expect("the case rule and the clock");
             } else {
                 write_packet(&mut s, 1, &OK);
             }
