@@ -419,7 +419,8 @@ fn a_mongo_stream_asks_the_ends_of_the_ids_once_a_run() {
         assert_eq!(asked, 2, "{run} run");
         m.upsert_set("t", 1, "v", run);
     }
-    rig.run_ok();
+    let delivered: usize = rig.run_and_read().iter().map(|b| b.num_rows()).sum();
+    assert_eq!(delivered, 2, "one change of each pause");
     m.drop_database();
 }
 
