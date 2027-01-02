@@ -858,6 +858,7 @@ mod tests {
             .unwrap();
             due.push(crate::state::DueRun {
                 run_id: run.into(),
+                export: "e".into(),
                 prefix: String::new(),
                 started_at: String::new(),
                 finished_at: String::new(),

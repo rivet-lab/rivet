@@ -230,33 +230,6 @@ impl Failure {
                 | Failure::CellsWrittenAsNull { .. }
         )
     }
-
-    /// Whether this failure says rows that were delivered are gone or not as the run wrote them.
-    pub(crate) fn costs_rows(&self) -> bool {
-        matches!(
-            self,
-            Failure::PartMissing { .. }
-                | Failure::PartSizeMismatch { .. }
-                | Failure::PartChecksumMismatch { .. }
-                | Failure::ValueChecksumMismatch { .. }
-                | Failure::PartRowCountMismatch { .. }
-                | Failure::RecordedDeliveryAbsent { .. }
-                | Failure::RecordedRunsGone(_)
-                | Failure::PartitionNotDelivered { .. }
-                | Failure::ManifestMissingUnderMarker { .. }
-        )
-    }
-
-    /// Whether this failure names a part that stands at its recorded size and is not the one the run wrote.
-    pub(crate) fn names_altered_part(&self) -> bool {
-        matches!(
-            self,
-            Failure::PartChecksumMismatch { .. }
-                | Failure::ValueChecksumMismatch { .. }
-                | Failure::PartRowCountMismatch { .. }
-        )
-    }
-
     /// Whether this failure is COULD-NOT-VERIFY (an operational I/O error that prevented the check) rather than VERIFIED-WRONG (the check ran and found the data bad).
     pub fn is_could_not_verify(&self) -> bool {
         matches!(
@@ -282,6 +255,11 @@ impl Failure {
     /// Stable `RIVET_VERIFY_*` error code for this failure variant.
     pub fn error_code(&self) -> &'static str {
         self.finding().id
+    }
+
+    /// Whether rows this export delivered are lost.
+    pub(crate) fn loses_rows(&self) -> bool {
+        self.is_fatal() && self.finding().loses_rows
     }
 
     /// The registered finding this variant is.
@@ -369,7 +347,9 @@ fn manifest_required(prefix: &str) -> String {
 fn partition_absent(prefix: &str, export: &str) -> String {
     format!(
         "no manifest at {prefix}: the source holds this partition of `{export}` but the \
-         destination holds none of it — it was never delivered or its directory was removed"
+         destination holds none of it — it was never delivered or its directory was \
+         removed. If these rows are newer than the last run, `rivet run -c <config> --export \
+         {export}` delivers them"
     )
 }
 
@@ -378,7 +358,7 @@ fn delivery_absent(prefix: &str, export: &str) -> String {
     format!(
         "no manifest at {prefix}: the state records a successful run of `{export}` here and \
          the destination holds none of it — the delivery was removed or the destination \
-         moved. Restore the prefix from a backup, or deliver the rows again"
+         moved. Restore the prefix from a backup, or deliver it again"
     )
 }
 
@@ -406,7 +386,7 @@ fn delivery_unfinished(prefix: &str, export: &str, run_id: &str) -> String {
     format!(
         "the run '{run_id}' of `{export}` began at {prefix} and did not finish, so the files \
          there are not a complete export. If that run is still going, wait for it; otherwise \
-         finish the export with `rivet run --export {export}`, then validate"
+         finish the export with `rivet run -c <config> --export {export}`, then validate"
     )
 }
 
@@ -415,7 +395,7 @@ fn manifest_removed(prefix: &str) -> String {
     format!(
         "`_SUCCESS` is present at {prefix} and manifest.json is not: the marker is written \
          only after the manifest, so the manifest was removed and the parts here cannot be \
-         verified. Restore manifest.json, or run the export again to write the prefix anew."
+         verified. Restore manifest.json, or deliver the rows again."
     )
 }
 
@@ -1463,6 +1443,15 @@ mod tests {
                 prefix: String::new()
             }]
         );
+        let removed = Failure::ManifestMissingUnderMarker {
+            prefix: "out/".into(),
+        };
+        assert_eq!(
+            removed.to_string(),
+            "`_SUCCESS` is present at out/ and manifest.json is not: the marker is written only \
+             after the manifest, so the manifest was removed and the parts here cannot be \
+             verified. Restore manifest.json, or deliver the rows again."
+        );
         assert!(v.has_verified_wrong_failure(), "exit class: integrity");
         let mut pinned = v.clone();
         pinned.require_manifest_present("p/");
@@ -2062,6 +2051,7 @@ mod tests {
             let dest = ManifestReadFails(local_dest(dir.path()), "manifest-");
             let due = DueRun {
                 run_id: "r1".into(),
+                export: "e".into(),
                 prefix: String::new(),
                 started_at: String::new(),
                 finished_at: String::new(),
@@ -2472,7 +2462,8 @@ mod tests {
             v.failures[0].to_string(),
             "no manifest at out/created_at=2026-03-02: the source holds this partition of \
              `events` but the destination holds none of it — it was never delivered or its \
-             directory was removed"
+             directory was removed. If these rows are newer than the last run, `rivet run -c <config> \
+             --export events` delivers them"
         );
         assert!(v.has_verified_wrong_failure());
     }
@@ -2494,7 +2485,7 @@ mod tests {
             v.failures[0].to_string(),
             "no manifest at /data/out: the state records a successful run of `orders` here and \
              the destination holds none of it — the delivery was removed or the destination \
-             moved. Restore the prefix from a backup, or deliver the rows again"
+             moved. Restore the prefix from a backup, or deliver it again"
         );
         assert!(v.has_verified_wrong_failure());
     }

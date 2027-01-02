@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
+use crate::config::unit_name::split_giant;
 use crate::error::Result;
-use crate::state::cursor::split_giant;
 use crate::state::run_status_store::{is_at, own_runs};
 use crate::state::{FileRecord, RunScope, StateStore};
 

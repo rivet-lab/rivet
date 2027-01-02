@@ -226,7 +226,7 @@ impl Chain {
 }
 
 #[test]
-fn a_part_of_an_earlier_run_that_is_gone_exits_3_and_names_the_way_back() {
+fn a_part_of_an_earlier_run_that_is_gone_exits_3_and_names_the_way_out() {
     let chain = Chain::recorded("incremental");
     chain.ends(&[], 0, &["PASSED"]);
     chain.lose("r2", false);
@@ -234,12 +234,12 @@ fn a_part_of_an_earlier_run_that_is_gone_exits_3_and_names_the_way_back() {
         "`rivet run -c {} --export orders --resume`",
         chain.cfg.display()
     );
-    let way = [CODE_PART, "r2.parquet", "way back:", &run];
+    let way = [CODE_PART, "r2.parquet", "way out:", &run];
     chain.ends(&[], 3, &way);
     chain.ends(&["--depth", "sample"], 3, &way);
-    chain.ends(&["--format", "json"], 3, &["\"way_back\"", "--resume"]);
+    chain.ends(&["--format", "json"], 3, &["\"way_out\"", "--resume"]);
     let light = chain.ends(&["--depth", "light"], 0, &[]);
-    assert!(!light.contains("way back"), "{light}");
+    assert!(!light.contains("way out"), "{light}");
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn an_altered_part_of_an_earlier_run_exits_3_and_is_to_be_deleted_first() {
     let told = [
         "RIVET_VERIFY_PART_CHECKSUM_MISMATCH",
         "r1.parquet",
-        "delete each changed part",
+        "delete each named file that is cut or changed",
     ];
     chain.ends(&[], 3, &told);
 }
@@ -301,7 +301,7 @@ fn a_file_gone_from_the_folder_of_an_earlier_day_exits_3_with_a_way_that_reads_i
     assert_eq!(said.matches("PASSED").count(), 2, "{said}");
     std::fs::remove_file(out.join("2026-11-03/r2.parquet")).unwrap();
     let asked = format!("-c {} --export orders", chain.cfg.display());
-    let again = format!("way back:  `rivet run {asked} --resume` reads the rows");
+    let again = format!("run `rivet run {asked} --resume`, which reads the rows");
     let other = format!("`rivet validate {asked} --depth light`");
     let told = [CODE_PART, "r2.parquet", &again, &other];
     let said = chain.ends(&[], 3, &told);
@@ -351,7 +351,7 @@ fn a_prefix_of_a_recorded_delivery_that_holds_nothing_exits_3_by_code() {
     assert!(text(&o).contains(CODE), "{}", text(&o));
     assert!(
         text(&o).contains(&format!(
-            "way back:  `rivet run -c {} --export orders`",
+            "way out:   restore the files from a copy, or: run `rivet run -c {} --export orders` again",
             cfg.display()
         )),
         "the refusal names the remedy: {}",

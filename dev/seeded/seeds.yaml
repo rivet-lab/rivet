@@ -1452,6 +1452,71 @@ seeds:
         cells:
           - "lib:a_chunk_is_repaired_only_once_the_manifest_names_its_part"
 
+  - name: repair-row-left-open
+    class: "a command records parts through the writer of a run, which opens a `running` metrics row, and never writes the row of its end: `rivet metrics` showed a finished `rivet repair --execute` as running for ever"
+    history: "2027-01-01 - found by the journeys of repair; also in 0.35.0"
+    scope: source
+    switch: repair-row-left-open
+    engines:
+      postgres:
+        cells:
+          - a_repair_is_recorded_as_it_ended_postgres
+      mysql:
+        cells:
+          - a_repair_is_recorded_as_it_ended_mysql
+      mssql:
+        cells:
+          - a_repair_is_recorded_as_it_ended_mssql
+      oracle:
+        cells:
+          - a_repair_is_recorded_as_it_ended_oracle
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+      lib:
+        cells:
+          - "lib:recorded_work_closes_its_row_however_it_ends"
+
+  - name: repair-of-a-failed-chunk-exits-0
+    class: "a command that goes on after a part of its work failed reports the failure in its text and ends with exit 0, so a pipeline takes it for done"
+    history: "2027-01-01 - a `rivet repair --execute` whose every chunk failed printed `failed 1` and exited 0; also in 0.35.0"
+    scope: source
+    switch: repair-of-a-failed-chunk-exits-0
+    engines:
+      postgres:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_postgres
+      mysql:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_mysql
+      mssql:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_mssql
+      oracle:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_oracle
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+
+  - name: repair-counted-as-a-whole-run
+    class: "the metrics row of a repair, which reads a few chunks, is taken for a run of the whole export: its rows and duration predict the next run, and its failure reads as the failure of the last run"
+    history: "2027-01-01 - written with the fix that gives a repair its final row"
+    scope: source
+    switch: repair-counted-as-a-whole-run
+    engines:
+      postgres:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      mysql:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      mssql:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      oracle:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      mongo:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      lib:
+        cells:
+          - "lib:a_repair_is_no_whole_run"
+
   - name: resume-grades-only-its-own-rows
     class: "a run continued after a crash grades `quality:` only over the rows it read itself, so a repeated value or a NULL in the parts of the stopped run ends in `quality: pass`, exit 0 and `_SUCCESS`"
     history: "2026-12-26 - found on main 5ad186a: killed and continued runs passed `unique_columns` and `null_ratio_max` on PostgreSQL, MySQL, SQL Server and Oracle"
@@ -10298,7 +10363,7 @@ seeds:
     switch: load-key-landed-type-not-admitted
     engines:
       postgres:
-        na: "a PostgreSQL numeric lands as a decimal and a timestamp is at most a microsecond, so no key column lands as text or finer-collapsed"
+        cells: [a_numeric_cursor_with_no_precision_is_refused]
       mysql:
         na: "a MySQL DECIMAL lands as a decimal and DATETIME(6) is at most a microsecond, so no key column lands as text or finer-collapsed"
       mssql:
@@ -10328,6 +10393,51 @@ seeds:
         cells: [an_oracle_stream_keyed_finer_than_a_microsecond_is_refused_by_check_as_by_load, "lib:key_admission_reads_only_an_incremental_or_cdc_export_with_a_load"]
       lib:
         cells: ["lib:key_admission_reads_only_an_incremental_or_cdc_export_with_a_load"]
+
+  - name: bq-json-column-rounds-numbers
+    class: "a source JSON column is loaded into BigQuery as its JSON type, which holds a number as a 64-bit integer or a double: a long number is rounded in the table, or the load is refused, at no word of the operator"
+    history: "2027-01-01 - owner: the text by default, the warehouse's own type only where `columns:` declares the column `json`; every rivet through 0.35.0 declared JSON"
+    scope: target
+    switch: bq-json-column-rounds-numbers
+    engines:
+      bigquery:
+        cells: ["lib:json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared"]
+      snowflake:
+        na: "its own switch, snowflake-json-column-rounds-numbers, covers it"
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
+
+  - name: snowflake-json-column-rounds-numbers
+    class: "a source JSON column is loaded into Snowflake as VARIANT, which holds a number at 38 digits or as a double: a longer one is rounded in the table, at no word of the operator"
+    history: "2027-01-01 - owner: the text by default, the warehouse's own type only where `columns:` declares the column `json`; every rivet through 0.35.0 declared VARIANT"
+    scope: target
+    switch: snowflake-json-column-rounds-numbers
+    engines:
+      snowflake:
+        cells: ["lib:json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared"]
+      bigquery:
+        na: "its own switch, bq-json-column-rounds-numbers, covers it"
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
+
+  - name: load-mixes-json-and-text
+    class: "a load adds rows to a table whose column is of the warehouse's JSON type while it writes that column as text, or the other way round: the warehouse's own error stops it half way, or one column holds two forms of a document"
+    history: "2027-01-01 - owner, by card: stop the load and name both ways on; built with the move of JSON columns to text, where every table of 0.35.0 and older meets it"
+    scope: target
+    switch: load-mixes-json-and-text
+    engines:
+      bigquery:
+        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+      snowflake:
+        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
 
   - name: load-key-query-finer-unread
     class: "a `query:` export's sub-microsecond key columns are read only from a table catalog, so a query keyed on a column finer than a microsecond records no such fact and `rivet check` exits 0 where the load collapses rows that differ below a microsecond"
@@ -15530,6 +15640,74 @@ seeds:
         cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
+
+  - name: way-out-blind-to-the-mode
+    class: "`rivet validate` tells an export whose delivered rows are lost to run again, whatever its mode: an incremental export reads only past its cursor and a stream only past its position, so the run exits 0 and the rows stay lost"
+    history: "2027-01-01 - the walk of every printed hint: 60 of 70 rows gone after the advice, `validate` green, on PostgreSQL, MySQL, SQL Server and Oracle, main 3557196 and 0.35.0"
+    scope: source
+    switch: way-out-blind-to-the-mode
+    engines:
+      postgres:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_postgres, validate_says_how_a_stream_delivers_lost_rows_again_postgres]
+      mysql:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_mysql, validate_says_how_a_stream_delivers_lost_rows_again_mysql]
+      mssql:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_mssql, validate_says_how_a_stream_delivers_lost_rows_again_mssql]
+      oracle:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_oracle, validate_says_how_a_stream_delivers_lost_rows_again_oracle]
+      mongo:
+        cells: [validate_says_how_a_stream_delivers_lost_rows_again_mongo]
+
+  - name: mongo-cdc-over-a-view-stays-empty
+    class: "a change stream is pointed at a name whose changes the log carries under another one, a view or a time series collection: the baseline arrives, no change ever does, and every command exits 0"
+    history: "2027-01-01 - found by the independent check of the hint that named a view: an insert, an update and a delete after the baseline were never delivered, on 0.35.0 too"
+    scope: source
+    switch: mongo-cdc-over-a-view-stays-empty
+    engines:
+      postgres:
+        na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED"
+      mysql:
+        na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED"
+      mssql:
+        na: "a stream reads a capture instance, which the server makes of a table only"
+      oracle:
+        na: "a view has no supplemental logging, which the open requires"
+      mongo:
+        cells: [a_stream_over_a_view_is_refused_before_it_stays_empty]
+
+  - name: source-ca-file-unread-before-the-dial
+    class: "a `source.tls.ca_file` that is missing or holds no certificate is met only at the dial, and told as a server that cannot be reached, on MySQL with the exit that a scheduler retries"
+    history: "2027-01-01 - the walk of every printed hint on 0.35.0: RIVET_SOURCE_CONNECT_FAILED on MySQL (exit 2), SQL Server and MongoDB (exit 1)"
+    scope: source
+    switch: source-ca-file-unread-before-the-dial
+    engines:
+      mysql:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_mysql]
+      mssql:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_mssql]
+      oracle:
+        na: "the Oracle dial takes no `tls.ca_file` and refuses it by its own code"
+      mongo:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_mongo]
+      postgres:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_postgres]
+
+  - name: cdc-off-told-as-a-missing-grant
+    class: "change data capture that is off for the whole SQL Server database is told as a login without SELECT on the cdc schema, so the operator grants a right on a schema that is not there"
+    history: "2027-01-01 - the walk of every printed hint on 0.35.0: RIVET_SOURCE_QUERY_FAILED naming the grant from `run`, `check` and `doctor`"
+    scope: source
+    switch: cdc-off-told-as-a-missing-grant
+    engines:
+      mssql:
+        cells: [change_data_capture_off_for_the_database_is_named_as_that]
+      postgres:
+        na: "capture instances and the cdc schema are SQL Server objects"
+      mysql:
+        na: "capture instances and the cdc schema are SQL Server objects"
+      oracle:
+        na: "capture instances and the cdc schema are SQL Server objects"
+      mongo:
+        na: "capture instances and the cdc schema are SQL Server objects"
 
   - name: apply-force-skips-a-finished-export
     class: "`rivet apply <config> --resume --force` skips an export whose prefix is complete, though its help says it runs"

@@ -4277,7 +4277,7 @@ fn validate_fails_on_a_marker_without_a_manifest(kind: SourceType) {
     }
 }
 
-/// An export of the source `kind` that continued a stored cursor, then the files of its first run damaged: the last run does not answer for them, and the way back `validate` prints delivers the source.
+/// An export of the source `kind` that continued a stored cursor, then the files of its first run damaged: the last run does not answer for them, and the way out `validate` prints delivers the source.
 fn validate_sees_an_earlier_run_that_is_gone(kind: SourceType) {
     let Continuing {
         rig, grow, _guard, ..
@@ -4286,7 +4286,7 @@ fn validate_sees_an_earlier_run_that_is_gone(kind: SourceType) {
     grow(N + 1..=N + 3);
     rig.run_ok();
     rig.validate_answers_for(
-        "--resume` reads the rows of every missing part again",
+        "--resume`, which reads the rows of every missing file again",
         |_| {
             ok(rig.run_args(&["--resume"]));
         },

@@ -376,8 +376,8 @@ impl Rig {
         files.into_iter().map(|p| (p.clone(), read(&p))).collect()
     }
 
-    /// `validate` passes, then fails with the files of a run before the last one damaged in each way and prints `way_back`; `restore` walks it, and `validate` passes again.
-    pub fn validate_answers_for(&self, way_back: &str, restore: impl Fn(&[(PathBuf, Vec<u8>)])) {
+    /// `validate` passes, then fails with the files of a run before the last one damaged in each way and prints `way_out`; `restore` walks it, and `validate` passes again.
+    pub fn validate_answers_for(&self, way_out: &str, restore: impl Fn(&[(PathBuf, Vec<u8>)])) {
         let passes = || {
             let out = self.cli(&["validate"]);
             assert!(out.status.success(), "{}", said(&out).text);
@@ -405,8 +405,8 @@ impl Rig {
             }
             self.validate_fails(finding);
             let told = said(&self.cli(&["validate"])).text;
-            let way = told.lines().find(|l| l.contains("way back:"));
-            assert!(way.is_some_and(|w| w.contains(way_back)), "{told}");
+            let way = told.lines().find(|l| l.contains("way out:"));
+            assert!(way.is_some_and(|w| w.contains(way_out)), "{told}");
             if !gone {
                 remove();
             }

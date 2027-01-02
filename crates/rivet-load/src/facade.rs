@@ -3,8 +3,8 @@
 pub mod load {
     pub use crate::load::{
         Append, Ask, CdcLoadReport, ChangelogDrift, ChangelogTarget, CompactReport, GcsStore,
-        JobLeft, JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind, Ownership, Refused,
-        Seen, ShapeControl, StoreWriter, TargetLoader, adopt_full_load_table, adoptable,
+        HeldType, JobLeft, JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind, Ownership,
+        Refused, Seen, ShapeControl, StoreWriter, TargetLoader, adopt_full_load_table, adoptable,
         before_write, check_loaded_rows, check_staged_rows, column_list, create_current_view,
         ensure_safe_load_uris, ensure_target_own, is_busy_status, is_safe_load_ident,
         no_attempt_made, open_store, probe_load_target, probe_with, refuse_stale_buffer, refused,
@@ -121,7 +121,7 @@ pub mod load {
     }
     pub mod target {
         pub use crate::load::target::{
-            DraftLine, LoadDraft, Targets, Warehouse, Warehouses, no_shape_control_note,
+            DraftLine, LoadDraft, Targets, TypeClash, Warehouse, Warehouses, no_shape_control_note,
         };
     }
     pub mod target_range {

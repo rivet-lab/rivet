@@ -3,6 +3,7 @@
 use crate::journal::{PlanSnapshot, RunEvent, RunJournal};
 use crate::manifest::ManifestPart;
 use crate::pipeline::ipc::{self, ChildEvent};
+use crate::pipeline::job::metrics::OwedRow;
 use crate::pipeline::keyset;
 use crate::pipeline::parent_ui;
 use crate::pipeline::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
@@ -218,6 +219,86 @@ pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
     format!("{export_name}_{}_", run_stamp_head(run_id, export_name))
 }
 
+/// The summary of work on a run the state already holds, whose row is written: the caller gives it that run's id.
+pub(super) fn of_recorded(plan: &ResolvedRunPlan) -> RunSummary {
+    let run_id = fresh_run_id(&plan.export_name);
+    let mut journal = RunJournal::new(&run_id, &plan.export_name);
+    journal.record(RunEvent::PlanResolved(Box::new(plan_snapshot_from(plan))));
+
+    ipc::emit_event(&ChildEvent::Started {
+        export_name: plan.export_name.clone(),
+        run_id: run_id.clone(),
+        mode: plan.strategy.mode_label().to_string(),
+        tuning_profile: String::new(),
+        batch_size: plan.tuning.batch_size,
+    });
+
+    RunSummary {
+        run_id,
+        export_name: plan.export_name.clone(),
+        status: "running".into(),
+        total_rows: 0,
+        files_produced: 0,
+        bytes_written: 0,
+        bytes_read: 0,
+        nulled_cells: Vec::new(),
+        files_committed: 0,
+        adopted: Default::default(),
+        duration_ms: 0,
+        peak_rss_mb: 0,
+        retries: 0,
+        reconnects: 0,
+        resumed: false,
+        chunks_precomputed: false,
+        state_backed: false,
+        content_unmeetable: plan.verify.unmeetable_on(plan.destination.destination_type),
+        validated: None,
+        schema_changed: None,
+        quality_passed: None,
+        error_message: None,
+        failure: None,
+        offending_value: None,
+        server_context_json: None,
+        key_native_type: None,
+        tuning_profile: String::new(),
+        batch_size: plan.tuning.batch_size,
+        batch_size_memory_mb: plan.tuning.batch_size_memory_mb,
+        format: plan.format.label().to_string(),
+        mode: plan.strategy.mode_label().to_string(),
+        compression: plan.compression.label().to_string(),
+        destination_uri: (!matches!(
+            plan.destination.destination_type,
+            crate::config::DestinationType::Stdout
+        ))
+        .then(|| crate::pipeline::finalize::destination_uri_for_manifest(&plan.destination)),
+        pg_temp_bytes_delta: None,
+        skip_reason: None,
+        source_count: None,
+        reconciled: None,
+        failed_after_delivery: None,
+        told: false,
+        manifest_parts: Vec::new(),
+        schema_fingerprint: None,
+        manifest_verification: None,
+        apply_context: None,
+        snapshot_legs: Vec::new(),
+        column_checksums: Vec::new(),
+        column_checksums_incomplete: false,
+        column_checksums_short_cover: false,
+        ledger: Default::default(),
+        checksum_key_column: None,
+        cursor_column: None,
+        cursor_low: None,
+        cursor_high: None,
+        from_first_key: None,
+        open_mappings: None,
+        pending_baselines: crate::pipeline::schema_drift::baselines_of(plan),
+        open_primary_key: None,
+        open_finer_than_microsecond: Vec::new(),
+        journal,
+    }
+}
+
 impl RunSummary {
     /// The `error_class` of the history row.
     pub(crate) fn error_class(&self) -> Option<&'static str> {
@@ -244,83 +325,15 @@ impl RunSummary {
         self.files_committed - self.adopted.len()
     }
 
+    /// A summary of a test, whose final row nobody writes.
+    #[cfg(test)]
     pub(super) fn new(plan: &ResolvedRunPlan) -> Self {
-        let run_id = fresh_run_id(&plan.export_name);
-        let mut journal = RunJournal::new(&run_id, &plan.export_name);
-        journal.record(RunEvent::PlanResolved(Box::new(plan_snapshot_from(plan))));
+        Self::owing(plan, &OwedRow::for_test())
+    }
 
-        ipc::emit_event(&ChildEvent::Started {
-            export_name: plan.export_name.clone(),
-            run_id: run_id.clone(),
-            mode: plan.strategy.mode_label().to_string(),
-            tuning_profile: String::new(),
-            batch_size: plan.tuning.batch_size,
-        });
-
-        Self {
-            run_id,
-            export_name: plan.export_name.clone(),
-            status: "running".into(),
-            total_rows: 0,
-            files_produced: 0,
-            bytes_written: 0,
-            bytes_read: 0,
-            nulled_cells: Vec::new(),
-            files_committed: 0,
-            adopted: Default::default(),
-            duration_ms: 0,
-            peak_rss_mb: 0,
-            retries: 0,
-            reconnects: 0,
-            resumed: false,
-            chunks_precomputed: false,
-            state_backed: false,
-            content_unmeetable: plan.verify.unmeetable_on(plan.destination.destination_type),
-            validated: None,
-            schema_changed: None,
-            quality_passed: None,
-            error_message: None,
-            failure: None,
-            offending_value: None,
-            server_context_json: None,
-            key_native_type: None,
-            tuning_profile: String::new(),
-            batch_size: plan.tuning.batch_size,
-            batch_size_memory_mb: plan.tuning.batch_size_memory_mb,
-            format: plan.format.label().to_string(),
-            mode: plan.strategy.mode_label().to_string(),
-            compression: plan.compression.label().to_string(),
-            destination_uri: (!matches!(
-                plan.destination.destination_type,
-                crate::config::DestinationType::Stdout
-            ))
-            .then(|| crate::pipeline::finalize::destination_uri_for_manifest(&plan.destination)),
-            pg_temp_bytes_delta: None,
-            skip_reason: None,
-            source_count: None,
-            reconciled: None,
-            failed_after_delivery: None,
-            told: false,
-            manifest_parts: Vec::new(),
-            schema_fingerprint: None,
-            manifest_verification: None,
-            apply_context: None,
-            snapshot_legs: Vec::new(),
-            column_checksums: Vec::new(),
-            column_checksums_incomplete: false,
-            column_checksums_short_cover: false,
-            ledger: Default::default(),
-            checksum_key_column: None,
-            cursor_column: None,
-            cursor_low: None,
-            cursor_high: None,
-            from_first_key: None,
-            open_mappings: None,
-            pending_baselines: crate::pipeline::schema_drift::baselines_of(plan),
-            open_primary_key: None,
-            open_finer_than_microsecond: Vec::new(),
-            journal,
-        }
+    /// The summary of a run that starts now: the parts recorded under it open a `running` metrics row, so its caller holds the row it `owes`.
+    pub(super) fn owing(plan: &ResolvedRunPlan, _owes: &OwedRow) -> Self {
+        of_recorded(plan)
     }
 
     /// One canonical builder for tests across the crate + integration suite.

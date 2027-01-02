@@ -403,7 +403,7 @@ pub(super) fn told_by_state(
     run: &crate::state::DueRun,
 ) -> crate::manifest::RunManifest {
     use crate::plan::ExtractionStrategy;
-    let mut summary = RunSummary::new(plan);
+    let mut summary = crate::pipeline::summary::of_recorded(plan);
     summary.run_id.clone_from(&run.run_id);
     summary.status = "success".into();
     summary.schema_fingerprint = Some(
