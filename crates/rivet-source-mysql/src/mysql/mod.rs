@@ -16,6 +16,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+use crate::answer::Answer;
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
 use crate::scalar::to_f64;
@@ -43,7 +44,7 @@ use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, HoldsNull, column_named, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
@@ -1097,6 +1098,13 @@ fn mysql_run_export(
     Ok(total_rows)
 }
 
+/// Whether the description `columns` of a statement says its column `name` may hold NULL; `None` when it has none of that name.
+fn described_nullable(columns: &[mysql::Column], name: &str) -> Option<bool> {
+    let column = column_named(columns, |c| c.name_str(), name)?;
+    let not_null = mysql::consts::ColumnFlags::NOT_NULL_FLAG;
+    Some(!column.flags().contains(not_null))
+}
+
 impl Catalog for MysqlSource {
     fn type_mappings(
         &mut self,
@@ -1122,13 +1130,19 @@ impl Catalog for MysqlSource {
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
-        let sql = "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE(?, DATABASE()) \
-             AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
         let cols: Vec<String> = self.ask(|conn| {
             let limits = self.session.limits_within(0);
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
-            guard.conn().exec(sql, (schema, name)).my()
+            let verbatim = guard.conn().no_backslash_escape();
+            let written = |name: Option<&str>| mysql::Value::from(name).as_sql(verbatim);
+            let sql = format!(
+                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+                 WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE({}, DATABASE()) \
+                 AND TABLE_NAME = {} ORDER BY ORDINAL_POSITION",
+                written(schema),
+                written(Some(name))
+            );
+            guard.conn().query(sql).my()
         })?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }
@@ -1140,15 +1154,12 @@ impl Catalog for MysqlSource {
             .map(|mut readable| readable.remove(table.as_written()))
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>> {
         let columns = match self.described.take(query) {
             Some(columns) => columns,
             None => self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?,
         };
-        Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
-            !c.flags()
-                .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
-        }))
+        Ok(nullability(described_nullable(&columns, column)))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
@@ -1394,6 +1405,22 @@ fn read_no_rows(total_rows: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A column is nullable when the description lacks its NOT NULL flag, and unknown when it lacks the column.
+    #[test]
+    fn a_described_column_is_nullable_without_the_not_null_flag() {
+        use mysql::consts::{ColumnFlags, ColumnType};
+        let column = |name: &str, flags| {
+            let made = mysql::Column::new(ColumnType::MYSQL_TYPE_LONG);
+            made.with_name(name.as_bytes()).with_flags(flags)
+        };
+        let columns = [
+            column("a", ColumnFlags::NOT_NULL_FLAG),
+            column("b", ColumnFlags::empty()),
+        ];
+        let said = ["a", "b", "c"].map(|name| crate::mysql::described_nullable(&columns, name));
+        assert_eq!(said, [Some(false), Some(true), None]);
+    }
+
     /// A read takes the lock limit of the export and the statement limit it names itself.
     #[test]
     fn a_read_keeps_the_exports_lock_limit_under_its_own_statement_limit() {

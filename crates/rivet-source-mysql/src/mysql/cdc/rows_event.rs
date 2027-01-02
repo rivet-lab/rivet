@@ -187,6 +187,15 @@ pub(super) fn first_captured(
 /// One rendered row image: its values and the positions no decoder read.
 pub(super) type RenderedImage = Option<(Vec<RivetValue>, Vec<usize>)>;
 
+/// The positions no decoder read in a row whose images hold all `arity` columns; a row with an image that lacks columns is refused as such where its table is captured.
+pub(super) fn unread_cells(images: [&RenderedImage; 2], arity: usize) -> Vec<usize> {
+    let images = images.into_iter().flatten();
+    if images.clone().any(|(values, _)| values.len() != arity) {
+        return Vec::new();
+    }
+    images.flat_map(|(_, unread)| unread.clone()).collect()
+}
+
 /// Refuses a row image that lacks columns of its table.
 pub(super) fn refuse_partial_images(
     images: &[RenderedImage; 2],
@@ -232,8 +241,8 @@ fn no_text_refusal(schema: &str, table: &str, column: &str) -> anyhow::Error {
     )
 }
 
-/// The refusal text for a row whose JSON column holds an opaque leaf, or None when no column is undecodable.
-pub(super) fn opaque_json_poison(
+/// The refusal text for a row whose JSON column holds a document rivet cannot read, or None when every column is read.
+pub(super) fn unreadable_json_poison(
     undecodable: &[usize],
     image_names: &[String],
     schema: &str,
@@ -250,17 +259,11 @@ pub(super) fn opaque_json_poison(
             })
             .collect();
         format!(
-            "mysql cdc: {schema}.{table}: column(s) [{}] hold a JSON \
-             document with an OPAQUE leaf — a DECIMAL, DATE, TIME or \
-             DATETIME that MySQL materialised server-side and wrote to \
-             the binlog as a type tag plus raw bytes, not as JSON text. \
-             rivet cannot render those bytes the way the server does, \
-             and refuses rather than writing NULL (which discards the \
-             whole document while every count agrees) or the crate's \
-             `base64:type<N>:…` placeholder (a marker where a number \
-             belongs). A snapshot read renders it correctly — the server \
-             does the rendering there — so store it as a JSON string in \
-             the source so the binlog carries text, then: {}",
+            "mysql cdc: {schema}.{table}: column(s) [{}] hold a JSON document \
+             whose bytes in the binlog rivet cannot read. It refuses rather than \
+             writing NULL, which would discard the whole document while every \
+             count agrees. A snapshot read takes the document as the server \
+             prints it, so: {}",
             cols.join(", "),
             crate::source::cdc::checkpoint_identity::RECOVER
         )
@@ -272,8 +275,6 @@ pub(super) fn opaque_json_poison(
 pub(crate) enum UndecodableRows {
     /// Pre-5.6 row format.
     V1,
-    /// `binlog_row_value_options=PARTIAL_JSON` logs a JSON diff, not a row image.
-    PartialJson,
     Other,
 }
 
@@ -282,9 +283,9 @@ fn classify_rows_event(ev: &RowsEventData<'_>) -> UndecodableRows {
         RowsEventData::WriteRowsEventV1(_)
         | RowsEventData::UpdateRowsEventV1(_)
         | RowsEventData::DeleteRowsEventV1(_) => UndecodableRows::V1,
-        RowsEventData::PartialUpdateRowsEvent(_) => UndecodableRows::PartialJson,
         RowsEventData::WriteRowsEvent(_)
         | RowsEventData::UpdateRowsEvent(_)
+        | RowsEventData::PartialUpdateRowsEvent(_)
         | RowsEventData::DeleteRowsEvent(_) => UndecodableRows::Other,
     }
 }
@@ -296,14 +297,6 @@ pub(crate) fn undecodable_rows_refusal_message(kind: UndecodableRows) -> String 
             "a v1 rows event",
             "the source writes the pre-5.6 row format — MariaDB emits only v1 rows events. \
              Point rivet at a MySQL replica, or use a MariaDB-native CDC reader",
-        ),
-        UndecodableRows::PartialJson => (
-            "a partial-JSON update",
-            "the WRITING session had binlog_row_value_options=PARTIAL_JSON, which logs a \
-             JSON diff rather than the row image. That is usually the server global, but \
-             it is a SESSION variable too — so check `SELECT @@GLOBAL.binlog_row_value_options` \
-             first and, if it is already empty, the writer set it per-session. Clear it on \
-             the replica rivet reads (and on whatever writes to it), then re-run",
         ),
         UndecodableRows::Other => (
             "an unrecognised rows event",
@@ -382,12 +375,13 @@ pub(super) fn rows_operation<'e, 'a>(
 ) -> std::result::Result<ChangeOp, &'e RowsEventData<'a>> {
     match re {
         RowsEventData::WriteRowsEvent(_) => Ok(ChangeOp::Insert),
-        RowsEventData::UpdateRowsEvent(_) => Ok(ChangeOp::Update),
+        RowsEventData::UpdateRowsEvent(_) | RowsEventData::PartialUpdateRowsEvent(_) => {
+            Ok(ChangeOp::Update)
+        }
         RowsEventData::DeleteRowsEvent(_) => Ok(ChangeOp::Delete),
         undecoded @ (RowsEventData::WriteRowsEventV1(_)
         | RowsEventData::UpdateRowsEventV1(_)
-        | RowsEventData::DeleteRowsEventV1(_)
-        | RowsEventData::PartialUpdateRowsEvent(_)) => Err(undecoded),
+        | RowsEventData::DeleteRowsEventV1(_)) => Err(undecoded),
     }
 }
 
@@ -396,8 +390,8 @@ mod tests {
     use crate::mysql::cdc;
     use crate::mysql::cdc::rows_event::{
         UndecodableRows, compressed_payload_refusal, first_captured, images_into_utf8, kept_of,
-        nameless_rows_refusal, opaque_json_poison, project_names, refuse_partial_images,
-        undecodable_rows_refusal_message,
+        nameless_rows_refusal, project_names, refuse_partial_images,
+        undecodable_rows_refusal_message, unread_cells, unreadable_json_poison,
     };
     use crate::mysql::column_charset::{Charset, ColumnCharsets};
     use crate::source::cdc::value::RivetValue;
@@ -411,6 +405,11 @@ mod tests {
         assert!(!refused([None, image(2)]));
         assert!(refused([image(1), image(2)]));
         assert!(refused([None, image(1)]));
+        let unread = Some((vec![RivetValue::Null, RivetValue::Null], vec![1]));
+        assert_eq!(unread_cells([&image(2), &unread], 2), [1]);
+        assert_eq!(unread_cells([&unread, &None], 2), [1]);
+        assert!(unread_cells([&unread, &unread], 3).is_empty());
+        assert!(unread_cells([&image(1), &unread], 2).is_empty());
     }
 
     /// A whole image reads by its columns' character sets and a bad value is refused by its column; an image that lacks columns is left as it is.
@@ -453,13 +452,13 @@ mod tests {
     }
 
     #[test]
-    fn an_opaque_json_leaf_is_refused_naming_the_table_and_every_undecodable_column() {
+    fn an_unreadable_json_document_is_refused_naming_the_table_and_every_undecodable_column() {
         let names = vec!["id".to_string(), "doc".to_string()];
-        assert_eq!(opaque_json_poison(&[], &names, "shop", "orders"), None);
-        let text = opaque_json_poison(&[1, 7], &names, "shop", "orders").unwrap();
+        assert_eq!(unreadable_json_poison(&[], &names, "shop", "orders"), None);
+        let text = unreadable_json_poison(&[1, 7], &names, "shop", "orders").unwrap();
         assert!(
             text.starts_with(
-                "mysql cdc: shop.orders: column(s) [doc, column 7] hold a JSON document with an OPAQUE leaf"
+                "mysql cdc: shop.orders: column(s) [doc, column 7] hold a JSON document whose bytes in the binlog rivet cannot read"
             ),
             "{text}"
         );
@@ -514,13 +513,10 @@ mod tests {
         assert!(v1.contains("v1 rows event"), "must name the variant: {v1}");
         assert!(v1.contains("MariaDB"), "must name who emits it: {v1}");
 
-        let partial = undecodable_rows_refusal_message(UndecodableRows::PartialJson);
-        assert!(
-            partial.contains("binlog_row_value_options"),
-            "must name the SETTING to change, not just the symptom: {partial}"
-        );
-
-        for msg in [&v1, &partial] {
+        for msg in [
+            &v1,
+            &undecodable_rows_refusal_message(UndecodableRows::Other),
+        ] {
             assert!(
                 msg.contains("re-read"),
                 "must say the un-acked span is re-read — an operator who believes the data \

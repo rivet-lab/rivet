@@ -180,7 +180,7 @@ fn sec_parallel_db_error_escapes_stripped() {
     );
 }
 
-/// A table whose name holds a line break prints no line of its own in a report: `run` shows one heading per export. Fix cell of #2113.
+/// An export name with a line break is refused by code and prints no line of its own. Fix cell of #2113.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_line_break_in_an_export_name_forges_no_line_of_a_report() {
@@ -209,7 +209,11 @@ fn a_line_break_in_an_export_name_forges_no_line_of_a_report() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert!(out.status.success(), "{command}: {said}");
+        assert_eq!(out.status.code(), Some(1), "{command}: {said}");
+        assert!(
+            said.contains("RIVET_CONFIG_PATH_UNSAFE"),
+            "{command}: {said}"
+        );
         assert!(
             !said.lines().any(|l| l.trim() == forged),
             "{command}: {said}"

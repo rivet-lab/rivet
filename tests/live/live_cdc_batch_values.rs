@@ -355,6 +355,8 @@ const MYSQL: &[Column] = &[
             "'[1e19, 18446744073709551616]'",
             "'[1e-7, 1e15, 1e14, 1.0]'",
             "'[1.7976931348623157e308]'",
+            "JSON_ARRAY(CAST(1.50 AS DECIMAL(5,2)), CAST(x'00ff' AS BINARY))",
+            "JSON_ARRAY(DATE'2024-02-29', TIME'10:11:12.5', TIMESTAMP'2024-02-29 13:14:15.5')",
         ],
     ),
     (

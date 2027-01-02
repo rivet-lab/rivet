@@ -104,6 +104,7 @@ impl<'a> RunTail<'a> {
 
 /// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one; the run copy and `_SUCCESS` earlier runs left missing are written first, because this run replaces the `manifest.json` that names them.
 fn claim_export_run<'s>(
+    warehouses: crate::load::target::Warehouses,
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
     tail: &TailPolicy<'_>,
@@ -128,7 +129,7 @@ fn claim_export_run<'s>(
         seeded!(
             "finished-run-continued",
             (),
-            close_a_delivered_run(state, plan, tail.family, &progress)?
+            close_a_delivered_run(warehouses, state, plan, tail.family, &progress)?
         )
     );
     seeded!(
@@ -375,10 +376,11 @@ pub(super) fn execute_resolved_plan(
         Err(e) => return refused_to_start(plan, e),
     };
     let plan = bound.plan.as_ref().unwrap_or(plan);
-    let (progress, run_lease, recovered) = match claim_export_run(state, plan, &tail) {
-        Ok(claim) => claim,
-        Err(e) => return refused_to_start(plan, e),
-    };
+    let (progress, run_lease, recovered) =
+        match claim_export_run(meta.warehouses(), state, plan, &tail) {
+            Ok(claim) => claim,
+            Err(e) => return refused_to_start(plan, e),
+        };
     let plan = recovered.as_ref().unwrap_or(plan);
     let meter = RunMeter::running();
     let mut summary = RunSummary::new(plan);
@@ -437,7 +439,13 @@ pub(super) fn execute_resolved_plan(
     if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
         finalize::retire_running_marker(plan, &ledger_run_id);
     }
-    let delivery = validate_then_publish_marker(plan, &mut summary, finalized.delivery, tail.kind);
+    let delivery = validate_then_publish_marker(
+        meta.warehouses(),
+        plan,
+        &mut summary,
+        finalized.delivery,
+        tail.kind,
+    );
     let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
     record_what_the_prefix_lacks(&mut summary, early_gap, &delivery);
 
@@ -449,13 +457,8 @@ pub(super) fn execute_resolved_plan(
 
     let journaled = state.journals().store_journal(&summary.journal);
     warn_unstored_journal(journaled, &summary, tail.kind);
-
     ledger_finish_owned_runs(state, &plan.export_name, &ledger_run_id, &summary);
-    let outcome = RunOutcome {
-        failed: published.result.is_err(),
-        data_complete: published.data_complete,
-        delivery: &delivery,
-    };
+    let outcome = RunOutcome::of(&published.result, published.data_complete, &delivery);
     let ended = EndedRun {
         state,
         plan,
@@ -601,7 +604,7 @@ mod tests {
             plan.export_name = format!("leaves_{left}");
             let state = StateStore::open_in_memory().unwrap();
             let config = dir.path().join("rivet.yaml").to_string_lossy().into_owned();
-            let sessions = RunSessions::of_run(crate::pipeline::TEST_ENGINES, 2);
+            let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 2);
             let src = ScriptedSource::default();
             sessions.keep(Box::new(match delivers {
                 true => src.export_with(|_, _| Ok(())),

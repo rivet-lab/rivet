@@ -36,7 +36,7 @@ from dev.release_oracle.halves import STAGE_HALF  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 MATRIX_RED = re.compile(r"^(?P<matrix>[a-z][a-z0-9_]*) (?P<cell>\S+) RED (?P<why>.*)$")
-NEXTEST = re.compile(r"^\s*(?P<what>FAIL|TIMEOUT|SIGABRT|SIGSEGV|SIGKILL|SIGTERM|LEAK-FAIL)\s+\[\s*[\d.]+s\]\s+(?:\(\s*\d+/\s*\d+\)\s+)?(?:\S+\s+)?(?P<test>\S+)\s*$")
+NEXTEST = re.compile(r"^\s*(?P<what>" + "|".join(known_red.RUNNER_ENDS) + r")\s+\[\s*[\d.]+s\]\s+(?:\(\s*\d+/\s*\d+\)\s+)?(?:\S+\s+)?(?P<test>\S+)\s*$")
 LIBTEST = re.compile(r"^test (?P<test>\S+) \.\.\. FAILED$")
 GATE_FAIL = re.compile(r"^  (?P<engine>\S+)\s+\S+\s+(?P<scenario>\S+)\s+(?P<cell>\S+)\s+FAIL\b")
 CRASH = (
