@@ -1379,6 +1379,14 @@ impl Catalog for OracleSource {
         added_columns::filled_without_a_change(self, table, added)
     }
 
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        self.filled_without_a_change(table, added, false)
+    }
+
     fn column_marks(
         &mut self,
         table: TableName<'_>,

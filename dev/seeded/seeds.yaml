@@ -15769,6 +15769,40 @@ seeds:
       mongo:
         na: "a MongoDB source has no time_window mode"
 
+  - name: stalled-stream-publishes
+    class: "a cdc run that lost its export lease publishes its manifest and moves the position, so the changes of the run that took over are delivered again, or on PostgreSQL the next run asks for a new baseline"
+    history: "2027-01-01 - asked on PR 2177: on 0.35.0 a run stalled past its lease exits 0 and writes its older position over the newer one on MySQL, SQL Server, Oracle and MongoDB; on PostgreSQL the next run stops with a false log gap"
+    scope: source
+    switch: stalled-stream-publishes
+    engines:
+      postgres:
+        cells: [postgres_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      mysql:
+        cells: [mysql_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      mssql:
+        cells: [mssql_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      oracle:
+        cells: [oracle_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      mongo:
+        cells: [mongo_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+
+  - name: expired-lease-not-taken-again
+    class: "a cdc run that slept longer than its lease stops although no other run took the lease, so a healthy stream ends with exit 2"
+    history: "2027-01-01 - found by the review of PR 2230 on its first version: 6 of 6 runs frozen past the lease with nobody else stopped; 0.35.0 went on"
+    scope: source
+    switch: expired-lease-not-taken-again
+    engines:
+      postgres:
+        cells: [postgres_cdc_whose_lease_nobody_took_goes_on]
+      mysql:
+        cells: [mysql_cdc_whose_lease_nobody_took_goes_on]
+      mssql:
+        cells: [mssql_cdc_whose_lease_nobody_took_goes_on]
+      oracle:
+        cells: [oracle_cdc_whose_lease_nobody_took_goes_on]
+      mongo:
+        cells: [mongo_cdc_whose_lease_nobody_took_goes_on]
+
   - name: unit-read-refused-as-duplicate
     class: "a run read in units that lost its source after a delivered file ends with RIVET_RUN_RETRY_WOULD_DUPLICATE (exit 3) in place of the lost connection (exit 2)"
     history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: sequential chunked and keyset runs exit 3 where the parallel ones exit 2, five engines"
