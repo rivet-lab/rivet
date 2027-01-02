@@ -3,19 +3,16 @@
 use crate::config::SourceType;
 use crate::init::{TableInfo, TableStrategy};
 use crate::source::init::{CdcBaseline, Unquoted};
+use crate::sql::Projection;
 
-/// Mirror of the validation in [`crate::config::models::validate_table_shortcut_ident`].
-pub(super) fn quote_ident(part: &str, source_type: SourceType) -> String {
-    crate::sql::dialect::quote_for_source(source_type, part)
-}
-
-/// The quoted relation an export of `info` reads, quoted per part before the parts are joined, so a dot inside a name stays inside it.
-pub(super) fn quote_relation(info: &TableInfo, source_type: SourceType) -> String {
-    let table = quote_ident(&info.table, source_type);
+/// The read of every column an export of `info` runs, its relation quoted per part, so a dot inside a name stays inside it.
+pub(super) fn table_read(info: &TableInfo, source_type: SourceType) -> Projection {
+    let engine = crate::sql::dialect::spelled_dialect(source_type);
+    let columns: Vec<String> = info.columns.iter().map(|c| c.name.clone()).collect();
     if qualified_table_of(info, source_type) == info.table {
-        table
+        Projection::quoted(engine, &[&info.table], &columns)
     } else {
-        format!("{}.{table}", quote_ident(&info.schema, source_type))
+        Projection::quoted(engine, &[&info.schema, &info.table], &columns)
     }
 }
 
@@ -116,7 +113,7 @@ mod tests {
     use crate::config::SourceType;
     use crate::config::dial::DialPosture;
     use crate::init::yaml_scaffold::recipe::{
-        is_simple_pg_ident, quote_relation, recipe_mode, recipe_readable, table_form_ok,
+        is_simple_pg_ident, recipe_mode, recipe_readable, table_form_ok, table_read,
     };
     use crate::init::yaml_scaffold::test_support::{col, keyed_table, make_table, one_table};
     use crate::init::yaml_scaffold::{generate_schema_config, scaffold_schema};
@@ -140,7 +137,7 @@ mod tests {
                 total_bytes: None,
                 columns: vec![],
             };
-            quote_relation(&info, st)
+            table_read(&info, st).relation().to_string()
         };
         assert_eq!(
             rel("sales", "CaseTwin", SourceType::Postgres),

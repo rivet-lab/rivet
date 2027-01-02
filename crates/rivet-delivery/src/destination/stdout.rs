@@ -75,6 +75,11 @@ impl crate::destination::Destination for StdoutDestination {
             "move is not supported by this destination backend"
         )
     }
+
+    /// No upload of this store can be left unfinished.
+    fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+        Ok(0)
+    }
 }
 
 #[cfg(test)]

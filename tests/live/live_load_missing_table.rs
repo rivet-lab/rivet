@@ -650,8 +650,55 @@ fn a_second_baseline_waits_for_an_emptied_log(kind: SourceType) {
     assert_eq!(s.served_by(&db), s.source_keys(), "the round after it");
 }
 
-/// The PRIMARY KEY of the source table changes after an UPDATE, first between runs that wait for one load, then after a load: refused with the warehouse as it was, until the tables are dropped and a new baseline is loaded, and the source is served then and after the next round. SQL Server and MongoDB let no captured table change its key. The oracle folds the files by the column both keys hold, because an event written before the change does not follow the new key, and grades each load by the key the source declares. Fix cell of #2106 (mysql, oracle, postgres).
+/// `load.pk` takes one more column in by hand after an UPDATE, while the runs read by the narrower key wait: refused with no table made, until the key is put back, and the source is served then and after the next round.
+fn a_hand_widened_load_key_stops_a_stream_load(kind: SourceType) {
+    let Some(mut s) = Served::stream_export::<()>(kind) else {
+        return;
+    };
+    let (db, envs) = (s.w.database().to_string(), s.w.load_envs());
+    let Feed::Stream(scn) = &mut s.feed else {
+        panic!("a change stream");
+    };
+    let id = scn.pk();
+    let other = if id == "_id" { "document" } else { scn.value() };
+    s.export_rig().run_ok();
+    let Feed::Stream(scn) = &mut s.feed else {
+        panic!("a change stream");
+    };
+    scn.update(1);
+    scn.settle();
+    s.export_rig().run_ok();
+    let line = |key: &str| s.w.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), key);
+    let (narrow, wide) = (line(id), line(&format!("{id}, {other}")));
+    s.export_rig_mut().replace_top_line("load:", &wide);
+    s.export_rig_mut().refuses_twice_and_walks_out(
+        &["load"],
+        &envs,
+        CONFLICT,
+        vec![
+            Remedy::wrong("runs the export again", Then::Refuses(CONFLICT), |r| {
+                assert_eq!(tables_of(&db), Vec::<String>::new(), "a refusal makes none");
+                r.run_ok()
+            }),
+            Remedy::new(
+                &format!("set `pk: [{id}]` in the export's `load:` block"),
+                Then::DeliversTheSource,
+                |r| {
+                    r.replace_top_line("load:", &narrow);
+                },
+            )
+            .in_place(),
+        ],
+    );
+    assert_eq!(s.served_by(&db), s.source_keys(), "the key put back");
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&db), s.source_keys(), "the round after it");
+}
+
+/// The PRIMARY KEY of the source table changes after an UPDATE, first between runs that wait for one load, then after a load: refused with the warehouse as it was, until the tables are dropped and a new baseline is loaded, and the source is served then and after the next round. SQL Server and MongoDB let no captured table change its key. The oracle folds the files by the column both keys hold, because an event written before the change does not follow the new key, and grades each load by the key the source declares. Fix cell of #2106 (mysql, oracle, postgres). Fix cell of #2173.
 fn a_changed_source_key_stops_a_stream_load(kind: SourceType) {
+    a_hand_widened_load_key_stops_a_stream_load(kind);
     let Some(mut s) = Served::stream_export::<()>(kind) else {
         return;
     };

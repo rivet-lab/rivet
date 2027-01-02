@@ -6,10 +6,9 @@
   folder, GCS, S3 or Azure alike, so the run failed and could not write its manifest; or a run that had taken over
   a killed one failed (MongoDB with `resume` and `parallel`): the parts of a run that recorded its own failure were
   not looked for. **Now** only a run that succeeded counts as the one that cleaned up, and until then every run
-  looks for the parts of the killed and the failed runs before it. A part that a manifest names is never removed:
-  a failed run that could still write its manifest (status `failed`) keeps its parts as before, and the next run
-  names them in one warning. A part that an earlier release left behind is removed too, if the run that wrote it
-  was a 0.35.0 run and no later run into that place has succeeded; otherwise `rivet validate` lists it as
+  looks for the parts of the killed and the failed runs before it. A part that the manifest of a successful run
+  names is never removed. A part that an earlier release left behind is removed too, if the run that wrote it was
+  a 0.35.0 run and no later run into that place has succeeded; otherwise `rivet validate` lists it as
   `untracked_object`, and it can be deleted by hand.
   Not covered: a disk that is not mounted and leaves an empty writable folder. The run into that folder
   succeeds, so it still counts.

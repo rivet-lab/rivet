@@ -61,12 +61,38 @@ impl Drop for ChDatabase {
     }
 }
 
+/// The prefixes of [`CH_BUCKET`] a cell staged its parts under, emptied with the cell unless it failed: the emulator lists the whole bucket for every prefix, so what one cell leaves slows all the others.
+#[derive(Default)]
+struct Stages(std::cell::RefCell<Vec<String>>);
+
+impl Stages {
+    /// A prefix no cell has used.
+    fn fresh(&self) -> String {
+        let prefix = unique_name("cyc");
+        self.0.borrow_mut().push(prefix.clone());
+        prefix
+    }
+}
+
+impl Drop for Stages {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        for prefix in self.0.take() {
+            let emptied = || fake_gcs_delete_prefix(CH_BUCKET, &format!("{prefix}/"));
+            let _ = std::panic::catch_unwind(emptied);
+        }
+    }
+}
+
 /// One cell's warehouse: where its rig lands, how its `rivet load` runs, and the second client that reads it back.
 pub struct Warehouse {
     pub kind: WarehouseKind,
     bq: Option<BqLive>,
     sf: Option<SfLive>,
     ch: Option<ChDatabase>,
+    stages: Stages,
     guards: Vec<Box<dyn std::any::Any>>,
 }
 
@@ -118,6 +144,7 @@ impl Warehouse {
             bq: None,
             sf: None,
             ch: None,
+            stages: Stages::default(),
             guards: Vec::new(),
         };
         match kind {
@@ -147,6 +174,7 @@ impl Warehouse {
             bq: None,
             sf: None,
             ch: Some(here),
+            stages: Stages::default(),
             guards: vec![Box::new(there)],
         }
     }
@@ -159,6 +187,11 @@ impl Warehouse {
         latest: bool,
     ) -> Vec<(i64, i64)> {
         verify::declared_pairs(dir, key, value, latest)
+    }
+
+    /// `(key, value)` of every row of the Iceberg table at `url` in the stand's MinIO, sorted.
+    pub fn minio_pairs(url: &str, key: &str, value: &str) -> Vec<(i64, i64)> {
+        verify::minio_table_pairs(url, key, value)
     }
 
     /// The column types the rig oracle's DuckDB reads the Iceberg table at `dir` with, and how many rows the table and its files do not share.
@@ -193,7 +226,7 @@ impl Warehouse {
                 "load: {{ target: iceberg, pk: [{pk}], cleanup_source: true }}"
             )),
             WarehouseKind::ClickHouse => rig
-                .dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT)
+                .dest_gcs(CH_BUCKET, &self.stages.fresh(), FAKE_GCS_ENDPOINT)
                 .top_line(&self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk)),
             WarehouseKind::BigQuery => {
                 let bq = self.bq.as_ref().expect("a BigQuery dataset");
@@ -220,7 +253,7 @@ impl Warehouse {
             WarehouseKind::Iceberg => panic!("a table lives where its parts are staged"),
             WarehouseKind::ClickHouse => {
                 return rig
-                    .rebuilt(|r| r.dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT));
+                    .rebuilt(|r| r.dest_gcs(CH_BUCKET, &self.stages.fresh(), FAKE_GCS_ENDPOINT));
             }
             WarehouseKind::BigQuery => {
                 let bq = self.bq.as_ref().expect("BigQuery");
@@ -327,7 +360,7 @@ impl Warehouse {
             serde_yaml_ng::from_str(text).expect("a config is YAML")
         };
         let mut config = yaml(text);
-        let stage = unique_name("cyc");
+        let stage = self.stages.fresh();
         for export in config["exports"].as_sequence_mut().expect("exports") {
             let name = export["name"].as_str().expect("an export's name");
             export["destination"] = yaml(&format!(
@@ -344,6 +377,13 @@ impl Warehouse {
     pub fn repoint_clickhouse_url(&self, rig: &mut Rig, pk: &str, url: &str) {
         assert_eq!(self.kind, WarehouseKind::ClickHouse);
         rig.replace_top_line("load:", &self.clickhouse_load_line(url, pk));
+    }
+
+    /// `rig`'s ClickHouse `load:` line logging in as `user`, over the same config and state.
+    pub fn load_as_clickhouse_user(&self, rig: &mut Rig, pk: &str, user: &str) {
+        let line = self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk);
+        let own = format!("user: {CLICKHOUSE_USER},");
+        rig.replace_top_line("load:", &line.replace(&own, &format!("user: {user},")));
     }
 
     /// The database a cell's ClickHouse tables land in.
@@ -605,6 +645,48 @@ impl Warehouse {
         };
         rows.sort_unstable();
         rows
+    }
+
+    /// Rename the column `from` of the Iceberg table at `dir` to `to` as Spark's `RENAME COLUMN` does: a new version whose schema has the new name under the same id, and whose name mapping has both.
+    pub fn rename_iceberg_column(dir: &std::path::Path, from: &str, to: &str) {
+        let meta = dir.join("metadata");
+        let hint = meta.join("version-hint.text");
+        let version: u64 = std::fs::read_to_string(&hint).unwrap().parse().unwrap();
+        let path = |v: u64| meta.join(format!("v{v}.metadata.json"));
+        let text = std::fs::read_to_string(path(version)).unwrap();
+        let mut table: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let current = table["current-schema-id"].clone();
+        let schemas = table["schemas"].as_array_mut().unwrap();
+        let now = schemas
+            .iter()
+            .map(|s| to_i64(&s["schema-id"]))
+            .max()
+            .unwrap()
+            + 1;
+        let mut schema = schemas
+            .iter()
+            .find(|s| s["schema-id"] == current)
+            .expect("the current schema")
+            .clone();
+        schema["schema-id"] = now.into();
+        let fields = schema["fields"].as_array_mut().unwrap();
+        let column = fields.iter_mut().find(|f| f["name"] == from);
+        let column = column.unwrap_or_else(|| panic!("the table has no column {from}"));
+        column["name"] = to.into();
+        let id = column["id"].clone();
+        schemas.push(schema);
+        table["current-schema-id"] = now.into();
+        let mapping = &mut table["properties"]["schema.name-mapping.default"];
+        let mut names: serde_json::Value = serde_json::from_str(mapping.as_str().unwrap()).unwrap();
+        let entry = names.as_array_mut().unwrap();
+        let entry = entry.iter_mut().find(|e| e["field-id"] == id).unwrap();
+        let held = entry["names"].as_array_mut().unwrap();
+        if !held.iter().any(|n| n == to) {
+            held.push(to.into());
+        }
+        *mapping = names.to_string().into();
+        std::fs::write(path(version + 1), table.to_string()).unwrap();
+        std::fs::write(hint, (version + 1).to_string()).unwrap();
     }
 
     /// Set every time the Iceberg table at `dir` and the copies of the run manifests beside it name to `days` earlier.

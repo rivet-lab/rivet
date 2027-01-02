@@ -1,7 +1,7 @@
 //! SQL Server CDC adapter — `cdc.*` change-table poll → canonical [`cdc::ChangeEvent`].
 
 use crate::error::codes;
-use crate::mssql::errors::{MSSQL, Ms as _};
+use crate::mssql::errors::{MSSQL, Ms as _, text_refused};
 use anyhow::OrCode as _;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
@@ -433,16 +433,30 @@ fn types_in(sets: &[Vec<Row>]) -> Types {
     Types::of(&rows)
 }
 
-/// A failed poll: a position below retention by its own code, anything else with the setup hint.
+/// How a stream leaves a captured text behind: the change table keeps the old value, so correcting the row is not enough.
+fn captured_text_remedy() -> String {
+    format!(
+        "Correct the value at the source. The change table still holds the old one: {}",
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
+/// A failed poll: a position below retention or a text no encoding reads by its own code, anything else with the setup hint.
 fn poll_failure(e: tiberius::error::Error) -> anyhow::Error {
     if is_retention_gap(e.code()) {
-        crate::error::CodedError::new(crate::error::codes::SOURCE_CDC_LOG_GAP, e.to_string()).into()
-    } else {
+        return crate::error::CodedError::new(codes::SOURCE_CDC_LOG_GAP, e.to_string()).into();
+    }
+    text_refused(
+        codes::SOURCE_CDC_CELL_UNSUPPORTED,
+        |_| captured_text_remedy(),
+        e,
+    )
+    .unwrap_or_else(|e| {
         with_setup_hint(
             anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MSSQL, e),
             MSSQL_CDC_HINT,
         )
-    }
+    })
 }
 
 /// Whether `failure` is of the formulas of `computed`: it does not pass by itself, and the same read succeeds without them.
@@ -764,6 +778,39 @@ fn cdc_not_enabled(ci: &str) -> anyhow::Error {
     )
 }
 
+/// Why `table` of the cdc schema did not answer for capture instance `ci`: it is not there, or the server refused the read.
+pub(super) fn catalog_unread(table: &str, ci: &str, e: tiberius::error::Error) -> anyhow::Error {
+    refused_read(ReadRefusal::of(e.code()), table, ci, e)
+}
+
+/// The refusal of a read of `table` the server turned down as `refusal` says.
+fn refused_read(
+    refusal: ReadRefusal,
+    table: &str,
+    ci: &str,
+    e: tiberius::error::Error,
+) -> anyhow::Error {
+    let unread = |e| {
+        crate::error::coded_driver(
+            crate::error::codes::SOURCE_QUERY_FAILED,
+            &MSSQL,
+            &format!(
+                "sqlserver cdc: reading {table} for capture instance '{ci}' (the login needs \
+                 SELECT on the cdc schema)"
+            ),
+            e,
+        )
+    };
+    match refusal {
+        ReadRefusal::NoObject => seeded!(
+            "cdc-off-told-as-a-missing-grant",
+            unread(e),
+            cdc_not_enabled(ci)
+        ),
+        ReadRefusal::Denied | ReadRefusal::Other => unread(e),
+    }
+}
+
 /// The refusal of a `table:` that names another relation than its capture instance emits.
 fn capture_instance_mismatch(
     export: &str,
@@ -812,17 +859,7 @@ pub(crate) fn source_object_of(
                 )
                 .await
         })
-        .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                &format!(
-                    "sqlserver cdc: reading cdc.change_tables for capture instance \
-                 '{capture_instance}' (the login needs SELECT on the cdc schema)"
-                ),
-                e,
-            )
-        })?;
+        .map_err(|e| catalog_unread("cdc.change_tables", capture_instance, e))?;
     let row = rt.block_on(async { rows.into_row().await }).map_err(|e| {
         crate::error::coded_driver(
             crate::error::codes::SOURCE_QUERY_FAILED,
@@ -885,8 +922,13 @@ pub(super) fn emitted_relation(
                      `capture_instance:`",
         }),
         Err(e) => Err(UnresolvedCapture {
+            remedy: match crate::error::named_code(&e) {
+                Some(code) if code.id == codes::SOURCE_CDC_PREREQUISITE.id => {
+                    "Enable change data capture as it says"
+                }
+                _ => "Restore this login's SELECT on the cdc schema",
+            },
             why: format!("could not read cdc.change_tables for '{ci}': {e:#}"),
-            remedy: "Restore this login's SELECT on the cdc schema",
         }),
     }
 }
@@ -2090,6 +2132,35 @@ mod tests {
                 "Restore this login's SELECT on the cdc schema"
             )
         );
+        for (code, remedy) in [
+            (
+                crate::error::codes::SOURCE_CDC_PREREQUISITE,
+                "Enable change data capture as it says",
+            ),
+            (
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "Restore this login's SELECT on the cdc schema",
+            ),
+        ] {
+            let unread = cdc::emitted_relation("ci", Err(crate::error::coded(code, "why")));
+            assert_eq!(unread.unwrap_err().remedy, remedy, "{}", code.id);
+        }
+    }
+
+    /// Only an absent cdc object means that change data capture is off; every other refusal is a failed read.
+    #[test]
+    fn a_cdc_catalog_that_is_absent_is_told_apart_from_one_that_is_not_readable() {
+        use crate::mssql::cdc::ReadRefusal;
+        for (refusal, code) in [
+            (ReadRefusal::NoObject, "RIVET_SOURCE_CDC_PREREQUISITE"),
+            (ReadRefusal::Denied, "RIVET_SOURCE_QUERY_FAILED"),
+            (ReadRefusal::Other, "RIVET_SOURCE_QUERY_FAILED"),
+        ] {
+            let e = tiberius::error::Error::Protocol("refused".into());
+            let err = cdc::refused_read(refusal, "cdc.change_tables", "dbo_orders", e);
+            crate::error::assert_coded(&err, code, 1);
+            assert!(err.to_string().contains("'dbo_orders'"), "{err}");
+        }
     }
 
     /// The three outcomes of a `cdc.change_tables` lookup, kept apart.
@@ -2388,6 +2459,26 @@ mod tests {
         assert_eq!(after("0a1B"), "sys.fn_cdc_increment_lsn(0x0a1B)");
     }
 
+    /// A captured text no encoding reads is refused by its column with the re-baseline, and another failed poll keeps the setup hint.
+    #[test]
+    fn a_captured_text_no_encoding_reads_is_refused_with_the_rebaseline() {
+        use tiberius::error::Error as E;
+        let refused = crate::mssql::cdc::poll_failure(E::InvalidText {
+            column: Some("note".to_string()),
+        });
+        crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        let said = format!("{refused:#}");
+        for part in [
+            "column `note` holds a text",
+            crate::source::cdc::checkpoint_identity::RECOVER,
+        ] {
+            assert!(said.contains(part), "{said}");
+        }
+        let failed = crate::mssql::cdc::poll_failure(E::Protocol("nvarchar".into()));
+        crate::error::assert_coded(&failed, "RIVET_SOURCE_QUERY_FAILED", 1);
+        assert!(format!("{failed:#}").contains(crate::mssql::cdc::MSSQL_CDC_HINT));
+    }
+
     #[test]
     fn only_the_retention_throw_number_is_a_log_gap() {
         assert!(is_retention_gap(Some(51000)));
@@ -2482,7 +2573,8 @@ mod tests {
                 &p.user,
                 &p.password,
                 None,
-            );
+            )
+            .unwrap();
             let mut c = crate::mssql::dial(config, CDC_URL).await.unwrap();
             for batch in sql.split(";\n") {
                 if !batch.trim().is_empty() {
@@ -3029,9 +3121,30 @@ mod engine_interface_tests {
         assert_names_refused_port(asked, MSSQL_CDC_HINT);
     }
 
+    /// A CA file is read only where the certificate is verified with it.
+    #[test]
+    fn a_ca_file_the_login_does_not_use_is_not_read() {
+        use crate::config::{TlsConfig, TlsMode};
+        let under = |mode, accept_invalid_certs| {
+            let ca_file = Some("/nope/ca.pem".to_string());
+            let tls = TlsConfig {
+                mode,
+                ca_file,
+                accept_invalid_certs,
+                ..Default::default()
+            };
+            crate::mssql::tiberius_config("h", 1433, "d", "u", &"p".into(), Some(&tls)).map(drop)
+        };
+        assert!(under(TlsMode::Require, false).is_ok());
+        assert!(under(TlsMode::VerifyFull, true).is_ok());
+        let refused = under(TlsMode::VerifyFull, false).unwrap_err();
+        crate::error::assert_coded(&refused, "RIVET_CONFIG_TLS_CA_INVALID", 1);
+    }
+
     #[test]
     fn tiberius_config_dials_the_host_and_port_it_was_given() {
-        let c = crate::mssql::tiberius_config("db.example", 14330, "d", "u", &"p".into(), None);
+        let c = crate::mssql::tiberius_config("db.example", 14330, "d", "u", &"p".into(), None)
+            .unwrap();
         assert_eq!(c.get_addr(), "db.example:14330");
     }
 

@@ -178,7 +178,9 @@ pub fn unmineable(owner: &str, table: &str, cols: &[CatalogColumn], major: u32) 
         return Some(format!(
             "oracle cdc: `{owner}.{table}` cannot be captured: {}. Supported: NUMBER, \
              FLOAT, BINARY_FLOAT/DOUBLE, DATE, TIMESTAMP (any zone form), VARCHAR2, NVARCHAR2, \
-             CHAR, NCHAR, RAW, INTERVAL, ROWID. Export the table in batch, or capture a table without them.",
+             CHAR, NCHAR, RAW, INTERVAL, ROWID. Export the table in batch (`mode: full`; a column \
+             batch cannot read either, such as a BFILE, is left out by naming the others in \
+             `query:`), or capture a table without them.",
             refused.join(", ")
         ));
     }
@@ -613,7 +615,7 @@ mod tests {
         HashMap::from([(
             "RIVET.T".to_string(),
             ReadableColumns {
-                select: String::new(),
+                select: crate::sql::Statement::in_test(String::new()),
                 columns,
                 unreadable: Vec::new(),
             },

@@ -53,13 +53,18 @@ INIT_REFUSES = (
 )
 
 
-#: The `columns:` a SQL Server cell declares after the unit refusal, by the shape of the cell's source table.
+#: The engines whose times changed their unit between releases.
 UNIT_ENGINES = ("mssql",)
-#: The first release whose own state records those columns at nanoseconds (#1361): its state owes this build no refusal, an older one does.
+#: The first release that delivered a SQL Server DATETIME2(7) / DATETIMEOFFSET(7) at nanoseconds (#1361), and the first that delivers microseconds again.
 UNIT_SINCE = (0, 34, 0)
+UNIT_UNTIL = (0, 36, 0)
 #: The last release whose init picks the partition column by the name of its catalog type.
 PARTITION_BY_TYPE_NAME_UNTIL = (0, 34, 0)
-UNIT_REMEDY = {"batch": {"updated_at": "timestamp"}, "stream": {"created_at": "timestamp_tz"}}
+#: The `columns:` that keep a recorded unit, by the shape of the cell's source table.
+UNIT_REMEDY = {
+    "us": {"batch": {"updated_at": "timestamp"}, "stream": {"created_at": "timestamp_tz"}},
+    "ns": {"batch": {"updated_at": "timestamp_ns"}, "stream": {"created_at": "timestamp_tz_ns"}},
+}
 UNIT_REFUSAL = re.compile(
     r"export '([^']+)': an earlier run recorded(?:(?!an earlier run recorded).)*?declare under the export's `columns:` "
     r"(`[^`]+`(?:, `[^`]+`)*)", re.S)
@@ -72,14 +77,16 @@ def unit_remedy(returncode: int, stderr: str) -> dict[str, dict[str, str]]:
     return {name: dict(re.findall(r"`([^`:]+): (\w+)`", entries)) for name, entries in UNIT_REFUSAL.findall(stderr)}
 
 
-def unit_recorded(engine: str, version: tuple[int, ...]) -> bool:
-    """Whether a state the release `version` wrote holds this engine's columns at the older, microsecond unit."""
-    return engine in UNIT_ENGINES and version < UNIT_SINCE
+def unit_of(version: tuple[int, ...] | None) -> str:
+    """The unit the release `version`, or this build (None), delivers those columns at."""
+    return "ns" if version and UNIT_SINCE <= version < UNIT_UNTIL else "us"
 
 
-def unit_refusal_owed(engine: str, target: str, load_mode: str, version: tuple[int, ...]) -> bool:
-    """Whether this build must refuse an SQL Server export upgraded from `version`: its warehouse table keeps the recorded column type (BigQuery always, ClickHouse past a Full load)."""
-    return unit_recorded(engine, version) and (target == "bigquery" or load_mode != "Full")
+def unit_asked(engine: str, shape: str, wrote: tuple[int, ...], reads: tuple[int, ...] | None = None) -> dict[str, str] | None:
+    """The `columns:` the release `reads`, or this build, must ask for over an incremental or CDC load's state the release `wrote` wrote; None when it delivers the recorded unit."""
+    if engine not in UNIT_ENGINES or unit_of(wrote) == unit_of(reads):
+        return None
+    return UNIT_REMEDY[unit_of(wrote)][shape]
 
 
 def declare_columns(cfg_path: Path, remedy: dict[str, dict[str, str]]) -> bool:
@@ -306,14 +313,14 @@ def cell(led: Ledger, prev: Path, root: Path, engine: str, url: str, family: tup
                                    f"no `# {line}` here", "no init line", cause=SkipCause.DESIGN)
             cfg_path.write_text(text)
         declared: dict[str, str] = {}
-        owed = unit_refusal_owed(engine, target, load_mode, release_version(str(prev)))
+        owed = unit_asked(engine, "batch", release_version(str(prev))) if load_mode != "Full" else None
         for binary, step in ((prev, "run"), (prev, "load"), (None, "change"), (rivet_bin(), "run"),
                              (rivet_bin(), "load")):
             if binary is None:
                 if not _change(engine, url, table, append_only=bool(guard)):
                     return led.failed(engine, "-", scen, store, f"{name}: the source change failed", "change")
                 continue
-            expected = UNIT_REMEDY["batch"] if owed and binary != prev and step == "run" else None
+            expected = owed if binary != prev and step == "run" else None
             unpartitions = binary == prev and step == "load" and partition_refusal_owed(engine, target, release_version(str(prev)))
             invoke = functools.partial(run, [str(binary), step, "-c", "c.yaml"], env=env, cwd=d, timeout=None)
             if unpartitions:
@@ -437,21 +444,24 @@ def _self_test() -> None:
            "export's `columns:` {} (the 100 ns digit is dropped, as in the recorded runs); a sealed plan is made again "
            "after the declaration. `time_ns` / `timestamp_ns` declares nanoseconds instead.")
     refusal = one.format("x", "`updated_at: timestamp`")
-    assert unit_remedy(5, refusal) == {"x": UNIT_REMEDY["batch"]}
+    assert unit_remedy(5, refusal) == {"x": UNIT_REMEDY["us"]["batch"]}
     assert unit_remedy(5, one.format("x", "`a.t: time`, `updated_at: timestamp`")) == {"x": {"a.t": "time", "updated_at": "timestamp"}}
+    held = ("Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] export 'x': an earlier run recorded `updated_at` for the warehouse at nanoseconds ... declare under "
+            "the export's `columns:` `updated_at: timestamp_ns`; a sealed plan is made again after the declaration. `timestamp` / `timestamp_tz` declares")
+    assert unit_remedy(5, held) == {"x": UNIT_REMEDY["ns"]["batch"]}
     many = f"Error: [RIVET_LOAD_COLUMN_UNIT_CHANGED] 2 export(s) failed (also: {one.format('s_0', '`created_at: timestamp_tz`')[7:]}): {one.format('s_2', '`created_at: timestamp_tz`')[7:]}"
-    assert unit_remedy(5, many) == {"s_0": UNIT_REMEDY["stream"], "s_2": UNIT_REMEDY["stream"]}, unit_remedy(5, many)
+    assert unit_remedy(5, many) == {"s_0": UNIT_REMEDY["us"]["stream"], "s_2": UNIT_REMEDY["us"]["stream"]}, unit_remedy(5, many)
     warned = "[WARN rivet::types::policy] export 'x_cdc__snapshot_dbo.x': column 'created_at': fidelity=lossy\n" + one.format("x_cdc", "`created_at: timestamp_tz`")
-    assert unit_remedy(5, warned) == {"x_cdc": UNIT_REMEDY["stream"]}, unit_remedy(5, warned)
+    assert unit_remedy(5, warned) == {"x_cdc": UNIT_REMEDY["us"]["stream"]}, unit_remedy(5, warned)
     assert unit_remedy(1, refusal) == {} and unit_remedy(5, refusal.replace("UNIT_CHANGED", "OTHER")) == {}
     with tempfile.TemporaryDirectory() as tmp:
         c = Path(tmp) / "c.yaml"
         c.write_text("exports:\n- name: e\n  columns:\n    d: decimal(18,4)\n- name: f\n")
-        assert declare_columns(c, {"e": UNIT_REMEDY["batch"]}) and not declare_columns(c, {"nope": UNIT_REMEDY["batch"]})
-        assert yaml.safe_load(c.read_text())["exports"][0]["columns"] == {"d": "decimal(18,4)", **UNIT_REMEDY["batch"]}
+        assert declare_columns(c, {"e": UNIT_REMEDY["us"]["batch"]}) and not declare_columns(c, {"nope": UNIT_REMEDY["us"]["batch"]})
+        assert yaml.safe_load(c.read_text())["exports"][0]["columns"] == {"d": "decimal(18,4)", **UNIT_REMEDY["us"]["batch"]}
         assert [x.get("columns") for x in yaml.safe_load(c.read_text())["exports"][1:]] == [None]
         c.write_text("exports:\n- name: s_0\n- name: s_2\n")
-        st = UNIT_REMEDY["stream"]
+        st = UNIT_REMEDY["us"]["stream"]
         seen: list[bool] = []
 
         def refuses() -> Proc:
@@ -464,16 +474,16 @@ def _self_test() -> None:
         assert p.ok and got == st and seen == [True, True, False], (p.returncode, got, seen)
         assert [x["columns"] for x in yaml.safe_load(c.read_text())["exports"]] == [st, st]
         c.write_text("exports:\n- name: s_0\n- name: s_2\n")
-        p, got = settle_unit(refuses, c, UNIT_REMEDY["batch"])
+        p, got = settle_unit(refuses, c, UNIT_REMEDY["us"]["batch"])
         assert p.returncode == 5 and got == {}, "a refusal that prints another remedy than the cell's must stay a failure"
         p, got = settle_unit(refuses, c, None)
         assert p.returncode == 5 and got == {}, "a cell that expects no refusal must see it as one"
         assert settle_unit(lambda: Proc([], 0, "", ""), c, st)[1] == {}, "a step that was not refused declares nothing"
-    owed = {(t, m): unit_refusal_owed("mssql", t, m, (0, 33, 0)) for t in TARGETS for m in ("Full", "Incremental")}
-    assert owed == {("clickhouse", "Full"): False, ("clickhouse", "Incremental"): True,
-                    ("bigquery", "Full"): True, ("bigquery", "Incremental"): True}, owed
-    assert not unit_refusal_owed("postgres", "bigquery", "Incremental", (0, 33, 0))
-    assert not any(unit_refusal_owed("mssql", t, "Incremental", UNIT_SINCE) for t in TARGETS), "a state that already records nanoseconds owes no refusal"
+    for wrote, reads, unit in (((0, 33, 0), None, None), ((0, 33, 0), (0, 34, 0), "us"), ((0, 34, 0), (0, 35, 0), None),
+                               ((0, 34, 0), None, "ns"), ((0, 35, 9), None, "ns"), ((0, 35, 0), (0, 36, 0), "ns"), ((0, 36, 0), None, None)):
+        want = UNIT_REMEDY[unit] if unit else {}
+        assert all(unit_asked("mssql", s, wrote, reads) == want.get(s) for s in ("batch", "stream")), (wrote, reads)
+        assert unit_asked("postgres", "batch", wrote, reads) is None
     assert [(e, t) for e in ENGINES for t in TARGETS if partition_refusal_owed(e, t, (0, 34, 0))] == [("mssql", "bigquery")]
     assert not partition_refusal_owed("mssql", "bigquery", (0, 34, 1)), "a later release writes a partition its own load takes"
     assert not any(partition_refusal_owed("mssql", "bigquery", (0, v, 0)) for v in range(27, 34)), "a release before the nanosecond unit partitions its own DATETIME column"

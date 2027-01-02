@@ -17,6 +17,7 @@ const COLUMNS_NAMED_PLAINLY: [&str; 2] = ["amount", "region_code"];
 const FUNCTIONS_NAMED_FOR_A_RESOLVER: [&str; 3] = ["dns_log", "addns", "dnsrecords"];
 const CLICKHOUSE_REFUSED_EXIT: i32 = 2;
 const CLICKHOUSE_TLS_EXIT: i32 = 1;
+const CLICKHOUSE_BUSY_EXIT: i32 = 2;
 const UNRESOLVABLE_HOST: &str = "rivet-no-such-host.invalid";
 const RESOLVER_PHRASES_AS_NAMES: [&str; 3] = [
     "no such host",
@@ -55,6 +56,16 @@ fn absent_name(word: &str) -> String {
     unique_name(word)
 }
 
+/// The history files the last run of `rig` under a missing relation, whatever words its name holds.
+fn filed_as_a_missing_relation(rig: &Rig) {
+    let ran = recorded_run_outcome(&rig.config_path(), rig.export_name()).expect("a metrics row");
+    assert_eq!(
+        ran.error_class.as_deref(),
+        Some("relation_not_found"),
+        "{ran:?}"
+    );
+}
+
 /// Every name of `names` that no table holds is refused by `code` with exit 1, whatever words it holds.
 fn missing_relation_exits_by_its_code(engine: SqlEngine, names: &[&str]) {
     engine.alive();
@@ -62,8 +73,10 @@ fn missing_relation_exits_by_its_code(engine: SqlEngine, names: &[&str]) {
     for word in names {
         let name = absent_name(word);
         probe(&mut gaps, word, || {
-            let out = engine.rig(&name).run();
+            let rig = engine.rig(&name);
+            let out = rig.run();
             assert_refused(&out, Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1));
+            filed_as_a_missing_relation(&rig);
         });
     }
     no_gaps(gaps, names.len(), "absent relation names");
@@ -103,13 +116,13 @@ fn missing_collection_exits_by_its_code(names: &[&str]) {
     let mut gaps = Vec::new();
     for word in names {
         probe(&mut gaps, word, || {
-            let out = Rig::mongo_batch(word)
-                .source_url(&MongoTest::url(MONGO_PORT, &db))
-                .run();
+            let rig = Rig::mongo_batch(word).source_url(&MongoTest::url(MONGO_PORT, &db));
+            let out = rig.run();
             assert_refused(
                 &out,
                 Refused::by_code("RIVET_SOURCE_COLLECTION_NOT_FOUND", 1),
             );
+            filed_as_a_missing_relation(&rig);
         });
     }
     no_gaps(gaps, names.len(), "absent collection names");
@@ -453,7 +466,15 @@ pub(super) fn locked_against_readers(
     }
 }
 
-/// A view whose ten documents take the server half a second each is read whole without a written limit, and stops at one of a second.
+/// Creates the view `slow` of the collection `t` of `db`, each document of which takes the server 100 ms.
+pub(crate) fn slow_view(m: &MongoTest, db: &str) {
+    let busy = "function() { var t = Date.now(); while (Date.now() - t < 100) {} return true; }";
+    let slow = mongodb::bson::doc! { "$function": { "body": busy, "args": [], "lang": "js" } };
+    let view = mongodb::bson::doc! { "create": "slow", "viewOn": "t", "pipeline": [{ "$match": { "$expr": slow } }] };
+    m.run_command_on(db, view).expect("the slow view");
+}
+
+/// A view whose documents take the server five seconds together is read whole without a written limit, and stops at one of a second.
 fn a_collection_read_keeps_its_time_limit() {
     let db = unique_name("sc_limit");
     let _guard = MongoDbGuard {
@@ -461,11 +482,8 @@ fn a_collection_read_keeps_its_time_limit() {
         db: db.clone(),
     };
     let m = MongoTest::connect(MONGO_PORT, &db);
-    m.seed_int_id("t", 10);
-    let busy = "function() { var t = Date.now(); while (Date.now() - t < 500) {} return true; }";
-    let slow = mongodb::bson::doc! { "$function": { "body": busy, "args": [], "lang": "js" } };
-    let view = mongodb::bson::doc! { "create": "slow", "viewOn": "t", "pipeline": [{ "$match": { "$expr": slow } }] };
-    m.run_command_on(&db, view).expect("the slow view");
+    m.seed_int_id("t", 50);
+    slow_view(&m, &db);
     let rig = Rig::mongo_batch("slow").source_url(&MongoTest::url(MONGO_PORT, &db));
     rig.run_ok();
     let out = rig
@@ -484,9 +502,9 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
     let (table, _guard) = e.create("limits", &columns);
     e.insert_rows(&table, "id, payload", 1..=20_000, |i| format!("({i}, {i})"));
     let bound = std::time::Duration::from_secs(15);
-    let stops = |rig: Rig, exit: i32, code: Option<&str>, what: &str| {
+    let stops_as = |command: &str, rig: Rig, exit: i32, code: Option<&str>, what: &str| {
         let out = rig
-            .run_with_envs_bounded(&[], bound)
+            .cli_bounded(&[command], &[], bound)
             .unwrap_or_else(|| panic!("{what}: the run outlived its 1 s limit by far"));
         assert_eq!(
             out.status.code(),
@@ -500,6 +518,9 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
             "{what}: the stop must name {code:?}\n{said}"
         );
     };
+    let stops = |rig: Rig, exit: i32, code: Option<&str>, what: &str| {
+        stops_as("run", rig, exit, code, what);
+    };
     let silent = format!(
         "SELECT COUNT(*) AS id FROM {table} a CROSS JOIN {table} b WHERE a.payload + b.payload > a.id"
     );
@@ -510,7 +531,17 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
         Some("RIVET_SOURCE_STATEMENT_TIMEOUT"),
         "a query that sends no row",
     );
-    let Some(_held) = locked_against_readers(e, &table) else {
+    for command in ["run", "check"] {
+        let cut = [limit[0], "chunk_column: id", "chunk_size: 1000"];
+        stops_as(
+            command,
+            e.staged(e.rig(&table).query(&silent), "chunked", &cut),
+            1,
+            Some("RIVET_SOURCE_STATEMENT_TIMEOUT"),
+            &format!("{command}: the bounds of a chunk key no index answers"),
+        );
+    }
+    let Some(held) = locked_against_readers(e, &table) else {
         return;
     };
     let waits = "tuning: {lock_timeout_s: 1, max_retries: 0}";
@@ -520,6 +551,29 @@ fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
     ] {
         stops(e.staged(e.rig(&table), mode, &lines), 2, None, mode);
     }
+    outwaits_a_lock_no_limit_is_written_for(e, &table, held);
+}
+
+/// The days of a `partition_by` wait for the lock `held` past the default limit of 30 s, and the run delivers.
+fn outwaits_a_lock_no_limit_is_written_for(
+    e: SqlEngine,
+    table: &str,
+    held: Box<dyn std::any::Any>,
+) {
+    let out = tempfile::tempdir().expect("a folder for the partitions");
+    let dated = format!("SELECT id, CAST('2026-01-01' AS DATE) AS d FROM {table}");
+    let lines = ["partition_by: d", "tuning: {max_retries: 0}"];
+    let rig = e.staged(e.rig(table).query(&dated), "full", &lines);
+    let rig = rig.dest_path(out.path().join("{partition}"));
+    let run = rig.spawn_mid_run(&[], |_| true);
+    std::thread::sleep(std::time::Duration::from_secs(33));
+    drop(held);
+    let out = run.wait_with_output().expect("the run ends");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "a config without a limit waits:\n{said}"
+    );
 }
 
 /// The operator-contract row `unknown_function_named_for_a_resolver_is_not_retried` on the source `kind`.
@@ -789,6 +843,23 @@ fn a_clickhouse_load_to_an_unresolvable_host_exits_retryable() {
     assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "{said}");
 }
 
+/// The URL of a loopback server that answers every request with the HTTP status `status`.
+fn answering_http_url(status: u16) -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let _read = conn.read(&mut [0_u8; 4096]);
+            let _sent = write!(
+                conn,
+                "HTTP/1.1 {status} x\r\nConnection: close\r\nContent-Length: 2\r\n\r\nno"
+            );
+        }
+    });
+    url
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_clickhouse_load_that_reaches_no_server_keeps_its_exit() {
@@ -809,6 +880,15 @@ fn a_clickhouse_load_that_reaches_no_server_keeps_its_exit() {
     );
     assert_eq!(code, Some(CLICKHOUSE_TLS_EXIT), "tls\n{said}");
     assert!(!said.contains("RIVET_SOURCE_CONNECT_FAILED"), "tls\n{said}");
+    for status in [429, 502, 503, 504] {
+        let (code, said) =
+            clickhouse_load_after_swapping_url("chbusy", &answering_http_url(status));
+        assert_eq!(code, Some(CLICKHOUSE_BUSY_EXIT), "{status}\n{said}");
+        assert!(
+            said.contains("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+            "{status}\n{said}"
+        );
+    }
     let (code, said) = clickhouse_load_after_swapping_url("chgood", &clickhouse.url());
     assert_eq!(code, Some(0), "good\n{said}");
 }

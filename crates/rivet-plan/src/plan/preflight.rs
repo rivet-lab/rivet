@@ -1,8 +1,9 @@
 //! The preflight diagnosis of `rivet check` and `rivet plan`: the engine's facts about each export, judged by the shared verdict.
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
 use crate::plan::analysis;
+use crate::plan::build::question_limits;
 use crate::plan::diagnostic::ExportDiagnostic;
 use crate::plan::type_probe;
 use crate::source::engine_interface::{
@@ -17,7 +18,7 @@ pub fn get_export_diagnostic(
     export: &ExportConfig,
 ) -> Result<ExportDiagnostic> {
     on_probe(engines, config, &NothingKept, |_, _, mut probe| {
-        diagnose(probe.as_mut(), export)
+        diagnose(probe.as_mut(), &config.source, export)
     })
 }
 
@@ -29,7 +30,7 @@ pub fn diagnose_exports(
     kept: &dyn KeptConnections,
 ) -> Result<Vec<ExportDiagnostic>> {
     on_probe(engines, config, kept, |engine, source, probe| {
-        diagnosed_then_vetted(engine, source, exports, probe)
+        diagnosed_then_vetted(engine, (source, &config.source), exports, probe)
     })
 }
 
@@ -56,8 +57,16 @@ fn on_probe<T>(
 }
 
 /// The diagnostic of one export: the engine's facts, judged by the shared verdict.
-fn diagnose(probe: &mut dyn ExportProbe, export: &ExportConfig) -> Result<ExportDiagnostic> {
-    Ok(analysis::assemble_diagnostic(export, probe.facts(export)?))
+fn diagnose(
+    probe: &mut dyn ExportProbe,
+    config: &SourceConfig,
+    export: &ExportConfig,
+) -> Result<ExportDiagnostic> {
+    let limits = question_limits(config, export);
+    Ok(analysis::assemble_diagnostic(
+        export,
+        probe.facts(export, limits)?,
+    ))
 }
 
 /// The tables the `mode: cdc` exports of `exports` capture, in order; a batch export names none.
@@ -72,13 +81,13 @@ fn cdc_tables_of(exports: &[&ExportConfig]) -> Vec<String> {
 /// One diagnostic per export unless one refuses; then `engine`'s refusal of a table their change streams cannot capture, so a refusal of the diagnosis comes first.
 fn diagnosed_then_vetted(
     engine: &dyn EngineInterface,
-    source: ProbedSource<'_>,
+    (source, config): (ProbedSource<'_>, &SourceConfig),
     exports: &[&ExportConfig],
     mut probe: Box<dyn ExportProbe + '_>,
 ) -> Result<Vec<ExportDiagnostic>> {
     let diagnosed = exports
         .iter()
-        .map(|e| diagnose(probe.as_mut(), e))
+        .map(|e| diagnose(probe.as_mut(), config, e))
         .collect::<Result<Vec<_>>>()?;
     if let Some(src) = probe.into_source() {
         source.link.kept.give(src);
@@ -89,7 +98,7 @@ fn diagnosed_then_vetted(
 
 #[cfg(test)]
 mod tests {
-    use crate::config::{Config, ExportConfig, ExportMode, SourceType};
+    use crate::config::{Config, ExportConfig, ExportMode, SourceConfig, SourceType};
     use crate::error::Result;
     use crate::plan::preflight::{
         cdc_tables_of, diagnose_exports, diagnosed_then_vetted, get_export_diagnostic,
@@ -100,14 +109,22 @@ mod tests {
     use crate::source::engine_interface::SourceLink;
     use crate::source::engine_interface::{Engines, KeepsOne, ReadsNothing};
     use crate::source::preflight::{ExportProbe, ProbeFacts, ProbedSource, Reading};
+    use crate::tuning::StatementLimits;
 
     /// A probe that answers a million rows for each export, or refuses every one by code.
     struct ScriptedProbe {
         refuses: bool,
     }
 
+    /// A PostgreSQL source that limits a statement to seven seconds.
+    fn limited() -> SourceConfig {
+        serde_yaml_ng::from_str("{type: postgres, url: x, tuning: {statement_timeout_s: 7}}")
+            .unwrap()
+    }
+
     impl ExportProbe for ScriptedProbe {
-        fn facts(&mut self, _export: &ExportConfig) -> Result<ProbeFacts> {
+        fn facts(&mut self, _export: &ExportConfig, limits: StatementLimits) -> Result<ProbeFacts> {
+            assert_eq!(limits.question_timeout_s, 7, "the export's own limit");
             if self.refuses {
                 crate::rivet_bail!(
                     crate::error::codes::SOURCE_COLUMNS_UNREADABLE,
@@ -174,7 +191,7 @@ mod tests {
         let run = |refuses| {
             diagnosed_then_vetted(
                 &engine,
-                SOURCE,
+                (SOURCE, &limited()),
                 &[&stream],
                 Box::new(ScriptedProbe { refuses }),
             )
@@ -193,7 +210,7 @@ mod tests {
         let mut source = SOURCE;
         source.link.kept = &kept;
         let probe = Box::new(ScriptedProbe { refuses: false });
-        diagnosed_then_vetted(&engine, source, &[&batch()], probe).unwrap();
+        diagnosed_then_vetted(&engine, (source, &limited()), &[&batch()], probe).unwrap();
         let told = kept.take().and_then(|mut src| src.server_context());
         assert_eq!(told.as_deref(), Some("probe"));
     }
@@ -227,7 +244,7 @@ mod tests {
         let (a, mut b) = (batch(), batch());
         b.name = "second".to_string();
         let probe = Box::new(ScriptedProbe { refuses: false });
-        let got = diagnosed_then_vetted(&engine, SOURCE, &[&a, &b], probe).unwrap();
+        let got = diagnosed_then_vetted(&engine, (SOURCE, &limited()), &[&a, &b], probe).unwrap();
         let named: Vec<_> = got
             .iter()
             .map(|d| (d.export_name.as_str(), d.row_estimate))

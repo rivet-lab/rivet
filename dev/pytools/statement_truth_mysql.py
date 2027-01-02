@@ -6,11 +6,16 @@ import re
 import socket
 import struct
 import subprocess
+import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import stand_lock  # noqa: E402
+
 ENGINE = "mysql"
 PROFILE = "mysql-stmt"
 SEED_DIR = ROOT / "dev/stmt_truth/mysql/seed"
@@ -281,17 +286,21 @@ def query_events(conn: Conn, file: str, pos: int, checksum: bool):
             yield QueryEvent((current, end), body[at:at + db_len].decode(), cs, cn, mode, body[at + db_len + 1:])
 
 
-def compose_exec(server: str, args: list[str], stdin: bytes) -> subprocess.CompletedProcess:
-    """Run a command inside the stand container of a server."""
+def compose(*args: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
+    """One docker compose call for the stand of these servers."""
     env = {**os.environ, "COMPOSE_PROJECT_NAME": os.environ.get("COMPOSE_PROJECT_NAME", "rivet")}
-    cmd = ["docker", "compose", "--profile", PROFILE, "exec", "-T", SERVERS[server].service, *args]
-    return subprocess.run(cmd, cwd=ROOT, env=env, input=stdin, capture_output=True, check=False)
+    return subprocess.run(["docker", "compose", "--profile", PROFILE, *args], cwd=ROOT, env=env, input=stdin, capture_output=True, check=False)
+
+
+def container(server: str) -> str:
+    """The running container of a server, empty when it is down."""
+    return compose("ps", "--format", "{{.Name}}", SERVERS[server].service).stdout.decode().strip()
 
 
 def reseed(server: str) -> None:
     """Re-apply every SQL seed file, in order, through the server's own mysql client."""
     for path in sorted(SEED_DIR.glob("*.sql")):
-        res = compose_exec(server, ["mysql", "-uroot", "--default-character-set=utf8mb4"], path.read_bytes())
+        res = compose("exec", "-T", SERVERS[server].service, "mysql", "-uroot", "--default-character-set=utf8mb4", stdin=path.read_bytes())
         if res.returncode:
             raise RuntimeError(f"{server}: seed {path.name} failed: {res.stderr.decode(errors='replace')[:400]}")
 
@@ -1073,7 +1082,16 @@ def rows_from(outcomes: list[Outcome], logged: list[list[QueryEvent]], cap: set)
 
 
 def generate(server: str, subset: str | None = None) -> tuple[dict, list[dict]]:
-    """Regenerate the corpus of one server: its header and rows."""
+    """Regenerate the corpus of one server while nobody else uses it, and leave the server as its seed made it."""
+    with stand_lock.hold(container(server), alone=True):
+        try:
+            return corpus(server, subset)
+        finally:
+            reseed(server)
+
+
+def corpus(server: str, subset: str | None) -> tuple[dict, list[dict]]:
+    """The header and rows of one server's corpus; every case that changes a seeded table puts it back."""
     cfg = SERVERS[server]
     reseed(server)
     adm = Conn(cfg.port)
