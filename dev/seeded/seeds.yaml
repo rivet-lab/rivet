@@ -10151,7 +10151,7 @@ seeds:
     switch: load-key-landed-type-not-admitted
     engines:
       postgres:
-        na: "a PostgreSQL numeric lands as a decimal and a timestamp is at most a microsecond, so no key column lands as text or finer-collapsed"
+        cells: [a_key_that_is_its_own_cursor_loads_every_run_postgres]
       mysql:
         na: "a MySQL DECIMAL lands as a decimal and DATETIME(6) is at most a microsecond, so no key column lands as text or finer-collapsed"
       mssql:
@@ -14064,6 +14064,23 @@ seeds:
         cells: [a_key_that_is_its_own_cursor_loads_every_run_oracle]
       mongo:
         cells: [a_key_that_is_its_own_cursor_loads_every_run_mongo]
+
+  - name: load-finds-a-column-in-another-case
+    class: "the check of a load's key and cursor takes the column `ver` for `VER` when a table has both, so a text cursor passes and the view keeps the stale version of a row, exit 0"
+    history: "the critic of PR 2278 (2027-01-02); 0.35.0 does the same when `ver` stands first"
+    scope: source
+    switch: load-finds-a-column-in-another-case
+    engines:
+      postgres:
+        cells: [a_key_that_is_its_own_cursor_loads_every_run_postgres, "lib:an_incremental_cursor_landing_as_text_is_refused_with_its_remedy"]
+      mysql:
+        na: "the names of two columns of one table differ in more than letter case"
+      mssql:
+        na: "a number of SQL Server has a declared precision and lands as a number"
+      oracle:
+        cells: [a_key_that_is_its_own_cursor_loads_every_run_oracle]
+      mongo:
+        na: "the delivered columns are `_id` and `document`, whatever the fields are called"
 
   - name: load-merges-by-a-key-of-many-types
     class: "runs of a MongoDB stream made under `pk: none` deliver `_id` values of several BSON types untold, and a load keyed on `_id` afterwards merges int 1 and string `1`, exit 0"

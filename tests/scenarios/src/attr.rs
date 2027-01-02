@@ -7304,7 +7304,7 @@ define_scenarios! {
     ContractLoadKeyThatIsItsOwnCursorIsAdmitted => {
         matrix: OperatorContract,
         id: "load_key_that_is_its_own_cursor_is_admitted",
-        what: "2027-01-01 finding: an export whose primary key is its own order column (a MongoDB `resume` export pages by `_id`, an incremental export names its key as the cursor) loads every run when the key is a number that lands as text (a MongoDB whole-number `_id`, a bare PostgreSQL `numeric`, a bare Oracle `NUMBER`); it was refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), and for MongoDB the `columns:` the refusal asked for is refused by the run. The versions of one row share the value of a key column, so its order decides nothing; a cursor outside the key is refused as before",
+        what: "2027-01-01 finding: an export whose primary key is its own order column (a MongoDB `resume` export pages by `_id`, an incremental export names its key as the cursor) loads every run when the key is a number that lands as text (a MongoDB whole-number `_id`, a bare PostgreSQL `numeric`, a bare Oracle `NUMBER`); it was refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), and for MongoDB the `columns:` the refusal asked for is refused by the run. The versions of one row share the value of a key column, so its order decides nothing; a cursor outside the key is refused as before, also when the key holds another column of its name in another letter case (PostgreSQL and Oracle take two such columns)",
         codes: &[],
         needs: &[],
         body: Body::LiveSource(LiveBody {

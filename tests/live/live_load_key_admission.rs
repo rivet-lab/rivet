@@ -467,10 +467,14 @@ fn a_sub_microsecond_key_is_refused_into_clickhouse(kind: SourceType) {
 /// The operator-contract row `load_key_that_is_its_own_cursor_is_admitted` on the source `kind`: a number key that lands as text pages or orders the export, and every run reaches the view across a digit boundary.
 fn a_key_that_is_its_own_cursor_loads_every_run(kind: SourceType) {
     match LiveSource::of(kind) {
-        LiveSource::Sql(SqlEngine::Pg) => a_number_key_orders_the_runs(SqlEngine::Pg, "NUMERIC"),
+        LiveSource::Sql(SqlEngine::Pg) => {
+            a_number_key_orders_the_runs(SqlEngine::Pg, "NUMERIC");
+            a_cursor_whose_twin_is_in_the_key_is_refused(SqlEngine::Pg, "NUMERIC", "INT");
+        }
         #[cfg(feature = "oracle")]
         LiveSource::Sql(SqlEngine::Oracle) => {
             a_number_key_orders_the_runs(SqlEngine::Oracle, "NUMBER");
+            a_cursor_whose_twin_is_in_the_key_is_refused(SqlEngine::Oracle, "NUMBER", "NUMBER(10)");
         }
         LiveSource::Sql(e) => a_number_key_orders_the_runs(e, &e.decimal(20, 0)),
         LiveSource::Mongo => a_resume_export_loads_every_run(),
@@ -503,6 +507,25 @@ fn a_number_key_orders_the_runs(e: SqlEngine, ty: &str) {
         w.load(&rig);
         let loaded = w.pairs(&rig, &table, key, value, false, false);
         assert_eq!(loaded, want, "every row of every run, each once");
+    }
+}
+
+/// A cursor `VER` of type `text`, which lands as text, beside another column `ver` of type `number` in the load's key: `check` refuses it by the rule `load` asks too, whichever column stands first.
+fn a_cursor_whose_twin_is_in_the_key_is_refused(e: SqlEngine, text: &str, number: &str) {
+    let Some(mut w) = Warehouse::of(WarehouseKind::ClickHouse, "kadmt") else {
+        return;
+    };
+    let id = if e.folds_upper() { "ID" } else { "id" };
+    let (cursor, twin) = (
+        format!("\"VER\" {text} NOT NULL"),
+        format!("\"ver\" {number} NOT NULL"),
+    );
+    for pair in [[&cursor, &twin], [&twin, &cursor]] {
+        let shape = format!("id {number} PRIMARY KEY, {}, {}", pair[0], pair[1]);
+        let (table, _guard) = e.create("kadmt", &shape);
+        w.adopt(&table);
+        let rig = incremental(e, &w, &table, "VER", &format!("{id}, ver"));
+        assert_refused(&rig.cli(&["check"]), INEXACT);
     }
 }
 

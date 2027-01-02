@@ -13,21 +13,31 @@ pub struct ColumnLanding {
     pub landing: KeyLanding,
 }
 
-impl ColumnLanding {
-    /// Whether the load calls this column `name`.
-    fn is_named(&self, name: &str) -> bool {
-        let folded =
-            crate::types::ident::latin_fold(&self.column).unwrap_or_else(|| self.column.clone());
-        folded.eq_ignore_ascii_case(name)
-    }
+/// The column of `columns` the load calls `name`: the one spelled so, or else the one in another letter case.
+fn named<'a>(columns: &'a [ColumnLanding], name: &str) -> Option<&'a ColumnLanding> {
+    let folded = |c: &ColumnLanding| {
+        crate::types::ident::latin_fold(&c.column).unwrap_or_else(|| c.column.clone())
+    };
+    let exact = seeded!(
+        "load-finds-a-column-in-another-case",
+        None,
+        columns.iter().find(|c| folded(c) == name)
+    );
+    exact.or_else(|| {
+        columns
+            .iter()
+            .find(|c| folded(c).eq_ignore_ascii_case(name))
+    })
 }
 
-/// Whether the versions of one row all hold the same value of `cursor`, a column of the key `pk`, so its order decides nothing.
-fn orders_one_value(cursor: &ColumnLanding, pk: &[String]) -> bool {
+/// Whether the versions of one row all hold the same value of `cursor`, a column of the key `pk` of `columns`, so its order decides nothing.
+fn orders_one_value(cursor: &ColumnLanding, pk: &[String], columns: &[ColumnLanding]) -> bool {
     seeded!(
         "load-refuses-a-key-that-is-its-own-cursor",
         false,
-        pk.iter().any(|p| cursor.is_named(p))
+        pk.iter()
+            .filter_map(|p| named(columns, p))
+            .any(|key| key.column == cursor.column)
     )
 }
 
@@ -55,11 +65,11 @@ pub(crate) fn admit_load_keys(
     pk: &[String],
     columns: &[ColumnLanding],
 ) -> Result<()> {
-    let find = |name: &str| columns.iter().find(|c| c.is_named(name));
+    let find = |name: &str| named(columns, name);
     if mode == LoadMode::Incremental
         && let Some(col) = cursor.and_then(find)
         && col.landing == KeyLanding::NumberAsText
-        && !orders_one_value(col, pk)
+        && !orders_one_value(col, pk, columns)
     {
         crate::rivet_bail!(
             crate::error::codes::LOAD_KEY_COLUMN_LANDS_INEXACT,
@@ -153,7 +163,11 @@ mod tests {
             "interval",
             "interval day to second",
         ] {
-            for ty in [RivetType::String, RivetType::Text] {
+            let unbounded = RivetType::Unsupported {
+                native_type: native.into(),
+                reason: "no declared precision".into(),
+            };
+            for ty in [RivetType::String, RivetType::Text, unbounded] {
                 assert_eq!(
                     KeyLanding::of(&mapping(native, ty.clone()), false),
                     KeyLanding::NumberAsText,
@@ -285,6 +299,15 @@ mod tests {
             let key: Vec<String> = key.iter().map(ToString::to_string).collect();
             admit_load_keys("e", LoadMode::Incremental, Some("VER"), &key, &cols)
                 .expect("the versions of one row hold one value of a cursor in the key");
+        }
+        let id_ver = ["ID".to_string(), "ver".to_string()];
+        let twin = || column("ver", "number(10)", KeyLanding::Exact);
+        let text = || column("VER", "number", KeyLanding::NumberAsText);
+        for twins in [[twin(), text()], [text(), twin()]] {
+            admit_load_keys("e", LoadMode::Incremental, Some("VER"), &id_ver, &twins)
+                .expect_err("the cursor is `VER`, and `ver` in the key is another column");
+            admit_load_keys("e", LoadMode::Incremental, Some("ver"), &pk, &twins)
+                .expect("the cursor is `ver`, which lands as a number");
         }
         let native_text = [column("VER", "varchar2", KeyLanding::Exact)];
         admit_load_keys("e", LoadMode::Incremental, Some("VER"), &pk, &native_text).unwrap();
