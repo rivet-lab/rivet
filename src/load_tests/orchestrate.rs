@@ -184,6 +184,7 @@ mod load_ledger_tests {
 
     fn ctx<'a>(state: &'a StateStore, load_id: &'a str) -> LoadCtx<'a> {
         LoadCtx {
+            held: None,
             source_ident: String::new(),
             active_at_fetch: Some(Default::default()),
             marker_active: Default::default(),
@@ -1485,6 +1486,7 @@ mod load_ledger_tests {
             state
                 .loads()
                 .store_load(&LoadRecord {
+                    held: None,
                     load_id: "C0".into(),
                     export_name: "orders".into(),
                     target: target.into(),
@@ -1668,7 +1670,9 @@ mod load_ledger_tests {
                 .with_kind("emptied__changes", changes)
                 .holding("emptied", rows)
                 .holding("emptied__changes", changed);
-            load::missing_tables::refuse_missing_table(&plan, &state, &fake, runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &fake, runs)
+                .unwrap()
+                .note
         };
         let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
         let note = noted(log, View, 9, Table, 0, &delta).expect("an emptied log");
@@ -1698,6 +1702,147 @@ mod load_ledger_tests {
         }
     }
 
+    /// A load records what it leaves in the table, by the count it makes anyway, and the next one warns of a table that holds less: its log in a change log layout, the base alone beside a buffer; an idle load asks for no count and forgets nothing.
+    #[test]
+    fn a_table_that_holds_less_than_the_last_load_left_is_told_of() {
+        use load::ObjectKind::{Absent, Table, View};
+        use load::plan::{CdcLayout, LoadMode};
+        let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
+        for (case, layout, mode, kinds, counted, left) in [
+            (
+                "leftlog",
+                log,
+                LoadMode::Cdc,
+                [View, Table],
+                "leftlog__changes",
+                11,
+            ),
+            (
+                "leftfull",
+                log,
+                LoadMode::Cdc,
+                [Table, Absent],
+                "leftfull",
+                11,
+            ),
+            (
+                "leftbase",
+                base,
+                LoadMode::Cdc,
+                [Table, Table],
+                "leftbase",
+                6,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = plan_of(&dir, case, mode, layout);
+            let at = format!("db.{case}");
+            delivered_before(&state, &plan, &at, "r-0", "keyset", 6);
+            let mut delta = live_only_decisions::success_manifest("r-9", "p.parquet");
+            delta.mode = "cdc".into();
+            let delta = [("k".to_string(), delta)];
+            let changes = format!("{case}__changes");
+            let with = |rows, made| {
+                crate::load_tests::fake_loader(0)
+                    .with_kind(case, kinds[0])
+                    .with_kind(&changes, kinds[1])
+                    .holding(counted, rows)
+                    .made(made)
+            };
+            let note = |rows, made, runs: &[_]| {
+                let fake = with(rows, made);
+                let found = load::missing_tables::refuse_missing_table(&plan, &state, &fake, runs);
+                found.unwrap().note
+            };
+            assert_eq!(note(1, None, &delta), None, "{case}: nothing on record yet");
+
+            stage_run(&dir, "r-1", "cdc");
+            let fake = with(6, None);
+            let asked = fake.counted();
+            let mut job = cdc_job(&dir, &state, &plan);
+            (job.mode, job.loader) = (mode, Box::new(fake));
+            let out = execute_load(
+                job,
+                |_| {},
+                |_, _, _, _: &mut LegLedger<'_>| Ok((5, ())),
+                |_, (), _| {},
+            );
+            assert!(out.unwrap().is_some(), "{case}");
+            assert_eq!(asked.take(), [counted], "{case}: counted once");
+
+            let older = note(left - 1, None, &delta).expect(case);
+            assert!(
+                older.starts_with(&format!(
+                    "[RIVET_LOAD_TABLE_OLDER] `db.{counted}` holds {} rows, and the last load left {left} in it",
+                    left - 1
+                )) && older.contains("give the export `cdc.initial: snapshot` if it has neither"),
+                "{case}: {older}"
+            );
+            assert_eq!(note(left, None, &delta), None, "{case}: as it was left");
+            assert_eq!(note(1, Some("t"), &delta), None, "{case}: rows expire now");
+            assert_eq!(note(1, None, &[]), None, "{case}: nothing to load");
+            let emptied = note(0, None, &delta).expect(case);
+            assert!(emptied.contains("holds no rows"), "{case}: {emptied}");
+            let merging = with(left - 1, None).that_merges();
+            let found = load::missing_tables::refuse_missing_table(&plan, &state, &merging, &delta);
+            assert_eq!(found.unwrap().note, None, "{case}: a table of merges");
+
+            stage_run(&dir, "r-2", "cdc");
+            let mut job = cdc_job(&dir, &state, &plan);
+            (job.mode, job.loader, job.load_id) = (mode, Box::new(with(left, None)), "L-died");
+            let died = execute_load(
+                job,
+                |_| {},
+                |_, _, _, _: &mut LegLedger<'_>| -> Result<(u64, ())> {
+                    assert_eq!(note(1, None, &delta), None, "{case}: still writing");
+                    Err(test_anyhow!("cut"))
+                },
+                |_, (), _| {},
+            );
+            assert!(died.is_err(), "{case}");
+            assert_eq!(note(1, None, &delta), None, "{case}: a load died half way");
+        }
+    }
+
+    /// Where the warehouse removes rows by itself, another table under the name is told of, and an incremental export names its own way on.
+    #[test]
+    fn another_table_in_the_place_of_the_loaded_one_is_told_of() {
+        use load::ObjectKind::{Table, View};
+        use load::plan::{CdcLayout, LoadMode};
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let layout = CdcLayout::LogAndView;
+        let plan = plan_of(&dir, "swapped", LoadMode::Incremental, layout);
+        delivered_before(&state, &plan, "db.swapped", "r-0", "keyset", 6);
+        let mut last = state.loads().recent_loads(None, 1).unwrap().remove(0);
+        last.held = Some(load::HeldRows {
+            rows: 6,
+            made: Some("a".into()),
+        });
+        state.loads().store_load(&last).unwrap();
+        let runs = [(
+            "k".to_string(),
+            live_only_decisions::success_manifest("r-1", "p.parquet"),
+        )];
+        let note = |rows, made| {
+            let fake = crate::load_tests::fake_loader(0)
+                .with_kind("swapped", View)
+                .with_kind("swapped__changes", Table)
+                .holding("swapped__changes", rows)
+                .made(Some(made));
+            let found = load::missing_tables::refuse_missing_table(&plan, &state, &fake, &runs);
+            found.unwrap().note
+        };
+        assert_eq!(note(2, "a"), None, "its rows were merged");
+        let told = note(9, "b").expect("another table");
+        assert!(
+            told.contains("`db.swapped__changes` is not the table the last load wrote")
+                && told.contains("otherwise run `rivet state reset -c <config>"),
+            "{told}"
+        );
+    }
+
     /// A first load is told that a start is not recorded only for a run that paged by key and delivered rows.
     #[test]
     fn only_a_keyset_run_with_rows_is_noted_as_not_recording_its_start() {
@@ -1711,7 +1856,9 @@ mod load_ledger_tests {
             let read = serde_json::json!({"strategy": strategy, "cursor_low": "6"});
             m.source.extraction = Some(serde_json::from_value(read).unwrap());
             let (fake, runs) = (crate::load_tests::fake_loader(0), [("k".to_string(), m)]);
-            load::missing_tables::refuse_missing_table(&plan, &state, &fake, &runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &fake, &runs)
+                .unwrap()
+                .note
         };
         let note = noted("keyset", 2).expect("a keyset run with rows");
         assert!(
@@ -1749,6 +1896,49 @@ mod load_ledger_tests {
         earlier.target = target.into();
         earlier.export_name = &plan.table;
         earlier.record_success(&[run.to_string()], u64::try_from(rows).unwrap());
+    }
+
+    /// A merge that deletes rows and was killed leaves no row count to compare the base with; one that only flags them keeps the count.
+    #[test]
+    fn a_killed_merge_that_deletes_rows_leaves_no_count_to_compare_with() {
+        use load::plan::{CdcLayout, LoadMode};
+        for (flagged, left) in [(false, None), (true, Some(6))] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut plan = plan_of(&dir, "merged", LoadMode::Cdc, CdcLayout::BaseAndBuffer);
+            plan.deleted_flag = flagged;
+            delivered_before(&state, &plan, "db.merged", "r-0", "cdc", 6);
+            let target = crate::state::TargetTable::from("db.merged");
+            let held = |rows| crate::state::HeldRows { rows, made: None };
+            let record = crate::state::LoadRecord {
+                held: Some(held(6)),
+                load_id: "L-before".into(),
+                export_name: plan.table.clone(),
+                target: target.clone(),
+                warehouse: "bigquery".into(),
+                mode: "compact".into(),
+                source_run_ids: Vec::new(),
+                source_ident: String::new(),
+                rows_loaded: 1,
+                status: "success".into(),
+                finished_at: chrono::Utc::now().to_rfc3339(),
+            };
+            state.loads().store_load(&record).unwrap();
+            let order = load::cdc::CompactOrder::Cdc(crate::config::SourceType::Postgres);
+            load::compact::merge_on_record(
+                &plan,
+                &crate::load_tests::fake_loader(1),
+                (&state, &target, "L-killed"),
+                &plan.pk,
+                order,
+            )
+            .expect_err("the fake merges nothing");
+            let loads = state.loads();
+            let (_, found) = loads
+                .delivered_into(&plan.table, &plan.gcs_prefix, &target)
+                .unwrap();
+            assert_eq!(found, left.map(held), "flagged: {flagged}");
+        }
     }
 
     /// A table an earlier load wrote and the warehouse no longer has stops every load that brings only what changed since, in both layouts and modes, with something new to load or nothing, and also when the earlier load wrote another database.
@@ -2315,6 +2505,7 @@ mod load_ledger_tests {
                 Before::Compacted => state
                     .loads()
                     .store_load(&crate::state::LoadRecord {
+                        held: None,
                         load_id: run,
                         export_name: TABLE.into(),
                         target: target.as_str().into(),
@@ -5188,6 +5379,7 @@ mod live_only_decisions {
     /// A `LoadCtx` over an arbitrary target — the sibling helper in the other test module is pinned to one table, and the ownership question is per-table.
     fn ctx_for<'a>(state: &'a StateStore, load_id: &'a str, target: &'a str) -> LoadCtx<'a> {
         LoadCtx {
+            held: None,
             state,
             load_id,
             export_name: "orders",
@@ -5286,6 +5478,7 @@ mod live_only_decisions {
         assert_eq!(ownership(&state), load::Ownership::Foreign);
 
         let ctx = LoadCtx {
+            held: None,
             state: &state,
             load_id: "load-1",
             export_name: "orders",
@@ -5330,6 +5523,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         let ctx = LoadCtx {
+            held: None,
             state: &state,
             load_id: "load-marker",
             export_name: "orders",
@@ -5668,6 +5862,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         LoadCtx {
+            held: None,
             state: &state,
             load_id: "load-0",
             export_name: "orders",
@@ -6240,6 +6435,7 @@ mod live_only_decisions {
             .unwrap();
 
         let ctx = LoadCtx {
+            held: None,
             state: &state,
             load_id: "load-1",
             export_name: "orders",
@@ -6823,6 +7019,7 @@ mod live_only_decisions {
     #[test]
     fn done_lines_render_the_whole_integrity_chain() {
         let inputs = LoadInputs {
+            held: None,
             integrity: load::reconcile::LoadIntegrity {
                 source_rows: Some(100),
                 file_rows: 100,

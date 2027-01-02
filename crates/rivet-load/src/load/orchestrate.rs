@@ -10,6 +10,7 @@ use crate::load::lost_column::refuse_lost_columns;
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
 };
+use crate::load::older_copy;
 use crate::load::one_column::refuse_columns_of_one_name;
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
@@ -776,6 +777,8 @@ pub struct LoadInputs {
     pub ownership: load::Ownership,
     /// The renames the runs state.
     pub renames: Renames,
+    /// What the table this load adds to held when it was counted.
+    pub held: Option<older_copy::Before>,
 }
 
 /// The prior source identity that CONFLICTS with the one this load carries, or `None` when the warehouse table may accept these rows.
@@ -1014,6 +1017,7 @@ pub fn prepare_load(
         return Ok(seeded!(
             "empty-staging-empties-the-table",
             (plan.mode == load::plan::LoadMode::Full).then(|| LoadInputs {
+                held: None,
                 specs: plan.specs.clone(),
                 integrity: load::reconcile::LoadIntegrity {
                     source_rows: Some(0),
@@ -1064,6 +1068,7 @@ pub fn prepare_load(
     let ownership = ownership_of(state, target, "load");
     let cleanable = cleanable_runs(listed, &loaded, &source_run_ids, plan.mode);
     Ok(Some(LoadInputs {
+        held: None,
         specs,
         integrity,
         uris,
@@ -1111,6 +1116,8 @@ pub struct LoadCtx<'a> {
     pub active_at_fetch: Option<std::collections::HashSet<String>>,
     /// [`LoadInputs::marker_active`] — the BUCKET's liveness answer, unioned into the record-time sample below.
     pub marker_active: std::collections::HashSet<String>,
+    /// [`LoadInputs::held`].
+    pub held: Option<older_copy::Before>,
 }
 
 /// The source runs this load may record as CONSUMED.
@@ -1203,7 +1210,11 @@ impl LoadCtx<'_> {
         {
             eprintln!("{note}");
         }
+        let held = (self.held.as_ref())
+            .filter(|_| wrote && status == LoadStatus::Success.as_str())
+            .map(|held| held.and(rows_loaded));
         let rec = LoadRecord {
+            held,
             source_ident: self.source_ident.clone(),
             load_id: self.load_id.to_string(),
             export_name: self.export_name.to_string(),
@@ -1314,13 +1325,14 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         job.allow_source_drift,
         &job.journal,
     )
-    .and_then(|inputs| {
+    .and_then(|mut inputs| {
         let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
-        let note = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
-        if let Some(note) = note {
+        let found = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
+        if let Some(note) = found.note {
             log::warn!(target: "rivet::load::missing_tables", "{note}");
         }
-        if let Some(i) = &inputs {
+        if let Some(i) = &mut inputs {
+            i.held = found.held;
             let warehouse = (&*job.loader, target);
             refuse_columns_of_one_name(job.plan, job.state, &*job.loader, &i.runs)?;
             refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
@@ -1395,6 +1407,7 @@ pub fn execute_load<R>(
         source_ident: String::new(),
         active_at_fetch: None,
         marker_active: std::collections::HashSet::new(),
+        held: None,
     };
     let prepared = prepare_for_target(&job, &target);
     let inputs = match seeded!(
@@ -1427,6 +1440,7 @@ pub fn execute_load<R>(
             ctx.source_ident.clone_from(&i.source_ident);
             ctx.active_at_fetch.clone_from(&i.active_at_fetch);
             ctx.marker_active.clone_from(&i.marker_active);
+            ctx.held.clone_from(&i.held);
             i
         }
         Ok(None) => {
@@ -2782,6 +2796,7 @@ mod overwritten_delta_tests {
 
     fn load(mode: &str, status: &str) -> LoadRecord {
         LoadRecord {
+            held: None,
             load_id: "l".into(),
             export_name: "t".into(),
             target: "db.t".into(),

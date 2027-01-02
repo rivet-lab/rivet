@@ -51,6 +51,14 @@ impl From<&str> for TargetTable {
 /// The rows of the table `?1` on the server `?2`, those that name no server yet included.
 const OF_TARGET: &str = "target_table = ?1 AND target_server IN (?2, '')";
 
+/// What a table a load writes held when it was counted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HeldRows {
+    pub rows: u64,
+    /// What tells this table from another one put in its place; named only where the warehouse removes rows by itself, so that their number tells nothing.
+    pub made: Option<String>,
+}
+
 /// One `rivet load` invocation's ledger record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadRecord {
@@ -66,6 +74,8 @@ pub struct LoadRecord {
     pub finished_at: String,
     /// WHICH SOURCE these rows came from (`engine:schema.table`), so a later load of the same target from a DIFFERENT database is refusable.
     pub source_ident: String,
+    /// What the target held once this load was done; unset where it was not counted.
+    pub held: Option<HeldRows>,
 }
 
 /// One extraction run an earlier load of a table consumed.
@@ -115,6 +125,9 @@ impl Loads<'_> {
         let read: Vec<&String> = rec.source_run_ids.iter().chain(writing).collect();
         let run_ids_json =
             serde_json::to_string(&read).or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?;
+        let held = rec.held.as_ref().map_or(Ok(String::new()), |held| {
+            serde_json::to_string(held).or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)
+        })?;
         let mark_loaded = rec.status == LoadStatus::Success.as_str();
         self.store.db.repeatable(|| {
             if seeded!(
@@ -127,8 +140,8 @@ impl Loads<'_> {
             self.store.db.execute(
                 "INSERT INTO load_run
                    (load_id, export_name, target_table, warehouse, mode,
-                    source_run_ids, rows_loaded, status, finished_at, target_server)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                    source_run_ids, rows_loaded, status, finished_at, target_server, held)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (load_id) DO UPDATE SET
                      export_name    = excluded.export_name,
                      target_table   = excluded.target_table,
@@ -138,7 +151,8 @@ impl Loads<'_> {
                      rows_loaded    = excluded.rows_loaded,
                      status         = excluded.status,
                      finished_at    = excluded.finished_at,
-                     target_server  = excluded.target_server",
+                     target_server  = excluded.target_server,
+                     held           = excluded.held",
                 &[
                     rec.load_id.as_str().into(),
                     rec.export_name.as_str().into(),
@@ -150,6 +164,7 @@ impl Loads<'_> {
                     rec.status.as_str().into(),
                     rec.finished_at.as_str().into(),
                     rec.target.server.as_str().into(),
+                    held.as_str().into(),
                 ],
             )?;
             if mark_loaded {
@@ -334,12 +349,49 @@ impl Loads<'_> {
 
     /// The runs staged at or around `prefix` that loads of `table` consumed, into whichever database each one named.
     pub fn delivered_runs(&self, table: &str, prefix: &str) -> Result<Vec<DeliveredRun>> {
+        let runs = self.delivered_and("''", &[table.into(), prefix.into()])?;
+        Ok(runs.into_iter().map(|(run, _)| run).collect())
+    }
+
+    /// [`Self::delivered_runs`], and what the last load that wrote `target` left in it; unset where that is not on record.
+    pub fn delivered_into(
+        &self,
+        table: &str,
+        prefix: &str,
+        target: &TargetTable,
+    ) -> Result<(Vec<DeliveredRun>, Option<HeldRows>)> {
+        let held = format!(
+            "(SELECT h.held FROM load_run h WHERE h.target_table = ?3 \
+              AND h.target_server IN (?4, '') \
+              AND (h.held <> '' OR h.rows_loaded > 0 OR h.status IN ('{}', '{}')) \
+              ORDER BY h.finished_at DESC LIMIT 1)",
+            LoadStatus::Failed.as_str(),
+            LoadStatus::Writing.as_str(),
+        );
+        let [name, server] = target.params();
+        let runs = self.delivered_and(&held, &[table.into(), prefix.into(), name, server])?;
+        let held = runs.first().and_then(|(_, held)| held.clone());
+        let held = held
+            .filter(|held| !held.is_empty())
+            .map(|held| serde_json::from_str(&held))
+            .transpose()
+            .or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?;
+        Ok((runs.into_iter().map(|(run, _)| run).collect(), held))
+    }
+
+    /// The runs of [`Self::delivered_runs`], each beside the value of the SQL expression `and`.
+    fn delivered_and(
+        &self,
+        and: &str,
+        params: &[StateParam],
+    ) -> Result<Vec<(DeliveredRun, Option<String>)>> {
         let sql = format!(
             "SELECT l.source_run_id, \
                     CAST(MAX(CASE WHEN m.mode <> 'cdc' THEN 1 ELSE 0 END) AS BIGINT), \
                     CAST(MAX(CASE WHEN r.rows_loaded > 0 \
                                     OR (m.mode <> 'cdc' AND m.total_rows > 0) \
-                              THEN 1 ELSE 0 END) AS BIGINT) \
+                              THEN 1 ELSE 0 END) AS BIGINT), \
+                    {and} \
              FROM loaded_source_run l \
              JOIN load_run r ON r.load_id = l.load_id \
              JOIN run_status s ON s.run_id = l.source_run_id \
@@ -348,13 +400,14 @@ impl Loads<'_> {
              GROUP BY l.source_run_id ORDER BY l.source_run_id",
             prefix_overlaps("s", "?2")
         );
-        self.store
-            .db
-            .query(&sql, &[table.into(), prefix.into()], |r| DeliveredRun {
+        self.store.db.query(&sql, params, |r| {
+            let run = DeliveredRun {
                 run_id: r.text(0),
                 export_leg: r.i64(1) > 0,
                 carried_rows: r.i64(2) > 0,
-            })
+            };
+            (run, r.opt_text(3))
+        })
     }
 
     /// The extraction runs already loaded into `target`.
@@ -413,6 +466,7 @@ impl Loads<'_> {
             ),
             params,
             |r| LoadRecord {
+                held: None,
                 source_ident: String::new(),
                 load_id: r.text(0),
                 export_name: r.text(1),
@@ -431,7 +485,7 @@ impl Loads<'_> {
 #[cfg(test)]
 mod tests {
     use crate::state::StateStore;
-    use crate::state::load_journal_store::{LoadRecord, TargetTable};
+    use crate::state::load_journal_store::{HeldRows, LoadRecord, TargetTable};
     use std::collections::HashSet;
 
     /// Only a successful load that consumed runs makes a table rivet's own.
@@ -593,6 +647,7 @@ mod tests {
 
     fn rec(load_id: &str, target: &str, runs: &[&str], rows: i64, status: &str) -> LoadRecord {
         LoadRecord {
+            held: None,
             source_ident: String::new(),
             load_id: load_id.into(),
             export_name: "customers".into(),
@@ -865,6 +920,54 @@ mod tests {
             got,
             want.map(|(run, leg, rows)| (format!("{tag}-{run}"), leg, rows))
         );
+    }
+
+    /// What the last load left in a table is told until a load that did not count it wrote, or may have; loads of nothing, refused ones and other tables change nothing.
+    fn assert_what_a_load_left(s: &StateStore, tag: &str) {
+        let (table, prefix) = (format!("h{tag}"), format!("gs://h/{tag}/"));
+        let target = TargetTable::new("one", format!("db.{table}"));
+        let held = |rows| HeldRows {
+            rows,
+            made: Some("m".into()),
+        };
+        s.runs()
+            .begin_run(&table, "x", &prefix, "2026-01-01T00:00:00Z")
+            .unwrap();
+        let left = || {
+            let (runs, left) = s.loads().delivered_into(&table, &prefix, &target).unwrap();
+            assert_eq!(runs.len(), 1, "{left:?}");
+            left
+        };
+        let steps: [(_, _, &str, _, _); 10] = [
+            ("one", 5, "success", None, None),
+            ("one", 5, "success", Some(held(9)), Some(held(9))),
+            ("one", 0, "success", None, Some(held(9))),
+            ("one", 0, "refused", None, Some(held(9))),
+            ("two", 5, "success", Some(held(3)), Some(held(9))),
+            ("one", 0, "writing", None, None),
+            ("one", 0, "success", Some(held(0)), Some(held(0))),
+            ("one", 0, "failed", None, None),
+            ("", 1, "success", Some(held(4)), Some(held(4))),
+            ("one", 1, "success", None, None),
+        ];
+        for (at, (server, rows, status, held, want)) in steps.into_iter().enumerate() {
+            let runs: &[&str] = if at == 0 { &[&table] } else { &[] };
+            let mut r = rec(&format!("H{tag}-{at}"), "", runs, rows, status);
+            r.target = TargetTable::new(server, format!("db.{table}"));
+            r.export_name.clone_from(&table);
+            r.finished_at = format!("2026-01-01T00:00:{at:02}Z");
+            r.held = held;
+            s.loads().store_load(&r).unwrap();
+            assert_eq!(left(), want, "step {at}");
+        }
+    }
+
+    #[test]
+    fn what_a_load_left_is_told_in_both_state_backends() {
+        assert_what_a_load_left(&StateStore::open_in_memory().unwrap(), "lite");
+        if let Some(s) = StateStore::postgres_for_test() {
+            assert_what_a_load_left(&s, &format!("pg{}", std::process::id()));
+        }
     }
 
     #[test]

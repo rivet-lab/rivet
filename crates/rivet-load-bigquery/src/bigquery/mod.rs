@@ -2,10 +2,10 @@
 
 use crate::bq_rest::BigQueryApi;
 use crate::config::capability::EngineCapabilities as _;
-use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::load::renamed::{HeldColumn, RenameControl};
 use crate::load::target::{TypeClash, Warehouse as _};
+use crate::load::{HeldRows, TargetLoader};
 use crate::scalar::to_usize;
 use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};
@@ -343,6 +343,16 @@ impl TargetLoader for BigQueryLoader {
 
     fn same_column(&self, a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
+    }
+
+    fn held_rows(&self, table: &str) -> Result<HeldRows> {
+        let meta = self.api()?.table_metadata(&self.dataset, table)?;
+        let rows = match &meta {
+            Some(meta) => crate::bq_rest::num_rows(meta)?,
+            None => self.count_rows(table)?,
+        };
+        let made = meta.as_ref().and_then(crate::bq_rest::made_with_expiry);
+        Ok(HeldRows { rows, made })
     }
 
     fn row_count(&self, table: &str) -> Result<u64> {

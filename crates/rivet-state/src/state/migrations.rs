@@ -548,6 +548,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
             FROM export_progression_v43;
         DROP TABLE export_progression_v43;",
     ),
+    (
+        45,
+        "ALTER TABLE load_run ADD COLUMN held TEXT NOT NULL DEFAULT '';",
+    ),
 ];
 
 /// PostgreSQL-compatible DDL.
@@ -1023,6 +1027,10 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         "ALTER TABLE export_progression ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
         ALTER TABLE export_progression DROP CONSTRAINT IF EXISTS export_progression_pkey;
         ALTER TABLE export_progression ADD PRIMARY KEY (export_name, source);",
+    ),
+    (
+        45,
+        "ALTER TABLE load_run ADD COLUMN IF NOT EXISTS held TEXT NOT NULL DEFAULT '';",
     ),
 ];
 

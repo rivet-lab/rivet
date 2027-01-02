@@ -186,6 +186,7 @@ mod tests {
     /// Record that a load took run `r1`.
     fn loaded(st: &StateStore) {
         let load = LoadRecord {
+            held: None,
             load_id: "l1".into(),
             export_name: "orders".into(),
             target: "d.orders".into(),

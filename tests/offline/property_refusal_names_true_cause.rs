@@ -663,9 +663,10 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whether `id` is a registered code or a registered finding of `rivet validate`.
+/// Whether `id` is a registered code, finding of `rivet validate` or warning of `rivet load`.
 fn named(id: &str) -> bool {
-    codes::ALL.iter().any(|c| c.id == id) || findings::ALL.iter().any(|f| f.id == id)
+    let mut noted = findings::ALL.iter().chain(findings::OF_LOAD);
+    codes::ALL.iter().any(|c| c.id == id) || noted.any(|f| f.id == id)
 }
 
 /// The findings of `rivet validate` that `docs/reference/errors.md` lists.

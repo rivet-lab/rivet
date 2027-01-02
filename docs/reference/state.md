@@ -134,6 +134,15 @@ confirmed. A stream without a `checkpoint:` whose slot stands past that position
 accepts the loss. The v43 migration only adds the table, empty. The copy it leaves behind restores v42, and
 the previous release refuses a v43 state until that copy is put back ("Rolling back an upgrade").
 
+## What a load leaves in its table (v45)
+
+`load_run.held` holds the number of rows a load or a compaction left in the table, and, where the warehouse
+removes rows by itself, the id of that table (ClickHouse `uuid`, BigQuery `creationTime`). The next `rivet load`
+that has rows to write compares it with the table and warns with `RIVET_LOAD_TABLE_OLDER`. The v45 migration only
+adds the column, empty, so the first warning can come after the second load by this release. The copy it leaves
+behind restores v44, and the previous release refuses a v45 state until that copy is put back ("Rolling back an
+upgrade").
+
 ## An upgrade beside a live run of the older release
 
 A migration changes the schema under every process that has the state open, and the older release

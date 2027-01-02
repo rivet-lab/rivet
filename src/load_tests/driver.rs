@@ -216,6 +216,8 @@ pub(crate) struct Held {
     prior_changes: bool,
     /// Whether a table that takes merges says rivet made it; no such table when unset.
     says_rivets: Option<bool>,
+    /// What `held_rows` names every table by.
+    made: Option<String>,
     /// The typed columns of its tables.
     pub(crate) types: Vec<crate::load::HeldType>,
     /// Whether the target takes two column names that differ only in letter case for one.
@@ -227,6 +229,7 @@ pub(crate) struct Held {
 /// What the load asked of the fake.
 #[derive(Default)]
 struct Seen {
+    counted: Journal,
     materialized: RefCell<Vec<String>>,
     appended: RefCell<Vec<String>>,
     over_held: RefCell<Vec<Option<i64>>>,
@@ -310,6 +313,17 @@ impl FakeLoader {
             .borrow_mut()
             .insert(table.to_string(), rows);
         self
+    }
+
+    /// Name every table by `made`, as where the warehouse removes rows by itself.
+    pub(crate) fn made(mut self, made: Option<&str>) -> Self {
+        self.held.made = made.map(str::to_string);
+        self
+    }
+
+    /// The shared record of every table whose rows a load asked for.
+    pub(crate) fn counted(&self) -> Journal {
+        self.seen.counted.clone()
     }
 
     /// Speak `warehouse`'s dialect.
@@ -441,6 +455,13 @@ impl TargetLoader for FakeLoader {
     }
     fn same_column(&self, a: &str, b: &str) -> bool {
         a == b || (self.held.folds_names && a.eq_ignore_ascii_case(b))
+    }
+    fn held_rows(&self, table: &str) -> Result<HeldRows> {
+        self.seen.counted.borrow_mut().push(table.to_string());
+        Ok(HeldRows {
+            rows: self.row_count(table)?,
+            made: self.held.made.clone(),
+        })
     }
     fn row_count(&self, table: &str) -> Result<u64> {
         Ok(self.held.counts.borrow().get(table).copied().unwrap_or(0))
@@ -1262,6 +1283,9 @@ fn a_rename_that_loses_rows_is_reported() {
         }
         fn same_column(&self, a: &str, b: &str) -> bool {
             self.0.same_column(a, b)
+        }
+        fn held_rows(&self, t: &str) -> Result<HeldRows> {
+            self.0.held_rows(t)
         }
         fn row_count(&self, t: &str) -> Result<u64> {
             Ok(self.0.row_count(t)? - u64::from(t.ends_with("__changes")))

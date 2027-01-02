@@ -263,19 +263,8 @@ impl BigQueryApi {
 
     /// `numRows` of `dataset.table` from `tables.get`.
     pub(crate) fn table_num_rows(&self, dataset: &str, table: &str) -> Result<Option<u64>> {
-        let Some(meta) = self.table_metadata(dataset, table)? else {
-            return Ok(None);
-        };
-        let rows = meta.get("numRows").and_then(Value::as_str).ok_or_else(|| {
-            crate::error::coded(
-                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
-                "BigQuery tables.get returned no numRows",
-            )
-        })?;
-        rows.parse::<u64>()
-            .map(Some)
-            .or_code(&codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE)
-            .with_context(|| format!("BigQuery returned a non-numeric numRows: {rows}"))
+        let meta = self.table_metadata(dataset, table)?;
+        meta.as_ref().map(num_rows).transpose()
     }
 
     /// Take an inserted job to a terminal state.
@@ -1253,6 +1242,26 @@ fn location_query(location: Option<&str>) -> String {
     location
         .map(|l| format!("?location={l}"))
         .unwrap_or_default()
+}
+
+/// The `numRows` of a `tables.get` resource.
+pub(crate) fn num_rows(meta: &Value) -> Result<u64> {
+    let rows = meta.get("numRows").and_then(Value::as_str).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+            "BigQuery tables.get returned no numRows",
+        )
+    })?;
+    rows.parse::<u64>()
+        .or_code(&codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE)
+        .with_context(|| format!("BigQuery returned a non-numeric numRows: {rows}"))
+}
+
+/// When the table of a `tables.get` resource was created, where BigQuery removes its old partitions by itself.
+pub(crate) fn made_with_expiry(meta: &Value) -> Option<String> {
+    meta.pointer("/timePartitioning/expirationMs")?;
+    let made = meta.get("creationTime").and_then(Value::as_str);
+    Some(made.unwrap_or_default().to_string())
 }
 
 /// Whether a `tables.get` resource describes a TABLE — a view (or anything else) is not one.

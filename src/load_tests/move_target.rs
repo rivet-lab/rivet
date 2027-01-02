@@ -11,6 +11,7 @@ fn state_with(loads: &[(&str, &str)]) -> StateStore {
         state
             .loads()
             .store_load(&LoadRecord {
+                held: None,
                 load_id: format!("{server}/{table}"),
                 export_name: "e".into(),
                 target: TargetTable::new(*server, *table),

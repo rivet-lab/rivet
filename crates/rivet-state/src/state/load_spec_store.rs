@@ -891,6 +891,7 @@ mod tests {
             let store =
                 |step: &str, server: &str, mode: &str, runs: &[&str], rows: i64, status: &str| {
                     let record = crate::state::LoadRecord {
+                        held: None,
                         load_id: format!("L{step}_{server}_{id}"),
                         export_name: mine.clone(),
                         target: crate::state::TargetTable {
@@ -1546,6 +1547,7 @@ mod tests {
                     .unwrap();
                 s.loads()
                     .store_load(&crate::state::LoadRecord {
+                        held: None,
                         source_ident: String::new(),
                         load_id: format!("L-{run}"),
                         export_name: name.clone(),

@@ -1701,6 +1701,32 @@ fn rows_are_read_from_table_metadata_and_counted_only_for_a_view() {
     assert_eq!(statements(&stand), ["SELECT COUNT(*) AS n FROM `p.d.v`"]);
 }
 
+/// A table whose old partitions BigQuery removes is named by when it was created, any other by its rows alone, and neither costs a job.
+#[test]
+fn a_table_that_expires_is_told_by_when_it_was_created() {
+    let stand = world(
+        &[
+            (
+                "t",
+                r#"{"type":"TABLE","numRows":"42","creationTime":"9","timePartitioning":{"type":"DAY"}}"#,
+            ),
+            (
+                "x",
+                r#"{"type":"TABLE","numRows":"5","creationTime":"9","timePartitioning":{"type":"DAY","expirationMs":"1"}}"#,
+            ),
+        ],
+        |_| Job::Scalar(7),
+    );
+    let held = |table| {
+        let held = on(&stand).held_rows(table).unwrap();
+        (held.rows, held.made)
+    };
+    assert_eq!(held("t"), (42, None));
+    assert_eq!(held("x"), (5, Some("9".to_string())));
+    assert!(statements(&stand).is_empty(), "no query job");
+    assert_eq!(held("absent"), (7, None));
+}
+
 /// A statement is sent as written under the operation and table it serves, and its failure is the caller's.
 #[test]
 fn a_statement_is_sent_under_its_operation_and_table() {

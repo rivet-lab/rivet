@@ -1,11 +1,12 @@
 //! The stop for a warehouse table that is gone while the runs to load hold only what changed since.
 
 use crate::error::Result;
+use crate::load::older_copy::{Before, older_copy_note};
 use crate::load::orchestrate::is_baseline_leg;
 use crate::load::plan::{LoadMode, LoadPlan};
 use crate::load::{ObjectKind, TargetLoader, before_write, refused};
 use crate::manifest::ReadStart;
-use crate::state::{DeliveredRun, StateStore};
+use crate::state::{DeliveredRun, HeldRows, StateStore, TargetTable};
 
 /// A run manifest under its bucket path.
 type Keyed = (String, crate::manifest::RunManifest);
@@ -231,30 +232,90 @@ pub(crate) fn emptied_table_note(fqtn: &str, mode: LoadMode, export: &str) -> St
     )
 }
 
-/// Whether every table the load serves is there and empty.
-fn is_emptied(loader: &dyn TargetLoader, table: &str, changes: &str, held: Held) -> bool {
-    let tables: Vec<&str> = [(table, held.table), (changes, held.changes)]
-        .into_iter()
-        .filter(|(_, kind)| *kind == ObjectKind::Table)
-        .map(|(name, _)| name)
-        .collect();
-    !tables.is_empty()
-        && tables
-            .iter()
-            .all(|name| matches!(loader.row_count(name), Ok(0)))
+/// What is known of the tables a load adds to, before it writes.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// What the operator is warned of.
+    pub note: Option<String>,
+    /// What the table that later loads are compared with holds.
+    pub held: Option<Before>,
 }
 
-/// Refuse a load whose table is gone when `runs` carry only what changed since; an emptied table gets the note this returns.
+impl Found {
+    /// Nothing but a `note`.
+    fn only(note: String) -> Self {
+        Self {
+            note: Some(note),
+            held: None,
+        }
+    }
+}
+
+/// A table under its name with what it holds, unset where it could not be counted.
+type Counted<'a> = (&'a str, Option<HeldRows>);
+
+/// The tables among `names`, up to the first that holds rows or could not be counted.
+fn count<'a>(loader: &dyn TargetLoader, names: [(&'a str, ObjectKind); 2]) -> Vec<Counted<'a>> {
+    let mut counted = Vec::new();
+    for (name, kind) in names {
+        if kind != ObjectKind::Table {
+            continue;
+        }
+        let held = loader.held_rows(name).ok();
+        let is_empty = held.as_ref().is_some_and(|h| h.rows == 0);
+        counted.push((name, held));
+        if !is_empty {
+            break;
+        }
+    }
+    counted
+}
+
+/// Count the tables `names` the load adds to, and warn of emptied ones and of one that is not what the last load `left`.
+fn compare(
+    plan: &LoadPlan,
+    loader: &dyn TargetLoader,
+    names: [(&str, ObjectKind); 2],
+    left: Option<&HeldRows>,
+) -> Found {
+    let counted = count(loader, names);
+    let is_empty = |(_, held): &Counted<'_>| held.as_ref().is_some_and(|h| h.rows == 0);
+    let emptied = !counted.is_empty() && counted.iter().all(is_empty);
+    let buffered = plan.layout.compacts();
+    let first = counted.into_iter().next();
+    let told = first
+        .filter(|(name, _)| loader.merges().is_none() && (!buffered || *name == plan.table))
+        .and_then(|(name, held)| held.map(|held| (name, held)));
+    let note = if emptied {
+        let fqtn = loader.fqtn(&plan.table);
+        Some(emptied_table_note(&fqtn, plan.mode, &plan.export_name))
+    } else {
+        told.as_ref()
+            .zip(left)
+            .and_then(|((name, now), left)| older_copy_note(&loader.fqtn(name), plan, left, now))
+    };
+    let held = told.map(|(_, held)| Before {
+        held,
+        grows: !buffered,
+    });
+    Found { note, held }
+}
+
+/// Refuse a load whose table is gone when `runs` carry only what changed since; a table that is emptied, or not what its last load left, gets a note.
 pub fn refuse_missing_table(
     plan: &LoadPlan,
     state: &StateStore,
     loader: &dyn TargetLoader,
     runs: &[Keyed],
-) -> Result<Option<String>> {
+) -> Result<Found> {
     if delivers_the_whole_table(plan.mode, runs) {
-        return Ok(None);
+        return Ok(Found::default());
     }
-    let delivered = before_write(state.loads().delivered_runs(&plan.table, &plan.gcs_prefix))?;
+    let target = TargetTable::new(loader.server(), loader.fqtn(&plan.table));
+    let delivered = state
+        .loads()
+        .delivered_into(&plan.table, &plan.gcs_prefix, &target);
+    let (delivered, left) = before_write(delivered)?;
     let earlier = not_read_again(delivered, runs);
     let on_record = earlier.iter().any(|r| r.carried_rows);
     let before = match on_record {
@@ -262,7 +323,7 @@ pub fn refuse_missing_table(
         false => rows_before(plan.mode, runs, state)?,
     };
     if before == EarlierRows::NoneMissed {
-        return Ok(None);
+        return Ok(Found::default());
     }
     let changes = format!("{}__changes", plan.table);
     let held = Held {
@@ -271,11 +332,11 @@ pub fn refuse_missing_table(
     };
     if !on_record {
         if held.table != ObjectKind::Absent || held.changes != ObjectKind::Absent {
-            return Ok(None);
+            return Ok(Found::default());
         }
         if before == EarlierRows::NotKnown {
             let missing = loader.fqtn(&plan.table);
-            return Ok(Some(start_not_known_note(
+            return Ok(Found::only(start_not_known_note(
                 &missing,
                 plan.mode,
                 &plan.export_name,
@@ -305,11 +366,11 @@ pub fn refuse_missing_table(
             ),
         ));
     }
-    let emptied = !runs.is_empty() && is_emptied(loader, &plan.table, &changes, held);
-    Ok(
-        emptied
-            .then(|| emptied_table_note(&loader.fqtn(&plan.table), plan.mode, &plan.export_name)),
-    )
+    if runs.is_empty() {
+        return Ok(Found::default());
+    }
+    let names = [(plan.table.as_str(), held.table), (&changes, held.changes)];
+    Ok(compare(plan, loader, names, left.as_ref()))
 }
 
 #[cfg(test)]

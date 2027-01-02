@@ -337,6 +337,37 @@ impl Served {
         }
     }
 
+    /// Delete the newest round of rows at the source.
+    fn delete_the_last_round(&mut self) {
+        let first = self.last - ROUND + 1;
+        match &mut self.feed {
+            Feed::Batch(e, _) => {
+                let key = key_of(*e);
+                e.exec(&format!(
+                    "DELETE FROM {} WHERE {key} >= {first}",
+                    self.table
+                ));
+            }
+            Feed::Resume(m, _) => {
+                let ids = m.ids(&self.table);
+                let newest = ids.iter().rev();
+                for id in newest.take(usize::try_from(ROUND).expect("a count")) {
+                    let id = mongodb::bson::oid::ObjectId::parse_str(id).expect("an ObjectId");
+                    m.delete_bson_id(&self.table, id.into());
+                }
+            }
+            Feed::Stream(scn) => {
+                (first..=self.last).for_each(|id| scn.delete(id));
+                scn.settle();
+            }
+        }
+    }
+
+    /// The database `db` serves every key the source holds, once.
+    fn assert_serves_the_source(&mut self, db: &str, when: &str) {
+        assert_eq!(self.served_by(db), self.source_keys(), "{when}");
+    }
+
     /// A load into `db`, which lacks the table: refused, and nothing is created.
     fn a_load_is_refused(&self, db: &str) {
         let out = self.export_rig().load_args_env(&[], &self.w.load_envs());
@@ -587,6 +618,65 @@ fn an_emptied_table_is_loaded_with_a_warning(served: Option<Served>) {
     assert!(!said.contains(warning), "a table with rows:\n{said}");
 }
 
+/// The change log holds what it held before the last load, as a copy put back does, and the source no longer has the rows of that load: the loads go on with a coded warning, a healthy table is never warned of, and the printed way to deliver the whole table again brings back what the source holds then.
+fn an_older_copy_put_back_is_warned_of(served: Option<Served>) {
+    let Some(mut s) = served else { return };
+    let code = "RIVET_LOAD_TABLE_OLDER";
+    let quiet = |said: &str, when: &str| assert!(!said.contains(code), "{when}:\n{said}");
+    s.two_rounds_loaded();
+    let db = s.w.database().to_string();
+    let log = format!("{db}.{}__changes", s.landed());
+    let copy = format!("File('{db}.zip')");
+    clickhouse_run_sql_json(&format!("BACKUP TABLE {log} TO {copy}"));
+    clickhouse_run_sql_json(&format!("OPTIMIZE TABLE {log} FINAL"));
+    s.export_a_round();
+    quiet(&s.w.load(s.export_rig()), "a round after a merge by hand");
+
+    clickhouse_drop(&log);
+    clickhouse_run_sql_json(&format!("RESTORE TABLE {log} FROM {copy}"));
+    s.delete_the_last_round();
+    let third = s.last - ROUND + 1..=s.last;
+    s.export_a_round();
+    let said = s.w.load(s.export_rig());
+    assert!(said.contains(code), "a round over the older copy:\n{said}");
+    s.export_a_round();
+    quiet(&s.w.load(s.export_rig()), "the round after the warning");
+
+    match &mut s.feed {
+        Feed::Batch(e, _) => e.insert(&s.table, third, 10, Some(1)),
+        Feed::Stream(scn) => {
+            third.for_each(|id| scn.insert(id));
+            scn.settle();
+        }
+        Feed::Resume(..) => {}
+    }
+    if let Feed::Stream(_) = &s.feed {
+        assert!(said.contains("set a new `destination.prefix`"), "{said}");
+        assert!(
+            said.contains("give the export `cdc.initial: snapshot` if it has neither"),
+            "{said}"
+        );
+        into_a_new_prefix(s.export_rig_mut());
+        s.export_rig().run_ok();
+        clickhouse_run_sql_json(&format!("TRUNCATE TABLE {log}"));
+    } else {
+        assert!(
+            said.contains("run `rivet state reset -c <config>"),
+            "{said}"
+        );
+        let r = s.export_rig();
+        let out = r.cli(&["state", "reset", "--export", r.export_name()]);
+        assert!(out.status.success(), "state reset: {out:?}");
+        run_beside(&s.files, r, false);
+    }
+    quiet(&s.w.load(s.export_rig()), "the whole table again");
+    s.assert_serves_the_source(&db, "the remedy's load");
+    s.export_a_round();
+    quiet(&s.w.load(s.export_rig()), "the round after it");
+    s.assert_serves_the_source(&db, "the round after it");
+    quiet(&s.w.load(s.export_rig()), "an idle load after that");
+}
+
 /// A second baseline loaded over a change log that holds only the first, a row deleted at the source in between: refused with the log untouched until the printed TRUNCATE, again after a load that dies once it appended, and then the source is served.
 fn a_second_baseline_waits_for_an_emptied_log(kind: SourceType) {
     let Some(mut s) = Served::stream_export::<()>(kind) else {
@@ -782,6 +872,27 @@ fn a_parallel_keyset_load_over_a_dropped_table(kind: SourceType) {
 /// A change stream whose table was dropped.
 fn a_stream_load_over_a_dropped_table(kind: SourceType) {
     a_dropped_table_stops_the_load(Served::stream_export::<()>(kind));
+}
+
+/// An incremental export whose change log was put back from an older copy.
+fn an_incremental_load_over_an_older_table(kind: SourceType) {
+    an_older_copy_put_back_is_warned_of(Served::incremental_export::<()>(kind));
+}
+
+/// A `keyset_incremental` export read by several workers whose change log was put back from an older copy.
+fn a_parallel_keyset_load_over_an_older_table(kind: SourceType) {
+    an_older_copy_put_back_is_warned_of(Served::keyset_export(kind, "parallel: 3"));
+}
+
+/// A change stream whose change log was put back from an older copy.
+fn a_stream_load_over_an_older_table(kind: SourceType) {
+    an_older_copy_put_back_is_warned_of(Served::stream_export::<()>(kind));
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_resume_load_over_an_older_table() {
+    an_older_copy_put_back_is_warned_of(Served::resume_export::<()>());
 }
 
 #[test]
@@ -1154,6 +1265,100 @@ fn a_stream_load_over_an_emptied_table_oracle() {
 fn a_stream_load_over_an_emptied_table_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_stream_load_over_an_emptied_table(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_an_older_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    an_incremental_load_over_an_older_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_an_older_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    an_incremental_load_over_an_older_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_an_older_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    an_incremental_load_over_an_older_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_incremental_load_over_an_older_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    an_incremental_load_over_an_older_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_keyset_load_over_an_older_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_parallel_keyset_load_over_an_older_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_keyset_load_over_an_older_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_parallel_keyset_load_over_an_older_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_keyset_load_over_an_older_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_parallel_keyset_load_over_an_older_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_parallel_keyset_load_over_an_older_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_parallel_keyset_load_over_an_older_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_older_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_load_over_an_older_table(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_older_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_load_over_an_older_table(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_older_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_load_over_an_older_table(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_older_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_load_over_an_older_table(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_load_over_an_older_table_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_load_over_an_older_table(SourceType::Mongo)
 }
 
 #[test]

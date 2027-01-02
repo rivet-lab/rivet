@@ -14239,6 +14239,37 @@ seeds:
           - an_incremental_load_over_a_dropped_table_oracle
           - a_stream_load_into_another_database_oracle
 
+  - name: load-over-an-older-table-is-silent
+    class: "a warehouse table put back from an older copy lacks the rows loaded after that copy, and `rivet load` adds the next runs to it without a word, exit 0"
+    history: "2027-01-01 - a walk over records kept in two places (bug 56): a table put back from a copy made before the last load, on every source engine, into ClickHouse; later loads served the source without that load's rows"
+    scope: source
+    switch: load-over-an-older-table-is-silent
+    engines:
+      postgres:
+        cells:
+          - an_incremental_load_over_an_older_table_postgres
+          - a_parallel_keyset_load_over_an_older_table_postgres
+          - a_stream_load_over_an_older_table_postgres
+      mysql:
+        cells:
+          - an_incremental_load_over_an_older_table_mysql
+          - a_parallel_keyset_load_over_an_older_table_mysql
+          - a_stream_load_over_an_older_table_mysql
+      mssql:
+        cells:
+          - an_incremental_load_over_an_older_table_mssql
+          - a_parallel_keyset_load_over_an_older_table_mssql
+          - a_stream_load_over_an_older_table_mssql
+      mongo:
+        cells:
+          - a_resume_load_over_an_older_table
+          - a_stream_load_over_an_older_table_mongo
+      oracle:
+        cells:
+          - an_incremental_load_over_an_older_table_oracle
+          - a_parallel_keyset_load_over_an_older_table_oracle
+          - a_stream_load_over_an_older_table_oracle
+
   - name: mongo-id-ends-read-as-one-type
     class: "a MongoDB collection whose lowest `_id` is `minKey` and whose highest is `maxKey` is taken for a collection of one `_id` type, so a keyed load merges int 7 and string `7` between them, exit 0"
     history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"

@@ -300,6 +300,14 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_VERIFY_CHECKSUM_NOT_RECORDED` | a warning: the manifest records no checksum for these parts, so their bytes were not compared |
 | `RIVET_VERIFY_CELLS_WRITTEN_AS_NULL` | a warning: the source held a zero or partial date, which the file's type cannot carry; repair it in the source, or accept the NULL |
 
+## Warnings of `rivet load`
+
+The load goes on and its exit does not change.
+
+| warning | what to do |
+|---|---|
+| `RIVET_LOAD_TABLE_OLDER` | if the table was put back from an older copy, deliver the whole table again as the message names; if nothing is missing, or rows were deleted on purpose, nothing is needed |
+
 ## Decided by a value
 
 `rivet check` reads at most the first row of an export that declares `columns:`, so a later value can still raise these codes in `rivet run` or `rivet load` after check passed: check names them in a note on stderr.

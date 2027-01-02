@@ -16,12 +16,12 @@ use crate::iceberg::rewrite::compact;
 use crate::iceberg::schema::one_name;
 use crate::iceberg::table::{Held, Place};
 use crate::iceberg::warehouse::Iceberg;
-use crate::load::GcsStore;
 use crate::load::cdc::CompactOrder;
 use crate::load::merge::{Exported, Merge, MergeControl, Merged, Rewritten, Swept};
 use crate::load::renamed::RenameControl;
 use crate::load::target::Warehouse;
 use crate::load::{CompactReport, ObjectKind, ShapeControl, TargetLoader, check_staged_rows};
+use crate::load::{GcsStore, HeldRows};
 use crate::types::target::{IceType, TargetColumnSpec, TargetType};
 
 /// Writes one export's Iceberg table beside its exported files.
@@ -370,6 +370,11 @@ impl TargetLoader for IcebergLoader {
 
     fn same_column(&self, a: &str, b: &str) -> bool {
         one_name(a, b)
+    }
+
+    fn held_rows(&self, table: &str) -> Result<HeldRows> {
+        let rows = self.row_count(table)?;
+        Ok(HeldRows { rows, made: None })
     }
 
     fn row_count(&self, _table: &str) -> Result<u64> {

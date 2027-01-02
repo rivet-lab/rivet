@@ -2,8 +2,8 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::host_env::EnvVar;
-use crate::load::TargetLoader;
 use crate::load::target::{TypeClash, Warehouse as _};
+use crate::load::{HeldRows, TargetLoader};
 use crate::snowflake_rest::SnowflakeApi;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::Result;
@@ -389,6 +389,11 @@ impl TargetLoader for SnowflakeLoader {
 
     fn same_column(&self, a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
+    }
+
+    fn held_rows(&self, table: &str) -> Result<HeldRows> {
+        let rows = self.row_count(table)?;
+        Ok(HeldRows { rows, made: None })
     }
 
     fn row_count(&self, table: &str) -> Result<u64> {
@@ -2295,6 +2300,8 @@ mod tests {
             (5, 3)
         );
         assert_eq!(l.row_count("orders").unwrap(), 42);
+        let held = l.held_rows("orders").unwrap();
+        assert_eq!((held.rows, held.made), (42, None));
         assert_eq!(l.fqtn("orders"), "DB.SC.orders");
         let sent = stand.sent();
         assert!(sent[0].contains("IN ('id', 'amount')"), "{}", sent[0]);

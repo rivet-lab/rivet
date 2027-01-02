@@ -27,7 +27,7 @@ use crate::clickhouse::warehouse::{ClickHouse, clickhouse_final_view, literal, s
 use crate::error::codes;
 use crate::load::renamed::{HeldColumn, RenameControl};
 use crate::load::target::Warehouse;
-use crate::load::{GcsStore, ObjectKind, TargetLoader, cdc};
+use crate::load::{GcsStore, HeldRows, ObjectKind, TargetLoader, cdc};
 use crate::scalar::to_i64;
 use crate::types::target::TargetColumnSpec;
 use anyhow::{Context as _, OrCode as _, Result};
@@ -375,6 +375,15 @@ impl ClickhouseLoader {
     }
 }
 
+/// The number of rows and the table's id, when it is named, of one answer line.
+fn held_of(line: &str) -> Option<HeldRows> {
+    let (rows, made) = line.split_once('\t').unwrap_or((line, ""));
+    Some(HeldRows {
+        rows: rows.trim().parse().ok()?,
+        made: Some(made.trim().to_string()).filter(|made| !made.is_empty()),
+    })
+}
+
 impl TargetLoader for ClickhouseLoader {
     fn fqtn(&self, table: &str) -> String {
         format!("{}.{}", self.database, table)
@@ -577,6 +586,23 @@ impl TargetLoader for ClickhouseLoader {
         a == b
     }
 
+    fn held_rows(&self, table: &str) -> Result<HeldRows> {
+        let sql = format!(
+            "SELECT (SELECT count() FROM {}), if(engine NOT IN ('MergeTree', \
+             'ReplicatedMergeTree', 'SharedMergeTree') OR position(create_table_query, ' TTL ') > 0, \
+             toString(uuid), '') FROM system.tables WHERE {} FORMAT TSVRaw",
+            self.quoted(table),
+            self.system_filter(table, "name")
+        );
+        let out = self.server.query(&sql)?;
+        held_of(&out).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                format!("ClickHouse returned `{out}` for `{sql}`"),
+            )
+        })
+    }
+
     fn row_count(&self, table: &str) -> Result<u64> {
         self.server
             .number(&format!("SELECT count() FROM {}", self.quoted(table)))
@@ -742,6 +768,7 @@ mod tests {
     use crate::clickhouse::server::Repeat;
     use crate::clickhouse::test_support::{part, spec};
     use crate::clickhouse::warehouse::literal;
+    use crate::load::HeldRows;
     use crate::load::{TargetLoader, cdc};
     use crate::types::RivetType;
 
@@ -1016,6 +1043,34 @@ mod tests {
                     "a drop that fails hides nothing: {case}"
                 ),
             }
+        }
+    }
+
+    /// The rows of a table and, when the server names it, its id come from one question; an answer without a number is an error.
+    #[test]
+    fn the_rows_of_a_table_and_its_id_are_one_question() {
+        crate::host_env::set("RIVET_CH_HELD_PASSWORD", "x");
+        for (answer, held) in [
+            ("42\t", Some((42, None))),
+            ("42", Some((42, None))),
+            ("7\tab-1\n", Some((7, Some("ab-1")))),
+            ("", None),
+        ] {
+            let stand = crate::test_stub::http::Stand::start(move |_, _| (200, answer.into()));
+            let loader = ClickhouseLoader::new(
+                stand.endpoint(),
+                "d",
+                "u",
+                "RIVET_CH_HELD_PASSWORD",
+                crate::config::DestinationConfig::default(),
+            );
+            let got = loader.held_rows("t").ok();
+            let want = held.map(|(rows, made)| HeldRows {
+                rows,
+                made: made.map(str::to_string),
+            });
+            assert_eq!(got, want, "{answer:?}");
+            assert_eq!(stand.seen().len(), 1, "{answer:?}");
         }
     }
 

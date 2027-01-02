@@ -39,6 +39,8 @@ fn a_table_is_made_only_of_the_rows_its_runs_declare() {
     assert!(!dir.path().join("metadata").exists(), "nothing was written");
     assert_eq!(loader.materialize("t", &[], &files, Some(3)).unwrap(), 3);
     assert_eq!(loader.row_count("t").unwrap(), 3);
+    let held = loader.held_rows("t").unwrap();
+    assert_eq!((held.rows, held.made), (3, None));
 }
 
 /// A table tells its columns by name once it stands, and only its own.
