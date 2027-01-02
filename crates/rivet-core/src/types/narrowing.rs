@@ -42,8 +42,8 @@ pub fn downgrade_narrowing_overrides(
                 m.warnings.push(format!(
                     "the source could not say whether it holds more fraction digits of a second \
                      than this type keeps ({e:#}), so a finer digit may be truncated at run; this \
-                     is lossy, not exact. To keep every digit, drop the override on SQL Server or \
-                     declare `timestamp_ns` / `timestamp_tz_ns` on Oracle"
+                     is lossy, not exact. To keep every digit, declare `timestamp_ns` / \
+                     `timestamp_tz_ns`, or `time_ns` for a SQL Server `time(7)`"
                 ));
                 false
             }
@@ -106,8 +106,8 @@ pub fn override_narrows(
         return Some(format!(
             "the source column holds more than 6 fraction digits of a second and this override \
              keeps {kept} — the finer digits are truncated at run; this is lossy, not exact. To \
-             keep them, drop the override on SQL Server (`time(7)`, `datetime2(7)` and `datetimeoffset(7)` \
-             keep nanoseconds by default) or declare `timestamp_ns` / `timestamp_tz_ns` on Oracle"
+             keep them, declare `timestamp_ns` / `timestamp_tz_ns`, or `time_ns` for a SQL Server \
+             `time(7)`"
         ));
     }
     if let (

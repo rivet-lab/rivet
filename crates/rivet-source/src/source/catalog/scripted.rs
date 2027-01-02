@@ -373,6 +373,8 @@ pub struct ScriptedSource {
     pub seen_timeouts: Vec<Option<u64>>,
     /// The limits the source was given last.
     pub seen_limits: Option<crate::tuning::StatementLimits>,
+    /// Answers every [`Source::limit_statements`].
+    pub limited: Box<dyn FnMut() -> Result<()> + Send>,
     expire_at: Option<usize>,
 }
 
@@ -396,6 +398,7 @@ impl Default for ScriptedSource {
             seen_sql: Vec::new(),
             seen_timeouts: Vec::new(),
             seen_limits: None,
+            limited: Box::new(|| Ok(())),
             expire_at: None,
             renew: Box::new(|_| true),
         }
@@ -492,7 +495,7 @@ impl ScriptedSource {
 impl Source for ScriptedSource {
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
         self.seen_limits = Some(limits);
-        Ok(())
+        (self.limited)()
     }
 
     fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
@@ -526,6 +529,9 @@ impl Source for ScriptedSource {
     }
 
     fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
+        if let Some(limits) = self.seen_limits {
+            return self.query_scalar_within(sql, limits.question_timeout_s);
+        }
         self.seen_timeouts.push(None);
         self.seen_sql.push(sql.to_string());
         (self.scalar)(sql)

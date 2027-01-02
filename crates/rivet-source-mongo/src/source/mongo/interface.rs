@@ -11,7 +11,7 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
     CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
-    resolve_checkpoint, resumes_from, with_setup_hint,
+    resumes_from, with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, RecordedKeyTypes, SourceLink,
@@ -88,8 +88,12 @@ impl EngineInterface for MongoEngine {
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
+        let (url, tls) = (anchor.source.url, anchor.source.tls);
         ensure_checkpoint_anchor(SourceType::Mongo, anchor.checkpoint, anchor.prior, |ckpt| {
-            cdc::pin_checkpoint_at_current(anchor.source.url, anchor.source.tls, ckpt)
+            cdc::pin_checkpoint_at_current(url, tls, ckpt)
+        })?;
+        anchor.checkpoint.map_or(Ok(()), |ckpt| {
+            id_types::record_owed(url, tls, ckpt, anchor.keys_owed)
         })
     }
 
@@ -155,16 +159,6 @@ impl EngineInterface for MongoEngine {
             })?,
         ))
     }
-    fn refuse_unloadable_checkpoint_keys(
-        &self,
-        checkpoint: Option<&str>,
-        config_dir: &Path,
-        collection: &str,
-    ) -> Result<()> {
-        let checkpoint = checkpoint.map(|raw| resolve_checkpoint(raw, config_dir));
-        id_types::persisted(checkpoint.as_deref())?.refuse_if_mixed(collection)
-    }
-
     fn cdc_baseline_reads(
         &self,
         _source: SourceLink<'_>,
@@ -188,12 +182,8 @@ impl EngineInterface for MongoEngine {
         checkpoint: Option<&Path>,
         keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
-        let known = id_types::persisted(checkpoint)?;
-        keyed
-            .iter()
-            .try_for_each(|collection| known.refuse_if_mixed(collection))?;
         Ok(Box::new(KnownIdTypes {
-            known,
+            known: id_types::persisted(checkpoint)?,
             keyed: keyed.to_vec(),
         }))
     }
@@ -247,13 +237,43 @@ struct KnownIdTypes {
     keyed: Vec<String>,
 }
 
+impl KnownIdTypes {
+    /// These types with those the source at `url` holds now; a second type is refused unless the stream starts `anew`.
+    fn with_the_source(self, url: &str, tls: Option<&TlsConfig>, anew: bool) -> Result<Self> {
+        if self.keyed.is_empty() {
+            return Ok(self);
+        }
+        let session = mongo::MongoSession::connect(url, tls)?;
+        let known = id_types::guard_keyed(self.known, &self.keyed, anew, |c| {
+            id_types::id_span_on(&session, c)
+        })?;
+        Ok(Self { known, ..self })
+    }
+}
+
 impl RecordedKeyTypes for KnownIdTypes {
     fn refuse_mixed_on_source(self: Box<Self>, url: &str, tls: Option<&TlsConfig>) -> Result<()> {
-        let session = mongo::MongoSession::connect(url, tls)?;
-        id_types::guard_keyed(self.known, &self.keyed, |c| {
-            id_types::id_span_on(&session, c)
-        })
-        .map(|_| ())
+        self.with_the_source(url, tls, false).map(|_| ())
+    }
+
+    fn as_recorded_anew(
+        self: Box<Self>,
+        url: &str,
+        tls: Option<&TlsConfig>,
+    ) -> Result<Box<dyn RecordedKeyTypes>> {
+        Ok(Box::new(self.with_the_source(url, tls, true)?))
+    }
+
+    fn typed_read(&self, table: &str, select: &str) -> Option<crate::sql::Statement> {
+        self.known.typed_read(table, select)
+    }
+
+    fn label_keys(&self, table: &str, columns: &mut [crate::types::TypeMapping]) {
+        self.known.label(table, columns);
+    }
+
+    fn row_position(&self, checkpoint: &Position) -> String {
+        id_types::without_types(checkpoint.json()).to_string()
     }
 }
 

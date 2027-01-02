@@ -346,12 +346,36 @@ scenarios:
     cell: { test: a_run_that_never_connected_keeps_the_export_complete_azure }
 
   - id: failed_after_a_part
-    what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay"
+    what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay, and the journal names the unit that failed"
     postgres: { test: a_run_that_failed_after_a_part_withdraws_the_marker_postgres }
     mysql: { test: a_run_that_failed_after_a_part_withdraws_the_marker_mysql }
     mssql: { test: a_run_that_failed_after_a_part_withdraws_the_marker_mssql }
     oracle: { test: a_run_that_failed_after_a_part_withdraws_the_marker_oracle }
     mongo: { test: a_run_that_failed_after_a_part_withdraws_the_marker_mongo }
+
+  - id: source_lost_after_a_file
+    what: "a checkpointed run whose source is lost for good after its first file ends by the lost connection (RIVET_SOURCE_CONNECT_FAILED, exit 2), not as a retry that would duplicate; `--resume` then delivers every row once"
+    postgres: { test: a_run_that_lost_its_source_after_a_file_keeps_the_cause_postgres }
+    mysql: { test: a_run_that_lost_its_source_after_a_file_keeps_the_cause_mysql }
+    mssql: { test: a_run_that_lost_its_source_after_a_file_keeps_the_cause_mssql }
+    oracle: { test: a_run_that_lost_its_source_after_a_file_keeps_the_cause_oracle }
+    mongo: { test: a_run_that_lost_its_source_after_a_file_keeps_the_cause_mongo }
+
+  - id: failed_run_parts_go
+    what: "the parts of a run that failed, named by its failed manifest, are removed by the next run that reads their rows again, so the files hold each row once"
+    postgres: { test: the_parts_of_a_failed_run_go_with_the_next_run_postgres }
+    mysql: { test: the_parts_of_a_failed_run_go_with_the_next_run_mysql }
+    mssql: { test: the_parts_of_a_failed_run_go_with_the_next_run_mssql }
+    oracle: { test: the_parts_of_a_failed_run_go_with_the_next_run_oracle }
+    mongo: { test: the_parts_of_a_failed_run_go_with_the_next_run_mongo }
+
+  - id: temp_files_of_a_killed_run
+    what: "the temp files a run killed while it read left in `TMPDIR` are removed by the next run"
+    postgres: { test: the_temp_files_of_a_killed_run_go_with_the_next_run_postgres }
+    mysql: { test: the_temp_files_of_a_killed_run_go_with_the_next_run_mysql }
+    mssql: { test: the_temp_files_of_a_killed_run_go_with_the_next_run_mssql }
+    oracle: { test: the_temp_files_of_a_killed_run_go_with_the_next_run_oracle }
+    mongo: { test: the_temp_files_of_a_killed_run_go_with_the_next_run_mongo }
 
   - id: resume_failed_before_first_write
     what: "RESULTS 8 on a resume: a `--resume` that never connected leaves the prefix of the run that failed after its first chunk byte for byte: its parts and the failed manifest that names them"
@@ -403,7 +427,7 @@ scenarios:
     mongo: { test: validate_calls_a_delivery_lost_only_for_its_own_source_mongo }
 
   - id: resume_force_remedy
-    what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"
+    what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, `state reset-chunks` leaves the refusal, and `apply --resume` skips the finished export while `apply --resume --force` runs it"
     code: [RIVET_DEST_ALREADY_COMPLETE]
     postgres: { test: resume_force_runs_over_a_complete_prefix_postgres }
     mysql: { test: resume_force_runs_over_a_complete_prefix_mysql }
@@ -1060,6 +1084,22 @@ scenarios:
     mssql: { test: columns_turned_text_stop_a_load_into_iceberg_mssql }
     oracle: { test: columns_turned_text_stop_a_load_into_iceberg_oracle }
 
+  - id: column_named_in_another_case_into_iceberg
+    what: "2027-01-01 finding: a source column gets the same name in another letter case between two runs of an incremental export into an Iceberg table, whose readers match names in any case: every row keeps its value under the newest name, after the name is given back and after `rivet compact` too"
+    needs: [mode_incremental]
+    postgres: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_postgres }
+    mysql: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_mysql }
+    mssql: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_mssql }
+    oracle: { test: a_column_named_in_another_case_keeps_its_values_in_iceberg_oracle }
+
+  - id: column_renamed_in_the_iceberg_table
+    what: "2027-01-01 finding: another writer renames a column of an Iceberg table an incremental export fills: every row keeps its value under the new name after `rivet compact`, after a load of a source that took the new name too, and once the name is given back; a source that has both names as two columns is refused twice with RIVET_LOAD_ADOPTION_COLUMN_MISMATCH, exit 5, and the whole table delivered again under a new prefix has both"
+    needs: [mode_incremental]
+    postgres: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_postgres }
+    mysql: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mysql }
+    mssql: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql }
+    oracle: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle }
+
   - id: stream_column_type_changed_into_iceberg
     what: "2027-01-01 finding: a change stream declares the bytes it loaded into an Iceberg table as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
     needs: [mode_cdc, mode_time_window, cdc_load_iceberg]
@@ -1085,7 +1125,7 @@ scenarios:
     oracle: { test: reserved_column_is_refused_into_snowflake_oracle }
 
   - id: load_primary_key_landing_finer_than_microsecond
-    what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond"
+    what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond"
     needs: [mode_incremental]
     postgres: { test: a_sub_microsecond_key_is_refused_into_clickhouse_postgres }
     mysql: { test: a_sub_microsecond_key_is_refused_into_clickhouse_mysql }
@@ -1093,12 +1133,12 @@ scenarios:
     oracle: { test: a_sub_microsecond_key_is_refused_into_clickhouse_oracle }
 
   - id: load_key_landing_check_agrees_with_load_on_cdc
-    what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing"
+    what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared a SQL Server one lands at microseconds too, and declared `timestamp_ns` both admit it. A PostgreSQL or MySQL timestamp holds at most microseconds and a MongoDB one milliseconds, so their landing loses nothing"
     varies: none
     cell: { test: an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse }
 
   - id: load_key_landing_of_a_query_export
-    what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query"
+    what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond; a MongoDB run refuses `query:` itself (RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), quoting the query"
     postgres: { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_postgres }
     mysql: { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_mysql }
     mssql: { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql }
@@ -1190,7 +1230,7 @@ scenarios:
     cell: { test: an_mssql_read_blocked_past_its_lock_timeout_exits_retryable }
 
   - id: time_limits_hold_for_every_statement
-    what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read"
+    what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. The same query chunked by a column stops as its `MIN` and `MAX` are asked, in `run` and in `check`; no engine timed that question. With neither setting written, the days of a `partition_by` wait for a lock past the default 30 s and the run delivers. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read"
     postgres: { test: time_limits_hold_for_every_statement_postgres }
     mysql: { test: time_limits_hold_for_every_statement_mysql }
     mssql: { test: time_limits_hold_for_every_statement_mssql }

@@ -161,15 +161,6 @@ impl EngineInterface for MssqlEngine {
             .map_err(|e| with_setup_hint(e, MSSQL_CDC_HINT))?,
         ))
     }
-    fn refuse_unloadable_checkpoint_keys(
-        &self,
-        _checkpoint: Option<&str>,
-        _config_dir: &Path,
-        _collection: &str,
-    ) -> Result<()> {
-        Ok(())
-    }
-
     fn cdc_baseline_reads(
         &self,
         source: SourceLink<'_>,

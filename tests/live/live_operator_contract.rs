@@ -255,6 +255,14 @@ fn kept_anchor_may_stay(rig: Rig, left: &[Leftover]) -> Rig {
     )
 }
 
+/// `rig` for a first CDC run whose baseline refuses the override `columns`: the schema of its first batch stays.
+fn with_a_refused_baseline(rig: Rig, columns: &str) -> Rig {
+    rig.cdc("initial: snapshot").export_line(columns).a_failed_run_may_leave(
+        &[Leftover::ObservedSchema],
+        "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
+    )
+}
+
 /// `rig` whose run that `quality:` fails may leave its parts, the record of them, the checkpoint a paged run resumes from, and `more`.
 fn a_graded_run_may_leave(rig: Rig, more: &[Leftover]) -> Rig {
     let written = [
@@ -1545,6 +1553,18 @@ fn failed_after_a_part(kind: SourceType) {
         "the failed manifest names the parts the run wrote: {}",
         manifest["part_count"]
     );
+    let mut wide = Checkpointed::new(kind, "oc_journal");
+    if wide.collection.is_none() {
+        wide.rig = wide.rig.export_line("parallel: 2");
+    }
+    wide.cut_after_a_part(&[]);
+    for rig in [&c.rig, &wide.rig] {
+        let journal = rig.state_db(&[]).latest_journal_json(rig.export_name());
+        assert!(
+            journal.contains("ChunkFailed"),
+            "the journal of the failed run names no failed unit: {journal}"
+        );
+    }
     assert!(
         complete
             .iter()
@@ -1552,6 +1572,95 @@ fn failed_after_a_part(kind: SourceType) {
         "the failed run rewrote a file of the complete export: {:?}",
         changed(&complete, &after)
     );
+}
+
+/// A source lost for good after the first file of a checkpointed run ends it by the lost connection (exit 2), not as a retry that would duplicate; `--resume` then delivers every row.
+fn source_lost_after_a_file(kind: SourceType) {
+    let mut c = Checkpointed::new(kind, "oc_lost");
+    c.rig = c
+        .rig
+        .export_line("tuning: {max_retries: 1}")
+        .a_failed_run_may_leave(
+            &[
+                Leftover::OrphanPart,
+                Leftover::ChunkCheckpoint,
+                Leftover::FileLog,
+                Leftover::ObservedSchema,
+            ],
+            "a checkpointed run that lost its source keeps what it read for `--resume`",
+        );
+    if c.collection.is_some() {
+        c.rig.replace_export_line("parallel", "parallel: 1");
+    } else {
+        c.rig.replace_export_line("chunk_size", "chunk_size: 20");
+    }
+    let (rig, front) = c.rig.behind_a_forward();
+    let (envs, is_held) = rig.held_at("after_file_write", 2000);
+    let envs = envs.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let live = rig.spawn_mid_run(&envs, is_held);
+    front.cut_replies_after(0);
+    let cut = live.wait_with_output().expect("reap the run");
+    assert_refused(&cut, Refused::by_code("RIVET_SOURCE_CONNECT_FAILED", 2));
+    front.heal();
+    let resumed = rig.run_args(&["--resume"]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+    assert_eq!(
+        parquet_rows(&rig.out_dir()),
+        usize::try_from(ROWS).unwrap(),
+        "every row once after the resume"
+    );
+}
+
+/// The parts of a run that failed stay, named by its failed manifest, until the next run reads their rows again: that run removes them first, so a reader of every file sees each row once.
+fn failed_run_parts_go(kind: SourceType) {
+    let (rig, _guard) = full_source(kind, "oc_failparts");
+    let mut shapes = vec![rig()];
+    if let LiveSource::Sql(engine) = LiveSource::of(kind) {
+        let id = engine.col("id");
+        let keyed = |mode: &str, key: &str| rig().mode(mode).export_line(&format!("{key}: {id}"));
+        shapes.push(keyed("incremental", "cursor_column"));
+        shapes.push(
+            keyed("chunked", "chunk_column")
+                .export_line("chunk_size: 20")
+                .export_line("parallel: 2"),
+        );
+        shapes.push(keyed("chunked", "chunk_by_key").export_line("chunk_size: 20"));
+        shapes.push(
+            keyed("time_window", "time_column")
+                .export_line("time_column_type: unix")
+                .export_line("days_window: 40000"),
+        );
+    }
+    for shape in shapes {
+        let graded = shape.export_line("quality: {row_count_max: 1}");
+        let mut rig = a_graded_run_may_leave(graded, &[]);
+        let failed = rig.run_args(&[]);
+        assert_refused(&failed, Refused::by_code("RIVET_RUN_QUALITY_FAILED", 3));
+        assert!(
+            parquet_rows(&rig.out_dir()) > 0,
+            "fixture: the failed run wrote no part"
+        );
+        rig.replace_export_line("quality", "quality: {row_count_max: 1000}");
+        rig.run_ok();
+        assert_eq!(
+            parquet_rows(&rig.out_dir()),
+            usize::try_from(ROWS).unwrap(),
+            "rows of every file after the next run"
+        );
+    }
+}
+
+/// The temp files of a run killed while it read are in `TMPDIR` until the next run, which removes them.
+fn temp_files_of_a_killed_run(kind: SourceType) {
+    let c = Checkpointed::new(kind, "oc_spool");
+    let spool = tempfile::tempdir().expect("a spool directory");
+    let env = [("TMPDIR", spool.path().to_str().expect("utf-8"))];
+    let left = || std::fs::read_dir(spool.path()).expect("list").count();
+    c.rig.killed_at_env(&["run"], "after_source_read", &env);
+    assert!(left() > 0, "fixture: the killed run held no temp file");
+    let next = c.rig.run_args_env(&["--resume"], &env);
+    assert!(next.status.success(), "{}", text(&next));
+    assert_eq!(left(), 0, "temp files of the killed run after the next one");
 }
 
 /// A resume that never connected leaves the prefix of the run that failed after its first chunk as it was: the parts, and the failed manifest that names them.
@@ -1779,6 +1888,23 @@ fn resume_force_on(mut rig: Rig) {
                 },
             ),
         ],
+    );
+    let newest = || rig.state_db(&[]).latest_run_id(rig.export_name());
+    let apply = |args: &[&str]| {
+        let out = rig.apply_env(&rig.config_path(), args, &[]);
+        assert!(out.status.success(), "{}", text(&out));
+        newest()
+    };
+    let finished = newest();
+    assert_eq!(
+        apply(&["--resume"]),
+        finished,
+        "a finished export is skipped"
+    );
+    assert_ne!(
+        apply(&["--resume", "--force"]),
+        finished,
+        "`apply --resume --force` skipped a finished export"
     );
 }
 
@@ -5191,6 +5317,7 @@ fn the_engine_tells_of_a_removed_table(
             checkpoint: true,
             snapshot: true,
         },
+        keys_owed: &[],
         anew: false,
         export_args: None,
     };
@@ -5270,7 +5397,9 @@ fn a_replaced_cdc_table_is_refused_by_code(kind: SourceType) {
         let named = match kind {
             SourceType::Mssql => Some(recaptured),
             SourceType::Postgres if !text => Some(republished),
-            _ => None,
+            SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
+                None
+            }
         };
         for vanish in events.into_iter().chain(named) {
             let s = match LiveSource::of(kind) {
@@ -5588,13 +5717,8 @@ fn pg_cdc_first_run_refused_after_the_anchor_releases_it() {
          INSERT INTO {table} SELECT g, TIMESTAMP '2024-01-01' + g * INTERVAL '1 second' FROM generate_series(1, 5) g"
     ))
     .expect("create and seed the table");
-    let mut rig = Rig::pg_cdc(&table, &slot)
-        .cdc("initial: snapshot")
-        .export_line("columns: {ts: timestamp_ns}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig =
+        with_a_refused_baseline(Rig::pg_cdc(&table, &slot), "columns: {ts: timestamp_ns}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5638,13 +5762,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mysql() {
              INSERT INTO {table} VALUES (1, '2024-01-01 00:00:01'), (2, '2024-01-01 00:00:02'), (3, '2024-01-01 00:00:03'), (4, '2024-01-01 00:00:04'), (5, '2024-01-01 00:00:05')"
         ))
         .expect("create and seed the table");
-    let mut rig = Rig::mysql_cdc(&table)
-        .cdc("initial: snapshot")
-        .export_line("columns: {ts: timestamp_ns}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig = with_a_refused_baseline(Rig::mysql_cdc(&table), "columns: {ts: timestamp_ns}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5682,13 +5800,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mssql() {
         ci: ci.clone(),
     };
     enable_cdc(&table, &ci);
-    let mut rig = Rig::mssql_cdc(&table, &ci)
-        .cdc("initial: snapshot")
-        .export_line("columns: {v: string}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig = with_a_refused_baseline(Rig::mssql_cdc(&table, &ci), "columns: {v: string}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5728,13 +5840,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_oracle() {
             t.name()
         ));
     }
-    let mut rig = Rig::oracle_cdc(t.name())
-        .cdc("initial: snapshot")
-        .export_line("columns: {DT: date}")
-        .a_failed_run_may_leave(
-            &[Leftover::ObservedSchema],
-            "the baseline leg stores the schema its first batch resolved before the converter refuses the override",
-        );
+    let mut rig = with_a_refused_baseline(Rig::oracle_cdc(t.name()), "columns: {DT: date}");
     rig.refuses_twice_then(
         &["run"],
         &[],
@@ -5987,6 +6093,21 @@ fn a_forced_resume_keeps_the_marker_until_it_writes(kind: SourceType) {
 /// The operator-contract row `failed_after_a_part` on the source `kind`.
 fn a_run_that_failed_after_a_part_withdraws_the_marker(kind: SourceType) {
     failed_after_a_part(kind);
+}
+
+/// The operator-contract row `source_lost_after_a_file` on the source `kind`.
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause(kind: SourceType) {
+    source_lost_after_a_file(kind);
+}
+
+/// The operator-contract row `failed_run_parts_go` on the source `kind`.
+fn the_parts_of_a_failed_run_go_with_the_next_run(kind: SourceType) {
+    failed_run_parts_go(kind);
+}
+
+/// The operator-contract row `temp_files_of_a_killed_run` on the source `kind`.
+fn the_temp_files_of_a_killed_run_go_with_the_next_run(kind: SourceType) {
+    temp_files_of_a_killed_run(kind);
 }
 
 /// The operator-contract row `resume_failed_before_first_write` on the source `kind`.
@@ -6990,7 +7111,7 @@ fn checkpoint_identity(
     const NO_SERVER: &str = "00000000-0000-0000-0000-000000000000";
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => Err(&["lsn", "confirmed_first"]),
-        LiveSource::Mongo => Err(&["_data", "rt", "ct", "ord"]),
+        LiveSource::Mongo => Err(&["_data", "rt", "ct", "ord", "idu"]),
         LiveSource::Sql(SqlEngine::Mysql) => Ok(("server_uuid", NO_SERVER)),
         LiveSource::Sql(SqlEngine::Mssql) => Ok(("family_guid", NO_SERVER)),
         #[cfg(feature = "oracle")]
@@ -10282,6 +10403,114 @@ fn a_run_that_failed_after_a_part_withdraws_the_marker_oracle() {
 fn a_run_that_failed_after_a_part_withdraws_the_marker_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_run_that_failed_after_a_part_withdraws_the_marker(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_run_that_lost_its_source_after_a_file_keeps_the_cause_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_run_that_lost_its_source_after_a_file_keeps_the_cause(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_parts_of_a_failed_run_go_with_the_next_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_parts_of_a_failed_run_go_with_the_next_run(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_temp_files_of_a_killed_run_go_with_the_next_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    the_temp_files_of_a_killed_run_go_with_the_next_run(SourceType::Mongo)
 }
 
 #[test]
