@@ -697,7 +697,7 @@ mod tests {
         };
         assert!(refused(&plan, Default::default()).is_ok());
         plan.source.source_type = crate::config::SourceType::Postgres;
-        plan.base_query = "SELECT * FROM orders".into();
+        plan.base_query = crate::sql::Statement::in_test("SELECT * FROM orders");
         plan.source.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
         plan.strategy = ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
             key_column: "id".into(),

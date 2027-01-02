@@ -9,6 +9,7 @@ use postgres::types::Type;
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
 use crate::source::cdc::ChangeEvent;
+use crate::source::postgres::cdc::spill::BROKEN;
 use crate::source::postgres::pgoutput::{Cell, retyped_refusal};
 use crate::source::postgres::retyped::{Asked, Cast, TypeNow, place, print_casts};
 use crate::source::postgres::td_line::{Line, LineOp, RawColumn, split_qualified_ident, tokenize};
@@ -79,9 +80,10 @@ impl Refused {
     }
 }
 
-/// Whether a cell carries a value: not NULL and not the unchanged-TOAST marker.
+/// Whether a cell carries a value the server can cast: not NULL, not the unchanged-TOAST marker, and no text with bytes that are not UTF-8.
 fn holds_a_value(c: &RawColumn) -> bool {
-    c.quoted || (c.value != "null" && c.value != "unchanged-toast-datum")
+    !c.value.contains(BROKEN)
+        && (c.quoted || (c.value != "null" && c.value != "unchanged-toast-datum"))
 }
 
 /// The digits after the decimal point of a number or a time.
@@ -349,5 +351,35 @@ impl RetypedText {
             bring(old, of);
         }
         refused
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::source::postgres::cdc::spill::BROKEN;
+    use crate::source::postgres::retyped_text::holds_a_value;
+    use crate::source::postgres::td_line::RawColumn;
+
+    /// NULL and an unchanged TOAST are told from the same words in quotes, and a broken text is never cast.
+    #[test]
+    fn only_a_whole_value_is_cast() {
+        let broken = format!("c{BROKEN}");
+        for (value, quoted, holds) in [
+            ("null", false, false),
+            ("null", true, true),
+            ("unchanged-toast-datum", false, false),
+            ("unchanged-toast-datum", true, true),
+            ("7", false, true),
+            (broken.as_str(), true, false),
+            (broken.as_str(), false, false),
+        ] {
+            let c = RawColumn {
+                name: "v".into(),
+                typ: "text".into(),
+                value: value.into(),
+                quoted,
+            };
+            assert_eq!(holds_a_value(&c), holds, "{value} {quoted}");
+        }
     }
 }

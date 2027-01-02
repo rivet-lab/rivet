@@ -12,6 +12,7 @@ use crate::source::preflight::{
     incremental_key_expr, index_probe_target, preflight_base_table, preflight_range_col_resolved,
     resolve_preflight_base_query,
 };
+use crate::sql::Statement;
 
 /// MySQL's preflight probe: one connection and the server's connection cap, read once.
 struct MysqlProbe {
@@ -75,7 +76,7 @@ fn grants_projection(
     conn: &mut mysql::PooledConn,
     export: &ExportConfig,
     grants: bool,
-) -> Result<Option<String>> {
+) -> Result<Option<Statement>> {
     let Some(table) = export.table.as_ref().filter(|_| grants) else {
         return Ok(None);
     };
@@ -132,7 +133,7 @@ fn facts_mysql(
         Some(select) => select,
         None => resolve_preflight_base_query(export),
     };
-    let base_query = base_query.as_str();
+    let base_query = &base_query;
     let base_table_owned =
         preflight_base_table(crate::sql::dialect::SqlEngine::Mysql, export, base_query);
     let base_table = base_table_owned.as_deref();

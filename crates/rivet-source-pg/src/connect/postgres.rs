@@ -21,6 +21,16 @@ pub(crate) fn detect_pg_transaction_pooler(client: &mut Client) -> bool {
 pub(crate) const TXN_FORMATS: &str = "SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, MDY'; \
      SET LOCAL IntervalStyle = 'postgres'; SET LOCAL bytea_output = 'hex'";
 
+/// The stored bytes of a text as they are, from a database that does not check them: its server refuses a broken text with no column, and the reader names it. Led by `; `.
+pub(crate) fn unchecked_text() -> &'static str {
+    seeded!(
+        "pg-broken-text-unnamed",
+        "",
+        "; SELECT pg_catalog.set_config('client_encoding', 'SQL_ASCII', true) \
+         WHERE pg_catalog.current_setting('server_encoding') = 'SQL_ASCII'"
+    )
+}
+
 /// The fifth format, for a reader of the server's own text of a value: a float in its shortest exact form.
 const EXACT_FLOAT_TEXT: &str = "; SET LOCAL extra_float_digits = 3";
 
@@ -95,12 +105,16 @@ pub(crate) fn read_pinned_within<T>(
     read_under(client, &set_local_limits(limits), read)
 }
 
-/// [`read_pinned`] with floats in their shortest exact text too, for a read whose values arrive as the server's text (`test_decoding`).
+/// [`read_pinned`] with floats in their shortest exact text and the text of an unchecked database as stored, for a read whose values arrive as the server's text (`test_decoding`).
 pub(crate) fn read_pinned_text<T>(
     client: &mut Client,
     read: impl FnOnce(&mut Client) -> std::result::Result<T, postgres::Error>,
 ) -> std::result::Result<T, postgres::Error> {
-    read_under(client, EXACT_FLOAT_TEXT, read)
+    read_under(
+        client,
+        &format!("{EXACT_FLOAT_TEXT}{}", unchecked_text()),
+        read,
+    )
 }
 
 /// [`read_pinned`] with only `pg_catalog` on the search path, so the server spells every other type name with its schema.

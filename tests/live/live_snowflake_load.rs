@@ -12,7 +12,7 @@ fn load_ok(rig: &Rig) {
     );
 }
 
-/// A full export loads onto a free name, and the next cycle replaces the table rivet itself loaded with the source as it is then; `start` is a reserved word in Snowflake only.
+/// A full export loads onto a free name, and the next cycle replaces the table rivet itself loaded with the source as it is then; `start` is a reserved word in Snowflake only. Fix cell of #2235.
 fn a_full_load_lands_and_the_next_cycle_follows_the_source(e: SqlEngine) {
     let Some(sf) = SfLive::from_env("sf_full") else {
         return;
