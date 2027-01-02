@@ -16,7 +16,7 @@ use rivet_pipeline::facade::pipeline::for_tests::build_time_window_query;
 #[test]
 fn timestamp_format_produces_quoted_iso_literal() {
     let q = build_time_window_query(
-        "SELECT * FROM events",
+        &rivet_core::facade::sql::Statement::in_test("SELECT * FROM events"),
         "created_at",
         TimeColumnType::Timestamp,
         7,
@@ -30,7 +30,7 @@ fn timestamp_format_produces_quoted_iso_literal() {
 #[test]
 fn unix_format_produces_numeric_epoch() {
     let q = build_time_window_query(
-        "SELECT * FROM events",
+        &rivet_core::facade::sql::Statement::in_test("SELECT * FROM events"),
         "ts",
         TimeColumnType::Unix,
         30,
@@ -49,7 +49,7 @@ fn unix_format_produces_numeric_epoch() {
 #[test]
 fn wraps_base_query_as_subquery_aliased_rivet() {
     let q = build_time_window_query(
-        "SELECT id, name FROM users",
+        &rivet_core::facade::sql::Statement::in_test("SELECT id, name FROM users"),
         "updated_at",
         TimeColumnType::Timestamp,
         1,

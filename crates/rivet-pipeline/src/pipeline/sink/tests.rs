@@ -743,6 +743,7 @@ fn minimal_sink() -> ExportSink {
             meta: crate::config::MetaColumns::default(),
             exported_at_us: 0,
             override_columns: Vec::new(),
+            own_override_keys: Vec::new(),
         },
         max_value_bytes: None,
         evidence: ColumnEvidence::default(),
@@ -1788,7 +1789,7 @@ fn write_sink_parts_returns_the_durable_parts_beside_a_later_failure() {
     let mut sink = sink_with_three_parts();
     let dest = crate::pipeline::commit::tests::NthWriteFails::after(1);
     let (parts, wrote) =
-        crate::pipeline::commit::write_sink_parts(&dest, &mut sink, None, |i, n| {
+        crate::pipeline::commit::write_sink_parts(&dest, &mut sink, Default::default(), |i, n| {
             crate::pipeline::commit::part_indexed_name("t.csv", i, n)
         });
     assert!(wrote.is_err(), "the second part's refusal is the outcome");
@@ -1800,6 +1801,84 @@ fn write_sink_parts_returns_the_durable_parts_beside_a_later_failure() {
         vec!["t_p0.csv"],
         "exactly the part that landed before the failure"
     );
+}
+
+/// A destination that counts the writes on their way, each taking 100 ms, and refuses the keys ending in `refused`.
+struct SlowDest {
+    now: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+    refused: &'static str,
+}
+
+impl crate::destination::Destination for SlowDest {
+    fn write(
+        &self,
+        _p: &std::path::Path,
+        key: &str,
+    ) -> crate::error::Result<crate::destination::WriteOutcome> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.now.fetch_add(1, SeqCst) + 1;
+        self.most.fetch_max(now, SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        self.now.fetch_sub(1, SeqCst);
+        if key.ends_with(self.refused) {
+            return Err(test_anyhow!("injected: write of '{key}' refused"));
+        }
+        Ok(crate::destination::WriteOutcome { content_md5: None })
+    }
+
+    fn capabilities(&self) -> crate::destination::DestinationCapabilities {
+        unreachable!()
+    }
+
+    fn list_prefix(&self, _: &str) -> crate::error::Result<Vec<crate::destination::ObjectMeta>> {
+        unreachable!()
+    }
+
+    fn read(&self, _: &str) -> crate::error::Result<Vec<u8>> {
+        unreachable!()
+    }
+
+    fn head(&self, _: &str) -> crate::error::Result<Option<crate::destination::ObjectMeta>> {
+        unreachable!()
+    }
+
+    fn remove(&self, _: &str) -> crate::error::Result<()> {
+        unreachable!()
+    }
+
+    fn r#move(&self, _: &str, _: &str) -> crate::error::Result<()> {
+        unreachable!()
+    }
+}
+
+/// `upload_parallelism` bounds the parts on their way; they are handed back in part order, and a refused one fails the read beside those that landed.
+#[test]
+fn as_many_parts_as_asked_for_are_uploaded_at_once() {
+    use crate::pipeline::commit::{Uploads, part_indexed_name, write_sink_parts};
+    let run = |at_once: Option<usize>, refused: &'static str| {
+        let dest = SlowDest {
+            now: Default::default(),
+            most: Default::default(),
+            refused,
+        };
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.upload_parallelism = at_once;
+        (plan.validate, plan.format) = (true, crate::config::FormatType::Csv);
+        let uploads = Uploads::of(&plan);
+        assert_eq!(uploads.validate, Some(plan.format));
+        let mut sink = sink_with_three_parts();
+        let named = |i, n| part_indexed_name("t.csv", i, n);
+        let (parts, wrote) = write_sink_parts(&dest, &mut sink, uploads, named);
+        let names: Vec<_> = parts.into_iter().map(|p| p.file_name).collect();
+        (dest.most.into_inner(), names.join(" "), wrote.is_ok())
+    };
+    let all = "t_p0.csv t_p1.csv t_p2.csv";
+    assert_eq!(run(None, "none"), (1, all.to_string(), true));
+    assert_eq!(run(Some(2), "none"), (2, all.to_string(), true));
+    assert_eq!(run(Some(9), "none"), (3, all.to_string(), true));
+    let (_, landed, whole) = run(Some(2), "p0.csv");
+    assert!(landed.starts_with("t_p1.csv") && !whole, "{landed}");
 }
 
 #[test]
@@ -1831,7 +1910,7 @@ fn a_cursor_column_that_matches_only_ignoring_case_is_refused() {
         .expect("a zero-row empty schema still opens");
 }
 
-/// A `columns:` key that matches a result column only ignoring case is refused, not silently dropped.
+/// A `columns:` key that matches a result column only ignoring case, or none at all, is refused, not silently dropped.
 #[test]
 fn a_column_override_key_spelled_in_another_case_is_refused_at_schema() {
     let schema = Arc::new(Schema::new(vec![
@@ -1855,14 +1934,17 @@ fn a_column_override_key_spelled_in_another_case_is_refused_at_schema() {
         "{err:#}"
     );
 
-    let mut exact = crate::plan::test_support::test_plan();
-    for key in ["CREATED_AT", "not_there"] {
-        exact
-            .column_overrides
+    let over = |export: &str, key: &str, schema: &Arc<Schema>| {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.export_name = export.into();
+        plan.column_overrides
             .insert(key.into(), crate::types::RivetType::String);
-    }
-    ExportSink::new(&exact)
-        .unwrap()
-        .on_schema(schema)
-        .expect("an exact key, or one naming no column in any case, passes");
+        let mut sink = ExportSink::new(&plan).unwrap();
+        sink.on_schema(Arc::clone(schema))
+    };
+    over("orders", "CREATED_AT", &schema).expect("an exact key passes");
+    let err = over("orders", "not_there", &schema).expect_err("a key of no column is refused");
+    crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN", 1);
+    over("s__snapshot_t", "not_there", &schema).expect("a baseline leg leaves it to its stream");
+    over("orders", "not_there", &Arc::new(Schema::empty())).expect("no schema, no verdict");
 }

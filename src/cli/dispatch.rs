@@ -14,6 +14,7 @@ use crate::config::Config;
 use crate::engines::ENGINES;
 use crate::error::Result;
 use crate::state::StateStore;
+use crate::targets::{ASSEMBLY, WAREHOUSES};
 use crate::{init, load, pipeline, preflight};
 
 /// Does a `rivet cdc` run stop at the OPEN-TIME snapshot, or tail forever?
@@ -71,7 +72,7 @@ fn doctor_run_plan(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
     let mut verdicts: Vec<(String, Result<()>)> = crate::pipeline::planning::plan_run(
-        ENGINES,
+        ASSEMBLY,
         config,
         config_path,
         None,
@@ -164,7 +165,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             json,
         } => pipeline::run_apply_command(
             &plan_file,
-            pipeline::RunOptions::apply(ENGINES, force, resume),
+            pipeline::RunOptions::apply(ASSEMBLY, force, resume),
             parallel_export_processes,
             pool,
             split,
@@ -340,6 +341,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
                 key: None,
                 row_hash: crate::config::RowHash::All(false),
             }],
+            overrides: crate::types::ColumnOverrides::new(),
             format,
             max_events: a.max_events,
             rollover,
@@ -379,7 +381,7 @@ fn dispatch_run(args: crate::cli::args::RunArgs) -> Result<()> {
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
     let summary_output_path = summary_output.as_ref().map(std::path::PathBuf::from);
-    let mut asked = pipeline::RunOptions::apply(ENGINES, force, resume);
+    let mut asked = pipeline::RunOptions::apply(ASSEMBLY, force, resume);
     asked.validate = validate;
     asked.reconcile = reconcile;
     asked.params = p.as_ref();
@@ -408,7 +410,7 @@ fn dispatch_check(
     if let Some(name) = export.as_deref() {
         check_export_selection(&Config::load_with_params(&config, p.as_ref())?, Some(name))?;
     }
-    let sessions = crate::pipeline::sessions::RunSessions::of_questions(ENGINES);
+    let sessions = crate::pipeline::sessions::RunSessions::of_questions(ASSEMBLY);
     let plans = batch_plans(&sessions, &config, export.as_deref(), p.as_ref(), strict)?;
     let checked = preflight::check(
         &config,
@@ -640,8 +642,8 @@ struct InitSnowflakeFlags {
 }
 
 impl InitSnowflakeFlags {
-    /// The Snowflake target to scaffold: every required value, or none.
-    fn target(self) -> Result<Option<init::InitSnowflakeTarget>> {
+    /// The flags of the Snowflake target to scaffold: every required one with its value, or none.
+    fn named(self) -> Result<Vec<(&'static str, String)>> {
         let given = [
             &self.account,
             &self.user,
@@ -652,31 +654,30 @@ impl InitSnowflakeFlags {
             &self.storage_integration,
         ];
         if given.iter().all(|v| v.is_none()) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        let target = init::InitSnowflakeTarget {
-            account: Self::required("--snowflake-account", self.account)?,
-            user: Self::required("--snowflake-user", self.user)?,
-            private_key_path: Self::required(
-                "--snowflake-private-key-path",
-                self.private_key_path,
-            )?,
-            role: self.role,
-            warehouse: Self::required("--snowflake-warehouse", self.warehouse)?,
-            database: Self::required("--snowflake-database", self.database)?,
-            schema: Self::required("--snowflake-schema", self.schema)?,
-            storage_integration: Self::required(
-                "--snowflake-storage-integration",
-                self.storage_integration,
-            )?,
-        };
-        if target.role.as_deref().is_some_and(|r| r.trim().is_empty()) {
+        let role = self.role;
+        let required = [
+            ("--snowflake-account", self.account),
+            ("--snowflake-user", self.user),
+            ("--snowflake-private-key-path", self.private_key_path),
+            ("--snowflake-warehouse", self.warehouse),
+            ("--snowflake-database", self.database),
+            ("--snowflake-schema", self.schema),
+            ("--snowflake-storage-integration", self.storage_integration),
+        ];
+        let mut named = required
+            .into_iter()
+            .map(|(flag, value)| Ok((flag, Self::required(flag, value)?)))
+            .collect::<Result<Vec<_>>>()?;
+        if role.as_deref().is_some_and(|r| r.trim().is_empty()) {
             crate::rivet_bail!(
                 crate::error::codes::CLI_VALUE_INVALID,
                 "--snowflake-role is empty: leave the flag out to use the user's default role"
             );
         }
-        Ok(Some(target))
+        named.extend(role.map(|role| ("--snowflake-role", role)));
+        Ok(named)
     }
 
     /// The value of a flag a Snowflake target cannot do without.
@@ -728,17 +729,28 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
         schema: a.snowflake_schema,
         storage_integration: a.snowflake_storage_integration,
     };
+    let mut named: std::collections::HashMap<&str, crate::secret::Secret> = snowflake
+        .named()?
+        .into_iter()
+        .map(|(flag, value)| (flag, value.into()))
+        .collect();
+    let others = [
+        ("--bigquery-project", a.bigquery_project.map(Into::into)),
+        ("--bigquery-dataset", a.bigquery_dataset.map(Into::into)),
+        ("--clickhouse-url", a.clickhouse_url),
+        (
+            "--clickhouse-database",
+            a.clickhouse_database.map(Into::into),
+        ),
+        ("--clickhouse-user", Some(a.clickhouse_user.into())),
+    ];
+    named.extend(others.into_iter().filter_map(|(flag, v)| Some((flag, v?))));
     let yaml_dest = init::InitYamlDestination {
         gcs_bucket: a.gcs_bucket,
         gcs_credentials_file: a.gcs_credentials_file,
         s3_bucket: a.s3_bucket,
         s3_region: a.s3_region,
-        bigquery_project: a.bigquery_project,
-        bigquery_dataset: a.bigquery_dataset,
-        clickhouse_url: a.clickhouse_url,
-        clickhouse_database: a.clickhouse_database,
-        clickhouse_user: Some(a.clickhouse_user),
-        snowflake: snowflake.target()?,
+        load: crate::targets::WAREHOUSES.draft(&|flag| named.get(flag).cloned()),
         cdc_name_stem: None,
         azure: azure_target(a.azure_container, a.azure_account, a.azure_endpoint),
     };
@@ -760,7 +772,7 @@ fn dispatch_init(a: InitArgs) -> Result<()> {
         yaml_dest,
         a.mode.as_deref(),
         tls_config.as_ref(),
-        crate::targets::partitions,
+        crate::targets::WAREHOUSES,
     )
     .map_err(|e| {
         if e.chain().any(|c| {
@@ -825,7 +837,7 @@ fn dispatch_plan(args: crate::cli::args::PlanArgs) -> Result<()> {
         PlanFormat::Json => pipeline::PlanOutputFormat::Json(output),
     };
     pipeline::run_plan_command(
-        ENGINES,
+        ASSEMBLY,
         &config,
         export.as_deref(),
         p.as_ref(),
@@ -870,7 +882,7 @@ fn dispatch_validate(args: crate::cli::args::ValidateArgs) -> Result<()> {
         prefix_override: prefix,
         depth,
     };
-    pipeline::run_validate_command(ENGINES, &config, export.as_deref(), fmt, target)
+    pipeline::run_validate_command(ASSEMBLY, &config, export.as_deref(), fmt, target)
 }
 
 fn dispatch_reconcile(
@@ -917,7 +929,7 @@ fn dispatch_repair(args: crate::cli::args::RepairArgs) -> Result<()> {
         ReconcileFormat::Pretty => pipeline::RepairOutputFormat::Pretty,
         ReconcileFormat::Json => pipeline::RepairOutputFormat::Json(output),
     };
-    pipeline::run_repair_command(ENGINES, &config, &export, p.as_ref(), source, execute, fmt)
+    pipeline::run_repair_command(ASSEMBLY, &config, &export, p.as_ref(), source, execute, fmt)
 }
 
 fn dispatch_state(action: StateAction) -> Result<()> {
@@ -931,11 +943,11 @@ fn dispatch_state(action: StateAction) -> Result<()> {
         } => {
             let p = parse_params(&params)?;
             let p = if p.is_empty() { None } else { Some(p) };
-            pipeline::accept_state(ENGINES, &config, &export, p.as_ref())
+            pipeline::accept_state(ASSEMBLY, &config, &export, p.as_ref())
         }
         StateAction::MoveSlot { config, export } => pipeline::move_slot(ENGINES, &config, &export),
         StateAction::MoveTarget { config, from, to } => {
-            for line in crate::load::move_target::move_target(&config, &from, &to)? {
+            for line in crate::load::move_target::move_target(WAREHOUSES, &config, &from, &to)? {
                 println!("{line}");
             }
             Ok(())
@@ -1333,7 +1345,7 @@ mod check_plan_compatibility_tests {
         )
         .unwrap();
         let plans = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             cfg.to_str().unwrap(),
             None,
             None,
@@ -1452,7 +1464,7 @@ mod subcommand_error_tests {
         .unwrap();
         let path = cfg.to_str().unwrap();
         let plans = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             path,
             None,
             None,
@@ -1474,7 +1486,7 @@ mod subcommand_error_tests {
         let refused = dispatch::report_plan_compatibility(plans, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let one = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             path,
             Some("whole"),
             None,
@@ -1502,7 +1514,7 @@ mod subcommand_error_tests {
         .unwrap();
         let built = |name: &str| {
             let plans = dispatch::batch_plans(
-                &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+                &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
                 cfg.to_str().unwrap(),
                 Some(name),
                 None,
@@ -1545,7 +1557,7 @@ mod subcommand_error_tests {
             plans.iter().map(|(n, _)| n.clone()).collect()
         };
         let whole = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             path,
             None,
             None,
@@ -1556,7 +1568,7 @@ mod subcommand_error_tests {
         let refused = dispatch::report_plan_compatibility(whole, false).unwrap_err();
         assert!(format!("{refused:#}").contains("127.0.0.1"), "{refused:#}");
         let named = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             path,
             Some("base"),
             None,
@@ -1589,7 +1601,7 @@ mod subcommand_error_tests {
         };
         let pending = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "a.yaml");
         let plans = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             &pending,
             None,
             None,
@@ -1599,7 +1611,7 @@ mod subcommand_error_tests {
         assert_eq!(names(&plans), ["s"]);
         let config = crate::config::Config::load_with_params(&pending, None).unwrap();
         let none = crate::pipeline::planning::plan_run(
-            crate::engines::ENGINES,
+            crate::targets::ASSEMBLY,
             &config,
             &pending,
             None,
@@ -1611,7 +1623,7 @@ mod subcommand_error_tests {
         assert!(none.is_empty());
         let stream_only = write("{ slot: s, checkpoint: ./c.ckpt }", "b.yaml");
         let asked = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             &stream_only,
             None,
             None,
@@ -1623,7 +1635,7 @@ mod subcommand_error_tests {
         std::fs::write(dir.path().join("out/snapshot/_SUCCESS"), b"{}").unwrap();
         let done = write("{ initial: snapshot, checkpoint: ./c.ckpt }", "c.yaml");
         let asked = dispatch::batch_plans(
-            &crate::pipeline::sessions::RunSessions::of_questions(crate::engines::ENGINES),
+            &crate::pipeline::sessions::RunSessions::of_questions(crate::targets::ASSEMBLY),
             &done,
             None,
             None,
@@ -1760,7 +1772,7 @@ mod init_snowflake_flags_tests {
     /// No flag, no target; every required one, the target with those values.
     #[test]
     fn the_snowflake_flags_become_a_target_only_when_every_value_is_given() {
-        assert_eq!(flags([None; 8]).target().unwrap(), None);
+        assert_eq!(flags([None; 8]).named().unwrap(), []);
         let all = [
             Some("a"),
             Some("u"),
@@ -1771,29 +1783,20 @@ mod init_snowflake_flags_tests {
             Some("s"),
             Some("i"),
         ];
-        let t = flags(all).target().unwrap().unwrap();
-        assert_eq!(
-            (
-                t.account.as_str(),
-                t.user.as_str(),
-                t.private_key_path.as_str(),
-                t.role.as_deref(),
-                t.warehouse.as_str(),
-                t.database.as_str(),
-                t.schema.as_str(),
-                t.storage_integration.as_str()
-            ),
-            ("a", "u", "/k.p8", None, "w", "d", "s", "i")
-        );
+        let want: Vec<(&str, String)> = crate::targets::tests::SNOWFLAKE_FLAGS
+            .into_iter()
+            .map(|(flag, value)| (flag, value.to_string()))
+            .collect();
+        assert_eq!(flags(all).named().unwrap(), want);
         let mut with_role = all;
         with_role[3] = Some("R");
         assert_eq!(
-            flags(with_role).target().unwrap().unwrap().role.as_deref(),
-            Some("R")
+            flags(with_role).named().unwrap().last(),
+            Some(&("--snowflake-role", "R".to_string()))
         );
         let mut blank_role = all;
         blank_role[3] = Some(" ");
-        let e = flags(blank_role).target().unwrap_err();
+        let e = flags(blank_role).named().unwrap_err();
         assert_eq!(
             crate::error::error_code(&e),
             Some("RIVET_CLI_VALUE_INVALID")
@@ -1801,7 +1804,7 @@ mod init_snowflake_flags_tests {
         assert!(e.to_string().contains("--snowflake-role"), "{e}");
         let mut blank = all;
         blank[5] = Some(" ");
-        let blank = flags(blank).target().unwrap_err();
+        let blank = flags(blank).named().unwrap_err();
         assert_eq!(
             crate::error::error_code(&blank),
             Some("RIVET_CLI_VALUE_INVALID")
@@ -1817,7 +1820,7 @@ mod init_snowflake_flags_tests {
         ] {
             let mut gap = all;
             gap[at] = None;
-            let missing = flags(gap).target().unwrap_err();
+            let missing = flags(gap).named().unwrap_err();
             assert_eq!(
                 crate::error::error_code(&missing),
                 Some("RIVET_CLI_OPTION_UNSUPPORTED")

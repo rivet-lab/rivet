@@ -2594,7 +2594,7 @@ fn a_source_dropped_since_the_last_run_is_refused_by_every_command(kind: SourceT
     }
 }
 
-/// A `columns:` key spelled in another case than its column: check, doctor, plan and run give one refusal, and no part is written.
+/// A `columns:` key spelled in another case than its column, or naming no column, over a batch export and a change stream: check, doctor, plan and run give one refusal, and no part is written.
 fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType) {
     needs_source::<()>(kind);
     let other_case = |name: &str| {
@@ -2605,15 +2605,32 @@ fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType)
             upper
         }
     };
-    let refused = |rig: &Rig| {
-        let miss = Refused::by_code("RIVET_CONFIG_COLUMN_OVERRIDE_CASE", 1);
-        every_command_refuses(rig, true, miss);
+    const NO_COLUMN: &str = "columns: { no_such_column: string }";
+    let refused = |rig: &Rig, batch: bool, code: &str| {
+        every_command_refuses(rig, batch, Refused::by_code(code, 1));
         assert!(files_with_extension(&rig.out_dir(), "parquet").is_empty());
     };
+    let another_case = "RIVET_CONFIG_COLUMN_OVERRIDE_CASE";
+    let no_column = "RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN";
+    for baseline in [false, true] {
+        let shape = |rig: Rig| match baseline {
+            true => rig.cdc("initial: snapshot").export_line(NO_COLUMN),
+            false => rig.export_line(NO_COLUMN),
+        };
+        let s = stream_with_column(kind, "oc_case", None, shape);
+        refused(&s.rig, false, no_column);
+    }
     let LiveSource::Sql(engine) = LiveSource::of(kind) else {
-        let (rig, key, _guard) = full_rig(kind, "oc_case", 3);
-        let line = format!("columns: {{ {}: string }}", other_case(&key));
-        return refused(&rig.export_line(&line));
+        for (key, code) in [(None, no_column), (Some(()), another_case)] {
+            let (rig, id, _guard) = full_rig(kind, "oc_case", 3);
+            let line = key.map(|()| format!("columns: {{ {}: string }}", other_case(&id)));
+            refused(
+                &rig.export_line(line.as_deref().unwrap_or(NO_COLUMN)),
+                true,
+                code,
+            );
+        }
+        return;
     };
     let modes: [(&str, &[&str]); 3] = [
         ("full", &[]),
@@ -2624,8 +2641,10 @@ fn an_override_key_in_another_case_is_refused_by_every_command(kind: SourceType)
     let delivered = if engine.folds_upper() { "V" } else { "v" };
     let line = format!("columns: {{ {}: int64 }}", other_case(delivered));
     for (mode, lines) in modes {
-        let rig = engine.staged(engine.rig(&table), mode, lines);
-        refused(&rig.export_line(&line));
+        for (columns, code) in [(line.as_str(), another_case), (NO_COLUMN, no_column)] {
+            let rig = engine.staged(engine.rig(&table), mode, lines);
+            refused(&rig.export_line(columns), true, code);
+        }
     }
 }
 
@@ -3007,7 +3026,7 @@ fn slot_of(rig: &Rig) -> String {
 /// Move the slot named in the rig's config to the server's current WAL position.
 fn advance_the_slot(rig: &mut Rig) {
     let slot = slot_of(rig);
-    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+    postgres::Client::connect(rig.cdc_source_url(), postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute(
             "SELECT pg_replication_slot_advance($1, pg_current_wal_lsn())",
@@ -4451,8 +4470,10 @@ fn repair_settles_a_failed_run_reconcile(kind: SourceType) {
             Leftover::ObservedSchema,
         ],
     );
-    let run = rig.spawn_mid_run_args(&["--reconcile"], &[], Rig::has_a_part);
-    insert_ids(e, &table, 5..=5);
+    let (rig, front) = rig.behind_a_forward();
+    let held = front.hold_reads_once(rig.parts_counter());
+    let run = rig.spawn_mid_run_args(&["--reconcile"], &[], |_| held.reached());
+    held.during(|| insert_ids(e, &table, 5..=5));
     let failed = run.wait_with_output().expect("reap the --reconcile run");
     let recorded = || {
         let out = rig.out_dir();
@@ -5170,7 +5191,7 @@ fn a_cdc_truncate_is_refused_by_code(kind: SourceType) {
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => {
             let said = truncate_is_refused_by_code(
-                CdcScenario::pg("oc_trunc", "id BIGINT PRIMARY KEY, v BIGINT"),
+                CdcScenario::pg_in_its_own_database("oc_trunc", "id BIGINT PRIMARY KEY, v BIGINT"),
                 advance_the_slot,
             );
             assert!(
@@ -6637,7 +6658,7 @@ fn drop_the_slot(slot: &str) {
         .expect("drop the cell's own slot");
 }
 
-/// How the domain a change was written under stops meaning what it meant: its base, the written value, the DDL that follows given the domain and its new name, and a value written after it.
+/// How the domain a change was written under stops meaning what it meant: its base, the written value, the DDL that follows given the domain and the table, and a value written after it.
 struct LabelShift {
     base: &'static str,
     value: &'static str,
@@ -6645,60 +6666,93 @@ struct LabelShift {
     later: &'static str,
 }
 
-/// The domain is renamed away and nothing takes its name.
-const RENAMED_AWAY: LabelShift = LabelShift {
+/// The column moves to the plain type, and the domain is dropped.
+const NAME_LEFT_FREE: LabelShift = LabelShift {
     base: "bytea",
     value: r"'\x0102ff'",
-    ddl: |dom, renamed| format!("ALTER DOMAIN {dom} RENAME TO {renamed}"),
+    ddl: |dom, table| format!("ALTER TABLE {table} ALTER COLUMN b TYPE bytea; DROP DOMAIN {dom}"),
     later: r"'\x03'",
 };
 
-/// The domain is renamed away and a boolean domain takes its name.
+/// The column moves to the plain type, and a boolean domain takes the dropped domain's name.
 const TAKEN_BY_A_BOOLEAN: LabelShift = LabelShift {
     base: "date",
     value: "'2024-01-02'",
-    ddl: |dom, renamed| {
-        format!("ALTER DOMAIN {dom} RENAME TO {renamed}; CREATE DOMAIN {dom} AS boolean")
+    ddl: |dom, table| {
+        format!(
+            "ALTER TABLE {table} ALTER COLUMN b TYPE date; DROP DOMAIN {dom}; CREATE DOMAIN {dom} AS boolean"
+        )
     },
     later: "'2024-01-03'",
 };
 
-/// A domain with one change written under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot.
+/// Move the catalog horizon of a slot nothing has read past the columns of `table`, which a neighbour's slot or open transaction may hold back.
+fn settle_the_columns(slot: &str, table: &str) {
+    let mut server = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
+    let settled = || {
+        let row = server
+            .query_one(
+                "SELECT bool_and(age(a.xmin) > age(s.catalog_xmin) AND age(c.xmin) > age(s.catalog_xmin)) \
+                 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid, pg_replication_slots s \
+                 WHERE c.relname = $1::text AND a.attnum > 0 AND s.slot_name = $2::text",
+                &[&table, &slot],
+            )
+            .expect("read the slot's horizon");
+        if !row.get::<_, bool>(0) {
+            let advance =
+                format!("SELECT pg_replication_slot_advance('{slot}', pg_current_wal_lsn())");
+            for step in ["SELECT txid_current()", "CHECKPOINT", &advance] {
+                server.batch_execute(step).expect("move the horizon");
+            }
+        }
+        row.get(0)
+    };
+    assert!(
+        crate::live_cdc_axis::within_a_minute(settled),
+        "fixture: the horizon of {slot} never passed {table}"
+    );
+}
+
+/// A domain renamed after a change was written under it, which is delivered, and one more change under it before `shift`, refused on the next read by the text parser: the scenario, its domains' guard and the slot. Fix cell of #2183.
 fn a_stream_refused_under(shift: &LabelShift) -> (CdcScenario, PgDomains, String) {
     let dom = unique_name("oc_dom");
-    let renamed = format!("{dom}_r");
-    let domains = PgDomains(vec![dom.clone(), renamed.clone(), format!("{dom}_new")]);
+    let first = format!("{dom}_first");
+    let domains = PgDomains(vec![dom.clone(), format!("{dom}_new"), first.clone()]);
     let mut s = CdcScenario::pg_with("oc_lbl", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.cdc("initial: snapshot")
     });
-    let slot = slot_of(&s.rig);
+    let (slot, table) = (slot_of(&s.rig), s.table.clone());
+    s.sql(&format!(
+        "CREATE DOMAIN {first} AS {}; ALTER TABLE {table} ADD COLUMN b {first}",
+        shift.base
+    ));
     drop_the_slot(&slot);
     s.sql(&format!(
         "SELECT pg_create_logical_replication_slot('{slot}', 'test_decoding')"
     ));
-    let table = s.table.clone();
-    s.sql(&format!(
-        "CREATE DOMAIN {dom} AS {}; ALTER TABLE {table} ADD COLUMN b {dom}",
-        shift.base
-    ));
+    settle_the_columns(&slot, &table);
     s.insert(1);
+    s.rig.run_ok();
+    let fourth = insert_into(&table, "id, v, b", &format!("4, 4, {}", shift.value));
+    s.sql(&format!("{fourth}; ALTER DOMAIN {first} RENAME TO {dom}"));
     s.rig.run_ok();
     s.sql(&format!(
         "INSERT INTO {table} VALUES (2, 2, {}); {}; INSERT INTO {table} VALUES (3, 3, {})",
         shift.value,
-        (shift.ddl)(&dom, &renamed),
+        (shift.ddl)(&dom, &table),
         shift.later
     ));
     (s, domains, slot)
 }
 
-/// A value under a domain renamed after it was written, its name left free or taken by a boolean domain, is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the name given its old meaning for one run delivers every change; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
+/// A value under a domain its column left after it was written, the name left free or taken by a boolean domain, is refused as `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` (exit 5) on every run; a re-baseline that keeps the slot is refused again at the same position; the name given its old meaning for one run delivers every change; the printed order (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres() {
+fn a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres() {
     let _postgres_cdc = needs::<PostgresCdc>();
     for (shift, old_meaning) in [
-        (RENAMED_AWAY, false),
+        (NAME_LEFT_FREE, false),
         (TAKEN_BY_A_BOOLEAN, false),
         (TAKEN_BY_A_BOOLEAN, true),
     ] {
@@ -6745,7 +6799,7 @@ fn a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_pos
 #[ignore = "live: requires docker compose stand"]
 fn a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres() {
     let _postgres_cdc = needs::<PostgresCdc>();
-    let (mut s, _domains, slot) = a_stream_refused_under(&RENAMED_AWAY);
+    let (mut s, _domains, slot) = a_stream_refused_under(&NAME_LEFT_FREE);
     let refused = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
     let sentence = "If a re-baseline already ran before the slot was dropped";
     s.rig.refuses_twice_and_walks_out(

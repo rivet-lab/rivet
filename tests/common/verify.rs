@@ -59,6 +59,8 @@ pub(crate) struct Opts<'a> {
     pub key: Option<&'a str>,
     /// The collection that holds the documents as they were before they changed under the run.
     pub documents_were: Option<&'a str>,
+    /// The columns whose type changed between the runs of this export.
+    pub retyped: &'a [String],
     /// What the caller declared a failed run may leave (refusal.rs).
     pub leaves: &'a [Leftover],
     /// The pinned release binary this invocation ran, when it is not this tree's build.
@@ -1083,6 +1085,7 @@ impl Case {
             "query": query,
             "mode": if s(e, "mode") == Some("cdc") { "cdc" } else { "batch" },
             "documents_were": opts.documents_were,
+            "retyped": opts.retyped,
             "key": opts.key.into_iter().collect::<Vec<_>>(),
             "overrides": overrides,
             "cursor_expr": cursor_expr,
@@ -1850,15 +1853,40 @@ pub(crate) fn declared_pairs(dir: &Path, key: &str, value: &str, latest: bool) -
 
 /// `(key, value)` integer pairs, sorted, of the Iceberg table at `dir`, read by the rig oracle's DuckDB.
 pub(crate) fn table_pairs(dir: &Path, key: &str, value: &str) -> Vec<(i64, i64)> {
+    let dir = dir.display().to_string();
+    pairs_of_table(serde_json::json!({ "dir": dir, "key": key, "value": value }))
+}
+
+/// [`table_pairs`] of the table at `url` in the stand's MinIO.
+pub(crate) fn minio_table_pairs(url: &str, key: &str, value: &str) -> Vec<(i64, i64)> {
+    let (_, endpoint) = env::MINIO_ENDPOINT.split_once("://").expect("a URL");
+    let s3 = serde_json::json!({
+        "endpoint": endpoint,
+        "key_id": env::MINIO_ACCESS_KEY,
+        "secret": env::MINIO_SECRET_KEY,
+    });
+    pairs_of_table(serde_json::json!({ "dir": url, "key": key, "value": value, "s3": s3 }))
+}
+
+/// The pairs the rig oracle's `table_pairs` reads by `spec`.
+fn pairs_of_table(mut spec: serde_json::Value) -> Vec<(i64, i64)> {
+    spec["export"] = "*".into();
+    let verdict = run_rig_oracle(&spec, "table_pairs");
+    serde_json::from_value(verdict["pairs"].clone())
+        .unwrap_or_else(|e| panic!("the rig oracle's table_pairs: {e}; got {verdict}"))
+}
+
+/// `(key, text)` of every row of the Iceberg table at `dir`, sorted by key, read by the rig oracle's DuckDB; a NULL reads as `None`.
+pub(crate) fn table_texts(dir: &Path, key: &str, value: &str) -> Vec<(i64, Option<String>)> {
     let spec = serde_json::json!({
         "export": "*",
         "dir": dir.display().to_string(),
         "key": key,
         "value": value,
     });
-    let verdict = run_rig_oracle(&spec, "table_pairs");
-    serde_json::from_value(verdict["pairs"].clone())
-        .unwrap_or_else(|e| panic!("the rig oracle's table_pairs: {e}; got {verdict}"))
+    let verdict = run_rig_oracle(&spec, "table_texts");
+    serde_json::from_value(verdict["texts"].clone())
+        .unwrap_or_else(|e| panic!("the rig oracle's table_texts: {e}; got {verdict}"))
 }
 
 /// The column types the rig oracle's DuckDB reads the Iceberg table at `dir` with, and how many rows the table and its files do not share.

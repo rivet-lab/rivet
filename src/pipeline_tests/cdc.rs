@@ -66,7 +66,7 @@ fn a_denial_any_server_raised_is_coded_on_every_source_type() {
                 .typed(crate::engines::of(t).types());
             let readable = ReadableColumns {
                 columns: vec!["id".to_string()],
-                select: "SELECT id FROM d.t".to_string(),
+                select: crate::sql::Statement::in_test("SELECT id FROM d.t".to_string()),
                 unreadable: Vec::new(),
             };
             let moved = schema_resolver(
@@ -111,7 +111,11 @@ fn stream_verdict(
 ) -> crate::error::Result<()> {
     let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping(vec![m]))
         .typed(crate::engines::of(engine).types());
-    crate::source::cdc::stream_override_refusal(&mut src, "q", &declared_as(target))
+    crate::source::cdc::stream_override_refusal(
+        &mut src,
+        &crate::sql::Statement::in_test("q"),
+        &declared_as(target),
+    )
 }
 
 fn stream_text_refused(engine: SourceType, m: TypeMapping) -> Option<String> {

@@ -5441,6 +5441,12 @@ fn a_sharded_mongo_stream_with_chunks_moving_and_runs_killed_loads_into_clickhou
     let rig = mongo_cdc_into_clickhouse_on(mongo_shard_port(), &mdb, &db, &unique_name("chmshard"))
         .cdc("initial: snapshot")
         .cdc("rollover: 2");
+    let doctor = rig.cli(&["doctor"]);
+    let said = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        doctor.status.success() && said.contains("sharded cluster through mongos"),
+        "doctor must pass the cluster the stream reads: {said}"
+    );
     rig.run_ok();
 
     let mover = ChunkMover::start(mongo_shard_port(), &mdb, "t", vec![5, 25, 45]);
@@ -5871,15 +5877,16 @@ fn a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resum
     mixed_id_checkpoint_records_types(PK_DEFAULT);
 }
 
-/// The body of the cell above for a `load:` block spelling its `pk` as `pk_clause`.
+/// The body of the cell above for a `load:` block spelling its `pk` as `pk_clause`; the collection is empty at the first run, and again later, when it tells no type.
 fn mixed_id_checkpoint_records_types(pk_clause: &str) {
     require_mongo_cdc_into_clickhouse();
     let mdb = unique_name("chmcdc_idckpt");
     let m = MongoTest::connect(mongo_rs_port(), &mdb);
     m.create_empty_collection("t");
-    m.append_one("t", 1i32, "int-1");
     let db = Db::new("rivet_chtest");
     let rig = mongo_cdc_into_clickhouse_keyed(&mdb, &db, pk_clause).cdc("initial: snapshot");
+    rig.run_ok();
+    m.append_one("t", 1i32, "int-1");
     rig.run_ok();
     m.append_one("t", 2i32, "int-2");
     rig.run_ok();
@@ -5892,6 +5899,14 @@ fn mixed_id_checkpoint_records_types(pk_clause: &str) {
     rig.run_ok();
     load(&rig);
     assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+    (1..=3).for_each(|id| m.delete_one("t", id));
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(clickhouse_live_values(&db), m.string_values("t", "v"));
+    m.append_one("t", 4i32, "int-4");
+    rig.run_ok();
+    load(&rig);
+    assert_eq!(clickhouse_live_values(&db), ["int-4"]);
     edit_checkpoint(&rig, |v| {
         assert_eq!(v["idt"], serde_json::json!({ "t": [0] }), "{v}");
         v["idt"] = serde_json::json!({ "t": [0, 2] });

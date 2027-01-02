@@ -558,7 +558,7 @@ scenarios:
     cell: { test: on_a_server_that_keeps_case_a_database_spelled_in_another_case_is_another_database_and_leaves_the_stream_running_mysql }
 
   - id: cdc_mysql_a_partition_removed_from_a_captured_table_stops_the_stream
-    what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table are refused with RIVET_SOURCE_CDC_TRUNCATED."
+    what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table, and a tablespace imported into one, are refused with RIVET_SOURCE_CDC_TRUNCATED."
     varies: none
     cell: { test: a_partition_removed_from_a_captured_table_stops_the_stream_mysql }
 

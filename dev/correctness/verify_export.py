@@ -80,7 +80,7 @@ def main():
 
     glob = args.parquet if "*" in args.parquet else args.parquet.rstrip("/") + "/*.parquet"
     with duckdb.connect() as con:
-        ext = "postgres" if args.source_type == "postgres" else "mysql"
+        ext = args.source_type
         try:
             con.execute(f"INSTALL {ext}; LOAD {ext};")
             con.execute(f"ATTACH '{args.dsn}' AS src (TYPE {ext}, READ_ONLY);")
@@ -89,7 +89,7 @@ def main():
             sys.exit(2)
 
         src_q = args.query.replace("'", "''")
-        scan = f"postgres_query('src', '{src_q}')" if ext == "postgres" else f"mysql_query('src', '{src_q}')"
+        scan = f"{ext}_query('src', '{src_q}')"
 
         try:
             schema = con.execute(f"DESCRIBE SELECT * FROM {scan}").fetchall()

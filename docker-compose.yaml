@@ -3,7 +3,7 @@ x-stand:
   services:
     postgres:
       role: batch
-      seed: {files: [seeds/postgres.sql, seeds/generated/postgres.sql, seeds/wide_rows/postgres.sql], read_back: rows}
+      seed: {files: [seeds/postgres.sql, seeds/generated/postgres.sql, seeds/wide_rows/postgres.sql, seeds/perf/postgres.sql], read_back: rows}
       source: true
       primary: true
       engine: postgres
@@ -36,7 +36,7 @@ x-stand:
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     mysql:
       role: batch
-      seed: {files: [seeds/mysql.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql], read_back: rows}
+      seed: {files: [seeds/mysql.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql, seeds/perf/mysql.sql], read_back: rows}
       source: true
       primary: true
       engine: mysql
@@ -45,7 +45,7 @@ x-stand:
       live: {Mysql: 3306}
     mssql:
       role: batch
-      seed: {files: [seeds/mssql.sql, seeds/generated/mssql.sql, seeds/wide_rows/mssql.sql], read_back: rows}
+      seed: {files: [seeds/mssql.sql, seeds/generated/mssql.sql, seeds/wide_rows/mssql.sql, seeds/perf/mssql.sql], read_back: rows}
       source: true
       primary: true
       engine: mssql
@@ -54,7 +54,7 @@ x-stand:
       live: {Mssql: 1433}
     oracle:
       role: batch
-      seed: {files: [seeds/oracle.sql, seeds/generated/oracle.sql], read_back: rows}
+      seed: {files: [seeds/oracle.sql, seeds/generated/oracle.sql, seeds/perf/oracle.sql], read_back: rows}
       source: true
       primary: true
       engine: oracle
@@ -229,7 +229,7 @@ x-stand:
       live: {ClickHouseReplica: 8123}
     mongo:
       role: batch
-      seed: {files: [seeds/mongo.js, seeds/wide_rows/mongo.js], read_back: rows}
+      seed: {files: [seeds/mongo.js, seeds/wide_rows/mongo.js, seeds/perf/mongo.js], read_back: rows}
       source: true
       primary: true
       engine: mongo
@@ -362,6 +362,8 @@ x-images:
   mysql57: &img-mysql57 mysql:5.7.44@sha256:4bc6bc963e6d8443453676cae56536f4b8156d78bae03c0145cbe47c2aad73bb
   mysql-cdc: &img-mysql-cdc mysql:${MYSQL_CDC_TAG:-8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b}
   mssql2022: &img-mssql2022 mcr.microsoft.com/mssql/server:2022-CU25-ubuntu-22.04@sha256:e07b9699a2b749969f19d86563ceeea22bd3a69f7f1db85a8d1ac4bdaf0c6f56
+  mssql-cdc: &img-mssql-cdc mcr.microsoft.com/mssql/server:${MSSQL_CDC_TAG:-2022-CU25-ubuntu-22.04@sha256:e07b9699a2b749969f19d86563ceeea22bd3a69f7f1db85a8d1ac4bdaf0c6f56}
+  oracle: &img-oracle gvenzl/oracle-free:${ORACLE_TAG:-23-slim-faststart@sha256:f5ff19033860d662c821cb04eb10483fa94f14f78eae252d054291ea07028093}
   oracle-free: &img-oracle-free gvenzl/oracle-free:23-slim-faststart@sha256:f5ff19033860d662c821cb04eb10483fa94f14f78eae252d054291ea07028093
   minio: &img-minio cgr.dev/chainguard/minio@sha256:bd014394a80898e68c149f2311fdf8d5a2c2f3bb2c33b9327ae6d02b4b065ae1
   fake-gcs: &img-fake-gcs fsouza/fake-gcs-server:1.55.0@sha256:2845d1504bb4a5a4fe54b16dd70e398814eb139af49b01b07839e016120ff123
@@ -378,6 +380,7 @@ x-images:
   clickhouse: &img-clickhouse clickhouse/clickhouse-server:${RIVET_CLICKHOUSE_TAG:-24.8.14.39@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b}
   clickhouse-tz: &img-clickhouse-tz clickhouse/clickhouse-server:24.8.14.39@sha256:1ffa82edee000a42c09313bd9f1293d94c570aee74babc1b3ca9983a35fa597b
   mongo: &img-mongo mongo:${MONGO_VERSION:-7.0.37-jammy@sha256:b0c1f837c31921c93689559d5848fd14b7c421afb92d9b5a11e5a8769f98cad1}
+  mongo-rs: &img-mongo-rs mongo:${MONGO_RS_TAG:-7.0.37-jammy@sha256:b0c1f837c31921c93689559d5848fd14b7c421afb92d9b5a11e5a8769f98cad1}
 
 x-mssql-env: &mssql-env
   ACCEPT_EULA: "Y"
@@ -499,6 +502,7 @@ services:
       - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
       - ./seeds/generated/postgres.sql:/docker-entrypoint-initdb.d/01-typed_seed.sql:ro
       - ./seeds/wide_rows/postgres.sql:/docker-entrypoint-initdb.d/02-wide_rows.sql:ro
+      - ./seeds/perf/postgres.sql:/docker-entrypoint-initdb.d/03-perf.sql:ro
     healthcheck: *postgres-seeded-health
 
   # ---- Rivet state backend (RIVET_STATE_URL) -----------------------------------
@@ -607,6 +611,7 @@ services:
       - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
       - ./seeds/generated/mysql.sql:/docker-entrypoint-initdb.d/01-typed_seed.sql:ro
       - ./seeds/wide_rows/mysql.sql:/docker-entrypoint-initdb.d/02-wide_rows.sql:ro
+      - ./seeds/perf/mysql.sql:/docker-entrypoint-initdb.d/03-perf.sql:ro
     healthcheck: *mysql-seeded-health
 
   # ---- SQL Server -----------------------------------------------------------
@@ -624,11 +629,12 @@ services:
       - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
       - ./seeds/generated/mssql.sql:/docker-entrypoint-initdb.d/03-typed_seed.sql:ro
       - ./seeds/wide_rows/mssql.sql:/docker-entrypoint-initdb.d/04-wide_rows.sql:ro
+      - ./seeds/perf/mssql.sql:/docker-entrypoint-initdb.d/05-perf.sql:ro
       - ./dev/mssql/seed_entrypoint.py:/rivet-seed-entrypoint.py:ro
 
   oracle:
     restart: unless-stopped
-    image: *img-oracle-free
+    image: *img-oracle
     environment:
       ORACLE_PASSWORD: rivet
       APP_USER: ${RIVET_ORACLE_USER:-rivet}
@@ -641,6 +647,7 @@ services:
       - ./dev/oracle/seed-load.sql:/container-entrypoint-initdb.d/10-seed-load.sql:ro
       - ./seeds/oracle.sql:/container-entrypoint-initdb.d/seeds/00-seed.seed:ro
       - ./seeds/generated/oracle.sql:/container-entrypoint-initdb.d/seeds/01-typed_seed.seed:ro
+      - ./seeds/perf/oracle.sql:/container-entrypoint-initdb.d/seeds/02-perf.seed:ro
     healthcheck: *oracle-seeded-health
 
   # A second Oracle Free whose LATIN1PDB has the WE8ISO8859P1 character set, for the
@@ -783,7 +790,7 @@ services:
 
   mssql-cdc:
     restart: unless-stopped
-    image: *img-mssql2022
+    image: *img-mssql-cdc
     profiles: ["cdc"]
     <<: [*mssql-limits, *mssql-initdb]
     healthcheck: *mssql-seeded-health
@@ -1250,7 +1257,7 @@ services:
       # Versions come from the repo's uv.lock (one pin for the Python gate and this
       # container), exported at start; `pyarrow` is the third independent Parquet reader.
       - "pip install --quiet --disable-pip-version-check uv && \
-         uv export --directory /pin --frozen --no-hashes --no-emit-project --no-group snowflake > /tmp/req.txt && \
+         uv export --directory /pin --frozen --no-hashes --no-emit-project --no-group snowflake --no-group iceberg > /tmp/req.txt && \
          pip install --quiet --disable-pip-version-check -r /tmp/req.txt && \
          python -c 'import duckdb, pytz, pyarrow; print(\"duckdb\", duckdb.__version__, \"pyarrow\", pyarrow.__version__)' && \
          exec tail -f /dev/null"
@@ -1372,11 +1379,12 @@ services:
     volumes:
       - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
       - ./seeds/wide_rows/mongo.js:/docker-entrypoint-initdb.d/02-wide_rows.js:ro
+      - ./seeds/perf/mongo.js:/docker-entrypoint-initdb.d/03-perf.js:ro
     healthcheck: *mongo-seeded-health
 
   mongo-rs:
     restart: unless-stopped
-    image: *img-mongo
+    image: *img-mongo-rs
     command: ["--replSet", "rs0", "--bind_ip_all"]
     ports:
       - "127.0.0.1:${MONGO_RS_HOST_PORT:-27018}:27017"
