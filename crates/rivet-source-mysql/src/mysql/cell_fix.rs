@@ -926,6 +926,7 @@ mod tests {
                 delivery: crate::types::Delivery::Native,
                 refusal: None,
                 once_probed_as: None,
+                number: None,
             };
             typed_fix(&ev, &m, &dt).is_some()
         };

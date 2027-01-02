@@ -32,6 +32,8 @@ import yaml
 
 from dev.pytools import registry
 from dev.pytools.engine_keys import source_keys
+from dev.pytools.engines import Engine
+from dev.pytools.per_engine import PerEngine
 
 from . import cdc, core, engines
 from . import type_edges as te
@@ -43,9 +45,7 @@ LEDGER = ROOT / "docs" / "type-capability-matrix.yaml"
 SCENARIO = "no_silent_null"
 TABLE = "pm_no_silent_null_t"
 ONE_PER_TABLE = ("LONG", "LONG RAW")
-STAND = {**{e: registry.database_url(e) for e in engines.SOURCES}, "oracle": registry.url_of(registry.stand_entries()["oracle"])}
 TS_NATIVE = registry.spelled("plain_stamp")
-TS_LITERAL = {"oracle": "TIMESTAMP '2026-11-01 00:00:00'"}
 RUN_TIMEOUT = 120
 MODE_SHAPES = {"full": {}, "incremental": {"cursor_column": "id"}, "chunked": {"chunk_column": "id", "chunk_size": 6},
                "time_window": {"time_column": "nsn_ts", "days_window": 3650}}
@@ -172,12 +172,12 @@ ALTER_TABLE = re.compile(r"\bALTER\s+TABLE\b", re.I)
 
 def is_zero_date_null(engine: str, lit: str, verdict: str) -> bool:
     """Whether a NULLED value is a MySQL zero or partial date, which rivet writes as NULL by design under a counted WARN."""
-    return verdict == NULLED and engine == "mysql" and bool(ZERO_DATE_LIT.fullmatch(lit.strip()))
+    return verdict == NULLED and Grid.of(engine).zero_dates and bool(ZERO_DATE_LIT.fullmatch(lit.strip()))
 
 
 def server_text_graded(engine: str, delivery: str) -> bool:
     """Whether a column of this engine and delivery is graded against the source's own text of its value, not the seed literal."""
-    return engine == "postgres" and delivery == "server_text"
+    return Grid.of(engine).text_graded and delivery == "server_text"
 
 
 def cell_text_graded(engine: str, col: Col, target: str) -> bool:
@@ -243,7 +243,7 @@ def columns(engine: str) -> list[Col]:
 def row_inserts(engine: str, cols: list[Col], table: str = TABLE, offset: int = 0) -> tuple[list[str], int]:
     """INSERTs of one row per value index, then an all-NULL row, with ids shifted by `offset`."""
     rows = max(len(c.lits) for c in cols)
-    ts = TS_LITERAL.get(engine, "'2026-11-01 00:00:00'")
+    ts = Grid.of(engine).timestamp
     names = "id, " + ", ".join(c.name for c in cols) + ", nsn_ts"
     ins = []
     for i in range(rows):
@@ -255,8 +255,7 @@ def row_inserts(engine: str, cols: list[Col], table: str = TABLE, offset: int = 
 
 def seed_sql(engine: str, cols: list[Col], table: str = TABLE) -> tuple[list[str], int]:
     """Statements that (re)create the seed table: one row per value index, then an all-NULL row."""
-    idt = "NUMBER(9)" if engine == "oracle" else "INT"
-    ddl = f"CREATE TABLE {table} (id {idt} NOT NULL PRIMARY KEY, " + ", ".join(f"{c.name} {c.native}" for c in cols) + f", nsn_ts {TS_NATIVE[engine]})"
+    ddl = f"CREATE TABLE {table} (id {Grid.of(engine).id_type} NOT NULL PRIMARY KEY, " + ", ".join(f"{c.name} {c.native}" for c in cols) + f", nsn_ts {TS_NATIVE[engine]})"
     ins, n = row_inserts(engine, cols, table)
     return [f"DROP TABLE IF EXISTS {table}", ddl, *ins], n
 
@@ -267,9 +266,8 @@ def mysql_text(statement: str) -> str:
 
 
 def sql(engine: str, url: str, statement: str) -> core.Proc:
-    """One source statement of this matrix, MySQL under the session mode mysql_text picks, Oracle in the fixed session zone."""
-    text = mysql_text(statement) if engine == "mysql" else ORACLE_ZONE + statement if engine == "oracle" else statement
-    return engines.sql(engine, url, text)
+    """One source statement of this matrix, in the session the engine's rows need."""
+    return engines.sql(engine, url, Grid.of(engine).in_session(statement))
 
 
 def seed(engine: str, url: str) -> tuple[list[Col], dict[str, int]]:
@@ -308,6 +306,137 @@ _HEX_PAIRS = re.compile(r"(?:[0-9A-Fa-f]{2})*")
 
 SRID_BYTES = 4
 _SPATIAL_LIT = re.compile(r"ST_GeomFromText\('(?:[^']|'')*'\)", re.I)
+
+
+class Grid(PerEngine):
+    """How one engine's values are seeded, read back as Python values and compared.
+
+    `text_graded` says that a `server_text` column is graded against the server's own text and `zero_dates` that a
+    zero or partial date lands as NULL under a WARN. `slack` is what a temporal type rounds by, `string` the
+    engine's string literal and `home` the schema prefix of the seed table.
+    """
+
+    text_graded = False
+    zero_dates = False
+    timestamp = "'2026-11-01 00:00:00'"
+    id_type = "INT"
+    home = ""
+    slack: dict[str, timedelta] = {}
+    string = _STR
+
+    @property
+    def stand(self) -> str:
+        """The stand database the grid seeds."""
+        return registry.database_url(self.engine)
+
+    def in_session(self, statement: str) -> str:
+        """`statement` led by the session settings it needs."""
+        return statement
+
+    def own_literal(self, text: str, written: str) -> object:
+        """The value of a literal only this engine spells, `text` reduced from what was `written`; `...` for any other."""
+        return ...
+
+    def unescaped(self, body: str) -> str:
+        """The body of a string literal with its escapes resolved."""
+        return body
+
+    def session_zone(self, native: str) -> str | None:
+        """The zone a zoneless literal of the type is read in, where the session gives it one."""
+        return None
+
+    def bit_bytes(self, native: str, exp: object) -> bytes | None:
+        """The bytes a bit column of the type holds for the integer `exp`; None for any other type."""
+        return None
+
+    def as_array(self, lit: str, native: str) -> tuple[str, str] | None:
+        """The array literal and array type a value of the type stands for; None for any other type."""
+        return None
+
+
+class PostgresGrid(Grid):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    text_graded = True
+
+    def own_literal(self, text: str, written: str) -> object:
+        """A bit string as its digits, a hex bytea, and the string under a cast."""
+        if m := _PG_BITS.fullmatch(text):
+            return m.group(1)
+        if m := _PG_HEX.fullmatch(text):
+            return bytes.fromhex(m.group(1))
+        return parse_lit(self.engine, m.group(1)) if (m := _CAST.fullmatch(text)) else ...
+
+    def as_array(self, lit: str, native: str) -> tuple[str, str] | None:
+        """An array, or a vector as one."""
+        return pg_vector_array(lit, native) or ((lit, native) if native.endswith("[]") else None)
+
+
+class MySqlGrid(Grid):
+    """MySQL."""
+
+    engine = "mysql"
+    zero_dates = True
+    string = _STR_MYSQL
+
+    def in_session(self, statement: str) -> str:
+        """An empty sql_mode where the strict one refuses."""
+        return mysql_text(statement)
+
+    def own_literal(self, text: str, written: str) -> object:
+        """A geometry as the server's own bytes."""
+        return server_geometry(text) if _SPATIAL_LIT.fullmatch(text) else ...
+
+    def unescaped(self, body: str) -> str:
+        """Backslash escapes."""
+        return re.sub(r"\\(.)", lambda e: _MYSQL_ESC.get(e.group(1), e.group(1)), body, flags=re.S)
+
+    def bit_bytes(self, native: str, exp: object) -> bytes | None:
+        """BIT(M), big-endian."""
+        return _bit_bytes(native, exp)
+
+
+class SqlServerGrid(Grid):
+    """SQL Server."""
+
+    engine = "mssql"
+    home = "dbo."
+    slack = {"DATETIME": timedelta(milliseconds=4), "SMALLDATETIME": timedelta(seconds=30)}
+
+
+class OracleGrid(Grid):
+    """Oracle, in a fixed session zone."""
+
+    engine = "oracle"
+    timestamp = "TIMESTAMP '2026-11-01 00:00:00'"
+    id_type = "NUMBER(9)"
+
+    @property
+    def stand(self) -> str:
+        """The batch user's database."""
+        return registry.url_of(registry.stand_entries()[self.engine])
+
+    def in_session(self, statement: str) -> str:
+        """The zone the grader reads in."""
+        return ORACLE_ZONE + statement
+
+    def own_literal(self, text: str, written: str) -> object:
+        """Empty strings and empty bytes are NULL."""
+        return None if text == "''" or written.strip().upper() == "HEXTORAW('')" else ...
+
+    def session_zone(self, native: str) -> str | None:
+        """The session's zone for both kinds of zoned timestamp."""
+        return ORACLE_SESSION_ZONE if "TIME ZONE" in native.upper() else None
+
+
+class MongoGrid(Grid):
+    """MongoDB."""
+
+    engine = "mongo"
+
+
+STAND = {e: grid.stand for e, grid in Grid.every().items()}
 SPATIAL_STANDS = (STAND["mysql"], "mysql://rivet:rivet@127.0.0.1:3307/rivet")
 
 
@@ -374,36 +503,24 @@ def excused_by_fidelity(engine: str, wrong: list[tuple[str, object]], fidelity: 
 def parse_lit(engine: str, lit: str):
     """The Python value of a simple SQL literal: None for NULL, Decimal, bool, str, the server's bytes for a spatial literal; `...` when it cannot be read."""
     s = te.reduce(engine, lit).strip()
-    if engine == "mysql" and _SPATIAL_LIT.fullmatch(s):
-        return server_geometry(s)
+    if (own := Grid.of(engine).own_literal(s, lit)) is not ...:
+        return own
     if (n := te.numeric_of(s)) is not None:
         return n
-    if s.upper() == "NULL" or (engine == "oracle" and s == "''"):
+    if s.upper() == "NULL":
         return None
     if _NUM.fullmatch(s):
         return Decimal(s)
     if s.upper() in ("TRUE", "FALSE"):
         return s.upper() == "TRUE"
-    if engine == "postgres" and (m := _PG_BITS.fullmatch(s)):
-        return m.group(1)
     if m := _BITS.fullmatch(s):
         return Decimal(int(m.group(1), 2))
     if m := _HEX.fullmatch(s):
-        hexed = m.group(1) or m.group(2) or m.group(3) or ""
-        return None if engine == "oracle" and lit.strip().upper() == "HEXTORAW('')" else bytes.fromhex(hexed)
-    if engine == "postgres" and (m := _PG_HEX.fullmatch(s)):
-        return bytes.fromhex(m.group(1))
+        return bytes.fromhex(m.group(1) or m.group(2) or m.group(3) or "")
     if m := _TS_FUNC.fullmatch(s):
         return m.group(1) if m.group(1) is not None else m.group(2)
-    if engine == "postgres" and (m := _CAST.fullmatch(s)):
-        return parse_lit(engine, m.group(1))
-    m = (_STR_MYSQL if engine == "mysql" else _STR).fullmatch(s)
-    if not m:
-        return ...
-    body = m.group(1).replace("''", "'")
-    if engine == "mysql":
-        return re.sub(r"\\(.)", lambda e: _MYSQL_ESC.get(e.group(1), e.group(1)), body, flags=re.S)
-    return body
+    m = Grid.of(engine).string.fullmatch(s)
+    return Grid.of(engine).unescaped(m.group(1).replace("''", "'")) if m else ...
 
 
 def _bit_bytes(native: str, exp) -> bytes | None:
@@ -462,7 +579,6 @@ def _target_family(target: str) -> str:
 _ZONE = re.compile(r"\s+([A-Za-z]+/[A-Za-z_]+)$")
 _ZONED = re.compile(r"\d:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:[+-]\d{2}:?\d{2}|UTC|Z|[A-Za-z]+/[A-Za-z_]+)$")
 _OFFSET = re.compile(r"\s*(?:(UTC|Z)|([+-]\d{2})(?::?(\d{2}))?)$")
-TEMPORAL_SLACK = {("mssql", "DATETIME"): timedelta(milliseconds=4), ("mssql", "SMALLDATETIME"): timedelta(seconds=30)}
 
 
 def instant(v):
@@ -505,9 +621,9 @@ def _same_instant(engine: str, native: str, exp: str, got) -> str:
     if isinstance(got, str) and exp.startswith("0000-") and got.startswith("0001-") and got.endswith(" (BC)"):
         return "OK" if got[4:10] == exp[4:10] else WRONG
     e, g = instant(exp), instant(got)
-    if engine == "oracle" and "TIME ZONE" in native.upper() and isinstance(e, datetime) and not _ZONED.search(exp):
+    if (zone := Grid.of(engine).session_zone(native)) and isinstance(e, datetime) and not _ZONED.search(exp):
         try:
-            e = e.replace(tzinfo=ZoneInfo(ORACLE_SESSION_ZONE)).astimezone(timezone.utc).replace(tzinfo=None)
+            e = e.replace(tzinfo=ZoneInfo(zone)).astimezone(timezone.utc).replace(tzinfo=None)
         except OverflowError:
             return "PRESENCE"
     if isinstance(e, timedelta) and isinstance(got, (int, float, Decimal)) and not isinstance(got, bool):
@@ -520,7 +636,7 @@ def _same_instant(engine: str, native: str, exp: str, got) -> str:
         g = datetime.combine(g, dtime())
     if type(e) is not type(g):
         return "PRESENCE"
-    slack = TEMPORAL_SLACK.get((engine, native.upper()))
+    slack = Grid.of(engine).slack.get(native.upper())
     if slack is None:
         return "OK" if abs(e - g) < timedelta(microseconds=1) and _sub_us(exp) == _sub_us(got) else WRONG
     return "OK" if abs(e - g) < slack else WRONG
@@ -760,12 +876,10 @@ def compare(engine: str, src_lit: str, src_family: str, target: str, got, csv: b
         return WRONG
     if isinstance(exp, Spatial) and target in ("none", "binary", "text", "json"):
         return spatial_verdict(exp, target, got, csv)
-    if target == "binary" and engine == "mysql" and (bits := _bit_bytes(native, exp)) is not None:
+    if target == "binary" and (bits := Grid.of(engine).bit_bytes(native, exp)) is not None:
         return _same_bit_bytes(bits, got, csv)
-    if engine == "postgres" and (vector := pg_vector_array(src_lit, native)) is not None:
-        src_lit, native = vector
-    if engine == "postgres" and native.endswith("[]"):
-        return same_array(engine, src_lit, native, target, got, csv)
+    if (array := Grid.of(engine).as_array(src_lit, native)) is not None:
+        return same_array(engine, *array, target, got, csv)
     if target == "binary" and csv and isinstance(got, str) and not isinstance(exp, bytes):
         got = _unhex_text(got)
         if got is None:
@@ -792,15 +906,13 @@ def compare(engine: str, src_lit: str, src_family: str, target: str, got, csv: b
 
 def config(engine: str, url_env: str, mode: str, fmt: str, col: str, target: str, out: str, cols: tuple[str, ...] | None = None, table: str = TABLE) -> str:
     """A rivet config for one cell: the seed table, one value column, one override, one mode and one format."""
-    fold = str.upper if engine == "oracle" else str
+    fold, documents = Engine.of(engine).stored, Engine.of(engine).documents
     col = fold(col)
-    query = f"SELECT id, {col} FROM {'dbo.' if engine == 'mssql' else ''}{table}"
-    if mode == "time_window":
-        query = f"SELECT id, {col}, nsn_ts FROM {'dbo.' if engine == 'mssql' else ''}{table}"
+    query = f"SELECT id, {col}{', nsn_ts' if mode == 'time_window' else ''} FROM {Grid.of(engine).home}{table}"
     exp = {"name": "nsn", "query": query, "mode": mode, "format": fmt, "destination": {"type": "local", "path": out}}
-    if engine == "mongo":
+    if documents:
         exp = {"name": "nsn", "table": table, "mode": "full", "format": fmt, "destination": {"type": "local", "path": out}}
-    exp |= {k: fold(v) if isinstance(v, str) else v for k, v in MODE_SHAPES[mode].items()} if engine != "mongo" else {}
+    exp |= {k: fold(v) if isinstance(v, str) else v for k, v in MODE_SHAPES[mode].items()} if not documents else {}
     if target != "none":
         exp["columns"] = {col: target}
     return yaml.safe_dump({"source": {"type": engine, "url_env": url_env}, "exports": [exp]}, sort_keys=False)
@@ -1137,7 +1249,7 @@ def grid(engine: str, cols: list[Col], tier: str) -> list[tuple[Col, str, str, t
     """(column, target, mode, formats) units: the full cross in the full tier; in smoke every pair once plus the whole cross for one column per family."""
     ax = axes()
     fmts, modes = tuple(ax["formats"]), [m for m in ax["modes"] if m in MODE_SHAPES]
-    modes = ["full"] if engine == "mongo" else modes
+    modes = ["full"] if Engine.of(engine).documents else modes
     units: list[tuple[Col, str, str, tuple[str, ...]]] = []
     seen: set[str] = set()
     for c in cols:
@@ -1251,7 +1363,7 @@ def run_engine(engine: str, tier: str, work: Path, progress=lambda s: None) -> t
 
 def cleanup(engine: str, url: str) -> None:
     """Drop the matrix's seed table or collection from the stand."""
-    if engine == "mongo":
+    if Engine.of(engine).documents:
         cdc._mongosh(url, f"db.{TABLE}.drop()")
     else:
         for table in (TABLE, *(f"{TABLE}_{k}" for k in range(1, len(ONE_PER_TABLE)))):
@@ -1263,7 +1375,7 @@ def _run_engine(engine: str, tier: str, work: Path, url: str, progress) -> tuple
     untrusted = reader_trusted(READER)
     if untrusted:
         return [Result(f"{engine}/*", REFUSED, NOT_GRADED, untrusted)], []
-    if engine == "mongo":
+    if Engine.of(engine).documents:
         work.mkdir(parents=True, exist_ok=True)
         return run_mongo(work, url, tier), []
     cols, rows = seed(engine, url)
@@ -1606,7 +1718,7 @@ def self_test() -> None:
     assert compare("mysql", "1e2000000", "decimal", "none", "2e2000000") == WRONG and compare("mysql", "1e2000000", "decimal", "none", "1e2000000") == "OK"
     assert compare("mysql", "1.5", "float", "float8", "NaN") == WRONG and compare("mysql", "1.5", "float", "float8", "Infinity") == WRONG
     assert tolerance("int", "float4", Decimal(2 ** 24)) == Decimal(2) and tolerance("int", "int8", Decimal(5)) == 0
-    syn = {"native_type": "INT", "delivery": "Int32", "cdc": "exact", "sample": ["1"], "edges": ["2", {"v": "3", "x": "refuse:RIVET_X@extract"}, {"v": "4", "bigquery": "BOOL_COLLAPSE!form:true"}]}
+    syn = {"native_type": "INT", "delivery": "Int32", "cdc": "exact", "sample": ["1"], "edges": ["2", {"v": "3", "x": "refuse:RIVET_X@extract"}, {"v": "4", te.TARGETS[0]: "BOOL_COLLAPSE!form:true"}]}
     grp = row_cols("mysql", 0, syn)
     assert grp.lits == ("1", "2", "4") and grp.edges[2].defect == "BOOL_COLLAPSE", grp
     grp = row_cols("mysql", 1, {**syn, "refuses": "refuse:RIVET_Y@extract"})

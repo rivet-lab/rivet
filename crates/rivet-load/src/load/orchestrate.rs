@@ -345,13 +345,14 @@ fn buffered_rows_are_gone(
         && loader.object_kind(&format!("{}__changes", plan.table))? == load::ObjectKind::Absent)
 }
 
-/// The columns of a base-and-buffer base: the plan's, and the delete flag when the base carries it.
+/// The columns of the table a whole pass builds: `specs`, and the delete flag when it is a base that carries one.
 fn base_specs(
-    plan: &load::plan::LoadPlan,
+    specs: &[crate::types::target::TargetColumnSpec],
+    (base, plan): (bool, &load::plan::LoadPlan),
     loader: &dyn load::TargetLoader,
 ) -> Vec<crate::types::target::TargetColumnSpec> {
-    let mut specs = plan.specs.clone();
-    if load::plan::base_carries_delete_flag(true, plan.deleted_flag) {
+    let mut specs = specs.to_vec();
+    if load::plan::base_carries_delete_flag(base, plan.deleted_flag) {
         specs.push(load::cdc::flag_spec(loader.warehouse()));
     }
     specs
@@ -370,7 +371,7 @@ pub fn build_missing_base(
     load::run_load(
         loader,
         &plan.table,
-        &base_specs(plan, loader),
+        &base_specs(&plan.specs, (true, plan), loader),
         &[],
         Some(0),
         load::Ownership::Own,
@@ -408,7 +409,7 @@ fn append_of<'a>(
     load::Append {
         loader,
         table: &plan.table,
-        specs: &plan.specs,
+        specs: &inputs.specs,
         uris,
         pk,
         expected_delta: Some(expected_delta),
@@ -425,17 +426,14 @@ fn append_of_inputs<'a>(
     inputs: &'a LoadInputs,
     pk: &'a [String],
 ) -> load::Append<'a> {
-    load::Append {
-        specs: &inputs.specs,
-        ..append_of(
-            loader,
-            plan,
-            &inputs.uris,
-            pk,
-            inputs.integrity.file_rows,
-            inputs,
-        )
-    }
+    append_of(
+        loader,
+        plan,
+        &inputs.uris,
+        pk,
+        inputs.integrity.file_rows,
+        inputs,
+    )
 }
 
 /// The plan's columns with the values `runs` say their earlier rows hold, or the refusal of a warehouse that cannot show them.
@@ -461,6 +459,19 @@ pub fn filled_specs(
         }
     }
     if unshown.is_empty() {
+        return Ok(specs);
+    }
+    if plan.mode == load::plan::LoadMode::Incremental {
+        let columns: Vec<String> = unshown.into_iter().collect();
+        log::warn!(
+            target: "rivet::load::orchestrate",
+            "`{}`: new column(s) `{}` hold a value in every older row of the source, and a load \
+             into {} cannot show it in the rows it already loaded, so they stay NULL there. \
+             `rivet state reset` and a run read the whole table again",
+            plan.table,
+            columns.join("`, `"),
+            plan.load.target.name()
+        );
         return Ok(specs);
     }
     Err(load::refused(
@@ -1497,7 +1508,7 @@ fn land_baseline(
     let manifests: Vec<_> = baseline.iter().map(|(_, m)| m.clone()).collect();
     let integrity = load::before_write(load::reconcile::reconcile(&manifests, allow_source_drift))?;
     load::refuse_stale_buffer(loader, &plan.table, true)?;
-    let specs = base_specs(plan, loader);
+    let specs = base_specs(&inputs.specs, (true, plan), loader);
     let groups = inputs.renames.groups(&specs, &uris)?;
     let one = load::before_write(renamed::only_group(&plan.table, groups))?;
     let r = load::run_load(
@@ -2323,7 +2334,10 @@ fn load_one_incremental(
         loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
-        view_order: None,
+        view_order: Some(load::cdc::CompactOrder::Cursor(load::cdc::CursorKey::of(
+            &cursor,
+            &plan.specs,
+        ))),
     };
     let target = target_of(&*job.loader, state, &plan.table)?;
     let fqtn = &target.table;
@@ -2377,14 +2391,13 @@ fn land_first_pass(
     );
     let base_and_buffer = plan.layout.log_is_disposable();
     load::refuse_stale_buffer(loader, &plan.table, base_and_buffer)?;
-    let mut base_specs = plan.specs.clone();
-    if load::plan::base_carries_delete_flag(base_and_buffer, plan.deleted_flag) {
-        base_specs.push(load::cdc::flag_spec(loader.warehouse()));
-    }
+    let specs = base_specs(&inputs.specs, (base_and_buffer, plan), loader);
+    let groups = inputs.renames.groups(&specs, &uris)?;
+    let one = load::before_write(renamed::only_group(&plan.table, groups))?;
     let r = load::run_load(
         loader,
         &plan.table,
-        &base_specs,
+        one.as_ref().map_or(&specs, |g| &g.specs),
         &uris,
         Some(integrity.file_rows),
         inputs.ownership.clone(),

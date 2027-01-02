@@ -50,6 +50,9 @@ pub struct TypeMapping {
     /// The type a probe of an earlier rivet named for this column where it could not know better, kept so that its baseline is not read as a change.
     #[serde(skip)]
     pub once_probed_as: Option<DataType>,
+    /// The number the source's catalog gives the column for as long as it lives.
+    #[serde(skip)]
+    pub number: Option<i64>,
 }
 
 impl TypeMapping {
@@ -74,6 +77,7 @@ impl TypeMapping {
             delivery: Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: source.number,
         };
         if interval {
             seeded!(
@@ -84,6 +88,12 @@ impl TypeMapping {
         } else {
             mapping
         }
+    }
+
+    /// This mapping under the `number` the source's catalog gives its column.
+    pub fn numbered(mut self, number: Option<i64>) -> Self {
+        self.number = number;
+        self
     }
 
     /// Refuse this column unless the operator declares it under `columns:`; `remedy` names the declarations.
@@ -307,6 +317,16 @@ mod tests {
     };
     use crate::types::{Delivery, RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity};
     use arrow::datatypes::{DataType, TimeUnit as ArrowTimeUnit};
+
+    #[test]
+    fn a_mapping_keeps_the_number_it_is_given() {
+        let id = SourceColumn::simple("id", "int8", true);
+        let mapped = TypeMapping::from_source(&id, RivetType::Int64).numbered(Some(3));
+        assert_eq!(
+            (mapped.number, mapped.column_name.as_str()),
+            (Some(3), "id")
+        );
+    }
 
     #[test]
     fn list_fidelity_propagates_unsupported_element() {

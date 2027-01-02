@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from typing import ClassVar
 
 from . import engines
+from ..pytools.per_engine import SomeEngines
 from .core import Ledger, SkipCause
 
 SCEN = "sentinels"
@@ -44,9 +46,7 @@ def _risky(engine: str, name: str, coltype: str, literal: str, prelude: str = ""
                  written_null=written_null)
 
 
-#: engine -> its probe tables; each engine enters its own below.
-TABLES: dict[str, list] = {}
-TABLES["postgres"] = [
+POSTGRES_TABLES = [
     Table(
         "rivet_sent_ok",
         "CREATE TABLE rivet_sent_ok (id INT PRIMARY KEY, ts TIMESTAMP, tstz TIMESTAMPTZ, d DATE, "
@@ -83,7 +83,7 @@ TABLES["postgres"] = [
 
 MYSQL_UTF8 = "SET NAMES utf8mb4;"
 MYSQL_ZERO = MYSQL_UTF8 + "SET SESSION sql_mode = '';"
-TABLES["mysql"] = [
+MYSQL_TABLES = [
     Table(
         "rivet_sent_ok",
         "CREATE TABLE rivet_sent_ok (id INT PRIMARY KEY, dt DATETIME(6), ts TIMESTAMP(6) NULL, "
@@ -113,7 +113,7 @@ TABLES["mysql"] = [
     _risky("mysql", "rivet_sent_year_zero", "YEAR", "0000", MYSQL_ZERO),
 ]
 
-TABLES["mssql"] = [
+MSSQL_TABLES = [
     Table(
         "rivet_sent_ok",
         "CREATE TABLE rivet_sent_ok (id INT PRIMARY KEY, dt DATETIME, dt2 DATETIME2(6), "
@@ -140,7 +140,7 @@ TABLES["mssql"] = [
     _risky("mssql", "rivet_sent_variant", "SQL_VARIANT", "CAST(1 AS INT)"),
 ]
 
-TABLES["oracle"] = [
+ORACLE_TABLES = [
     Table(
         "rivet_sent_ok",
         "CREATE TABLE rivet_sent_ok (id NUMBER(10) PRIMARY KEY, d DATE, ts TIMESTAMP(6), "
@@ -200,23 +200,58 @@ def _oracle_exec(url: str, statements: list[str]) -> str:
     return ""
 
 
-def create(engine: str, url: str, t: Table) -> str:
-    """Create and fill one sentinel table; '' on success, else the error text."""
-    if engine == "oracle":
+class Probes(SomeEngines):
+    """One engine's sentinel tables, and how one is made and removed."""
+
+    tables: ClassVar[list[Table]]
+
+    def create(self, url: str, t: Table) -> str:
+        """Create and fill one sentinel table; '' on success, else the error text."""
+        drop = f"DROP TABLE IF EXISTS {t.name};"
+        inserts = "".join(f"INSERT INTO {t.name} VALUES {r};" for r in t.rows)
+        p = engines.sql(self.engine, url, f"{t.prelude}{drop}{t.ddl};{inserts}")
+        return "" if p.ok else (p.stderr or p.stdout).strip()[:300]
+
+    def drop(self, url: str, t: Table) -> None:
+        """Remove one sentinel table (best effort)."""
+        engines.sql(self.engine, url, f"DROP TABLE IF EXISTS {t.name};")
+
+
+class PostgresProbes(Probes):
+    """psql."""
+
+    engine = "postgres"
+    tables = POSTGRES_TABLES
+
+
+class MysqlProbes(Probes):
+    """The mysql client."""
+
+    engine = "mysql"
+    tables = MYSQL_TABLES
+
+
+class MssqlProbes(Probes):
+    """sqlcmd."""
+
+    engine = "mssql"
+    tables = MSSQL_TABLES
+
+
+class OracleProbes(Probes):
+    """python-oracledb, one statement at a time."""
+
+    engine = "oracle"
+    tables = ORACLE_TABLES
+
+    def create(self, url: str, t: Table) -> str:
+        """An error of the DROP is not one."""
         return _oracle_exec(url, [f"DROP TABLE {t.name} PURGE", t.ddl,
                                   *(f"INSERT INTO {t.name} VALUES {r}" for r in t.rows)])
-    drop = f"DROP TABLE IF EXISTS {t.name};"
-    inserts = "".join(f"INSERT INTO {t.name} VALUES {r};" for r in t.rows)
-    p = engines.sql(engine, url, f"{t.prelude}{drop}{t.ddl};{inserts}")
-    return "" if p.ok else (p.stderr or p.stdout).strip()[:300]
 
-
-def drop(engine: str, url: str, t: Table) -> None:
-    """Remove one sentinel table (best effort)."""
-    if engine == "oracle":
+    def drop(self, url: str, t: Table) -> None:
+        """Past the recycle bin."""
         _oracle_exec(url, [f"DROP TABLE {t.name} PURGE"])
-    else:
-        engines.sql(engine, url, f"DROP TABLE IF EXISTS {t.name};")
 
 
 def bc_dates_differ(url: str, table: str, parquet: str) -> list[str]:
@@ -275,13 +310,13 @@ def sc_sentinels(led: Ledger, engine: str, tag: str, url: str) -> None:
     from .scenarios import Scope, _declared_read, _export_local, _failed, _passed, _skipped
     from .value_diff import compare_rows_to_parquet
 
-    tables = TABLES.get(engine)
-    if tables is None:
+    probes = Probes.every().get(engine)
+    if probes is None:
         _skipped(led, engine, tag, SCEN, "-", f"sentinels: no sentinel set for {engine}", "no set", cause=SkipCause.DESIGN)
         return
     scope = Scope(engine, tag)
-    for t in tables:
-        err = create(engine, url, t)
+    for t in probes.tables:
+        err = probes.create(url, t)
         if err:
             _failed(led, engine, tag, SCEN, t.name, f"sentinels[{t.name}]: could not seed: {err}", "seed")
             continue
@@ -313,7 +348,7 @@ def sc_sentinels(led: Ledger, engine: str, tag: str, url: str) -> None:
                 _passed(led, engine, tag, SCEN, store, f"sentinels[{store}]: {msg}")
             else:
                 _failed(led, engine, tag, SCEN, store, f"sentinels[{store}]: {msg}", msg[:200])
-        drop(engine, url, t)
+        probes.drop(url, t)
 
 
 def _self_test() -> None:

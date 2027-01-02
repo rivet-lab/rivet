@@ -520,6 +520,13 @@ impl ExportConfig {
             .map_or(&self.name, |w| &w.parent)
     }
 
+    /// The name the config file gives the export this one was made from: a partition's or a key window's parent, else its own.
+    pub fn configured_as(&self) -> &str {
+        let window = self.split.as_ref().map(|s| s.parent.as_str());
+        let bucket = self.partition_window.as_ref().map(|p| p.parent.as_str());
+        window.or(bucket).unwrap_or(&self.name)
+    }
+
     /// The export FAMILY this export's runs belong to.
     pub fn family(&self) -> String {
         if let Some(s) = &self.split {
@@ -668,6 +675,9 @@ pub(crate) fn check_query_file_path(export_name: &str, file: &str) -> crate::err
     Ok(())
 }
 
+/// How a table whose name `table:` cannot spell is exported.
+const QUOTED_NAME: &str = "quote such a name in `query:`; MongoDB takes no `query:`: a batch export reads a view of the collection under a plain name; a change stream reads no view, so for `mode: cdc` rename the collection";
+
 /// Validate the value of the `table:` YAML shortcut.
 pub(crate) fn validate_table_shortcut_ident(
     export_name: &str,
@@ -698,13 +708,13 @@ pub(crate) fn validate_table_shortcut_ident(
         if !(first.is_ascii_alphabetic() || first == '_') {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
-                "export '{export_name}': 'table' segment '{part}' must start with a letter or underscore (use 'query:' for quoted identifiers)"
+                "export '{export_name}': 'table' segment '{part}' must start with a letter or underscore ({QUOTED_NAME})"
             );
         }
         if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
-                "export '{export_name}': 'table' segment '{part}' contains non-identifier characters (use 'query:' for quoted identifiers)"
+                "export '{export_name}': 'table' segment '{part}' contains non-identifier characters ({QUOTED_NAME})"
             );
         }
     }
@@ -1144,6 +1154,8 @@ mod tests {
             "daily",
             "a split sub-export must fold to the parent family for the merge-back"
         );
+        assert_eq!(e.configured_as(), "daily");
+        assert_eq!(sample_export("daily#0").configured_as(), "daily#0");
     }
 
     /// The one decision "is this export ONE unit or N?".
