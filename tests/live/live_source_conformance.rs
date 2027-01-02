@@ -460,7 +460,7 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
     match engine {
         SqlEngine::Mysql => keeps_the_limit_the_next_read_needs(s, MYSQL_REQUESTS, 4),
         SqlEngine::Mssql => keeps_the_limit_the_next_read_needs(s, MSSQL_REQUESTS, 2),
-        _ => {}
+        SqlEngine::Pg | SqlEngine::Oracle => {}
     }
     s.limit_statements(LOCK_LIMIT).unwrap();
     assert_eq!(described(s).unwrap().len(), 2);
