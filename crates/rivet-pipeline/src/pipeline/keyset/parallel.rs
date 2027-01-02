@@ -176,7 +176,7 @@ impl RangeWorker<'_> {
             let bounds = (cursor.as_deref(), hi.as_deref());
             let page = self.page(&mut held, (ridx, nth, pages), bounds, &mut range_parts)?;
             let Some(page) = page else { break };
-            columns.merge(page.observed.columns.clone());
+            columns.merge(&page.observed.columns);
             self.fan.observe(page.observed);
             max_key = page.next_cursor.clone().or(max_key);
             if ridx == 0 {

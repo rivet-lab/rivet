@@ -20,13 +20,15 @@ struct Retyped {
 }
 
 /// The columns the units read so far, one entry per name in the order they came.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct UnitColumns {
     read: Vec<TypeMapping>,
     finer: BTreeSet<String>,
     /// The columns some unit read and another did not have.
     partial: BTreeSet<String>,
     retyped: BTreeSet<Retyped>,
+    /// The unit taken in last: one equal to it tells nothing, for one comparison and no copy.
+    last: Option<Box<UnitColumns>>,
 }
 
 /// [`UnitColumns`] as a run keeps them in the state for a process that continues it.
@@ -54,39 +56,30 @@ impl UnitColumns {
     }
 
     /// Take in the columns another unit read: a new one is added, and one of two types keeps the type that reads the values of both, or is noted as retyped. Whether that told anything new.
-    pub(super) fn merge(&mut self, other: UnitColumns) -> bool {
-        if self.knows(&other) {
+    pub(super) fn merge(&mut self, other: &UnitColumns) -> bool {
+        if self.last.as_deref() == Some(other) {
             return false;
         }
         let mut grew = false;
-        let both = !self.read.is_empty() && !other.read.is_empty();
-        let apart = both.then(|| names_apart(&self.read, &other.read));
-        for name in apart.into_iter().flatten().chain(other.partial) {
-            grew |= self.partial.insert(name);
+        if let ([_, ..], [_, ..]) = (&self.read[..], &other.read[..]) {
+            for name in names_apart(&self.read, &other.read) {
+                grew |= self.partial.insert(name);
+            }
         }
-        for new in other.read {
-            grew |= self.take(new);
+        for name in &other.partial {
+            grew |= self.partial.insert(name.clone());
         }
-        for name in other.finer {
-            grew |= self.finer.insert(name);
+        for new in &other.read {
+            grew |= self.take(new.clone());
         }
-        for clash in other.retyped {
-            grew |= self.retyped.insert(clash);
+        for name in &other.finer {
+            grew |= self.finer.insert(name.clone());
         }
+        for clash in &other.retyped {
+            grew |= self.retyped.insert(clash.clone());
+        }
+        self.last = Some(Box::new(other.clone()));
         grew
-    }
-
-    /// Whether `unit` tells nothing new: one pass over its columns, no copy, so a run of many pages does not pay for the columns they repeat.
-    pub(super) fn knows(&self, unit: &UnitColumns) -> bool {
-        let mut told = unit.read.iter().peekable();
-        let known = |held: &TypeMapping| {
-            told.next_if(|new| *new == held).is_some() || self.partial.contains(&held.column_name)
-        };
-        self.read.iter().all(known)
-            && told.next().is_none()
-            && unit.finer.is_subset(&self.finer)
-            && unit.partial.is_subset(&self.partial)
-            && unit.retyped.is_subset(&self.retyped)
     }
 
     /// Take in one column; whether it told anything new.
@@ -144,6 +137,7 @@ impl UnitColumns {
             finer,
             partial: kept.partial,
             retyped: kept.retyped,
+            last: None,
         })
     }
 
@@ -155,8 +149,8 @@ impl UnitColumns {
         (state, run_id): (&StateStore, &str),
     ) -> Result<()> {
         if !plan.strategy.is_resumable()
-            || self.knows(new)
-            || !self.clone().merge(new.clone())
+            || self.last.as_deref() == Some(new)
+            || !self.clone().merge(new)
             || seeded!("resume-forgets-the-columns-it-takes-over", true, false)
         {
             return Ok(());
@@ -166,11 +160,11 @@ impl UnitColumns {
             Some(json) => Self::from_json(&json)?,
             None => {
                 let mut all = Self::of_an_older_rivet(plan, state, run_id)?;
-                all.merge(self.clone());
+                all.merge(self);
                 all
             }
         };
-        if all.merge(new.clone()) {
+        if all.merge(new) {
             read.keep(&all.to_json()?)?;
         }
         Ok(())
@@ -225,7 +219,7 @@ impl UnitColumns {
             Some(json) => Self::from_json(&json)?,
             None => Self::of_an_older_rivet(plan, state, run_id)?,
         };
-        all.merge(self);
+        all.merge(&self);
         Ok(all)
     }
 
@@ -329,6 +323,7 @@ pub(super) fn record_unit_columns(
     let later = crate::types::plan_columns(later, policy, &subject)?;
     let delivered = schema_drift::delivered_columns(&later);
     let named = |name: &String| holds(&later, name);
+    let as_opened = later.is_empty() && gone.is_empty();
     put(
         &mut summary.open_finer_than_microsecond,
         finer.into_iter().filter(named).collect(),
@@ -338,7 +333,9 @@ pub(super) fn record_unit_columns(
     for lost in open.iter_mut().filter(|m| gone.contains(&m.column_name)) {
         lost.nullable = true;
     }
-    let Some(state) = state else { return Ok(()) };
+    let Some(state) = state.filter(|_| !as_opened) else {
+        return Ok(());
+    };
     let baseline = summary.pending_baselines.in_force(state, &plan.export_name);
     let Some(held) = baseline else {
         return Ok(());
@@ -381,7 +378,7 @@ pub(super) fn refuse_beyond_finished_run(
         read: recorded.clone(),
         ..UnitColumns::default()
     };
-    all.merge(repaired);
+    all.merge(&repaired);
     let mut apart: Vec<String> = all.retyped.iter().map(|r| r.column.clone()).collect();
     apart.extend(all.beyond(&recorded).into_iter().map(|m| m.column_name));
     if apart.is_empty() || seeded!("repair-puts-other-columns-into-a-run", true, false) {
@@ -437,7 +434,7 @@ mod tests {
     fn joined(pages: Vec<UnitColumns>) -> UnitColumns {
         let mut all = UnitColumns::default();
         for page in pages {
-            all.merge(page);
+            all.merge(&page);
         }
         all
     }
@@ -629,8 +626,10 @@ mod tests {
             ("retyped before", &first, retyped),
         ] {
             let mut all = held.clone();
-            assert!(all.merge(unit.clone()), "{what}");
-            assert!(!all.merge(unit), "{what}, again");
+            assert!(all.merge(&unit), "{what}");
+            assert!(!all.merge(&unit), "{what}, again");
+            all.last = None;
+            assert!(!all.merge(&unit), "{what}, after another unit");
         }
     }
 

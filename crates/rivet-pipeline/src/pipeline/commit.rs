@@ -129,7 +129,7 @@ impl Observations {
             *e = (*e).max(len);
         }
         self.quality.merge(other.quality);
-        self.columns.merge(other.columns);
+        self.columns.merge(&other.columns);
     }
 }
 
