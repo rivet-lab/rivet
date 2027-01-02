@@ -124,6 +124,7 @@ pub(super) fn legible<T>(read: std::result::Result<T, oracledb::Error>) -> Resul
 /// The byte lengths one image stores for the byte texts of a table.
 pub(super) struct Stored<'a> {
     columns: &'a [usize],
+    /// One more than the bytes of each, 0 where none was asked for.
     lengths: Vec<u32>,
     /// Whether the text was read with its broken characters marked.
     marked: bool,
@@ -140,13 +141,9 @@ impl<'a> Stored<'a> {
         ))
     }
 
-    /// The lengths `answer` holds for `columns`, one character each; a NULL is empty.
+    /// The lengths `answer` holds for `columns`, one character each.
     fn read(columns: &'a [usize], answer: Option<&str>, marked: bool) -> Self {
-        let lengths = answer
-            .unwrap_or_default()
-            .chars()
-            .map(|c| u32::from(c).saturating_sub(1))
-            .collect();
+        let lengths = answer.unwrap_or_default().chars().map(u32::from).collect();
         Self {
             columns,
             lengths,
@@ -166,7 +163,7 @@ impl<'a> Stored<'a> {
             let cut = seeded!(
                 "oracle-cdc-cut-text-delivered",
                 false,
-                to_u32(text.len()) < stored
+                to_u32(text.len()) + 1 < stored
             );
             if cut || (self.marked && text.contains(MARK)) {
                 return Err(NoUtf8::Bytes);
