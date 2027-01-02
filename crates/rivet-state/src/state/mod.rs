@@ -59,9 +59,9 @@ pub use load_journal_store::{
     DeliveredRun, LeftBehind, LoadRecord, LoadStatus, LoadedRuns, TargetTable,
 };
 pub use load_lease::Leases;
-pub use load_spec_store::LoadSpecs;
 #[allow(unused_imports)]
 pub use load_spec_store::{LoadSpec, LoadSpecColumn};
+pub use load_spec_store::{LoadSpecs, LoadedBy};
 #[allow(unused_imports)]
 pub use metrics::ExportMetric;
 pub use metrics::MetricRow;

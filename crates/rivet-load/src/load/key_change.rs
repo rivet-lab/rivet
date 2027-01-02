@@ -153,7 +153,7 @@ fn key_on_record(
     renames: &Renames,
 ) -> Result<OnRecord> {
     let now = |c: &String| renames.name_of_loaded(c);
-    if let Some(read) = specs.loaded_read_key()? {
+    if let Some(read) = specs.loaded_by()?.read_key {
         let read: Vec<String> = read.iter().map(now).collect();
         return Ok(match is_rekeyed(plan, &read) {
             true => OnRecord::MayLackIt,
@@ -168,7 +168,7 @@ fn key_on_record(
             .collect();
         !held.is_empty() && !key_in(plan, &held, same).1.is_empty()
     };
-    let loaded = specs.loaded_columns()?;
+    let loaded = specs.loaded_by()?.columns;
     Ok(if loaded.iter().any(lacks) {
         OnRecord::MayLackIt
     } else if loaded.is_empty() || loaded.iter().any(Vec::is_empty) {
@@ -455,7 +455,8 @@ pub(crate) fn refuse_wider_key(
         }
     }
     let loaded: Option<Vec<String>> = specs
-        .loaded_read_key()?
+        .loaded_by()?
+        .read_key
         .map(|key| key.iter().map(|c| renames.name_of_loaded(c)).collect());
     if let Some(key) = loaded.as_ref().filter(|key| !covers(key, &plan.pk))
         && before_write(keeps_older_rows(plan, loader, runs))?
@@ -486,7 +487,7 @@ pub fn refuse_merge_by_another_key(
         false => None,
     };
     let read = match plan.mode {
-        LoadMode::Cdc => before_write(specs.last_loaded_read_key(&plan.export_name, unit, target))?,
+        LoadMode::Cdc => before_write(specs.loaded_by(&plan.export_name, unit, target))?.read_key,
         LoadMode::Full | LoadMode::Incremental => None,
     };
     let other = source_key.or_else(|| {

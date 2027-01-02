@@ -7,18 +7,10 @@ use crate::error::Result;
 use crate::load::before_write;
 use crate::load::plan::LoadPlan;
 use crate::manifest::RunManifest;
-use crate::state::{LoadSpec, LoadSpecColumn, LoadSpecs, StateStore, TargetTable};
+use crate::state::{LoadSpec, LoadSpecs, LoadedBy, StateStore, TargetTable};
 
-/// What `cell` holds, which `ask` fills at the first question.
-fn once<T: Clone>(cell: &OnceCell<T>, ask: impl FnOnce() -> Result<T>) -> Result<T> {
-    match cell.get() {
-        Some(known) if seeded!("load-asks-the-state-twice", false, true) => Ok(known.clone()),
-        _ => {
-            let found = ask()?;
-            Ok(cell.get_or_init(|| found).clone())
-        }
-    }
-}
+/// The export, the unit and the table a load is of.
+type Place<'a> = (&'a str, Option<&'a str>, &'a TargetTable);
 
 /// What the runs a load takes recorded, and the runs loaded before it: each question asked by the first check that needs it.
 pub struct RunSpecs<'a> {
@@ -28,8 +20,7 @@ pub struct RunSpecs<'a> {
     runs: &'a [(String, RunManifest)],
     first_load: bool,
     read: OnceCell<HashMap<String, LoadSpec>>,
-    loaded_columns: OnceCell<Vec<Vec<LoadSpecColumn>>>,
-    loaded_read_key: OnceCell<Option<Vec<String>>>,
+    loaded_by: OnceCell<LoadedBy>,
 }
 
 impl<'a> RunSpecs<'a> {
@@ -47,15 +38,14 @@ impl<'a> RunSpecs<'a> {
             runs,
             first_load,
             read: OnceCell::new(),
-            loaded_columns: OnceCell::new(),
-            loaded_read_key: OnceCell::new(),
+            loaded_by: OnceCell::new(),
         }
     }
 
     /// What `ask` finds of the runs loaded before this load; nothing, unasked, on the first load.
     fn of_loaded<T: Default>(
         &self,
-        ask: impl FnOnce(&LoadSpecs<'_>, (&str, Option<&str>, &TargetTable)) -> Result<T>,
+        ask: impl FnOnce(&LoadSpecs<'_>, Place<'_>) -> Result<T>,
     ) -> Result<T> {
         let place = (
             self.plan.export_name.as_str(),
@@ -73,17 +63,18 @@ impl<'a> RunSpecs<'a> {
         self.of_loaded(|s, (export, unit, target)| s.last_loaded(export, unit, target))
     }
 
-    /// [`LoadSpecs::loaded_columns`] of this load.
-    pub(crate) fn loaded_columns(&self) -> Result<Vec<Vec<LoadSpecColumn>>> {
-        let ask = || self.of_loaded(|s, (export, unit, to)| s.loaded_columns(export, unit, to));
-        once(&self.loaded_columns, ask)
-    }
-
-    /// [`LoadSpecs::last_loaded_read_key`] of this load.
-    pub(crate) fn loaded_read_key(&self) -> Result<Option<Vec<String>>> {
-        let ask =
-            || self.of_loaded(|s, (export, unit, to)| s.last_loaded_read_key(export, unit, to));
-        once(&self.loaded_read_key, ask)
+    /// [`LoadSpecs::loaded_by`] of this load.
+    pub(crate) fn loaded_by(&self) -> Result<LoadedBy> {
+        match self.loaded_by.get() {
+            Some(known) if seeded!("load-asks-the-state-twice", false, true) => Ok(known.clone()),
+            _ => {
+                let ask = |s: &LoadSpecs<'_>, (export, unit, target): Place<'_>| {
+                    s.loaded_by(export, unit, target)
+                };
+                let found = self.of_loaded(ask)?;
+                Ok(self.loaded_by.get_or_init(|| found).clone())
+            }
+        }
     }
 
     /// [`LoadSpecs::record_folded_by`] of a run this load takes.

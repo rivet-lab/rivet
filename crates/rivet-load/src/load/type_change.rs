@@ -142,7 +142,7 @@ pub(crate) fn refuse_retyped_columns(
     }
     let mut held = Vec::new();
     let mut compared = BTreeSet::new();
-    let loaded = specs.loaded_columns()?;
+    let loaded = specs.loaded_by()?.columns;
     for (older_loads, columns) in loaded.into_iter().enumerate() {
         let mut columns = renamed(columns, |name| renames.name_of_loaded(name));
         columns.retain(|c| compared.insert(c.name.clone()));

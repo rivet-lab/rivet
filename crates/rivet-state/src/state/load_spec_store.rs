@@ -164,6 +164,15 @@ fn columns_of_json(export_name: &str, json: &str) -> Result<Vec<LoadSpecColumn>>
         .with_context(|| format!("export '{export_name}': unreadable loaded columns"))
 }
 
+/// What the runs loaded into one table recorded.
+#[derive(Debug, Clone, Default)]
+pub struct LoadedBy {
+    /// Their columns, each different set once, that of the newest load first.
+    pub columns: Vec<Vec<LoadSpecColumn>>,
+    /// The key the rows last loaded were read or folded by, of the runs that recorded their columns; an export without rows brought none.
+    pub read_key: Option<Vec<String>>,
+}
+
 /// The most runs one statement asks the specs of.
 const RUNS_ASKED_TOGETHER: usize = 500;
 
@@ -414,40 +423,6 @@ impl LoadSpecs<'_> {
         .transpose()
     }
 
-    /// The key the rows last loaded into `target` were read or folded by, of the runs of this unit that recorded their columns; an export without rows brought none.
-    pub fn last_loaded_read_key(
-        &self,
-        export_name: &str,
-        unit: Option<&str>,
-        target: &TargetTable,
-    ) -> Result<Option<Vec<String>>> {
-        let columns = self.store.db.query_opt(
-            "SELECT v.columns_json FROM loaded_source_run l
-             JOIN export_load_spec_run r ON r.run_id = l.source_run_id
-             JOIN load_spec_version v ON v.spec_id = r.spec_id
-             WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
-               AND r.export_name = ?3 AND r.unit = ?4
-               AND NOT EXISTS (SELECT 1 FROM export_metrics m
-                     WHERE m.run_id = l.source_run_id AND m.status = 'success'
-                       AND m.mode <> 'cdc' AND m.total_rows = 0)
-             ORDER BY l.loaded_at DESC, r.captured_at DESC LIMIT 1",
-            &[
-                target.table.as_str().into(),
-                target.server.as_str().into(),
-                export_name.into(),
-                unit.unwrap_or("").into(),
-            ],
-            |r| r.text(0),
-        )?;
-        let Some(json) = columns else {
-            return Ok(None);
-        };
-        serde_json::from_str(&json)
-            .or_code(&codes::STATE_RECORD_UNREADABLE)
-            .with_context(|| format!("export '{export_name}': unreadable loaded columns"))
-            .map(read_key_of)
-    }
-
     /// [`Self::load_spec_of_run`], with the ONE key that may legitimately come from outside the run.
     pub fn load_spec_of_run_with_init_key(
         &self,
@@ -465,15 +440,20 @@ impl LoadSpecs<'_> {
         Ok(Some(spec))
     }
 
-    /// The columns the runs of this unit loaded into `target` recorded, each different set once, that of the newest load first.
-    pub fn loaded_columns(
+    /// What the runs of this unit loaded into `target` recorded.
+    pub fn loaded_by(
         &self,
         export_name: &str,
         unit: Option<&str>,
         target: &TargetTable,
-    ) -> Result<Vec<Vec<LoadSpecColumn>>> {
+    ) -> Result<LoadedBy> {
         let sets = self.store.db.query(
-            "SELECT v.columns_json FROM loaded_source_run l
+            "SELECT v.columns_json, MAX(CASE WHEN NOT EXISTS (
+                        SELECT 1 FROM export_metrics m
+                        WHERE m.run_id = l.source_run_id AND m.status = 'success'
+                          AND m.mode <> 'cdc' AND m.total_rows = 0)
+                    THEN l.loaded_at || ' ' || r.captured_at END)
+             FROM loaded_source_run l
              JOIN export_load_spec_run r ON r.run_id = l.source_run_id
              JOIN load_spec_version v ON v.spec_id = r.spec_id
              WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
@@ -486,10 +466,19 @@ impl LoadSpecs<'_> {
                 export_name.into(),
                 unit.unwrap_or("").into(),
             ],
-            |r| r.text(0),
+            |r| (r.text(0), r.opt_text(1)),
         )?;
-        let parsed = |json: &String| columns_of_json(export_name, json);
-        sets.iter().map(parsed).collect()
+        let mut loaded = LoadedBy::default();
+        let mut newest = None;
+        for (json, rows_at) in sets {
+            let columns = columns_of_json(export_name, &json)?;
+            if rows_at > newest {
+                newest = rows_at;
+                loaded.read_key = read_key_of(columns.clone());
+            }
+            loaded.columns.push(columns);
+        }
+        Ok(loaded)
     }
 
     /// The columns of each load of this unit into `target` that carried a row, the newest first, back to the last one its base took: the newest a `rivet compact` merged, or the first. Each is that of the load's newest run, each different set stands once, and `None` is for a load that recorded none.
@@ -907,9 +896,14 @@ mod tests {
                     table: here.clone(),
                     server: "one".into(),
                 };
-                let columns = s.load_specs().loaded_columns(&mine, unit, &target);
+                let columns = s.load_specs().loaded_by(&mine, unit, &target);
                 let of = |c: Vec<LoadSpecColumn>| c[0].rivet_type.clone();
-                columns.unwrap().into_iter().map(of).collect::<Vec<_>>()
+                columns
+                    .unwrap()
+                    .columns
+                    .into_iter()
+                    .map(of)
+                    .collect::<Vec<_>>()
             };
             spec(&mine, None, "waiting", RivetType::Uuid, "9");
             assert_eq!(last(None), [], "nothing loaded");
@@ -1705,8 +1699,9 @@ mod tests {
             let last = |unit: &str| {
                 let specs = s.load_specs();
                 specs
-                    .last_loaded_read_key(&name, Some(unit), &target)
+                    .loaded_by(&name, Some(unit), &target)
                     .unwrap()
+                    .read_key
             };
             let names =
                 |key: &[&str]| Some(key.iter().map(ToString::to_string).collect::<Vec<_>>());
