@@ -31,6 +31,7 @@ pub(crate) use rivet_core::rivet_bail;
 pub mod facade;
 
 mod cdc_position;
+mod cdc_readers;
 mod key_admission;
 mod load;
 mod load_settings;

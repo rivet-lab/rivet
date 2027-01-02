@@ -7,6 +7,7 @@ use crate::live_cdc::cdc_trio;
 use crate::live_cdc_axis::{delivered, id_and_value};
 use crate::live_sabotage::not_sqlite_state;
 use rivet::config::SourceType;
+use rivet::config::capability::EngineCapabilities as _;
 use std::path::{Path, PathBuf};
 
 /// A stream of `kind` whose config names a checkpoint file beside it, as one written for an older release does, on the state `url` names.
@@ -114,10 +115,26 @@ fn a_stop_while_the_position_is_moved_costs_nothing(kind: SourceType) {
     });
 }
 
-/// A stream whose export name, destination or server address is edited in its config goes on from the position it had, and from where it stands now when the edits are taken back.
+/// Row `id` is written and the stream is back at a place another one read past: where the server holds the log it stops and names `other` until it is told to start over, elsewhere it goes on from its own position.
+fn deliver_again(kind: SourceType, scn: &mut CdcScenario, id: i64, other: &Path) {
+    if kind.pins_log_for_reader() {
+        let ran = scn.rig.cli(&["run"]);
+        assert_eq!(ran.status.code(), Some(5), "{ran:?}");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(said.contains("RIVET_SOURCE_CDC_LOG_GAP"), "{said}");
+        assert!(said.contains(&other.display().to_string()), "{said}");
+        let reset = ["state", "reset", "--export", scn.rig.export_name()];
+        let reset = scn.rig.cli(&reset);
+        assert!(reset.status.success(), "{reset:?}");
+    }
+    deliver(scn, id);
+}
+
+/// A stream whose export name, destination or server address is edited in its config goes on from the position it had; with the edits taken back a place that missed changes goes on from its own, so none is skipped.
 fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
+        let one_host = url.is_none() && state_url_under_test().is_none();
         let mut scn = naming_a_file(kind, "pos_edited", url);
         scn.rig.rebuilt(|rig| {
             rig.no_oracle(
@@ -154,12 +171,32 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
         deliver(&mut scn, 9);
         scn.insert(10);
         scn.rig.rebuilt(|rig| rig.source_url(&address));
-        deliver(&mut scn, 11);
+        deliver_again(kind, &mut scn, 11, &second);
+        let sorted = || {
+            let mut ids = delivered(kind, &first);
+            ids.sort_unstable();
+            ids
+        };
+        let mut back: Vec<i64> = vec![1, 2, 3, 8, 9, 10, 11];
+        let pinned = kind.pins_log_for_reader();
+        if !pinned {
+            back.extend(4..10);
+        }
+        back.sort_unstable();
+        assert_eq!(sorted(), back, "the place and the address taken back");
         scn.insert(12);
         scn.rig.rebuilt(|rig| rig.export_named(&named));
-        deliver(&mut scn, 13);
-        let back = [1, 2, 3, 8, 9, 10, 11, 12, 13];
-        assert_eq!(delivered(kind, &first), back, "every edit taken back");
+        if one_host {
+            deliver(&mut scn, 13);
+        } else {
+            deliver_again(kind, &mut scn, 13, &first);
+        }
+        back.extend([12, 13]);
+        if !one_host && !pinned {
+            back.extend(2..12);
+        }
+        back.sort_unstable();
+        assert_eq!(sorted(), back, "every edit taken back");
         assert_eq!(delivered(kind, &second), [4, 5, 6, 7]);
     });
 }
@@ -272,6 +309,79 @@ fn a_variable_of_the_checkpoint_keeps_its_values_apart(kind: SourceType) {
                 .collect();
             assert_eq!(ids, [1, 2, 3, 4], "{kind:?}, {value}");
         }
+    });
+}
+
+/// Two exports over one table in a config whose variable a run is given by `--param`, so nothing else can load it: each goes on from its own position and delivers every change.
+fn two_exports_of_a_config_with_a_param_are_two_streams(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut scn = naming_a_file(kind, "pos_param", url);
+        let slot = unique_name("rivet_param_slot");
+        let _slot = (kind == SourceType::Postgres).then(|| Slot::new(slot.clone()));
+        let (one, two) = (scn.rig.export_name().to_string(), "two");
+        let out = scn.rig.out_dir_for(two);
+        scn.rig.rebuilt(|mut rig| {
+            let lines = rig.take_cdc_lines();
+            let table = rig.cdc_table().to_string();
+            let of_two = lines.iter().map(|line| match line.split_once(':') {
+                Some(("slot", _)) => format!("slot: {slot}"),
+                Some(("server_id", id)) => format!("server_id: {id}1"),
+                Some(("checkpoint", _)) => "checkpoint: ./ck_two".to_string(),
+                Some(_) => line.clone(),
+                None => "checkpoint: ./ck_two".to_string(),
+            });
+            let of_two: Vec<String> = of_two.collect();
+            let of_two: Vec<&str> = of_two.iter().map(String::as_str).collect();
+            let rig = rig.dest_path(out.join("${V}/{export}"));
+            lines
+                .iter()
+                .fold(rig, |rig, line| rig.cdc_line(line))
+                .also_cdc_export(two, &table, &of_two)
+                .also_export_dest_suffix("${V}/{export}")
+        });
+        let from_the_first = kind == SourceType::Mssql;
+        if from_the_first {
+            scn.insert(1);
+            scn.settle();
+        }
+        for last in [false, true] {
+            for export in [one.as_str(), two] {
+                let ran = scn.rig.cli(&["run", "--export", export, "--param", "V=v1"]);
+                assert!(ran.status.success(), "{kind:?}, {export}: {ran:?}");
+            }
+            if !last {
+                scn.insert(2);
+                scn.settle();
+            }
+        }
+        let every: &[i64] = if from_the_first { &[1, 2] } else { &[2] };
+        for export in [one.as_str(), two] {
+            let ids = delivered(kind, &out.join("v1").join(export));
+            assert_eq!(ids, every, "{kind:?}, {export}");
+        }
+    });
+}
+
+/// A destination takes a variable whose values come back, as the days of a week do, and the checkpoint does not: every value goes on from the last one, as the one file of an older release had it.
+fn a_value_that_comes_back_goes_on_from_the_last(kind: SourceType) {
+    needs_stream::<PostgresState>(kind);
+    each_state(|url| {
+        let mut scn = naming_a_file(kind, "pos_week", url);
+        let out = scn.rig.out_dir();
+        scn.rig.rebuilt(|rig| rig.dest_path(out.join("${V}")));
+        let run = |scn: &CdcScenario, day: &str| {
+            let ran = scn.rig.cli(&["run", "--param", &format!("V={day}")]);
+            assert!(ran.status.success(), "{kind:?}, {day}: {ran:?}");
+        };
+        run(&scn, "mo");
+        for (id, day) in (1..).zip(["tu", "mo", "tu", "mo"]) {
+            scn.insert(id);
+            scn.settle();
+            run(&scn, day);
+        }
+        assert_eq!(delivered(kind, &out.join("mo")), [2, 4], "{kind:?}");
+        assert_eq!(delivered(kind, &out.join("tu")), [1, 3], "{kind:?}");
     });
 }
 
@@ -712,6 +822,78 @@ fn a_variable_of_the_checkpoint_keeps_its_values_apart_oracle() {
 fn a_variable_of_the_checkpoint_keeps_its_values_apart_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_variable_of_the_checkpoint_keeps_its_values_apart(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_exports_of_a_config_with_a_param_are_two_streams_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    two_exports_of_a_config_with_a_param_are_two_streams(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_exports_of_a_config_with_a_param_are_two_streams_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    two_exports_of_a_config_with_a_param_are_two_streams(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_exports_of_a_config_with_a_param_are_two_streams_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    two_exports_of_a_config_with_a_param_are_two_streams(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_exports_of_a_config_with_a_param_are_two_streams_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    two_exports_of_a_config_with_a_param_are_two_streams(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn two_exports_of_a_config_with_a_param_are_two_streams_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    two_exports_of_a_config_with_a_param_are_two_streams(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_that_comes_back_goes_on_from_the_last_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_value_that_comes_back_goes_on_from_the_last(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_that_comes_back_goes_on_from_the_last_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_value_that_comes_back_goes_on_from_the_last(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_that_comes_back_goes_on_from_the_last_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_value_that_comes_back_goes_on_from_the_last(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_that_comes_back_goes_on_from_the_last_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_value_that_comes_back_goes_on_from_the_last(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_value_that_comes_back_goes_on_from_the_last_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_value_that_comes_back_goes_on_from_the_last(SourceType::Mongo)
 }
 
 #[test]

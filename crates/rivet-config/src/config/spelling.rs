@@ -69,11 +69,36 @@ impl Spelling {
             },
         );
         Self {
-            parts: spelled.each_ref().map(|part| mark(part)),
+            parts: Self::marks(parts),
             variables: taken,
             apart: &kept_by.unwrap_or_default() - &followed,
             followed,
         }
+    }
+
+    /// The name, the source and the destination of each change stream the config `text` names, as marks of its text; `None` when it is no YAML document.
+    pub fn parts_of_streams(text: &str) -> Option<Vec<[String; 3]>> {
+        let doc = serde_yaml_ng::from_str::<Value>(&resolve::masked(text)).ok()?;
+        let exports = doc.get("exports").and_then(Value::as_sequence);
+        let of_streams = exports.into_iter().flatten().filter(|e| {
+            e.get("cdc").is_some() || e.get("mode").and_then(Value::as_str) == Some("cdc")
+        });
+        let parts = |e| Self::marks(Self::named_by(&doc, e));
+        Some(of_streams.map(parts).collect())
+    }
+
+    /// What names the stream of `export` in `doc`: its name, the source and its destination.
+    pub(super) fn named_by<'d>(doc: &'d Value, export: &'d Value) -> [Option<&'d Value>; 3] {
+        [
+            export.get("name"),
+            doc.get("source"),
+            export.get("destination"),
+        ]
+    }
+
+    /// The marks of `parts`.
+    fn marks(parts: [Option<&Value>; 3]) -> [String; 3] {
+        parts.map(|part| mark(&serde_yaml_ng::to_string(&part).unwrap_or_default()))
     }
 
     /// Whether this spelling and `other` give one variable two values, so the two may be read side by side.
