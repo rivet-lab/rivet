@@ -1,6 +1,6 @@
 # ADR-0044: Layered Crates in One Workspace
 
-- **Status:** Implemented (2026-12-23). Accepted by the owner 2026-12-12. Amended 2026-12-13 (owner): goals, no go/no-go measure, tests per crate, targets per crate, CI by affected crate. Owner decision 2026-12-13: ADR-0044 work starts in parallel with the remaining ADR-0042 steps, product architecture first. Amended 2026-12-19 (owner): crate facades (*Crate facades*). Amended 2026-12-21: the crate layers are one table that generates the `deny.toml` bans (*Decision*, rule 8; see #1634). Amended 2026-12-22 (owner): every crate is published to crates.io as `rivet-cli-<x>` (*Decision*, rule 9). Amended 2026-12-27 (owner): no database driver in a shared crate, its tests included (*Decision*, rule 8). Proposed 2027-01-02: *One owner for each fact*.
+- **Status:** Implemented (2026-12-23). Accepted by the owner 2026-12-12. Amended 2026-12-13 (owner): goals, no go/no-go measure, tests per crate, targets per crate, CI by affected crate. Owner decision 2026-12-13: ADR-0044 work starts in parallel with the remaining ADR-0042 steps, product architecture first. Amended 2026-12-19 (owner): crate facades (*Crate facades*). Amended 2026-12-21: the crate layers are one table that generates the `deny.toml` bans (*Decision*, rule 8; see #1634). Amended 2026-12-22 (owner): every crate is published to crates.io as `rivet-cli-<x>` (*Decision*, rule 9). Amended 2026-12-27 (owner): no database driver in a shared crate, its tests included (*Decision*, rule 8). Amended 2027-01-02 (owner): *One owner for each fact*.
 - **Date:** 2026-12-12
 - **Context:** Facts at `origin/main` 3e47008e, each re-measured at that commit unless marked **(reported)**.
   - **One crate holds the product.** `rivet-cli` is one package. `src/**/*.rs` holds 287,932 lines (`find src -name '*.rs' | xargs cat | wc -l`). Module sizes in lines (`cat src/<m>/*.rs` per directory): pipeline 68,966; source 68,124; load 35,910; state 17,742; config 16,643; preflight 12,490; init 11,734; plan 11,269; types 9,786; destination 4,306; cli 4,170; tuning 2,220; format 1,914; error 1,629; connect 1,380; manifest 1,122; sql 271.
@@ -287,14 +287,14 @@ The BigQuery cells ran against live BigQuery: 73 tests pass on both builds, and 
 
 Not covered: the Snowflake cells, the checks that need the DuckDB extensions, the SQL Server availability group and readable secondary, the Oracle `latin1` name cell, the 1M-row pressure test, and two cells that need a Google credential. The comparison with release 0.34.0 is separate: it grades changes made before the split.
 
-## One owner for each fact (amendment 2027-01-02, proposed)
+## One owner for each fact (amendment 2027-01-02)
 
-**Status of this section: proposed; the owner decides.** The sections above split the code into layers. They do not say who owns a fact that several layers use. Between 0.35.0 and main b5272a7f, 78 fixes landed. 34 of them, and about as many open pull requests, repair a fact that had no single owner (counted by main cause, from the descriptions). The eight weak places of the project's topology, and what closes each:
+**Status of this section: accepted by the owner 2027-01-02, not built yet.** The sections above split the code into layers. They do not say who owns a fact that several layers use. Between 0.35.0 and main b5272a7f, 78 fixes landed. 34 of them, and about as many open pull requests, repair a fact that had no single owner (counted by main cause, from the descriptions). The eight weak places of the project's topology, and what closes each:
 
 | # | Weak place | Owner | Crate | Held by | Part, step |
 |---|---|---|---|---|---|
-| 1 | progress is written in six places | `DeliveryRecord`; which table it is about, `SourceTable` | `rivet-state`; `rivet-core` | compiler: the write methods are `pub(crate)`; a cursor moves only on a published run | 2 and 3, steps 4 and 5 |
-| 2 | "not known" is read as "fine" | `Answer` | `rivet-core`, asked in `rivet-source` | compiler: no way to read it but `settle`; ast-grep for a new question | 4, step 6 |
+| 1 | progress is written in six places | `DeliveryRecord`; which table it is about, `SourceTable` | `rivet-state`; `rivet-core` | compiler: the write methods are `pub(crate)`; a cursor moves only on a published run, a stream's position only on a roll | 2 and 3, steps 4 and 5 |
+| 2 | "not known" is read as "fine" | `Answer` | `rivet-core`, asked in `rivet-source` | compiler: no way to read it but `settle`; ast-grep for a new question and for a yes made in shared code | 4, step 6 |
 | 3 | a run asks again what it knows | the run owner; for a load, `looks` of PR 2288 and `RunSpecs` of PR 2290 | `rivet-access`; `rivet-load` | compiler: a runner gets a `Reader` without a catalog; the counts for the rest | 1, steps 2 and 3 |
 | 4 | the state store has no owner | `CommandState` | `rivet-state`, opened by `rivet-engines` | the crate graph (cargo-deny) | 1, step 3 |
 | 5 | a change stream is opened twice | the run owner | `rivet-access` | the question carries no address; the counts | 1, step 2 |
@@ -315,13 +315,13 @@ Two patterns behind the fixes are not in the table. Which column is which betwee
 1. **Two halves of a dial.** To connect takes a dialer and an address. An engine crate has the dialer and is handed no address outside its `Dial` implementation. `rivet-plan` and `rivet-pipeline` have the address (the config) and never see a dialer. Only the owner holds both.
    - `connect` leaves `EngineInterface` for the trait `Dial`. `Engines::create_source`, `ResolvedRunPlan::connect` and the fallbacks `asked`, `lent` and `session` of the engine crates are removed.
    - A question of `EngineInterface` takes a lent connection in place of `url` and `tls`.
-   - The PostgreSQL dial leaves `rivet-config` for `rivet-source-pg`; while it is public in `rivet-config`, a runner can call it. The state store no longer needs it there (point 5).
+   - The PostgreSQL dial leaves `rivet-config` for `rivet-source-pg` in step 3, not in step 2: until the state store has its opener (point 5), `rivet-state` dials through it and may not depend on `rivet-source-pg`. While it is public in `rivet-config`, a runner can call it, and nothing holds that between the two steps.
    - `rivet-engines` returns a built owner, never a dialer.
    - Streams too: the replication connection and the connection for questions during the read come from the owner.
 2. **A connection has a purpose.** The owner hands one out for a named variant: questions and rows of an export, a parallel worker, the load sampler, a stream, a retry after a lost connection. Questions and rows share one. The other variants are the only reasons for another connection, and the owner closes what nobody waits for.
 3. **A fact is asked once per read.** Types, keys, table identity, server settings and the capture facts are methods of the owner. A fact lives as long as one read of one table on one connection, and goes with that connection: a retry may reach another server, a stream runs for days, and a second export of the table starts hours later. The server's settings live as long as the connection. A runner gets a `Reader`, which reads rows and has no catalog.
 4. **A fact that must be fresh has its own method, named for the moment**: the primary key after a table's read, the harm counters before and after, the log position around a baseline, and what a stream asks after it saw a change of the table.
-5. **The state store has one owner too**, `CommandState` in `rivet-state`, because `rivet-load` and `rivet-delivery` need it and have no source. It opens the store at the first use, hands the same one to every step, and gives a worker thread its own handle for a named purpose. It does not know how a store is opened: the trait for that is in `rivet-state`, its one implementation is in `rivet-engines`, and the bin passes it in. `StateStore::open` and its variants (`open_if_present`, `open_beside_if_present`, `open_at_ref`, `open_at_path`, `probe`) go there. A row that this command has read or written under its lease is not read again; what another process may write is read again after the lease or the claim that protects it.
+5. **The state store has one owner too**, `CommandState` in `rivet-state`, because `rivet-load` and `rivet-delivery` need it and have no source. It opens the store at the first use, hands the same one to every step, and gives a worker thread its own handle for a named purpose. It does not know how a store is opened: the trait for that is in `rivet-state`, its one implementation is in `rivet-engines`, and the bin passes it in. `StateStore::open` and its variants (`open_if_present`, `open_beside_if_present`, `open_at_ref`, `open_at_path`, `probe`) go there. Two more places dial by themselves and take the opener too: the session that renews a load's lease, which is a named purpose, and `copy_sqlite_to_postgres`. `StateStore::open_in_memory`, a store that keeps nothing, goes behind the feature `testkit`. A row that this command has read or written under its lease is not read again; what another process may write is read again after the lease or the claim that protects it.
 
 A command is one process: with `--parallel-export-processes` each child has an owner.
 
@@ -333,18 +333,19 @@ A command is one process: with `--parallel-export-processes` each child has an o
 |---|---|
 | a runner, a planner or a command connects by itself | compiler: no dialer is reachable from `rivet-plan` and `rivet-pipeline`, nor from the CLI, which gets a built owner |
 | an engine connects for one more question | the question carries no address, so nothing invites it; held by the gate's count, because an engine's own session or pool may keep an address |
-| a runner dials PostgreSQL through the shared dial code | `layers` and cargo-deny: the dial is in an engine crate, which only `rivet-engines` lists |
+| a runner dials PostgreSQL through the shared dial code | from step 3 on, `layers` and cargo-deny: the dial is in an engine crate, which only `rivet-engines` lists |
 | shared code imports an engine crate to reach its dialer | `layers` and cargo-deny: only the assembly crate `rivet-engines` may depend on an engine crate; `rivet-cli` loses its `*` for them |
 | an engine crate imports the owner | `layers` and cargo-deny: `rivet-source-*` does not list it |
 | a runner asks the catalog for a fact the owner has | compiler: `Reader` has no catalog method; true once the last runner takes `Reader` |
 | a step opens the state store, or makes a second `CommandState` | the crate graph: the opener is in `rivet-engines`, which only `rivet-cli` lists. To write another one takes a driver, and `[workspace.metadata.drivers]` with cargo-deny keeps `postgres` and, with a new row, `rusqlite` out of every crate above `rivet-state` but for tests |
+| a product crate makes a store that keeps nothing | compiler, in the build of the binary: `open_in_memory` is behind `testkit`, which only dev-dependencies turn on |
 | one more statement inside the owner or an engine's answer | the gate: exact connections and requests per mode and engine in `docs/bench/perf-reference.json`, with new cells for incremental, range, parallel, partition, snapshot, `plan`, `check`, `doctor`, `repair`, `apply` and `load`, and the same counts for the state store (part 6); today it has four modes, none of the state, and passed the growth of MongoDB `doctor` |
 
 The rows held by the compiler each get a `compile_fail` test (part 6). No text guard, no list of exceptions, no `allow`.
 
 **What nothing holds absolutely.** An engine crate links its driver and can call it. It has no address to call it with, and clippy's `disallowed_methods` could ban the driver's connect function only with an exception for the one dial, so the lint is not used here. Tests of `rivet-cli` seed databases through the drivers and keep that right (`[workspace.metadata.drivers]`), so a driver moved from the dev-dependencies of a crate to its dependencies is for a reviewer to see: cargo-deny does not tell the two apart.
 
-**Layers.** `rivet-access` depends on `rivet-source`, `rivet-config`, `rivet-core`, `rivet-error`, `rivet-env`; `rivet-plan` and `rivet-pipeline` depend on it. `rivet-engines` depends on `rivet-source`, `rivet-access`, `rivet-state` and the engine crates; only `rivet-cli` depends on it. Rule 7 (the assembly lives in the bin or in a registry crate) is settled as the registry crate. Both crates are published (rule 9).
+**Layers.** `rivet-access` depends on `rivet-source`, `rivet-config`, `rivet-core`, `rivet-error`, `rivet-env`; `rivet-plan` and `rivet-pipeline` depend on it. `rivet-engines` depends on `rivet-source`, `rivet-access`, `rivet-state` and the engine crates; only `rivet-cli` depends on it. `rivet-access` does not see the state store: what it needs of it comes in as a value. `rivet-cli` exports the engine modules today (`src/lib.rs`), and its tests, four files of `src/pipeline_tests` among them, name engine crates. cargo-deny counts dev-dependencies, so step 2 moves the tests of one engine to that engine's crate, and the rest reach the engine modules through `rivet-engines`, which gives them behind `testkit` only. Rule 7 (the assembly lives in the bin or in a registry crate) is settled as the registry crate. Both crates are published (rule 9).
 
 **Relation to ADR-0011.** `Source: Send` without `Sync` stays: one user at a time owns a connection. Its amendments of 2026-12-27 and 2026-12-29 (sharing in turn, one connection per export, streams) move with `RunSessions` into the owner. The row "open a source connection for an export of a run" of the seam map in `docs/dev/design-rules.md` names the owner, and its forbidden column ends, because what it forbids no longer compiles.
 
@@ -356,11 +357,11 @@ The rows held by the compiler each get a `compile_fail` test (part 6). No text g
 
 ### 2. The delivery record
 
-**Problem.** What an export has delivered is written in six places: the state store, `manifest.json`, `_SUCCESS`, the CDC checkpoint file, the slot on a PostgreSQL server and the warehouse table. Inside the state store it is spread over twelve tables (`run_status`, `export_metrics`, `file_manifest`, `export_state`, `export_progression`, `keyset_range`, `chunk_run`, `chunk_task`, `cdc_snapshot`, `cdc_slot_position`, `load_run`, `loaded_source_run`). On main b5272a7f product code outside `rivet-state` writes them from 28 files and reads them from 34, each with its own rule, so `--resume`, `validate` and `load` give different answers about one run. Twelve fixes after 0.35.0 repair such a disagreement, and eight pull requests are open for more.
+**Problem.** What an export has delivered is written in six places: the state store, `manifest.json`, `_SUCCESS`, the CDC checkpoint file, the slot on a PostgreSQL server and the warehouse table. Inside the state store it is spread over sixteen tables. Twelve say what was delivered (`run_status`, `export_metrics`, `file_manifest`, `export_state`, `export_progression`, `keyset_range`, `chunk_run`, `chunk_task`, `cdc_snapshot`, `cdc_slot_position`, `load_run`, `loaded_source_run`), and four say what a later run or load goes on with (`run_shape`, `export_load_spec`, `export_load_spec_run`, `load_spec_version`). On main b5272a7f product code outside `rivet-state` writes the twelve from 28 files and reads them from 34, each with its own rule, so `--resume`, `validate` and `load` give different answers about one run. Twelve fixes after 0.35.0 repair such a disagreement, and eight pull requests are open for more.
 
 **Decision.** One owner keeps the record of what was delivered and how far reading went: `DeliveryRecord` in `rivet-state`. Progress is written through it only. Everybody else asks it.
 
-**Why `rivet-state` and not a crate of its own.** The writes can be closed by crate visibility only in the crate that owns the tables. A crate above it would need them `pub`, and then every crate could call them. The run owner opens the store (*The run owner*, point 5) and hands out the record of an export, so nobody opens a store to reach it.
+**Why `rivet-state` and not a crate of its own.** The writes can be closed by crate visibility only in the crate that owns the tables. A crate above it would need them `pub`, and then every crate could call them. `CommandState` opens the store (*The run owner*, point 5) and hands out the record of an export, so nobody opens a store to reach it.
 
 #### The owner
 
@@ -368,7 +369,9 @@ The rows held by the compiler each get a `compile_fail` test (part 6). No text g
    - `DeliveryRecord::begin()` gives an `OpenRun`.
    - `OpenRun::part()` stores the part and the resume mark that depends on it (page key, key range, chunk task) in one transaction.
    - `OpenRun::publish(write)` calls `write` for the manifest and gives a `PublishedRun` only when it succeeded. A run with nothing to publish has its own method, which moves no cursor.
-   - Only `PublishedRun` can move the cursor of a finished read or the position of a stream. `end()` stores the status together with the range that was read.
+   - Only `PublishedRun` can move the cursor of a finished read. `end()` stores the status together with the range that was read. The shape of a run, its load specs and its row in `export_metrics` are written by `begin()`, `part()` and `end()` too.
+   - **A stream is not one read, so it has a value of its own, `OpenStream`.** It rolls many times while its run is open, for days with `until_current: false`. `OpenStream::roll(write)` stores the parts, calls `write` for the running manifest, and moves the position only when that succeeded. `OpenStream::quiet(end)` moves the position with no part and no manifest, to the end that was read: without it a quiet stream would never move, and a PostgreSQL slot would keep WAL until the disk of the source is full. It takes the end of a drain that read everything, so a stream stopped by its event cap does not move past what it left.
+   - The position is written by the record, not by the reader. `Drain` in `rivet-source` tells how far it read and no longer saves; the trait `PositionStore` of PR 2209 and its adapter go. The source is told (`ack`) after the record stored the position, as today.
    - `rivet load` stores what it took through `DeliveryRecord::loaded()`. `state reset`, `state accept` and `repair` use methods named for them.
 2. **Read side: one answer.** `DeliveryRecord::promise()` gives a `Promise`: every run that delivered, each with its `Standing` (own, read again, replaced, before the window, not told). From it a reader asks what is due at a place, and for which target table. The rule is the one of PR 2255.
 3. **No state is not an empty record.** The read answers `Read(Promise)`, `NoState` or an error. `NoState` is the one case where `load` goes by the manifests, as today. A failed read is never an empty list (the rule "a failed question is not an empty answer").
@@ -390,17 +393,20 @@ The rows held by the compiler each get a `compile_fail` test (part 6). No text g
 
 | Way around | Held by |
 |---|---|
-| a runner, `load` or a command writes a cursor, part, range, run status, baseline, position or loaded run by itself | compiler: the write methods of `Cursors`, `PartLog`, `KeysetRanges`, `ChunkRuns`, `ChunkTasks`, `BaselineLog`, `Runs`, `Loads`, `Progression` and the position store become `pub(crate)` |
-| the final cursor or a position moves before the manifest is written | compiler: `OpenRun` has no such method |
+| a runner, `load` or a command writes a cursor, part, range, run status, baseline, position or loaded run by itself | compiler: the write methods of `Cursors`, `PartLog`, `KeysetRanges`, `ChunkRuns`, `ChunkTasks`, `BaselineLog`, `Runs`, `Loads`, `Progression`, `Metrics`, `Progress`, the run shape, the load specs and the position become `pub(crate)` |
+| the final cursor moves before the manifest is written | compiler: `OpenRun` has no such method |
+| a stream's position moves before its parts and the running manifest, or past a change that was not delivered | compiler: `OpenStream` has `roll` and `quiet` only, and the write is not public |
 | a part is logged without its resume mark, or the other way round | compiler: one method takes both |
-| a reader builds its own list of due runs | compiler: the read methods those lists are built from become `pub(crate)`; the fields of `Promise`, `PromisedRun` and `Due` are private |
+| a reader builds its own list of due runs | compiler: the read methods those lists are built from become `pub(crate)`; the fields of `Promise`, `PromisedRun` and `Due` are private. `state files`, `state runs` and the other listings get rows of a type of their own, with private fields and no `==`, which can only be printed |
 | a new case of `Standing` is forgotten by a reader | compiler, and clippy `wildcard_enum_match_arm`, which is already denied |
 | SQL on the state tables from another crate | compiler: the store's connection is not public. cargo-deny: the drivers table names who may depend on the PostgreSQL driver and gets a row for `rusqlite` (`rivet-state`, and the tests of `rivet-pipeline` and `rivet-cli`, which have it now). |
 
-The first, second and fourth rows each get a `compile_fail` test. Tests of other crates that plant rows get functions under `for_tests`, with names of their own, so the closed methods stay closed for them too. No text guard, no list of exceptions, no `allow`.
+The first three rows and the one on due runs each get a `compile_fail` test. Tests of other crates that plant rows get functions under `for_tests`, with names of their own, so the closed methods stay closed for them too. `for_tests` is public with no condition today and goes behind `testkit`. No text guard, no list of exceptions, no `allow`.
 
 **What nothing holds.**
-- `publish(write)` trusts its caller: a `write` that returns success and wrote nothing compiles. The crash and lost-manifest tests hold this.
+- `publish(write)` and `roll(write)` trust their caller: a `write` that returns success and wrote nothing compiles. The crash and lost-manifest tests hold this.
+- `quiet(end)` trusts the end it is given, and `ack` can be called without the record. Two tests hold this, by name: `an_idle_drain_checkpoints_the_drained_frontier_but_a_max_events_stop_does_not`, in main, and a live one that step 4 adds, `a_quiet_stream_moves_its_position_and_its_slot_frees_wal`, for a stream that stays open.
+- The printed form of a listing can be parsed back.
 - Code that has a destination can read a manifest and decide by it. `ManifestDestination` cannot be closed, because `load` without a state needs it. Review and the seam map hold this.
 - A reader may ignore the runs marked "not told". The type makes them visible, not handled.
 - **A state store put back from an older copy.** The record is in that store, so it cannot tell that it is old: the next run writes the same rows again, with exit 0. It stays outside this amendment; a mark at the destination would have to tell it, and that is a decision of its own.
@@ -414,9 +420,9 @@ After the run owner for the source and for the state store, which take in PR 228
 
 | Step | What lands | Behaviour | Takes in |
 |---|---|---|---|
-| 1 | The CDC position as a row, as built and checked in PR 2209. Then a move with no behaviour: the rules of `StreamPosition` from `rivet-load` to `rivet-state`, next to the row. They are not about loading; they need the config, the change order and the row, which `rivet-state` can see. Reading an old checkpoint file, and the small adapter that implements `PositionStore`, go to the run owner's crate; the rules take the position the file holds as an input. `never_back` stays above, as the file of `rivet cdc` needs it too. `checkpoint_invalid`, `RECOVER` and `canonical_place` move from `rivet-source` to a crate both see. Builder: the thread of PR 2209. | changes, as listed in PR 2209 | 2209; 2251 is then reworked or dropped |
+| 1 | The CDC position as a row, as built and checked in PR 2209. Then a move with no behaviour: the rules of `StreamPosition` from `rivet-load` to `rivet-state`, next to the row. They are not about loading; they need the config, the change order and the row, which `rivet-state` can see. Reading an old checkpoint file goes to the run owner's crate; the rules take the position the file holds as an input. The record writes the position, so no adapter is left outside `rivet-state`. `never_back` stays above, as the file of `rivet cdc` needs it too. `checkpoint_invalid`, `RECOVER` and `canonical_place` move from `rivet-source` to a crate both see. Builder: the thread of PR 2209. | changes, as listed in PR 2209 | 2209; 2251 is then reworked or dropped |
 | 2 | Write side, batch: `OpenRun`, `PublishedRun`; parts, ranges, cursors, run status | none, but that a kill can no longer fall between a part's row and its resume mark | the run-end statement of 2200 |
-| 3 | Write side, the rest: CDC, baselines, split units, `rivet load`, `repair`, `state reset` and `accept`. The write methods close. | none | |
+| 3 | Write side, the rest: CDC with `OpenStream`, baselines, split units, `rivet load`, `repair`, `state reset` and `accept`, run metrics, the run shape and the load specs. The write methods close. | none | |
 | 4 | `Promise`, and `--resume` asks it | changes: `--resume` reads again what is missing | 2200 and the record part of 2255 |
 | 5 | `validate` asks it | changes: it fails when a file of an earlier run that is still due is gone | 2212 |
 | 6 | `rivet load` asks it, per target table. The read methods close. | changes: it stops when a run nobody loaded is gone | 2234 |
@@ -489,7 +495,8 @@ Not needed by, and not replaced by, this part: 2259, 2269, 2272 (which table and
 
 | Way around | Held by |
 |---|---|
-| shared code reads "not known" as a yes | compiler: `Answer` is opaque, with no `==`, no `{:?}` and no default; `settle` makes the caller name both |
+| shared code reads an answer and does not see that it was "not known" | compiler: `Answer` is opaque, with no `==`, no `{:?}` and no default; `settle` makes the caller name both |
+| shared code answers "not known" with a yes of its own, as in `or_ask(\|_\| Ok(Answer::proven(..)))` | ast-grep: no `Answer::proven` in `rivet-plan`, `rivet-pipeline`, `rivet-load` and `rivet-cli`. At zero hits once the two in `cursor_admission.rs` move to `rivet-source`, in step 6. The compiler cannot hold it: the engine crates build answers too, so the constructor is public |
 | an engine says yes and gives no ground | compiler: `Answer::proven` takes an `Evidence` |
 | an engine leaves out an element of a list question | compiler: `ForEach` is private and made only from what was asked |
 | a new question goes back to `Result<()>`, `Result<Option<_>>` or `Result<Vec<_>>` | ast-grep (`make lint-ast`), one rule per finished trait, no exceptions; to be written with the last step of that trait |
@@ -497,7 +504,7 @@ Not needed by, and not replaced by, this part: 2259, 2269, 2272 (which table and
 | an answer is dropped | `clippy::let_underscore_must_use`, in main |
 | a failed question becomes an empty answer | the rule "a failed question is not an empty answer" (clippy `disallowed-methods`), cited here, not repeated |
 
-**What nothing holds.** An engine can be sure and wrong: nothing stops it from writing `Evidence::Catalog` without asking the catalog, or `Evidence::Fact` for something that is not one. Only the live test of the question finds that, one per question, on every engine, against the rows the server holds. A caller can also write a `refuse` that treats "not known" as fine; that is one visible line in a review.
+**What nothing holds.** An engine can be sure and wrong: nothing stops it from writing `Evidence::Catalog` without asking the catalog, or `Evidence::Fact` for something that is not one. Only the live test of the question finds that, one per question, on every engine, against the rows the server holds. A caller can also write a `refuse` that treats "not known" as fine, or reach `Answer::proven` under another name, which ast-grep does not see; each is one visible line in a review.
 
 **Cost.** A question moves without a new request: what an engine can say is read by the statement it already sends. Requests and connections stay at or below those of 0.35.0, by the gate's exact counts. No question reads the rows of a table to answer about the table. Two places do so now: the NULL search of `column_nullable`, which PR 2284 removes, and `held_in_rows` of PR 2252 (PostgreSQL CDC, only for a table that was rewritten after a column was added), which has to be settled before step 1 lands.
 
@@ -526,26 +533,37 @@ Not needed by, and not replaced by, this part: 2259, 2269, 2272 (which table and
 
 ### 6. What counts and what proves
 
-**Counts before the merge.** What the compiler cannot hold here is one more request. Exact numbers exist for four modes, for the source only, and in the release gate only. PR 1991 counts a plain export's requests to the source in CI. The same proxy is put before a PostgreSQL state store, and the cells grow to the modes of part 1 and to `load`. The limit of each cell is the number 0.35.0 sends. A new cell is a gate change and is shown to the owner with its number.
+**Counts before the merge.** What the compiler cannot hold here is one more request. Exact numbers exist for four modes, for the source only, and in the release gate only. PR 1991 counts a plain export's requests to the source in CI. The same proxy is put before a PostgreSQL state store, and the cells grow to the modes of part 1 and to `load`. The limit of each cell is the lower of two numbers: what main sends and what 0.35.0 sends, where main meets the second. Where main is above 0.35.0, the cell starts at the number of main, so that step 1 is green and nothing grows further, and the step that repairs it lowers the limit to that of 0.35.0 in its own PR. A new cell is shown to the owner with its number. The cells known to start above:
+
+| Cell | main | 0.35.0 | Lowered by |
+|---|---|---|---|
+| MongoDB `doctor`, sockets; requests | 9; 25 | 6; 16 | step 2 |
+| MySQL `plan`, requests | 28 | 24 | step 2 |
+| MySQL range and `partition_by`, requests | 2 above 0.35.0 | | step 2 |
+| SQL Server `partition_by`, requests | 36 | 33 | step 2 |
+| SQL Server, every other export, requests | 1 above 0.35.0 | | step 2 |
+| MongoDB CDC, five tables, requests | 40 | 31 | step 2 |
+| 20 full exports on a PostgreSQL state, state requests | 1,103 | 983 | step 3 (PR 2285) |
+| a second load, state requests | 23 | 22 | step 3 (PR 2288) |
 
 **Tests that must not compile.** A ban that the compiler holds is proven by a `compile_fail` doc-test. No required CI job runs doc-tests today: nextest skips them, and `nightly-live.yml` runs the ignored ones only. So step 1 adds `cargo test --doc --workspace` to the required CI. A `compile_fail` test passes for any error, a typing mistake included, so each has a twin beside it that differs in the banned call alone and compiles.
 
-**Lints.** One rule is added for all parts: **a failed question is not an empty answer.** Clippy `disallowed-methods` refuses, at zero hits, the methods of `Result` that turn a failure into a default: `Result::unwrap_or_default` first, then `unwrap_or`, `is_ok_and`, `map_or`, and last `ok`. Clippy does not see `let Ok(x) = .. else { return Ok(()) }`, which hid one of the fixed defects, and `rivet-env` allows `disallowed_methods`; both are open.
+**Lints.** One rule is added for all parts: **a failed question is not an empty answer.** Clippy `disallowed-methods` refuses, at zero hits, the methods of `Result` that turn a failure into a default: `Result::unwrap_or_default` first, then `unwrap_or`, `is_ok_and`, `map_or`, and last `ok`. Clippy does not see `let Ok(x) = .. else { return Ok(()) }`, which hid one of the fixed defects, and `rivet-env` allows `disallowed_methods`; both are open. The first hit to repair makes a run stop when its destination does not answer. A user sees that, so this rule lands in step 6, shown to the owner, and not with an earlier step.
 
 ### Order of the steps
 
-A step is one or more small PRs, each green by itself, and architecture lands before every other PR, which is then brought onto the new main. Requests and connections never go above those of 0.35.0. A step keeps exit codes, messages and files as they are, or lists for the owner what it changes.
+A step is one or more small PRs, each green by itself, and architecture lands before every other PR, which is then brought onto the new main. No step raises requests or connections, and after step 3 none is above 0.35.0. A step keeps exit codes, messages and files as they are, or lists for the owner what it changes.
 
 | Step | What lands | Changes what a user sees | Takes in |
 |---|---|---|---|
 | 1 | this text; counts and doc-tests in CI (part 6) | no | 1991 |
-| 2 | the run owner for the source (part 1, points 1 to 4) | no | 2281, 2282, 2283, 2242 |
-| 3 | the owner of the state store (part 1, point 5) | no | 2285, 2290, 2288 |
+| 2 | the run owner for the source (part 1, points 1 to 4, without the PostgreSQL dial) | two things: a run whose busy connection was taken for dead goes on (PR 2282), and MySQL CDC asks about the columns when the stream opens, not at the first change (PR 2242). As built, 2242 sends 2 to 4 requests more in a run that finds no change over a table with text in another character set than UTF-8; it is brought to 0.35.0 before it lands | 2281, 2282, 2283, 2242 |
+| 3 | the owner of the state store (part 1, point 5), and the PostgreSQL dial moves to `rivet-source-pg` | no | 2285, 2290, 2288 |
 | 4 | the delivery record (part 2, its steps 1 to 7) | yes, in its steps 1 and 4 to 7 | 2209, 2200, 2212, 2234, 2255, 2247; 2251 is reworked or dropped |
 | 5 | `SourceTable`, then `RunColumns` (part 3) | yes: a load from another database stops, and what the five PRs list | 2259, 2275; 2205, 2265, 2269, 2272 |
-| 6 | the answers (part 4) | yes, each new refusal is listed | 2284, 2277, 2279, 2239, 2248, 2252, 2260 |
+| 6 | the answers (part 4), and the lint "a failed question is not an empty answer" (part 6) | yes, each new refusal is listed; a run stops when the destination does not answer | 2284, 2277, 2279, 2239, 2248, 2252, 2260 |
 | 7 | one decision for check, doctor and run (part 5) | yes: `check` and `doctor` refuse what the run refuses | 2240, 2244, 2264 |
-| with each | the lint rows of that step | the first one: a run stops when the destination does not answer | |
+| with each | the `compile_fail` tests, the cargo-deny rows and the lint rows of that step that change no behaviour | no | |
 
 The steps are built at the same time on local branches and land in this order.
 
