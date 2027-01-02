@@ -1186,7 +1186,11 @@ fn told_of_the_older_rows(
     table: &str,
     specs: &[TargetColumnSpec],
 ) -> Result<u64> {
-    let told: Vec<&TargetColumnSpec> = specs.iter().filter(|s| s.fill.is_some()).collect();
+    let told: Vec<&TargetColumnSpec> = seeded!(
+        "adoption-refuses-a-filled-column",
+        Vec::new(),
+        specs.iter().filter(|s| s.fill.is_some()).collect()
+    );
     if told.is_empty() {
         return Ok(0);
     }

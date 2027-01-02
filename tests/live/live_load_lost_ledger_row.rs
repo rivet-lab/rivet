@@ -1,6 +1,6 @@
 //! A load into ClickHouse whose rows landed and whose ledger row did not: the staged files stay, the next load is refused by that cause, and the printed remedy delivers the source.
 
-use crate::common::need::PostgresState;
+use crate::common::need::{Needs, PostgresState};
 use crate::common::*;
 use crate::live_load_missing_part::Pipeline;
 use crate::live_load_missing_table::{Feed, Served, run_beside};
@@ -132,15 +132,38 @@ fn a_first_load_beside_an_ending_run(served: Option<Served>, rounds: usize) {
     assert_eq!(s.served_by(&db), s.source_keys(), "the next load");
 }
 
-/// A lost first ledger row of a full export, and a first load that can record no run because the only one it reads has not ended. Fix cell of #2218.
-fn a_full_load_whose_first_ledger_row_was_lost(kind: SourceType) {
-    a_first_load_beside_an_ending_run(full_export(kind), 0);
-    a_first_load_beside_an_ending_run(full_export(kind), 1);
-    a_lost_first_row_is_walked_out(full_export(kind));
+/// The first load's state session ends under its closing ledger row and the server takes the next session at once: the row is written, the files go, and the next round loads.
+fn a_first_load_whose_state_session_ends(served: Option<Served>) {
+    let Some(mut s) = served else { return };
+    let state = ScratchStateSchema::new("closing_row");
+    s.export_rig_mut().rebuilt(|r| r.on_state(state.url()));
+    match s.feed {
+        Feed::Stream(_) => s.export_rig().run_ok(),
+        Feed::Batch(..) | Feed::Resume(..) => s.export_a_round(),
+    }
+    let db = s.w.database().to_string();
+    state.end_the_session_that_closes_a_load();
+    let said = s.w.load(s.export_rig());
+    assert!(state.loads_closed() > 1, "recorded on a new session");
+    assert!(!said.contains("load ledger write failed"), "{said}");
+    assert_eq!(s.served_by(&db), s.source_keys(), "the first load");
+    assert_eq!(parts_staged(&s), 0, "a recorded load removes its files");
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&db), s.source_keys(), "the next load");
 }
 
-/// A lost first ledger row of an incremental export.
+/// A lost first ledger row of a full export, and a first load that can record no run because the only one it reads has not ended. Fix cell of #2218.
+fn a_full_load_whose_first_ledger_row_was_lost(kind: SourceType) {
+    a_first_load_beside_an_ending_run(full_export::<()>(kind), 0);
+    a_first_load_beside_an_ending_run(full_export::<()>(kind), 1);
+    a_first_load_whose_state_session_ends(full_export::<PostgresState>(kind));
+    a_lost_first_row_is_walked_out(full_export::<()>(kind));
+}
+
+/// A lost first ledger row of an incremental export, or of a session that ended under it. Fix cell of #2246.
 fn an_incremental_load_whose_first_ledger_row_was_lost(kind: SourceType) {
+    a_first_load_whose_state_session_ends(Served::incremental_export::<PostgresState>(kind));
     a_lost_first_row_is_walked_out(Served::incremental_export::<()>(kind));
 }
 
@@ -149,20 +172,22 @@ fn a_keyset_incremental_load_whose_first_ledger_row_was_lost(kind: SourceType) {
     a_lost_first_row_is_walked_out(Served::keyset_export(kind, "parallel: 1"));
 }
 
-/// A lost first ledger row of a change stream.
+/// A lost first ledger row of a change stream, or of a session that ended under it. Fix cell of #2246.
 fn a_stream_load_whose_first_ledger_row_was_lost(kind: SourceType) {
+    a_first_load_whose_state_session_ends(Served::stream_export::<PostgresState>(kind));
     a_lost_first_row_is_walked_out(Served::stream_export::<()>(kind));
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_load_whose_first_ledger_row_was_lost() {
+    a_first_load_whose_state_session_ends(Served::resume_export::<PostgresState>());
     a_lost_first_row_is_walked_out(Served::resume_export::<()>());
 }
 
 /// A lost later ledger row of a full export.
 fn a_full_load_whose_later_ledger_row_was_lost(kind: SourceType) {
-    a_lost_later_row_is_loaded_again(full_export(kind));
+    a_lost_later_row_is_loaded_again(full_export::<()>(kind));
 }
 
 /// A lost later ledger row of an incremental export.
@@ -187,12 +212,12 @@ fn a_resume_load_whose_later_ledger_row_was_lost() {
 }
 
 /// A full export of `kind`.
-fn full_export(kind: SourceType) -> Option<Served> {
+fn full_export<N: Needs>(kind: SourceType) -> Option<Served> {
     match LiveSource::of(kind) {
         LiveSource::Sql(_) => {
-            Served::batch_export::<()>(kind, |e, rig| Pipeline::Full.stage(e, rig))
+            Served::batch_export::<N>(kind, |e, rig| Pipeline::Full.stage(e, rig))
         }
-        LiveSource::Mongo => Served::mongo_export::<()>("page_size: 10"),
+        LiveSource::Mongo => Served::mongo_export::<N>("page_size: 10"),
     }
 }
 

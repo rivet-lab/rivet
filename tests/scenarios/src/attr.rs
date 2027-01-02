@@ -7318,6 +7318,14 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveInto(LiveBody { file: "tests/live/live_load_column_case.rs", body: "a_column_renamed_in_the_table_keeps_its_values", stem: "a_column_renamed_in_the_table_keeps_its_values_in_iceberg" }, ExportTarget::Iceberg),
     };
+    ContractSourceColumnRenamedIntoIceberg => {
+        matrix: OperatorContract,
+        id: "source_column_renamed_into_iceberg",
+        what: "2027-01-01 finding: a source column of an incremental export loaded into an Iceberg table gets a new name: where the server numbers columns (PostgreSQL, SQL Server) two loads are refused with RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5, and write nothing; on every engine the whole table delivered again after `rivet state reset` has every value under the new name",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_column_case.rs", body: "a_column_renamed_in_the_source_is_delivered_again", stem: "a_column_renamed_in_the_source_is_delivered_again_in_iceberg" }, ExportTarget::Iceberg),
+    };
     ContractStreamColumnTypeChangedIntoIceberg => {
         matrix: OperatorContract,
         id: "stream_column_type_changed_into_iceberg",
@@ -9205,6 +9213,40 @@ define_scenarios! {
         what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH: an adopted warehouse table missing the export's new columns",
         codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
         body: Body::External(External { file: "tests/live/live_load_refusals.rs", test: "a_change_log_over_a_table_without_a_new_column_is_refused_and_walked_out" }),
+    };
+    SabotageSourceColumnReplacedIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "source_column_replaced__incremental",
+        what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of an incremental export, two columns exchange their names, and later one is dropped and added again under its name: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are",
+        codes: &[codes::RUN_COLUMN_REPLACED],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_replaced_column_stops_an_incremental_export", stem: "a_replaced_column_stops_an_incremental_export" }),
+    };
+    SabotageSourceColumnReplacedKeyset => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "source_column_replaced__keyset_incremental",
+        what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of a `keyset_incremental` export, two columns exchange their names, and later one is dropped and added again under its name: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are",
+        codes: &[codes::RUN_COLUMN_REPLACED],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_replaced_column_stops_a_keyset_export", stem: "a_replaced_column_stops_a_keyset_export" }),
+    };
+    ContractSourceColumnChangedIncremental => {
+        matrix: OperatorContract,
+        id: "source_column_changed__incremental",
+        what: "2027-01-01 finding: between two runs of an incremental export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning and keep the older values under the old name",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_changed_column_keeps_the_rows_of_an_incremental_export", stem: "a_changed_column_keeps_the_rows_of_an_incremental_export" }),
+    };
+    ContractSourceColumnChangedKeyset => {
+        matrix: OperatorContract,
+        id: "source_column_changed__keyset_incremental",
+        what: "2027-01-01 finding: between two runs of a `keyset_incremental` export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning and keep the older values under the old name",
+        codes: &[],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_changed_column_keeps_the_rows_of_a_keyset_export", stem: "a_changed_column_keeps_the_rows_of_a_keyset_export" }),
     };
     SabotageWarehouseColumnLostIncremental => {
         matrix: Sabotage,
