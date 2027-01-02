@@ -28,6 +28,7 @@ mod folded_name;
 mod harmless_ddl;
 mod proxy;
 mod retyped;
+mod seek_bind;
 pub(crate) mod server_stats;
 mod statement;
 #[cfg(test)]
@@ -37,7 +38,8 @@ mod wire;
 
 use std::sync::Arc;
 
-use arrow::datatypes::Schema;
+use arrow::datatypes::{DataType, Schema};
+use arrow::record_batch::RecordBatch;
 use mysql::prelude::*;
 use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
@@ -46,6 +48,7 @@ use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::{Catalog, HoldsNull, column_named, nullability};
 use crate::source::cdc::ReadableColumns;
+use crate::source::keyset_key::{UuidKey, uuid_keys};
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
@@ -246,6 +249,40 @@ impl MysqlSource {
 /// The largest packet the driver takes or sends, the protocol's own maximum, given so it does not ask the server.
 const CLIENT_MAX_ALLOWED_PACKET: usize = 1024 * 1024 * 1024;
 
+/// How the server compares the text of the uuid columns `request` seeks by.
+fn uuid_keys_on(
+    conn: &mut mysql::PooledConn,
+    request: &crate::ExportRequest<'_>,
+) -> Result<Vec<UuidKey>> {
+    let limit = request.tuning.statement_timeout_s;
+    uuid_keys(SqlEngine::Mysql, request, |sql| {
+        let answer = conn.query_first(sql);
+        answer.map_err(|e| {
+            timed_out(
+                anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e),
+                limit,
+            )
+        })
+    })
+}
+
+/// `rows` as one batch; uuid text in one of `keys` that the server does not sort as the uuid is refused.
+fn batch_sorted_by(
+    keys: &[UuidKey],
+    (schema, arrow_types): (&Arc<Schema>, &[DataType]),
+    rows: &[mysql::Row],
+    max_value_bytes: Option<usize>,
+) -> Result<RecordBatch> {
+    for (key, at) in keys.iter().filter_map(|k| Some((k, k.place(schema)?))) {
+        for row in rows {
+            if let Some(mysql::Value::Bytes(text)) = row.as_ref(at) {
+                key.refuse_unsorted(text)?;
+            }
+        }
+    }
+    rows_to_record_batch_typed(schema, arrow_types, rows, max_value_bytes)
+}
+
 /// Options under which the driver's handshake reads no `@@` variable (`@@socket`, `@@max_allowed_packet`).
 fn session_opts(builder: OptsBuilder) -> OptsBuilder {
     builder
@@ -415,6 +452,20 @@ fn single_int_key(
     })
 }
 
+/// Whether the table bound to the last `?` of the schema `in` is a MERGE table: each of the tables it reads holds its keys alone. MySQL 5.7 opens every table of the server for a name that is not a constant of the question.
+macro_rules! key_of_each_part {
+    ($in:literal, $name:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM information_schema.TABLES m WHERE m.TABLE_SCHEMA = ",
+            $in,
+            " AND m.TABLE_NAME = ",
+            $name,
+            " AND m.ENGINE = 'MRG_MYISAM')"
+        )
+    };
+}
+pub(crate) use key_of_each_part;
+
 /// Probe `information_schema` for stats chunked-mode planning needs.
 fn introspect_mysql_on(
     conn: &mut mysql::PooledConn,
@@ -453,7 +504,8 @@ fn introspect_mysql_on(
 
     let keyset_rows: Vec<(String, String, String)> = conn
         .exec(
-            "SELECT s.COLUMN_NAME, s.INDEX_NAME, c.IS_NULLABLE \
+            concat!(
+                "SELECT s.COLUMN_NAME, s.INDEX_NAME, c.IS_NULLABLE \
          FROM information_schema.STATISTICS s \
          JOIN information_schema.COLUMNS c \
            ON c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME \
@@ -463,8 +515,11 @@ fn introspect_mysql_on(
            AND NOT EXISTS ( \
              SELECT 1 FROM information_schema.STATISTICS s2 \
              WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA AND s2.TABLE_NAME = s.TABLE_NAME \
-               AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2)",
-            (&schema, &table),
+               AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2) \
+           AND NOT ",
+                key_of_each_part!("?", "?")
+            ),
+            (&schema, &table, &schema, &table),
         )
         .my()?;
     let keyset_keys = crate::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
@@ -1013,16 +1068,15 @@ fn mysql_run_export(
         )
     };
 
+    let uuid_keys = uuid_keys_on(conn, request)?;
     let statement = conn.prep(sql).map_err(wrap_timeout)?;
     request.tell(
         &|declared| mappings_of(&statement.columns(), declared),
         Some(crate::source::Finer::default()),
     )?;
-    let mut result = match cursor_param {
-        Some(val) => conn.exec_iter(&statement, (val,)),
-        None => conn.exec_iter(&statement, ()),
-    }
-    .map_err(wrap_timeout)?;
+    let (of, markers) = (statement.columns(), statement.num_params());
+    let binds = seek_bind::seek_binds(&of, markers, request.incremental, cursor_param);
+    let mut result = conn.exec_iter(&statement, binds).map_err(wrap_timeout)?;
     let columns = result.columns().as_ref().to_vec();
 
     let (schema, arrow_types) = mysql_schema_and_arrow_types(&columns, column_overrides)?;
@@ -1047,15 +1101,14 @@ fn mysql_run_export(
     })?;
     let mut held = Held::default();
     let mut total_rows: usize = 0;
-    let max_value_bytes = tuning.max_value_bytes();
+    let (max_value_bytes, described) = (tuning.max_value_bytes(), (&schema, &arrow_types[..]));
 
     for row_result in row_set {
         let row = row_result.map_err(wrap_timeout)?;
         let bytes = arrow_convert::row_bytes(&row);
         if held.takes(row, bytes, ctl.target()) {
             total_rows += held.rows().len();
-            let batch =
-                rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+            let batch = batch_sorted_by(&uuid_keys, described, held.rows(), max_value_bytes)?;
             for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
                 sink.note_nulled(&column, n);
             }
@@ -1092,8 +1145,7 @@ fn mysql_run_export(
 
     if !held.rows().is_empty() {
         total_rows += held.rows().len();
-        let batch =
-            rows_to_record_batch_typed(&schema, &arrow_types, held.rows(), max_value_bytes)?;
+        let batch = batch_sorted_by(&uuid_keys, described, held.rows(), max_value_bytes)?;
         for (column, n) in nulled_dates(&schema, &arrow_types, held.rows()) {
             sink.note_nulled(&column, n);
         }
@@ -1142,11 +1194,21 @@ impl Catalog for MysqlSource {
             let verbatim = guard.conn().no_backslash_escape();
             let written = |name: Option<&str>| mysql::Value::from(name).as_sql(verbatim);
             let sql = format!(
-                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-                 WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE({}, DATABASE()) \
-                 AND TABLE_NAME = {} ORDER BY ORDINAL_POSITION",
-                written(schema),
-                written(Some(name))
+                concat!(
+                    "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+                     WHERE CONSTRAINT_NAME = 'PRIMARY' \
+                     AND TABLE_SCHEMA = COALESCE({schema}, DATABASE()) \
+                     AND TABLE_NAME = {name} AND NOT ",
+                    key_of_each_part!("COALESCE({schema}, DATABASE())", "{name}"),
+                    " ORDER BY ORDINAL_POSITION"
+                ),
+                schema = written(schema),
+                name = written(Some(name))
+            );
+            let sql = seeded!(
+                "unheld-key-told-as-a-key",
+                sql.replace("MRG_MYISAM", "-"),
+                sql
             );
             guard.conn().query(sql).my()
         })?;
@@ -1410,6 +1472,48 @@ fn read_no_rows(total_rows: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A batch whose uuid cursor the server sorts apart from the uuid is refused; the other rows are built.
+    #[test]
+    fn a_uuid_cursor_in_upper_case_stops_a_case_sensitive_read() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "k".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let declared = [("k".to_string(), crate::types::RivetType::Uuid)].into();
+        let asked = crate::sql::Statement::in_test("q");
+        let request = crate::source::ExportRequest {
+            incremental: Some(&plan),
+            ..crate::source::ExportRequest::unwrapped(&asked, &tuning, &declared)
+        };
+        let no = |_: &str| Ok(Some("no".to_string()));
+        let keys = crate::source::keyset_key::uuid_keys(
+            crate::sql::dialect::SqlEngine::Mysql,
+            &request,
+            no,
+        );
+        let types = [DataType::FixedSizeBinary(16)];
+        let schema =
+            std::sync::Arc::new(Schema::new(vec![Field::new("k", types[0].clone(), true)]));
+        let read = |text: &str| {
+            let column = mysql::Column::new(mysql::consts::ColumnType::MYSQL_TYPE_VAR_STRING)
+                .with_name(b"k");
+            let value = mysql::Value::Bytes(text.as_bytes().to_vec());
+            let rows = [mysql_common::row::new_row(
+                vec![value],
+                std::sync::Arc::from([column]),
+            )];
+            crate::mysql::batch_sorted_by(keys.as_ref().unwrap(), (&schema, &types), &rows, None)
+        };
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(read(id).unwrap().num_rows(), 1);
+        let err = read(&id.to_uppercase()).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
     /// A column is nullable when the description lacks its NOT NULL flag, and unknown when it lacks the column.
     #[test]
     fn a_described_column_is_nullable_without_the_not_null_flag() {

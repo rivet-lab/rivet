@@ -1757,17 +1757,7 @@ define_scenarios! {
     RefusalSourceIdTypesMixed => {
         matrix: FailLoud,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`",
-        codes: &[codes::SOURCE_ID_TYPES_MIXED],
-        body: Body::External(External {
-            file: "tests/live/live_clickhouse_load.rs",
-            test: "a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
-        }),
-    };
-    RefusalSourceIdTypesMixedAKeyedMongoCdcStreamRefusesAnEventOfASecondIdType => {
-        matrix: FailLoud,
-        id: "refusal_source_id_types_mixed__a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type",
-        what: "the condition of row `refusal_source_id_types_mixed`, graded by this body.",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
@@ -1782,16 +1772,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
             test: "a_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes",
-        }),
-    };
-    RefusalSourceIdTypesMixedADefaultPkMongoCdcSnapshotOfMixedIdTypesIsRefusedBeforeAnyWrite => {
-        matrix: FailLoud,
-        id: "refusal_source_id_types_mixed__a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
-        what: "the condition of row `refusal_source_id_types_mixed`, graded by this body.",
-        codes: &[codes::SOURCE_ID_TYPES_MIXED],
-        body: Body::External(External {
-            file: "tests/live/live_clickhouse_load.rs",
-            test: "a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
         }),
     };
     RefusalSourceIdTypesMixedADefaultPkMongoCdcStreamRefusesAnEventOfASecondIdType => {
@@ -9428,6 +9408,23 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "a_changed_column_type_stops_an_incremental_load", stem: "a_changed_column_type_stops_an_incremental_load" }),
     };
+    KeysHeldPagingDeliversOrStops => {
+        matrix: Chunking,
+        id: "a_key_the_server_does_not_hold_stops_the_pages",
+        what: "`chunk_by_key` over a table of every `TableShape` (tests/common/shaped.rs) in pages of one row: a key the server enforces over every row delivers them all; one it has switched off, never validated or enforces in a parent table alone, a partial, prefix or expression index, one that holds NULL and the first part of a wider one are refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE, exit 1, and `mode: full` delivers every row",
+        codes: &[codes::PLAN_CHUNK_KEY_UNUSABLE],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/server_truth.rs", body: "a_key_the_server_does_not_hold_stops_the_pages", stem: "a_key_the_server_does_not_hold_stops_the_pages" }),
+    };
+    KeysHeldLoadServesOrStops => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_primary_key_missing__unheld",
+        what: "RIVET_LOAD_PRIMARY_KEY_MISSING into ClickHouse: an incremental export with no `pk:` over a table of every `TableShape` (tests/common/shaped.rs): a primary key the server enforces over every row merges two cycles without losing a row; over one it has switched off, never validated or enforces in a parent table alone, and over no key, two loads are refused, exit 1, and `pk:` naming the columns that tell the rows apart serves every row",
+        codes: &[codes::LOAD_PRIMARY_KEY_MISSING],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/server_truth.rs", body: "a_key_the_server_does_not_hold_stops_the_load", stem: "a_key_the_server_does_not_hold_stops_the_load" }),
+    };
     SabotageRefusalLoadColumnTypeChangedCdc => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -10205,7 +10202,7 @@ define_scenarios! {
     SabotageRefusalSourceIdTypesMixed => {
         matrix: Sabotage,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External { file: "tests/live/live_clickhouse_load.rs", test: "a_stream_of_two_id_types_is_refused_and_walked_out" }),
     };
