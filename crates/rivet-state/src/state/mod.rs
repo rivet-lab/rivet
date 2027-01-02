@@ -475,6 +475,27 @@ impl StateStore {
         names_a_server_in(state_url_var().as_ref().map(crate::secret::Secret::expose))
     }
 
+    /// Why a reader that may not write has to leave the state of `config_path` alone: there is none yet, or opening it would migrate it.
+    pub fn unreadable_without_a_write(config_path: &str) -> Result<Option<String>> {
+        if let Some(url) = state_url_var()
+            && let Some(url) = named_state_server(&url)?
+        {
+            let session = pg_session::PgSession::open(url)?;
+            let recorded = session.ask(true, migrations::version_on)??;
+            return Ok(migrations::needs_a_migration(recorded));
+        }
+        let path = Self::state_db_path(config_path);
+        if !path.exists() {
+            return Ok(Some(format!(
+                "there is no state database at `{}` yet: nothing was run or loaded with this config",
+                path.display()
+            )));
+        }
+        Ok(migrations::needs_a_migration(migrations::version_at(
+            &path,
+        )?))
+    }
+
     /// Which state `config_path` uses and that it answers, without creating or migrating it.
     pub fn probe(config_path: &str) -> Result<String> {
         if let Some(url) = state_url_var()

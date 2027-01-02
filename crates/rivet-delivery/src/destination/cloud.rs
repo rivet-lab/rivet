@@ -449,6 +449,7 @@ impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
                 } else {
                     None
                 },
+                modified: entry.metadata().last_modified().map(Into::into),
             });
         }
         Ok(out)
@@ -495,6 +496,7 @@ impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
                 key: key.to_string(),
                 size_bytes: meta.content_length(),
                 content_md5: meta.content_md5().map(str::to_string),
+                modified: meta.last_modified().map(Into::into),
             })),
             Err(e) if e.kind() == opendal::ErrorKind::NotFound => {
                 seeded!(
@@ -1114,6 +1116,7 @@ mod tests {
         let part = crate::destination::ObjectMeta {
             key: "p/part.parquet".into(),
             size_bytes: 5,
+            modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_hours(497_808)),
             content_md5: Some("bWQ1".into()),
         };
         assert_eq!(listed, [part]);

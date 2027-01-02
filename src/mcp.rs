@@ -10,6 +10,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, SourceType, TlsConfig};
 use crate::error::codes;
+use crate::load::status::{ReceiverQuestion, ask_receiver};
 use crate::secret::Secret;
 use crate::source::ServerRows;
 use crate::source::engine_interface::SourceLink;
@@ -18,6 +19,7 @@ use crate::source::server_stats::{ServerQuestion, Told, ask};
 use anyhow::OrCode as _;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -66,12 +68,39 @@ impl Database {
     }
 }
 
-/// Run the MCP server loop on stdin/stdout until EOF, asking `databases`, one per engine.
-pub fn run_stdio(databases: &[Database]) -> anyhow::Result<()> {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
+/// What the process was started for: one database per engine, and the config whose loads and stores it may be asked about.
+#[derive(Clone, Default)]
+pub struct Served {
+    pub databases: Vec<Database>,
+    pub config: Option<String>,
+    /// Held by each [`ReceiverQuestion`] for as long as it runs, also after the client was told that it was given up.
+    pub receiving: Running,
+}
 
-    for line in stdin.lock().lines() {
+/// One mark per [`ReceiverQuestion`], which a question that runs holds too.
+#[derive(Clone, Default)]
+pub struct Running([Arc<()>; ReceiverQuestion::ALL.len()]);
+
+impl Running {
+    /// The mark of `question`.
+    fn of(&self, question: ReceiverQuestion) -> &Arc<()> {
+        let Self([loads, warehouse, stores]) = self;
+        match question {
+            ReceiverQuestion::Loads => loads,
+            ReceiverQuestion::Warehouse => warehouse,
+            ReceiverQuestion::Stores => stores,
+        }
+    }
+}
+
+/// Run the MCP server loop on stdin/stdout until EOF, asking what `served` names.
+pub fn run_stdio(served: &Served) -> anyhow::Result<()> {
+    serve(std::io::stdin().lock(), &mut std::io::stdout(), served)
+}
+
+/// Answer each request line of `input` on `out`, asking what `served` names.
+fn serve(input: impl BufRead, out: &mut impl Write, served: &Served) -> anyhow::Result<()> {
+    for line in input.lines() {
         let line = line.or_code(&codes::CLI_INPUT_UNREADABLE)?;
         if line.trim().is_empty() {
             continue;
@@ -80,7 +109,7 @@ pub fn run_stdio(databases: &[Database]) -> anyhow::Result<()> {
             Ok(v) => v,
             Err(e) => {
                 reply(
-                    &mut stdout,
+                    out,
                     &json!({
                         "jsonrpc": "2.0",
                         "id": null,
@@ -93,7 +122,7 @@ pub fn run_stdio(databases: &[Database]) -> anyhow::Result<()> {
 
         if !msg.is_object() {
             reply(
-                &mut stdout,
+                out,
                 &json!({
                     "jsonrpc": "2.0",
                     "id": null,
@@ -108,7 +137,7 @@ pub fn run_stdio(databases: &[Database]) -> anyhow::Result<()> {
         let Some(id) = id else { continue };
 
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let envelope = match dispatch(method, &msg, databases) {
+        let envelope = match dispatch(method, &msg, served) {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             // The MCP client is prompt-injectable (it is an LLM); route every
             // error through the shared redaction chokepoint so a connect error
@@ -121,7 +150,7 @@ pub fn run_stdio(databases: &[Database]) -> anyhow::Result<()> {
             }),
         };
 
-        reply(&mut stdout, &envelope)?;
+        reply(out, &envelope)?;
     }
     Ok(())
 }
@@ -139,7 +168,7 @@ fn reply(out: &mut impl Write, message: &Value) -> anyhow::Result<()> {
 
 // ─── Dispatcher ────────────────────────────────────────────────────────────
 
-fn dispatch(method: &str, msg: &Value, databases: &[Database]) -> anyhow::Result<Value> {
+fn dispatch(method: &str, msg: &Value, served: &Served) -> anyhow::Result<Value> {
     match method {
         "initialize" => Ok(json!({
             "protocolVersion": "2024-11-05",
@@ -152,7 +181,7 @@ fn dispatch(method: &str, msg: &Value, databases: &[Database]) -> anyhow::Result
 
         "ping" => Ok(json!({})),
 
-        "tools/list" => Ok(json!({ "tools": tools_list(databases) })),
+        "tools/list" => Ok(json!({ "tools": tools_list(served) })),
 
         "tools/call" => {
             let params = msg.get("params").ok_or_else(|| {
@@ -166,7 +195,7 @@ fn dispatch(method: &str, msg: &Value, databases: &[Database]) -> anyhow::Result
             })?;
             let args = params.get("arguments").unwrap_or(&Value::Null);
             // Per MCP spec, tool execution errors are text content, not JSON-RPC errors.
-            Ok(match call_tool(name, args, databases) {
+            Ok(match call_tool(name, args, served) {
                 Ok(v) => v,
                 // Redact before the error reaches the (prompt-injectable) client.
                 Err(e) => json!({
@@ -190,6 +219,8 @@ fn dispatch(method: &str, msg: &Value, databases: &[Database]) -> anyhow::Result
 enum Asks {
     /// A database server, whatever its engine.
     Server(ServerQuestion),
+    /// The warehouse and the stores of the config.
+    Receiver(ReceiverQuestion),
     /// The admin console of pgBouncer.
     PgBouncer(fn(&str) -> anyhow::Result<ServerRows>),
 }
@@ -265,10 +296,35 @@ const PGBOUNCER_TOOLS: [Tool; 2] = [
     },
 ];
 
-/// Every tool the server lists.
+/// The tool that asks `question` of the receiving side.
+fn receiver_tool(question: ReceiverQuestion) -> Tool {
+    let (name, description) = match question {
+        ReceiverQuestion::Loads => (
+            "load_status",
+            "Did the data reach the warehouse: for every table `rivet load` fills, when the last load that succeeded ended and how many rows that load alone wrote (change records for a captured table, not the size of the table), how the last attempt ended (success, failed, refused, or writing when it runs or died), and the finished exports that still wait for a load (waiting_runs, waiting_rows, waiting_since). running_runs counts exports that may still be writing files. An export that failed is not told here, nor is a finished one whose files were removed from the store before a load took them; whether the files of a waiting run still exist is not checked. Read from rivet's state and the manifests beside the files. The ledger keeps the outcome of a load, not its error text.",
+        ),
+        ReceiverQuestion::Warehouse => (
+            "warehouse_status",
+            "Does the warehouse let rivet in, and what does it hold: whether the dataset, database or schema of the `load:` block is there, and for every table of the config what stands under its name (table, view, or absent: no such table, or none this login may see; another object: what stands there is not of a kind rivet makes, so look at it in the warehouse before the next load) with a count of its rows where rivet has loaded it, and its change log `<table>__changes` where it has one. The rows are counted now, and of a captured table they include rows deleted in the source, which stay with `__is_deleted` true: compare with the source only after leaving them out. On Snowflake this question wakes the virtual warehouse, which costs credits.",
+        ),
+        ReceiverQuestion::Stores => (
+            "store_status",
+            "Does the file store answer, and what lies there: for every place the exports write to, the number of files, how many of them are exported data, their bytes, and the newest exported file with its time. Lists every file under the place, so a store with very many files may take longer than the answer may.",
+        ),
+    };
+    Tool {
+        name,
+        description,
+        schema: None,
+        asks: Asks::Receiver(question),
+    }
+}
+
+/// Every tool the server knows.
 fn tools() -> impl Iterator<Item = Tool> {
     let server = ServerQuestion::ALL.into_iter().map(tool_of);
-    server.chain(PGBOUNCER_TOOLS)
+    let receiver = ReceiverQuestion::ALL.into_iter().map(receiver_tool);
+    server.chain(receiver).chain(PGBOUNCER_TOOLS)
 }
 
 /// The names 0.35 listed, each with the key name of the engine it asked and the question that replaced it; they answer until the next release.
@@ -292,9 +348,10 @@ const FORMER_TOOLS: [(&str, &str, ServerQuestion); 8] = [
 ];
 
 /// The registry as `tools/list` answers it: a tool that asks a server names the ones it can ask.
-fn tools_list(databases: &[Database]) -> Value {
-    let names: Vec<&str> = databases.iter().map(Database::name).collect();
+fn tools_list(served: &Served) -> Value {
+    let names: Vec<&str> = served.databases.iter().map(Database::name).collect();
     tools()
+        .filter(|tool| served.config.is_some() || !matches!(tool.asks, Asks::Receiver(_)))
         .map(|tool| {
             let mut properties = serde_json::Map::new();
             let mut required = Vec::new();
@@ -339,7 +396,8 @@ const DATABASE: &str = "database";
 const SCHEMA: &str = "schema";
 
 /// Answer the tool `name`; an `Err` is what the client gets with `isError`.
-fn call_tool(name: &str, args: &Value, databases: &[Database]) -> anyhow::Result<Value> {
+fn call_tool(name: &str, args: &Value, served: &Served) -> anyhow::Result<Value> {
+    let databases = served.databases.as_slice();
     let former = FORMER_TOOLS.iter().find(|(former, ..)| *former == name);
     let (tool, body) = match former {
         Some((former, engine, question)) => {
@@ -366,6 +424,7 @@ fn call_tool(name: &str, args: &Value, databases: &[Database]) -> anyhow::Result
                 .ok_or_else(|| refused(format!("unknown tool: {name}")))?;
             let body = match tool.asks {
                 Asks::PgBouncer(read) => pgbouncer(read)?,
+                Asks::Receiver(question) => receiver(tool.name, question, served)?,
                 Asks::Server(question) => {
                     let given = arguments(name, &tool, args, true)?;
                     answer(
@@ -471,13 +530,13 @@ fn within(
             RecvTimeoutError::Timeout => crate::error::coded(
                 codes::SOURCE_STATEMENT_TIMEOUT,
                 format!(
-                    "the database gave no answer within {} s and the question was given up: the server hangs, or something on the way drops its traffic",
+                    "no answer came within {} s and the question was given up: the server hangs, or something on the way drops its traffic",
                     longest.as_secs()
                 ),
             ),
             RecvTimeoutError::Disconnected => crate::error::coded(
                 codes::INTERNAL_RUN_INVARIANT,
-                "the thread that asked the database ended without an answer",
+                "the thread that asked ended without an answer",
             ),
         })
     })
@@ -495,6 +554,37 @@ fn answer(
     })
 }
 
+/// What the receiving side of the config says to `question`, as text.
+fn receiver(tool: &str, question: ReceiverQuestion, served: &Served) -> anyhow::Result<String> {
+    let config = served.config.clone().ok_or_else(|| {
+        refused(format!(
+            "{tool} reads the `load:` block and the destinations of a rivet config: start rivet-mcp with --config"
+        ))
+    })?;
+    let running = Arc::clone(served.receiving.of(question));
+    if Arc::strong_count(&running) > 2 {
+        return Err(crate::error::coded(
+            codes::SOURCE_STATEMENT_TIMEOUT,
+            "the same question was given up before and still runs, so no second one was started; ask again later",
+        ));
+    }
+    let title = format!("{tool} of {config}");
+    within(ANSWER_WAIT, move || {
+        let told = ask_receiver(question, &config, &crate::targets::targets());
+        drop(running);
+        let told = told?;
+        Ok(format!("{title}\n\n{}", shown(&told)))
+    })
+}
+
+/// `told` as text.
+fn shown(told: &Told) -> String {
+    match told {
+        Told::Rows(rows) => table(rows),
+        Told::CannotTell(why) => format!("Cannot tell: {}.", crate::redact::redact_secrets(why)),
+    }
+}
+
 /// What the server of `database` says to `question`, as text.
 fn told(
     database: &Database,
@@ -503,10 +593,7 @@ fn told(
 ) -> anyhow::Result<String> {
     let source = SourceLink::alone(database.url.expose(), database.tls.as_ref());
     let mut server = crate::engines::of(database.engine).server_stats(source)?;
-    let told = match ask(server.as_mut(), question, schema)? {
-        Told::Rows(rows) => table(&rows),
-        Told::CannotTell(why) => format!("Cannot tell: {}.", crate::redact::redact_secrets(&why)),
-    };
+    let told = shown(&ask(server.as_mut(), question, schema)?);
     Ok(format!(
         "{} of {}\n\n{told}",
         tool_of(question).name,
@@ -691,13 +778,15 @@ mod tests {
 #[cfg(test)]
 mod call_tests {
     use crate::config::SourceType;
+    use crate::load::status::ReceiverQuestion;
     use crate::mcp::{
-        Asks, Database, FORMER_TOOLS, Tool, arguments, call_tool, dispatch, picked, tool_of, tools,
-        tools_list,
+        Asks, Database, FORMER_TOOLS, Running, Served, Tool, arguments, call_tool, dispatch,
+        picked, receiver_tool, serve, shown, tool_of, tools, tools_list,
     };
     use crate::secret::Secret;
     use crate::source::server_stats::ServerQuestion;
     use serde_json::{Value, json};
+    use std::sync::Arc;
 
     /// One unreachable database per engine.
     fn databases() -> Vec<Database> {
@@ -714,18 +803,82 @@ mod call_tests {
         all
     }
 
+    /// A server started with connection URLs only.
+    fn without_config() -> Served {
+        Served {
+            databases: databases(),
+            config: None,
+            receiving: Running::default(),
+        }
+    }
+
+    /// A server started with a config and one database of every engine.
+    fn served() -> Served {
+        Served {
+            databases: databases(),
+            config: Some("/nowhere/rivet.yaml".into()),
+            receiving: Running::default(),
+        }
+    }
+
     fn invalid(result: anyhow::Result<impl Sized>) -> String {
         let err = result.err().expect("a refusal");
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
         err.to_string()
     }
 
+    /// Each request is answered under its own id, also one that is no JSON; a notification is not.
+    #[test]
+    fn every_request_line_is_answered_with_what_it_asked() {
+        let lines = [
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "not json",
+            "[]",
+            "",
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"nope"}"#,
+        ];
+        let mut out = Vec::new();
+        serve(lines.join("\n").as_bytes(), &mut out, &served()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let said: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let codes: Vec<&Value> = said.iter().map(|a| &a["error"]["code"]).collect();
+        let none = &Value::Null;
+        assert_eq!(
+            codes,
+            [&json!(-32_700), &json!(-32_600), none, &json!(-32_000)]
+        );
+        assert_eq!((&said[2]["id"], &said[3]["id"]), (&json!(7), &json!(8)));
+        assert_eq!(said[2]["result"]["tools"], tools_list(&served()));
+    }
+
+    /// Rows are shown as a table, and a reason without the password it holds.
+    #[test]
+    fn an_answer_is_its_rows_or_why_there_are_none() {
+        use crate::source::ServerRows;
+        use crate::source::server_stats::Told;
+        let rows = Told::Rows(ServerRows {
+            headers: vec!["q".into()],
+            rows: vec![vec!["a".into()]],
+            note: None,
+        });
+        assert!(shown(&rows).contains("q\n-\na"), "{}", shown(&rows));
+        let why = shown(&Told::CannotTell("no answer of pg://u:hunter2@h/x".into()));
+        assert!(
+            why.starts_with("Cannot tell: no answer of ") && !why.contains("hunter2"),
+            "{why}"
+        );
+    }
+
     #[test]
     fn an_unknown_method_or_tool_is_refused_by_code() {
-        invalid(dispatch("nope", &json!({}), &[]));
-        invalid(dispatch("tools/call", &json!({}), &[]));
-        invalid(call_tool("nope", &Value::Null, &[]));
-        assert!(dispatch("ping", &json!({}), &[]).is_ok());
+        invalid(dispatch("nope", &json!({}), &Served::default()));
+        invalid(dispatch("tools/call", &json!({}), &Served::default()));
+        invalid(call_tool("nope", &Value::Null, &Served::default()));
+        assert!(dispatch("ping", &json!({}), &Served::default()).is_ok());
     }
 
     /// An argument a tool does not take, or of another type, is refused by every tool that takes one before it dials; the others ignore a client's placeholder.
@@ -735,7 +888,7 @@ mod call_tests {
         let former = ["pg_table_stats", "mysql_table_stats"];
         for name in tools().filter(asks_a_server).map(|t| t.name).chain(former) {
             for args in [json!({"table": "x"}), json!({"schema": 7}), json!([1])] {
-                invalid(call_tool(name, &args, &databases()));
+                invalid(call_tool(name, &args, &served()));
             }
         }
     }
@@ -743,7 +896,7 @@ mod call_tests {
     /// Every question is one tool; the schema belongs to the one that lists tables.
     #[test]
     fn every_question_is_a_listed_tool_and_no_former_name_is() {
-        let listed = tools_list(&databases());
+        let listed = tools_list(&served());
         let names: Vec<&str> = listed
             .as_array()
             .unwrap()
@@ -753,7 +906,15 @@ mod call_tests {
         for question in ServerQuestion::ALL {
             assert!(names.contains(&tool_of(question).name));
         }
-        assert_eq!(names.len(), ServerQuestion::ALL.len() + 2);
+        for question in ReceiverQuestion::ALL {
+            assert!(names.contains(&receiver_tool(question).name));
+        }
+        let receivers = ReceiverQuestion::ALL.len();
+        assert_eq!(names.len(), ServerQuestion::ALL.len() + receivers + 2);
+        let without = tools_list(&without_config());
+        assert_eq!(without.as_array().unwrap().len() + receivers, names.len());
+        let refused = invalid(call_tool("load_status", &Value::Null, &without_config()));
+        assert!(refused.contains("--config"), "{refused}");
         assert!(FORMER_TOOLS.iter().all(|(name, ..)| !names.contains(name)));
         let tables = tool_of(ServerQuestion::TableSizes);
         let given = json!({"schema": "s", "database": "mysql"});
@@ -776,13 +937,17 @@ mod call_tests {
         }
         assert!(invalid(picked("t", None, &all)).contains(all[0].name()));
         assert!(invalid(picked("t", Some("nope"), &all)).contains("no database `nope`"));
-        let listed = tools_list(&all);
+        let listed = tools_list(&served());
         assert_eq!(listed[0]["inputSchema"]["required"], json!(["database"]));
-        let one = tools_list(&all[..1]);
+        let one = tools_list(&Served {
+            databases: all[..1].to_vec(),
+            config: None,
+            receiving: Running::default(),
+        });
         assert_eq!(one[0]["inputSchema"]["required"], json!([]));
         let err = picked("t", None, &[]).err().unwrap();
         crate::error::assert_coded(&err, "RIVET_CONFIG_SECRET_UNSET", 1);
-        let err = call_tool("pg_locks", &Value::Null, &[]).unwrap_err();
+        let err = call_tool("pg_locks", &Value::Null, &Served::default()).unwrap_err();
         assert!(err.to_string().contains("--config"), "{err}");
     }
 
@@ -816,12 +981,35 @@ mod call_tests {
         assert_eq!(answer.unwrap(), "rows");
     }
 
+    /// While a question to the receiving side still runs, the same one is refused and another is asked; after it the same is asked again.
+    #[test]
+    fn a_question_given_up_is_not_asked_twice_at_once() {
+        let call = json!({"params": {"name": "load_status"}});
+        let served = served();
+        let running = Arc::clone(served.receiving.of(ReceiverQuestion::Loads));
+        let busy = dispatch("tools/call", &call, &served).unwrap().to_string();
+        assert!(busy.contains("ask again later"), "{busy}");
+        let other = json!({"params": {"name": "store_status"}});
+        let other = dispatch("tools/call", &other, &served).unwrap().to_string();
+        assert!(!other.contains("ask again later"), "{other}");
+        drop(running);
+        for _ in 0..2 {
+            let asked = dispatch("tools/call", &call, &served).unwrap().to_string();
+            assert!(asked.contains("/nowhere/rivet.yaml"), "{asked}");
+        }
+    }
+
     /// A failure of every engine reaches the client as a failure, with no password in it.
     #[test]
     fn a_failed_tool_sets_is_error_and_masks_the_password() {
         for database in databases() {
             let call = json!({"params": {"name": "server_health"}});
-            let answer = dispatch("tools/call", &call, std::slice::from_ref(&database)).unwrap();
+            let served = Served {
+                databases: vec![database],
+                config: None,
+                receiving: Running::default(),
+            };
+            let answer = dispatch("tools/call", &call, &served).unwrap();
             assert_eq!(answer["isError"], true, "{answer}");
             assert!(!answer.to_string().contains("s3cret"), "{answer}");
         }

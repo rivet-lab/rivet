@@ -180,6 +180,7 @@ impl GcsStore {
             .map(|e| ObjectMeta {
                 key: e.path().to_string(),
                 size_bytes: e.metadata().content_length(),
+                modified: e.metadata().last_modified().map(Into::into),
                 content_md5: e
                     .metadata()
                     .content_md5()

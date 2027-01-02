@@ -388,6 +388,19 @@ impl Loads<'_> {
         )
     }
 
+    /// The newest load into `target` that succeeded and took at least one run, however many took nothing since.
+    pub fn last_filled_load(&self, target: &TargetTable) -> Result<Option<LoadRecord>> {
+        let success = LoadStatus::Success.as_str();
+        let found = self.load_runs(
+            &format!(
+                "WHERE {OF_TARGET} AND status = '{success}' AND source_run_ids <> '[]' \
+                 ORDER BY finished_at DESC LIMIT 1"
+            ),
+            &target.params(),
+        )?;
+        Ok(found.into_iter().next())
+    }
+
     /// Recent `load_run` rows, newest first; optionally filtered to one table, on whichever server.
     pub fn recent_loads(
         &self,
@@ -865,6 +878,24 @@ mod tests {
             got,
             want.map(|(run, leg, rows)| (format!("{tag}-{run}"), leg, rows))
         );
+    }
+
+    /// The last load that took a run is found behind any number of newer ones that took none or failed.
+    #[test]
+    fn the_last_filled_load_is_not_lost_behind_idle_ones() {
+        let s = StateStore::open_in_memory().unwrap();
+        let load = |name: &str, runs: &[&str], status: &str, minute: u8| {
+            let mut r = rec(name, "home.t", runs, 1, status);
+            r.finished_at = format!("2027-01-01T10:{minute:02}:00+00:00");
+            s.loads().store_load(&r).unwrap();
+            let found = s.loads().last_filled_load(&r.target).unwrap();
+            found.map(|load| load.load_id)
+        };
+        assert_eq!(load("failed", &["r1"], "failed", 1), None);
+        assert_eq!(load("old", &["r1"], "success", 2).unwrap(), "old");
+        assert_eq!(load("new", &["r2"], "success", 3).unwrap(), "new");
+        assert_eq!(load("idle", &[], "success", 4).unwrap(), "new");
+        assert_eq!(load("refused", &["r3"], "refused", 5).unwrap(), "new");
     }
 
     #[test]

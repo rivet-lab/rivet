@@ -172,10 +172,10 @@ impl Drop for ChDb {
 }
 
 /// A ClickHouse user holding no grant, dropped when the cell ends.
-struct ChUser(String);
+pub(crate) struct ChUser(pub(crate) String);
 
 impl ChUser {
-    fn created(prefix: &str) -> Self {
+    pub(crate) fn created(prefix: &str) -> Self {
         let name = unique_name(prefix);
         ch(&format!(
             "CREATE USER {name} IDENTIFIED BY '{NO_GRANT_PASSWORD}'"
@@ -190,7 +190,7 @@ impl Drop for ChUser {
     }
 }
 
-const NO_GRANT_PASSWORD: &str = "nogrant";
+pub(crate) const NO_GRANT_PASSWORD: &str = "nogrant";
 
 /// A PostgreSQL export to fake-gcs loading as `load` says, and the table it reads, dropped with the guard.
 fn staged_rig(load: &str) -> (Rig, PgTable) {

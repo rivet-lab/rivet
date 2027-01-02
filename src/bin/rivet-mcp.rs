@@ -53,7 +53,7 @@
 )]
 
 use clap::Parser;
-use rivet::mcp::Database;
+use rivet::mcp::{Database, Served};
 use rivet_env::facade::host_env;
 
 #[derive(Parser)]
@@ -81,7 +81,11 @@ struct Args {
 }
 
 fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+    rivet::mcp::run_stdio(&served(Args::parse())?)
+}
+
+/// What `args` name: one database per engine, the one of the config first, and the config itself.
+fn served(args: Args) -> anyhow::Result<Served> {
     let config = args
         .config
         .as_deref()
@@ -99,12 +103,17 @@ fn main() -> anyhow::Result<()> {
             databases.push(database);
         }
     }
-    rivet::mcp::run_stdio(&databases)
+    Ok(Served {
+        databases,
+        config: args.config,
+        ..Served::default()
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::Args;
+    use crate::{Args, served};
+    use clap::Parser;
     use rivet_env::facade::host_env;
 
     /// Every variable a clap argument reads is an `EnvVar`, so the documented table lists it.
@@ -121,5 +130,29 @@ mod tests {
             !found.is_empty() && found.iter().all(|n| names.contains(&n.as_str())),
             "{found:?}"
         );
+    }
+
+    /// The database of the config comes first and takes the place of a URL of its engine.
+    #[test]
+    fn the_config_is_served_with_its_database_before_the_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml").display().to_string();
+        let out = dir.path().display();
+        let text = format!(
+            "source: {{ type: mysql, url: \"mysql://u@127.0.0.1:1/x\" }}\nexports:\n  \
+             - {{ name: a, query: \"select 1\", format: csv, destination: {{ type: local, path: \"{out}\" }} }}\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        let pg = ["--pg-url", "postgresql://u@127.0.0.1:1/x"];
+        let mysql = ["--mysql-url", "mysql://u@127.0.0.1:2/y"];
+        let of = |args: &[&str]| {
+            let args = ["rivet-mcp"].iter().chain(args);
+            served(Args::try_parse_from(args).unwrap()).unwrap()
+        };
+        let urls = of(&[pg, mysql].concat());
+        assert_eq!((urls.databases.len(), &urls.config), (2, &None));
+        let all = of(&[pg, mysql, ["--config", &path]].concat());
+        assert_eq!((all.databases.len(), &all.config), (2, &Some(path)));
+        assert!(all.databases[0].is_of_engine_of(&urls.databases[1]));
     }
 }

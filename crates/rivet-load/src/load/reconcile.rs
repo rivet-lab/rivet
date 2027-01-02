@@ -1291,6 +1291,7 @@ pub(crate) mod tests {
             (Some("fUNFPbj0vB+QTqyOmPZVfw=="), true),
         ] {
             let listed = [ObjectMeta {
+                modified: None,
                 key: "base/r1-000.parquet".into(),
                 size_bytes: 1,
                 content_md5: md5.map(str::to_string),

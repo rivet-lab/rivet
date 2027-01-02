@@ -60,6 +60,8 @@ pub struct ObjectMeta {
     pub size_bytes: u64,
     /// The object's content MD5 from listing / stat metadata, when the backend exposes one — `None` otherwise.
     pub content_md5: Option<String>,
+    /// When the object was last written, when the store says.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 /// What a [`Destination::write`] reports about the object it just stored.

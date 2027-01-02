@@ -78,7 +78,7 @@ use serde_json::{Value, json};
 /// Minimal JSON-RPC-over-stdio driver for the `rivet-mcp` binary, mirroring the
 /// harness in `tests/mcp_contract.rs`. Spawned with caller-supplied DB-URL args
 /// so each SEC test can point the server at a deliberately hostile URL.
-struct McpProc {
+pub(crate) struct McpProc {
     child: Child,
     reader: BufReader<ChildStdout>,
     writer: ChildStdin,
@@ -89,7 +89,7 @@ impl McpProc {
         Self::start_with(extra_args, &[])
     }
 
-    fn start_with(extra_args: &[&str], envs: &[(&str, &str)]) -> Self {
+    pub(crate) fn start_with(extra_args: &[&str], envs: &[(&str, &str)]) -> Self {
         let mut args = vec!["--stdio"];
         args.extend_from_slice(extra_args);
         let mut child = Command::new(rivet_mcp_bin())
@@ -121,7 +121,7 @@ impl McpProc {
         serde_json::from_str(line.trim()).expect("valid JSON from MCP server")
     }
 
-    fn close(mut self) {
+    pub(crate) fn close(mut self) {
         drop(self.writer); // close stdin → EOF → server exits
         let _ = self.child.wait();
     }
@@ -285,7 +285,7 @@ fn wait_until(what: &str, mut holds: impl FnMut() -> bool) {
 }
 
 /// The tools the server lists.
-fn listed(proc: &mut McpProc) -> Vec<String> {
+pub(crate) fn listed(proc: &mut McpProc) -> Vec<String> {
     proc.send(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}));
     let tools = proc.recv()["result"]["tools"].clone();
     let tools = tools.as_array().expect("a tool list");
@@ -296,7 +296,11 @@ fn listed(proc: &mut McpProc) -> Vec<String> {
 }
 
 /// The table rows `tool` answers, each as column name to cell; a failed call fails the test.
-fn rows_of(proc: &mut McpProc, tool: &str, args: &Value) -> (Vec<HashMap<String, String>>, String) {
+pub(crate) fn rows_of(
+    proc: &mut McpProc,
+    tool: &str,
+    args: &Value,
+) -> (Vec<HashMap<String, String>>, String) {
     proc.send(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
         "params":{"name":tool,"arguments":args}}));
     let result = proc.recv()["result"].clone();
@@ -318,7 +322,7 @@ fn rows_of(proc: &mut McpProc, tool: &str, args: &Value) -> (Vec<HashMap<String,
 }
 
 /// The row whose `column` is `value`.
-fn row<'a>(
+pub(crate) fn row<'a>(
     rows: &'a [HashMap<String, String>],
     column: &str,
     value: &str,
@@ -329,7 +333,7 @@ fn row<'a>(
 }
 
 /// `value` as a number.
-fn number(value: &str) -> f64 {
+pub(crate) fn number(value: &str) -> f64 {
     let read = value.parse();
     read.unwrap_or_else(|e| panic!("{value} is no number: {e}"))
 }

@@ -1,6 +1,6 @@
 # `rivet-mcp`: database health for AI agents
 
-`rivet-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server that lets an AI agent ask a running database server what an operator asks: is it healthy enough to extract from now, who blocks whom, is change capture ready. It runs as a separate binary, only reads, and never needs write access.
+`rivet-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server that lets an AI agent ask a running database server what an operator asks: is it healthy enough to extract from now, who blocks whom, is change capture ready. Of a config that loads a warehouse it also tells whether the data arrived. It runs as a separate binary, only reads, and never needs write access.
 
 It asks PostgreSQL 12 to 18, MySQL 5.7 to 8.4, SQL Server 2019 and 2022, Oracle 21c and 26ai, MongoDB 4.4 to 8.0, and pgBouncer.
 
@@ -40,6 +40,14 @@ Without a config, `--pg-url` (or `DATABASE_URL`) and `--mysql-url` name a Postgr
 | `pgbouncer_pools` | `SHOW POOLS`: clients waiting and for how long |
 | `pgbouncer_stats` | `SHOW STATS` |
 
+With `--config`, three more tools answer for the receiving side of that config, whatever its warehouse (BigQuery, Snowflake, ClickHouse, Iceberg) and store (local, S3, GCS, Azure) are:
+
+| Tool | Answers |
+|---|---|
+| `load_status` | for every table `rivet load` fills: the last load that succeeded and its rows, how the last attempt ended, and the finished exports that still wait for a load |
+| `warehouse_status` | whether the warehouse lets the login in, and for every table whether it is there and how many rows it holds now, with its change log `<table>__changes` |
+| `store_status` | for every place the exports write to: files, exported data files, bytes, the newest exported file |
+
 The pgBouncer tools need `PGBOUNCER_ADMIN_URL` with a login in `admin_users` or `stats_users`.
 
 How to read an answer:
@@ -71,6 +79,24 @@ What an engine cannot tell:
 - MySQL 5.7 does not record who holds a metadata lock unless `wait/lock/metadata/sql/mdl` is on.
 - SQL Server keeps some table names behind the lock another session holds. `table_sizes` then leaves out the rows of that table, and `blocked_sessions` may show its id.
 - MongoDB transactions and change capture exist only on a replica set.
+
+## The receiving side
+
+The three tools use the logins of the config: the credentials of `load:` for the warehouse, those of `destination:` for the store, and rivet's state database. They only read, and they need what `rivet load` needs to read: to see and count its tables, to list and read the files.
+
+- `load_status` reads rivet's state and the manifests beside the files. `waiting_rows` are in finished exports no load has taken. The state keeps how a load ended, not the text of its error; that is in the output of `rivet load`.
+- An export that failed is not in the answer: `waiting_rows` counts what finished exports left. The exit code and the output of `rivet run` tell of a failed one.
+- A finished export whose files were removed from the store before a load took them is not in the answer either, and `load_status` does not check that the files of a waiting export still exist. Each answer says so. `store_status` shows what lies there.
+- `loaded_rows` is what the last successful load wrote, not the size of the table. For change capture it counts change records, and so does `waiting_rows`.
+- An attempt that says `writing` is running now, or died; `success, nothing new` found no export to take.
+- `warehouse_status` counts rows in the warehouse. A table filled by change capture keeps the rows deleted in the source, with `__is_deleted` true, so its count is higher than the source's by those.
+- `absent` means that the warehouse shows this login no such table. Where rivet has loaded the table before, a note says so.
+- `another object` means that what stands under the name is not of a kind rivet makes. Look at it in the warehouse before the next load, which may refuse to replace it.
+- Rows are counted only where rivet has loaded the table: what somebody else put under the name is named and not read. A count that fails is told by its error code, since the text of a warehouse may hold values.
+- On Snowflake `warehouse_status` wakes the virtual warehouse, which costs credits. On BigQuery the count of a view reads it, which is billed as a query.
+- A question given up after 50 seconds may still run in the warehouse. Until it ends, the same tool does not start it again; the other tools answer.
+- `store_status` lists every file under a place, which is the destination up to its first `{date}` or `{partition}`. A place with very many files may not be listed before the time of the call is over.
+- A state database of another release is not opened, because opening it would upgrade it. `rivet run` or `rivet load` does that.
 
 ## Names of 0.35
 

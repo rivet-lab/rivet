@@ -53,6 +53,9 @@ pub mod load {
             whole_pass_into_buffer_note, whole_table_run_joins_the_log, whole_table_run_note,
         };
     }
+    pub mod status {
+        pub use crate::load::status::{ReceiverQuestion, ask_receiver};
+    }
     pub mod key_change {
         pub use crate::load::key_change::refuse_merge_by_another_key;
     }

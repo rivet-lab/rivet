@@ -1409,6 +1409,56 @@ fn step_failed(what: &str, e: rusqlite::Error) -> anyhow::Error {
     )
 }
 
+/// Why a reader that may not write cannot open a state of schema `recorded`; `None` when this build reads it as it is.
+pub(super) fn needs_a_migration(recorded: i64) -> Option<String> {
+    if recorded == 0 {
+        return Some(
+            "the state database is empty: nothing was run or loaded with it yet".to_string(),
+        );
+    }
+    (!already_current(recorded)).then(|| {
+        format!(
+            "the state database is at schema v{recorded} and this release reads v{SCHEMA_VERSION}; \
+             `rivet run` and `rivet load` of this release upgrade an older one, and only a newer release reads a newer one"
+        )
+    })
+}
+
+/// The schema version a SQLite state at `path` records; 0 where rivet has not made its tables. Nothing is written: the file is open to write only so that SQLite takes away the `-wal` and `-shm` beside it.
+pub(super) fn version_at(path: &std::path::Path) -> Result<i64> {
+    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .and_then(|conn| {
+            let made = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'schema_version')";
+            match conn.query_row(made, [], |row| row.get(0))? {
+                true => recorded_version(&conn),
+                false => Ok(0),
+            }
+        })
+        .map_err(|e| step_failed(&format!("`{}` cannot be read", path.display()), e))
+}
+
+/// The schema version a PostgreSQL state records; 0 where rivet has not made its tables.
+pub(super) fn version_on(client: &mut postgres::Client) -> Result<i64> {
+    let unread = |e| crate::state::pg_failed("state(pg): read the schema version", &e);
+    let made: bool = client
+        .query_one(
+            "SELECT to_regclass('rivet_schema_version') IS NOT NULL",
+            &[],
+        )
+        .and_then(|row| row.try_get(0))
+        .map_err(unread)?;
+    if !made {
+        return Ok(0);
+    }
+    client
+        .query_one(
+            "SELECT COALESCE(MAX(version), 0) FROM rivet_schema_version",
+            &[],
+        )
+        .and_then(|row| row.try_get(0))
+        .map_err(unread)
+}
+
 /// Whether a version read WITHOUT the migration lock already equals this build's schema.
 fn already_current(unlocked_version: i64) -> bool {
     unlocked_version == SCHEMA_VERSION
@@ -1854,7 +1904,7 @@ mod tests {
     use crate::state::migrations::{
         MIGRATIONS, PG_MIGRATIONS, SCHEMA_VERSION, already_current, created_table_names,
         ensure_schema_version_table, get_current_version, migrate, migrate_pg, needs_copy,
-        pg_backup_schema, pg_state_table_names, wait_while_a_lease_is_held,
+        pg_backup_schema, pg_state_table_names, version_on, wait_while_a_lease_is_held,
     };
     use crate::state::{StateConn, StateStore, connect_pg, load_lease, open_connection};
     use rusqlite::Connection;
@@ -1865,6 +1915,34 @@ mod tests {
             Ok(url) if url.starts_with("postgres") => Ok(url),
             Ok(_) => Err("RIVET_TEST_STATE_URL is not a postgres URL"),
             Err(_) => Err("RIVET_TEST_STATE_URL unset"),
+        }
+    }
+
+    /// A PostgreSQL state is at the version it records, and at 0 where rivet made no table.
+    #[test]
+    fn a_state_server_is_at_the_version_it_records_or_at_none() {
+        use crate::test_stub::pg_wire::{Answer, Script, answering_server};
+        let answer = |statement, of: postgres::types::Type, cell: Vec<u8>| Script {
+            statement,
+            params: Vec::new(),
+            columns: vec![of.oid()],
+            rows: vec![vec![Some(cell)]],
+        };
+        for (made, version) in [(true, 41), (false, 0)] {
+            let (url, _asked) = answering_server(Answer::Scripted(vec![
+                answer(
+                    "to_regclass",
+                    postgres::types::Type::BOOL,
+                    vec![u8::from(made)],
+                ),
+                answer(
+                    "MAX(version)",
+                    postgres::types::Type::INT8,
+                    41i64.to_be_bytes().to_vec(),
+                ),
+            ]));
+            let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+            assert_eq!(version_on(&mut client).unwrap(), version);
         }
     }
 
@@ -2537,6 +2615,36 @@ mod tests {
             }
             StateConn::Postgres(_) => unreachable!(),
         }
+    }
+
+    /// A reader is told of an empty state, an older and a newer one, and reads this release's; the file is not written.
+    #[test]
+    fn a_state_is_graded_for_a_reader_without_writing_it() {
+        use crate::state::migrations::{needs_a_migration, version_at};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(version_at(&path).unwrap(), 0);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        assert!(needs_a_migration(0).unwrap().contains("is empty"));
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (30)",
+        )
+        .unwrap();
+        assert_eq!(version_at(&path).unwrap(), 30);
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        drop(conn);
+        assert_eq!(version_at(&path).unwrap(), 30);
+        let held = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(held, 1, "no `-wal` or `-shm` stays beside the state");
+        for other in [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+            let why = needs_a_migration(other).unwrap();
+            assert!(why.contains(&format!("schema v{other} ")), "{why}");
+        }
+        assert_eq!(needs_a_migration(SCHEMA_VERSION), None);
+        std::fs::write(dir.path().join("not.db"), b"this is no database, only text").unwrap();
+        assert!(version_at(&dir.path().join("not.db")).is_err());
     }
 
     /// Only a version equal to this build's schema skips the migration lock.
