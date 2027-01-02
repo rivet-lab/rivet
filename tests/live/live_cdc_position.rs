@@ -37,6 +37,19 @@ fn each_state(mut body: impl FnMut(Option<String>)) {
     body(Some(scratch.url()));
 }
 
+/// Whether `scn`, which names no checkpoint and delivers to a local folder, may not run on the state `url` names: hosts may share that one, and only a server that holds the log tells them apart. The run stops then before it reads.
+fn no_host_is_told_apart(kind: SourceType, scn: &CdcScenario, url: Option<&str>) -> bool {
+    let one_host = url.is_none() && state_url_under_test().is_none();
+    if one_host || kind.pins_log_for_reader() {
+        return false;
+    }
+    assert_refused(
+        &scn.rig.cli_env(&["run"], &[("D", "a"), ("R", "eu")]),
+        Refused::by_code("RIVET_CONFIG_MODE_SETTING_INVALID", 1),
+    );
+    true
+}
+
 /// Write row `id` and run the stream.
 fn deliver(scn: &mut CdcScenario, id: i64) {
     scn.insert(id);
@@ -165,6 +178,9 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
                     "the oracle names a stream by what this cell edits; the ids are read below",
                 )
             });
+            if !is_named && no_host_is_told_apart(kind, &scn, url.as_deref()) {
+                continue;
+            }
             scn.rig.run_ok();
             deliver(&mut scn, 1);
             let (first, named) = (scn.rig.out_dir(), scn.rig.export_name().to_string());
@@ -234,7 +250,7 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
 fn two_values_of_a_variable_are_two_streams(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
-        let mut scn = naming_a_file(kind, "pos_var", url);
+        let mut scn = naming_a_file(kind, "pos_var", url.clone());
         let places = ["rivet_var_a", "rivet_var_b"].map(unique_name);
         let [a, b] = places.each_ref().map(String::as_str);
         let _slots = (kind == SourceType::Postgres).then(|| [a, b].map(Slot::new));
@@ -257,6 +273,9 @@ fn two_values_of_a_variable_are_two_streams(kind: SourceType) {
         let edit = |scn: &mut CdcScenario, said: &str| {
             scn.rig.rebuilt(|rig| rig.export_line(&format!("# {said}")));
         };
+        if no_host_is_told_apart(kind, &scn, url.as_deref()) {
+            return;
+        }
         run(&scn, a);
         edit(&mut scn, "one");
         run(&scn, b);
@@ -578,6 +597,7 @@ fn a_table_that_joins_a_stream_brings_its_position(kind: SourceType) {
         let second = unique_name("rivet_joined_slot");
         let _slot = pinned.then(|| Slot::new(second.clone()));
         let mut rig = trio.rig.dest_path(shared.path().join("{export}"));
+        let shares = url.is_some() || state_url_under_test().is_some();
         if let Some(url) = url {
             rig = rig.on_state(url);
         }
@@ -594,7 +614,11 @@ fn a_table_that_joins_a_stream_brings_its_position(kind: SourceType) {
                     _ => line.clone(),
                 });
                 let rig = rig.export_named(name).tables(tables);
-                lines.fold(rig, |rig, line| rig.cdc_line(&line))
+                let rig = lines.fold(rig, |rig, line| rig.cdc_line(&line));
+                match shares && !pinned {
+                    true => rig.cdc_line(&format!("checkpoint: ./ck_{name}")),
+                    false => rig,
+                }
             });
         };
         let alone = shared.path().join("one");

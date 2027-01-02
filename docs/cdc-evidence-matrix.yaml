@@ -587,6 +587,14 @@ defects:
     oracle: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_oracle"] }
     mongo: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mongo"] }
 
+  - id: cdc-hosts-without-a-checkpoint-share-a-position
+    what: "hosts with one config, no `cdc.checkpoint`, a local folder each and one state in PostgreSQL: the state takes them for one stream, so each host loses what the other read, exit 0"
+    postgres: { na: "the server holds the log for one slot, so hosts with one config read one stream whatever the state says" }
+    mysql: { caught_by: ["lib:hosts_no_checkpoint_tells_apart_are_refused", "an_edited_stream_goes_on_from_its_position_mysql"] }
+    mssql: { caught_by: ["lib:hosts_no_checkpoint_tells_apart_are_refused", "an_edited_stream_goes_on_from_its_position_mssql"] }
+    oracle: { caught_by: ["lib:hosts_no_checkpoint_tells_apart_are_refused", "an_edited_stream_goes_on_from_its_position_oracle"] }
+    mongo: { caught_by: ["lib:hosts_no_checkpoint_tells_apart_are_refused", "an_edited_stream_goes_on_from_its_position_mongo"] }
+
   - id: cdc-reset-takes-the-positions-of-other-streams
     what: "`rivet state reset` of one stream of an export clears the positions of all its streams, those of other values of a variable and of other hosts that share the state: they start at the current end of the log and lack what was written since their last run, exit 0"
     postgres: { na: "its server holds the log for the slot, so a stream that starts over reads on from there" }

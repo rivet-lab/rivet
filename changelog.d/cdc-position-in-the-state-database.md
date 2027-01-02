@@ -2,8 +2,8 @@
   exists, a `mode: cdc` export kept its position in the file `cdc.checkpoint` names, beside a state
   database that held everything else, so a worker that lost its disk lost the stream, and two records
   of one stream could disagree. **Now** the position is one row of the state database (SQLite or
-  PostgreSQL) on all five sources, and no file holds one. `cdc.checkpoint` is optional, also for
-  `cdc.initial: snapshot` and `cdc.backfill:`, and `rivet init` does not write it. A config with a
+  PostgreSQL) on all five sources, and no file holds one. `cdc.checkpoint` is optional but for
+  the one case below, also for `cdc.initial: snapshot` and `cdc.backfill:`, and `rivet init` does not write it. A config with a
   `checkpoint:` line goes on from the position of that path, as from the file
   before, whatever else in the config is changed and changed back. With the state in PostgreSQL, which several
   hosts may share, a small file `<checkpoint>.stream` on the disk of each says whose position is whose; it
@@ -22,7 +22,10 @@
   run moves the position out of the old file and renames it to `<file>.moved-to-state`, which is the way
   back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
   every stream ran once, and for good where it takes a variable (`./ck_${REGION}`), as it then says which
-  values are streams of their own. **Check two things:** a host that
+  values are streams of their own. **Check three things:** a MySQL, SQL Server, Oracle or MongoDB
+  stream with the state in PostgreSQL and a local folder or stdout as its destination needs a `checkpoint:` line, as
+  nothing else tells its hosts apart: without it the run stops with
+  `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1), which on SQL Server is new; a host that
   joins others on one state in PostgreSQL with the same config is refused once with
   `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5) when nothing tells it from them, and the message says how to
   go on; and the state database must outlive the run. A pod whose

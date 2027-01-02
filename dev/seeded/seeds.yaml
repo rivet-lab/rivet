@@ -4336,6 +4336,26 @@ seeds:
         switch: cdc-value-that-comes-back-goes-on-from-its-old-row
         cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_oracle]
 
+  - name: cdc-hosts-without-a-checkpoint-share-a-position
+    class: "hosts with one config, no `cdc.checkpoint`, a local folder each and one state in PostgreSQL: the state takes them for one stream, so each host loses what the other read, exit 0"
+    history: "0.36 before its release: measured beside 0.35.0 on PR 2209, 2027-01-02; 0.35.0 read every retained change on SQL Server and refused such a config on MySQL, Oracle and MongoDB"
+    scope: source
+    engines:
+      mysql:
+        switch: cdc-hosts-without-a-checkpoint-share-a-position
+        cells: ["lib:hosts_no_checkpoint_tells_apart_are_refused", an_edited_stream_goes_on_from_its_position_mysql]
+      mssql:
+        switch: cdc-hosts-without-a-checkpoint-share-a-position
+        cells: ["lib:hosts_no_checkpoint_tells_apart_are_refused", an_edited_stream_goes_on_from_its_position_mssql]
+      mongo:
+        switch: cdc-hosts-without-a-checkpoint-share-a-position
+        cells: ["lib:hosts_no_checkpoint_tells_apart_are_refused", an_edited_stream_goes_on_from_its_position_mongo]
+      oracle:
+        switch: cdc-hosts-without-a-checkpoint-share-a-position
+        cells: ["lib:hosts_no_checkpoint_tells_apart_are_refused", an_edited_stream_goes_on_from_its_position_oracle]
+      postgres:
+        na: "the server holds the log for one slot, so hosts with one config read one stream whatever the state says"
+
   - name: cdc-values-of-several-hosts-take-turns
     class: "hosts with one unedited config at one path and one state in PostgreSQL, each with a checkpoint on its own disk: the streams of the hosts are taken for one, so each run goes on from that of another host and every host loses what the others read, exit 0"
     history: "0.36 before its release: found by an independent check of PR 2209, 2027-01-02; 0.35.0 kept a file per host"
