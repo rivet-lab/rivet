@@ -207,7 +207,8 @@ fn refuse_other_day_form(
     match iso_days(src, SqlEngine::try_from(source)?, window)?.settle(|no| no) {
         Ok(_) => Ok(()),
         Err(No::NotKnown(_)) => {
-            not_checked(window, "the texts below the window were not read to an end");
+            let why = "the texts below the window were not read to an end";
+            log::warn!(target: "rivet::plan::day_admission", "{}", not_checked(window, why));
             Ok(())
         }
         Err(No::Cause(OtherForm(text))) => Err(crate::error::coded(
@@ -222,14 +223,12 @@ fn refuse_other_day_form(
     }
 }
 
-/// Warns that the days of `window` were not judged, by `why`.
-fn not_checked(window: &Window<'_>, why: &str) {
-    log::warn!(
-        target: "rivet::plan::day_admission",
+/// What a run says when the days of `window` were not judged, by `why`.
+fn not_checked(window: &Window<'_>, why: &str) -> String {
+    format!(
         "export '{}': whether time_column `{}` holds its days as `YYYY-MM-DD` was not checked: {why}",
-        window.export,
-        window.column
-    );
+        window.export, window.column
+    )
 }
 
 /// Judges the column the `time_window` of `export` compares with a day, on the plan's own connection or on a new one.
@@ -308,7 +307,7 @@ fn or_go_on(judged: Result<()>, window: &Window<'_>) -> Result<()> {
         if refused {
             return Err(e);
         }
-        not_checked(window, &format!("{e:#}"));
+        log::warn!(target: "rivet::plan::day_admission", "{}", not_checked(window, &format!("{e:#}")));
         Ok(())
     })
 }
@@ -319,7 +318,8 @@ mod tests {
     use crate::plan::ExtractionStrategy;
     use crate::plan::contract::window_opens;
     use crate::plan::day_admission::{
-        Text, admit_window, groups, read_text, readmit_sealed_window, seconds_left, written_as,
+        Text, Window, admit_window, groups, not_checked, read_text, readmit_sealed_window,
+        seconds_left, written_as,
     };
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::types::{RivetType, SourceColumn, TypeMapping};
@@ -433,6 +433,12 @@ mod tests {
             .format("%Y")
             .to_string();
         let day_first = format!(">= E'01/02/{year}'");
+        let this_year: &'static str = format!("01/02/{year}").leak();
+        judged(
+            &mut landing(RivetType::String, &[this_year]),
+            &config_of("postgres", WINDOW),
+        )
+        .expect_err("a day of the year the window opens in");
         for (texts, starts) in [
             (
                 ["0001-01-01", "1999-12-31"],
@@ -444,7 +450,7 @@ mod tests {
         ] {
             let mut src = landing(RivetType::String, &texts);
             judged(&mut src, &config_of("postgres", WINDOW)).unwrap();
-            assert_eq!(src.seen_sql.len(), 3);
+            assert_eq!(src.seen_sql.len(), 3, "{texts:?}");
             for (sql, from) in src.seen_sql.iter().zip(starts) {
                 assert!(
                     sql.contains(&format!("WHERE \"d\" {from} AND \"d\" < E'2")),
@@ -477,6 +483,9 @@ mod tests {
             ("(05/12/2026)", day_first("(05/12/", Some(2026))),
             ("-05/12/26", day_first("-05/12/", None)),
             ("#1234", Text::Other),
+            ("#1234 5", Text::Other),
+            ("202/10/2026", Text::Other),
+            ("99991399", Text::Year(9999)),
             ("12/2026", Text::Other),
             ("202", Text::Other),
             ("0", Text::Other),
@@ -505,6 +514,7 @@ mod tests {
             ("2018013110", Some("20261205")),
             ("1800010110", Some("1796428800")),
             ("201801311059", Some("20261205")),
+            ("2018013110590", None),
             ("20180131105900", Some("20261205")),
             ("170000000000", Some("20261205")),
             ("17000000000", None),
@@ -517,6 +527,17 @@ mod tests {
         ] {
             assert_eq!(written_as(text, day).as_deref(), want, "{text}");
         }
+        let query = crate::sql::Statement::in_test("SELECT d FROM t");
+        let window = Window {
+            export: "o",
+            query: &query,
+            column: "d",
+            opens: day,
+            seconds: 7,
+        };
+        let said =
+            "export 'o': whether time_column `d` holds its days as `YYYY-MM-DD` was not checked: w";
+        assert_eq!(not_checked(&window, "w"), said);
         for (seconds, spent, left) in [
             (0, 9, Some(0)),
             (5, 0, Some(5)),
@@ -549,6 +570,32 @@ mod tests {
             let silent = ScriptedCatalog::default().mapping_fails("no answer");
             judged(&mut ScriptedSource::over(silent), &config).expect("a run goes on");
         }
+    }
+
+    /// Every plan of a window is judged before it is made.
+    #[test]
+    fn a_plan_is_not_made_over_text_in_another_day_form() {
+        let plan = |texts| {
+            let config = config_of("mssql", WINDOW);
+            let mut src = landing(RivetType::String, texts);
+            let at = std::path::Path::new(".");
+            let export = &config.exports[0];
+            let engines = crate::plan::test_support::engines;
+            crate::plan::build::build_plan_on(
+                Some(&mut src),
+                engines,
+                &config,
+                export,
+                at,
+                false,
+                false,
+                false,
+                None,
+            )
+        };
+        plan(&["2018-03-01"]).expect("ISO text");
+        let refused = plan(&["01/12/2999"]).expect_err("a day written day first");
+        crate::error::assert_coded(&refused, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
     }
 
     /// A sealed window is judged as a new one, by the column's own type and not by the declared one.
