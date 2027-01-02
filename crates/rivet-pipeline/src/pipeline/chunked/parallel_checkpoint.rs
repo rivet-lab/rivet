@@ -433,9 +433,9 @@ mod tests {
             let runs = store.chunk_runs();
             runs.open_chunk_run(&plan.progress_key(), run_id, "h", 1, &[(1, 9)])
                 .unwrap();
-            let columns = crate::state::ReadColumns::of_run(&store, run_id);
+            let columns = || crate::state::ReadColumns::of_run(&store, run_id).unwrap();
             if let Some(kept) = kept {
-                columns.keep(kept).unwrap();
+                columns().keep(&store, kept).unwrap();
             }
             let idle = crate::pipeline::chunked::IdleSources::new(crate::pipeline::TEST_ENGINES);
             idle.give(Box::new(three_ids()));
@@ -463,7 +463,10 @@ mod tests {
                 .list_chunk_tasks_for_run(run_id)
                 .unwrap();
             runs.finalize_chunk_run_completed(run_id).unwrap();
-            (tasks[0].status.clone(), columns.kept().unwrap().unwrap())
+            (
+                tasks[0].status.clone(),
+                columns().kept().unwrap().to_string(),
+            )
         };
         let (status, kept) = left("r1", None);
         assert_eq!(status, "completed");

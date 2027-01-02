@@ -21,7 +21,6 @@ pub(crate) struct FanIn {
     parts: Mutex<Vec<(UnitId, PartRecord)>>,
     debris: Mutex<Vec<(UnitId, PartRecord)>>,
     observed: Mutex<Observations>,
-    kept: Mutex<UnitColumns>,
     committed: Mutex<Vec<(UnitId, UnitChecksums)>>,
     errors: Mutex<Vec<(FailedAt, anyhow::Error)>>,
     finished: AtomicUsize,
@@ -80,9 +79,9 @@ impl FanIn {
         plan: &ResolvedRunPlan,
         run: (&StateStore, &str),
     ) -> Result<()> {
-        let mut kept = locked(&self.kept);
-        kept.keep_beyond(columns, plan, run)?;
-        kept.merge(columns);
+        let told = &mut locked(&self.observed).columns;
+        told.keep_beyond(columns, plan, run)?;
+        told.merge(columns);
         Ok(())
     }
 
@@ -268,7 +267,7 @@ pub(crate) fn commit_unit(
     let empty = parts.is_empty();
     let outcome = match file_log {
         Some(st) => outcome.and_then(|sums| {
-            let told = &summary.ledger.observed.columns;
+            let told = &mut summary.ledger.observed.columns;
             told.keep_beyond(&observed.columns, plan, (st, &summary.run_id))?;
             Ok(sums)
         }),

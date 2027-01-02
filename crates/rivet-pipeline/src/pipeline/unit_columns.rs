@@ -29,6 +29,8 @@ pub(crate) struct UnitColumns {
     retyped: BTreeSet<Retyped>,
     /// The unit taken in last: one equal to it tells nothing, for one comparison and no copy.
     last: Option<Box<UnitColumns>>,
+    /// What the state held of the run before this process kept its first unit.
+    before: Option<Box<(ReadColumns, UnitColumns)>>,
 }
 
 /// [`UnitColumns`] as a run keeps them in the state for a process that continues it.
@@ -38,11 +40,6 @@ struct Kept {
     refusals: BTreeMap<String, String>,
     partial: BTreeSet<String>,
     retyped: BTreeSet<Retyped>,
-}
-
-/// The type of `m` with the source type behind it.
-fn spelled(m: &TypeMapping) -> String {
-    format!("{} ({})", m.rivet_type.label(), m.source_native_type)
 }
 
 impl UnitColumns {
@@ -60,6 +57,7 @@ impl UnitColumns {
         if self.last.as_deref() == Some(other) {
             return false;
         }
+        self.before = self.before.take().or_else(|| other.before.clone());
         let mut grew = false;
         if let ([_, ..], [_, ..]) = (&self.read[..], &other.read[..]) {
             for name in names_apart(&self.read, &other.read) {
@@ -100,6 +98,8 @@ impl UnitColumns {
             *held = new;
             return true;
         }
+        let spelled =
+            |m: &TypeMapping| format!("{} ({})", m.rivet_type.label(), m.source_native_type);
         let mut types = [spelled(held), spelled(&new)];
         types.sort();
         let column = new.column_name;
@@ -138,15 +138,16 @@ impl UnitColumns {
             partial: kept.partial,
             retyped: kept.retyped,
             last: None,
+            before: None,
         })
     }
 
     /// Keep in the state what `new` tells beyond `self`, the columns this process has told of `run_id` before.
     pub(super) fn keep_beyond(
-        &self,
+        &mut self,
         new: &UnitColumns,
         plan: &ResolvedRunPlan,
-        (state, run_id): (&StateStore, &str),
+        run: (&StateStore, &str),
     ) -> Result<()> {
         if !plan.strategy.is_resumable()
             || self.last.as_deref() == Some(new)
@@ -155,19 +156,31 @@ impl UnitColumns {
         {
             return Ok(());
         }
-        let read = ReadColumns::of_run(state, run_id);
-        let mut all = match read.kept()? {
-            Some(json) => Self::from_json(&json)?,
-            None => {
-                let mut all = Self::of_an_older_rivet(plan, state, run_id)?;
-                all.merge(self);
-                all
-            }
-        };
+        let (mut read, before) = self.taken_over(plan, run)?;
+        let mut all = before.clone();
+        all.merge(self);
         if all.merge(new) {
-            read.keep(&all.to_json()?)?;
+            read.keep(run.0, &all.to_json()?)?;
         }
+        self.before = Some(Box::new((read, before)));
         Ok(())
+    }
+
+    /// What an earlier process of the run `run_id` left in the state, asked once.
+    fn taken_over(
+        &mut self,
+        plan: &ResolvedRunPlan,
+        (state, run_id): (&StateStore, &str),
+    ) -> Result<(ReadColumns, UnitColumns)> {
+        if let Some(asked) = self.before.take() {
+            return Ok(*asked);
+        }
+        let read = ReadColumns::of_run(state, run_id)?;
+        let before = match read.kept() {
+            Some(json) => Self::from_json(json)?,
+            None => Self::of_an_older_rivet(plan, state, run_id)?,
+        };
+        Ok((read, before))
     }
 
     /// The columns of the parts a rivet that kept none left in `run_id`: those the last finished run of the export, or of the export a split unit belongs to, recorded. Empty for a run without such parts.
@@ -208,17 +221,14 @@ impl UnitColumns {
 
     /// These columns with the ones read by an earlier process of the run `run_id`.
     fn with_those_taken_over(
-        self,
+        mut self,
         (plan, state): (&ResolvedRunPlan, Option<&StateStore>),
         run_id: &str,
     ) -> Result<Self> {
         let Some(state) = state.filter(|_| plan.strategy.is_resumable()) else {
             return Ok(self);
         };
-        let mut all = match ReadColumns::of_run(state, run_id).kept()? {
-            Some(json) => Self::from_json(&json)?,
-            None => Self::of_an_older_rivet(plan, state, run_id)?,
-        };
+        let (_, mut all) = self.taken_over(plan, (state, run_id))?;
         all.merge(&self);
         Ok(all)
     }
@@ -558,7 +568,7 @@ mod tests {
             column("n", RivetType::Int32, true),
             column("gone", RivetType::Int64, false),
         ];
-        let of_one = UnitColumns::default();
+        let mut of_one = UnitColumns::default();
         for _ in 0..2 {
             let told = page(&plan, &was, &["gone"]);
             of_one.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
@@ -637,19 +647,27 @@ mod tests {
     #[test]
     fn the_state_keeps_what_a_later_process_needs_and_no_more() {
         let (mut plan, state) = continued_plan();
-        let kept = || ReadColumns::of_run(&state, "r1").kept().unwrap();
+        let kept = || {
+            ReadColumns::of_run(&state, "r1")
+                .unwrap()
+                .kept()
+                .unwrap()
+                .to_string()
+        };
         let refused = column("n", RivetType::Int32, true).with_refusal("cast it");
         let told = page(&plan, &[refused], &[]);
         let before = kept();
-        told.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
+        told.clone()
+            .keep_beyond(&told, &plan, (&state, "r1"))
+            .unwrap();
         assert_eq!(kept(), before, "told before");
         let resumable = std::mem::replace(&mut plan.strategy, test_plan().strategy);
-        let none = UnitColumns::default();
+        let mut none = UnitColumns::default();
         none.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
         assert_eq!(kept(), before, "never continued");
         plan.strategy = resumable;
         none.keep_beyond(&told, &plan, (&state, "r1")).unwrap();
-        let back = UnitColumns::from_json(&kept().unwrap()).unwrap();
+        let back = UnitColumns::from_json(&kept()).unwrap();
         assert_eq!(back.read[0].refusal.as_deref(), Some("cast it"));
     }
 
@@ -705,11 +723,16 @@ mod tests {
         let keep = |name: &str| {
             let told = page(&plan, &[column(name, RivetType::Int64, true)], &[]);
             fan.keep_columns(&told, &plan, (&state, "r1")).unwrap();
-            let kept = ReadColumns::of_run(&state, "r1").kept().unwrap().unwrap();
+            let kept = ReadColumns::of_run(&state, "r1")
+                .unwrap()
+                .kept()
+                .unwrap()
+                .to_string();
             shape(&UnitColumns::from_json(&kept).unwrap().read).len()
         };
         assert_eq!([keep("a"), keep("b")], [1, 2]);
-        ReadColumns::of_run(&state, "r1").keep("").unwrap();
+        let mut columns = ReadColumns::of_run(&state, "r1").unwrap();
+        columns.keep(&state, "").unwrap();
         assert_eq!(keep("a"), 0, "told before");
     }
 
@@ -738,7 +761,7 @@ mod tests {
         let ended_as = |run_id: &str, now: RivetType, keeps: bool| {
             let told = page(&plan, &n(now.clone()), &[]);
             if keeps {
-                let of_one = UnitColumns::default();
+                let mut of_one = UnitColumns::default();
                 of_one.keep_beyond(&told, &plan, (&state, run_id)).unwrap();
             }
             let mut summary = RunSummary::new(&plan);
