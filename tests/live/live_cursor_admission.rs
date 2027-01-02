@@ -253,6 +253,16 @@ fn fewest_requests(rig: impl Fn() -> Rig) -> usize {
     sent.min().expect("three runs")
 }
 
+/// The fewest requests three runs of `rig`, each refused for its nullable cursor, send its source.
+fn fewest_requests_of_a_refusal(rig: impl Fn() -> Rig) -> usize {
+    let sent = (0..3).map(|_| {
+        let (rig, forward) = rig().behind_a_forward();
+        assert_refused(&rig.run(), NULLABLE);
+        forward.requests()
+    });
+    sent.min().expect("three runs")
+}
+
 /// A NOT NULL cursor column delivers every row once and nothing the second time, for at most `more` requests beyond a full export of the table.
 fn not_null_cursor_delivers_once(engine: SqlEngine, more: usize) {
     let (table, _guard) = seeded(engine, timestamp(engine), "NOT NULL", false);
@@ -506,9 +516,9 @@ fn a_stored_cursor_the_config_no_longer_matches_is_refused(engine: SqlEngine, dr
     assert_eq!(delivered_ids(&rig.out_dir()), vec![1, 2, 3]);
 }
 
-/// A view over a nullable column is refused by code on every command, as the table itself is.
-fn a_view_over_a_nullable_cursor_is_refused(engine: SqlEngine) {
-    let (table, _guard) = seeded(engine, timestamp(engine), "NULL", true);
+/// A view over a nullable column that holds no NULL yet is refused by code on every command, as the table itself is, for at most `more` requests beyond those of the table.
+fn a_view_over_a_nullable_cursor_is_refused(engine: SqlEngine, more: usize) {
+    let (table, _guard) = seeded(engine, timestamp(engine), "NULL", false);
     let view = format!("{table}_v");
     engine.exec(&format!("CREATE VIEW {view} AS SELECT * FROM {table}"));
     let _view = DropView(engine, view.clone());
@@ -518,6 +528,15 @@ fn a_view_over_a_nullable_cursor_is_refused(engine: SqlEngine) {
         &rig,
         NULLABLE,
         &format!("nullable cursor {c} on view {view}"),
+    );
+    let asked = |of: &str| {
+        fewest_requests_of_a_refusal(|| incremental(engine, of, &[&format!("cursor_column: {c}")]))
+    };
+    let (whole, viewed) = (asked(&table), asked(&view));
+    assert!(whole > 0, "the questions went past the forwarder");
+    assert!(
+        viewed <= whole + more,
+        "the refusal of a table takes {whole} requests, of its view {viewed}"
     );
 }
 
@@ -696,7 +715,7 @@ fn an_aliased_expression_over_a_nullable_column_delivers_postgres() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_view_over_a_nullable_cursor_is_refused_postgres() {
-    a_view_over_a_nullable_cursor_is_refused(SqlEngine::Pg);
+    a_view_over_a_nullable_cursor_is_refused(SqlEngine::Pg, 25);
 }
 
 #[test]
@@ -708,7 +727,7 @@ fn an_aliased_expression_over_a_nullable_column_delivers_mysql() {
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_view_over_a_nullable_cursor_is_refused_mysql() {
-    a_view_over_a_nullable_cursor_is_refused(SqlEngine::Mysql);
+    a_view_over_a_nullable_cursor_is_refused(SqlEngine::Mysql, 2);
 }
 
 #[test]
@@ -720,7 +739,7 @@ fn an_aliased_expression_over_a_nullable_column_delivers_mssql() {
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_view_over_a_nullable_cursor_is_refused_mssql() {
-    a_view_over_a_nullable_cursor_is_refused(SqlEngine::Mssql);
+    a_view_over_a_nullable_cursor_is_refused(SqlEngine::Mssql, 5);
 }
 
 #[cfg(feature = "oracle")]
@@ -734,7 +753,7 @@ fn an_aliased_expression_over_a_nullable_column_delivers_oracle() {
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_view_over_a_nullable_cursor_is_refused_oracle() {
-    a_view_over_a_nullable_cursor_is_refused(SqlEngine::Oracle);
+    a_view_over_a_nullable_cursor_is_refused(SqlEngine::Oracle, 0);
 }
 
 #[test]

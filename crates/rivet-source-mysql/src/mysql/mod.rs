@@ -848,7 +848,13 @@ mod current_database_tests {
         for (offset, reads) in [("0", true), ("7200", false)] {
             let url = fake_server::answering("TIMESTAMPDIFF", Some(offset));
             let mut source = crate::mysql::MysqlSource::connect(&url).expect("connect");
-            assert_eq!(source.query_scalar("SELECT 1").is_ok(), reads, "{offset}");
+            assert_eq!(
+                source
+                    .query_scalar(&crate::sql::Statement::in_test("SELECT 1"))
+                    .is_ok(),
+                reads,
+                "{offset}"
+            );
         }
     }
 
@@ -1127,7 +1133,7 @@ fn described_nullable(columns: &[mysql::Column], name: &str) -> Option<bool> {
 impl Catalog for MysqlSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         let columns = self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?;
@@ -1138,7 +1144,7 @@ impl Catalog for MysqlSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.within_limits(|conn, seconds| {
@@ -1173,7 +1179,11 @@ impl Catalog for MysqlSource {
             .map(|mut readable| readable.remove(table.as_written()))
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>> {
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         let columns = match self.described.take(query) {
             Some(columns) => columns,
             None => self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?,
@@ -1185,13 +1195,16 @@ impl Catalog for MysqlSource {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        _query: &str,
+        _query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         Ok(())
@@ -1355,13 +1368,13 @@ impl crate::Source for MysqlSource {
         Ok(())
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
         self.scalar_within(sql, 0)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.scalar_within(sql, statement_timeout_s)

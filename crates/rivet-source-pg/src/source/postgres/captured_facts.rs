@@ -113,7 +113,7 @@ pub(super) fn described(
 }
 
 /// The read the stream's schema is resolved from: the readable columns, else the whole table.
-fn select_of(table: &CapturedTable) -> String {
+fn select_of(table: &CapturedTable) -> crate::sql::Statement {
     match &table.readable {
         Some(readable) => readable.select.clone(),
         None => TableName::written(&table.relation).select_all(),
@@ -234,7 +234,10 @@ mod tests {
             relation: table.into(),
             readable: readable.map(|columns| ReadableColumns {
                 columns: columns.iter().map(|c| c.to_string()).collect(),
-                select: format!("SELECT {} FROM {table}", columns.join(", ")),
+                select: crate::sql::Statement::in_test(format!(
+                    "SELECT {} FROM {table}",
+                    columns.join(", ")
+                )),
                 unreadable: Vec::new(),
             }),
         }
