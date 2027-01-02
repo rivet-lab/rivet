@@ -22,7 +22,9 @@ use crate::load::staging::{
 };
 use crate::load::type_change::refuse_retyped_columns;
 use crate::state::LoadStatus;
-use crate::state::{LeftBehind, LoadRecord, LoadedRuns, StateRef, StateStore, TargetTable};
+use crate::state::{
+    CommandState, LeftBehind, Lent, LoadRecord, LoadedRuns, StateRef, StateStore, TargetTable,
+};
 use anyhow::{Context as _, OrCode as _};
 use rivet_core::facade::sql::UNHELD_KEY;
 
@@ -140,10 +142,9 @@ impl TableLoads<'_> {
 }
 
 /// `rivet load`: config-driven warehouse load.
-pub fn run_loads(args: LoadArgs) -> Result<()> {
-    let plans = load::plan::plan_loads(&args.config, &args.selection, &args.targets)?;
+pub fn run_loads(args: LoadArgs, state: &CommandState) -> Result<()> {
+    let plans = load::plan::plan_loads(&args.config, state, &args.selection, &args.targets)?;
     let run_id = resolve_run_id(args.run_id.clone());
-    let state = open_state(&args.config)?;
     let tables: Vec<&str> = plans.iter().map(|p| p.table.as_str()).collect();
     eprintln!(
         "{}: resolved {} table(s) → {} [run_id={}]: {}",
@@ -166,12 +167,12 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
         cfg: &cfg,
         engine,
     };
-    let ledger = Ledger::handed_off(state, args.pool, plans.len());
+    let ledger = Ledger::of(state, args.pool, plans.len())?;
     let journals = journals_of(&plans);
     let outcomes = load::pool::run_workers(
         &plans,
         ledger.workers,
-        || ledger.reopen("load"),
+        || ledger.store("load"),
         |state, idx, plan| {
             let journal = journal_at(&journals, idx)?;
             let outcome = one.load(plan, state, journal);
@@ -540,43 +541,37 @@ pub fn aggregate_load_failures(mut failures: Vec<anyhow::Error>) -> Option<anyho
     )))
 }
 
-/// The state store a load or compact begins with: one that cannot be opened stops the command, since without it nothing says whose a table is or which runs it holds.
-pub fn open_state(config: &str) -> Result<StateStore> {
-    StateStore::open(config).context(
-        "opening the state DB, which says which tables rivet loaded and from which runs; nothing was written",
-    )
-}
-
-/// The ledger of one load or compact as its workers open it, each for itself.
-pub struct Ledger {
-    at: StateRef,
+/// The ledger of one load or compact as its workers borrow it, each for itself.
+pub struct Ledger<'c> {
+    state: &'c CommandState,
     /// How many workers take tables.
     pub workers: usize,
     unopened: std::sync::Mutex<Vec<anyhow::Error>>,
 }
 
-impl Ledger {
-    /// Close the command's own store for the workers that open theirs, and warn on the pool's connection ceiling.
-    pub fn handed_off(state: StateStore, pool: Option<usize>, tables: usize) -> Self {
-        let at = state.state_ref().clone();
-        drop(state);
-        let kind = match &at {
+impl<'c> Ledger<'c> {
+    /// The ledger over `state`, which must open since without it nothing says whose a table is or which runs it holds; warns on the pool's connection ceiling.
+    pub fn of(state: &'c CommandState, pool: Option<usize>, tables: usize) -> Result<Self> {
+        let store = state.store().context(
+            "opening the state DB, which says which tables rivet loaded and from which runs; nothing was written",
+        )?;
+        let kind = match store.state_ref() {
             StateRef::Sqlite(_) => load::pool::LedgerKind::Sqlite,
             StateRef::Postgres(_) => load::pool::LedgerKind::Postgres,
         };
         if let Some(w) = load::pool::pool_ceiling_warning(pool, tables, kind) {
             eprintln!("  warning: {w}");
         }
-        Self {
-            at,
+        Ok(Self {
+            state,
             workers: load::pool::effective_pool(pool, tables),
             unopened: std::sync::Mutex::default(),
-        }
+        })
     }
 
     /// A worker's own store, or `None` (warned): a worker without one takes no table.
-    pub fn reopen(&self, verb: &str) -> Option<StateStore> {
-        match StateStore::open_at_ref(&self.at) {
+    pub fn store(&self, verb: &str) -> Option<Lent<'c>> {
+        match self.state.store() {
             Ok(state) => Some(state),
             Err(e) => {
                 eprintln!(

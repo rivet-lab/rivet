@@ -9,7 +9,7 @@ use crate::load::looks::Looks;
 use crate::load::lost_column::refuse_lost_columns;
 use crate::load::orchestrate::{
     Ledger, TableLease, already_loaded, command_result, failures_of, journal_at, journals_of,
-    lease_still_held, needs_source_engine, open_state, require_pk, resolve_run_id, staged_runs,
+    lease_still_held, needs_source_engine, require_pk, resolve_run_id, staged_runs,
     take_table_lease,
 };
 use crate::load::pin::pin_plan_to_its_run;
@@ -21,7 +21,7 @@ use crate::load::staging::{cleanup_target, retire_manifests};
 use crate::load::{ObjectKind, Ownership};
 use crate::manifest::ManifestStatus;
 use crate::scalar::to_i64;
-use crate::state::{LoadRecord, StateStore, TargetTable};
+use crate::state::{CommandState, LoadRecord, StateStore, TargetTable};
 use anyhow::Context as _;
 
 /// `rivet compact` arguments.
@@ -424,10 +424,9 @@ fn record_compaction(
 }
 
 /// `rivet compact`: merge every base-and-buffer table's buffer into its base and drop the buffer.
-pub fn run_compacts(args: CompactArgs) -> Result<()> {
-    let plans = load::plan::plan_loads(&args.config, &args.selection, &args.targets)?;
+pub fn run_compacts(args: CompactArgs, state: &CommandState) -> Result<()> {
+    let plans = load::plan::plan_loads(&args.config, state, &args.selection, &args.targets)?;
     let run_id = resolve_run_id(args.run_id.clone());
-    let state = open_state(&args.config)?;
     let cfg = crate::config::Config::load(&args.config).context("parsing rivet config")?;
     let engine = if needs_source_engine(&plans) {
         Some(load::plan::source_engine(&args.config)?)
@@ -441,12 +440,12 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
         engine,
     };
     let attempted = std::sync::atomic::AtomicUsize::new(0);
-    let ledger = Ledger::handed_off(state, args.pool, plans.len());
+    let ledger = Ledger::of(state, args.pool, plans.len())?;
     let journals = journals_of(&plans);
     let outcomes = load::pool::run_workers(
         &plans,
         ledger.workers,
-        || ledger.reopen("compact"),
+        || ledger.store("compact"),
         |state, idx, plan| {
             let journal = journal_at(&journals, idx)?;
             if let Some((word, why)) = passed_by(plan) {

@@ -466,6 +466,7 @@ pub(crate) fn load_block(cfg: &crate::config::Config) -> Result<crate::config::l
 
 pub fn plan_loads(
     config_path: &str,
+    state: &crate::state::CommandState,
     selection: &Selection,
     targets: &std::sync::Arc<dyn Targets>,
 ) -> Result<Vec<LoadPlan>> {
@@ -481,7 +482,8 @@ pub fn plan_loads(
     let load = load_block(&cfg)?;
 
     let target = named_target(&load)?;
-    let state = crate::state::StateStore::open(config_path)
+    let state = state
+        .store()
         .context("opening the state DB, which holds the column types `rivet run` recorded")?;
     let keep = |e: &crate::config::ExportConfig, unit: Option<&str>| {
         selection.keeps(&e.name, &folded_table(&source_table_of(e, unit)))

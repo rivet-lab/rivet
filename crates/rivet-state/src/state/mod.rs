@@ -6,6 +6,7 @@ use crate::error::Result;
 
 mod cdc_snapshot_store;
 mod checkpoint;
+mod command;
 pub(crate) mod copy;
 mod cursor;
 mod file_log;
@@ -16,6 +17,7 @@ mod load_journal_store;
 mod load_lease;
 pub use crate::config::unit_name::split_giant;
 pub use cdc_snapshot_store::{BaselineRecord, joins_capture};
+pub use command::{CommandState, Lent};
 pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey, shown_source};
 pub use cursor::{FoundTable, incarnation_of_tables, population_of};
 pub use load_lease::{LoadLease, NOTHING_DONE, file_token, lock_wait_s, set_lock_wait};

@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::load::orchestrate::take_leases_of;
 use crate::load::target::Warehouses;
 use crate::secret::Secret;
-use crate::state::{StateStore, TargetTable};
+use crate::state::{CommandState, StateStore, TargetTable};
 
 /// What became of one table of the server that moved.
 #[derive(Debug, PartialEq, Eq)]
@@ -87,11 +87,12 @@ fn said(moved: &[Moved], from: &str, to: &str) -> Vec<String> {
 pub fn move_target(
     warehouses: Warehouses,
     config_path: &str,
+    state: &CommandState,
     from: &Secret,
     to: &Secret,
 ) -> Result<Vec<String>> {
     let config = crate::config::Config::load(config_path)?;
-    let state = StateStore::open(config_path)?;
+    let state = state.store()?;
     let kind = crate::load::plan::load_block(&config)?.target.kind();
     let address =
         |option: &str, given: &Secret| match (warehouses.of)(kind).server_key(given.server()) {

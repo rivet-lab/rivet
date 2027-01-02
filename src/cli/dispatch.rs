@@ -13,6 +13,7 @@ use crate::cli::validate::validate_cli;
 use crate::config::Config;
 use crate::engines::ENGINES;
 use crate::error::Result;
+use crate::state::CommandState;
 use crate::state::StateStore;
 use crate::targets::{ASSEMBLY, WAREHOUSES};
 use crate::{init, load, pipeline, preflight};
@@ -144,14 +145,18 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             table,
             json,
             summary_output,
-        } => load::compact::run_compacts(load::compact::CompactArgs {
-            config,
-            run_id,
-            pool,
-            selection: load::plan::Selection { export, table },
-            report: load_report(json, summary_output),
-            targets: crate::targets::targets(),
-        }),
+        } => {
+            let state = CommandState::of(&config);
+            let args = load::compact::CompactArgs {
+                config,
+                run_id,
+                pool,
+                selection: load::plan::Selection { export, table },
+                report: load_report(json, summary_output),
+                targets: crate::targets::targets(),
+            };
+            load::compact::run_compacts(args, &state)
+        }
         Commands::Init(args) => dispatch_init(args),
         Commands::Plan(args) => dispatch_plan(args),
         Commands::Apply {
@@ -209,7 +214,8 @@ fn dispatch_load(
     selection: load::plan::Selection,
     report: load::result::Report,
 ) -> Result<()> {
-    load::orchestrate::run_loads(load::orchestrate::LoadArgs {
+    let state = CommandState::of(&config);
+    let args = load::orchestrate::LoadArgs {
         config,
         run_id,
         rebuild_changelog,
@@ -218,7 +224,8 @@ fn dispatch_load(
         report,
         targets: crate::targets::targets(),
         engines: crate::engines::of,
-    })
+    };
+    load::orchestrate::run_loads(args, &state)
 }
 
 fn dispatch_completions(shell: clap_complete::Shell) -> Result<()> {
@@ -947,7 +954,9 @@ fn dispatch_state(action: StateAction) -> Result<()> {
         }
         StateAction::MoveSlot { config, export } => pipeline::move_slot(ENGINES, &config, &export),
         StateAction::MoveTarget { config, from, to } => {
-            for line in crate::load::move_target::move_target(WAREHOUSES, &config, &from, &to)? {
+            let state = CommandState::of(&config);
+            let moved = load::move_target::move_target(WAREHOUSES, &config, &state, &from, &to)?;
+            for line in moved {
                 println!("{line}");
             }
             Ok(())

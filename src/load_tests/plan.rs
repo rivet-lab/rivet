@@ -64,7 +64,12 @@ fn plan_loads(
     config_path: &str,
     selection: &crate::load::plan::Selection,
 ) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
-    rivet_load::facade::load::plan::plan_loads(config_path, selection, &crate::targets::targets())
+    rivet_load::facade::load::plan::plan_loads(
+        config_path,
+        &crate::state::CommandState::of(config_path),
+        selection,
+        &crate::targets::targets(),
+    )
 }
 
 use rivet_load::facade::load::plan::*;

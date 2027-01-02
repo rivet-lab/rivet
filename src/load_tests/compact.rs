@@ -350,7 +350,8 @@ mod compact_gate_tests {
             report: load::result::Report::default(),
             targets: crate::targets::targets(),
         };
-        let refused = run_compacts(args).unwrap_err();
+        let state = crate::state::CommandState::of(&args.config);
+        let refused = run_compacts(args, &state).unwrap_err();
         assert_eq!(
             crate::error::error_code(&refused),
             Some("RIVET_CLI_EXPORT_UNKNOWN"),

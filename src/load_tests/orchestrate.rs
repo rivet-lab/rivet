@@ -8,9 +8,9 @@ mod load_ledger_tests {
     use rivet_load::facade::load::orchestrate::{
         IncrementalReport, Ledger, LegLedger, LoadCtx, LoadJob, aggregate_load_failures,
         build_missing_base, cdc_ok_line, cdc_work, execute_load, failures_of, full_leg,
-        holds_whole_table_pass, load_incremental_job, load_one_cdc_base, open_state,
-        ownership_after_leg, rebaseline_refusal, rebaseline_shape, rebuild_note, require_pk,
-        resolve_run_id, take_table_lease, up_to_date_line,
+        holds_whole_table_pass, load_incremental_job, load_one_cdc_base, ownership_after_leg,
+        rebaseline_refusal, rebaseline_shape, rebuild_note, require_pk, resolve_run_id,
+        take_table_lease, up_to_date_line,
     };
 
     use crate::error::Result;
@@ -19,13 +19,14 @@ mod load_ledger_tests {
     use crate::load::looks::Looks;
     use crate::load::result::Work;
     use crate::load::staging::{bucket_writers, cleanup_target_leased};
-    use crate::state::{LoadRecord, StateStore};
+    use crate::state::{CommandState, LoadRecord, StateStore};
 
     #[test]
     fn the_shared_pool_helpers_keep_state_leases_and_failures() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("rivet.yaml");
-        let state = open_state(cfg.to_str().unwrap()).expect("a writable dir opens");
+        let command = CommandState::of(cfg.to_str().unwrap());
+        let state = command.store().expect("a writable dir opens");
 
         let lease = take_table_lease(&state, &"p.d.orders".into(), "p.d.orders").unwrap();
         assert!(lease.is_held(), "the first taker holds the table");
@@ -35,20 +36,28 @@ mod load_ledger_tests {
         assert!(format!("{busy:#}").contains("p.d.orders"), "{busy:#}");
         drop(lease);
 
-        let ledger = Ledger::handed_off(state, None, 1);
+        drop(state);
+        let ledger = Ledger::of(&command, None, 1).unwrap();
         assert_eq!(ledger.workers, 1);
-        assert!(ledger.reopen("load").is_some());
-        let lost = |ledger: &Ledger| {
+        let working = ledger.store("load");
+        assert!(working.is_some());
+        assert_eq!(
+            command.open_stores(),
+            1,
+            "the one worker takes the open store"
+        );
+        let lost = |ledger: &Ledger<'_>| {
             let e = ledger.no_outcome("load", "orders");
             (crate::error::classify_exit(&e), format!("{e:#}"))
         };
         assert_eq!(lost(&ledger).0, 6, "a worker that had its store panicked");
         std::fs::remove_dir_all(dir.path()).unwrap();
-        assert!(ledger.reopen("load").is_none());
+        assert!(ledger.store("load").is_none());
         let (exit, said) = lost(&ledger);
         assert_eq!(exit, 1, "a directory that is gone is no retry: {said}");
         assert!(said.contains("Nothing was written"), "{said}");
-        let Err(unopened) = open_state(cfg.to_str().unwrap()) else {
+        let gone = CommandState::of(cfg.to_str().unwrap());
+        let Err(unopened) = Ledger::of(&gone, None, 1) else {
             panic!("a state that cannot be opened must stop the command");
         };
         assert!(format!("{unopened:#}").contains("nothing was written"));

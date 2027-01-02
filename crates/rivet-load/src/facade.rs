@@ -50,7 +50,7 @@ pub mod load {
             empty_prefix_note, execute_load, failures_of, filled_specs, full_done_line, full_leg,
             generate_run_id, holds_whole_table_pass, is_baseline_leg, journals_of,
             load_incremental_job, load_one_cdc_base, needs_source_engine, no_outcome_error,
-            no_success_note, nothing_to_load, open_state, ownership_after_leg, prepare_load,
+            no_success_note, nothing_to_load, ownership_after_leg, prepare_load,
             rebaseline_refusal, rebaseline_shape, rebaseline_stop, rebuild_note,
             refuse_a_second_baseline, remaining_run_ids, require_pk, resolve_run_id, run_loads,
             runs_by_pass, snapshot_over_full_table, snapshot_over_full_table_refusal,

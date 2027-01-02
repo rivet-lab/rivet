@@ -46,6 +46,7 @@ fn the_command_reads_addresses_as_the_configs_warehouse_writes_them() {
         move_target(
             crate::targets::WAREHOUSES,
             &config(load),
+            &crate::state::CommandState::of(&config(load)),
             &from.into(),
             &to.into(),
         )
