@@ -155,14 +155,9 @@ impl LogPlace {
         }))
     }
 
-    /// Whether the log at `log_pos` lies past the open-time ceiling.
-    pub(super) fn is_past(&self, log_pos: u64) -> bool {
-        commit_past_bound(&self.file, log_pos, self.bound.as_ref())
-    }
-
     /// Whether a commit at `log_pos` lies past the open-time ceiling, which ends the drain.
     pub(super) fn ends_before(&mut self, log_pos: u64) -> bool {
-        let past = self.is_past(log_pos);
+        let past = commit_past_bound(&self.file, log_pos, self.bound.as_ref());
         if past {
             self.past_bound = true;
             self.quiet.drained = true;
@@ -217,7 +212,7 @@ pub(super) fn tells_of_the_position(code: Option<&str>) -> bool {
 }
 
 /// Is the commit at `(file, pos)` past the open-time bound?
-fn commit_past_bound(file: &str, pos: u64, bound: Option<&(String, u64)>) -> bool {
+pub(super) fn commit_past_bound(file: &str, pos: u64, bound: Option<&(String, u64)>) -> bool {
     let Some((bound_file, bound_pos)) = bound else {
         return false;
     };

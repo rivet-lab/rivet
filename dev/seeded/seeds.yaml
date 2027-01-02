@@ -7926,7 +7926,7 @@ seeds:
     engines:
       mysql:
         switch: mysql-copy-maker-left-out-of-the-position
-        cells: ["lib:a_position_keeps_who_made_a_copy", the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running]
+        cells: ["lib:a_checkpoint_keeps_who_made_a_copy", the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running]
       postgres:
         na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
       mssql:

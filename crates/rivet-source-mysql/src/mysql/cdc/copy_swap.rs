@@ -1,6 +1,9 @@
 //! Whether the table that took a name under the name of a schema-change tool's copy was made by the tool: a person gives a refilled table the same name.
 
-use crate::mysql::cdc::ddl::{qualified, renamed_tables, significant, table_name_at, word_is};
+use crate::mysql::cdc::ddl::{
+    dropped_tables, qualified, renamed_tables, significant, table_name_at, word_is,
+};
+use crate::mysql::cdc::place::commit_past_bound;
 use crate::mysql::cdc::query_refusal::{QueryRefusal, QueryText};
 use crate::mysql::column_alters::Watched;
 use crate::mysql::folded_name::{Spelling, lossless_text};
@@ -8,7 +11,7 @@ use crate::mysql::statement::{SqlMode, Tok};
 use crate::source::cdc::Position;
 use serde_json::{Value as Json, json};
 
-/// The checkpoint key holding what the log before the position told of the copies of the captured tables.
+/// The checkpoint key holding what the log before the position told of the copies of the captured tables; no delivered row carries it.
 const COPIES: &str = "copies";
 
 /// What gh-ost writes into each of its statements.
@@ -32,12 +35,12 @@ pub(in crate::mysql) enum Maker {
 }
 
 /// The swaps of one table for a copy of it, as the statements of a log tell them in their order.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(in crate::mysql) struct CopySwaps {
     /// Whether the triggers of pt-online-schema-change stand on the table.
     watched: bool,
-    /// Whether the log tells where the copy came from.
-    made: bool,
+    /// The copies that stand and that the log tells the making of.
+    made: Vec<Name>,
     /// Whether a copy took the name and the triggers of the tool may still be seen to go.
     waits: bool,
     /// Whether a copy took the name and nothing will tell who made it.
@@ -47,8 +50,11 @@ pub(in crate::mysql) struct CopySwaps {
 impl CopySwaps {
     /// Take in a statement, run in the database `event_db`, that renames nothing.
     pub(in crate::mysql) fn read(&mut self, toks: &[Tok<'_>], event_db: &str, of: &Watched) {
+        for gone in dropped_tables(toks, event_db).iter().flatten().flatten() {
+            self.forget(gone, of);
+        }
         if let Some(copy) = created_table(toks, event_db) {
-            self.made |= of.is_copy(&copy);
+            self.is_made(copy, of);
         }
         match trigger_of_pt_osc(toks, event_db) {
             Some(Trigger::Made(on)) if of.is(&on) => {
@@ -63,15 +69,37 @@ impl CopySwaps {
         }
     }
 
-    /// Take in that the table `from` is called `to` now: no tool gives its copy the name by a rename.
-    pub(in crate::mysql) fn named(&mut self, (from, to): (&Name, &Name), of: &Watched) {
-        self.made |= of.is_copy(to) && !of.is(from);
+    /// Take in that the log tells the making of the table `name`.
+    fn is_made(&mut self, name: Name, of: &Watched) {
+        if of.is_copy(&name) && !self.made.iter().any(|made| of.same(made, &name)) {
+            self.made.push(name);
+        }
     }
 
-    /// Who made the table that `sql` gives the name from a copy's.
-    pub(in crate::mysql) fn takes_the_name(&mut self, sql: &str) -> Maker {
+    /// Take in that no table is called `name` any more; whether the log told its making.
+    fn forget(&mut self, name: &Name, of: &Watched) -> bool {
+        let before = self.made.len();
+        self.made.retain(|made| !of.same(made, name));
+        self.made.len() < before
+    }
+
+    /// Take in that the table `from` is called `to` now, another name than the table's own: no tool gives its copy the name by a rename.
+    pub(in crate::mysql) fn named(&mut self, (from, to): (&Name, &Name), of: &Watched) {
+        self.forget(from, of);
+        if !of.is(from) {
+            self.is_made(to.clone(), of);
+        }
+    }
+
+    /// Who made the table `copy` that `sql` gives the name.
+    pub(in crate::mysql) fn takes_the_name(
+        &mut self,
+        copy: &Name,
+        sql: &str,
+        of: &Watched,
+    ) -> Maker {
         let watched = std::mem::take(&mut self.watched);
-        let made = std::mem::take(&mut self.made);
+        let made = self.forget(copy, of);
         if watched || sql.contains(GH_OST) {
             return Maker::Tool;
         }
@@ -97,57 +125,89 @@ impl CopySwaps {
 /// How many seconds of the log pt-online-schema-change is given to take its triggers off after a swap.
 const TRIGGERS_GO: u32 = 60;
 
-/// A captured table with the swaps the log told of so far.
-struct Captured {
-    of: Watched,
+/// A file of the log and a place in it.
+type Place = (String, u64);
+
+/// What the log up to a place told of the swaps of one table.
+#[derive(Clone, Default, PartialEq)]
+struct Told {
     swaps: CopySwaps,
     /// The second of a swap nobody told the maker of yet.
     asked_at: Option<u32>,
 }
 
-impl Captured {
-    /// What a position after the log read so far keeps of the table; `None` when the log told nothing of a copy.
-    fn kept(&self) -> Option<Json> {
-        let CopySwaps {
-            watched,
-            made,
-            waits,
-            untold,
-        } = self.swaps;
-        let told = watched || made || waits || untold;
-        told.then(|| {
+impl Told {
+    /// What a checkpoint keeps of it for the table `of`; `None` when the log told nothing of a copy.
+    fn kept(&self, of: &Watched) -> Option<Json> {
+        (*self != Self::default()).then(|| {
+            let made = self.swaps.made.iter().map(|(_, copy)| copy);
             json!({
-                "schema": self.of.schema,
-                "table": self.of.table,
-                "watched": watched,
-                "made": made,
-                "waits": waits,
-                "untold": untold,
+                "schema": of.schema,
+                "table": of.table,
+                "watched": self.swaps.watched,
+                "made": made.collect::<Vec<_>>(),
+                "waits": self.swaps.waits,
+                "untold": self.swaps.untold,
                 "asked_at": self.asked_at,
             })
         })
     }
 
-    /// Go on from what a position kept of the table.
-    fn go_on(&mut self, kept: &Json) {
+    /// What a checkpoint `kept` of the table `of`.
+    fn of_kept(kept: &Json, of: &Watched) -> Self {
         let says = |key: &str| kept.get(key).and_then(Json::as_bool) == Some(true);
-        self.swaps = CopySwaps {
-            watched: says("watched"),
-            made: says("made"),
-            waits: says("waits"),
-            untold: says("untold"),
-        };
+        let made = kept.get("made").and_then(Json::as_array);
+        let copies = made.into_iter().flatten().filter_map(Json::as_str);
         let asked_at = kept.get("asked_at").and_then(Json::as_u64);
-        self.asked_at = asked_at.and_then(|at| u32::try_from(at).ok());
+        Self {
+            swaps: CopySwaps {
+                watched: says("watched"),
+                made: copies
+                    .map(|copy| (of.schema.clone(), copy.to_string()))
+                    .collect(),
+                waits: says("waits"),
+                untold: says("untold"),
+            },
+            asked_at: asked_at.and_then(|at| u32::try_from(at).ok()),
+        }
+    }
+}
+
+/// A captured table with what the log told of its swaps.
+struct Captured {
+    of: Watched,
+    now: Told,
+    /// What was told at the open, and at each place where that changed.
+    then: Vec<(Option<Place>, Told)>,
+}
+
+impl Captured {
+    /// What the log up to `place` told.
+    fn told_at(&self, (file, pos): (&str, u64)) -> Option<&Told> {
+        let place = (file.to_string(), pos);
+        let before = |at: &Option<Place>| {
+            at.as_ref()
+                .is_none_or(|(file, pos)| !commit_past_bound(file, *pos, Some(&place)))
+        };
+        let told = self.then.iter().rev().find(|(at, _)| before(at));
+        told.map(|(_, told)| told)
+    }
+
+    /// Keep what was told for the checkpoints at `place` and after it.
+    fn note(&mut self, place: (&str, u64)) {
+        let same = match self.then.last() {
+            Some((_, last)) => *last == self.now,
+            None => self.now == Told::default(),
+        };
+        if !same {
+            let place = (place.0.to_string(), place.1);
+            self.then.push((Some(place), self.now.clone()));
+        }
     }
 }
 
 /// The captured tables of a stream.
-pub(super) struct CapturedCopies {
-    tables: Vec<Captured>,
-    /// What a position at the start of the file being read keeps.
-    at_file_start: Vec<Json>,
-}
+pub(super) struct CapturedCopies(Vec<Captured>);
 
 impl CapturedCopies {
     /// No swap met yet of the tables `named` with their databases, on a server that `folds` names.
@@ -159,16 +219,13 @@ impl CapturedCopies {
                 table: table.to_string(),
                 folds,
             },
-            swaps: CopySwaps::default(),
-            asked_at: None,
+            now: Told::default(),
+            then: Vec::new(),
         };
-        Self {
-            tables: with_schema.map(of).collect(),
-            at_file_start: Vec::new(),
-        }
+        Self(with_schema.map(of).collect())
     }
 
-    /// Go on from what the position `from` kept of the log before it.
+    /// Go on from what the checkpoint `from` kept of the log before it.
     pub(super) fn go_on(&mut self, from: &Position) {
         let kept = from.json().get(COPIES).and_then(Json::as_array);
         for one in kept.into_iter().flatten() {
@@ -177,81 +234,81 @@ impl CapturedCopies {
                 continue;
             };
             let of = (schema, table);
-            for captured in self.tables.iter_mut().filter(|t| t.of.is(&of)) {
-                captured.go_on(one);
+            for captured in self.0.iter_mut().filter(|t| t.of.is(&of)) {
+                captured.now = Told::of_kept(one, &captured.of);
+                captured.then = vec![(None, captured.now.clone())];
             }
         }
     }
 
-    /// Take in that the log goes on in a file of its own from here.
-    pub(super) fn file_starts(&mut self) {
-        self.at_file_start = self.kept();
-    }
-
-    /// What a position after the log read so far keeps.
-    fn kept(&self) -> Vec<Json> {
-        seeded!(
+    /// The checkpoint for the position `at`, with what the log before it told of the copies; where it told nothing that is the position.
+    pub(super) fn checkpoint_of(&self, at: &Position) -> Position {
+        let file = at.json().get("file").and_then(Json::as_str);
+        let pos = at.json().get("pos").and_then(Json::as_u64);
+        let (Some(file), Some(pos), Some(fields)) = (file, pos, at.json().as_object()) else {
+            return at.clone();
+        };
+        let kept = |one: &Captured| one.told_at((file, pos))?.kept(&one.of);
+        let kept: Vec<Json> = seeded!(
             "mysql-copy-maker-left-out-of-the-position",
             Vec::new(),
-            self.tables.iter().filter_map(Captured::kept).collect()
-        )
+            self.0.iter().filter_map(kept).collect()
+        );
+        if kept.is_empty() {
+            return at.clone();
+        }
+        let mut fields = fields.clone();
+        fields.insert(COPIES.to_string(), Json::Array(kept));
+        Position::new(Json::Object(fields))
     }
 
-    /// The position `at` after the log read so far, with what the log told of the copies.
-    pub(super) fn beside(&self, at: Position) -> Position {
-        with_kept(at, self.kept())
-    }
-
-    /// The position `at` the start of the file being read, with what the log before it told of the copies.
-    pub(super) fn beside_file_start(&self, at: Position) -> Position {
-        with_kept(at, self.at_file_start.clone())
-    }
-
-    /// Take in a statement of the second `at` the stream reads on over; refused when it swaps in a table a person made under the name of a copy.
+    /// Take in a statement of the second `at` that ends at `place` and the stream reads on over; refused when it swaps in a table a person made under the name of a copy.
     pub(super) fn take_in(
         &mut self,
         text: &QueryText<'_>,
         mode: SqlMode,
         at: u32,
+        place: (&str, u64),
     ) -> Option<QueryRefusal> {
         let (sql, _) = lossless_text(text.raw, Spelling::of_collation(text.collation));
         let (db, _) = lossless_text(text.db, Spelling::Utf8);
         let renames = renamed_tables(&sql, &db, mode).unwrap_or_default();
         let toks = significant(&sql, mode);
-        for Captured {
-            of,
-            swaps,
-            asked_at,
-        } in &mut self.tables
-        {
+        for Captured { of, now, .. } in &mut self.0 {
             if renames.is_empty() {
-                swaps.read(&toks, &db, of);
+                now.swaps.read(&toks, &db, of);
             }
-            let mut swapped = false;
             for pair in renames.chunks(2) {
-                if let [Some(from), Some(to)] = pair {
-                    swapped |= of.is(to) && of.is_copy(from);
-                    swaps.named((from, to), of);
+                let [Some(from), Some(to)] = pair else {
+                    continue;
+                };
+                if !(of.is(to) && of.is_copy(from)) {
+                    now.swaps.named((from, to), of);
+                    continue;
                 }
-            }
-            match swapped.then(|| swaps.takes_the_name(&sql)) {
-                None | Some(Maker::Tool) => {}
-                Some(Maker::Untold) => *asked_at = Some(at),
-                Some(Maker::Person) => {
-                    let table = (of.schema.clone(), of.table.clone());
-                    return Some(QueryRefusal::TableReplaced(Some(table)));
+                match now.swaps.takes_the_name(from, &sql, of) {
+                    Maker::Tool => {}
+                    Maker::Untold => now.asked_at = Some(at),
+                    Maker::Person => {
+                        let table = (of.schema.clone(), of.table.clone());
+                        return Some(QueryRefusal::TableReplaced(Some(table)));
+                    }
                 }
             }
         }
         self.warn_of_untold(Some(at));
+        for captured in &mut self.0 {
+            captured.note(place);
+        }
         None
     }
 
     /// Warn once of each swap whose maker the log did not tell by the second `now`, or by its end.
     pub(super) fn warn_of_untold(&mut self, now: Option<u32>) {
-        for captured in &mut self.tables {
-            if !captured.swaps.untold() {
-                captured.asked_at = None;
+        for captured in &mut self.0 {
+            let asked_at = &mut captured.now.asked_at;
+            if !captured.now.swaps.untold() {
+                *asked_at = None;
             }
             let over = |asked: u32| {
                 now.is_none_or(|now| {
@@ -259,22 +316,16 @@ impl CapturedCopies {
                         .is_some_and(|gone| gone > TRIGGERS_GO)
                 })
             };
-            if captured.asked_at.take_if(|asked| over(*asked)).is_some() {
-                captured.swaps.warned();
+            if asked_at.take_if(|asked| over(*asked)).is_some() {
+                captured.now.swaps.warned();
+                for (_, told) in &mut captured.then {
+                    told.asked_at = None;
+                    told.swaps.warned();
+                }
                 log::warn!("{}", untold_message(&captured.of));
             }
         }
     }
-}
-
-/// `at` with `kept` under its key; a log that told of no copy leaves the position as it is.
-fn with_kept(at: Position, kept: Vec<Json>) -> Position {
-    let Some(fields) = at.json().as_object().filter(|_| !kept.is_empty()) else {
-        return at;
-    };
-    let mut fields = fields.clone();
-    fields.insert(COPIES.to_string(), Json::Array(kept));
-    Position::new(Json::Object(fields))
 }
 
 /// What a swap nobody told the maker of is warned with.
@@ -377,7 +428,12 @@ mod tests {
                 db: b"d",
                 collation: Some(45),
             };
-            copies.take_in(&text, SqlMode::default(), at)
+            copies.take_in(
+                &text,
+                SqlMode::default(),
+                at,
+                ("b.000001", 100 + u64::from(at)),
+            )
         };
         (0..).zip(statements).map(&mut take_in).last().flatten()
     }
@@ -429,48 +485,77 @@ mod tests {
                     db: b"d",
                     collation: Some(45),
                 };
-                assert_eq!(copies.take_in(&text, SqlMode::default(), at), None);
+                assert_eq!(
+                    copies.take_in(
+                        &text,
+                        SqlMode::default(),
+                        at,
+                        ("b.000001", 100 + u64::from(at))
+                    ),
+                    None
+                );
             }
             copies.warn_of_untold(now);
-            let asked = copies.tables.iter().any(|t| t.asked_at.is_some());
+            let asked = copies.0.iter().any(|t| t.now.asked_at.is_some());
             assert_eq!(asked, left, "{then:?} {now:?}");
         }
     }
 
-    /// A stream that goes on from a position knows what the log before it told, on a server that folds names too, and a position with nothing to tell stays as it was.
+    /// A stream that goes on from a checkpoint knows what the log before it told and nothing of what came after, on a server that folds names too; a checkpoint with nothing to tell is the position.
     #[test]
-    fn a_position_keeps_who_made_a_copy() {
+    fn a_checkpoint_keeps_who_made_a_copy() {
         let made = "CREATE TABLE _t_new (id INT)";
         let watch = "CREATE TRIGGER pt_osc_d_t_ins AFTER INSERT ON t FOR EACH ROW SET @a = 1";
         let swap = "RENAME TABLE t TO _t_old, _t_new TO t";
-        let plain = || Position::new(serde_json::json!({"file": "b.1", "pos": 4}));
+        let gone = "DROP TRIGGER pt_osc_d_t_ins";
+        let drop = "DROP TABLE IF EXISTS x, _t_new";
+        let at =
+            |file: &str, pos: u64| Position::new(serde_json::json!({"file": file, "pos": pos}));
         let stop = || QueryRefusal::TableReplaced(Some(("D".into(), "T".into())));
-        for (before, after, stops, asked) in [
-            (&[made][..], &[swap][..], true, false),
-            (&[made, watch], &[swap], false, false),
-            (&[], &[swap], false, true),
-            (&[swap], &["BEGIN"], false, true),
-            (&[swap], &["DROP TRIGGER pt_osc_d_t_ins"], false, false),
+        for (before, from, after, stops, asked) in [
+            (&[made][..], 100, &[swap][..], true, false),
+            (&[made], 99, &[swap], false, true),
+            (&[made, watch], 101, &[swap], false, false),
+            (&[made, watch], 100, &[swap], true, false),
+            (&[made, drop], 101, &[swap], false, true),
             (
-                &[swap, watch],
-                &["DROP TRIGGER pt_osc_d_t_ins"],
+                &[made, "RENAME TABLE _t_new TO x"],
+                101,
+                &[swap],
                 false,
                 true,
             ),
+            (&["CREATE TABLE _t_gho (id INT)"], 100, &[swap], false, true),
+            (&[], 100, &[swap], false, true),
+            (&[swap], 100, &["BEGIN"], false, true),
+            (&[swap], 100, &[gone], false, false),
+            (&[swap, watch], 101, &[gone], false, true),
         ] {
             let mut first = CapturedCopies::new(&["d.t".into()], true);
             assert_eq!(told(&mut first, before), None);
-            let at = first.beside(plain());
-            assert_eq!(at.json() == plain().json(), before.is_empty(), "{before:?}");
-            first.file_starts();
-            assert_eq!(first.beside_file_start(plain()).json(), at.json());
             let mut next = CapturedCopies::new(&["d.u".into(), "D.T".into()], true);
-            next.go_on(&at);
+            next.go_on(&first.checkpoint_of(&at("b.000001", from)));
             let want = stops.then(stop);
-            assert_eq!(told(&mut next, after), want, "{before:?} {after:?}");
-            let asks = next.tables.iter().any(|t| t.asked_at.is_some());
-            assert_eq!(asks, asked, "{before:?} {after:?}");
+            assert_eq!(told(&mut next, after), want, "{before:?} {from} {after:?}");
+            let asks = next.0.iter().any(|t| t.now.asked_at.is_some());
+            assert_eq!(asks, asked, "{before:?} {from} {after:?}");
         }
+        for (statements, plain) in [
+            (&[made][..], false),
+            (&[made, drop], true),
+            (&["BEGIN"], true),
+        ] {
+            let mut stream = CapturedCopies::new(&["d.t".into()], false);
+            assert_eq!(told(&mut stream, statements), None);
+            let later = at("b.000002", 4);
+            let same = stream.checkpoint_of(&later).json() == later.json();
+            assert_eq!(same, plain, "{statements:?}");
+        }
+        let mut warned = CapturedCopies::new(&["d.t".into()], false);
+        assert_eq!(told(&mut warned, &[swap]), None);
+        warned.warn_of_untold(None);
+        let after = at("b.000001", 100);
+        assert_eq!(warned.checkpoint_of(&after).json(), after.json());
     }
 
     /// A trigger is taken for one on the table only by the whole name the tool gives it.
