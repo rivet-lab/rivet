@@ -303,7 +303,6 @@ fn export_chunks_again(
             continue;
         };
 
-        let rows_before = summary.total_rows;
         let parts_before = summary.manifest_parts.len();
         let outcome = run_chunked_sequential(
             single::Reader {
@@ -326,13 +325,13 @@ fn export_chunks_again(
             }
             continue;
         }
-        let rows_written = summary.total_rows - rows_before;
         let mut parts = summary
             .manifest_parts
             .get(parts_before..)
             .ok_or_else(|| missing_part(parts_before, summary.manifest_parts.len()))?
             .to_vec();
         carry_chunk_index(dest, &mut parts, a.chunk_index);
+        let rows_written = parts.iter().map(|part| part.rows).sum();
         repaired.push((a.chunk_index, parts));
         results.push((a.clone(), RepairOutcome::Executed { rows_written }));
     }

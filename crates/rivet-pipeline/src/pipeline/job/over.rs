@@ -108,7 +108,7 @@ pub(super) fn close_a_delivered_run(
         destination: destination_of_run(state, plan, family, &run)?,
         ..plan.clone()
     };
-    let mut summary = RunSummary::owing(&own, &OwedRow::of_a_run());
+    let (_owed, mut summary) = OwedRow::opened(&own);
     summary.run_id.clone_from(&run);
     summary.cursor_high = ended.high;
     if ended.published && !passes_validation(warehouses, &own, &mut summary) {

@@ -16,9 +16,11 @@ use crate::state::StateStore;
 pub(crate) struct OwedRow(());
 
 impl OwedRow {
-    /// Owe the final row of a run that starts now.
-    pub(super) fn of_a_run() -> Self {
-        Self(())
+    /// The final row a run of `plan` that starts now owes, and the summary it is written from.
+    pub(super) fn opened(plan: &ResolvedRunPlan) -> (Self, RunSummary) {
+        let owed = Self(());
+        let summary = RunSummary::owing(plan, &owed);
+        (owed, summary)
     }
 
     /// The row of a test's run.
@@ -35,9 +37,8 @@ pub(crate) fn recorded(
     mode: &str,
     work: impl FnOnce(&mut RunSummary) -> Result<()>,
 ) -> Result<()> {
-    let owed = OwedRow::of_a_run();
     let meter = RunMeter::running();
-    let mut summary = RunSummary::owing(plan, &owed);
+    let (owed, mut summary) = OwedRow::opened(plan);
     summary.mode = mode.to_string();
     let done = work(&mut summary);
     meter.record_on(plan, &mut summary);

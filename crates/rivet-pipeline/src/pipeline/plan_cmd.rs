@@ -1082,6 +1082,31 @@ mod tests {
         plan_write_report, refuse_annotate_scoped_to_export, repack_from_history,
     };
 
+    /// A plan is made from the runs of its export and not from a repair of one.
+    #[test]
+    fn a_plan_reads_the_runs_of_its_export_and_no_repair() {
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        for (run_id, mode) in [("r1", "chunked"), ("fix", crate::state::REPAIR_MODE)] {
+            let row = crate::state::MetricRow {
+                export_name: "orders".into(),
+                run_id: run_id.into(),
+                status: "success".into(),
+                mode: Some(mode.into()),
+                ..Default::default()
+            };
+            state.metrics().record_metric_full(&row).unwrap();
+        }
+        let config = crate::config::Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\n\
+             exports:\n\
+             \x20 - name: orders\n    table: orders\n    mode: full\n    format: parquet\n\
+             \x20   destination: { type: local, path: ./out }\n",
+        )
+        .unwrap();
+        let history = plan_cmd::run_history(&state, &config.exports[0], "here");
+        assert_eq!(history.map(|h| h.sample_size), Some(1));
+    }
+
     /// Only a chunked plan has windows to fingerprint.
     #[test]
     fn a_chunked_plan_alone_carries_a_fingerprint() {
