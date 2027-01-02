@@ -11,8 +11,11 @@ use reqsign::aws::{
 };
 
 use crate::config::{DestinationConfig, DestinationCredential};
-use crate::destination::cloud::{CloudBackend, CloudDestination};
-use crate::destination::transport::{credential_context, through_rivet_http};
+use crate::destination::cloud::{self, CloudBackend, CloudDestination};
+use crate::destination::transport::{
+    Identity, credential_context, through_rivet_http, transporter,
+};
+use crate::destination::uploads::Uploads;
 use crate::error::Result;
 
 /// S3 object-store destination.
@@ -113,6 +116,51 @@ fn static_identity(
     })
 }
 
+/// Who signs the requests of an S3 destination.
+enum S3Signer {
+    Given(Arc<dyn ProvideCredentialDyn<Credential = Credential>>),
+    Ambient,
+    Nobody,
+}
+
+/// The signer the credential settings of `config` name.
+fn signer_of(config: &DestinationConfig) -> Result<S3Signer> {
+    Ok(
+        match DestinationCredential::choose(config, "destination")? {
+            DestinationCredential::S3Profile(profile) => {
+                log::info!(target: "rivet::destination::s3", "S3: using AWS profile '{}'", profile);
+                S3Signer::Given(named_profile_identity(&profile)?)
+            }
+            DestinationCredential::S3Env {
+                access_key_env,
+                secret_key_env,
+                session_token_env,
+            } => {
+                let read = |name: &Option<String>, label: &str| {
+                    name.as_deref()
+                        .map(|n| read_credential_env(n, label))
+                        .transpose()
+                };
+                let key = read(&access_key_env, "access key")?;
+                let secret = read(&secret_key_env, "secret key")?;
+                let token = read(&session_token_env, "session token")?;
+                let expose =
+                    |k: &Option<crate::secret::Secret>| k.as_ref().map(|k| k.expose().to_string());
+                S3Signer::Given(static_identity(
+                    &expose(&key).unwrap_or_default(),
+                    &expose(&secret).unwrap_or_default(),
+                    expose(&token).as_deref(),
+                ))
+            }
+            DestinationCredential::Anonymous => S3Signer::Nobody,
+            DestinationCredential::Ambient
+            | DestinationCredential::GcsKeyFile(_)
+            | DestinationCredential::AzureKey { .. }
+            | DestinationCredential::AzureSas { .. } => S3Signer::Ambient,
+        },
+    )
+}
+
 impl CloudBackend for S3Backend {
     const LIST_MD5_IS_TRUSTWORTHY: bool = false;
     const SCHEME: &'static str = "s3";
@@ -135,39 +183,10 @@ impl CloudBackend for S3Backend {
             builder = builder.endpoint(endpoint);
         }
 
-        match DestinationCredential::choose(config, "destination")? {
-            DestinationCredential::S3Profile(profile) => {
-                log::info!(target: "rivet::destination::s3", "S3: using AWS profile '{}'", profile);
-                builder = builder.credential_provider(named_profile_identity(&profile)?);
-            }
-            DestinationCredential::S3Env {
-                access_key_env,
-                secret_key_env,
-                session_token_env,
-            } => {
-                let read = |name: &Option<String>, label: &str| {
-                    name.as_deref()
-                        .map(|n| read_credential_env(n, label))
-                        .transpose()
-                };
-                let key = read(&access_key_env, "access key")?;
-                let secret = read(&secret_key_env, "secret key")?;
-                let token = read(&session_token_env, "session token")?;
-                let expose =
-                    |k: &Option<crate::secret::Secret>| k.as_ref().map(|k| k.expose().to_string());
-                builder = builder.credential_provider(static_identity(
-                    &expose(&key).unwrap_or_default(),
-                    &expose(&secret).unwrap_or_default(),
-                    expose(&token).as_deref(),
-                ));
-            }
-            DestinationCredential::Anonymous => {
-                builder = builder.skip_signature();
-            }
-            DestinationCredential::Ambient
-            | DestinationCredential::GcsKeyFile(_)
-            | DestinationCredential::AzureKey { .. }
-            | DestinationCredential::AzureSas { .. } => {}
+        match signer_of(config)? {
+            S3Signer::Given(provider) => builder = builder.credential_provider(provider),
+            S3Signer::Nobody => builder = builder.skip_signature(),
+            S3Signer::Ambient => {}
         }
 
         through_rivet_http(
@@ -176,6 +195,61 @@ impl CloudBackend for S3Backend {
             None,
         )
     }
+
+    fn uploads(config: &DestinationConfig) -> Result<Option<Uploads>> {
+        uploads_of(config).map(Some)
+    }
+}
+
+/// The name of the object a request is made up for, to read the bucket's address off it.
+const ANY_OBJECT: &str = "rivet";
+
+/// The bucket's URL and the region its requests are signed for, as the operator of `config` resolves them; no region where it does not sign.
+fn bucket_address(config: &DestinationConfig) -> Result<(String, Option<String>)> {
+    let op = S3Backend::build_operator(config)?;
+    let request = cloud::io_runtime()?
+        .block_on(op.presign_stat(ANY_OBJECT, std::time::Duration::from_secs(60)))
+        .or_code(&crate::error::codes::DEST_REQUEST_FAILED)?;
+    address_of(request.uri()).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::DEST_REQUEST_FAILED,
+            "the bucket's address could not be read off a signed request",
+        )
+    })
+}
+
+/// The bucket's URL in the request `uri` for [`ANY_OBJECT`], and the region in its credential scope (`<key>/<day>/<region>/s3/aws4_request`).
+fn address_of(uri: &http::Uri) -> Option<(String, Option<String>)> {
+    let bucket = uri.path().strip_suffix(ANY_OBJECT)?.trim_end_matches('/');
+    let region = uri.query().and_then(|query| {
+        let scope = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("X-Amz-Credential="))?;
+        let scope = opendal::raw::percent_decode_path(scope);
+        scope.rsplit('/').nth(2).map(str::to_string)
+    });
+    Some((
+        format!("{}://{}{bucket}", uri.scheme_str()?, uri.authority()?),
+        region,
+    ))
+}
+
+/// The bucket of `config` over the S3 API, signed by the identity its operator signs with.
+fn uploads_of(config: &DestinationConfig) -> Result<Uploads> {
+    let (bucket, region) = bucket_address(config)?;
+    let identity = match (signer_of(config)?, region) {
+        (S3Signer::Given(provider), Some(region)) => Some(Identity::aws(provider, &region)?),
+        (S3Signer::Ambient, Some(region)) => Some(Identity::aws(
+            Arc::new(DefaultCredentialProvider::new()),
+            &region,
+        )?),
+        (S3Signer::Nobody, _) | (_, None) => None,
+    };
+    Ok(Uploads::new(
+        bucket,
+        transporter(config, identity)?,
+        "s3:ListBucketMultipartUploads and s3:AbortMultipartUpload",
+    ))
 }
 
 #[cfg(test)]
@@ -294,5 +368,32 @@ session_token_env: AWS_SESSION_TOKEN
         let zeroizing = s3::read_credential_env(name, "session token").unwrap();
         assert_eq!(zeroizing.expose(), "fake-token-value");
         crate::host_env::remove(name);
+    }
+
+    /// The bucket's address in both of its spellings, with the region it is signed for, and none where nobody signs.
+    #[test]
+    fn the_bucket_is_read_off_a_request_for_any_object() {
+        let signed =
+            "X-Amz-Credential=AK%2F20270101%2Feu-west-1%2Fs3%2Faws4_request&X-Amz-Expires=60";
+        for (url, bucket, region) in [
+            (
+                format!("https://s3.eu-west-1.amazonaws.com/exports/rivet?{signed}"),
+                "https://s3.eu-west-1.amazonaws.com/exports",
+                Some("eu-west-1"),
+            ),
+            (
+                format!("https://exports.s3.amazonaws.com/rivet?{signed}"),
+                "https://exports.s3.amazonaws.com",
+                Some("eu-west-1"),
+            ),
+            (
+                "http://127.0.0.1:9000/exports/rivet".into(),
+                "http://127.0.0.1:9000/exports",
+                None,
+            ),
+        ] {
+            let read = s3::address_of(&url.parse().unwrap());
+            assert_eq!(read, Some((bucket.into(), region.map(str::to_string))));
+        }
     }
 }

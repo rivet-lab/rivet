@@ -56,7 +56,14 @@ impl OnLeaseLoss {
 pub struct RecordedRun {
     pub run_id: String,
     pub on_lease_loss: OnLeaseLoss,
+    /// The URI of the destination prefix it wrote under.
+    pub prefix: String,
+    /// The mode the run read in, when it recorded a part or its end.
+    pub mode: Option<String>,
 }
+
+/// The mode a `run_status` row's run recorded in its metrics.
+const MODE_OF_THE_RUN: &str = "(SELECT MAX(m.mode) FROM export_metrics m WHERE m.run_id = run_status.run_id AND m.mode <> '')";
 
 /// The `run_status` rows of `?1` (export) reading `?2` (source), or recorded before sources were: the one place a run history is scoped.
 fn own_runs() -> &'static str {
@@ -188,6 +195,42 @@ impl<'a> RunsAt<'a> {
                     && is_of_scope(self.scope, source.as_deref())
             })
             .map(|(run, ..)| run))
+    }
+}
+
+/// The run an attempt goes on with in place of one of its own.
+pub struct ContinuedRun<'a> {
+    store: &'a StateStore,
+    run_id: &'a str,
+    opened_as: &'a str,
+}
+
+impl<'a> ContinuedRun<'a> {
+    /// The run `run_id`, continued by the attempt opened as `opened_as`.
+    pub fn new(store: &'a StateStore, run_id: &'a str, opened_as: &'a str) -> Self {
+        Self {
+            store,
+            run_id,
+            opened_as,
+        }
+    }
+
+    /// Close the run as [`Runs::finish_run`] does: the attempt's start moves to its row and the attempt's own row goes, so one delivery is one run.
+    pub fn finish(&self, status: &str, finished_at: &str) -> Result<()> {
+        let (runs, db) = (self.store.runs(), &self.store.db);
+        db.transaction(|| {
+            runs.finish_run(self.run_id, status, finished_at)?;
+            db.execute(
+                "UPDATE run_status SET started_at = (SELECT a.started_at FROM run_status a WHERE a.run_id = ?2) \
+                 WHERE run_id = ?1 AND EXISTS (SELECT 1 FROM run_status a WHERE a.run_id = ?2)",
+                &[self.run_id.into(), self.opened_as.into()],
+            )?;
+            db.execute(
+                "DELETE FROM run_status WHERE run_id = ?2 AND EXISTS (SELECT 1 FROM run_status r WHERE r.run_id = ?1)",
+                &[self.run_id.into(), self.opened_as.into()],
+            )?;
+            runs.finish_run(self.opened_as, status, finished_at)
+        })
     }
 }
 
@@ -525,13 +568,15 @@ impl Runs<'_> {
     pub fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
         self.store.db.query(
             &format!(
-                "SELECT run_id, stops_on_lost_lease FROM run_status WHERE {}",
+                "SELECT run_id, stops_on_lost_lease, {MODE_OF_THE_RUN}, COALESCE(prefix, '') FROM run_status WHERE {}",
                 dead_run_rows()
             ),
             &[export_name.into(), source.into()],
             |r| RecordedRun {
                 run_id: r.text(0),
                 on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+                prefix: r.text(3),
+                mode: r.opt_text(2),
             },
         )
     }
@@ -550,7 +595,7 @@ impl Runs<'_> {
         );
         let closed = self.store.db.query(
             &format!(
-                "SELECT run_id, stops_on_lost_lease, started_at FROM run_status \
+                "SELECT run_id, stops_on_lost_lease, started_at, {MODE_OF_THE_RUN} FROM run_status \
                  WHERE {} AND prefix = ?3 AND status IN ({ended})",
                 own_runs()
             ),
@@ -559,6 +604,8 @@ impl Runs<'_> {
                 let run = RecordedRun {
                     run_id: r.text(0),
                     on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
+                    prefix: prefix.to_string(),
+                    mode: r.opt_text(3),
                 };
                 (run, r.text(2))
             },
@@ -983,11 +1030,15 @@ mod tests {
             [
                 RecordedRun {
                     run_id: "new".into(),
-                    on_lease_loss: OnLeaseLoss::Stops
+                    on_lease_loss: OnLeaseLoss::Stops,
+                    prefix: "file:///out".into(),
+                    mode: None,
                 },
                 RecordedRun {
                     run_id: "old".into(),
-                    on_lease_loss: OnLeaseLoss::NotRecorded
+                    on_lease_loss: OnLeaseLoss::NotRecorded,
+                    prefix: "file:///out".into(),
+                    mode: None,
                 },
             ]
         );
