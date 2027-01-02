@@ -76,8 +76,8 @@ pub struct MysqlSource {
     proxy_kind: MysqlProxyKind,
     session: std::sync::Arc<SessionPlan>,
     described: crate::source::catalog::LastDescribed<Vec<mysql::Column>>,
-    /// What the log held about tables when it was last read, until the tables are looked at again.
-    logged: Option<same_table::LogSince>,
+    /// What the log held about tables as far as it was read.
+    logged: Option<same_table::LogRead>,
 }
 
 /// Pool options that prevent eager pre-connection.
@@ -1321,7 +1321,6 @@ impl Catalog for MysqlSource {
         relations: &[Vec<crate::sql::NamePart>],
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         let own = self.own_database()?;
-        self.logged = None;
         self.ask(|conn| same_table::found(conn.as_mut(), &own, relations))
     }
 

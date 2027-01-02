@@ -976,30 +976,37 @@ fn a_login_that_cannot_tell_a_new_table_is_warned(e: SqlEngine) {
     }
 }
 
-/// A MySQL table made in one second with another of its columns: runs go on while it stays, and the run after the two swap names is refused, though the catalog shows one time for both.
-fn a_table_swapped_with_its_twin_is_refused(e: SqlEngine) {
+/// Two MySQL tables with the same columns, made in one second and read by two exports of one run: while neither is altered a run opens one connection, as with no progress to bind, and after both were altered it opens one more, over which the log is read for both.
+fn altered_tables_of_one_run_share_one_read_of_the_log(e: SqlEngine) {
     let (table, _guard) = e.range_table("mode_transition");
-    let twin = e.twin_made_at_once(&table);
-    let _twin = MysqlTable::adopt(twin.clone());
+    let other = e.twin_made_at_once(&table);
+    let _other = MysqlTable::adopt(other.clone());
     e.insert(&table, 1..=10, 180, Some(10));
+    e.insert(&other, 1..=3, 180, Some(10));
     let dest = Stages::fresh();
     let read = e.rig(&table).source_url(&e.url_that_reads_the_log());
     let rig = staged_for(e, read, &INCREMENTAL_ID, dest.path());
-    rig.run_ok();
-    dest.added();
-    e.insert(&table, 11..=12, 170, Some(10));
-    let out = rig.run();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success() && !said.contains("does not tell"),
-        "{said}"
+    let rig = (INCREMENTAL_ID.1.iter()).fold(
+        rig.also_batch_export("other", &other, INCREMENTAL_ID.0),
+        |rig, line| rig.also_export_line(line),
     );
-    assert_eq!(delivered_ids(e, dest.added().path()), [11, 12]);
-    e.insert(&twin, 5..=13, 170, Some(10));
-    e.exec(&format!(
-        "RENAME TABLE {table} TO {table}_x, {twin} TO {table}, {table}_x TO {twin}"
-    ));
-    crate::common::assert_refused(&rig.run(), STREAM_REFUSED);
+    let (rig, forward) = rig.behind_a_forward();
+    rig.run_ok();
+    for (altered, opens) in [(false, 1), (true, 2)] {
+        for table in [&table, &other] {
+            if altered {
+                e.exec(&format!("ALTER TABLE {table} ENGINE = InnoDB"));
+            }
+        }
+        let before = forward.accepted();
+        let out = rig.run();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && !said.contains("does not tell"),
+            "{said}"
+        );
+        assert_eq!(forward.accepted() - before, opens, "altered: {altered}");
+    }
 }
 
 /// A MySQL table swapped for one named like a schema-change tool's copy: the tool's own statement is read on from the cursor without a warning, and the same swap by hand is refused.
@@ -1039,7 +1046,7 @@ fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     e.alive();
     if !e.numbers_a_new_table() {
         a_login_that_cannot_tell_a_new_table_is_warned(e);
-        a_table_swapped_with_its_twin_is_refused(e);
+        altered_tables_of_one_run_share_one_read_of_the_log(e);
         a_copy_is_told_by_the_trace_of_its_tool(e);
     }
     let (table, _guard) = e.range_table("mode_transition");

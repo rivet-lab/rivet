@@ -10,7 +10,8 @@ use crate::mysql::cdc::session::{
     MysqlRoutingVerdict, classify_mysql_routing, connect_conn, server_error_code,
     table_probe_refusal, unanswered,
 };
-use crate::source::cdc::identity::CapturedTable;
+use crate::mysql::same_table::literal;
+use crate::source::cdc::identity::{CapturedTable, CatalogMatch};
 use crate::sql::NamePart;
 
 /// A BARE configured name has matched an event from a schema that is NOT the connection's own database.
@@ -83,17 +84,53 @@ pub(crate) fn catalog_matches_of(
     .map_err(unanswered)
 }
 
+/// How many names one question to the catalog takes.
+const NAMES_ASKED: usize = 24;
+
+/// What [`catalog_matches_of`] finds for each of `names`, in one question.
+fn catalog_matches_of_each(
+    conn: &mut mysql::Conn,
+    names: &[&String],
+) -> Result<Vec<Vec<CatalogMatch>>> {
+    let one = |(nth, name): (usize, &&String)| {
+        format!(
+            "SELECT {nth}, TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
+              WHERE TABLE_NAME = {} AND TABLE_SCHEMA NOT IN \
+                    ('mysql','information_schema','performance_schema','sys')",
+            literal(name)
+        )
+    };
+    let each: Vec<String> = names.iter().enumerate().map(one).collect();
+    let told: Vec<(usize, String, String, String)> =
+        conn.query(each.join(" UNION ALL ")).map_err(unanswered)?;
+    let mut found: Vec<Vec<CatalogMatch>> = names.iter().map(|_| Vec::new()).collect();
+    for (nth, schema, table, kind) in told {
+        if let Some(matches) = found.get_mut(nth) {
+            matches.push(CatalogMatch {
+                schema,
+                table,
+                capturable: kind == "BASE TABLE",
+                kind,
+            });
+        }
+    }
+    Ok(found)
+}
+
 /// The database each BARE configured name means on this connection, by [`bare_name_database`].
 pub(crate) fn bare_name_databases(
     conn: &mut mysql::Conn,
     own_db: &str,
     configured: &[String],
 ) -> Result<HashMap<String, String>> {
+    let bare: Vec<&String> = configured.iter().filter(|c| !c.contains('.')).collect();
     let mut databases = HashMap::new();
-    for c in configured.iter().filter(|c| !c.contains('.')) {
-        let matches = catalog_matches_of(conn, c)?;
-        if let Some(db) = bare_name_database(own_db, &matches) {
-            databases.insert(c.clone(), db);
+    for asked in bare.chunks(NAMES_ASKED) {
+        let found = catalog_matches_of_each(conn, asked)?;
+        for (name, matches) in asked.iter().zip(&found) {
+            if let Some(db) = bare_name_database(own_db, matches) {
+                databases.insert((*name).clone(), db);
+            }
         }
     }
     Ok(databases)

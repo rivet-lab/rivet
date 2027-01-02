@@ -8,7 +8,8 @@
   For an incremental or chunked export a table swapped in by hand under the name such a tool gives its copy
   (`_t_new`, `_t_gho`) is another table too. A CDC stream still takes it for the tool's swap, as in 0.35.0: it goes
   on with exit 0 and does not deliver the rows the new table already held.
-  The log is also read when another table with the same columns was made in the same second.
+  A table that was not altered costs no read of the log, and the tables altered since the last run share one. Two
+  tables with the same columns made in the same second are not told apart if they swap names, as in 0.35.0.
   A joined table counts as the exported one does, and the cut-over of a tool that names its copy another way is
   such a swap. A login that may not read the log goes on as before and is warned. **What to do:** give the login
   `REPLICATION CLIENT` and `REPLICATION SLAVE` to have it told; after a stop, `rivet state accept` keeps the
