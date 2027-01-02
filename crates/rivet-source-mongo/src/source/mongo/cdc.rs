@@ -518,7 +518,7 @@ fn bound_unmet(
 }
 
 /// Whether a `hello` answer comes from a `mongos` router, which names itself `isdbgrid` in `msg`.
-fn is_mongos(hello: &mongodb::bson::Document) -> bool {
+pub(crate) fn is_mongos(hello: &mongodb::bson::Document) -> bool {
     hello.get_str("msg") == Ok("isdbgrid")
 }
 
@@ -638,7 +638,7 @@ fn past_time_bound(
 }
 
 /// Run the server-identity command, tolerating servers that predate `hello`.
-async fn server_identity(
+pub(crate) async fn server_identity(
     client: &mongodb::Client,
     db: &str,
 ) -> std::result::Result<mongodb::bson::Document, mongodb::error::Error> {

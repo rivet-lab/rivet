@@ -23,6 +23,14 @@ pub(super) struct Shelf {
     pub status_refused: Option<Document>,
     pub listed: usize,
     pub view: bool,
+    /// The stages of the view; it stands on the collection `base`.
+    pub stages: Vec<Document>,
+    /// The answers to the next counts; the documents are counted once they run out.
+    pub counts: std::collections::VecDeque<i64>,
+    /// Whether it says it is a `mongos`.
+    pub mongos: bool,
+    /// The wire version it speaks.
+    pub wire: i32,
     pub finds: usize,
     pub on_find: Option<OnFind>,
     pub cut_find: bool,
@@ -100,13 +108,16 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
             let mut hello = doc! {
                 "ismaster": true, "isWritablePrimary": true, "helloOk": true,
                 "maxBsonObjectSize": 16_777_216, "maxMessageSizeBytes": 48_000_000,
-                "maxWriteBatchSize": 100_000, "minWireVersion": 0, "maxWireVersion": 17, "ok": 1.0,
+                "maxWriteBatchSize": 100_000, "minWireVersion": 0, "maxWireVersion": shelf.wire, "ok": 1.0,
             };
             hello.extend(
                 shelf
                     .operation_time
                     .map(|at| ("operationTime".to_string(), at.into())),
             );
+            if shelf.mongos {
+                hello.insert("msg", "isdbgrid");
+            }
             hello
         }
         "getmore" => {
@@ -140,9 +151,9 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                 .uuid
                 .iter()
                 .map(|bytes| {
-                    if shelf.view {
+                    if shelf.view && name != "base" {
                         return Bson::Document(
-                            doc! { "name": name.clone(), "type": "view", "options": { "viewOn": "base", "pipeline": [] }, "info": { "readOnly": true } },
+                            doc! { "name": name.clone(), "type": "view", "options": { "viewOn": "base", "pipeline": shelf.stages.clone() }, "info": { "readOnly": true } },
                         );
                     }
                     let uuid = Binary {
@@ -200,7 +211,8 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                 }
                 doc! { "cursor": cursor, "ok": 1.0 }
             } else {
-                let n = i64::try_from(shelf.docs.len()).unwrap_or(i64::MAX);
+                let all = i64::try_from(shelf.docs.len()).unwrap_or(i64::MAX);
+                let n = shelf.counts.pop_front().unwrap_or(all);
                 doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": [{ "_id": 1, "n": n }] }, "ok": 1.0 }
             }
         }
@@ -247,6 +259,7 @@ impl FakeMongo {
         let shelf = Arc::new(Mutex::new(Shelf {
             uuid: Some(uuid.to_vec()),
             docs,
+            wire: 17,
             ..Shelf::default()
         }));
         let accepting = shelf.clone();

@@ -654,6 +654,11 @@ pub const SHARDS: [&str; 2] = ["sharda", "shardb"];
 impl MongoTest {
     /// Shard `name` on `_id` (ranged), cut at `splits`, and spread the chunks over both shards by turns.
     pub fn shard_collection(&self, name: &str, splits: &[i64]) {
+        self.shard_collection_by(name, "_id", splits);
+    }
+
+    /// [`Self::shard_collection`] by the field `key`.
+    pub fn shard_collection_by(&self, name: &str, key: &str, splits: &[i64]) {
         let ns = format!("{}.{name}", self.db);
         self.rt.block_on(async {
             let admin = self.client.database("admin");
@@ -663,31 +668,36 @@ impl MongoTest {
                 .await
                 .expect("mongo: enableSharding");
             admin
-                .run_command(doc! { "shardCollection": &ns, "key": { "_id": 1 } })
+                .run_command(doc! { "shardCollection": &ns, "key": { key: 1 } })
                 .await
                 .expect("mongo: shardCollection");
             for at in splits {
                 admin
-                    .run_command(doc! { "split": &ns, "middle": { "_id": *at } })
+                    .run_command(doc! { "split": &ns, "middle": { key: *at } })
                     .await
                     .expect("mongo: split");
             }
         });
         for (i, at) in std::iter::once(&i64::MIN).chain(splits).enumerate() {
             let probe = if *at == i64::MIN { splits[0] - 1 } else { *at };
-            self.move_chunk(name, probe, SHARDS[i % 2]);
+            self.move_chunk_by(name, (key, probe), SHARDS[i % 2]);
         }
     }
 
     /// Move the chunk holding `_id` to shard `to` without waiting for the orphan delete; whether the server accepted it.
     pub fn move_chunk(&self, name: &str, id: i64, to: &str) -> bool {
+        self.move_chunk_by(name, ("_id", id), to)
+    }
+
+    /// [`Self::move_chunk`] of a collection sharded by the field `key`.
+    fn move_chunk_by(&self, name: &str, (key, at): (&str, i64), to: &str) -> bool {
         let ns = format!("{}.{name}", self.db);
         self.rt.block_on(async {
             self.client
                 .database("admin")
                 .run_command(doc! {
                     "moveChunk": &ns,
-                    "find": { "_id": id },
+                    "find": { key: at },
                     "to": to,
                     "_waitForDelete": false,
                     "maxTimeMS": 20000,

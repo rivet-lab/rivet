@@ -17,7 +17,7 @@
 //!   downstream `PARSE_JSON` (BigQuery / Snowflake) reconstructs it losslessly.
 //! - **reconcile / resume / heterogeneous-`_id` guard** — the operational surface.
 
-use crate::common::need::{DuckDb, Mongo, MongoAuth, MongoRs, needs};
+use crate::common::need::{DuckDb, Mongo, MongoAuth, MongoRs, MongoShard, needs};
 use crate::common::*;
 use crate::live_cdc_column_grants_mongo::{ViewAccount, seed_people};
 
@@ -424,6 +424,93 @@ fn mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works() {
         2000,
         "full scan must read every _id across both types"
     );
+}
+
+/// Pages over a view or a time series collection that repeats an `_id` deliver every document, as the read without pages does; ids equal only to the server stop the pages.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_pages_over_a_repeated_id_deliver_every_document() {
+    let (_mongo, _duckdb) = needs::<(Mongo, DuckDb)>();
+    use mongodb::bson::{Document, doc};
+    let db = unique_name("mrepeat");
+    let _guard = MongoDbGuard {
+        port: PORT,
+        db: db.clone(),
+    };
+    let m = MongoTest::connect(PORT, &db);
+    m.seed_int_id("t", 7);
+    let view = |name: &str, on: &str, stages: Vec<Document>| {
+        let view = doc! { "create": name, "viewOn": on, "pipeline": stages };
+        m.run_command_on(&db, view).expect("create a view");
+    };
+    let tripled = doc! { "$set": { "xs": [1, 2, 3], "at": { "$toDate": { "$toLong": "$_id" } } } };
+    view("unwound", "t", vec![tripled, doc! { "$unwind": "$xs" }]);
+    view("one_each", "unwound", vec![doc! { "$match": { "xs": 2 } }]);
+    view(
+        "filtered",
+        "t",
+        vec![doc! { "$match": { "_id": { "$lt": 9 } } }],
+    );
+    view("doubled", "filtered", vec![doc! { "$unionWith": "t" }]);
+    let timed = doc! { "db": &db, "coll": "timed", "timeseries": { "timeField": "at" } };
+    let copy = doc! { "aggregate": "unwound", "pipeline": [{ "$out": timed }], "cursor": {} };
+    m.run_command_on(&db, copy)
+        .expect("fill a time series collection");
+
+    let as_double = doc! { "$set": { "_id": { "$toDouble": "$_id" } } };
+    let twins = doc! { "$unionWith": { "coll": "t", "pipeline": [as_double] } };
+    view("equal", "t", vec![twins]);
+    let letters = doc! { "$arrayElemAt": [["d", "a", "A", "b", "B", "c", "C", "e"], "$_id"] };
+    let letters = vec![doc! { "$project": { "_id": letters } }];
+    let english = doc! { "locale": "en", "strength": 2 };
+    let cased =
+        doc! { "create": "cased", "viewOn": "t", "pipeline": letters, "collation": english };
+    m.run_command_on(&db, cased).expect("create a view");
+
+    for name in ["unwound", "doubled", "timed", "one_each", "filtered"] {
+        for pages in ["page_size: 4", "page_size: 1"] {
+            batch(&db, name).mongo(pages).run_ok();
+        }
+        batch(&db, name).run_ok();
+    }
+    batch(&db, "equal").mongo("page_size: 4").run_ok();
+    for name in ["equal", "cased"] {
+        let said = batch(&db, name).mongo("page_size: 3").run_expect_fail();
+        assert!(said.contains("RIVET_SOURCE_KEYSET_KEY_UNORDERED"), "{said}");
+        batch(&db, name).run_ok();
+    }
+}
+
+/// A collection sharded by another field than `_id` holds one `_id` on two shards, and its pages deliver both documents.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_pages_over_an_id_held_by_two_shards_deliver_both_documents() {
+    let (_mongos, _duckdb) = needs::<(MongoShard, DuckDb)>();
+    use mongodb::bson::doc;
+    let port = mongo_shard_port();
+    let db = unique_name("mtwoshards");
+    let _guard = MongoDbGuard {
+        port,
+        db: db.clone(),
+    };
+    let m = MongoTest::connect(port, &db);
+    m.shard_collection_by("t", "r", &[10]);
+    m.seed_int_id("once", 7);
+    let unique = doc! { "key": { "r": 1, "_id": 1 }, "name": "both", "unique": true };
+    let index = doc! { "createIndexes": "t", "indexes": [unique] };
+    m.run_command_on(&db, index).expect("index both fields");
+    let on_both = doc! { "$set": { "r": [0, 20] } };
+    let into = doc! { "$merge": { "into": "t", "on": ["_id", "r"] } };
+    let stages = vec![on_both, doc! { "$unwind": "$r" }, into];
+    let copy = doc! { "aggregate": "once", "pipeline": stages, "cursor": {} };
+    m.run_command_on(&db, copy).expect("fill both shards");
+    let paged = |page: &str| {
+        let rig = Rig::mongo_batch("t").source_url(&MongoTest::url(port, &db));
+        rig.mongo(page)
+    };
+    paged("page_size: 3").run_ok();
+    paged("page_size: 5").run_ok();
+    paged("page_size: 2").export_line("parallel: 2").run_ok();
 }
 
 /// `check` and `run` warn that a resumed export skips a document written late, and a whole re-read does not.

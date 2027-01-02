@@ -10902,6 +10902,44 @@ seeds:
           - "lib:a_backslash_or_tab_does_not_make_a_remote_endpoint_loopback"
           - "lib:a_remote_plaintext_url_in_a_spelling_the_client_normalises_is_refused"
 
+  - name: mongo-repeated-ids-paged
+    class: pages by `_id` run over a MongoDB view, time series collection or collection sharded by another field that gives one `_id` more than once, so a page that ends inside such a group skips the rest of it
+    history: "0.35.0: a view with `$unwind` under `page_size: 4` delivered 15 of 21 documents, a time series collection 15 of 21, exit 0"
+    scope: source
+    switch: mongo-repeated-ids-paged
+    engines:
+      postgres:
+        na: "a SQL page key is an enforced unique key; only a MongoDB view or time series collection repeats its `_id`"
+      mysql:
+        na: "a SQL page key is an enforced unique key; only a MongoDB view or time series collection repeats its `_id`"
+      mssql:
+        na: "a SQL page key is an enforced unique key; only a MongoDB view or time series collection repeats its `_id`"
+      oracle:
+        na: "a SQL page key is an enforced unique key; only a MongoDB view or time series collection repeats its `_id`"
+      mongo:
+        cells:
+          - mongo_pages_over_a_repeated_id_deliver_every_document
+          - mongo_pages_over_an_id_held_by_two_shards_deliver_both_documents
+
+  - name: mongo-unfound-id-paged
+    class: pages run over a MongoDB view by an `_id` the server does not find, so every page after the first lacks it
+    history: "MongoDB 4.4.30 and 5.0.33, 0.35.0: a view that builds a document as `_id` with `$set` delivered 4 of 21 documents under `page_size: 4`, exit 0; a view that unites it with a collection by `$unionWith` delivered 7 of 14"
+    scope: source
+    switch: mongo-unfound-id-paged
+    engines:
+      postgres:
+        na: "a SQL page key is an enforced unique key; only a MongoDB view builds its `_id`"
+      mysql:
+        na: "a SQL page key is an enforced unique key; only a MongoDB view builds its `_id`"
+      mssql:
+        na: "a SQL page key is an enforced unique key; only a MongoDB view builds its `_id`"
+      oracle:
+        na: "a SQL page key is an enforced unique key; only a MongoDB view builds its `_id`"
+      mongo:
+        cells:
+          - "lib:a_view_whose_ids_the_server_does_not_find_is_not_paged"
+          - "lib:a_view_with_a_source_the_server_does_not_find_by_id_is_not_paged"
+
   - name: mongo-id-types-mixed-under-a-keyed-view
     class: a MongoDB CDC export whose keyed `load:` block merges on the flat `_id` column is accepted over `_id` values of more than one BSON type, so the current-state view merges distinct documents and a delete of one removes the other
     history: "H5-F7 (2026-11-10): RED on main c13bc29c on Mongo 4.4, 5.0 and 8.0 into ClickHouse (8 source documents, 4 view rows; a delete of string `1` tombstoned key `1` and removed the live int 1; exit 0 with only a WARN)"

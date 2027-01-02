@@ -2145,7 +2145,7 @@ scenarios:
     cell: { test: a_damaged_manifest_is_refused_and_walked_out }
 
   - id: refusal_source_keyset_key_unordered
-    what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket) under `page_size` or `parallel`"
+    what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket), or ids of a view that differ and that the server holds equal, under `page_size` or `parallel`"
     code: [RIVET_SOURCE_KEYSET_KEY_UNORDERED]
     varies: none
     cell: { test: a_key_of_two_types_is_refused_and_walked_out }

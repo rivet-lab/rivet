@@ -23,6 +23,7 @@ rivet-source = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
+xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]
 rivet-config = { workspace = true, features = ["testkit"] }

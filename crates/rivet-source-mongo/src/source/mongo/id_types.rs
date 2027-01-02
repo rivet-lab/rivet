@@ -108,6 +108,48 @@ fn typed_select(collection: &str) -> crate::sql::Statement {
     crate::sql::Statement::spelled_by_owner(format!("{TYPED_SELECT}{collection}"))
 }
 
+/// Whether the server may hold two `_id` values that differ here equal: numbers of two types, a missing one and null, texts where they are `collated`, and documents and arrays of such.
+pub(super) fn may_be_one(a: &Bson, b: &Bson, collated: bool) -> bool {
+    let none = |id: &Bson| matches!(id, Bson::Null | Bson::Undefined);
+    match (a, b) {
+        (Bson::String(_) | Bson::Symbol(_), Bson::String(_) | Bson::Symbol(_)) => {
+            collated || text(a) == text(b)
+        }
+        (Bson::Int32(_), Bson::Int32(_)) | (Bson::Int64(_), Bson::Int64(_)) => a == b,
+        (Bson::Document(a), Bson::Document(b)) => {
+            let one =
+                |((m, x), (n, y)): ((&String, &Bson), _)| m == n && may_be_one(x, y, collated);
+            a.len() == b.len() && a.iter().zip(b).all(one)
+        }
+        (Bson::Array(a), Bson::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| may_be_one(x, y, collated))
+        }
+        _ => a == b || (none(a) && none(b)) || one_number(number(a), number(b)),
+    }
+}
+
+/// Whether two numbers are equal to the server, which holds NaN equal to itself.
+fn one_number(a: Option<f64>, b: Option<f64>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| {
+        a.partial_cmp(&b)
+            .map_or(a.is_nan() && b.is_nan(), std::cmp::Ordering::is_eq)
+    })
+}
+
+/// The text of a string or a symbol.
+fn text(id: &Bson) -> Option<&str> {
+    id.as_str().or_else(|| id.as_symbol())
+}
+
+/// The nearest double of a number: two numbers the server holds equal have the same one.
+fn number(id: &Bson) -> Option<f64> {
+    let whole = id.as_i32().map(i64::from).or_else(|| id.as_i64());
+    if let Bson::Decimal128(n) = id {
+        return n.to_string().parse().ok();
+    }
+    whole.map(crate::scalar::to_f64).or_else(|| id.as_f64())
+}
+
 /// The value of [`ID_TYPE`] for `id`: the `$type` alias of its BSON type, numbers under one.
 pub(super) fn type_alias(id: Option<&Bson>) -> &'static str {
     match id.map_or(UNPLACED, place_of) {

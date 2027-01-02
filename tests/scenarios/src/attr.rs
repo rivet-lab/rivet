@@ -1747,7 +1747,7 @@ define_scenarios! {
     RefusalSourceKeysetKeyUnordered => {
         matrix: FailLoud,
         id: "refusal_source_keyset_key_unordered",
-        what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket) under `page_size` or `parallel`",
+        what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket), or ids of a view that differ and that the server holds equal, under `page_size` or `parallel`",
         codes: &[codes::SOURCE_KEYSET_KEY_UNORDERED],
         body: Body::External(External {
             file: "crates/rivet-source-mongo/src/source/mongo/mod.rs",
@@ -3261,6 +3261,26 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_mongo.rs",
             test: "mongo_keyset_on_heterogeneous_id_errors_loudly_full_scan_still_works",
+        }),
+    };
+    ChunkingGuardKeysetNonUsableKeyBailMongoRepeatedId => {
+        matrix: Chunking,
+        id: "guard_keyset_non_usable_key_bail__mongo_repeated_id",
+        what: "MongoDB: paging over a view or a time series collection that gives one `_id` more than once delivers every document; ids that differ and that the server holds equal are refused, and the full scan reads them all.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_pages_over_a_repeated_id_deliver_every_document",
+        }),
+    };
+    ChunkingGuardKeysetNonUsableKeyBailMongoIdOnTwoShards => {
+        matrix: Chunking,
+        id: "guard_keyset_non_usable_key_bail__mongo_id_on_two_shards",
+        what: "MongoDB: paging over a collection sharded by another field than `_id`, which holds one `_id` on two shards, delivers both documents.",
+        codes: &[],
+        body: Body::External(External {
+            file: "tests/live/live_mongo.rs",
+            test: "mongo_pages_over_an_id_held_by_two_shards_deliver_both_documents",
         }),
     };
     ChunkingKeysetUnsignedKeyCompleteness => {
@@ -10425,7 +10445,7 @@ define_scenarios! {
     SabotageRefusalSourceKeysetKeyUnordered => {
         matrix: Sabotage,
         id: "refusal_source_keyset_key_unordered",
-        what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket) under `page_size` or `parallel`",
+        what: "RIVET_SOURCE_KEYSET_KEY_UNORDERED: a MongoDB `_id` span a `$gt` seek cannot page over (a NaN at either end, or more than one BSON type bracket), or ids of a view that differ and that the server holds equal, under `page_size` or `parallel`",
         codes: &[codes::SOURCE_KEYSET_KEY_UNORDERED],
         body: Body::External(External { file: "tests/live/live_source_refusals.rs", test: "a_key_of_two_types_is_refused_and_walked_out" }),
     };
