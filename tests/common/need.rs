@@ -343,6 +343,12 @@ pub fn stream_entry(engine: SourceType) -> (&'static str, &'static str) {
     named(stand().stream_source(engine))
 }
 
+/// The URL of the entry [`stream_entry`] names.
+pub fn stream_url(engine: SourceType) -> String {
+    let url = stand().stream_source(engine).map(Entry::url);
+    url.ok().flatten().expect("a stream source has a dsn")
+}
+
 /// The marker name and the service of `entry`.
 fn named(entry: Result<&Entry, StandError>) -> (&'static str, &'static str) {
     match entry {

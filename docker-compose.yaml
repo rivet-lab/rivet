@@ -676,7 +676,7 @@ services:
     restart: unless-stopped
     image: *img-postgres-cdc
     profiles: ["cdc"]
-    command: ["-c", "wal_level=logical", "-c", "max_replication_slots=32"]
+    command: ["-c", "wal_level=logical", "-c", "max_replication_slots=32", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "track_io_timing=on"]
     environment:
       POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
       POSTGRES_PASSWORD: ${RIVET_POSTGRES_PASSWORD:-rivet}

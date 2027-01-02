@@ -32,6 +32,18 @@ pub struct CatalogMark {
     pub signs: Option<crate::types::ColumnSigns>,
 }
 
+impl CatalogMark {
+    /// The mark of a column known by its `number` alone.
+    pub fn numbered(number: i64) -> Self {
+        Self {
+            number,
+            definition: String::new(),
+            rows: String::new(),
+            signs: None,
+        }
+    }
+}
+
 /// Compute the canonical schema fingerprint for a set of columns.
 pub fn schema_fingerprint(columns: &[SchemaColumn]) -> String {
     use xxhash_rust::xxh3::Xxh3;
@@ -140,6 +152,11 @@ impl PendingBaselines {
     /// Hold `columns` as the baseline of `key` until `commit`.
     pub fn set(&mut self, key: &str, columns: Vec<SchemaColumn>) {
         self.held.insert(key.to_string(), columns);
+    }
+
+    /// Hold no new baseline of `key`: the stored one stays.
+    pub fn forget(&mut self, key: &str) {
+        self.held.remove(key);
     }
 
     /// Store every held baseline, a failure logged and not raised, then forget them.
