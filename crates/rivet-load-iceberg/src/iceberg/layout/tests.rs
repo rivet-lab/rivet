@@ -1,9 +1,15 @@
 //! Partitioned tables in a local directory: loads, a change of partitioning, rows that move, and compaction.
 
+use std::sync::Arc;
+
+use arrow::array::{ArrayRef, Date32Array, RecordBatch, StringArray};
+use parquet::arrow::ArrowWriter;
+use parquet::arrow::arrow_reader::ArrowReaderMetadata;
 use rivet_load::facade::partition_layout::PartitionLayout;
 use serde_json::{Value, json};
 
-use crate::iceberg::layout::{laid_out, layout_of, origin};
+use crate::iceberg::avro::ColumnCount;
+use crate::iceberg::layout::{bounds_of, laid_out, layout_of, origin};
 use crate::iceberg::loader::IcebergLoader;
 use crate::iceberg::merge::parts_at;
 use crate::iceberg::rewrite::compact;
@@ -154,4 +160,34 @@ fn a_dropped_partitioning_ends_at_compaction() {
     compact(d.place(), &d.held()).unwrap();
     assert_eq!(d.seen(), before);
     assert_eq!(partitions(&d), [(0, "{}".to_string())]);
+}
+
+/// A column of NULLs only and one with no bounds are counted too, so a reader can tell the file of NULLs from one with low values.
+#[test]
+fn every_column_is_counted() {
+    let none: ArrayRef = Arc::new(Date32Array::from(vec![None, None]));
+    let text: ArrayRef = Arc::new(StringArray::from(vec![Some("x"), None]));
+    let batch = RecordBatch::try_from_iter_with_nullable([("d", none, true), ("v", text, true)]);
+    let batch = batch.unwrap();
+    let d = Dir::new();
+    let at = d.dir.path().join("nulls.parquet");
+    let file = std::fs::File::create(&at).unwrap();
+    let mut writer = ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let file = std::fs::File::open(&at).unwrap();
+    let meta = ArrowReaderMetadata::load(&file, Default::default()).unwrap();
+    let of = bounds_of(&meta).unwrap();
+    let nulls: Vec<_> = of.iter().map(|b| (b.column.as_str(), b.nulls)).collect();
+    assert_eq!(nulls, [("d", 2), ("v", 1)]);
+    assert!(of.iter().all(|b| b.low > b.high));
+    let whole = [d.rows("a.parquet", &[1, 2], "x")];
+    d.load(Some(&whole), &[], 2);
+    let held = d.held();
+    let counts = |of: &Option<Vec<ColumnCount>>| -> Vec<i64> {
+        of.iter().flatten().map(|c| c.value).collect()
+    };
+    let file = &held.files[0].data_file;
+    assert_eq!(counts(&file.value_counts), [2, 2]);
+    assert_eq!(counts(&file.null_value_counts), [0, 0]);
 }

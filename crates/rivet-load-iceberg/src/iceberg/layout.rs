@@ -40,7 +40,7 @@ pub(crate) const MOST_OPEN: usize = 256;
 /// The size a cut file is closed at.
 const FULL_BYTES: usize = 512 << 20;
 
-/// The lowest and the highest value of a column of a file, as the integer it is stored as.
+/// How many values of a column of a file are NULL, and its lowest and highest one as the integer it is stored as; `low` is over `high` when those are not known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Bound {
     pub(crate) column: String,
@@ -57,24 +57,38 @@ fn bounded(ty: &DataType) -> bool {
         || matches!(ty, DataType::Timestamp(_, tz) if *ty == time(TimeUnit::Microsecond, tz.clone()) || *ty == time(TimeUnit::Nanosecond, tz.clone()))
 }
 
-/// The bounds of every integer, date and timestamp column of the file `meta` describes.
+/// The NULL values of every flat column of the file `meta` describes, with the bounds of the integer, date and timestamp ones.
 pub(crate) fn bounds_of(meta: &ArrowReaderMetadata) -> Result<Vec<Bound>> {
     let file = meta.metadata();
     let schema = file.file_metadata().schema_descr();
     let mut out = Vec::new();
     for field in meta.schema().fields() {
-        if !bounded(field.data_type()) {
+        if field.data_type().is_nested() {
             continue;
         }
         let Ok(stats) = StatisticsConverter::try_new(field.name(), meta.schema(), schema) else {
             continue;
         };
         let groups = || file.row_groups().iter();
-        let (Ok(low), Ok(high), Ok(nulls)) = (
+        let Ok(nulls) = stats.row_group_null_counts(groups()) else {
+            continue;
+        };
+        if nulls.null_count() > 0 {
+            continue;
+        }
+        let mut of = Bound {
+            column: field.name().clone(),
+            low: i64::MAX,
+            high: i64::MIN,
+            nulls: i64::try_from(nulls.values().iter().sum::<u64>())
+                .or_code(&codes::LOAD_COLUMN_TYPE_UNSUPPORTED)?,
+        };
+        let ends = (
             stats.row_group_mins(groups()),
             stats.row_group_maxes(groups()),
-            stats.row_group_null_counts(groups()),
-        ) else {
+        );
+        let (true, (Ok(low), Ok(high))) = (bounded(field.data_type()), ends) else {
+            out.push(of);
             continue;
         };
         let known = groups().enumerate().all(|(i, group)| {
@@ -83,14 +97,9 @@ pub(crate) fn bounds_of(meta: &ArrowReaderMetadata) -> Result<Vec<Bound>> {
             all_null || (low.is_valid(i) && high.is_valid(i))
         });
         if let (true, Some(low), Some(high)) = (known, min(&whole(&low)?), max(&whole(&high)?)) {
-            out.push(Bound {
-                column: field.name().clone(),
-                low,
-                high,
-                nulls: i64::try_from(nulls.iter().flatten().sum::<u64>())
-                    .or_code(&codes::LOAD_COLUMN_TYPE_UNSUPPORTED)?,
-            });
+            (of.low, of.high) = (low, high);
         }
+        out.push(of);
     }
     Ok(out)
 }

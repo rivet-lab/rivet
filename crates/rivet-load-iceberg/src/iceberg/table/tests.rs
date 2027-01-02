@@ -28,6 +28,7 @@ fn entry(content: i32, format: &str, over: bool) -> Entry {
             partition: Default::default(),
             record_count: 1,
             file_size_in_bytes: 1,
+            value_counts: None,
             null_value_counts: None,
             lower_bounds: None,
             upper_bounds: None,

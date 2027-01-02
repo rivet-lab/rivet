@@ -19,6 +19,8 @@ const MANIFEST: &str = r#"{"type":"record","name":"manifest_entry","fields":[
 {"name":"partition","field-id":102,"type":{"type":"record","name":"r102","fields":[PARTITION]}},
 {"name":"record_count","type":"long","field-id":103},
 {"name":"file_size_in_bytes","type":"long","field-id":104},
+{"name":"value_counts","type":["null",{"type":"array","logicalType":"map","items":{"type":"record","name":"k119_v120","fields":[
+{"name":"key","type":"int","field-id":119},{"name":"value","type":"long","field-id":120}]}}],"default":null,"field-id":109},
 {"name":"null_value_counts","type":["null",{"type":"array","logicalType":"map","items":{"type":"record","name":"k121_v122","fields":[
 {"name":"key","type":"int","field-id":121},{"name":"value","type":"long","field-id":122}]}}],"default":null,"field-id":110},
 {"name":"lower_bounds","type":["null",{"type":"array","logicalType":"map","items":{"type":"record","name":"k126_v127","fields":[
@@ -101,6 +103,8 @@ pub(crate) struct EntryFile {
     pub(crate) record_count: i64,
     pub(crate) file_size_in_bytes: i64,
     #[serde(default)]
+    pub(crate) value_counts: Option<Vec<ColumnCount>>,
+    #[serde(default)]
     pub(crate) null_value_counts: Option<Vec<ColumnCount>>,
     #[serde(default)]
     pub(crate) lower_bounds: Option<Vec<ColumnBound>>,
@@ -118,7 +122,7 @@ pub(crate) struct EntryFile {
     pub(crate) content_size_in_bytes: Option<i64>,
 }
 
-/// How many values of a column of a file are NULL.
+/// How many values a column of a file has, or how many of them are NULL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ColumnCount {
     pub(crate) key: i32,

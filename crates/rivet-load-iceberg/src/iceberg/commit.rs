@@ -174,14 +174,18 @@ fn refuse_foreign_shape(table: &TableMetadata) -> Result<()> {
     Ok(())
 }
 
-/// How many values of each bounded column of `f` are NULL, by column id.
-fn null_counts(f: &DataFile, schema: &Schema) -> Option<Vec<ColumnCount>> {
+/// The count `of` each column of `f`, by column id.
+fn counts(
+    f: &DataFile,
+    schema: &Schema,
+    of: fn(&DataFile, &Bound) -> i64,
+) -> Option<Vec<ColumnCount>> {
     let known = f.bounds.iter().filter_map(|b| {
         let mut columns = schema.fields.iter();
         let column = columns.find(|c| one_name(&c.name, &b.column))?;
         Some(ColumnCount {
             key: column.id,
-            value: b.nulls,
+            value: of(f, b),
         })
     });
     let known: Vec<_> = known.collect();
@@ -308,7 +312,8 @@ fn data_entry(f: &DataFile, snapshot_id: i64, (schema, spec): (&Schema, i32)) ->
             partition: f.partition.clone(),
             record_count: f.rows,
             file_size_in_bytes: f.bytes,
-            null_value_counts: null_counts(f, schema),
+            value_counts: counts(f, schema, |f, _| f.rows),
+            null_value_counts: counts(f, schema, |_, b| b.nulls),
             lower_bounds: column_bounds(f, schema, |b| b.low),
             upper_bounds: column_bounds(f, schema, |b| b.high),
             first_row_id: None,
