@@ -142,6 +142,7 @@ pub(crate) struct FakeLoader {
     append_fails: bool,
     /// Runs at each `object_kind` probe: what a test observes, or dies at, mid-load.
     on_probe: Option<ProbeHook>,
+    on_count: Option<ProbeHook>,
     /// Runs at each call that changes the warehouse: the extract that commits while the jobs run.
     on_write: Option<ProbeHook>,
     /// The dialect the fake speaks; BigQuery when unset.
@@ -326,6 +327,12 @@ impl FakeLoader {
         self
     }
 
+    /// The same warehouse, calling `hook` with each table whose rows are counted.
+    pub(crate) fn counting(mut self, hook: impl Fn(&str) + 'static) -> Self {
+        self.on_count = Some(Box::new(hook));
+        self
+    }
+
     /// Run `hook` at every `object_kind` probe.
     pub(crate) fn probing(mut self, hook: impl Fn(&str) + 'static) -> Self {
         self.on_probe = Some(Box::new(hook));
@@ -447,10 +454,16 @@ impl TargetLoader for FakeLoader {
         let held = self.columns.get(table).into_iter().flatten();
         Ok(held.map(|c| c.name.clone()).collect())
     }
+    fn look_at(&self, table: &str) -> Result<crate::load::looks::Look> {
+        crate::load::looks::Look::by_columns(self, table)
+    }
     fn same_column(&self, a: &str, b: &str) -> bool {
         a == b || (self.held.folds_names && a.eq_ignore_ascii_case(b))
     }
     fn row_count(&self, table: &str) -> Result<u64> {
+        if let Some(hook) = &self.on_count {
+            hook(table);
+        }
         Ok(self.held.counts.borrow().get(table).copied().unwrap_or(0))
     }
     fn rows_without(&self, _table: &str, column: &str) -> Result<u64> {
@@ -1268,6 +1281,9 @@ fn a_rename_that_loses_rows_is_reported() {
             self.0.held_types(names)
         }
 
+        fn look_at(&self, t: &str) -> Result<crate::load::looks::Look> {
+            self.0.look_at(t)
+        }
         fn column_names(&self, t: &str) -> Result<Vec<String>> {
             self.0.column_names(t)
         }

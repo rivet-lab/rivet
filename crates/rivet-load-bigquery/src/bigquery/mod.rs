@@ -341,6 +341,13 @@ impl TargetLoader for BigQueryLoader {
         Ok(held.into_iter().map(|c| c.name).collect())
     }
 
+    fn look_at(&self, table: &str) -> Result<crate::load::looks::Look> {
+        let (kind, meta) = self.api()?.kind_and_metadata(&self.dataset, table)?;
+        let held = meta.as_ref().map(parse_columns).unwrap_or_default();
+        let columns = held.into_iter().map(|c| c.name).collect();
+        Ok(crate::load::looks::Look { kind, columns })
+    }
+
     fn same_column(&self, a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
     }

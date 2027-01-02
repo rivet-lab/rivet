@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::error::Result;
+use crate::load::looks::Looks;
 use crate::load::missing_tables::{remedy, whole_table_again};
 use crate::load::orchestrate::{is_baseline_leg, uris_to_write};
 use crate::load::partition_budget::holds_a_null;
@@ -74,12 +75,14 @@ fn replaces_the_base(plan: &LoadPlan, runs: &[(String, RunManifest)]) -> bool {
 }
 
 /// The tables of `plan` that hold rows, a `replaced` base left out.
-fn tables_kept(plan: &LoadPlan, loader: &dyn TargetLoader, replaced: bool) -> Result<Vec<String>> {
+fn tables_kept(plan: &LoadPlan, looks: &Looks<'_>, replaced: bool) -> Result<Vec<String>> {
     let changes = format!("{}__changes", plan.table);
     let base = (!replaced).then(|| plan.table.clone());
     let mut kept = Vec::new();
     for name in base.into_iter().chain([changes]) {
-        if loader.object_kind(&name)? == ObjectKind::Table && loader.row_count(&name)? > 0 {
+        if looks.kind_of(&name)? == ObjectKind::Table
+            && before_write(looks.loader.row_count(&name))? > 0
+        {
             kept.push(name);
         }
     }
@@ -179,12 +182,13 @@ fn key_on_record(
 pub(crate) fn refuse_rows_without_the_key(
     plan: &LoadPlan,
     (state, store): (&StateStore, &GcsStore),
-    (loader, target): (&dyn TargetLoader, &TargetTable),
+    (looks, target): (&Looks<'_>, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
     if plan.mode == LoadMode::Full || seeded!("load-over-rows-without-the-key", true, false) {
         return Ok(());
     }
+    let loader = looks.loader;
     let same = |a: &str, b: &str| loader.same_column(a, b);
     let refuse = |holder: String, absent: &[String]| {
         let fqtn = loader.fqtn(&plan.table);
@@ -197,12 +201,12 @@ pub(crate) fn refuse_rows_without_the_key(
     let kept = match record {
         OnRecord::HasTheKey => Vec::new(),
         OnRecord::MayLackIt | OnRecord::Untold => {
-            before_write(tables_kept(plan, loader, replaces_the_base(plan, runs)))?
+            tables_kept(plan, looks, replaces_the_base(plan, runs))?
         }
     };
     let by_another = matches!(record, OnRecord::MayLackIt);
     for table in kept {
-        let held = before_write(loader.column_names(&table))?;
+        let held = looks.at(&table)?.columns;
         let now = |c: String| (c.clone(), renames.name_of_loaded(&c));
         let held: Vec<Held> = held.into_iter().map(now).collect();
         let (own, absent) = key_in(plan, &held, same);
@@ -217,6 +221,7 @@ pub(crate) fn refuse_rows_without_the_key(
         }
     }
     let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
+    let mut read_by_another = Vec::new();
     for one in runs.iter().filter(|(_, run)| run.row_count > 0) {
         let (manifest, run) = one;
         let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, &run.run_id))?;
@@ -245,13 +250,20 @@ pub(crate) fn refuse_rows_without_the_key(
                 return refuse(holder(), std::slice::from_ref(key));
             }
         }
+        read_by_another.push((spec, run.run_id.as_str(), own));
+    }
+    if plan.mode == LoadMode::Cdc {
+        return Ok(());
+    }
+    for (spec, run_id, own) in read_by_another {
+        before_write(specs.record_folded_by(&spec, run_id, &own))?;
     }
     Ok(())
 }
 
 /// Whether the warehouse holds rows of `plan`, those of a `replaced` base left out.
 fn holds_rows(plan: &LoadPlan, loader: &dyn TargetLoader, replaced: bool) -> Result<bool> {
-    Ok(!tables_kept(plan, loader, replaced)?.is_empty())
+    Ok(!tables_kept(plan, &Looks::through(loader), replaced)?.is_empty())
 }
 
 /// Whether the warehouse holds rows of `plan` that loading `runs` leaves in place under their old key.

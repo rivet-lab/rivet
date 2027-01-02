@@ -16,6 +16,7 @@ mod load_ledger_tests {
     use crate::error::Result;
     use crate::load;
     use crate::load::ledger::ownership_of;
+    use crate::load::looks::Looks;
     use crate::load::result::Work;
     use crate::load::staging::{bucket_writers, cleanup_target_leased};
     use crate::state::{LoadRecord, StateStore};
@@ -1650,6 +1651,61 @@ mod load_ledger_tests {
         assert_eq!(built, [true, true, false]);
     }
 
+    /// A load looks at its change log once before it writes: the kind and the columns are one question, and no later check asks again.
+    #[test]
+    fn a_load_looks_at_its_log_once() {
+        use load::ObjectKind::{Absent, Table, View};
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        let held = load::renamed::HeldColumn {
+            name: "id".into(),
+            lays_out: false,
+        };
+        let fake = crate::load_tests::fake_loader(0)
+            .with_kind("t", View)
+            .with_kind("t__changes", Table)
+            .with_columns("t__changes", vec![held])
+            .probing(move |name| seen.borrow_mut().push(name.to_string()));
+        let looks = Looks::through(&fake);
+        for (name, kind, columns) in [
+            ("t__changes", Table, 1),
+            ("t", View, 0),
+            ("gone", Absent, 0),
+            ("t", View, 0),
+            ("gone", Absent, 0),
+        ] {
+            let look = looks.at(name).unwrap();
+            assert_eq!((look.kind, look.columns.len()), (kind, columns), "{name}");
+        }
+        assert_eq!(*asked.borrow(), ["t", "gone"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mode = load::plan::LoadMode::Incremental;
+        let layout = load::plan::CdcLayout::LogAndView;
+        let plan = plan_of(&dir, "t", mode, layout);
+        delivered_before(&state, &plan, "db.t", "r-0", "incremental", 6);
+        asked.borrow_mut().clear();
+        let runs = [("k".to_string(), {
+            let mut m = live_only_decisions::success_manifest("r-1", "p.parquet");
+            m.mode = "incremental".into();
+            let read = serde_json::json!({"strategy": "incremental", "cursor_low": "6"});
+            m.source.extraction = Some(serde_json::from_value(read).unwrap());
+            m
+        })];
+        load::missing_tables::refuse_missing_table(&plan, &state, &Looks::through(&fake), &runs)
+            .unwrap();
+        assert_eq!(*asked.borrow(), ["t"]);
+
+        let base = load::plan::CdcLayout::BaseAndBuffer;
+        let plan = plan_of(&dir, "t__changes", mode, base);
+        delivered_before(&state, &plan, "db.t__changes", "r-0", "incremental", 6);
+        asked.borrow_mut().clear();
+        load::missing_tables::refuse_missing_table(&plan, &state, &Looks::through(&fake), &runs)
+            .unwrap();
+        assert_eq!(*asked.borrow(), ["t__changes__changes"]);
+    }
+
     /// The note comes only when there is something to load and every table the load serves is there and empty.
     #[test]
     fn only_an_emptied_table_gets_the_note() {
@@ -1668,7 +1724,8 @@ mod load_ledger_tests {
                 .with_kind("emptied__changes", changes)
                 .holding("emptied", rows)
                 .holding("emptied__changes", changed);
-            load::missing_tables::refuse_missing_table(&plan, &state, &fake, runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &Looks::through(&fake), runs)
+                .unwrap()
         };
         let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
         let note = noted(log, View, 9, Table, 0, &delta).expect("an emptied log");
@@ -1711,7 +1768,8 @@ mod load_ledger_tests {
             let read = serde_json::json!({"strategy": strategy, "cursor_low": "6"});
             m.source.extraction = Some(serde_json::from_value(read).unwrap());
             let (fake, runs) = (crate::load_tests::fake_loader(0), [("k".to_string(), m)]);
-            load::missing_tables::refuse_missing_table(&plan, &state, &fake, &runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &Looks::through(&fake), &runs)
+                .unwrap()
         };
         let note = noted("keyset", 2).expect("a keyset run with rows");
         assert!(
@@ -2869,11 +2927,46 @@ mod load_ledger_tests {
                 .with_kind("recorded__changes", load::ObjectKind::Table)
                 .with_columns("recorded__changes", ids.iter().map(held).collect())
                 .holding("recorded__changes", 3)
-                .probing(move |_| seen_by.set(seen_by.get() + 1));
+                .counting(move |_| seen_by.set(seen_by.get() + 1));
             let seen = cycle(&dir, &state, &plan, "L", fake);
             assert!(seen.refusal.is_none(), "{why}: {seen:?}");
             let of_others = *others.get_or_insert(probes.get());
             assert_eq!(probes.get() > of_others, asked, "{why}");
+        }
+    }
+
+    /// A run read by one key and loaded by another leaves the key its rows were folded by on record; other runs, and change streams, keep the key they were read by.
+    #[test]
+    fn the_key_a_load_folded_by_is_the_one_on_record() {
+        use load::plan::CdcLayout::LogAndView;
+        use load::plan::LoadMode::{Cdc, Incremental};
+        for (mode, leg, read, want) in [
+            (Incremental, "incremental", "v", "id"),
+            (Incremental, "incremental", "id", "id"),
+            (Cdc, "cdc", "id v", "id v"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = retyped_plan(&dir, "folded", (mode, LogAndView), "r-1");
+            let key: Vec<String> = read.split(' ').map(String::from).collect();
+            let marked = texts(&["id", "v"]);
+            let columns: Vec<_> = marked.into_iter().map(|c| c.marked_read_by(&key)).collect();
+            let specs = state.load_specs();
+            for run in ["r-1", "r-2"] {
+                specs
+                    .record_load_spec(&plan.export_name, None, "", &columns, None, run)
+                    .unwrap();
+            }
+            stage_ended(&dir, "r-1", leg, 0, None);
+            stage_values(&dir, "r-1", &[("id", [Some("a"), Some("b")])]);
+            let seen = cycle(&dir, &state, &plan, "L", crate::load_tests::fake_loader(1));
+            assert!(seen.refusal.is_none(), "{seen:?}");
+            let key_of = |run: &str| {
+                let spec = specs.load_spec_of_run(&plan.export_name, None, run);
+                spec.unwrap().unwrap().read_key().unwrap().join(" ")
+            };
+            assert_eq!(key_of("r-1"), want, "{read}");
+            assert_eq!(key_of("r-2"), read, "another run is left as it was");
         }
     }
 

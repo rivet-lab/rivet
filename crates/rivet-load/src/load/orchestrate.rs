@@ -6,6 +6,7 @@ use crate::error::Result;
 use crate::load;
 use crate::load::key_change::{refuse_changed_key, refuse_rows_without_the_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
+use crate::load::looks::Looks;
 use crate::load::lost_column::refuse_lost_columns;
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
@@ -1316,7 +1317,8 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
     )
     .and_then(|inputs| {
         let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
-        let note = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
+        let looks = Looks::through(&*job.loader);
+        let note = refuse_missing_table(job.plan, job.state, &looks, runs)?;
         if let Some(note) = note {
             log::warn!(target: "rivet::load::missing_tables", "{note}");
         }
@@ -1326,9 +1328,9 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
             refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_wider_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            let given = (&i.runs[..], &i.renames);
-            refuse_rows_without_the_key(job.plan, (job.state, &job.store), warehouse, given)?;
+            refuse_lost_columns(job.plan, job.state, (&looks, target), (&i.runs, &i.renames))?;
+            let (seen, given) = ((&looks, target), (&i.runs[..], &i.renames));
+            refuse_rows_without_the_key(job.plan, (job.state, &job.store), seen, given)?;
         }
         Ok(inputs)
     })
