@@ -1131,7 +1131,7 @@ fn seed_dated(eng: Eng, rows: i64, days: i64) -> (String, StandCleanup) {
 }
 
 /// `chunk_by_days: 7` on a 35-day span → 5 weekly windows → 5 part files. Assert
-/// the run succeeds and emits exactly 5 parts on every engine.
+/// the run succeeds and emits exactly 5 parts on every engine. Fix cell of #2273.
 fn run_chunk_by_days(kind: SourceType) {
     let eng = Eng::of(kind);
     eng.require_with::<DuckDb>();
