@@ -5,10 +5,10 @@ use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
 use crate::pipeline::cdc_job;
 use crate::pipeline::chunked;
 use crate::pipeline::load_spec;
-use crate::pipeline::schema_drift;
 use crate::pipeline::stored_progress;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver;
+use crate::pipeline::{changed_columns, schema_drift};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -148,6 +148,7 @@ pub(crate) fn admit_columns(
     plan_open_columns(plan, &mut open, strict, None)?;
     if let (Some(state), Some(open)) = (state, &open) {
         schema_drift::refuse_open_drift(state, plan, open, &mut RunSummary::default())?;
+        changed_columns::refuse_replaced(plan, state, open)?;
     }
     refuse_unreadable_statement(src, plan, &names)
 }

@@ -199,34 +199,73 @@ pub(crate) fn check_configured_tables_are_routable(
             }
             Some(r)
         };
-        let row: Option<String> = match (&resolved, &schema) {
-            (Some(r), _) => conn
-                .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
-                     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                    (&r.schema, &r.table),
-                )
-                .map_err(unanswered)?,
-            (None, Some(s)) => conn
-                .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
-                     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                    (s, &table),
-                )
-                .map_err(unanswered)?,
-            (None, None) => conn
-                .exec_first(
-                    "SELECT TABLE_TYPE FROM information_schema.TABLES \
-                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
-                    (&table,),
-                )
-                .map_err(unanswered)?,
+        let database = match (&resolved, &schema) {
+            (Some(r), _) => &r.schema,
+            (None, Some(s)) => s,
+            (None, None) => &own_db_for_resolution,
         };
-        if let MysqlRoutingVerdict::Never(why) = classify_mysql_routing(cfg, row.as_deref()) {
+        let row: Option<(String, Option<String>)> = conn
+            .exec_first(
+                "SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES \
+                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                (database, &table),
+            )
+            .map_err(unanswered)?;
+        let (kind, engine) = row.map_or((None, None), |(kind, engine)| (Some(kind), engine));
+        if let MysqlRoutingVerdict::Never(why) = classify_mysql_routing(cfg, kind.as_deref()) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED, "{why}");
+        }
+        if let Some((what, instead)) = written_elsewhere(database, &table, engine.as_deref()) {
+            return Err(crate::source::cdc::never_followed(
+                "mysql", cfg, what, instead,
+            ));
         }
     }
     Ok(())
+}
+
+/// Why the binlog misses changes to this table, by its storage `engine` or by what the server keeps under its name, and what to do instead; `None` when the table holds its own rows.
+fn written_elsewhere(
+    database: &str,
+    table: &str,
+    engine: Option<&str>,
+) -> Option<(&'static str, &'static str)> {
+    let kept_in = |kind: &str| engine.is_some_and(|e| e.eq_ignore_ascii_case(kind));
+    let of = |owner: &str| database.eq_ignore_ascii_case(owner);
+    let server_log = ["general_log", "slow_log"]
+        .iter()
+        .any(|log| table.eq_ignore_ascii_case(log));
+    let found = [
+        (
+            kept_in("MRG_MYISAM"),
+            "a MERGE table: a write to a table of its UNION is logged under that table's name",
+            "List the tables of its UNION in `tables:`, or export it with `mode: full`",
+        ),
+        (
+            kept_in("FEDERATED"),
+            "a FEDERATED table: a write made on the remote server is not in this server's binlog",
+            "Point `source:` at the remote server and capture the table there, or export it with `mode: full`",
+        ),
+        (
+            kept_in("PERFORMANCE_SCHEMA"),
+            "a table of performance_schema: the server logs no change to it",
+            "Take it out of this export and export it with `mode: full`",
+        ),
+        (
+            of("information_schema"),
+            "a view of information_schema: the server logs no change to it",
+            "Take it out of this export and export it with `mode: full`",
+        ),
+        (
+            of("mysql") && server_log,
+            "a log table of the server: the server never writes its rows to the binlog",
+            "Take it out of this export and export it with `mode: full`",
+        ),
+    ]
+    .into_iter()
+    .find(|(missed, ..)| *missed)
+    .map(|(_, what, instead)| (what, instead));
+    seeded!("cdc-object-logged-elsewhere-passes", None, found)
 }
 
 /// `SELECT DATABASE()`, empty for a db-less URL.
@@ -236,4 +275,76 @@ pub(crate) fn own_db_on(conn: &mut mysql::Conn) -> Result<String> {
         .map_err(unanswered)?
         .flatten()
         .unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::mysql::cdc::session::connect_conn;
+    use crate::mysql::cdc_names::{check_configured_tables_are_routable, written_elsewhere};
+
+    /// A name the catalog does not list as written is judged by its database, the connection's own one for a bare name.
+    #[test]
+    fn a_name_the_catalog_does_not_list_is_judged_by_its_database() {
+        use crate::mysql::fake_server::{Reply, scripted};
+        const NO_PROXY: (&str, Reply) = ("PROXYSQL", Err(1193));
+        const IN_USERS: &[(&str, Reply)] = &[NO_PROXY, ("SELECT DATABASE()", Ok(&["app"]))];
+        const IN_CATALOG: &[(&str, Reply)] =
+            &[NO_PROXY, ("SELECT DATABASE()", Ok(&["information_schema"]))];
+        for (server, name, passes) in [
+            (IN_USERS, "information_schema.tables", false),
+            (IN_USERS, "app.tables", true),
+            (IN_USERS, "tables", true),
+            (IN_CATALOG, "tables", false),
+        ] {
+            let mut conn = connect_conn(&scripted(server), None).unwrap();
+            let asked = check_configured_tables_are_routable(&mut conn, &[name.to_string()]);
+            let code = asked.as_ref().err().map(crate::error::error_code);
+            let refused = Some(Some("RIVET_SOURCE_CDC_TABLE_UNRESOLVED"));
+            assert_eq!(code, refused.filter(|_| !passes), "{name}: {asked:?}");
+        }
+    }
+
+    /// A table whose rows are written elsewhere is told apart from one that holds its own.
+    #[test]
+    fn only_a_table_whose_rows_the_log_misses_is_refused() {
+        for (name, engine, said) in [
+            ("d.t", Some("MRG_MYISAM"), Some("a MERGE table")),
+            ("d.t", Some("federated"), Some("a FEDERATED table")),
+            (
+                "performance_schema.threads",
+                Some("PERFORMANCE_SCHEMA"),
+                Some("a table of performance_schema"),
+            ),
+            (
+                "information_schema.tables",
+                None,
+                Some("a view of information_schema"),
+            ),
+            (
+                "mysql.general_log",
+                Some("CSV"),
+                Some("a log table of the server"),
+            ),
+            (
+                "mysql.slow_log",
+                Some("MyISAM"),
+                Some("a log table of the server"),
+            ),
+            ("mysql.user", Some("InnoDB"), None),
+            ("d.slow_log", Some("InnoDB"), None),
+            ("d.t", Some("InnoDB"), None),
+            ("d.t", Some("MyISAM"), None),
+            ("d.t", Some("MEMORY"), None),
+            ("d.t", Some("CSV"), None),
+            ("d.absent", None, None),
+        ] {
+            let (database, table) = name.split_once('.').expect("qualified");
+            let what = written_elsewhere(database, table, engine).map(|(what, _)| what);
+            assert_eq!(
+                what.and_then(|w| w.split(':').next()),
+                said,
+                "{name} {engine:?}"
+            );
+        }
+    }
 }

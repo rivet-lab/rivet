@@ -9,7 +9,7 @@ Every variable rivet reads by a fixed name. A config can also name its own varia
 | `RIVET_STATE_URL` | PostgreSQL URL (`postgres://` or `postgresql://`) or `sqlite:<path>` of the state backend; unset or empty keeps the SQLite file beside the config, any other value is refused. |
 | `RIVET_LOCK_WAIT` | Default of `--lock-wait`: seconds to wait for a run or load lease another rivet process holds. |
 | `RIVET_RUN_ID` | Default of `--run-id` for `rivet load` and `rivet compact`: the correlation id stamped on warehouse jobs. |
-| `DATABASE_URL` | Default of `rivet-mcp --pg-url`; also the name the example configs give `url_env`. |
+| `DATABASE_URL` | Default of `rivet-mcp --pg-url`, ignored when `--config` names a PostgreSQL source; also the name the example configs give `url_env`. |
 | `PGBOUNCER_ADMIN_URL` | The pgBouncer admin console URL the MCP pgBouncer tools connect to. |
 | `RIVET_BQ_LOCATION` | The BigQuery job location; unset or empty lets BigQuery choose. |
 | `RIVET_BQ_API_ENDPOINT` | The BigQuery REST endpoint, in place of the Google API. |
