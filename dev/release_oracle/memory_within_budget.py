@@ -13,6 +13,7 @@ One stage alone: `python -m dev.release_oracle.memory_within_budget`; `--self-te
 
 from __future__ import annotations
 
+import abc
 import hashlib
 import os
 import re
@@ -23,7 +24,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from .core import ROOT, Ledger, SkipCause, rivet_bin, run_lanes
+from . import cdc
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine
+from .core import ROOT, Ledger, Proc, SkipCause, rivet_bin, run_lanes
 from .guarantees import _ENV, ENGINES, MIB, RSS_CEILING_MIB, over_ceiling
 
 __all__ = ["verify_memory_within_budget"]
@@ -37,7 +41,6 @@ REPEATS = 32768
 BUDGET_MB = 64
 COPIES = 3
 OVER = "peak RSS above the documented bound"
-COLUMNS = {"mongo": ("_id", "json_extract_string(document, '$.payload')")}
 _ROW = re.compile(r"^(\d+) (\d+) ([0-9a-f]{32})$")
 Rows = dict[int, tuple[int, str]]
 
@@ -114,54 +117,105 @@ def rows_differ(want: Rows, got: Rows) -> str | None:
     return ", ".join(parts)
 
 
+class Held(PerEngine):
+    """`wide_rows` as one engine holds it, and the columns it is delivered in."""
+
+    delivered = ("id", "payload")
+
+    @abc.abstractmethod
+    def rows(self, url: str) -> Rows | str:
+        """The table read by the engine's own client; the reason when it could not be read."""
+
+
+class PrintedHeld(Held):
+    """An engine whose client prints `id length md5` lines."""
+
+    @abc.abstractmethod
+    def printed(self, url: str) -> Proc:
+        """The client's answer."""
+
+    def rows(self, url: str) -> Rows | str:
+        """The parsed lines."""
+        p = self.printed(url)
+        return parse_rows(p.stdout) if p.ok else f"client exit {p.returncode}: {(p.stderr or p.stdout).strip()[:200]}"
+
+
+class PostgresHeld(PrintedHeld):
+    """psql."""
+
+    engine = "postgres"
+
+    def printed(self, url: str) -> Proc:
+        """Length and md5 by the server."""
+        return cdc._psql(url, "-Atc", f"SELECT id || ' ' || octet_length(payload) || ' ' || md5(payload) FROM {TABLE} ORDER BY id")
+
+
+class MysqlHeld(PrintedHeld):
+    """The mysql client."""
+
+    engine = "mysql"
+
+    def printed(self, url: str) -> Proc:
+        """Length and md5 by the server."""
+        return cdc._mysql(url, f"SELECT CONCAT(id, ' ', LENGTH(payload), ' ', MD5(payload)) FROM {TABLE} ORDER BY id;")
+
+
+class MssqlHeld(PrintedHeld):
+    """sqlcmd."""
+
+    engine = "mssql"
+
+    def printed(self, url: str) -> Proc:
+        """Length and md5 by the server."""
+        return cdc._sqlcmd(url, q=("SET NOCOUNT ON; SELECT CONCAT(id, ' ', DATALENGTH(payload), ' ', "
+                                   f"LOWER(CONVERT(VARCHAR(32), HASHBYTES('MD5', payload), 2))) FROM dbo.{TABLE} ORDER BY id"))
+
+
+class OracleHeld(Held):
+    """python-oracledb."""
+
+    engine = "oracle"
+
+    def rows(self, url: str) -> Rows | str:
+        """The length by the server, the md5 of the BLOBs by the host (the stand's user holds no DBMS_CRYPTO)."""
+        from .value_diff import oracle_available, oracle_rows
+
+        if not oracle_available():
+            return "python-oracledb is not installed"
+        out: Rows = {}
+        for lo in range(1, ROWS + 1, 20):
+            for r in oracle_rows(url, f"SELECT id, DBMS_LOB.GETLENGTH(payload) AS len, payload FROM {TABLE} WHERE id BETWEEN {lo} AND {lo + 19}"):
+                blob = bytes(r["PAYLOAD"])
+                out[int(r["ID"])] = (int(r["LEN"]), hashlib.md5(blob).hexdigest()) if len(blob) == int(r["LEN"]) else (-1, "")
+        return out
+
+
+class MongoHeld(Held):
+    """pymongo."""
+
+    engine = "mongo"
+    delivered = ("_id", "json_extract_string(document, '$.payload')")
+
+    def rows(self, url: str) -> Rows | str:
+        """The byte length by the server (`$strLenBytes`), the md5 by the host."""
+        from pymongo import MongoClient
+
+        with MongoClient(url, serverSelectionTimeoutMS=20000) as client:
+            coll = client.get_default_database()[TABLE]
+            sizes = {d["_id"]: d["n"] for d in coll.aggregate([{"$project": {"n": {"$strLenBytes": "$payload"}}}])}
+            return {int(d["_id"]): (int(sizes[d["_id"]]), hashlib.md5(d["payload"].encode()).hexdigest())
+                    for d in coll.find({}, {"payload": 1})}
+
+
 def server_rows(engine: str, url: str) -> Rows | str:
     """The table as the server holds it, read by the engine's own client; the reason when it could not be read."""
-    from .cdc import _mysql, _psql, _sqlcmd
-
-    if engine == "oracle":
-        return _oracle_rows(url)
-    if engine == "mongo":
-        return _mongo_rows(url)
-    if engine == "postgres":
-        p = _psql(url, "-Atc", f"SELECT id || ' ' || octet_length(payload) || ' ' || md5(payload) FROM {TABLE} ORDER BY id")
-    elif engine == "mysql":
-        p = _mysql(url, f"SELECT CONCAT(id, ' ', LENGTH(payload), ' ', MD5(payload)) FROM {TABLE} ORDER BY id;")
-    else:
-        p = _sqlcmd(url, q=("SET NOCOUNT ON; SELECT CONCAT(id, ' ', DATALENGTH(payload), ' ', "
-                            f"LOWER(CONVERT(VARCHAR(32), HASHBYTES('MD5', payload), 2))) FROM dbo.{TABLE} ORDER BY id"))
-    return parse_rows(p.stdout) if p.ok else f"client exit {p.returncode}: {(p.stderr or p.stdout).strip()[:200]}"
-
-
-def _oracle_rows(url: str) -> Rows | str:
-    """Oracle's `wide_rows` read through python-oracledb: the length by the server, the md5 of the BLOBs by the host (the stand's user holds no DBMS_CRYPTO)."""
-    from .value_diff import oracle_available, oracle_rows
-
-    if not oracle_available():
-        return "python-oracledb is not installed"
-    out: Rows = {}
-    for lo in range(1, ROWS + 1, 20):
-        for r in oracle_rows(url, f"SELECT id, DBMS_LOB.GETLENGTH(payload) AS len, payload FROM {TABLE} WHERE id BETWEEN {lo} AND {lo + 19}"):
-            blob = bytes(r["PAYLOAD"])
-            out[int(r["ID"])] = (int(r["LEN"]), hashlib.md5(blob).hexdigest()) if len(blob) == int(r["LEN"]) else (-1, "")
-    return out
-
-
-def _mongo_rows(url: str) -> Rows | str:
-    """MongoDB's `wide_rows` read through pymongo: the byte length by the server (`$strLenBytes`), the md5 by the host."""
-    from pymongo import MongoClient
-
-    with MongoClient(url, serverSelectionTimeoutMS=20000) as client:
-        coll = client.get_default_database()[TABLE]
-        sizes = {d["_id"]: d["n"] for d in coll.aggregate([{"$project": {"n": {"$strLenBytes": "$payload"}}}])}
-        return {int(d["_id"]): (int(sizes[d["_id"]]), hashlib.md5(d["payload"].encode()).hexdigest())
-                for d in coll.find({}, {"payload": 1})}
+    return Held.of(engine).rows(url)
 
 
 def config(engine: str, leg: Leg, out: Path) -> str:
     """The run's config: `wide_rows` in full mode to Parquet under `out`, with the leg's `source.tuning` line, if it has one."""
-    tls = "\n  tls: {accept_invalid_certs: true}" if engine == "mssql" else ""
     tuning = f"  tuning:\n    {leg.tuning}\n" if leg.tuning else ""
-    return (f"source:\n  type: {engine}\n  url_env: RIVET_MEMORY_URL{tls}\n"
+    return (f"source:\n  type: {engine}\n  url_env: RIVET_MEMORY_URL{Engine.of(engine).tls_yaml}\n"
             f"{tuning}"
             f"exports:\n  - name: {TABLE}\n    table: {TABLE}\n    mode: full\n    format: parquet\n"
             f"    destination: {{type: local, path: {out}/}}\n")
@@ -169,7 +223,7 @@ def config(engine: str, leg: Leg, out: Path) -> str:
 
 def delivery_sql(engine: str) -> str:
     """The DuckDB select of `(id, byte length, md5)` over the delivered relation `{parts}`, in the engine's column shape."""
-    key, body = COLUMNS.get(engine, ("id", "payload"))
+    key, body = Held.of(engine).delivered
     return f"SELECT CAST({key} AS BIGINT), octet_length(CAST({body} AS BLOB)), md5({body}) FROM {{parts}}"
 
 
