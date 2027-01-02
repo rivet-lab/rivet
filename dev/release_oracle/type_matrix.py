@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
+from ..pytools.engines import Engine
 from . import property_no_silent_null as nsn
 from . import type_edges as te
 from . import type_legs
@@ -92,7 +93,7 @@ def column_of(engine: str, name: str, r: dict, declared: str = "") -> Column | N
     if not lits and not r.get("refuses"):
         return None
     by_lit = {e.lit: e for e in te.edges_of(r)}
-    if engine == "mongo" and any(e.solo for e in by_lit.values()):
+    if Engine.of(engine).documents and any(e.solo for e in by_lit.values()):
         raise ValueError(f"mongo row {r['native_type']!r}: an export reads the whole collection, so no edge can be refused alone")
     null = next((e for e in by_lit.values() if e.lit.strip().upper() == "NULL"), te.Edge("NULL"))
     d = r.get("delivery", "")
@@ -109,7 +110,7 @@ def columns(engine: str) -> list[Column]:
 def chunks(engine: str) -> list[Chunk]:
     """The columns cut into seed tables of at most MAX_COLS columns (a Mongo collection holds one), in ledger order; Oracle holds one LONG or LONG RAW column a table."""
     out: list[list[Column]] = [[]]
-    width = 1 if engine == "mongo" else MAX_COLS
+    width = 1 if Engine.of(engine).documents else MAX_COLS
     for c in columns(engine):
         if len(out[-1]) == width or (c.native in ONE_PER_TABLE and any(x.native in ONE_PER_TABLE for x in out[-1])):
             out.append([])
@@ -160,7 +161,7 @@ def lit_at(col: Column, i: int, chunk: Chunk) -> str:
 
 def observe(engine: str, col: Column, lit: str, got, want: te.Verdict) -> te.Verdict:
     """The verdict a delivered value amounts to: exact when it equals the source literal, null when it is NULL, else its canonical form."""
-    if engine == "mongo":
+    if Engine.of(engine).documents:
         return observe_mongo(col, lit, got, want)
     exp = nsn.parse_lit(engine, lit)
     if col.declared == "json" and exp is not None and got is not None:
@@ -334,10 +335,10 @@ def self_test() -> None:
     finally:
         nsn.server_geometry = real
     assert cell_name("mysql", col, "x" * 50, "duck") == "mysql/INT[" + "x" * 40 + "~50]->duck"
-    row = {"native_type": "N", "delivery": "Decimal128(38, 38)", "snowflake": {"type": "refuse:RIVET_X"}, "sample": ["1", "2"]}
+    row = {"native_type": "N", "delivery": "Decimal128(38, 38)", te.TARGETS[1]: {"type": "refuse:RIVET_X"}, "sample": ["1", "2"]}
     leg = column_of("oracle", "c002", row)
     lch, refused = Chunk("t", (leg,)), refuse("RIVET_X", te.LOAD)
-    assert [expected(leg, i, lch, "snowflake") for i in (1, 2, lch.null_id)] == [refused] * 3, "a value no edge lists is refused where its row's target type is a refusal"
+    assert [expected(leg, i, lch, te.TARGETS[1]) for i in (1, 2, lch.null_id)] == [refused] * 3, "a value no edge lists is refused where its row's target type is a refusal"
     assert expected(leg, 1, lch, "duck") == exact and expected(leg, 1, lch, "bigquery") == exact and [u.solo for u in units(lch)] == [False, True, True]
     cols = columns("mysql")
     assert cols and all(c.lits for c in cols if not c.whole), "a ledger row seeds at least one value"

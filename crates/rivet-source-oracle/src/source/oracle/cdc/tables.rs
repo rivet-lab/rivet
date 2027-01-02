@@ -313,23 +313,31 @@ fn catalog_of(
 pub fn refuse_uncapturable_tables(source: SourceLink<'_>, tables: &[String]) -> Result<()> {
     OracleSource::asked(source, |src| {
         let major = major_of(scalar(&src.conn, MAJOR_VERSION_SQL)?);
-        refuse_unmineable_tables(tables, major, |cfg| {
+        let mined = refuse_unmineable_tables(tables, major, |cfg| {
             let (owner, table) =
                 crate::sql::oracle_catalog_preds(crate::sql::TableName::written(cfg));
             rows(&src.conn, &catalog_columns_sql(&owner, &table))
-        })
+        })?;
+        tables
+            .iter()
+            .zip(mined)
+            .try_for_each(|(cfg, (owner, table))| {
+                held_with_redo(&src.conn, cfg, &owner, &table).map(drop)
+            })
     })
 }
 
-/// The first of `tables` whose catalog rows, read by `read`, are empty or LogMiner cannot mine is refused by code; later tables are not read.
+/// The owner and name of each of `tables`; the first whose catalog rows, read by `read`, are empty or LogMiner cannot mine is refused by code, and later tables are not read.
 fn refuse_unmineable_tables(
     tables: &[String],
     major: u32,
     mut read: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>>,
-) -> Result<()> {
-    tables
-        .iter()
-        .try_for_each(|cfg| catalog_of(cfg, &read(cfg)?, major).map(drop))
+) -> Result<Vec<(String, String)>> {
+    let named = |cfg: &String| {
+        let (owner, table, _) = catalog_of(cfg, &read(cfg)?, major)?;
+        Ok((owner, table))
+    };
+    tables.iter().map(named).collect()
 }
 
 pub(super) fn resolve_tables(
@@ -366,16 +374,7 @@ pub(super) fn resolve_tables(
         )?;
         let (ev_schema, ev_table) = event_spelling(cfg);
         let names: Arc<[String]> = columns.iter().map(|(n, _)| n.clone()).collect();
-        let rowid_stable = rows_about(
-            conn,
-            "SELECT 'Y' FROM all_tables WHERE owner = :own AND table_name = :tab \
-                AND row_movement = 'DISABLED' AND iot_type IS NULL",
-            Some(&o),
-            &t,
-        )?
-        .iter()
-        .flatten()
-        .any(Option::is_some);
+        let rowid_stable = held_with_redo(conn, cfg, &o, &t)? == "fixed rowids";
         let mut keys = Some(rows_about(conn, KEYS_SQL, Some(&o), &t)?);
         let key = columns_of_kind("P", keys.iter().flatten());
         let parents = parents_of(&o, &t, &mut |o, t| {
@@ -398,6 +397,79 @@ pub(super) fn resolve_tables(
         });
     }
     Ok(out)
+}
+
+/// How the server holds the table of a row of `all_tables`.
+const HELD: &str = "CASE WHEN temporary = 'Y' THEN 'temporary' WHEN external = 'YES' THEN 'external' \
+                         WHEN row_movement = 'DISABLED' AND iot_type IS NULL THEN 'fixed rowids' \
+                         ELSE 'moving rowids' END";
+
+/// What [`held_as`] says of every table and view that `which` picks, led by its owner and name.
+fn held_where(which: &str) -> String {
+    format!(
+        "SELECT owner, table_name, held FROM ( \
+           SELECT owner, table_name, {HELD} held FROM all_tables \
+           UNION ALL SELECT owner, view_name, 'view' FROM all_views) \
+          WHERE {which}"
+    )
+}
+
+/// How the server holds `owner.table`, by the dictionary of tables and, for a name that is none, of views; empty when neither says.
+fn held_as(conn: &Connection, owner: &str, table: &str) -> Result<String> {
+    let said = |sql: &str| -> Result<Option<String>> {
+        let rows = rows_about(conn, sql, Some(owner), table)?;
+        Ok(rows.into_iter().flatten().flatten().next())
+    };
+    let held = said(&format!(
+        "SELECT {HELD} FROM all_tables WHERE owner = :own AND table_name = :tab"
+    ))?;
+    let held = match held {
+        Some(held) => Some(held),
+        None => said("SELECT 'view' FROM all_views WHERE owner = :own AND view_name = :tab")?,
+    };
+    Ok(held.unwrap_or_default())
+}
+
+/// Why no redo carries a change under the name of an object [`held_as`] this, and what to do instead; `None` for a table that writes its own.
+fn written_without_redo(held: &str) -> Option<(&'static str, &'static str)> {
+    let found = [
+        (
+            "view",
+            "a view: redo names the table under it, never the view",
+            "Set `table:` to the table it reads, or export the view with `mode: full`",
+        ),
+        (
+            "external",
+            "an external table: its rows are in files, and a change to them writes no redo",
+            "Take it out of this export and export it with `mode: full`",
+        ),
+        (
+            "temporary",
+            "a temporary table: each session sees its own rows, and their changes write no redo",
+            "Set `table:` to the permanent table the rows go to",
+        ),
+    ]
+    .into_iter()
+    .find(|(name, ..)| held == *name)
+    .map(|(_, what, instead)| (what, instead));
+    seeded!("cdc-object-logged-elsewhere-passes", None, found)
+}
+
+/// How the server holds the configured `cfg`, `owner.table`, refused when its changes write no redo under that name.
+fn held_with_redo(conn: &Connection, cfg: &str, owner: &str, table: &str) -> Result<String> {
+    let held = held_as(conn, owner, table)?;
+    refuse_without_redo(cfg, &held)?;
+    Ok(held)
+}
+
+/// Refuse the configured `cfg` when an object the server holds as `held` writes no redo under its name.
+fn refuse_without_redo(cfg: &str, held: &str) -> Result<()> {
+    match written_without_redo(held) {
+        Some((what, instead)) => Err(crate::source::cdc::never_followed(
+            "oracle", cfg, what, instead,
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The tables one step up from `:own.:tab` over a cascading or partitioning foreign key.
@@ -525,6 +597,7 @@ pub(super) fn refuse_unvetted_tables(conn: &Connection, configured: &[String]) -
         "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual",
     )?;
     let columns = rows(conn, &columns_where(&any_of(&asked)))?;
+    let held = rows(conn, &held_where(&any_of(&asked)))?;
     let mut found = Vec::new();
     for (cfg, name) in &named {
         let own = own.as_deref().unwrap_or_default();
@@ -533,6 +606,8 @@ pub(super) fn refuse_unvetted_tables(conn: &Connection, configured: &[String]) -
             continue;
         }
         let (owner, table, _) = catalog_of(cfg, &cols, major)?;
+        let held = about(&held, name, own).into_iter().flatten().nth(2);
+        refuse_without_redo(cfg, held.and_then(Option::as_deref).unwrap_or_default())?;
         found.push((Some(owner), table));
     }
     refuse_partial_redo(logging_check(conn, &found)?)
@@ -597,7 +672,7 @@ mod tests {
         CatalogColumn, MAX_COLUMNS, MAX_MINED_NAME, about, any_of, catalog_column, catalog_of,
         columns_where, event_spelling, keys_of, logging_gap, major_of, moved_table, parents_of,
         refuse_partial_redo, refuse_unmineable, refuse_unmineable_by, refuse_unmineable_tables,
-        row_identity, under_grants, unmineable,
+        refuse_without_redo, row_identity, under_grants, unmineable, written_without_redo,
     };
     use crate::source::oracle::cdc::test_support::captured;
     use crate::source::oracle::columns_of_kind;
@@ -1028,5 +1103,32 @@ mod tests {
             catalog_of("app.docs", &[row("ID", "NUMBER"), row("V", "XMLTYPE")], 19).unwrap_err();
         crate::error::assert_coded(&xml, "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED", 1);
         assert!(format!("{xml:#}").contains("V XMLTYPE"), "{xml:#}");
+    }
+
+    /// A view is refused by the code of a name the log never carries, a table of any kind is not.
+    #[test]
+    fn only_a_held_object_with_redo_passes() {
+        let view = refuse_without_redo("APP.V", "view").expect_err("a view");
+        crate::error::assert_coded(&view, "RIVET_SOURCE_CDC_TABLE_UNRESOLVED", 1);
+        assert!(format!("{view:#}").contains("APP.V"), "{view:#}");
+        for held in ["fixed rowids", "moving rowids", ""] {
+            assert!(refuse_without_redo("APP.T", held).is_ok(), "{held}");
+        }
+    }
+
+    /// An object whose changes write no redo under its name is told apart from a table that writes its own.
+    #[test]
+    fn only_an_object_without_redo_of_its_own_is_refused() {
+        for (held, said) in [
+            ("view", Some("a view")),
+            ("external", Some("an external table")),
+            ("temporary", Some("a temporary table")),
+            ("fixed rowids", None),
+            ("moving rowids", None),
+            ("", None),
+        ] {
+            let what = written_without_redo(held).map(|(what, _)| what);
+            assert_eq!(what.and_then(|w| w.split(':').next()), said, "{held}");
+        }
     }
 }

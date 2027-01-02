@@ -190,7 +190,7 @@ def corpus() -> dict[str, str]:
             eng, url, "    mode: time_window\n    cursor_column: created_at\n    window_days: 7\n    format: parquet\n"
         )
     for eng in source_keys():
-        url = MYC if eng == "mysql" else registry.url_of(registry.stand_entries()[eng])
+        url = registry.url_of(registry.stand_entries()[registry.cdc_services().get(eng, eng)])
         base = "    mode: cdc\n    format: parquet\n"
         cases[f"cdc-ckpt/{eng}"] = _cfg(eng, url, base + "    cdc:\n      checkpoint: /tmp/ck\n")
         cases[f"cdc-nockpt/{eng}"] = _cfg(eng, url, base)

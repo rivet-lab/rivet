@@ -30,6 +30,7 @@ warehouse tables, the GCS prefix, the source tables and (PostgreSQL) the slot.
 
 from __future__ import annotations
 
+import abc
 import os
 import re
 import shutil
@@ -37,8 +38,10 @@ from pathlib import Path
 
 from .cdc import _mysql, _psql
 from ..pytools import registry
+from ..pytools.engines import Engine
+from ..pytools.per_engine import SomeEngines
 from . import gcp
-from .core import Ledger, SkipCause, have, rivet
+from .core import Ledger, Proc, SkipCause, have, rivet
 from .scenarios import NO_TIMEOUT, work_dir
 
 TABLES = [f"orc_ps_{s}_{os.getpid()}" for s in ("a", "b", "c")]
@@ -52,8 +55,36 @@ def _ids(k: int, lo: int, hi: int) -> list[int]:
     return [k * 100 + i for i in range(lo, hi + 1)]
 
 
+class Partner(SomeEngines):
+    """A source engine of the partner shape: its bare output through its own client."""
+
+    @abc.abstractmethod
+    def sql(self, url: str, statement: str) -> Proc:
+        """Run `statement`, tuples only."""
+
+
+class PostgresPartner(Partner):
+    """psql."""
+
+    engine = "postgres"
+
+    def sql(self, url: str, statement: str) -> Proc:
+        """On stdin."""
+        return _psql(url, "-tA", sql=statement)
+
+
+class MysqlPartner(Partner):
+    """The mysql client."""
+
+    engine = "mysql"
+
+    def sql(self, url: str, statement: str) -> Proc:
+        """On stdin."""
+        return _mysql(url, statement)
+
+
 def _sql(engine: str, url: str, sql: str):
-    return _mysql(url, sql) if engine == "mysql" else _psql(url, "-tA", sql=sql)
+    return Partner.of(engine).sql(url, sql)
 
 
 def _scalar(stdout: str) -> int:
@@ -103,7 +134,7 @@ def _delta(engine: str, url: str) -> None:
 def _cleanup(engine: str, url: str, slot: str | None) -> None:
     for t in TABLES:
         _sql(engine, url, f"DROP TABLE IF EXISTS {t};")
-    if engine == "postgres" and slot:
+    if slot:
         _drop_slot(url, slot)
 
 
@@ -174,7 +205,7 @@ def _one_engine(led: Ledger, engine: str, url: str, proj: str, bucket: str) -> N
     slug = f"{work_dir().name}-{os.getpid()}"
     dset = registry.bq_tmp(f"partner_{engine}")
     pfx = f"partner/{engine}/{slug}"
-    slot = registry.mint("partner_slot") if engine == "postgres" else None
+    slot = registry.mint("partner_slot") if Engine.of(engine).holds_slot else None
     _cleanup(engine, url, slot)
     env = {"ORACLE_URL": url}
     try:

@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 
 from ..pytools import registry
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine
+from ..pytools.warehouses import Warehouse
 from . import gcp
 from . import property_no_silent_null as nsn
 from . import type_edges as te
@@ -27,36 +30,85 @@ JSON_NATIVE = registry.spelled("json_text")
 NEVER_JSON = {"INET": "'10.0.0.1'", "CIDR": "'10.0.0.0/8'", "POINT": "'(1,2)'", "INT4RANGE": "'[1,5)'", "TSVECTOR": "'a b'"}
 
 
-def _bc(lit: str, form: str, **by_target: str) -> dict:
-    """An edge before year 1: its extract form and its load refusal at BigQuery."""
-    return {"v": lit, "x": f"form:{form}", "bigquery": OUT_OF_RANGE, **by_target}
+def _bc(lit: str, form: str) -> dict:
+    """An edge before year 1: its extract form and its load refusal at a warehouse whose calendar starts later."""
+    return {"v": lit, "x": f"form:{form}", **{w: OUT_OF_RANGE for w, of in Warehouse.every().items() if not of.holds_bc}}
 
 
-KEYSET_ROWS = {
-    "postgres": {"native_type": "DATE", "delivery": "Date32", "bigquery": {"type": "DATE"}, "sample": ["'2024-03-15'"],
-                 "edges": ["'0001-01-01'", "'1970-01-02'", "'2000-02-29'"]},
-    "oracle": {"native_type": "DATE", "delivery": "Timestamp(µs)", "bigquery": {"type": "DATETIME"}, "sample": ["DATE '2024-03-15'"],
-               "edges": ["DATE '1970-01-02'", "DATE '2000-02-29'"]},
-}
-BC_ROWS = {
-    "postgres": {"native_type": "DATE", "delivery": "Date32", "bigquery": {"type": "DATE"}, "sample": ["'0003-01-01 BC'"],
-                 "edges": [_bc("'0003-01-01 BC'", "0003-01-01 (BC)"), _bc("'0002-06-01 BC'", "0002-06-01 (BC)"), _bc("'0001-12-31 BC'", "0001-12-31 (BC)")]},
-    "oracle": {"native_type": "DATE", "delivery": "Timestamp(µs)", "bigquery": {"type": "DATETIME"}, "sample": ["TO_DATE('-0003-01-01','SYYYY-MM-DD')"],
-               "edges": [_bc("TO_DATE('-0003-01-01','SYYYY-MM-DD')", "0003-01-01 (BC) 00:00:00"), _bc("TO_DATE('-0002-06-01','SYYYY-MM-DD')", "0002-06-01 (BC) 00:00:00"),
-                         _bc("TO_DATE('-0001-12-31','SYYYY-MM-DD')", "0001-12-31 (BC) 00:00:00")]},
-}
+def _json(native: str) -> dict:
+    """A text column declared `json`, and the type each warehouse gives it where that is not its text type."""
+    return {"native_type": native, "delivery": "Utf8", **{w: {"type": of.json_type} for w, of in Warehouse.every().items() if of.json_type},
+            "sample": JSON_TEXTS[:1], "edges": JSON_TEXTS[1:]}
+
+
+class Declared(PerEngine):
+    """The rows one engine has beyond the ledger, and how its table is spelled; by default a declared JSON text and no keyset key."""
+
+    never_json: dict[str, str] = {}
+    keyset: tuple[dict, ...] = ()
+    home = ""
+
+    def not_null(self, table: str, column: str) -> str:
+        """The statement that refuses a NULL in `column`."""
+        return f"ALTER TABLE {table} ALTER COLUMN {column} SET NOT NULL"
+
+    def rows(self) -> list[tuple[str, dict]]:
+        """Each row with the shape that declares it, in ledger grammar."""
+        out = [("json", _json(JSON_NATIVE[self.engine]))] if self.engine in JSON_NATIVE else []
+        out += [("json", {"native_type": n, "sample": [lit], "refuses": f"refuse:{WIRE_CODE}@extract"}) for n, lit in self.never_json.items()]
+        return out + [("keyset", r) for r in self.keyset]
+
+
+class PostgresDeclared(Declared):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    never_json = NEVER_JSON
+    keyset = (
+        {"native_type": "DATE", "delivery": "Date32", "sample": ["'2024-03-15'"], "edges": ["'0001-01-01'", "'1970-01-02'", "'2000-02-29'"]},
+        {"native_type": "DATE", "delivery": "Date32", "sample": ["'0003-01-01 BC'"],
+         "edges": [_bc("'0003-01-01 BC'", "0003-01-01 (BC)"), _bc("'0002-06-01 BC'", "0002-06-01 (BC)"), _bc("'0001-12-31 BC'", "0001-12-31 (BC)")]},
+    )
+
+
+class MySqlDeclared(Declared):
+    """MySQL."""
+
+    engine = "mysql"
+
+
+class SqlServerDeclared(Declared):
+    """SQL Server."""
+
+    engine = "mssql"
+    home = "dbo."
+
+
+class OracleDeclared(Declared):
+    """Oracle."""
+
+    engine = "oracle"
+    keyset = (
+        {"native_type": "DATE", "delivery": "Timestamp(µs)", "sample": ["DATE '2024-03-15'"], "edges": ["DATE '1970-01-02'", "DATE '2000-02-29'"]},
+        {"native_type": "DATE", "delivery": "Timestamp(µs)", "sample": ["TO_DATE('-0003-01-01','SYYYY-MM-DD')"],
+         "edges": [_bc("TO_DATE('-0003-01-01','SYYYY-MM-DD')", "0003-01-01 (BC) 00:00:00"), _bc("TO_DATE('-0002-06-01','SYYYY-MM-DD')", "0002-06-01 (BC) 00:00:00"),
+                   _bc("TO_DATE('-0001-12-31','SYYYY-MM-DD')", "0001-12-31 (BC) 00:00:00")]},
+    )
+
+    def not_null(self, table: str, column: str) -> str:
+        """Oracle modifies a column."""
+        return f"ALTER TABLE {table} MODIFY ({column} NOT NULL)"
+
+
+class MongoDeclared(Declared):
+    """MongoDB."""
+
+    engine = "mongo"
 
 
 def rows(engine: str) -> list[tuple[str, dict]]:
     """The declared rows of one engine, each with the shape that declares it, in ledger grammar."""
-    out = []
-    if engine in JSON_NATIVE:
-        out.append(("json", {"native_type": JSON_NATIVE[engine], "delivery": "Utf8", "bigquery": {"type": "JSON"}, "sample": JSON_TEXTS[:1], "edges": JSON_TEXTS[1:]}))
-    if engine == "postgres":
-        out += [("json", {"native_type": n, "sample": [lit], "refuses": f"refuse:{WIRE_CODE}@extract"}) for n, lit in NEVER_JSON.items()]
-    if engine in KEYSET_ROWS:
-        out += [("keyset", KEYSET_ROWS[engine]), ("keyset", BC_ROWS[engine])]
-    return out
+    return Declared.of(engine).rows()
 
 
 def chunks(engine: str) -> list[Chunk]:
@@ -79,8 +131,7 @@ def export_keys(col: Column, fold, table: str) -> dict:
 
 def key_statements(engine: str, table: str, col: Column) -> list[str]:
     """What makes a seeded column a keyset key the planner accepts: no NULL row, NOT NULL, a unique index."""
-    not_null = f"ALTER TABLE {table} MODIFY ({col.name} NOT NULL)" if engine == "oracle" else f"ALTER TABLE {table} ALTER COLUMN {col.name} SET NOT NULL"
-    return [f"DELETE FROM {table} WHERE {col.name} IS NULL", not_null, f"CREATE UNIQUE INDEX {table}_k ON {table} ({col.name})"]
+    return [f"DELETE FROM {table} WHERE {col.name} IS NULL", Declared.of(engine).not_null(table, col.name), f"CREATE UNIQUE INDEX {table}_k ON {table} ({col.name})"]
 
 
 def held_at(dest: dict) -> dict[str, bytes]:
@@ -94,7 +145,7 @@ def held_at(dest: dict) -> dict[str, bytes]:
 
 def stored_cursor(m, t, chunk: Chunk, col: Column) -> tuple[list[Result], list[dict]]:
     """A run's stored cursor, then a config for another destination and one for another column: every command refuses both by code with exit 5, the config that wrote it passes, and the destination the refused config names is left as it was."""
-    fold = str.upper if m.engine == "oracle" else str
+    fold = Engine.of(m.engine).stored
     name = f"stored_{m.run}"
     d = m.cwd("s")
     base = {"mode": "incremental", "cursor_column": fold("id")}
@@ -110,7 +161,7 @@ def stored_cursor(m, t, chunk: Chunk, col: Column) -> tuple[list[Result], list[d
     if first.returncode != 0:
         return [Result(f"{m.engine}/stored-cursor->{t.name}", nsn.REFUSED, nsn.NOT_GRADED, f"the first run that stores the cursor stopped: exit {first.returncode}")], []
     same = nsn.rivet(["check", *cfg("a", local, base, None)], env, d)
-    table = f"{'dbo.' if m.engine == 'mssql' else ''}{chunk.table}"
+    table = f"{Declared.of(m.engine).home}{chunk.table}"
     other = {"cursor_column": fold("id2"), "query": f"SELECT id, id AS {fold('id2')}, {fold(col.name)} FROM {table} WHERE id IN (1, 2, 3)"}
     stage = m.staged(t, f"{m.run}/{name}")
     drifted = {"destination": (stage, {}, cfg("b", stage, base, t.load_block())), "column": (local, held_at(local), cfg("c", local, {**base, **other}, None))}
