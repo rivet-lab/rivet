@@ -55,7 +55,7 @@ pub use driven::{Driven, drove, drove_key, drove_url, reach_second_service, requ
 pub use duckdb::*;
 pub use env::*;
 pub use forward::*;
-pub use made_query::{From as QueryFrom, MadeQuery};
+pub use made_query::MadeQuery;
 pub use mongo::*;
 pub use mongo_hold::*;
 pub use mssql::*;

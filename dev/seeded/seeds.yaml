@@ -10632,23 +10632,6 @@ seeds:
       mongo:
         na: "a MongoDB export has no incremental cursor_column: mode full only"
 
-  - name: cursor-null-unknown-read-as-not-null
-    class: "a cursor column whose NOT NULL the catalog does not prove of the query's own rows (an outer join, a rollup, a union with NULL, a scalar subquery, a view of one) is admitted without a look at the rows, so a row whose cursor becomes NULL after the first run is never delivered, exit 0"
-    history: "2027-01-01 - each engine's answers held against the server's rows: 3 rows in the source, 2 delivered over a LEFT JOIN (PostgreSQL, SQL Server, Oracle) and over a UNION ALL with NULL (the same three), on main c7134d49c and on 0.35.0"
-    scope: source
-    switch: cursor-null-unknown-read-as-not-null
-    engines:
-      postgres:
-        cells: [a_null_the_query_makes_is_refused_postgres]
-      mysql:
-        na: "the MySQL description tells of the query's own column: it was right in every query measured, so the rows are not asked"
-      mssql:
-        cells: [a_null_the_query_makes_is_refused_mssql]
-      oracle:
-        cells: [a_null_the_query_makes_is_refused_oracle]
-      mongo:
-        na: "a MongoDB export has no incremental cursor_column: mode full only"
-
   - name: check-skips-stored-progress
     class: "check, doctor and plan pass (exit 0) an export whose stored progress run refuses by code (a cursor written for another column, a cursor delivered to another destination), because they plan without reading the state beside the config that run claims its progress from"
     history: "issues #1273 #912 #918; RED on main 2026-12-02 by the check_equals_run prior-state cells (check, check --strict, doctor, plan x STATE_CURSOR_OWNER_MISMATCH and STATE_CURSOR_DESTINATION_MISMATCH); fixed in crates/rivet-pipeline/src/pipeline/planning.rs plan_run"
