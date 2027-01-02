@@ -45,7 +45,6 @@ pub(crate) use crate::config::{
 pub(crate) mod build;
 pub(crate) mod contract;
 pub(crate) mod cursor_admission;
-pub(crate) mod day_admission;
 mod shape;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod test_support;

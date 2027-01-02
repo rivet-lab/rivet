@@ -46,28 +46,6 @@ rivet run --config events.yaml --validate
 3. Exports all matching rows as a fresh file
 4. No cursor is stored -- each run re-evaluates the window
 
-A text `time_column` is compared as text, so its days must be written `YYYY-MM-DD`. A day in another form
-can sort below the window and is then left out, whatever day it means.
-
-Rivet looks for such a text before the run where the look costs the source nothing: the query reads every
-row of one table, the column as it is, and an index starts with that column. It makes at most five index
-seeks and refuses the export with `RIVET_CONFIG_MODE_SETTING_INVALID` when it finds a day or a month
-written first (`01/12/2026`), a day behind a space or a quote, or a count of seconds since 1970. One old
-stray (`01/01/1900`), a zero date (`0000-00-00`) and a text that is no day (`n/a`, `-`, `0`, an empty one)
-do not stop the run; a text built like a day (`10:30:00`, `1.2.3`) or a second old stray does.
-
-Everywhere else it does not look, because that would read the table once more, and `rivet check` warns
-that the days were not checked: no such index, a `WHERE`, a `LIMIT` or an expression in `query:`, a join,
-a view, a partitioned table, a table with row security (PostgreSQL). To be sure, read the column as a
-date through `query:`.
-
-Even with the index it does not find a text that starts with a year in another form (`2026/12/30`,
-`2026 12 30`, `2026-12`) or has six digits (`301226`), which can sort below the window too, nor every day
-behind other marks (`"20261231"`, `+1767312000`). Where the collation passes over marks, as PostgreSQL's
-`en_US.utf8` does, it does not find a day behind a space, a tab or a quote either, nor a lone `20/12/2026`.
-
-Oracle reads the text as a time in its own format and stops on any other.
-
 Unlike `incremental`, this mode produces overlapping data across runs (the last 30 days always overlap with yesterday's last 30 days).
 
 ### Re-runs always emit a new file (intentional)
@@ -108,7 +86,7 @@ exports:
 | `timestamp` (default) | `DATE`, `TIMESTAMP` / `DATETIME`, or text that starts with `YYYY-MM-DD` | `WHERE col >= '2026-03-07'` (SQL Server reads the day through the type of the column; Oracle: `TIMESTAMP '2026-03-07 00:00:00'`) |
 | `unix` | `INT` / `BIGINT` | `WHERE col >= 1741305600` |
 
-A column the window cannot be compared with (a number under `timestamp`, a date under `unix`, a time of day, an interval) is refused before the run with `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1). A text column is compared as text on PostgreSQL, MySQL and SQL Server and is checked before the run, see [What happens](#what-happens). `chunk_by_days` and `partition_by` over text, on Oracle too, refuse a lowest or highest day that does not start with `YYYY-MM-DD`. Oracle reads the text of a `time_column` as a timestamp in the session's format and stops with `RIVET_SOURCE_QUERY_FAILED` on a text in another one.
+A column the window cannot be compared with (a number under `timestamp`, a date under `unix`, a time of day, an interval) is refused before the run with `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1). A text column is compared as text on PostgreSQL, MySQL and SQL Server, so a date in another form (`31/12/2026`) lands on the wrong side of the window: read such a column as a date through `query:`. Oracle reads a text column as a timestamp in the session's format and stops with `RIVET_SOURCE_QUERY_FAILED` on a text in another one.
 
 ## Common options
 

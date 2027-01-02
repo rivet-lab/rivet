@@ -153,9 +153,6 @@ pub struct ResolvedRunPlan {
     /// The query's tables as the server finds them for the login the run reads as, found before the progress claim.
     #[serde(skip)]
     pub found_tables: Vec<FoundTable>,
-    /// What `check` says of a text `time_column` whose days no index let it judge.
-    #[serde(skip)]
-    pub days_not_checked: Option<String>,
     pub strategy: ExtractionStrategy,
     pub format: FormatType,
     pub compression: CompressionType,
@@ -482,13 +479,6 @@ pub fn build_time_window_query(
     ))
 }
 
-/// The first day of a window of `days_window` days that counts back from `today`.
-pub(crate) fn window_opens(today: chrono::NaiveDate, days_window: u32) -> chrono::NaiveDate {
-    today
-        .checked_sub_days(chrono::Days::new(u64::from(days_window)))
-        .unwrap_or(chrono::NaiveDate::MIN)
-}
-
 /// The time-window wrap of `base_query` in `engine`'s dialect: the rows from `days_window` days before `today` on.
 fn time_window_query(
     base_query: &Statement,
@@ -497,7 +487,9 @@ fn time_window_query(
     (today, days_window): (chrono::NaiveDate, u32),
     engine: SqlEngine,
 ) -> Statement {
-    let first_day = window_opens(today, days_window);
+    let first_day = today
+        .checked_sub_days(chrono::Days::new(u64::from(days_window)))
+        .unwrap_or(chrono::NaiveDate::MIN);
     let since = match time_type {
         TimeColumnType::Timestamp => Since::Day(first_day),
         TimeColumnType::Unix => {

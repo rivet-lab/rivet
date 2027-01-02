@@ -1,7 +1,7 @@
 //! **Layer: Execution** (with bounded persistence writes)
 
 pub(in crate::pipeline) mod attempt;
-pub(in crate::pipeline) mod detect;
+mod detect;
 mod exec;
 pub(crate) mod math;
 mod parallel_checkpoint;

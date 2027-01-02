@@ -342,7 +342,7 @@ fn unordered_cursor(
     )
 }
 
-/// Refuse a plan another rivet sealed whose read this one would not plan: a key the server sorts by another relation than it compares, or a day compared with text in another form.
+/// Refuse a plan another rivet sealed whose seek this one would not plan: a key the server sorts by another relation than it compares.
 pub fn readmit_sealed_seek(
     src: &mut dyn Source,
     engines: fn(SourceType) -> &'static dyn EngineInterface,
@@ -360,9 +360,7 @@ pub fn readmit_sealed_seek(
         ExtractionStrategy::Keyset(keyset) => keyset.columns().collect(),
         ExtractionStrategy::Snapshot
         | ExtractionStrategy::Chunked(_)
-        | ExtractionStrategy::TimeWindow { .. } => {
-            return crate::plan::day_admission::readmit_sealed_window(src, plan);
-        }
+        | ExtractionStrategy::TimeWindow { .. } => return Ok(()),
     };
     let (query, overrides) = (plan.typed_query(), &plan.column_overrides);
     let mappings = src.catalog().type_mappings(query, overrides)?;

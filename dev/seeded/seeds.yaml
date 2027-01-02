@@ -9778,26 +9778,6 @@ seeds:
       mongo:
         na: "MongoDB reads by `_id` only and has no cursor column to admit"
 
-  - name: day-text-form-unchecked
-    class: "a text column with days in another form than `YYYY-MM-DD` is compared with a day by `time_window`, or bounds the days of `chunk_by_days` or `partition_by`: rows fall on the wrong side, exit 0"
-    history: "found 2027-01-01 while the order of keys was checked: a SQL Server window over `31/12/2026` left rows out in 0.35.0"
-    scope: source
-    engines:
-      postgres:
-        switch: day-text-form-unchecked
-        cells: ["lib:only_text_in_another_day_form_is_refused", "order_equals_seek_postgres"]
-      mysql:
-        switch: day-text-form-unchecked
-        cells: ["lib:only_text_in_another_day_form_is_refused", "order_equals_seek_mysql"]
-      mssql:
-        switch: day-text-form-unchecked
-        cells: ["lib:only_text_in_another_day_form_is_refused", "order_equals_seek_mssql"]
-      oracle:
-        switch: day-text-form-unchecked
-        cells: ["lib:only_text_in_another_day_form_is_refused", "order_equals_seek_oracle"]
-      mongo:
-        na: "MongoDB has no day column: a split by days is a SQL predicate"
-
   - name: sealed-plan-seek-unchecked
     class: "`rivet apply` runs a plan an older rivet sealed over a key this one refuses, or over day chunks counted in the offset of each row: rows are passed, exit 0"
     history: "found 2027-01-01 by an independent check: plans of 0.35.0 over a BIT key, an ENUM cursor and a DATETIMEOFFSET day chunk lost rows when applied by the fixed build"

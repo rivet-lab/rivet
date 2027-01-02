@@ -40,7 +40,6 @@ pub mod plan {
     pub mod campaign {
         pub use crate::plan::campaign::recommend_campaign;
     }
-    pub mod day_admission {}
     pub mod cursor_admission {
         pub use crate::plan::cursor_admission::{Admission, admit_exports, readmit_sealed_seek};
     }

@@ -67,18 +67,10 @@ pub fn count_usize(count: i64) -> usize {
     usize::try_from(count).unwrap_or(0)
 }
 
-/// Parse a `NaiveDate` from a DB scalar that starts with the day as `YYYY-MM-DD`: a date, a datetime, ISO-8601 with `T`. A day without its zeros or behind a space is none: as text it does not sort where the day does.
+/// Parse a `NaiveDate` from a DB scalar: a date, a datetime, ISO-8601 with `T`, or any text that starts with `YYYY-MM-DD`.
 pub fn parse_date_flexible(s: &str) -> Option<chrono::NaiveDate> {
-    let sorts_as_its_day = |day: &chrono::NaiveDate| {
-        seeded!("day-text-form-unchecked", true, false)
-            || s.starts_with(&day.format("%Y-%m-%d").to_string())
-    };
-    day_of(s.trim()).filter(sorts_as_its_day)
-}
-
-/// The day `s` names, in any form chrono reads as year, month, day.
-fn day_of(s: &str) -> Option<chrono::NaiveDate> {
     use chrono::NaiveDate;
+    let s = s.trim();
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
         .ok()
         .or_else(|| {
@@ -194,10 +186,6 @@ mod tests {
         assert!(parse_date_flexible("").is_none());
         assert!(parse_date_flexible("not-a-date").is_none());
         assert!(parse_date_flexible("12345").is_none());
-        for unsorted in ["2026-1-5", "2026-12-5", " 2026-12-05", "05/12/2026"] {
-            assert_eq!(parse_date_flexible(unsorted), None, "{unsorted}");
-        }
-        assert_eq!(parse_date_flexible("2026-12-05  "), Some(d("2026-12-05")));
     }
 
     #[test]

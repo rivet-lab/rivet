@@ -15,7 +15,6 @@ pub(crate) mod dialect;
 mod lexis;
 mod page;
 mod projection;
-mod reach;
 mod seek;
 mod slice;
 mod statement;
@@ -28,7 +27,6 @@ pub use page::{
     first_row_sql, incremental_rows_sql, incremental_sql, keyset_page_sql, tuple_page_sql,
 };
 pub use projection::{Projection, select_all_of};
-pub use reach::Indexed;
 pub use seek::{KeyBound, KeySeeks, KeySide};
 pub use slice::{
     ChunkWindow, Since, answering_sql, bucket_sql, chunk_count_sql, chunk_sql, key_window_sql,

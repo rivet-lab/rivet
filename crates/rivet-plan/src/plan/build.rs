@@ -16,7 +16,6 @@ use crate::plan::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
 };
 use crate::plan::cursor_admission::admit_incremental_cursor;
-use crate::plan::day_admission::admit_window;
 
 use crate::source::engine_interface::EngineInterface;
 use crate::source::{missing_relation_refusal, names_a_missing_relation};
@@ -184,21 +183,6 @@ pub fn question_limits(source: &SourceConfig, export: &ExportConfig) -> Statemen
     batch_tuning(source, source.tuning_of(export).as_ref()).question_limits()
 }
 
-/// Puts the limits of the questions about rows on `probe`, then judges the day column of a window over `query` by them.
-fn admit_days(
-    mut probe: Option<&mut (dyn crate::source::Source + '_)>,
-    engines: fn(SourceType) -> &'static dyn crate::source::engine_interface::EngineInterface,
-    of: (&Config, &ExportConfig),
-    query: &crate::sql::Statement,
-    tuning: &SourceTuning,
-) -> Result<Option<String>> {
-    let limits = tuning.probe_limits();
-    if let Some(src) = probe.as_deref_mut() {
-        src.limit_statements(limits)?;
-    }
-    admit_window(probe, engines, of, query, limits.statement_timeout_s)
-}
-
 /// The refusal of a `mode` that needs a setting the export does not have.
 fn mode_needs(export: &ExportConfig, mode: &str, setting: &str) -> anyhow::Error {
     crate::error::coded(
@@ -291,13 +275,10 @@ pub fn build_plan_on(
         (export.split.is_some() || export.partition_window.is_some()).then(|| resolved.clone());
     let base_query = bounded(resolved)?;
 
-    let days_not_checked = admit_days(
-        probe.as_deref_mut(),
-        engines,
-        (config, export),
-        &base_query,
-        &tuning,
-    )?;
+    if let Some(src) = probe.as_deref_mut() {
+        src.limit_statements(tuning.probe_limits())?;
+    }
+
     let mut single_pass_of = None;
     let strategy = match export.mode {
         ExportMode::Full => full_strategy(config, export),
@@ -331,7 +312,6 @@ pub fn build_plan_on(
         single_pass_of,
         collection_incarnation: None,
         found_tables: Vec::new(),
-        days_not_checked,
         partition_rollover: partition_rollover_of(config, export),
         source_table: export
             .snapshot_label

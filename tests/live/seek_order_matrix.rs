@@ -473,10 +473,6 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
         all.map(|t| format!("'{t}'")).collect()
     };
     let other = texts(&["01/12/2999"]);
-    let hidden = || {
-        let keys = texts(&["0001-01-01", "19/12/2999"]);
-        day_column("VARCHAR(50)", &keys, &[], &[Days::Window])
-    };
     let strays = || DayColumn {
         before: 4,
         unread: "the oracle reads a window over text as timestamps, and a text that is none stops it",
@@ -501,19 +497,17 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
     let split: &'static [Days] = &[Days::Chunks, Days::Partitions];
     match engine {
         SqlEngine::Pg => vec![
-            hidden(),
             strays(),
             between("VARCHAR(70)"),
             day_column("TEXT", &text, ALL_DAYS, &[]),
-            day_column("VARCHAR(40)", &other, &[], ALL_DAYS),
+            day_column("VARCHAR(40)", &other, &[], split),
             day_column("TIMESTAMPTZ", &zoned(""), ALL_DAYS, &[]),
         ],
         SqlEngine::Mysql => vec![
-            hidden(),
             strays(),
             between("VARCHAR(70)"),
             day_column("VARCHAR(40)", &text, ALL_DAYS, &[]),
-            day_column("CHAR(40)", &other, &[], ALL_DAYS),
+            day_column("CHAR(40)", &other, &[], split),
         ],
         SqlEngine::Mssql => {
             let timed = [format!("{eve} 23:59:59"), format!("{first}")]
@@ -522,12 +516,11 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
                 .map(|t| format!("CAST('{t}' AS DATETIME2)"))
                 .into();
             vec![
-                hidden(),
                 strays(),
                 between("VARCHAR(70)"),
                 day_column("VARCHAR(40)", &text, ALL_DAYS, &[]),
                 day_column("NVARCHAR(40)", &text, ALL_DAYS, &[]),
-                day_column("CHAR(40)", &other, &[], ALL_DAYS),
+                day_column("CHAR(40)", &other, &[], split),
                 day_column("DATETIMEOFFSET(3)", &zoned(""), ALL_DAYS, &[]),
                 DayColumn {
                     declared: "columns: { k: text }",
@@ -620,7 +613,6 @@ fn grade_days(engine: SqlEngine) -> Vec<String> {
                     let (table, _guard) = engine.create("oes_day", &columns);
                     insert_keys(engine, &table, &column.keys, 0);
                     let passed = if *by == Days::Window {
-                        engine.exec(&format!("CREATE INDEX {table}_k ON {table} (k)"));
                         column.before
                     } else {
                         0
@@ -673,23 +665,6 @@ fn a_window_over_a_number_is_refused(engine: SqlEngine) {
     assert_eq!((ids.into_iter().collect::<Vec<_>>(), rows), (vec![0], 1));
 }
 
-/// A window over text that no index starts with reads nothing more: the run delivers, and only `check` says that the days were not checked.
-fn a_window_without_an_index_is_not_checked(engine: SqlEngine) {
-    let columns = format!("k VARCHAR(40) NOT NULL, id {} PRIMARY KEY", engine.int32());
-    let (table, _guard) = engine.create("oes_ind", &columns);
-    let today = chrono::Utc::now().date_naive();
-    insert_keys(engine, &table, &[format!("'{today}'")], 0);
-    let window = ["time_column: k", "days_window: 5"];
-    let rig = engine.staged(engine.rig(&table), "time_window", &window);
-    let warned = "whether it holds its days as `YYYY-MM-DD` was not checked";
-    let said = rig.run_ok_capture();
-    assert!(!said.contains(warned), "{said}");
-    let checked = rig.cli(&["check"]);
-    let said = String::from_utf8_lossy(&checked.stderr);
-    assert!(checked.status.success(), "{said}");
-    assert!(said.contains(warned), "{said}");
-}
-
 /// An empty table with a key `k` and an `id` constrained as `(k, id)` says, or keyed by both in [`Mode::Composite`]; the rig that exports it in `mode`, and the table's guard.
 fn seeking(
     engine: SqlEngine,
@@ -732,9 +707,6 @@ fn seeking(
     let rig = engine.staged(engine.rig(&export), kind, &seek);
     (table, rig, guard)
 }
-
-/// The body of a cell of a window over one table.
-type Window = fn(SqlEngine);
 
 /// The body of a cell: the engine, its key column type, the mode.
 type Cell = fn(SqlEngine, &str, Mode);
@@ -791,19 +763,11 @@ fn grade(engine: SqlEngine) {
         println!("ORDER-EQUALS-SEEK FAIL {engine:?}/ledger {line}");
     }
     red.extend(walk);
-    let windows: [(&str, Window); 2] = [
-        ("number", a_window_over_a_number_is_refused),
-        ("no index", a_window_without_an_index_is_not_checked),
-    ];
-    let columns = day_columns(engine, chrono::Utc::now().date_naive());
-    let compares_text = columns.iter().any(|c| c.refused.contains(&Days::Window));
-    for (name, grade) in windows.into_iter().take(1 + usize::from(compares_text)) {
-        let passed = catch_unwind(|| grade(engine)).is_ok();
-        let word = if passed { "PASS" } else { "FAIL" };
-        println!("ORDER-EQUALS-SEEK {word} {engine:?}/{name}/Window");
-        if !passed {
-            red.push(format!("{engine:?}/{name}/Window"));
-        }
+    let number = catch_unwind(|| a_window_over_a_number_is_refused(engine));
+    let word = if number.is_ok() { "PASS" } else { "FAIL" };
+    println!("ORDER-EQUALS-SEEK {word} {engine:?}/number/Window");
+    if number.is_err() {
+        red.push(format!("{engine:?}/number/Window"));
     }
     assert!(red.is_empty(), "page order and seek disagree in: {red:?}");
 }
