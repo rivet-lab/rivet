@@ -9,6 +9,10 @@
   two types that no one table can hold stops the run with `RIVET_RUN_COLUMN_TYPE_CHANGED` (exit 4).
   A column dropped while the run reads is told as removed by that run, no longer `schema: unchanged`
   (under `on_schema_drift: fail` it stops the run), and the values read before are loaded.
+  A column added with a default while a cursor export reads is filled in the rows read before it, as
+  one added between two runs is; another column under a name, or a renamed one, stops the run with
+  `RIVET_RUN_COLUMN_REPLACED` (exit 4) on PostgreSQL and SQL Server, which number their columns; on
+  MySQL and Oracle it stops the run when the order of the columns shows it, and is a warning otherwise.
   A column that only an older run waiting for the same load has is loaded from it. A run that died
   and is continued (`--resume`, or the next run of a checkpointed export) counts the columns it read
   before it died; until now a column retyped in between was loaded with wrong values, integers as

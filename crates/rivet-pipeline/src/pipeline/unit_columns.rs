@@ -657,13 +657,7 @@ mod tests {
     #[test]
     fn the_state_keeps_what_a_later_process_needs_and_no_more() {
         let (mut plan, state) = continued_plan();
-        let kept = || {
-            ReadColumns::of_run(&state, "r1")
-                .unwrap()
-                .kept
-                .unwrap()
-                .to_string()
-        };
+        let kept = || ReadColumns::of_run(&state, "r1").unwrap().kept.unwrap();
         let refused = column("n", RivetType::Int32, true).with_refusal("cast it");
         let told = page(&plan, &[refused], &[]);
         let before = kept();
