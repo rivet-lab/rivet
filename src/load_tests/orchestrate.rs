@@ -580,7 +580,8 @@ mod load_ledger_tests {
                 let state = StateStore::open_in_memory().unwrap();
                 let mut plan = cdc_plan(&dir, "orders_dates");
                 plan.mode = mode;
-                plan.specs = vec![TargetColumnSpec {
+                plan.specs = crate::load_tests::spec_ok();
+                plan.specs.push(TargetColumnSpec {
                     column_name: "d".into(),
                     target_type: BqType::Date.into(),
                     autoload_type: BqType::Date.into(),
@@ -589,7 +590,7 @@ mod load_ledger_tests {
                     cast_sql: None,
                     fill: None,
                     read_from: None,
-                }];
+                });
                 let m = one_part("r-d", part(days).len());
                 live_only_decisions::write_at(
                     &dir,
