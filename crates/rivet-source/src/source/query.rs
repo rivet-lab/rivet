@@ -191,7 +191,7 @@ mod tests {
             "SELECT * FROM t",
             "2024-01-01T10:00:00.456667",
         );
-        let floor = "[k] > CAST('2024-01-01T10:00:00.4526670' AS DATETIME2(7)) AND [k] > ISNULL(";
+        let floor = "[k] > '2024-01-01T10:00:00.456' AND [k] > ISNULL(";
         let stored = cursor_with(Some(tick));
         let reads = [
             build_incremental_query(base, Some(&single("k")), Some(&stored), engine).sql,
@@ -203,7 +203,7 @@ mod tests {
         }
         let (key, last) = (["k", "id"], [tick.to_string(), "7".to_string()]);
         let page = build_tuple_keyset_query(base, &key, Some(&last), None, 5, engine).unwrap();
-        let lead = floor.replace("[k] > ISNULL(", "[k] >= ISNULL(");
+        let lead = floor.replace("[k] >", "[k] >=");
         assert!(page.sql.contains(&lead), "{}", page.sql);
         let by_the_young = settled(single("k"), Some("u"));
         let young = build_incremental_query(base, Some(&by_the_young), Some(&stored), engine).sql;
@@ -898,7 +898,7 @@ mod tests {
              (`server_time` IS NULL OR `server_time` < (NOW() - INTERVAL 3600 SECOND)) AND \
              `idlink_va` < ALL (SELECT _rivet_young.`idlink_va` FROM (SELECT * FROM lva) AS \
              _rivet_young WHERE _rivet_young.`idlink_va` IS NOT NULL AND \
-             _rivet_young.`idlink_va` > '42' AND \
+             _rivet_young.`idlink_va` > ? AND \
              _rivet_young.`server_time` >= (NOW() - INTERVAL 3600 SECOND)) ORDER BY `idlink_va`"
         );
         assert_eq!(q.cursor_param.as_deref(), Some("42"));

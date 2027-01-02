@@ -448,6 +448,8 @@ mod sec_terminal_inject;
 mod sec_tls_defaults;
 #[path = "live/seek_order_matrix.rs"]
 mod seek_order_matrix;
+#[path = "live/server_truth.rs"]
+mod server_truth;
 
 #[path = "live/oracle_sensitivity.rs"]
 mod oracle_sensitivity;
