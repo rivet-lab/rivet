@@ -254,7 +254,7 @@ fn array_rows(w: &Warehouse, table: &str) -> (String, Vec<String>) {
     (of, rows.collect())
 }
 
-/// An export whose `numeric(10,2)[]` an earlier release loaded as text, undeclared again with a row waiting: `check` and two runs are refused with the warehouse unchanged, `a: text` loads the row into the same table as text, and the other way the message names delivers every row as a list.
+/// An export whose `numeric(10,2)[]` an earlier release loaded as text, undeclared again with a row waiting: `check` and two runs are refused with the warehouse unchanged, `a: text` loads the row into the same table as text, and the other way the message names delivers every row as a list, for the next run too. Column `b` has no declared precision and stays text.
 fn a_recorded_text_array_is_refused_before_it_writes(w: &Warehouse, rig: &mut Rig, table: &str) {
     let before = w.fingerprint(rig, table);
     rig.replace_export_line("columns:", UNDECLARED);
@@ -264,8 +264,8 @@ fn a_recorded_text_array_is_refused_before_it_writes(w: &Warehouse, rig: &mut Ri
         assert_refused(&refused, UNIT_CHANGED);
         let text = String::from_utf8_lossy(&refused.stderr).to_string();
         assert!(
-            text.contains(TEXT_SENTENCE) && text.contains(LIST_SENTENCE),
-            "the refusal names both ways out:\n{text}"
+            text.contains(TEXT_SENTENCE) && text.contains(LIST_SENTENCE) && !text.contains("`b`"),
+            "the refusal names both ways out, and no column that is still text:\n{text}"
         );
     }
     assert_eq!(
@@ -295,6 +295,7 @@ fn a_recorded_text_array_is_refused_before_it_writes(w: &Warehouse, rig: &mut Ri
         ),
         "the new export delivers the whole table as a list"
     );
+    rig.run_ok();
 }
 
 /// An incremental export whose array an earlier release recorded as text.
@@ -308,17 +309,20 @@ fn a_recorded_text_array_refuses_a_list_run_before_it_writes() {
     };
     let (table, _guard) = e.create(
         "arrtext",
-        "id INT NOT NULL PRIMARY KEY, v INT NOT NULL, a NUMERIC(10,2)[] NOT NULL",
+        "id INT NOT NULL PRIMARY KEY, v INT NOT NULL, a NUMERIC(10,2)[] NOT NULL, b NUMERIC[] NOT NULL",
     );
     w.adopt(&table);
-    e.exec(&add_rows_sql(&table, "VALUES (1, 1, '{1.50,NULL}')"));
+    e.exec(&add_rows_sql(
+        &table,
+        "VALUES (1, 1, '{1.50,NULL}', '{7.125}')",
+    ));
     let mut rig = w.shape(
         e.staged(e.rig(&table), "incremental", &["cursor_column: v", TEXT]),
         "id",
     );
     rig.run_ok();
     w.load(&rig);
-    e.exec(&add_rows_sql(&table, "VALUES (2, 2, '{-3.25}')"));
+    e.exec(&add_rows_sql(&table, "VALUES (2, 2, '{-3.25}', '{7.125}')"));
     a_recorded_text_array_is_refused_before_it_writes(&w, &mut rig, &table);
 }
 
@@ -332,7 +336,7 @@ fn a_stream_of_a_recorded_text_array_refuses_a_list_run_before_it_writes() {
     };
     let mut scn = CdcScenario::pg_with(
         "arrcdc",
-        "id INT NOT NULL PRIMARY KEY, a NUMERIC(10,2)[] NOT NULL",
+        "id INT NOT NULL PRIMARY KEY, a NUMERIC(10,2)[] NOT NULL, b NUMERIC[] NOT NULL",
         |rig, _| {
             w.shape(rig.cdc("initial: snapshot"), "id")
                 .export_line(TEXT)
@@ -340,9 +344,12 @@ fn a_stream_of_a_recorded_text_array_refuses_a_list_run_before_it_writes() {
     );
     let table = scn.table.clone();
     w.adopt(&table);
-    scn.sql(&add_rows_sql(&table, "VALUES (1, '{1.50,NULL}')"));
+    scn.sql(&add_rows_sql(
+        &table,
+        "VALUES (1, '{1.50,NULL}', '{7.125}')",
+    ));
     scn.rig.run_ok();
     w.load(&scn.rig);
-    scn.sql(&add_rows_sql(&table, "VALUES (2, '{-3.25}')"));
+    scn.sql(&add_rows_sql(&table, "VALUES (2, '{-3.25}', '{7.125}')"));
     a_recorded_text_array_is_refused_before_it_writes(&w, &mut scn.rig, &table);
 }

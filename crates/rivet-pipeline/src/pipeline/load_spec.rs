@@ -69,13 +69,13 @@ impl Was {
         }
     }
 
-    /// Whether a column now of `rivet_type` is one this release re-typed from the recorded form.
-    fn became(self, rivet_type: &RivetType) -> bool {
+    /// Whether a column now delivered as `now` is one this release re-typed from the recorded form.
+    fn became(self, now: &TypeMapping) -> bool {
         match self {
-            Was::Time(was, unit) => clock_of(rivet_type).is_some_and(|(clock, now)| {
+            Was::Time(was, unit) => clock_of(&now.rivet_type).is_some_and(|(clock, now)| {
                 now == unit.other() && (clock == Clock::Time) == (was == Clock::Time)
             }),
-            Was::Text => matches!(rivet_type, RivetType::List { .. }),
+            Was::Text => matches!(now.arrow_type, Some(arrow::datatypes::DataType::List(_))),
         }
     }
 }
@@ -183,7 +183,7 @@ fn delivered_otherwise(recorded: &Recorded, table: Option<&str>, mappings: &[Typ
     table == recorded.table.as_deref()
         && mappings
             .iter()
-            .any(|m| m.column_name == recorded.column && recorded.was.became(&m.rivet_type))
+            .any(|m| m.column_name == recorded.column && recorded.was.became(m))
 }
 
 /// What a time type holds and at which of the two recorded units; `None` for any other type or unit.
@@ -1051,7 +1051,7 @@ pub(crate) mod tests {
         guarded("postgres", CH, INC, "", listed).expect("a list stays a list");
     }
 
-    /// A text array delivered as a list is refused by code with the declaration that keeps the text; one still delivered as text is not.
+    /// A text array delivered as a list is refused by code with the declaration that keeps the text; one still delivered as text is not, whatever its elements are.
     #[test]
     fn a_text_array_now_a_list_is_refused_with_its_declaration() {
         let c = Recorded {
@@ -1071,6 +1071,11 @@ pub(crate) mod tests {
         });
         assert!(delivered_otherwise(&c, None, &list));
         assert!(!delivered_otherwise(&c, None, &now(RivetType::String)));
+        let mut still_text = list.clone();
+        for m in &mut still_text {
+            m.arrow_type = Some(arrow::datatypes::DataType::Utf8);
+        }
+        assert!(!delivered_otherwise(&c, None, &still_text));
         let err = unit_changed("orders", &[&c]);
         crate::error::assert_coded(&err, "RIVET_LOAD_COLUMN_UNIT_CHANGED", 5);
         let text = err.to_string();
