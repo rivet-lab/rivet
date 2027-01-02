@@ -40,8 +40,12 @@ pub struct RunReport {
     pub peak_rss_mb: i64,
     pub retries: u32,
 
-    /// Postgres temp-spill delta in bytes (None on non-PG or when probe failed).
-    pub pg_temp_bytes_delta: Option<i64>,
+    /// The bytes the source wrote to temporary files, on an engine that counts them.
+    #[serde(rename = "pg_temp_bytes_delta")]
+    pub temp_spill_bytes: Option<i64>,
+    /// The label of the report's line for them.
+    #[serde(skip)]
+    pub temp_spill_line: &'static str,
 
     pub validation: Option<ValidationOutcome>,
     pub reconciliation: Option<ReconciliationOutcome>,
@@ -121,7 +125,10 @@ impl RunReport {
             peak_rss_mb: summary.peak_rss_mb,
             retries: summary.retries,
 
-            pg_temp_bytes_delta: summary.pg_temp_bytes_delta,
+            temp_spill_bytes: summary.temp_spill.map(|spill| spill.bytes),
+            temp_spill_line: summary
+                .temp_spill
+                .map_or("", |spill| spill.words.report_line),
 
             validation: summary.validated.map(|passed| ValidationOutcome {
                 passed,
@@ -323,11 +330,12 @@ pub(crate) fn render_markdown(r: &RunReport) -> String {
     if r.retries > 0 {
         out.push_str(&format!("- Retries: {}\n", r.retries));
     }
-    if let Some(t) = r.pg_temp_bytes_delta
+    if let Some(t) = r.temp_spill_bytes
         && t > 0
     {
         out.push_str(&format!(
-            "- PG temp spill: {:.1} MB\n",
+            "- {}: {:.1} MB\n",
+            r.temp_spill_line,
             to_f64(t) / (1024.0 * 1024.0)
         ));
     }

@@ -390,7 +390,7 @@ mod tests {
     use crate::init::yaml_scaffold::export_block::{TableRole, export_block_lines};
     use crate::init::yaml_scaffold::generate_config;
     use crate::init::yaml_scaffold::test_support::{
-        HOSTILE_DECIMAL, HOSTILE_ENGINES, chunked_table, col, hostile_table, keyed_table,
+        HOSTILE_DECIMAL, chunked_table, col, hostile_engines, hostile_table, keyed_table,
         make_table, one_table, pk, scaffold, top_level_keys, warehouse,
     };
     use crate::init::{ColumnInfo, InitYamlDestination, TableInfo, TableStrategy};
@@ -785,7 +785,7 @@ mod tests {
     #[test]
     fn a_hostile_catalog_name_is_scaffolded_as_the_relation_it_names() {
         let dest = InitYamlDestination::default();
-        for (engine, url, schema) in HOSTILE_ENGINES {
+        for (engine, url, schema) in hostile_engines() {
             let benign = generate_config(
                 &hostile_table("t", schema, false),
                 url,
@@ -868,7 +868,7 @@ mod tests {
     #[test]
     fn a_hash_inside_a_name_never_rewraps_the_query() {
         let dest = InitYamlDestination::default();
-        for (engine, url, schema) in HOSTILE_ENGINES {
+        for (engine, url, schema) in hostile_engines() {
             let mut info = make_table(vec![
                 ColumnInfo {
                     is_primary_key: true,
@@ -910,7 +910,7 @@ mod tests {
     #[test]
     fn a_name_without_a_line_break_keeps_the_folded_query_block() {
         let dest = InitYamlDestination::default();
-        for (engine, url, schema) in HOSTILE_ENGINES {
+        for (engine, url, schema) in hostile_engines() {
             for table in ["Orders", "order items", "t-1", "q\"uote", "h#sh", "a: b"] {
                 let info = hostile_table(table, schema, false);
                 let yaml = generate_config(

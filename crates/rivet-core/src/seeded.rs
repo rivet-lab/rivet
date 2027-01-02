@@ -77,7 +77,7 @@ macro_rules! seeded_words_say_retry {
 #[cfg(feature = "seeded")]
 pub(crate) fn words_say_retry(err: &anyhow::Error) -> bool {
     let text = format!("{err:#}").to_lowercase();
-    let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    let any = |words: &[&str]| says_any(&text, words);
     let network = [
         "dns",
         "timeout",
@@ -100,16 +100,23 @@ pub(crate) fn words_say_retry(err: &anyhow::Error) -> bool {
 /// The seeded defects read an unresolved host by any resolver's words.
 #[cfg(feature = "seeded")]
 pub(crate) fn names_unresolved_host(text: &str) -> bool {
-    [
-        "failed to lookup address",
-        "nodename nor servname",
-        "name or service not known",
-        "no such host",
-        "name resolution",
-        "dns error",
-    ]
-    .iter()
-    .any(|p| text.contains(p))
+    says_any(
+        text,
+        &[
+            "failed to lookup address",
+            "nodename nor servname",
+            "name or service not known",
+            "no such host",
+            "name resolution",
+            "dns error",
+        ],
+    )
+}
+
+/// Whether `text` holds one of `words`.
+#[cfg(feature = "seeded")]
+fn says_any(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| text.contains(w))
 }
 
 /// No words decide a retry; only the seeded build above reads any.

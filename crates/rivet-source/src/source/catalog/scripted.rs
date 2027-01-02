@@ -337,7 +337,7 @@ type IntrospectFn = Box<dyn FnMut(&str) -> Result<TableIntrospection> + Send>;
 type SlotFn = Box<dyn FnMut(&str) -> Result<bool> + Send>;
 type RefuseFn = Box<dyn FnMut(&str) -> Result<()> + Send>;
 type PressureFn = Box<dyn FnMut() -> Option<u64> + Send>;
-type HarmFn = Box<dyn FnMut() -> Option<Vec<(String, i64)>> + Send>;
+type HarmFn = Box<dyn FnMut() -> Option<crate::source::harm::HarmCounters> + Send>;
 
 /// The one scriptable `Source` of the offline tests: a catalog and a closure for each other step.
 pub struct ScriptedSource {
@@ -455,7 +455,7 @@ impl ScriptedSource {
     /// Answer every source-harm counter snapshot with `f`.
     pub fn harm_with(
         mut self,
-        f: impl FnMut() -> Option<Vec<(String, i64)>> + Send + 'static,
+        f: impl FnMut() -> Option<crate::source::harm::HarmCounters> + Send + 'static,
     ) -> Self {
         self.harm = Some(Box::new(f));
         self
@@ -533,7 +533,7 @@ impl Source for ScriptedSource {
         let nth = self.seen_timeouts.len();
         self.seen_timeouts.push(Some(seconds));
         if self.expire_at == Some(nth) {
-            return Err(crate::error::StatementDurationTimeout::mssql(seconds).into());
+            return Err(crate::error::StatementDurationTimeout::of("test", seconds).into());
         }
         self.seen_sql.push(sql.to_string());
         (self.scalar)(sql)
@@ -574,7 +574,7 @@ impl Source for ScriptedSource {
         self.pressure.as_mut().and_then(|f| f())
     }
 
-    fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
+    fn harm_counters(&mut self) -> Option<crate::source::harm::HarmCounters> {
         self.harm.as_mut().and_then(|f| f())
     }
 

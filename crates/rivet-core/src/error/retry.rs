@@ -125,7 +125,10 @@ pub fn classify_driver(driver: &Driver, err: &(dyn std::error::Error + 'static))
 }
 
 /// The class one link of an error chain fixes by its type, as `driver` or the store, HTTP and socket types tell it; `None` for any other link.
-fn classify_link(driver: &Driver, e: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
+pub(super) fn classify_link(
+    driver: &Driver,
+    e: &(dyn std::error::Error + 'static),
+) -> Option<RetryClass> {
     if let Some(class) = (driver.retry)(e) {
         return Some(class);
     }
@@ -528,7 +531,7 @@ mod tests {
     #[test]
     fn test_statement_duration_timeout_typed_marker_is_permanent() {
         use crate::error::StatementDurationTimeout;
-        let typed: anyhow::Error = StatementDurationTimeout::mssql(300).into();
+        let typed: anyhow::Error = StatementDurationTimeout::of("mssql", 300).into();
         assert_eq!(
             classify_error(&typed),
             PERMANENT,
@@ -540,32 +543,18 @@ mod tests {
             PERMANENT,
             "typed marker must survive anyhow context wrapping"
         );
-        let msg = format!("{}", StatementDurationTimeout::mssql(300));
+        let msg = format!("{}", StatementDurationTimeout::of("mssql", 300));
         assert!(
             msg.contains("mode: chunked") && msg.contains("statement_timeout_s"),
             "Display must keep the actionable hint: {msg}"
         );
-
-        let my: anyhow::Error = StatementDurationTimeout::mysql(300).into();
-        assert_eq!(
-            classify_error(&my),
-            PERMANENT,
-            "the mysql duration-timeout marker must be permanent too"
-        );
-        let mymsg = format!("{}", StatementDurationTimeout::mysql(300));
-        assert!(
-            mymsg.contains("mode: chunked")
-                && mymsg.contains("chunk_size_memory_mb")
-                && mymsg.contains("statement_timeout_s"),
-            "the mysql Display must name the wide-table escape too: {mymsg}"
-        );
     }
 
-    /// The postgres marker rivet raises for a bounded read is permanent, coded, and names the setting.
+    /// The marker rivet raises for a bounded read is permanent, coded, and names the engine and the setting.
     #[test]
-    fn the_postgres_duration_timeout_marker_is_permanent_and_coded() {
+    fn a_duration_timeout_marker_is_permanent_and_coded() {
         use crate::error::StatementDurationTimeout;
-        let pg: anyhow::Error = StatementDurationTimeout::postgres(10).into();
+        let pg: anyhow::Error = StatementDurationTimeout::of("postgres", 10).into();
         assert_eq!(classify_error(&pg), PERMANENT);
         crate::error::assert_coded(&pg, "RIVET_SOURCE_STATEMENT_TIMEOUT", 1);
         let msg = format!("{pg}");
@@ -628,11 +617,13 @@ mod tests {
     fn each_typed_permanent_marker_alone_is_permanent_through_the_marker_seam() {
         use crate::error::{JobWaitTimeout, StatementDurationTimeout};
         let markers = [
-            anyhow::Error::uncoded(StatementDurationTimeout::postgres(10)),
-            anyhow::Error::uncoded(JobWaitTimeout::bigquery(
+            anyhow::Error::uncoded(StatementDurationTimeout::of("postgres", 10)),
+            anyhow::Error::uncoded(JobWaitTimeout::of(
+                ("dwh", "job"),
                 "job_1",
                 900,
                 crate::error::JobLeft::Cancelled,
+                "",
             )),
         ];
         for marker in &markers {

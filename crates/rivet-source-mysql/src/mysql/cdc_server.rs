@@ -6,7 +6,7 @@ use mysql::prelude::Queryable as _;
 use serde_json::Value as Json;
 
 use crate::error::{Result, codes};
-use crate::mysql::cdc::identity::BinlogEventAt;
+use crate::mysql::cdc::identity::{BinlogEventAt, EventUnread};
 use crate::mysql::cdc::routing::folds_case;
 use crate::mysql::cdc::session::{
     UNKNOWN_STATEMENT, answer_or_unknown, binlog_disabled, log_refusal, refuse_compressed_binlog,
@@ -203,7 +203,7 @@ pub(crate) fn event_at(
     c: &mut mysql::Conn,
     file: &str,
     commit: Option<&Json>,
-) -> Result<std::result::Result<Option<BinlogEventAt>, String>> {
+) -> Result<std::result::Result<Option<BinlogEventAt>, EventUnread>> {
     let Some(at) = commit.and_then(|c| c.get("at")).and_then(Json::as_u64) else {
         return Ok(Ok(None));
     };
@@ -217,7 +217,7 @@ pub(crate) fn event_at(
             end,
             info: String::from_utf8_lossy(&info).into_owned(),
         }))),
-        Err(mysql::Error::MySqlError(e)) if e.code == 1220 => Ok(Err(e.message)),
+        Err(mysql::Error::MySqlError(e)) if e.code == 1220 => Ok(Err(EventUnread::of(e.message))),
         Err(e) => Err(
             anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e).context(
                 crate::source::cdc::Step(format!(

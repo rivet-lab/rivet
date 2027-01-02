@@ -55,7 +55,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         compression: String::new(),
         destination_uri: None,
         source_count: None,
-        pg_temp_bytes_delta: None,
+        temp_spill: None,
         skip_reason: None,
         reconciled: None,
         failed_after_delivery: None,

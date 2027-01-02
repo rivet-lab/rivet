@@ -428,7 +428,7 @@ impl BigQueryApi {
             Err(e) => JobLeft::MayStillRun(format!("the cancellation failed: {e:#}")),
         };
         let waited = budget.as_secs();
-        Err(crate::load::JobWaitTimeout::bigquery(&job_ref.job_id, waited, left).into())
+        Err(wait_expired(&job_ref.job_id, waited, left).into())
     }
 
     /// Poll `jobs.get` until the job is DONE or failed; `None` when `budget` ends first.
@@ -1007,6 +1007,15 @@ pub(crate) enum JobOutcome {
     Failed(String),
 }
 
+/// The stop of a wait for the job `job_id` that ran out after `seconds`.
+fn wait_expired(job_id: &str, seconds: u64, left: JobLeft) -> crate::load::JobWaitTimeout {
+    let check = format!(
+        "SELECT state, error_result FROM `region-<your dataset's region>`.\
+         INFORMATION_SCHEMA.JOBS WHERE job_id = '{job_id}'"
+    );
+    crate::load::JobWaitTimeout::of(("bigquery", "job"), job_id, seconds, left, &check)
+}
+
 /// Ask BigQuery to cancel a job (`jobs.cancel`), which answers before the job has ended.
 fn cancel_job(api: &BigQueryApi, job_ref: &JobRef) -> Result<()> {
     if seeded!("expired-warehouse-job-left-running", true, false) {
@@ -1317,6 +1326,18 @@ pub(crate) fn kind_of_resource(meta: Option<&Value>) -> Result<crate::load::Obje
         "VIEW" => crate::load::ObjectKind::View,
         _ => crate::load::ObjectKind::Other,
     })
+}
+
+#[test]
+fn a_job_wait_timeout_names_the_job_and_how_long_it_waited() {
+    let left = JobLeft::MayStillRun("no answer".into());
+    assert_eq!(
+        crate::bq_rest::wait_expired("job_42", 900, left).to_string(),
+        "bigquery: stopped waiting for job `job_42` after 900s, and could not see it cancelled \
+         (no answer): the job may still be RUNNING, so check it there before re-running: SELECT \
+         state, error_result FROM `region-<your dataset's region>`.INFORMATION_SCHEMA.JOBS WHERE \
+         job_id = 'job_42'. An append mode that re-consumes the same runs would double them"
+    );
 }
 
 #[cfg(test)]

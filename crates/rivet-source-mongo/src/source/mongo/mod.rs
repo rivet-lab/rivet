@@ -1210,7 +1210,7 @@ impl Source for MongoSource {
         Some(self)
     }
 
-    fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
+    fn harm_counters(&mut self) -> Option<crate::source::harm::HarmCounters> {
         let session = &self.session;
         session.block_on(async {
             let status = session
@@ -1219,7 +1219,7 @@ impl Source for MongoSource {
                 .run_command(doc! { "serverStatus": 1 })
                 .await
                 .ok()?;
-            Some(harm_from_server_status(&status))
+            Some(harm_from_server_status(&status).into())
         })
     }
 

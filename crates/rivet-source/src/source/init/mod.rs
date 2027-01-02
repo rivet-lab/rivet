@@ -110,39 +110,7 @@ pub struct InitEngine {
     pub wide_rows_one_worker: bool,
 }
 
-/// Oracle's answers in a build without the driver: every read is refused, the facts stand.
-pub fn oracle_without_driver() -> InitEngine {
-    InitEngine {
-        introspect_table: |req| {
-            let _ = req.cdc;
-            Err(crate::source::oracle_feature_missing())
-        },
-        scan: |req, _| {
-            let _ = req.cdc;
-            Err(crate::source::oracle_feature_missing())
-        },
-        schema_scope: oracle_schema_scope,
-        table_scope: quoted_schema_table,
-        header_names_schema: true,
-        relation_names_schema: true,
-        path_names_schema: false,
-        unquoted: Unquoted::FoldsUpper,
-        cdc_baseline: CdcBaseline::Snapshot,
-        cdc_stream: CdcStream::LogMiner,
-        full_reads_table: false,
-        table_only: false,
-        standby_drains_unbounded: false,
-        wide_rows_one_worker: false,
-    }
-}
-
 /// `table "<schema>"."<table>"`, the discovery scope of one table on an engine that quotes with double quotes.
 pub fn quoted_schema_table(info: &TableInfo) -> String {
     format!("table \"{}\".\"{}\"", info.schema, info.table)
-}
-
-/// The discovery scope of an Oracle schema scan; needs no connection, so it stands without the `oracle` feature.
-fn oracle_schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
-    let owner = named_schema(schema).unwrap_or("(current schema)");
-    Ok(format!("Oracle schema \"{owner}\""))
 }

@@ -413,7 +413,7 @@ impl MssqlSource {
             rt.block_on(async { tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await }),
         );
         self.hang_up();
-        Err(crate::source::StatementDurationTimeout::mssql(statement_timeout_s).into())
+        Err(crate::source::StatementDurationTimeout::of("mssql", statement_timeout_s).into())
     }
 
     /// Close the connection with whatever answer is still on its way, which the server then stops sending.
@@ -796,19 +796,29 @@ fn object_id(table: TableName<'_>) -> String {
 /// How long a cancelled read may take to stop on the server before its connection is closed.
 const CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The number the server gave a failed scalar read, carried by the coded stop built from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ServerNumber(pub(crate) u32);
+
+/// The stop of a scalar read that failed with `e`, the message `what: e`.
+pub(crate) fn scalar_failed(what: &str, e: tiberius::error::Error) -> anyhow::Error {
+    let number = e.code().map(ServerNumber);
+    let message = format!("{what}: {e}");
+    let code = &crate::error::codes::SOURCE_QUERY_FAILED;
+    let cause = anyhow::Error::met(code, &MSSQL, e);
+    let stop = crate::error::CodedError::new(*code, message).caused_by(&cause);
+    anyhow::Error::new(match number {
+        Some(number) => stop.ruled(number),
+        None => stop,
+    })
+}
+
 /// The first cell of `sql`'s first row on `client`.
 async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>> {
     let row = client
         .query(sql, &[])
         .await
-        .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                "mssql: scalar query failed",
-                e,
-            )
-        })?
+        .map_err(|e| scalar_failed("mssql: scalar query failed", e))?
         .into_row()
         .await
         .map_err(|e| rows_failed("mssql: reading scalar row failed", e))?;
@@ -1157,8 +1167,8 @@ impl Source for MssqlSource {
         self.apply_lock_timeout(limits.lock_timeout_s)
     }
 
-    fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
-        MssqlSource::harm_counters(self)
+    fn harm_counters(&mut self) -> Option<crate::source::harm::HarmCounters> {
+        MssqlSource::harm_counters(self).map(Into::into)
     }
 
     fn sample_governor_pressure(&mut self) -> Option<u64> {

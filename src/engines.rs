@@ -80,9 +80,13 @@ pub mod without_oracle {
         SourceLink, UnresolvedCapture,
     };
     use crate::source::init::InitEngine;
-    use crate::source::oracle_feature_missing;
     use crate::source::server_stats::ServerStats;
     use crate::types::{EngineTypes, UnreadTypes};
+
+    /// The refusal of every read of an Oracle source.
+    fn oracle_feature_missing() -> anyhow::Error {
+        crate::source::feature_missing(SourceType::Oracle)
+    }
 
     /// `source.type: oracle` in a build without the `oracle` feature: every read refuses.
     pub struct OracleFeatureMissing;
@@ -123,7 +127,32 @@ pub mod without_oracle {
         }
 
         fn init(&self) -> InitEngine {
-            crate::source::init::oracle_without_driver()
+            InitEngine {
+                introspect_table: |req| {
+                    let _ = req.cdc;
+                    Err(oracle_feature_missing())
+                },
+                scan: |req, _| {
+                    let _ = req.cdc;
+                    Err(oracle_feature_missing())
+                },
+                schema_scope: |_, schema| {
+                    let owner =
+                        crate::source::init::named_schema(schema).unwrap_or("(current schema)");
+                    Ok(format!("Oracle schema \"{owner}\""))
+                },
+                table_scope: crate::source::init::quoted_schema_table,
+                header_names_schema: true,
+                relation_names_schema: true,
+                path_names_schema: false,
+                unquoted: crate::source::init::Unquoted::FoldsUpper,
+                cdc_baseline: crate::source::init::CdcBaseline::Snapshot,
+                cdc_stream: crate::source::init::CdcStream::LogMiner,
+                full_reads_table: false,
+                table_only: false,
+                standby_drains_unbounded: false,
+                wide_rows_one_worker: false,
+            }
         }
 
         fn connect(

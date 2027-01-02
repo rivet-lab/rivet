@@ -22,6 +22,7 @@ use rivet::source::catalog::{
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
 use rivet::source::cursor_plan::IncrementalCursorPlan;
+use rivet::source::harm::HarmCounters;
 use rivet::source::{BatchSink, Described, ExportRequest, KeySampler, Source, TableIntrospection};
 use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
@@ -299,7 +300,9 @@ fn context_names_the_engine(s: &mut Noted, label: &str) {
 
 /// The harm counters are named after their engine, each once, and none is negative.
 fn counters_are_the_engines_own(s: &mut Noted, prefix: &str) {
-    let counters = s.harm_counters().expect("harm counters");
+    let told = s.harm_counters().expect("harm counters");
+    assert!(told.temp_spill.is_none_or(|spill| spill.bytes >= 0));
+    let counters = told.named;
     assert!(!counters.is_empty());
     let names: std::collections::BTreeSet<&str> =
         counters.iter().map(|(n, _)| n.as_str()).collect();

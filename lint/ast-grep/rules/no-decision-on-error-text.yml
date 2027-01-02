@@ -1,0 +1,111 @@
+id: no-decision-on-error-text
+language: rust
+severity: error
+message: "a decision read from the words of an error: a reworded message, or data the message quotes, changes it. Ask the error's code (`error_code`, `rule_of`), its type (`downcast_ref`), or what its driver tells (`failure_class`, `absent_object`, `classify_error`)"
+files:
+  - "src/**/*.rs"
+  - "crates/*/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+  - "**/tests/**"
+  - "**/*_tests/**"
+utils:
+  rendered-error:
+    any:
+      - kind: macro_invocation
+        regex: '^format!\s*\(\s*"[^"]*\{\w*:#\}'
+      - kind: call_expression
+        regex: '^(?:self\.)?(?:e|err|error|why|cause|stop|failure|inner|refused|stopped)(?:\.root_cause\(\))?\.to_string\(\)$'
+      - kind: call_expression
+        regex: '^(?:crate::redact::|redact::)?(?:coded_line|redact_error)\('
+  search:
+    kind: field_identifier
+    any:
+      - regex: '^(?:contains|starts_with|ends_with|eq_ignore_ascii_case)$'
+      - all:
+          - regex: '^(?:find|rfind|split_once|rsplit_once|strip_prefix|strip_suffix)$'
+          - inside:
+              kind: call_expression
+              stopBy:
+                kind: arguments
+              inside:
+                kind: field_expression
+                has:
+                  field: field
+                  regex: '^(?:is_some|is_none|is_some_and|is_none_or)$'
+rule:
+  any:
+    - kind: call_expression
+      has:
+        field: function
+        kind: field_expression
+        all:
+          - has:
+              field: field
+              matches: search
+          - has:
+              field: value
+              any:
+                - matches: rendered-error
+                - has:
+                    matches: rendered-error
+                    stopBy: end
+                - regex: '^(?:\w+\.)*(?:msg|err_msg|error_msg|error_message|err_text|error_text|last_error|warning)(?:\.\w+\(\))*$'
+    - kind: call_expression
+      all:
+        - has:
+            field: function
+            kind: field_expression
+            all:
+              - has:
+                  field: field
+                  matches: search
+              - has:
+                  field: value
+                  pattern: $TEXT
+        - inside:
+            kind: block
+            stopBy: end
+            has:
+              kind: let_declaration
+              all:
+                - has:
+                    field: pattern
+                    pattern: $TEXT
+                - has:
+                    field: value
+                    any:
+                      - matches: rendered-error
+                      - has:
+                          matches: rendered-error
+                          stopBy: end
+    - kind: binary_expression
+      regex: '[=!]='
+      any:
+        - has:
+            field: left
+            matches: rendered-error
+        - has:
+            field: right
+            matches: rendered-error
+    - kind: match_expression
+      has:
+        field: value
+        any:
+          - matches: rendered-error
+          - has:
+              matches: rendered-error
+              stopBy: end
+  not:
+    any:
+      - inside:
+          kind: mod_item
+          stopBy: end
+          follows:
+            kind: attribute_item
+            regex: 'cfg\((test|all\(test)'
+      - inside:
+          kind: macro_invocation
+          stopBy: end
+          regex: '^(?:assert|debug_assert)'

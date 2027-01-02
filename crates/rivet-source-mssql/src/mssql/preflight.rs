@@ -2,7 +2,7 @@
 
 use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
-use crate::mssql::MssqlSource;
+use crate::mssql::{MssqlSource, ServerNumber};
 use crate::source::Source;
 use crate::source::preflight::{
     ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
@@ -135,28 +135,18 @@ fn mssql_schema_verdict(e: anyhow::Error, export: &ExportConfig) -> Option<anyho
             export.query.as_deref(),
         ));
     }
-    let m = format!("{e:#}");
-    let detail = if m.contains("Invalid column name") {
-        "a column in the export's query does not exist"
-    } else {
-        return None;
-    };
-    let code_label = mssql_error_code(&m)
-        .map(|c| format!("error {c}"))
-        .unwrap_or_else(|| "SQL Server schema error".into());
-    Some(PreflightSchemaError::new(detail, code_label).into_error())
+    let number = crate::error::rule_of::<ServerNumber>(&e)?;
+    (number == INVALID_COLUMN).then(|| {
+        PreflightSchemaError::new(
+            "a column in the export's query does not exist",
+            format!("error {}", number.0),
+        )
+        .into_error()
+    })
 }
 
-/// Pull the SQL Server error number from a tiberius error's Display string (`"… (code.
-fn mssql_error_code(msg: &str) -> Option<u16> {
-    msg.split("code: ")
-        .nth(1)?
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .parse()
-        .ok()
-}
+/// Error 207: the statement names a column the result does not have.
+const INVALID_COLUMN: ServerNumber = ServerNumber(207);
 
 fn row_estimate_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -> Option<i64> {
     match conn.scalar_read(&crate::mssql::row_count_sql(qualified_table)) {
@@ -256,9 +246,7 @@ use crate::sql::table_from_simple_query;
 #[cfg(test)]
 mod tests {
     use crate::config::ExportConfig;
-    use crate::mssql::preflight::{
-        grants_projection, mssql_error_code, mssql_schema_verdict, open,
-    };
+    use crate::mssql::preflight::{grants_projection, mssql_schema_verdict, open};
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::source::cdc::ReadableColumns;
     use crate::source::engine_interface::SourceLink;
@@ -358,18 +346,16 @@ mod tests {
             table: Some("orders".to_string()),
             ..crate::config::sample_export("orders")
         };
-        let failed = |absent, text: &str| {
-            anyhow::Error::new(
-                crate::error::CodedError::new(
-                    crate::error::codes::SOURCE_QUERY_FAILED,
-                    format!("mssql: scalar query failed: {text}"),
-                )
-                .naming(absent),
+        let stop = |text: &str| {
+            crate::error::CodedError::new(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                format!("mssql: scalar query failed: {text}"),
             )
         };
-        let probe = |text: &str| failed(None, text);
         let missing = mssql_schema_verdict(
-            failed(Some(crate::error::AbsentObject::Relation), "Token error: 'Invalid object name 'orders'.' on server x executing  on line 1 (code: 208, state: 1, class: 16)"),
+            stop("Invalid object name")
+                .naming(Some(crate::error::AbsentObject::Relation))
+                .into(),
             &orders,
         )
         .expect("a missing relation is a verdict");
@@ -383,7 +369,9 @@ mod tests {
             "{missing:#}"
         );
         let column = mssql_schema_verdict(
-            probe("Token error: 'Invalid column name 'totl'.' on server x executing  on line 1 (code: 207, state: 1, class: 16)"),
+            stop("Ungültiger Spaltenname 'totl'.")
+                .ruled(crate::mssql::ServerNumber(207))
+                .into(),
             &orders,
         )
         .expect("a missing column is a verdict");
@@ -395,20 +383,16 @@ mod tests {
             "{text}"
         );
         assert!(
-            mssql_schema_verdict(probe("connection reset by peer"), &orders).is_none(),
+            mssql_schema_verdict(stop("Invalid column name").into(), &orders).is_none(),
+            "words alone are no verdict"
+        );
+        assert!(
+            mssql_schema_verdict(
+                stop("x").ruled(crate::mssql::ServerNumber(1205)).into(),
+                &orders
+            )
+            .is_none(),
             "an operational failure stays fail-soft"
         );
-    }
-
-    #[test]
-    fn mssql_error_code_parsed_from_tiberius_display() {
-        let m = "mssql: scalar query failed: Token error: 'Invalid object name \
-                 'ordrs'.' on server x executing  on line 1 (code: 208, state: 1, class: 16)";
-        assert_eq!(mssql_error_code(m), Some(208));
-        assert_eq!(
-            mssql_error_code("Invalid column name 'totl'. (code: 207)"),
-            Some(207)
-        );
-        assert_eq!(mssql_error_code("connection reset; no code here"), None);
     }
 }

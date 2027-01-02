@@ -39,7 +39,7 @@ macro_rules! source_methods {
                 SampleGovernorPressure: "sample_governor_pressure is the server's own counter, between two direct reads of it (MongoDB: none, it has no foreign-pressure counter)"
                     => fn sample_governor_pressure(&mut self) -> Option<u64>;
                 HarmCounters: "harm_counters are named after their engine, each once, and none is negative"
-                    => fn harm_counters(&mut self) -> Option<Vec<(String, i64)>>;
+                    => fn harm_counters(&mut self) -> Option<HarmCounters>;
                 ServerContext: "server_context is a JSON object naming the engine and a version"
                     => fn server_context(&mut self) -> Option<String>;
             }

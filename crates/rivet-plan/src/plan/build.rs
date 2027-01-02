@@ -824,8 +824,8 @@ fn keyset_recovery(export: &ExportConfig) -> (bool, bool) {
     (export.chunk_checkpoint || incremental, incremental)
 }
 
-/// Refuse a MySQL keyset key under a `uuid` override.
-fn refuse_mysql_uuid_keyset_key(
+/// Refuse a keyset key under a `uuid` override where the engine pages by no such key.
+fn refuse_uuid_override_of_keyset_key(
     source_type: crate::config::SourceType,
     export: &ExportConfig,
     key: &str,
@@ -925,13 +925,13 @@ fn validated_implicit_key<'a>(
             Ok(ImplicitKey::Column(c))
         }
         Some(ImplicitKey::UniqueKey(key)) => {
-            refuse_mysql_uuid_keyset_key(source_type, export, key)?;
+            refuse_uuid_override_of_keyset_key(source_type, export, key)?;
             Ok(ImplicitKey::UniqueKey(key))
         }
         Some(key) => Ok(key),
         None => {
             for (key, _) in &introspection.refused_keyset_keys {
-                refuse_mysql_uuid_keyset_key(source_type, export, key)?;
+                refuse_uuid_override_of_keyset_key(source_type, export, key)?;
             }
             let refused: String = introspection
                 .refused_keyset_keys
@@ -1072,7 +1072,7 @@ fn chunked_strategy_from_introspection(
 
     if let Some(chunk_key) = export.chunk_by_key.as_ref() {
         for column in chunk_key.columns() {
-            refuse_mysql_uuid_keyset_key(source_type, export, column)?;
+            refuse_uuid_override_of_keyset_key(source_type, export, column)?;
         }
         check_chunk_by_key(source_type, export, tbl, chunk_key, introspection)?;
         log::info!(target: "rivet::plan::build",
@@ -2414,7 +2414,7 @@ mod tests {
         );
         assert!(classify_error(&reset()).is_transient());
         assert!(classify_error(&coded).is_transient());
-        let over = crate::error::StatementDurationTimeout::mssql(2).into();
+        let over = crate::error::StatementDurationTimeout::of("test", 2).into();
         let kept = unreadable_introspection(over, &minimal_export());
         assert!(!format!("{kept:#}").contains("introspection probe failed"));
         let gone = crate::error::coded(crate::error::codes::SOURCE_TABLE_NOT_FOUND, "gone");

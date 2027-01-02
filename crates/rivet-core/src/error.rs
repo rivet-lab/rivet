@@ -193,6 +193,11 @@ pub struct StatementDurationTimeout {
 }
 
 impl StatementDurationTimeout {
+    /// The timeout `message` tells of.
+    pub fn new(message: String) -> Self {
+        Self { message }
+    }
+
     /// `error`, whose advice is the one for a question about the rows, where it is a stop at the statement limit: `mode: chunked` splits no such question.
     pub fn of_a_question(error: anyhow::Error) -> anyhow::Error {
         let stop = match error.downcast::<Self>() {
@@ -208,70 +213,14 @@ impl StatementDurationTimeout {
         Self { message }.into()
     }
 
-    /// MSSQL client-side statement-duration timeout (no server-side `SET`).
-    pub fn mssql(seconds: u64) -> Self {
-        Self {
-            message: format!(
-                "mssql: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
-                 this query cannot finish within the budget; split it with `mode: chunked` \
-                 (per-chunk statements stay under the limit) or raise \
-                 `tuning.statement_timeout_s`"
-            ),
-        }
-    }
-
-    /// PostgreSQL server-side `statement_timeout` (SQLSTATE 57014) on a read rivet bounded by `tuning.statement_timeout_s`.
-    pub fn postgres(seconds: u64) -> Self {
-        Self {
-            message: format!(
-                "postgres: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
-                 this query cannot finish within the budget; split it with `mode: chunked` \
-                 (per-chunk statements stay under the limit) or raise \
-                 `tuning.statement_timeout_s`"
-            ),
-        }
-    }
-
-    /// MongoDB server-side `maxTimeMS` (error 50) on a read rivet bounded by `tuning.statement_timeout_s`.
-    pub fn mongo(seconds: u64) -> Self {
-        Self {
-            message: format!(
-                "mongodb: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
-                 the server worked on this read longer than that; read the collection in pages \
-                 with `source.mongo.page_size` (each page is a read of its own) or raise \
-                 `tuning.statement_timeout_s`"
-            ),
-        }
-    }
-
-    /// Oracle statement-duration timeout: the driver call timeout plus a check between rows.
-    #[cfg(feature = "oracle")]
-    pub fn oracle(seconds: u64) -> Self {
-        Self {
-            message: format!(
-                "oracle: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
-                 this query cannot finish within the budget; split it with `mode: chunked` \
-                 (per-chunk statements stay under the limit) or raise \
-                 `tuning.statement_timeout_s`"
-            ),
-        }
-    }
-
-    /// MySQL server-side `max_execution_time` timeout (ER_QUERY_TIMEOUT / 3024).
-    /// Wraps the driver's terse "maximum statement execution time exceeded" with
-    /// the actionable fix — including the WIDE-table case (a chunk that still
-    /// times out), which the field's `*_version` tables hit and the raw driver
-    /// error gave no guidance for.
-    pub fn mysql(seconds: u64) -> Self {
-        Self {
-            message: format!(
-                "mysql: statement timeout after {seconds}s (max_execution_time from \
-                 tuning.statement_timeout_s) — this query exceeded its time budget (ERROR 3024). \
-                 Split it with `mode: chunked` / `chunk_by_key` so per-chunk queries stay under \
-                 the limit; if a CHUNK still times out on a WIDE table, lower `chunk_size` or use \
-                 `chunk_size_memory_mb:` (width-aware chunking); or raise `tuning.statement_timeout_s`"
-            ),
-        }
+    /// The timeout of a read by `engine` that `tuning.statement_timeout_s` bounded.
+    pub fn of(engine: &str, seconds: u64) -> Self {
+        Self::new(format!(
+            "{engine}: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
+             this query cannot finish within the budget; split it with `mode: chunked` \
+             (per-chunk statements stay under the limit) or raise \
+             `tuning.statement_timeout_s`"
+        ))
     }
 }
 
@@ -311,26 +260,8 @@ pub struct JobWaitTimeout {
 }
 
 impl JobWaitTimeout {
-    /// The BigQuery poll loop gave up on `job_id` after `seconds`.
-    pub fn bigquery(job_id: &str, seconds: u64, left: JobLeft) -> Self {
-        let check = format!(
-            "SELECT state, error_result FROM `region-<your dataset's region>`.\
-             INFORMATION_SCHEMA.JOBS WHERE job_id = '{job_id}'"
-        );
-        Self::said(("bigquery", "job"), job_id, seconds, left, &check)
-    }
-
-    /// The Snowflake poll loop gave up on statement `handle` after `seconds`.
-    pub fn snowflake(handle: &str, seconds: u64, left: JobLeft) -> Self {
-        let check = format!(
-            "SELECT execution_status, error_message FROM \
-             TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER()) WHERE query_id = '{handle}'"
-        );
-        Self::said(("snowflake", "statement"), handle, seconds, left, &check)
-    }
-
-    /// The message: which job, how long, and whether it can still write.
-    fn said(
+    /// The timeout of a wait for the job `id`: how long it was, whether the job can still write, and the `check` that tells.
+    pub fn of(
         (warehouse, what): (&str, &str),
         id: &str,
         seconds: u64,
@@ -2994,23 +2925,22 @@ mod stop_marker_tests {
 
     #[test]
     fn a_job_wait_timeout_names_the_job_and_how_long_it_waited() {
-        let shown = JobWaitTimeout::bigquery(
-            "job_42",
-            900,
-            crate::error::JobLeft::MayStillRun("no answer".into()),
-        )
-        .to_string();
+        let may_run = crate::error::JobLeft::MayStillRun("no answer".into());
+        let shown =
+            JobWaitTimeout::of(("dwh", "job"), "job_42", 900, may_run, "ASK IT").to_string();
         assert!(
             shown.starts_with(
-                "bigquery: stopped waiting for job `job_42` after 900s, and could not see it \
+                "dwh: stopped waiting for job `job_42` after 900s, and could not see it \
                  cancelled (no answer): the job may still be RUNNING"
             ),
             "{shown}"
         );
-        let shown = JobWaitTimeout::snowflake("hh", 900, crate::error::JobLeft::Cancelled);
+        assert!(shown.contains("before re-running: ASK IT."), "{shown}");
+        let cancelled = crate::error::JobLeft::Cancelled;
+        let shown = JobWaitTimeout::of(("dwh", "statement"), "hh", 900, cancelled, "ASK IT");
         assert_eq!(
             shown.to_string(),
-            "snowflake: statement `hh` did not end within 900s, so rivet cancelled it: it writes \
+            "dwh: statement `hh` did not end within 900s, so rivet cancelled it: it writes \
              nothing more, and the same command can be run again"
         );
     }

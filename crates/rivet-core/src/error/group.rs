@@ -177,7 +177,7 @@ mod tests {
     /// A stop rivet raises itself is filed by its code.
     #[test]
     fn a_code_names_the_group_of_a_stop_of_rivet() {
-        let limit: anyhow::Error = StatementDurationTimeout::postgres(5).into();
+        let limit: anyhow::Error = StatementDurationTimeout::of("dwh", 5).into();
         assert_eq!(failure_group(&limit), Some(FailureGroup::StatementTimeout));
         let drift = coded(codes::RUN_SCHEMA_DRIFT, "x");
         assert_eq!(failure_group(&drift), Some(FailureGroup::SchemaDrift));

@@ -12,12 +12,29 @@ pub(crate) struct BinlogEventAt {
     pub info: String,
 }
 
+/// Why the server read no event, its error 1220: one number for a file it does not have and for an offset it cannot read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EventUnread {
+    FileAbsent,
+    Unreadable(String),
+}
+
+impl EventUnread {
+    /// The reason in the server's `message`, the only place a 1220 gives it.
+    pub(crate) fn of(message: String) -> Self {
+        match message.contains("Could not find target log") {
+            true => Self::FileAbsent,
+            false => Self::Unreadable(message),
+        }
+    }
+}
+
 /// Whether the commit the checkpoint recorded still ends at `pos` in `file`.
 pub(crate) fn commit_verdict(
     file: &str,
     pos: u64,
     recorded: Option<&Json>,
-    found: std::result::Result<Option<BinlogEventAt>, String>,
+    found: std::result::Result<Option<BinlogEventAt>, EventUnread>,
 ) -> CheckpointIdentity {
     let Some(recorded) = recorded else {
         return CheckpointIdentity::CommitUnrecorded {
@@ -34,8 +51,8 @@ pub(crate) fn commit_verdict(
         found,
     };
     let event = match found {
-        Err(why) if why.contains("Could not find target log") => return CheckpointIdentity::Ok,
-        Err(why) => return moved(why),
+        Err(EventUnread::FileAbsent) => return CheckpointIdentity::Ok,
+        Err(EventUnread::Unreadable(why)) => return moved(why),
         Ok(None) => return moved("no event".to_string()),
         Ok(Some(event)) => event,
     };
@@ -179,7 +196,9 @@ impl CheckpointIdentity {
 
 #[cfg(test)]
 mod tests {
-    use crate::mysql::cdc::identity::{BinlogEventAt, CheckpointIdentity, commit_verdict};
+    use crate::mysql::cdc::identity::{
+        BinlogEventAt, CheckpointIdentity, EventUnread, commit_verdict,
+    };
     use crate::source::cdc::checkpoint_identity::IdentityVerdict;
     use serde_json::json;
 
@@ -252,7 +271,7 @@ mod tests {
     }
 
     /// An Xid event as `SHOW BINLOG EVENTS` renders it.
-    fn xid(pos: u64, end: u64, xid: u64) -> Result<Option<BinlogEventAt>, String> {
+    fn xid(pos: u64, end: u64, xid: u64) -> Result<Option<BinlogEventAt>, EventUnread> {
         Ok(Some(BinlogEventAt {
             pos,
             kind: "Xid".into(),
@@ -275,7 +294,9 @@ mod tests {
             (xid(400, 488, 39), "an event at another start"),
             (Ok(None), "no event"),
             (
-                Err("ERROR 1220: Error reading Log_event at position 457".into()),
+                Err(EventUnread::of(
+                    "ERROR 1220: Error reading Log_event at position 457".into(),
+                )),
                 "an unreadable offset",
             ),
             (xid(457, 488, 390), "an xid that only shares a prefix"),
@@ -315,7 +336,9 @@ mod tests {
                 "b.1",
                 950,
                 Some(&rec),
-                Err("ERROR 1220: Could not find target log".into())
+                Err(EventUnread::of(
+                    "ERROR 1220: Could not find target log".into()
+                ))
             ),
             CheckpointIdentity::Ok
         );

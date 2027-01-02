@@ -1,0 +1,23 @@
+id: no-decision-on-error-text
+valid:
+  - 'fn f(err: &Error) -> bool { error_code(err) == Some("RIVET_X") }'
+  - 'fn f(err: &Error) -> String { format!("{err:#}") }'
+  - 'fn f(err: &Error) { let line = format!("{err:#}"); print(line.trim_end()); }'
+  - 'fn f(url: &str) -> bool { url.contains("://") }'
+  - |
+    #[cfg(test)]
+    mod cases { fn f(err: &Error) -> bool { err.to_string().contains("x") } }
+  - 'fn f(err: &Error) -> Option<u16> { let said = err.to_string(); let (_, n) = said.split_once("status: ")?; n.parse().ok() }'
+invalid:
+  - 'fn f(err: &Error) -> bool { let said = err.to_string(); said.find("deadlock").is_some() }'
+  - 'fn f(err: &Error) -> bool { err.to_string().strip_prefix("deadlock").is_some() }'
+  - 'fn f(err: &Error) -> bool { err.to_string().contains("deadlock") }'
+  - 'fn f(err: &Error) -> bool { format!("{err:#}").contains("deadlock") }'
+  - 'fn f(err: &Error) -> bool { format!("{:#}", err).to_lowercase().starts_with("no route") }'
+  - 'fn f(err: &Error) -> bool { let said = format!("{err:#}"); said.contains("deadlock") }'
+  - 'fn f(err: &Error) -> bool { let said = err.to_string().to_lowercase(); if x { said.contains("deadlock") } else { false } }'
+  - 'fn f(msg: &str) -> bool { msg.contains("deadlock") }'
+  - 'fn f(s: &Summary) -> bool { s.error_message.contains("deadlock") }'
+  - 'fn f(err: &Error) -> bool { err.to_string() == "deadlock" }'
+  - 'fn f(err: &Error) -> bool { err.root_cause().to_string().starts_with("deadlock") }'
+  - 'fn f(err: &Error) -> u8 { match err.to_string().as_str() { "deadlock" => 1, _ => 2 } }'

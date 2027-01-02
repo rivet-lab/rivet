@@ -1040,13 +1040,24 @@ fn is_statement_timeout(e: &mysql::Error) -> bool {
     matches!(e, mysql::Error::MySqlError(db) if matches!(db.code, 3024 | 1969))
 }
 
+/// The server's `max_execution_time` stop of a read, with the way out of a wide table too.
+fn statement_timed_out(seconds: u64) -> crate::StatementDurationTimeout {
+    crate::StatementDurationTimeout::new(format!(
+        "mysql: statement timeout after {seconds}s (max_execution_time from \
+         tuning.statement_timeout_s) — this query exceeded its time budget (ERROR 3024). \
+         Split it with `mode: chunked` / `chunk_by_key` so per-chunk queries stay under \
+         the limit; if a CHUNK still times out on a WIDE table, lower `chunk_size` or use \
+         `chunk_size_memory_mb:` (width-aware chunking); or raise `tuning.statement_timeout_s`"
+    ))
+}
+
 /// `e` as the typed statement timeout when the server stopped a read that ran under `statement_timeout_s`.
 fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
     let stopped = e
         .downcast_ref::<mysql::Error>()
         .is_some_and(is_statement_timeout);
     if stopped && statement_timeout_s > 0 {
-        return crate::StatementDurationTimeout::mysql(statement_timeout_s).into();
+        return statement_timed_out(statement_timeout_s).into();
     }
     e
 }
@@ -1421,7 +1432,7 @@ impl crate::Source for MysqlSource {
     }
 
     /// Snapshot the broader source-harm counters from `SHOW GLOBAL STATUS`.
-    fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
+    fn harm_counters(&mut self) -> Option<crate::source::harm::HarmCounters> {
         let rows: Vec<(String, i64)> = self
             .ask(|conn| {
                 conn.query(
@@ -1438,7 +1449,8 @@ impl crate::Source for MysqlSource {
         Some(
             rows.into_iter()
                 .map(|(k, v)| (format!("mysql_{}", k.to_lowercase()), v))
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         )
     }
 

@@ -4,23 +4,8 @@ use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::run;
 use crate::pipeline::summary::RunSummary;
 use crate::scalar::to_f64;
+use crate::source::harm::{HarmCounters, TempSpill};
 use crate::state::StateStore;
-
-/// The PostgreSQL temp-spill counter carried in a harm snapshot; `None` for other engines.
-fn temp_bytes_of(harm: Option<&[(String, i64)]>) -> Option<i64> {
-    harm?
-        .iter()
-        .find(|(k, _)| k == crate::source::PG_TEMP_BYTES_KEY)
-        .map(|(_, v)| *v)
-}
-
-/// The harm deltas worth recording: all but the temp-spill, which has its own summary field.
-fn recorded_harm(deltas: Vec<(String, i64)>) -> Vec<(String, i64)> {
-    deltas
-        .into_iter()
-        .filter(|(k, _)| k != crate::source::PG_TEMP_BYTES_KEY)
-        .collect()
-}
 
 /// Whether to reopen the run's connection to close the harm bracket.
 fn reopen_to_close_the_bracket(opened: bool, answered: bool) -> bool {
@@ -29,7 +14,7 @@ fn reopen_to_close_the_bracket(opened: bool, answered: bool) -> bool {
 
 /// Source-harm counters taken before a run window; `close` turns them into the run's deltas.
 pub(crate) struct HarmBracket {
-    harm: Option<Vec<(String, i64)>>,
+    harm: Option<HarmCounters>,
 }
 
 impl HarmBracket {
@@ -68,26 +53,26 @@ impl HarmBracket {
     /// The close itself, given the counters read at the end of the window.
     fn close_with(
         self,
-        after: Option<Vec<(String, i64)>>,
+        after: Option<HarmCounters>,
         state: &StateStore,
         summary: &mut RunSummary,
     ) -> Vec<(String, i64)> {
-        if let (Some(before), Some(now)) = (
-            temp_bytes_of(self.harm.as_deref()),
-            temp_bytes_of(after.as_deref()),
-        ) {
-            let delta = pg_temp_bytes_delta(before, now);
-            summary.pg_temp_bytes_delta = Some(delta);
+        let (Some(before), Some(after)) = (self.harm, after) else {
+            return Vec::new();
+        };
+        if let (Some(before), Some(now)) = (before.temp_spill, after.temp_spill) {
+            let grown = TempSpill {
+                bytes: spill_growth(before.bytes, now.bytes),
+                ..now
+            };
+            summary.temp_spill = Some(grown);
             if let Some(line) =
-                pg_temp_bytes_warning(&summary.export_name, delta, run::multi_export_concurrent())
+                spill_warning(&summary.export_name, grown, run::multi_export_concurrent())
             {
                 log::warn!(target: "rivet_pipeline::pipeline::job", "{line}");
             }
         }
-        let (Some(before), Some(after)) = (self.harm, after) else {
-            return Vec::new();
-        };
-        let deltas = recorded_harm(harm_deltas(&before, &after));
+        let deltas = harm_deltas(&before.named, &after.named);
         if let Err(e) = state
             .metrics()
             .record_harm(&summary.run_id, &summary.export_name, &deltas)
@@ -103,38 +88,18 @@ impl HarmBracket {
 }
 
 /// The temp-spill the run gets CREDITED with, from the two snapshots bracketing its window.
-fn pg_temp_bytes_delta(before: i64, after: i64) -> i64 {
+fn spill_growth(before: i64, after: i64) -> i64 {
     (after - before).max(0)
 }
 
-/// Volume above which a `temp_bytes` delta is worth a WARN (100 MB).
-const PG_TEMP_BYTES_WARN_MIN: i64 = 100 * 1024 * 1024;
+/// Volume above which a temp-spill is worth a WARN (100 MB).
+pub(crate) const LARGE_SPILL: i64 = 100 * 1024 * 1024;
 
-/// The per-export PG temp-spill warning, pure so its wording is unit-tested.
-fn pg_temp_bytes_warning(
-    export_name: &str,
-    delta: i64,
-    concurrent_siblings: bool,
-) -> Option<String> {
-    if delta <= PG_TEMP_BYTES_WARN_MIN {
-        return None;
-    }
-    let mb = to_f64(delta) / (1024.0 * 1024.0);
-    let remedy = "The read itself writes none, so look for a sort, a hash or a join of the \
-                  export's query that outgrows PG's `work_mem`: index the column it orders \
-                  by, or raise `work_mem` for the export's role.";
-    Some(if concurrent_siblings {
-        format!(
-            "export '{export_name}': PG temp_bytes spill +{mb:.1} MB during this export's \
-             window — real source pressure, but `pg_stat_database.temp_bytes` is \
-             database-wide and concurrent sibling exports share the window, so per-export \
-             attribution is unknown. If it tracks this export: {remedy}"
-        )
-    } else {
-        format!(
-            "export '{export_name}': PG temp_bytes spill +{mb:.1} MB during run — \
-             cursor / sort overflow. {remedy}"
-        )
+/// The per-export temp-spill warning in the words of its engine; a small spill has none.
+fn spill_warning(export_name: &str, spill: TempSpill, beside_others: bool) -> Option<String> {
+    (spill.bytes > LARGE_SPILL).then(|| {
+        let mb = to_f64(spill.bytes) / (1024.0 * 1024.0);
+        (spill.words.warning)(export_name, mb, beside_others)
     })
 }
 
@@ -142,7 +107,7 @@ fn pg_temp_bytes_warning(
 pub fn harm_snapshot(
     engines: crate::source::engine_interface::Engines,
     source: &crate::config::SourceConfig,
-) -> Option<Vec<(String, i64)>> {
+) -> Option<HarmCounters> {
     engines.create_source(source).ok()?.harm_counters()
 }
 
@@ -249,13 +214,13 @@ pub(crate) fn run_diagnosis(
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::job;
     use crate::pipeline::job::harm::{
-        HarmBracket, harm_deltas, pg_temp_bytes_delta, pg_temp_bytes_warning,
-        reopen_to_close_the_bracket, run_diagnosis, spill_total,
+        HarmBracket, LARGE_SPILL, harm_deltas, reopen_to_close_the_bracket, run_diagnosis,
+        spill_growth, spill_total, spill_warning,
     };
     use crate::pipeline::job::test_support::{meta_holding, scripted, unreachable_source};
     use crate::pipeline::summary::RunSummary;
+    use crate::source::harm::{HarmCounters, TEST_SPILL_WORDS, TempSpill};
     use crate::state::StateStore;
 
     #[test]
@@ -424,33 +389,6 @@ mod tests {
         assert!(run_diagnosis(&s, &quiet, false).is_none());
     }
 
-    /// `pg_stat_database.temp_bytes` is DATABASE-wide.
-    #[test]
-    fn pg_temp_bytes_warning_hedges_attribution_under_concurrent_siblings() {
-        let big = 250 * 1024 * 1024;
-        let solo = pg_temp_bytes_warning("orders", big, false).expect("250 MB must warn");
-        assert!(
-            solo.contains("during run") && solo.contains("+250.0 MB"),
-            "solo wording keeps the direct attribution: {solo}"
-        );
-        let concurrent = pg_temp_bytes_warning("orders", big, true).expect("250 MB must warn");
-        assert!(
-            concurrent.contains("+250.0 MB"),
-            "the hedge must stay LOUD about the volume: {concurrent}"
-        );
-        assert!(
-            concurrent.contains("database-wide") && concurrent.contains("attribution is unknown"),
-            "concurrent wording must name the counter scope and refuse to blame one \
-             export: {concurrent}"
-        );
-        assert!(
-            !concurrent.contains("during run —"),
-            "concurrent line must not carry the solo phrasing: {concurrent}"
-        );
-        assert!(pg_temp_bytes_warning("orders", 100 * 1024 * 1024, false).is_none());
-        assert!(pg_temp_bytes_warning("orders", 100 * 1024 * 1024, true).is_none());
-    }
-
     /// The bracket arithmetic itself — what the run is CREDITED with spilling.
     #[test]
     fn the_bracket_reopens_only_when_it_opened_and_the_held_connection_went_quiet() {
@@ -469,46 +407,19 @@ mod tests {
         assert!(!reopen_to_close_the_bracket(false, true));
     }
 
+    /// Only growth above the floor is warned of, and a counter reset in mid-run credits nothing.
     #[test]
-    fn the_temp_spill_rides_the_harm_snapshot_and_is_not_recorded_twice() {
-        let key = crate::source::PG_TEMP_BYTES_KEY;
-        let snap = vec![("pg_temp_files".to_string(), 3), (key.to_string(), 7)];
-        assert_eq!(job::harm::temp_bytes_of(Some(&snap)), Some(7));
+    fn a_spill_is_the_windows_growth_and_warns_above_the_floor_alone() {
+        assert_eq!(spill_growth(3, 7), 4);
+        assert_eq!(spill_growth(9, 1), 0);
+        let warned = |bytes| {
+            let words = &TEST_SPILL_WORDS;
+            spill_warning("orders", TempSpill { bytes, words }, true)
+        };
+        assert_eq!(warned(LARGE_SPILL), None);
         assert_eq!(
-            job::harm::temp_bytes_of(Some(&snap[..1])),
-            None,
-            "another engine"
-        );
-        assert_eq!(job::harm::temp_bytes_of(None), None);
-        assert_eq!(
-            job::harm::recorded_harm(snap),
-            vec![("pg_temp_files".to_string(), 3)],
-            "the spill already has its own summary field"
-        );
-    }
-
-    #[test]
-    fn pg_temp_bytes_delta_is_the_windows_growth_and_never_a_counter_reset() {
-        const MB: i64 = 1024 * 1024;
-        assert_eq!(
-            pg_temp_bytes_delta(3 * MB, 7 * MB),
-            4 * MB,
-            "the credited spill is what the window ADDED, not the counter's absolute value"
-        );
-        assert!(
-            pg_temp_bytes_warning("orders", pg_temp_bytes_delta(120 * MB, 150 * MB), false)
-                .is_none(),
-            "a 30 MB window must stay below the warn floor"
-        );
-        assert!(
-            pg_temp_bytes_warning("orders", pg_temp_bytes_delta(0, 150 * MB), false).is_some(),
-            "activation guard: the same 150 MB counter DOES warn when the window really \
-             produced it — otherwise the assertion above passes on an inert threshold"
-        );
-        assert_eq!(
-            pg_temp_bytes_delta(9 * MB, MB),
-            0,
-            "a counter reset mid-run must credit nothing, not a negative spill"
+            warned(LARGE_SPILL + 1).as_deref(),
+            Some("orders: 100.0 MB, true")
         );
     }
 
@@ -568,12 +479,15 @@ mod tests {
     /// Closing the bracket credits the temp spill to the summary and records every other counter's growth.
     #[test]
     fn closing_the_harm_bracket_records_the_windows_growth_and_credits_the_temp_spill() {
-        let snapshot = |files: i64, returned: i64, temp_bytes: i64| {
-            vec![
+        let snapshot = |files: i64, returned: i64, temp_bytes: i64| HarmCounters {
+            named: vec![
                 ("pg_temp_files".to_string(), files),
                 ("pg_tup_returned".to_string(), returned),
-                (crate::source::PG_TEMP_BYTES_KEY.to_string(), temp_bytes),
-            ]
+            ],
+            temp_spill: Some(TempSpill {
+                bytes: temp_bytes,
+                words: &TEST_SPILL_WORDS,
+            }),
         };
         let state = StateStore::open_in_memory().unwrap();
         let mut summary = RunSummary::stub_for_testing("run-harm", "orders");
@@ -586,7 +500,7 @@ mod tests {
             ("pg_tup_returned".to_string(), 50),
         ];
         assert_eq!(deltas, grew);
-        assert_eq!(summary.pg_temp_bytes_delta, Some(3000));
+        assert_eq!(summary.temp_spill.map(|spill| spill.bytes), Some(3000));
         assert_eq!(state.metrics().harm_rows_for_test("run-harm"), grew);
 
         for (before, after) in [
@@ -596,7 +510,7 @@ mod tests {
             let mut summary = RunSummary::stub_for_testing("run-half", "orders");
             let deltas = HarmBracket { harm: before }.close_with(after, &state, &mut summary);
             assert_eq!(deltas, Vec::new());
-            assert_eq!(summary.pg_temp_bytes_delta, None);
+            assert_eq!(summary.temp_spill, None);
             assert_eq!(state.metrics().harm_rows_for_test("run-half"), Vec::new());
         }
     }
@@ -607,9 +521,9 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let counted = |n: i64| vec![("pg_tup_returned".to_string(), n)];
         let opened = || HarmBracket {
-            harm: Some(counted(100)),
+            harm: Some(counted(100).into()),
         };
-        let source = || scripted(Ok(None), vec![]).harm_with(move || Some(counted(150)));
+        let source = || scripted(Ok(None), vec![]).harm_with(move || Some(counted(150).into()));
         let mut summary = RunSummary::stub_for_testing("run-close", "orders");
 
         let mut src = source();
