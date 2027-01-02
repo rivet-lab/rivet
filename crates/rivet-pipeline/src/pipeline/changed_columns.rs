@@ -748,11 +748,7 @@ mod tests {
         let key = plan.progress_key();
         let now = open(&[("id", 1), ("b", 4), ("c", 5)]);
         let changed = open(&[("id", 1), ("b", 6), ("c", 5)]);
-        let cases: [(&[&[(&str, i64)]], &[&str]); 2] = [
-            (&[], &["id", "b", "c"]),
-            (&[&[("id", 1), ("c", 3)]], &["id", "c"]),
-        ];
-        for (then, earlier) in cases {
+        let passes = |then: &[&[(&str, i64)]], earlier: &[&str]| {
             let state = delivered_through(&plan, &[("id", 1), ("b", 2), ("c", 3)], then);
             state
                 .cursors()
@@ -765,7 +761,9 @@ mod tests {
             state.cursors().set_resume_run_id(&key, "r1").unwrap();
             refuse_replaced(&plan, &state, &now).unwrap();
             assert!(refuse_replaced(&plan, &state, &changed).is_err());
-        }
+        };
+        passes(&[], &["id", "b", "c"]);
+        passes(&[&[("id", 1), ("c", 3)]], &["id", "c"]);
     }
 
     /// What is on record is read once for a run that reads on, and not for one that reads its table anew.
