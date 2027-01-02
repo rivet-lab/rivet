@@ -61,7 +61,7 @@ pub(crate) fn refuse_column(name: &str, dt: &arrow::datatypes::DataType) -> Resu
         "Parquet cannot write column '{name}' ({dt:?}): a NEGATIVE decimal scale is valid in \
          the source and in Arrow but not in the Parquet decimal type (scale must be >= 0). \
          Cast the column to a non-negative scale in the query (e.g. \
-         `round(col)::numeric(p,0)`), or use `format: csv`."
+         `round(col)::numeric(p,0)`)."
     )
 }
 
