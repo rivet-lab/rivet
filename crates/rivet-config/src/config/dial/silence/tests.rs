@@ -380,6 +380,36 @@ mod socket {
         assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
+    /// Answers a driver reads at once are no silence, however little of the time they wait to be read.
+    #[test]
+    fn answers_read_at_once_are_not_silence() {
+        let (server, asked) = server(is_gone);
+        let mut tcp = connected(|mut peer| {
+            while peer.write_all(b"x").is_ok() {
+                std::thread::sleep(PATIENCE.first / 4);
+            }
+        });
+        watch(tcp.as_raw_fd(), server);
+        let began = std::time::Instant::now();
+        while began.elapsed() < PATIENCE.first * 8 {
+            assert_eq!(tcp.read(&mut [0; 8]).expect("an answer"), 1);
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// A connection nobody reads is not asked about however long it is quiet; the read that then meets a dead server still ends.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_connection_rivet_waits_on_is_asked_about() {
+        let (server, asked) = server(is_gone);
+        let tcp = connected(mute);
+        watch(tcp.as_raw_fd(), server);
+        std::thread::sleep(PATIENCE.first * 8);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        assert_eq!(read(tcp).expect("ended"), 0);
+        assert!(asked.load(Ordering::SeqCst) >= 2);
+    }
+
     /// Data that waits for a busy driver is not silence, and the watch takes none of it.
     #[test]
     fn unread_data_is_not_silence() {
