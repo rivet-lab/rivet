@@ -52,8 +52,8 @@ macro_rules! source_methods {
                     => fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>>;
                 ReadableColumns: "the catalog's readable_columns answers every column of a table for an account with no column grants and the SELECT naming them (MongoDB: refused with RIVET_SOURCE_COLUMNS_UNREADABLE for a collection with no column-grant view)"
                     => fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>>;
-                ColumnNullable: "the catalog's column_nullable answers the server's NOT NULL flag of a described column, and unknown for a column the query lacks (MongoDB: always unknown)"
-                    => fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>>;
+                ColumnNullable: "the catalog's column_nullable proves a NOT NULL column of a table, refutes a nullable one, and does not know a column the query lacks (MongoDB: always unknown)"
+                    => fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>>;
                 FinerThanMicrosecondColumns: "the catalog's finer_than_microsecond_columns names the timestamp columns of a table finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
                     => fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>>;
                 FinerThanMicrosecondInQuery: "the catalog's finer_than_microsecond_in_query names the timestamp columns of a query's result finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"

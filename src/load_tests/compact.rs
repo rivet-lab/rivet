@@ -4,6 +4,7 @@ use rivet_load::facade::load::compact::*;
 
 mod tests {
     use crate::load_tests::compact;
+    use crate::state::StateStore;
     use rivet_load::facade::load::compact::{compact_gate_of, compact_order_of, compact_preflight};
 
     use crate::config::load::BaseSupport;
@@ -14,8 +15,12 @@ mod tests {
     #[test]
     fn a_compact_stopped_before_the_merge_is_refused_not_failed() {
         let probe_failed = crate::load_tests::FakeLoader::probe_fails("503 Service Unavailable");
-        let err = compact_preflight(&probe_failed, "orders", None)
-            .expect_err("a metadata probe that will not answer must stop the compact");
+        let err = compact_preflight(
+            &probe_failed,
+            "orders",
+            &StateStore::open_in_memory().unwrap(),
+        )
+        .expect_err("a metadata probe that will not answer must stop the compact");
         assert_eq!(
             ledger_status(&err),
             "refused",
@@ -32,13 +37,18 @@ mod tests {
         use crate::load_tests::fake_loader;
         let no_buffer = fake_loader(0);
         assert!(
-            compact_gate_of(&no_buffer, "orders", None).is_ok(),
+            compact_gate_of(&no_buffer, "orders", &StateStore::open_in_memory().unwrap()).is_ok(),
             "nothing to merge"
         );
         let buffer_without_base =
             fake_loader(0).with_kind("orders__changes", load::ObjectKind::Table);
         assert!(
-            compact_gate_of(&buffer_without_base, "orders", None).is_err(),
+            compact_gate_of(
+                &buffer_without_base,
+                "orders",
+                &StateStore::open_in_memory().unwrap()
+            )
+            .is_err(),
             "a buffer with no base to merge into is refused"
         );
     }
@@ -167,17 +177,6 @@ mod compact_gate_tests {
         let go = compact_gate(ObjectKind::Table, Ownership::Own, "p.d.t", "p.d.t__changes");
         assert_eq!(go, CompactGate::Go);
 
-        let unknown = compact_gate(
-            ObjectKind::Table,
-            Ownership::Unknown,
-            "p.d.t",
-            "p.d.t__changes",
-        );
-        let CompactGate::Note(note) = unknown else {
-            panic!("a stateless compact proceeds with a note: {unknown:?}")
-        };
-        assert!(note.contains("no load ledger"), "{note}");
-
         let unreadable = compact_gate(
             ObjectKind::Table,
             Ownership::Unreadable,
@@ -186,14 +185,14 @@ mod compact_gate_tests {
         );
         assert!(
             matches!(unreadable, CompactGate::Refuse(..)),
-            "an unreadable ledger must REFUSE, never proceed like a stateless run: {unreadable:?}"
+            "an unreadable ledger must refuse: {unreadable:?}"
         );
         let CompactGate::Refuse(_, msg) = &unreadable else {
             unreachable!()
         };
         assert!(
-            msg.contains("NOT the stateless case"),
-            "the refusal must say which of the two empty answers this is: {msg}"
+            msg.contains("the load ledger could not be read"),
+            "the refusal must name the ledger, not the base's owner: {msg}"
         );
 
         for (kind, ownership, wanted) in [

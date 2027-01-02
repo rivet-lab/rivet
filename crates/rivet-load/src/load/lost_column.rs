@@ -86,13 +86,10 @@ fn refusal(fqtn: &str, plan: &LoadPlan, lost: &[String]) -> String {
 /// Refuse to write `plan` into a table that lost a column earlier loads filled: the table each load appends to has every column of the newest load, and a base `rivet compact` merges into has those of every load since it last did.
 pub(crate) fn refuse_lost_columns(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
-    let Some(state) = state else {
-        return Ok(());
-    };
     if plan.mode == LoadMode::Full
         || delivers_the_whole_table(plan.mode, runs)
         || seeded!("load-adds-a-lost-column-again", true, false)

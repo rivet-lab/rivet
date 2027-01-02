@@ -1,39 +1,13 @@
 //! **Layer: Planning** (pure, no I/O)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::destination::ObjectMeta;
+pub(crate) use crate::manifest::presence::PartPresence;
 use crate::manifest::{
     DOCTOR_PROBE_FILENAME, MANIFEST_FILENAME, PartStatus, QUARANTINE_PREFIX, RunManifest,
-    SUCCESS_FILENAME, is_run_unique_manifest_name, is_table_metadata, join_key,
+    SUCCESS_FILENAME, is_run_unique_manifest_name, join_key,
 };
-
-/// Normalise a stored MD5 to its 16 raw digest bytes so encodings from different backends compare equal.
-pub(crate) fn md5_digest_bytes(s: &str) -> Option<[u8; 16]> {
-    if s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let mut out = [0u8; 16];
-        for (i, slot) in out.iter_mut().enumerate() {
-            *slot = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
-        }
-        return Some(out);
-    }
-    use base64::Engine as _;
-    let decoded = base64::engine::general_purpose::STANDARD.decode(s).ok()?;
-    decoded.try_into().ok()
-}
-
-/// Presence verdict for one committed manifest part against the listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PartPresence {
-    /// Object exists and its size matches the manifest.
-    Present { md5_verified: bool },
-    /// Manifest declares the part but no object exists at its key.
-    Missing,
-    /// Object exists but its size differs from the manifest's record.
-    SizeMismatch { expected: u64, actual: u64 },
-    /// Object exists at the recorded size, but its content MD5 (from the listing metadata.
-    ChecksumMismatch { expected: String, actual: String },
-}
 
 /// One committed part's reconciliation outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,77 +22,75 @@ pub(crate) struct PartCheck {
 pub(crate) struct Reconciliation {
     /// Per committed part, in manifest order.
     pub per_part: Vec<PartCheck>,
-    /// Surplus objects under the prefix that no committed part claims and that are not Rivet-internal sidecars (manifest / `_SUCCESS` / doctor probe / quarantine); none where an Iceberg table is, since it is made of earlier runs' parts.
+    /// Surplus objects under the prefix that no committed part claims and that are not Rivet-internal sidecars (manifest / `_SUCCESS` / doctor probe / quarantine); none where a warehouse keeps a table of its own over the parts, since it is made of earlier runs' parts.
     pub untracked: Vec<ObjectMeta>,
+}
+
+/// The objects of `listing` by key, without those set aside under `manifest_dir`'s quarantine.
+fn outside_quarantine<'l>(
+    listing: &'l [ObjectMeta],
+    manifest_dir: &str,
+) -> BTreeMap<&'l str, &'l ObjectMeta> {
+    let quarantine_dir = join_key(manifest_dir, QUARANTINE_PREFIX);
+    let quarantine_subtree = format!("{quarantine_dir}/");
+    listing
+        .iter()
+        .filter(|m| m.key != quarantine_dir && !m.key.starts_with(&quarantine_subtree))
+        .map(|m| (m.key.as_str(), m))
+        .collect()
+}
+
+/// How each committed part of `manifest` stands in the destination `listing` (keys joined under `manifest_dir`).
+pub(crate) fn parts_against_listing(
+    manifest: &RunManifest,
+    listing: &[ObjectMeta],
+    manifest_dir: &str,
+) -> Vec<PartCheck> {
+    let listed = outside_quarantine(listing, manifest_dir);
+    let committed = manifest
+        .parts
+        .iter()
+        .filter(|part| part.status == PartStatus::Committed);
+    committed
+        .map(|part| {
+            let key = join_key(manifest_dir, &part.path);
+            PartCheck {
+                part_id: part.part_id,
+                path: part.path.clone(),
+                presence: part.presence_of(listed.get(key.as_str()).copied()),
+            }
+        })
+        .collect()
 }
 
 /// Compare `manifest` against the destination `listing` (keys joined under `manifest_dir`).
 pub(crate) fn reconcile_manifest_against_listing(
+    warehouses: crate::load::target::Warehouses,
     manifest: &RunManifest,
     listing: &[ObjectMeta],
     manifest_dir: &str,
 ) -> Reconciliation {
-    let quarantine_dir = join_key(manifest_dir, QUARANTINE_PREFIX);
-    let quarantine_subtree = format!("{quarantine_dir}/");
-    let listed: BTreeMap<&str, &ObjectMeta> = listing
-        .iter()
-        .filter(|m| m.key != quarantine_dir && !m.key.starts_with(&quarantine_subtree))
-        .map(|m| (m.key.as_str(), m))
-        .collect();
-
-    let mut out = Reconciliation::default();
-    let mut claimed: Vec<String> = Vec::new();
-
-    for part in &manifest.parts {
-        if part.status != PartStatus::Committed {
-            if part.status == PartStatus::Superseded {
-                claimed.push(join_key(manifest_dir, &part.path));
-            }
-            continue;
-        }
-        let key = join_key(manifest_dir, &part.path);
-        let presence = match listed.get(key.as_str()) {
-            None => PartPresence::Missing,
-            Some(meta) if meta.size_bytes == part.size_bytes => {
-                let want = md5_digest_bytes(&part.content_md5);
-                let got = meta.content_md5.as_deref().and_then(md5_digest_bytes);
-                match (want, got) {
-                    (Some(a), Some(b)) if a == b => PartPresence::Present { md5_verified: true },
-                    (Some(_), Some(_)) => PartPresence::ChecksumMismatch {
-                        expected: part.content_md5.clone(),
-                        actual: meta.content_md5.clone().unwrap_or_default(),
-                    },
-                    _ => PartPresence::Present {
-                        md5_verified: false,
-                    },
-                }
-            }
-            Some(meta) => PartPresence::SizeMismatch {
-                expected: part.size_bytes,
-                actual: meta.size_bytes,
-            },
-        };
-        claimed.push(key);
-        out.per_part.push(PartCheck {
-            part_id: part.part_id,
-            path: part.path.clone(),
-            presence,
-        });
-    }
-
-    let manifest_key = join_key(manifest_dir, MANIFEST_FILENAME);
-    let success_key = join_key(manifest_dir, SUCCESS_FILENAME);
+    let mut out = Reconciliation {
+        per_part: parts_against_listing(manifest, listing, manifest_dir),
+        untracked: Vec::new(),
+    };
+    let listed = outside_quarantine(listing, manifest_dir);
     if listed
         .keys()
-        .any(|key| is_table_metadata(key, manifest_dir))
+        .any(|key| warehouses.keep_beside_the_parts(key, manifest_dir))
     {
         return out;
     }
+    let claimed: BTreeSet<String> = manifest
+        .parts
+        .iter()
+        .filter(|part| matches!(part.status, PartStatus::Committed | PartStatus::Superseded))
+        .map(|part| join_key(manifest_dir, &part.path))
+        .collect();
+    let manifest_key = join_key(manifest_dir, MANIFEST_FILENAME);
+    let success_key = join_key(manifest_dir, SUCCESS_FILENAME);
     for (key, meta) in &listed {
-        if claimed.iter().any(|c| c == key) {
-            continue;
-        }
-        if *key == manifest_key || *key == success_key {
+        if claimed.contains(*key) || *key == manifest_key || *key == success_key {
             continue;
         }
         let base = key.rsplit('/').next().unwrap_or("");
@@ -127,7 +99,6 @@ pub(crate) fn reconcile_manifest_against_listing(
         }
         out.untracked.push((*meta).clone());
     }
-
     out
 }
 
@@ -140,6 +111,7 @@ mod tests {
         SUCCESS_FILENAME,
     };
     use crate::pipeline::manifest_reconcile::{PartPresence, reconcile_manifest_against_listing};
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
 
     fn part(id: u32, size: u64) -> ManifestPart {
         part_md5(id, size, "")
@@ -217,7 +189,7 @@ mod tests {
             obj("part-000000.parquet", 100),
             obj("part-000002.parquet", 999),
         ];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "");
         assert_eq!(
             rec.per_part[0].presence,
             PartPresence::Present {
@@ -249,7 +221,7 @@ mod tests {
             obj("metadata/note.txt", 7),
             obj("stray.parquet", 7),
         ];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "");
         let found: Vec<&str> = rec.untracked.iter().map(|o| o.key.as_str()).collect();
         assert_eq!(found, ["metadata/note.txt", "stray.parquet"]);
     }
@@ -262,10 +234,10 @@ mod tests {
             obj("p/earlier.parquet", 100),
             obj("p/data/compact-1-x-0.parquet", 9),
         ];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "p");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "p");
         assert_eq!(rec.untracked.len(), 2);
         listing.push(obj("p/metadata/v1.metadata.json", 7));
-        let rec = reconcile_manifest_against_listing(&m, &listing, "p");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "p");
         assert!(rec.untracked.is_empty());
         assert_eq!(rec.per_part[0].presence, PartPresence::Missing);
     }
@@ -278,7 +250,7 @@ mod tests {
             obj("sub/run/manifest.json", 50),
             obj("sub/run/foreign.parquet", 9),
         ];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "sub/run");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "sub/run");
         assert_eq!(
             rec.per_part[0].presence,
             PartPresence::Present {
@@ -295,7 +267,7 @@ mod tests {
         p.status = PartStatus::Quarantined;
         let m = manifest(vec![p, part(1, 200)]);
         let listing = vec![obj("part-000001.parquet", 200)];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "");
         assert_eq!(rec.per_part.len(), 1, "only the committed part is checked");
         assert_eq!(rec.per_part[0].part_id, 1);
     }
@@ -311,7 +283,7 @@ mod tests {
             obj_md5("part-000000.parquet", 100, MD5_B64),
             obj_md5("part-000001.parquet", 100, ZEROS_B64),
         ];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "");
         assert_eq!(
             rec.per_part[0].presence,
             PartPresence::Present { md5_verified: true }
@@ -326,6 +298,7 @@ mod tests {
     fn md5_compares_across_encodings_gcs_base64_vs_s3_hex() {
         let m = manifest(vec![part_md5(0, 100, MD5_B64)]);
         let rec = reconcile_manifest_against_listing(
+            TEST_WAREHOUSES,
             &m,
             &[obj_md5("part-000000.parquet", 100, MD5_HEX)],
             "",
@@ -339,7 +312,12 @@ mod tests {
     #[test]
     fn md5_check_degrades_to_size_only_when_not_comparable() {
         let m = manifest(vec![part_md5(0, 100, MD5_B64)]);
-        let rec = reconcile_manifest_against_listing(&m, &[obj("part-000000.parquet", 100)], "");
+        let rec = reconcile_manifest_against_listing(
+            TEST_WAREHOUSES,
+            &m,
+            &[obj("part-000000.parquet", 100)],
+            "",
+        );
         assert_eq!(
             rec.per_part[0].presence,
             PartPresence::Present {
@@ -348,6 +326,7 @@ mod tests {
         );
         let composite = format!("{MD5_HEX}-3");
         let rec2 = reconcile_manifest_against_listing(
+            TEST_WAREHOUSES,
             &m,
             &[obj_md5("part-000000.parquet", 100, &composite)],
             "",
@@ -366,7 +345,7 @@ mod tests {
         p.path = "orders_quarantine_audit-000000.parquet".into();
         let m = manifest(vec![p]);
         let listing = vec![obj("orders_quarantine_audit-000000.parquet", 100)];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "");
         assert_eq!(
             rec.per_part[0].presence,
             PartPresence::Present {
@@ -384,7 +363,7 @@ mod tests {
     fn key_exactly_equal_to_quarantine_dir_is_filtered() {
         let m = manifest(vec![part(0, 100)]);
         let listing = vec![obj("part-000000.parquet", 100), obj(QUARANTINE_PREFIX, 0)];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "");
         assert_eq!(
             rec.per_part[0].presence,
             PartPresence::Present {
@@ -402,7 +381,7 @@ mod tests {
             obj("_quarantine/r/deep/nested/part-000099.parquet", 7),
             obj("_quarantine/r/_quarantine.parquet", 7),
         ];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "");
         assert!(rec.untracked.is_empty());
     }
 
@@ -415,7 +394,7 @@ mod tests {
             obj("_quarantine.parquet", 100),
             obj("stray_quarantine_export.parquet", 7),
         ];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "");
         assert_eq!(
             rec.per_part[0].presence,
             PartPresence::Present {
@@ -435,7 +414,7 @@ mod tests {
             obj("sub/run/orders_quarantine-000000.parquet", 100),
             obj("sub/run/_quarantine/r/old.parquet", 9),
         ];
-        let rec = reconcile_manifest_against_listing(&m, &listing, "sub/run");
+        let rec = reconcile_manifest_against_listing(TEST_WAREHOUSES, &m, &listing, "sub/run");
         assert_eq!(
             rec.per_part[0].presence,
             PartPresence::Present {

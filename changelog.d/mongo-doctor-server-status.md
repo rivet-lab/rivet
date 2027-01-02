@@ -1,0 +1,1 @@
+- **`rivet doctor` said nothing to a MongoDB login that may not run `serverStatus`.** The source-harm metrics of its runs were absent without a word, where SQL Server and Oracle print a note. **Now** `doctor` prints one that names the role to grant. **What to do:** grant `clusterMonitor` to the login if you want the metrics; the export does not need it.
