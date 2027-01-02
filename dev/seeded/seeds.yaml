@@ -14277,6 +14277,25 @@ seeds:
           - roast_checkpoint_advances_on_uncaptured_only_traffic
           - "lib:a_first_run_has_a_position_on_a_busy_server"
 
+  - name: mongo-cdc-asks-the-id-range-again
+    class: "a MongoDB CDC run asks the lowest and highest `_id` of every collection when its stream opens and again for the schema, two requests a collection more than 0.35.0"
+    history: "2027-01-02 - measured against 0.35.0: 61 requests became 100 over 20 collections; since PR 2198"
+    scope: source
+    switch: mongo-cdc-asks-the-id-range-again
+    engines:
+      postgres:
+        na: "a SQL catalog names the type of a key column; only MongoDB reads the ends of the `_id` range to name it"
+      mysql:
+        na: "a SQL catalog names the type of a key column; only MongoDB reads the ends of the `_id` range to name it"
+      mssql:
+        na: "a SQL catalog names the type of a key column; only MongoDB reads the ends of the `_id` range to name it"
+      oracle:
+        na: "a SQL catalog names the type of a key column; only MongoDB reads the ends of the `_id` range to name it"
+      mongo:
+        cells:
+          - a_mongo_stream_asks_the_ends_of_the_ids_once_a_run
+          - "lib:the_open_hands_on_the_schema_of_what_it_asked"
+
   - name: mongo-respelled-id-leaves-its-row
     class: "a MongoDB document replaced with its `_id` written another way (int 1 as double 1.0) is delivered under the new text only, so the row of the old text stays for good, exit 0"
     history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"
