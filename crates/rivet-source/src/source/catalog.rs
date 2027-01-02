@@ -272,10 +272,10 @@ mod tests {
     use crate::source::catalog::LastDescribed;
     use crate::source::catalog::scripted::ScriptedCatalog;
     use crate::source::catalog::{
-        Catalog, Declared, HoldsNull, column_named, declared_nullability, primary_key_of,
-        primary_key_or_empty,
+        Catalog, Declared, HoldsNull, Replaced, column_named, declared_nullability, primary_key_of,
+        primary_key_or_empty, same_number,
     };
-    use crate::sql::TableName;
+    use crate::sql::{Sighting, TableName};
     use crate::types::ColumnOverrides;
 
     fn refusal() -> anyhow::Error {
@@ -287,6 +287,22 @@ mod tests {
 
     fn plain_failure() -> anyhow::Error {
         test_anyhow!("connection reset")
+    }
+
+    /// The number alone tells the tables apart: the log read beside it is not compared.
+    #[test]
+    fn one_number_is_one_table_and_another_is_another() {
+        let seen = |number: &str, log: Option<&str>| Sighting {
+            number: number.to_string(),
+            log: log.map(str::to_string),
+        };
+        let told = |now| same_number(&seen("7", None), &now).settle(|no| no);
+        let same = told(seen("7", Some("b.1:4"))).map(|proof| proof.evidence());
+        assert_eq!(same, Ok(Evidence::Catalog));
+        assert_eq!(
+            told(seen("8", None)).err(),
+            Some(No::Cause(Replaced::Renumbered))
+        );
     }
 
     #[test]
