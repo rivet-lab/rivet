@@ -62,9 +62,9 @@ a view, a partitioned table, a table with row security (PostgreSQL). To be sure,
 date through `query:`.
 
 Even with the index it does not find a text that starts with a year in another form (`2026/12/30`,
-`2026 12 30`, `2026-12`), which can sort below the window too, nor every day behind other marks
-(`"20261231"`, `+1767312000`, a tab on some collations), nor a lone `20/12/2026` where the collation passes
-over the `/`.
+`2026 12 30`, `2026-12`) or has six digits (`301226`), which can sort below the window too, nor every day
+behind other marks (`"20261231"`, `+1767312000`). Where the collation passes over marks, as PostgreSQL's
+`en_US.utf8` does, it does not find a day behind a space, a tab or a quote either, nor a lone `20/12/2026`.
 
 Oracle reads the text as a time in its own format and stops on any other.
 
