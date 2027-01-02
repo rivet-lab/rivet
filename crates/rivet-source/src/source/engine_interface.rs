@@ -262,7 +262,7 @@ pub trait RecordedKeyTypes {
     ) -> Result<Box<dyn RecordedKeyTypes>>;
 
     /// What reads `table` as `select` does and with the type of each key; `None` for a table whose rows do not carry it.
-    fn typed_read(&self, table: &str, select: &str) -> Option<String>;
+    fn typed_read(&self, table: &str, select: &str) -> Option<crate::sql::Statement>;
 
     /// Name the key columns among `columns`, those of `table`, by every type the stream delivered so far, whatever the table holds now.
     fn label_keys(&self, table: &str, columns: &mut [TypeMapping]);
@@ -287,7 +287,7 @@ impl RecordedKeyTypes for NoKeyTypes {
         Ok(self)
     }
 
-    fn typed_read(&self, _table: &str, _select: &str) -> Option<String> {
+    fn typed_read(&self, _table: &str, _select: &str) -> Option<crate::sql::Statement> {
         None
     }
 
@@ -640,9 +640,9 @@ impl RecordedKeyTypes for NamedKeyTypes {
         Ok(Box::new(Self { held, ..*self }))
     }
 
-    fn typed_read(&self, table: &str, select: &str) -> Option<String> {
+    fn typed_read(&self, table: &str, select: &str) -> Option<crate::sql::Statement> {
         let typed = self.held.contains(&format!("{table:?}"));
-        typed.then(|| format!("{select} WITH THE TYPE OF ITS KEY"))
+        typed.then(|| crate::sql::Statement::in_test(format!("{select} WITH THE TYPE OF ITS KEY")))
     }
 
     /// A table whose name stands in quotes after `of many:` in `held` delivered its first column in many types.

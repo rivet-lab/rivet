@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::sql::dialect::SqlEngine;
-use crate::sql::quote_ident;
+use crate::sql::{Projection, Statement};
 
 /// How an engine compares two column names (MySQL folds ASCII case).
 pub type NamesMatch = fn(&str, &str) -> bool;
@@ -16,14 +16,12 @@ pub fn projection_sql(
     qualifier: Option<&str>,
     table: &str,
     columns: &[String],
-) -> String {
-    let quote = |name: &str| quote_ident(engine, name);
-    let cols: Vec<String> = columns.iter().map(|c| quote(c)).collect();
-    let rel = match qualifier {
-        Some(q) => format!("{}.{}", quote(q), quote(table)),
-        None => quote(table),
-    };
-    format!("SELECT {} FROM {rel}", cols.join(", "))
+) -> Statement {
+    match qualifier {
+        Some(q) => Projection::quoted(engine, &[q, table], columns),
+        None => Projection::quoted(engine, &[table], columns),
+    }
+    .statement()
 }
 
 /// The positions in `names` of the columns in `readable`, names compared by `same`.
@@ -232,7 +230,6 @@ mod tests {
         require_readable_keys,
     };
     use crate::sql::dialect::SqlEngine;
-    use crate::sql::quote_ident;
     use std::collections::HashMap;
 
     fn s(v: &[&str]) -> Vec<String> {
@@ -245,7 +242,7 @@ mod tests {
         use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
         let readable = ReadableColumns {
             columns: s(&["id"]),
-            select: "SELECT \"id\" FROM \"t\"".into(),
+            select: crate::sql::Statement::in_test("SELECT \"id\" FROM \"t\""),
             unreadable: Vec::new(),
         };
         let mut src =
@@ -256,7 +253,7 @@ mod tests {
 
     #[test]
     fn an_identifier_is_quoted_for_any_text() {
-        assert_eq!(quote_ident(SqlEngine::Mysql, "a`b"), "`a``b`");
+        assert_eq!(crate::sql::quote_ident(SqlEngine::Mysql, "a`b"), "`a``b`");
         assert_eq!(
             projection_sql(
                 SqlEngine::Mysql,
@@ -337,7 +334,7 @@ mod tests {
     fn first_grants_change_finds_a_lost_table_and_ignores_an_equal_set() {
         let readable = |c: &[&str]| ReadableColumns {
             columns: s(c),
-            select: String::new(),
+            select: crate::sql::Statement::in_test(String::new()),
             unreadable: Vec::new(),
         };
         let resolved = HashMap::from([("t".to_string(), readable(&["id", "a"]))]);

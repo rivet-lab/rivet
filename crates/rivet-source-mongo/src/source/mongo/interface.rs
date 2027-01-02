@@ -262,7 +262,7 @@ impl RecordedKeyTypes for KnownIdTypes {
         Ok(Box::new(self.with_the_source(url, tls, true)?))
     }
 
-    fn typed_read(&self, table: &str, select: &str) -> Option<String> {
+    fn typed_read(&self, table: &str, select: &str) -> Option<crate::sql::Statement> {
         self.known.typed_read(table, select)
     }
 

@@ -6,12 +6,11 @@ use rivet_load::facade::load::orchestrate::*;
 mod load_ledger_tests {
     use crate::load_tests::orchestrate::live_only_decisions;
     use rivet_load::facade::load::orchestrate::{
-        IncrementalReport, LedgerSignal, LegLedger, LoadCtx, LoadJob, RebaselineAction,
-        aggregate_load_failures, build_missing_base, cdc_ok_line, cdc_work, execute_load,
-        failures_of, full_leg, hand_off_state, holds_whole_table_pass, load_incremental_job,
-        load_one_cdc_base, open_state, ownership_after_leg, rebaseline_action, rebaseline_refusal,
-        rebaseline_shape, rebuild_note, reconnect, require_pk, resolve_run_id, take_table_lease,
-        up_to_date_line,
+        IncrementalReport, Ledger, LegLedger, LoadCtx, LoadJob, aggregate_load_failures,
+        build_missing_base, cdc_ok_line, cdc_work, execute_load, failures_of, full_leg,
+        holds_whole_table_pass, load_incremental_job, load_one_cdc_base, open_state,
+        ownership_after_leg, rebaseline_refusal, rebaseline_shape, rebuild_note, require_pk,
+        resolve_run_id, take_table_lease, up_to_date_line,
     };
 
     use crate::error::Result;
@@ -25,30 +24,33 @@ mod load_ledger_tests {
     fn the_shared_pool_helpers_keep_state_leases_and_failures() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("rivet.yaml");
-        let state = open_state(cfg.to_str().unwrap(), "stateless").expect("a writable dir opens");
+        let state = open_state(cfg.to_str().unwrap()).expect("a writable dir opens");
 
-        let lease = take_table_lease(Some(&state), &"p.d.orders".into(), "p.d.orders").unwrap();
+        let lease = take_table_lease(&state, &"p.d.orders".into(), "p.d.orders").unwrap();
         assert!(lease.is_held(), "the first taker holds the table");
-        let Err(busy) = take_table_lease(Some(&state), &"p.d.orders".into(), "p.d.orders") else {
+        let Err(busy) = take_table_lease(&state, &"p.d.orders".into(), "p.d.orders") else {
             panic!("a held table must refuse a second taker");
         };
         assert!(format!("{busy:#}").contains("p.d.orders"), "{busy:#}");
         drop(lease);
-        assert!(
-            take_table_lease(None, &"p.d.orders".into(), "p.d.orders")
-                .unwrap()
-                .is_held()
-        );
 
-        let (state_ref, had) = hand_off_state(Some(state), None, 1);
-        assert!(had && state_ref.is_some());
-        assert!(matches!(
-            reconnect(state_ref.as_ref(), "drain"),
-            Some(Some(_))
-        ));
-        assert!(matches!(reconnect(None, "drain"), Some(None)));
-        let (none_ref, none_had) = hand_off_state(None, None, 1);
-        assert!(!none_had && none_ref.is_none());
+        let ledger = Ledger::handed_off(state, None, 1);
+        assert_eq!(ledger.workers, 1);
+        assert!(ledger.reopen("load").is_some());
+        let lost = |ledger: &Ledger| {
+            let e = ledger.no_outcome("load", "orders");
+            (crate::error::classify_exit(&e), format!("{e:#}"))
+        };
+        assert_eq!(lost(&ledger).0, 6, "a worker that had its store panicked");
+        std::fs::remove_dir_all(dir.path()).unwrap();
+        assert!(ledger.reopen("load").is_none());
+        let (exit, said) = lost(&ledger);
+        assert_eq!(exit, 1, "a directory that is gone is no retry: {said}");
+        assert!(said.contains("Nothing was written"), "{said}");
+        let Err(unopened) = open_state(cfg.to_str().unwrap()) else {
+            panic!("a state that cannot be opened must stop the command");
+        };
+        assert!(format!("{unopened:#}").contains("nothing was written"));
 
         let failed = failures_of(vec![
             Ok(()),
@@ -164,28 +166,12 @@ mod load_ledger_tests {
             &["gs://b/exports/base/snapshot/cdc-000000.parquet".into()],
             "gs://b/exports/base/snapshot"
         ));
-        use LedgerSignal::*;
-        use RebaselineAction::*;
-        assert_eq!(LedgerSignal::classify(true, true), Errored, "errored wins");
-        assert_eq!(LedgerSignal::classify(false, true), Available);
-        assert_eq!(LedgerSignal::classify(false, false), AbsentByDesign);
-        assert_eq!(rebaseline_action(true, Available), Refuse);
-        assert_eq!(
-            rebaseline_action(true, Errored),
-            Refuse,
-            "a ledger BLIP must fail safe — note-and-proceed appended a doomed \
-             baseline and cleanup then deleted the evidence (round-9)"
-        );
-        assert_eq!(rebaseline_action(true, AbsentByDesign), WarnStateless);
-        for l in [Available, Errored, AbsentByDesign] {
-            assert_eq!(rebaseline_action(false, l), Proceed);
-        }
         let msg = rebaseline_refusal("p.d.t", &crate::bigquery::BigQuery);
         assert!(msg.contains("TRUNCATE TABLE `p.d.t__changes`"));
         let sf = rebaseline_refusal("d.s.t", &crate::snowflake::Snowflake);
         assert!(
-            sf.contains("TRUNCATE TABLE d.s.t__changes;") && !sf.contains("TRUNCATE TABLE `"),
-            "the pasted remedy must parse on Snowflake (bare fqtn in the STATEMENT): {sf}"
+            sf.contains("TRUNCATE TABLE d.s.\"T__CHANGES\";") && !sf.contains("TRUNCATE TABLE `"),
+            "the pasted remedy must parse on Snowflake (no back-ticks in the STATEMENT): {sf}"
         );
         assert!(msg.contains("re-run this same"));
         assert!(msg.contains("Nothing was consumed"));
@@ -199,7 +185,7 @@ mod load_ledger_tests {
             active_at_fetch: Some(Default::default()),
             marker_active: Default::default(),
             source_prefix: "gs://b/p/",
-            state: Some(state),
+            state,
             load_id,
             export_name: "orders",
             target: TARGET.into(),
@@ -295,7 +281,7 @@ mod load_ledger_tests {
     ) -> LoadJob<'a> {
         LoadJob {
             plan,
-            state: Some(state),
+            state,
             load_id: "L1",
             allow_source_drift: false,
             mode: load::plan::LoadMode::Cdc,
@@ -601,7 +587,7 @@ mod load_ledger_tests {
                     fill: None,
                     read_from: None,
                 }];
-                let m = live_only_decisions::success_manifest("r-d", "part-0.parquet");
+                let m = one_part("r-d", part(days).len());
                 live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-d.json",
@@ -712,7 +698,7 @@ mod load_ledger_tests {
                 } else {
                     vec![]
                 };
-                let m = live_only_decisions::success_manifest("r-l", "part-0.parquet");
+                let m = one_part("r-l", bytes.len());
                 live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-l.json",
@@ -757,7 +743,7 @@ mod load_ledger_tests {
         let dir = tempfile::tempdir().expect("a temp prefix");
         let state = StateStore::open_in_memory().unwrap();
         let plan = cdc_plan(&dir, "orders_busy");
-        let m = live_only_decisions::success_manifest("r-busy", "part-0.parquet");
+        let m = one_part("r-busy", b"PAR1".len());
         live_only_decisions::write_at(
             &dir,
             "p/manifest-r-busy.json",
@@ -787,7 +773,7 @@ mod load_ledger_tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = cdc_plan(&dir, "orders_retry");
         plan.mode = load::plan::LoadMode::Full;
-        let m = live_only_decisions::success_manifest("r-1", "part-0.parquet");
+        let m = one_part("r-1", b"PAR1".len());
         live_only_decisions::write_at(
             &dir,
             "p/manifest-r-1.json",
@@ -835,6 +821,13 @@ mod load_ledger_tests {
             format!("{err:#}").contains("consumed no run"),
             "the refusal says a never-completed first load can be dropped safely: {err:#}"
         );
+    }
+
+    /// The manifest of `run` whose one part, `part-0.parquet`, holds `bytes` bytes.
+    fn one_part(run: &str, bytes: usize) -> crate::manifest::RunManifest {
+        let mut m = live_only_decisions::success_manifest(run, "part-0.parquet");
+        m.parts[0].size_bytes = u64::try_from(bytes).unwrap();
+        m
     }
 
     /// Stage one successful run with one part under the plan's `p/` prefix.
@@ -1048,22 +1041,19 @@ mod load_ledger_tests {
             at("r-old", "orders", "2026-08-21T00:00:00Z"),
             at("r-new", "orders", "2026-08-21T01:00:00Z"),
         ];
-        assert_eq!(ids(&bucket_writers(Some(&state), &two)), ["r-new"]);
+        assert_eq!(ids(&bucket_writers(&state, &two)), ["r-new"]);
         let tie = [
             at("r-a", "orders", "2026-08-21T00:00:00Z"),
             at("r-b", "orders", "2026-08-21T00:00:00Z"),
         ];
-        assert_eq!(ids(&bucket_writers(Some(&state), &tie)), ["r-a", "r-b"]);
+        assert_eq!(ids(&bucket_writers(&state, &tie)), ["r-a", "r-b"]);
         let families = [
             at("r-a", "orders", "2026-08-21T00:00:00Z"),
             at("r-b", "items", "2026-08-21T01:00:00Z"),
         ];
-        assert_eq!(
-            ids(&bucket_writers(Some(&state), &families)),
-            ["r-a", "r-b"]
-        );
+        assert_eq!(ids(&bucket_writers(&state, &families)), ["r-a", "r-b"]);
         finished_row(&state, "r-new");
-        assert!(bucket_writers(Some(&state), &two).is_empty());
+        assert!(bucket_writers(&state, &two).is_empty());
         state
             .runs()
             .begin_run_under_lease(
@@ -1075,7 +1065,7 @@ mod load_ledger_tests {
             )
             .unwrap();
         assert!(
-            bucket_writers(Some(&state), &two).is_empty(),
+            bucket_writers(&state, &two).is_empty(),
             "a running row is the ledger's to report, not the bucket's"
         );
     }
@@ -1095,7 +1085,7 @@ mod load_ledger_tests {
             ),
             listed("r-mark", "batch", "orders", "2026-08-21T01:00:00Z", Running),
         ];
-        assert_eq!(ids(&bucket_writers(Some(&state), &batch)), ["r-mark"]);
+        assert_eq!(ids(&bucket_writers(&state, &batch)), ["r-mark"]);
         let cdc = [listed(
             "r-cdc",
             "cdc",
@@ -1103,9 +1093,10 @@ mod load_ledger_tests {
             "2026-08-21T00:00:00Z",
             Success,
         )];
-        assert!(
-            bucket_writers(None, &cdc).is_empty(),
-            "a stateless load has no ledger to ask and keeps its documented degradation"
+        assert_eq!(
+            ids(&bucket_writers(&state, &cdc)),
+            ["r-cdc"],
+            "no ledger row says it ended"
         );
         let marker = [listed(
             "r-cdc",
@@ -1114,11 +1105,7 @@ mod load_ledger_tests {
             "2026-08-21T00:00:00Z",
             Running,
         )];
-        assert_eq!(ids(&bucket_writers(Some(&state), &marker)), ["r-cdc"]);
-        assert_eq!(
-            bucket_writers(None, &marker),
-            load::reconcile::active_running_run_ids(&marker)
-        );
+        assert_eq!(ids(&bucket_writers(&state, &marker)), ["r-cdc"]);
     }
 
     /// The statuses the ledger holds for `target`, newest first.
@@ -1159,7 +1146,7 @@ mod load_ledger_tests {
                     .map(|e| (crate::error::classify_exit(e), crate::error::error_code(e))),
                 writes: writes.borrow().clone(),
                 ledger: statuses(state, target),
-                next: ownership_of(Some(state), &target.into(), "load"),
+                next: ownership_of(state, &target.into(), "load"),
             }
         }
 
@@ -1654,7 +1641,7 @@ mod load_ledger_tests {
             loaded_leg(&state, "db.left_out", "r-base", "keyset", 0);
             delivered_before(&state, &plan, "db.left_out", "r-0", "cdc", buffered_rows);
             let fake = crate::load_tests::fake_loader(0).with_kind("left_out__changes", buffer);
-            build_missing_base(&plan, Some(&state), &fake).unwrap();
+            build_missing_base(&plan, &state, &fake).unwrap();
             built.push(!fake.writes().borrow().is_empty());
         }
         assert_eq!(built, [true, true, false]);
@@ -1678,7 +1665,7 @@ mod load_ledger_tests {
                 .with_kind("emptied__changes", changes)
                 .holding("emptied", rows)
                 .holding("emptied__changes", changed);
-            load::missing_tables::refuse_missing_table(&plan, Some(&state), &fake, runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &fake, runs).unwrap()
         };
         let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
         let note = noted(log, View, 9, Table, 0, &delta).expect("an emptied log");
@@ -1721,7 +1708,7 @@ mod load_ledger_tests {
             let read = serde_json::json!({"strategy": strategy, "cursor_low": "6"});
             m.source.extraction = Some(serde_json::from_value(read).unwrap());
             let (fake, runs) = (crate::load_tests::fake_loader(0), [("k".to_string(), m)]);
-            load::missing_tables::refuse_missing_table(&plan, Some(&state), &fake, &runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &fake, &runs).unwrap()
         };
         let note = noted("keyset", 2).expect("a keyset run with rows");
         assert!(
@@ -2627,33 +2614,28 @@ mod load_ledger_tests {
                 (crate::error::classify_exit(&e), format!("{e:#}"))
             })
         };
-        assert_eq!(refused(&plan, Some(&state)), None, "nothing loaded yet");
+        assert_eq!(refused(&plan, &state), None, "nothing loaded yet");
         delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
         keyed(&state, &plan, "r-0", Some(&["id"]));
-        assert_eq!(refused(&plan, Some(&state)), None, "the loaded key");
+        assert_eq!(refused(&plan, &state), None, "the loaded key");
         plan.pk = vec!["id".into(), "code".into()];
-        assert_eq!(refused(&plan, None), None, "no state");
-        let (exit, said) = refused(&plan, Some(&state)).expect("another key");
+        let (exit, said) = refused(&plan, &state).expect("another key");
         assert_eq!(exit, 5);
         assert!(
             said.contains("under the key (id), and the merge would be keyed by (id, code)"),
             "{said}"
         );
         plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
-        assert_eq!(refused(&plan, Some(&state)), None, "a declared key");
+        assert_eq!(refused(&plan, &state), None, "a declared key");
         read_by(&state, &plan, "r-0", &["id"]);
-        let (exit, said) = refused(&plan, Some(&state)).expect("a wider declared key");
+        let (exit, said) = refused(&plan, &state).expect("a wider declared key");
         assert_eq!(exit, 5);
         assert!(
             said.contains("under the key (id), and the merge would be keyed by (id, code)"),
             "{said}"
         );
         plan.pk = vec!["ID".into()];
-        assert_eq!(
-            refused(&plan, Some(&state)),
-            None,
-            "the key they were read by"
-        );
+        assert_eq!(refused(&plan, &state), None, "the key they were read by");
     }
 
     /// A key written in the config changes too once the rows carry the type of one of its columns: the load and the merge stop.
@@ -2684,7 +2666,7 @@ mod load_ledger_tests {
         };
         let target = crate::state::TargetTable::from("db.typed_key");
         let merge = |plan: &load::plan::LoadPlan| {
-            let out = load::key_change::refuse_merge_by_another_key(plan, Some(&state), &target);
+            let out = load::key_change::refuse_merge_by_another_key(plan, &state, &target);
             out.err().map(|e| format!("{e:#}"))
         };
         delivered_before(&state, &plan, "db.typed_key", "r-0", "full", 6);
@@ -3665,7 +3647,7 @@ mod load_ledger_tests {
                 err.as_ref().map(|e| format!("{e:#}")).unwrap_or_default(),
                 writes.borrow().clone(),
                 statuses(&state, target)[0].clone(),
-                ownership_of(Some(&state), &target.into(), "load"),
+                ownership_of(&state, &target.into(), "load"),
             )
         };
         let buffered = crate::load_tests::fake_loader(1)
@@ -3759,7 +3741,7 @@ mod load_ledger_tests {
         );
         let left = (
             statuses(&state, target),
-            ownership_of(Some(&state), &target.into(), "load"),
+            ownership_of(&state, &target.into(), "load"),
         );
         let second = cycle(
             &dir,
@@ -3877,29 +3859,10 @@ mod load_ledger_tests {
         );
     }
 
-    #[test]
-    fn record_is_a_noop_without_a_state_store() {
-        let c = LoadCtx {
-            source_ident: String::new(),
-            active_at_fetch: None,
-            marker_active: Default::default(),
-            state: None,
-            load_id: "L1",
-            export_name: "orders",
-            target: TARGET.into(),
-            warehouse: "bigquery",
-            mode: load::plan::LoadMode::Full,
-            source_prefix: "gs://b/p/",
-        };
-        c.record_success(&["r1".into()], 3);
-        c.record_skip();
-        c.record_failed(&["r2".into()]);
-    }
-
     /// Make `run` the prefix's committed run the way an extract's commit leaves it: its part, its run copy, `manifest.json` and `_SUCCESS`.
     fn commit_run(prefix: &std::path::Path, run: &str, part: &str) {
         std::fs::create_dir_all(prefix).unwrap();
-        std::fs::write(prefix.join(part), b"rows").unwrap();
+        std::fs::write(prefix.join(part), b"r").unwrap();
         let manifest = live_only_decisions::success_manifest(run, part);
         let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
         std::fs::write(prefix.join(crate::manifest::MANIFEST_FILENAME), &bytes).unwrap();
@@ -3990,6 +3953,19 @@ mod load_ledger_tests {
         );
     }
 
+    /// A state whose ledger says each run of `ids` ended.
+    fn state_of_ended(dir: &tempfile::TempDir, ids: &[&str]) -> StateStore {
+        let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
+        for id in ids {
+            let runs = state.runs();
+            runs.begin_run(id, "orders", "gs://b/p/", "2026-08-21T00:00:00Z")
+                .unwrap();
+            runs.finish_run(id, "success", "2026-08-21T00:01:00Z")
+                .unwrap();
+        }
+        state
+    }
+
     /// `cleanup_source` over `runs` (each `(id, part)`) with `writing` excluded, the way a load's cleanup runs it.
     fn clean_prefix(dir: &tempfile::TempDir, runs: &[(&str, &str)], writing: &[&str]) -> bool {
         let mut plan = cdc_plan(dir, "orders_cleanup_neighbours");
@@ -4006,7 +3982,9 @@ mod load_ledger_tests {
             })
             .collect();
         let writing = writing.iter().map(|w| w.to_string()).collect();
-        let (cleanup, _lease) = cleanup_target_leased(&plan, &store, None, &census, Some(&writing));
+        let state = state_of_ended(dir, &["r1", "r2"]);
+        let (cleanup, _lease) =
+            cleanup_target_leased(&plan, &store, &state, &census, Some(&writing));
         load::staging::maybe_cleanup(cleanup.as_ref().map(|(s, c)| (*s, c)))
     }
 
@@ -4481,8 +4459,9 @@ mod load_ledger_tests {
             "p/manifest-r1.json".to_string(),
             crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
+        let state = state_of_ended(&dir, &["r1"]);
         let (cleanup, _lease) =
-            cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &census, Some(&Default::default()));
         std::fs::write(prefix.join("manifest.json"), b"not json").unwrap();
         assert!(load::staging::maybe_cleanup(
             cleanup.as_ref().map(|(s, c)| (*s, c))
@@ -4523,38 +4502,13 @@ mod load_ledger_tests {
             "p/manifest.json".to_string(),
             crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
+        let state = state_of_ended(&dir, &["r1"]);
         let (cleanup, _lease) =
-            cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &census, Some(&Default::default()));
         assert!(load::staging::maybe_cleanup(
             cleanup.as_ref().map(|(s, c)| (*s, c))
         ));
         assert_eq!(left_in(&prefix), Vec::<String>::new());
-    }
-
-    /// The stateless path closes the same window: a run that commits after the keys were planned keeps its pair.
-    #[test]
-    fn a_stateless_cleanup_keeps_a_pair_committed_after_the_plan() {
-        let dir = tempfile::tempdir().unwrap();
-        let prefix = dir.path().join("p");
-        commit_run(&prefix, "r1", "a.parquet");
-        let mut plan = cdc_plan(&dir, "orders_cleanup_stateless");
-        plan.load.cleanup_source = true;
-        let store = crate::destination::gcs::GcsStore::open_fs(dir.path().to_str().unwrap())
-            .expect("an fs store");
-        let census = vec![(
-            "p/manifest-r1.json".to_string(),
-            crate::load_tests::run_manifest("r1", "a.parquet"),
-        )];
-        let (cleanup, _lease) =
-            cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
-        commit_run(&prefix, "r2", "b.parquet");
-        assert!(load::staging::maybe_cleanup(
-            cleanup.as_ref().map(|(s, c)| (*s, c))
-        ));
-        assert_eq!(
-            left_in(&prefix),
-            ["_SUCCESS", "b.parquet", "manifest-r2.json", "manifest.json"]
-        );
     }
 }
 
@@ -4659,18 +4613,18 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let table = "db.unnamed_lease";
         let on = |server: &str| crate::state::TargetTable::new(server, table);
-        let busy = |server: &str| take_table_lease(Some(&state), &on(server), table).is_err();
-        let held = take_table_lease(Some(&state), &on("ch-a"), table).unwrap();
+        let busy = |server: &str| take_table_lease(&state, &on(server), table).is_err();
+        let held = take_table_lease(&state, &on("ch-a"), table).unwrap();
         assert_eq!((busy("ch-a"), busy("ch-b")), (true, false));
         drop(held);
         ctx_for(&state, "L1", table).record_success(&["r1".into()], 1);
-        let held = take_table_lease(Some(&state), &on("ch-a"), table).unwrap();
+        let held = take_table_lease(&state, &on("ch-a"), table).unwrap();
         assert_eq!((busy("ch-a"), busy("ch-b")), (true, true));
         drop(held);
         let mut named = ctx_for(&state, "L2", table);
         named.target = on("ch-a");
         named.record_success(&["r1".into()], 1);
-        let _held = take_table_lease(Some(&state), &on("ch-a"), table).unwrap();
+        let _held = take_table_lease(&state, &on("ch-a"), table).unwrap();
         assert!(!busy("ch-b"), "every row names its server now");
     }
 
@@ -4684,13 +4638,16 @@ mod live_only_decisions {
         let on = |server: &str| crate::load_tests::fake_loader(1).at(server);
         let folds = |server: &str| on(server).speaking(&crate::snowflake::Snowflake);
         let named = |loader: &crate::load_tests::FakeLoader, table: &str| {
-            target_of(loader, Some(&state), table).table
+            target_of(loader, &state, table).unwrap().table
         };
         assert_eq!(named(&folds("a"), "orders"), "db.ORDERS");
         assert_eq!(named(&folds("a"), "ORDERS"), "db.ORDERS");
         assert_eq!(named(&folds("a"), "other"), "db.other", "no history");
         assert_eq!(named(&on("a"), "orders"), "db.orders", "told apart by case");
-        assert_eq!(target_of(&folds("a"), None, "orders").table, "db.orders");
+        let lost = StateStore::open_in_memory().unwrap();
+        lost.exec_for_test("DROP TABLE load_run");
+        let unread = target_of(&folds("a"), &lost, "orders").unwrap_err();
+        assert!(unread.is::<load::Refused>(), "{unread:#}");
 
         let mut elsewhere = ctx_for(&state, "L2", "db.Parts");
         elsewhere.target = crate::state::TargetTable::new("b", "db.Parts");
@@ -4706,7 +4663,7 @@ mod live_only_decisions {
 
         let lease = |loader: &crate::load_tests::FakeLoader, table: &str| {
             let filed = loader.warehouse().table_identity(table);
-            take_table_lease(Some(&state), &table.into(), &filed)
+            take_table_lease(&state, &table.into(), &filed)
         };
         let held = lease(&folds("a"), "db.Lines").unwrap();
         assert!(lease(&folds("a"), "db.lines").is_err(), "one table");
@@ -4722,7 +4679,7 @@ mod live_only_decisions {
         for (id, table) in [("L1", "db.dead"), ("L2", "db.alive")] {
             ctx_for(&state, id, table).record_writing().unwrap();
         }
-        drop(take_table_lease(Some(&state), &"db.dead".into(), "db.dead").unwrap());
+        drop(take_table_lease(&state, &"db.dead".into(), "db.dead").unwrap());
         let status = |table: &str| {
             let rows = state.loads().recent_loads_of(&table.into(), 5).unwrap();
             rows.into_iter().map(|r| r.status).collect::<Vec<_>>()
@@ -4740,7 +4697,7 @@ mod live_only_decisions {
     /// A `LoadCtx` over an arbitrary target — the sibling helper in the other test module is pinned to one table, and the ownership question is per-table.
     fn ctx_for<'a>(state: &'a StateStore, load_id: &'a str, target: &'a str) -> LoadCtx<'a> {
         LoadCtx {
-            state: Some(state),
+            state,
             load_id,
             export_name: "orders",
             target: target.into(),
@@ -4826,7 +4783,7 @@ mod live_only_decisions {
             prepare_load(
                 &store,
                 &plan,
-                Some(state),
+                state,
                 &target.into(),
                 false,
                 &crate::load::result::JobJournal::default(),
@@ -4838,7 +4795,7 @@ mod live_only_decisions {
         assert_eq!(ownership(&state), load::Ownership::Foreign);
 
         let ctx = LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-1",
             export_name: "orders",
             target: target.into(),
@@ -4882,7 +4839,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         let ctx = LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-marker",
             export_name: "orders",
             target: target.into(),
@@ -5070,8 +5027,8 @@ mod live_only_decisions {
         }
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let key = format!("p.d.busy_{}", std::process::id());
-        let _held = take_table_lease(Some(&state), &key.as_str().into(), &key).unwrap();
-        let Err(busy) = take_table_lease(Some(&state), &key.as_str().into(), &key) else {
+        let _held = take_table_lease(&state, &key.as_str().into(), &key).unwrap();
+        let Err(busy) = take_table_lease(&state, &key.as_str().into(), &key) else {
             panic!("a held table refuses a second taker");
         };
         assert_eq!(code(busy), (Some("RIVET_LOAD_TABLE_BUSY"), 2));
@@ -5117,7 +5074,7 @@ mod live_only_decisions {
         let err = prepare_load(
             &store,
             &plan,
-            Some(&state),
+            &state,
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
@@ -5169,7 +5126,7 @@ mod live_only_decisions {
             let err = prepare_load(
                 &store,
                 &plan_at(mode, prefix),
-                Some(&state),
+                &state,
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
@@ -5220,7 +5177,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-0",
             export_name: "orders",
             target: target.into(),
@@ -5237,7 +5194,7 @@ mod live_only_decisions {
         let prepared = prepare_load(
             &store,
             &plan,
-            Some(&state),
+            &state,
             &target.into(),
             false,
             &crate::load::result::JobJournal::default(),
@@ -5333,7 +5290,7 @@ mod live_only_decisions {
             prepare_load(
                 &fs_store(&dir),
                 &plan,
-                None,
+                &StateStore::open_in_memory().unwrap(),
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
@@ -5769,7 +5726,7 @@ mod live_only_decisions {
         let inputs = prepare_load(
             &store,
             &plan,
-            Some(&state),
+            &state,
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
@@ -5792,7 +5749,7 @@ mod live_only_decisions {
             .unwrap();
 
         let ctx = LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-1",
             export_name: "orders",
             target: "proj.ds.orders".into(),
@@ -5867,14 +5824,10 @@ mod live_only_decisions {
     /// The ledger's three answers, each decisive.
     #[test]
     fn ledger_says_active_is_conservative_on_error_and_silent_when_absent() {
+        assert!(!ledger_says_active(Ok(false)));
+        assert!(ledger_says_active(Ok(true)));
         assert!(
-            !ledger_says_active(None),
-            "no state store to ask: the manifest signal decides alone"
-        );
-        assert!(!ledger_says_active(Some(Ok(false))));
-        assert!(ledger_says_active(Some(Ok(true))));
-        assert!(
-            ledger_says_active(Some(Err(test_anyhow!("state db unreachable")))),
+            ledger_says_active(Err(test_anyhow!("state db unreachable"))),
             "a ledger the load cannot read must not license a delete"
         );
     }
@@ -5889,7 +5842,7 @@ mod live_only_decisions {
         );
         assert!(
             prefix_is_active(false, true),
-            "the marker alone is enough — a stateless load has no ledger to read"
+            "the marker alone is enough — another state's run is not in this ledger"
         );
         assert!(prefix_is_active(true, true));
     }
@@ -5902,15 +5855,14 @@ mod live_only_decisions {
         write_at(&dir, "base/part-000000.parquet", b"rows");
         let prefix = "gs://b/base";
 
-        assert!(!prefix_has_active_run(&store, prefix, None));
         let idle = StateStore::open_in_memory().unwrap();
-        assert!(!prefix_has_active_run(&store, prefix, Some(&idle)));
+        assert!(!prefix_has_active_run(&store, prefix, &idle));
 
         let live = state_with_active_run(prefix);
-        assert!(prefix_has_active_run(&store, prefix, Some(&live)));
+        assert!(prefix_has_active_run(&store, prefix, &live));
 
         assert!(
-            prefix_has_active_run(&store, "not-a-gs-uri", Some(&idle)),
+            prefix_has_active_run(&store, "not-a-gs-uri", &idle),
             "an unreadable prefix must count as active: a delete needs proof, not silence"
         );
     }
@@ -5941,11 +5893,11 @@ mod live_only_decisions {
                 b"rows",
             );
             assert!(
-                prefix_has_active_run(&fs_store(&dir), &child, Some(state)),
+                prefix_has_active_run(&fs_store(&dir), &child, state),
                 "cleanup must refuse the child {child:?} of a live run on {base:?}"
             );
             assert!(
-                !prefix_has_active_run(&fs_store(&dir), &twin_child, Some(state)),
+                !prefix_has_active_run(&fs_store(&dir), &twin_child, state),
                 "the look-alike {twin_child:?} is not under the live run's {base:?}"
             );
             if !seg.contains('\\') {
@@ -5954,11 +5906,7 @@ mod live_only_decisions {
                     &format!("{tag}_{i}/{seg}/orders/part-000000.parquet"),
                     b"rows",
                 );
-                maybe_gc_orphans(
-                    &fs_store(&dir),
-                    &plan_at(LoadMode::Full, &child),
-                    Some(state),
-                );
+                maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, &child), state);
                 assert!(
                     dir.path()
                         .join(format!("{tag}_{i}/{seg}/orders/part-000000.parquet"))
@@ -5968,7 +5916,7 @@ mod live_only_decisions {
                 maybe_gc_orphans(
                     &fs_store(&dir),
                     &plan_at(LoadMode::Full, &twin_child),
-                    Some(state),
+                    state,
                 );
                 assert!(
                     !dir.path()
@@ -6025,20 +5973,20 @@ mod live_only_decisions {
 
         let mut plan = plan_at(LoadMode::Full, prefix);
         assert!(
-            cleanup_target(&plan, &store, Some(&idle)).is_none(),
+            cleanup_target(&plan, &store, &idle).is_none(),
             "cleanup_source is off — nothing may be deleted"
         );
 
         plan.load.cleanup_source = true;
         assert_eq!(
-            cleanup_target(&plan, &store, Some(&idle)).map(|(_, p)| p),
+            cleanup_target(&plan, &store, &idle).map(|(_, p)| p),
             Some(prefix),
             "asked for, and idle: the staged prefix is the delete target"
         );
 
         let live = state_with_active_run(prefix);
         assert!(
-            cleanup_target(&plan, &store, Some(&live)).is_none(),
+            cleanup_target(&plan, &store, &live).is_none(),
             "a run is writing here — the recursive delete must be refused"
         );
     }
@@ -6054,7 +6002,7 @@ mod live_only_decisions {
         plan.load.cleanup_source = true;
 
         let (target, lease) =
-            cleanup_target_leased(&plan, &store, Some(&state), &[], Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &[], Some(&Default::default()));
         assert_eq!(target.map(|(_, c)| c.keys), Some(Vec::new()));
         assert!(
             lease.is_some(),
@@ -6062,7 +6010,7 @@ mod live_only_decisions {
         );
 
         let (blocked, no_lease) =
-            cleanup_target_leased(&plan, &store, Some(&state), &[], Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &[], Some(&Default::default()));
         assert!(
             blocked.is_none() && no_lease.is_none(),
             "a prefix another rivet holds must not be wiped: {:?}",
@@ -6071,17 +6019,12 @@ mod live_only_decisions {
 
         drop(lease);
         let (again, _) =
-            cleanup_target_leased(&plan, &store, Some(&state), &[], Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &[], Some(&Default::default()));
         assert_eq!(
             again.map(|(_, c)| c.keys),
             Some(Vec::new()),
             "the lease is released with its holder — the next load cleans up normally"
         );
-
-        let (stateless, none) =
-            cleanup_target_leased(&plan, &store, None, &[], Some(&Default::default()));
-        assert_eq!(stateless.map(|(_, c)| c.keys), Some(Vec::new()));
-        assert!(none.is_none());
     }
 
     #[test]
@@ -6125,13 +6068,12 @@ mod live_only_decisions {
     }
 
     #[test]
-    fn a_stateful_load_that_cannot_tell_who_is_writing_deletes_nothing() {
+    fn a_load_that_cannot_tell_who_is_writing_deletes_nothing() {
         let markers: std::collections::HashSet<String> = ["m".to_string()].into();
-        assert_eq!(still_writing(&None, &markers, true), None);
-        assert_eq!(still_writing(&None, &markers, false), Some(markers.clone()));
+        assert_eq!(still_writing(&None, &markers), None);
         let at_fetch = Some(["a".to_string()].into());
         assert_eq!(
-            still_writing(&at_fetch, &markers, true),
+            still_writing(&at_fetch, &markers),
             Some(["a".to_string(), "m".to_string()].into()),
             "the ledger's writers and the bucket's markers both spare a run"
         );
@@ -6146,11 +6088,7 @@ mod live_only_decisions {
         let dir = tempfile::tempdir().unwrap();
         write_at(&dir, orphan, b"rows");
         let live = state_with_active_run(prefix);
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&live),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &live);
         assert!(
             dir.path().join(orphan).exists(),
             "an unmanifested part under a LIVE run must survive gc — deleting it loses data \
@@ -6158,11 +6096,7 @@ mod live_only_decisions {
         );
 
         let idle = StateStore::open_in_memory().unwrap();
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&idle),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &idle);
         assert!(
             !dir.path().join(orphan).exists(),
             "with no run active, an unmanifested part is crash debris and must be collected"
@@ -6199,14 +6133,10 @@ mod live_only_decisions {
         let foreign = StateStore::open_in_memory().unwrap();
 
         assert!(
-            prefix_has_active_run(&fs_store(&dir), prefix, Some(&foreign)),
+            prefix_has_active_run(&fs_store(&dir), prefix, &foreign),
             "a CDC run with a manifest and no ledger row may still be writing: the prefix gate must say so"
         );
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&foreign),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &foreign);
         assert!(
             dir.path().join(orphan).exists(),
             "gc must spare an unmanifested part beside a CDC run no ledger row accounts for"
@@ -6226,16 +6156,8 @@ mod live_only_decisions {
             .runs()
             .finish_run("cdc-rolling", "success", "2026-08-21T00:05:00Z")
             .unwrap();
-        assert!(!prefix_has_active_run(
-            &fs_store(&dir),
-            prefix,
-            Some(&foreign)
-        ));
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&foreign),
-        );
+        assert!(!prefix_has_active_run(&fs_store(&dir), prefix, &foreign));
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &foreign);
         assert!(
             !dir.path().join(orphan).exists(),
             "with the run's terminal ledger row, the part is crash debris and is collected"
@@ -6256,16 +6178,8 @@ mod live_only_decisions {
         );
         write_at(&dir, orphan, b"rows");
         let foreign = StateStore::open_in_memory().unwrap();
-        assert!(!prefix_has_active_run(
-            &fs_store(&dir),
-            prefix,
-            Some(&foreign)
-        ));
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&foreign),
-        );
+        assert!(!prefix_has_active_run(&fs_store(&dir), prefix, &foreign));
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &foreign);
         assert!(!dir.path().join(orphan).exists());
     }
 
@@ -6281,12 +6195,11 @@ mod live_only_decisions {
         let keyed =
             crate::load::reconcile::fetch_manifests_keyed(&fs_store(&dir), "gs://b/base").unwrap();
         let state = StateStore::open_in_memory().unwrap();
-        let mut got: Vec<String> = crate::load::staging::bucket_writers(Some(&state), &keyed)
+        let mut got: Vec<String> = crate::load::staging::bucket_writers(&state, &keyed)
             .into_iter()
             .collect();
         got.sort();
         assert_eq!(got, ["bad-time", "new", "other", "tie-a", "tie-b"]);
-        assert!(crate::load::staging::bucket_writers(None, &keyed).is_empty());
     }
 
     #[test]
@@ -6310,11 +6223,7 @@ mod live_only_decisions {
             .finish_run("run-dead", "failed", "2026-08-21T01:00:00Z")
             .unwrap();
 
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&state),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &state);
 
         assert!(
             !dir.path().join(key).exists(),

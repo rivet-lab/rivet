@@ -2026,6 +2026,37 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         assert!(e.contains("at most 4"), "{e}");
     }
 
+    /// Snowflake takes no semi-structured clustering key: a written one is refused, an automatic one is left out.
+    #[test]
+    fn a_semi_structured_column_is_no_clustering_key_where_the_warehouse_takes_none() {
+        for (held, name) in [(SfType::Variant, "VARIANT"), (SfType::Array, "ARRAY")] {
+            let specs = [typed("id", SfType::Integer), typed("doc", held)];
+            let resolve = |extra, recorded: &[&str]| {
+                resolve_keys(
+                    "e",
+                    &load_with("snowflake", extra),
+                    Some(&cols(recorded)),
+                    &specs,
+                    SpecFit::Strict,
+                )
+            };
+            let e = resolve(serde_json::json!({ "cluster_by": ["id", "doc"] }), &["id"])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains(&format!("cannot cluster on `doc` ({name})")),
+                "{e}"
+            );
+            let (_, auto) = resolve(serde_json::json!({}), &["id", "doc"]).unwrap();
+            assert_eq!(auto, cols(&["id"]));
+        }
+        for clusters in [SfType::Binary, SfType::Float, SfType::Time, SfType::Text] {
+            let specs = [typed("id", clusters)];
+            let load = load_with("snowflake", serde_json::json!({ "cluster_by": ["id"] }));
+            assert!(resolve_keys("e", &load, None, &specs, SpecFit::Strict).is_ok());
+        }
+    }
+
     /// A key column the export does not project cannot partition the dedup view.
     #[test]
     fn resolve_keys_refuses_a_pk_column_the_export_does_not_have() {
@@ -2330,13 +2361,13 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         let p = resolve(serde_json::json!({ "column": "ts", "granularity": "month" }))
             .unwrap()
             .unwrap();
-        assert_eq!(p.expr, "DATE_TRUNC('MONTH', ts)");
+        assert_eq!(p.expr, "DATE_TRUNC('MONTH', \"TS\")");
         assert_eq!(
             resolve(serde_json::json!({ "column": "d" }))
                 .unwrap()
                 .unwrap()
                 .expr,
-            "DATE_TRUNC('DAY', d)"
+            "DATE_TRUNC('DAY', \"D\")"
         );
         let err = |block| resolve(block).unwrap_err().to_string();
         let e = err(serde_json::json!({ "column": "ts", "expiration_days": 30 }));
@@ -2587,7 +2618,10 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none, pk: [id] }
         for op in ["load", "compact"] {
             assert_eq!(
                 code_of(crate::load::pin::pin_plan_to_its_run(
-                    &reserved, None, &cfg, op
+                    &reserved,
+                    &crate::state::StateStore::open_in_memory().unwrap(),
+                    &cfg,
+                    op
                 )),
                 Some("RIVET_LOAD_RESERVED_COLUMN"),
                 "{op} refuses before any pin"

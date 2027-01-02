@@ -333,7 +333,7 @@ scenarios:
     mongo: { test: beside_journal_mongo }
 
   - id: around_row_written
-    what: "one row added at the source and nothing after it before a run, at each phase of it, before each message a stream's run sends its source, between its manifest and its end, before its load and during it, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
+    what: "one row added at the source and nothing after it before a run, at each phase of it, between its manifest and its end, before its load and during it, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
     postgres: { test: around_row_written_postgres }
     mysql: { test: around_row_written_mysql }
     mssql: { test: around_row_written_mssql }
@@ -379,6 +379,22 @@ scenarios:
     mssql: { test: around_first_load_mssql }
     oracle: { test: around_first_load_oracle }
     mongo: { test: around_first_load_mongo }
+
+  - id: around_row_written_on_the_wire
+    what: "one row added at the source and nothing after it before each message a run sends its source, and in the middle of a long read, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
+    postgres: { test: around_row_written_on_the_wire_postgres }
+    mysql: { test: around_row_written_on_the_wire_mysql }
+    mssql: { test: around_row_written_on_the_wire_mssql }
+    oracle: { test: around_row_written_on_the_wire_oracle }
+    mongo: { test: around_row_written_on_the_wire_mongo }
+
+  - id: around_row_written_in_a_compact
+    what: "one row added at the source and nothing after it, run and loaded while `rivet compact` is in the middle of a file, over every class that adds to its table: the Iceberg table holds the source, and the compaction does not stop"
+    postgres: { test: around_row_written_in_a_compact_postgres }
+    mysql: { test: around_row_written_in_a_compact_mysql }
+    mssql: { test: around_row_written_in_a_compact_mssql }
+    oracle: { test: around_row_written_in_a_compact_oracle }
+    mongo: { test: around_row_written_in_a_compact_mongo }
 
   - id: cdc_added_column_the_server_fills
     what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. On PostgreSQL a renamed column holds its values in those rows too, between runs and under an open one, and a column dropped and added again under its name, or rewritten by ALTER TYPE ... USING under one type, stops the same three commands; MySQL and Oracle go on after these without a word. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, one under the name of a dropped column included, and MongoDB logs each document it fills."
@@ -1563,6 +1579,11 @@ scenarios:
     what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source"
     varies: none
     cell: { test: a_run_whose_state_server_falls_silent_stops_and_runs_again }
+
+  - id: takeaway_postgres_state_of_a_load
+    what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows"
+    varies: none
+    cell: { test: a_load_that_loses_its_state_writes_nothing }
 
   - id: hostile_key_with_a_nul_in_the_state
     what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state"

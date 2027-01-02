@@ -104,8 +104,8 @@ impl<'a> CollectionRead<'a> {
 }
 
 /// The `SELECT` that reads `collection` with the type of each `_id`.
-fn typed_select(collection: &str) -> String {
-    format!("{TYPED_SELECT}{collection}")
+fn typed_select(collection: &str) -> crate::sql::Statement {
+    crate::sql::Statement::spelled_by_owner(format!("{TYPED_SELECT}{collection}"))
 }
 
 /// The value of [`ID_TYPE`] for `id`: the `$type` alias of its BSON type, numbers under one.
@@ -164,7 +164,7 @@ impl IdTypes {
     }
 
     /// The `SELECT` that reads a typed `table` as `select` does and with the type of each `_id`; `None` for one that is not typed.
-    pub(super) fn typed_read(&self, table: &str, select: &str) -> Option<String> {
+    pub(super) fn typed_read(&self, table: &str, select: &str) -> Option<crate::sql::Statement> {
         CollectionRead::of(select)
             .filter(|_| self.is_typed(table))
             .map(|read| typed_select(read.collection))

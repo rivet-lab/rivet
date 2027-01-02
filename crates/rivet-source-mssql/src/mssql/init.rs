@@ -3,7 +3,6 @@
 use crate::config::SourceType;
 use crate::error::Result;
 use crate::mssql::MssqlSource;
-use crate::source::Source;
 use crate::source::catalog::Catalog;
 
 use crate::types::ColumnOverrides;
@@ -21,7 +20,10 @@ fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<MssqlSou
 }
 
 /// Base tables and views in a SQL Server schema (`INFORMATION_SCHEMA.TABLES`), without the system objects SQL Server ships (`IsMSShipped`, e.g.
-fn list_tables(conn: &mut dyn crate::source::Source, schema: &str) -> Result<Vec<String>> {
+fn list_tables(
+    mut scalar: impl FnMut(&str) -> Result<Option<String>>,
+    schema: &str,
+) -> Result<Vec<String>> {
     let shipped = seeded!("mssql-shipped-tables-scaffolded", ">= 0", "= 0");
     let sql = format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), TABLE_NAME), CHAR(30)) WITHIN GROUP (ORDER BY TABLE_NAME) \
@@ -30,8 +32,7 @@ fn list_tables(conn: &mut dyn crate::source::Source, schema: &str) -> Result<Vec
          AND OBJECTPROPERTY(OBJECT_ID(QUOTENAME(TABLE_SCHEMA) + '.' + QUOTENAME(TABLE_NAME)), 'IsMSShipped') {shipped}",
         schema.replace('\'', "''"),
     );
-    let names = conn
-        .query_scalar(&sql)?
+    let names = scalar(&sql)?
         .map(|s| {
             s.split(RS)
                 .filter(|n| !n.is_empty())
@@ -53,7 +54,7 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
          WHERE s.name = N'{schema_lit}' AND o.name = N'{table_lit}' AND p.index_id IN (0,1)",
     );
     let row_estimate = conn
-        .query_scalar(&count_sql)?
+        .scalar_read(&count_sql)?
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0)
         .max(0);
@@ -91,7 +92,7 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
     );
 
     let cdc_capture_instance = conn
-        .query_scalar(&format!(
+        .scalar_read(&format!(
             "SELECT TOP 1 capture_instance FROM cdc.change_tables \
              WHERE source_object_id = OBJECT_ID(QUOTENAME(N'{schema_lit}') + N'.' + QUOTENAME(N'{table_lit}')) \
              ORDER BY create_date DESC, capture_instance"
@@ -99,7 +100,7 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
         .ok()
         .flatten();
 
-    let agg = conn.query_scalar(&columns_sql)?;
+    let agg = conn.scalar_read(&columns_sql)?;
     let mut columns: Vec<ColumnInfo> = agg.as_deref().map(parse_columns_agg).unwrap_or_default();
 
     if columns.is_empty() {
@@ -107,7 +108,7 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
     }
     let probe = Catalog::type_mappings(
         conn,
-        &init::select_all(crate::sql::dialect::SqlEngine::Mssql, &[schema, table]),
+        &crate::sql::select_all_of(crate::sql::dialect::SqlEngine::Mssql, &[schema, table]),
         &ColumnOverrides::default(),
     );
     let unreadable = init::probe_keyset_refusals(SourceType::Mssql, &mut columns, probe, || {
@@ -180,7 +181,7 @@ fn scan(req: &init::ScanRequest<'_>, unreadable: &mut Vec<String>) -> Result<Vec
     let sch = init::named_schema(req.schema).unwrap_or("dbo");
     let mut conn = connect(req.url, req.tls)?;
     let names = init::retain_filtered(
-        init::catalog_order(list_tables(&mut conn, sch)?),
+        init::catalog_order(list_tables(|sql| conn.scalar_read(sql), sch)?),
         req.filter,
     );
     let mut out = Vec::with_capacity(names.len());
@@ -388,33 +389,22 @@ mod tests {
 
 #[cfg(test)]
 mod list_tables_tests {
-    use crate::source::catalog::scripted::ScriptedSource;
-    use std::sync::{Arc, Mutex};
-
-    /// A source that answers the listing with `names` joined by `RS` and keeps the SQL it was asked.
-    fn listing(names: Option<String>) -> (ScriptedSource, Arc<Mutex<Vec<String>>>) {
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&asked);
-        let src = ScriptedSource::default().scalar_with(move |sql| {
-            seen.lock().unwrap().push(sql.to_string());
-            Ok(names.clone())
-        });
-        (src, asked)
-    }
-
     /// The listing asks for the schema's tables and views without the shipped ones, and returns every name the server sent.
     #[test]
     fn the_listing_leaves_out_shipped_objects_and_returns_every_name() {
         let rs = crate::mssql::init::RS.to_string();
-        let (mut src, asked) = listing(Some(["orders", "o'brien", ""].join(&rs)));
-        let names = crate::mssql::init::list_tables(&mut src, "sa'les").unwrap();
+        let mut asked = Vec::new();
+        let answer = |sql: &str| {
+            asked.push(sql.to_string());
+            Ok(Some(["orders", "o'brien", ""].join(&rs)))
+        };
+        let names = crate::mssql::init::list_tables(answer, "sa'les").unwrap();
         assert_eq!(names, vec!["orders".to_string(), "o'brien".to_string()]);
-        let sql = &asked.lock().unwrap()[0];
+        let sql = &asked[0];
         assert!(sql.contains("'IsMSShipped') = 0"), "{sql}");
         assert!(sql.contains("TABLE_SCHEMA = N'sa''les'"), "{sql}");
-        let (mut empty, _) = listing(None);
         assert!(
-            crate::mssql::init::list_tables(&mut empty, "dbo")
+            crate::mssql::init::list_tables(|_| Ok(None), "dbo")
                 .unwrap()
                 .is_empty()
         );

@@ -7,6 +7,7 @@ use crate::source::catalog::primary_key_of;
 use crate::source::engine_interface::{
     EngineInterface, KeptConnections, RecordedKeyTypes, SourceLink, UnresolvedCapture,
 };
+use crate::sql::{Statement, TableName};
 use crate::types::ColumnOverrides;
 use crate::types::narrowing::downgrade_narrowing_overrides;
 
@@ -15,16 +16,13 @@ pub fn report_units(
     export: &ExportConfig,
     config_dir: &std::path::Path,
     params: Option<&std::collections::BTreeMap<String, String>>,
-) -> Result<Vec<(Option<String>, String)>> {
+) -> Result<Vec<(Option<String>, Statement)>> {
     match export.multiplex_tables() {
         Some(tables) => tables
             .iter()
             .map(|t| {
                 crate::source::cdc::validate_table_ident(t)?;
-                Ok((
-                    Some(t.clone()),
-                    crate::sql::TableName::written(t).select_all(),
-                ))
+                Ok((Some(t.clone()), TableName::written(t).select_all()))
             })
             .collect(),
         None => Ok(vec![(None, export.resolve_query(config_dir, params)?)]),
@@ -78,13 +76,13 @@ pub fn unit_overrides(
 pub fn finer_than_microsecond_of(
     src: &mut dyn source::Source,
     relation: Option<&str>,
-    query: &str,
+    query: &Statement,
     export: &str,
 ) -> Vec<String> {
     let (read, what) = match relation {
         Some(relation) => (
             src.catalog()
-                .finer_than_microsecond_columns(crate::sql::TableName::written(relation)),
+                .finer_than_microsecond_columns(TableName::written(relation)),
             relation,
         ),
         None => (
@@ -152,7 +150,7 @@ impl ReadAs {
 fn described(
     src: &mut dyn source::Source,
     read: ReadAs,
-    query: &str,
+    query: &Statement,
     column_overrides: &ColumnOverrides,
 ) -> Result<Vec<crate::types::TypeMapping>> {
     match read {
@@ -165,7 +163,7 @@ fn described(
 pub fn probe_mappings(
     src: &mut dyn source::Source,
     read: ReadAs,
-    query: &str,
+    query: &Statement,
     column_overrides: &ColumnOverrides,
 ) -> Result<Vec<crate::types::TypeMapping>> {
     let mut mappings = if read == ReadAs::Stream {
@@ -259,7 +257,7 @@ fn unresolved_capture_is_fatal(
 /// One resolver unit: the report's table, its probe query, and the relation that holds its primary key.
 pub struct ReportUnit {
     pub table: Option<String>,
-    pub query: String,
+    pub query: Statement,
     pub relation: Option<String>,
 }
 
@@ -291,7 +289,7 @@ pub fn resolved_units(
         let unresolved = match resolved {
             Ok(relation) => {
                 for unit in units.iter_mut().filter(|u| u.table.is_none()) {
-                    unit.query = crate::sql::TableName::written(&relation).select_all();
+                    unit.query = TableName::written(&relation).select_all();
                     unit.relation = Some(relation.clone());
                 }
                 None
@@ -392,7 +390,9 @@ fn read_with_key_types(
     for unit in units {
         let typed = (unit.relation.as_deref())
             .and_then(|relation| key_types.typed_read(relation, &unit.query));
-        unit.query = typed.unwrap_or_else(|| std::mem::take(&mut unit.query));
+        if let Some(typed) = typed {
+            unit.query = typed;
+        }
     }
     Ok(())
 }
@@ -481,17 +481,13 @@ fn captured_unit(
     let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
     let mappings = probe_mappings(src, ReadAs::of(export), &unit.query, &overrides)?;
     let primary_key = match unit.relation.as_deref() {
-        Some(relation) => primary_key_of(
-            src.catalog(),
-            &export.name,
-            crate::sql::TableName::written(relation),
-        )
-        .map(|key| {
-            let columns = mappings
-                .iter()
-                .map(crate::types::TypeMapping::name_and_native);
-            crate::types::with_key_types(key, columns)
-        }),
+        Some(relation) => primary_key_of(src.catalog(), &export.name, TableName::written(relation))
+            .map(|key| {
+                let columns = mappings
+                    .iter()
+                    .map(crate::types::TypeMapping::name_and_native);
+                crate::types::with_key_types(key, columns)
+            }),
         None => None,
     };
     let finer_than_microsecond =
@@ -661,15 +657,18 @@ mod tests {
 
         let mut plan = crate::plan::test_support::test_plan();
         plan.strategy = crate::plan::ExtractionStrategy::Snapshot;
-        plan.base_query = "wrapped".into();
+        plan.base_query = crate::sql::Statement::in_test("wrapped");
         assert_eq!(
             (ReadAs::by(&plan), plan.typed_query()),
-            (ReadAs::Statement, "wrapped")
+            (
+                ReadAs::Statement,
+                &crate::sql::Statement::in_test("wrapped")
+            )
         );
-        plan.catalog_query = Some("own".into());
+        plan.catalog_query = Some(crate::sql::Statement::in_test("own"));
         assert_eq!(
             (ReadAs::by(&plan), plan.typed_query()),
-            (ReadAs::Derived, "own")
+            (ReadAs::Derived, &crate::sql::Statement::in_test("own"))
         );
     }
 
@@ -741,7 +740,7 @@ mod tests {
             .exports_nothing();
             let unit = type_probe::ReportUnit {
                 table: None,
-                query: "q".into(),
+                query: crate::sql::Statement::in_test("q"),
                 relation: relation.map(str::to_string),
             };
             type_probe::captured_unit(&mut src, &config.exports[0], &ColumnOverrides::new(), unit)
