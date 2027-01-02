@@ -89,7 +89,7 @@ fn refuse_what_run_refuses(
     let Some(src) = src else {
         return rehearse(state, config, plan, config_path);
     };
-    let bound = incarnation::bound_to_schemas(plan, src)?;
+    let bound = incarnation::bound_to_schemas(plan, src, state)?;
     let plan = bound.as_ref().unwrap_or(plan);
     rehearse(state, config, plan, config_path)?;
     refilled::refuse_progress_past_the_source(state, plan, src)

@@ -17,7 +17,7 @@ use crate::server_truth::{
 };
 use rivet::config::{IncrementalCursorMode, SourceType};
 use rivet::source::catalog::{
-    CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled, HoldsNull, nullability,
+    CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled, HoldsNull, Replaced, nullability,
 };
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
@@ -25,9 +25,9 @@ use rivet::source::cursor_plan::IncrementalCursorPlan;
 use rivet::source::{BatchSink, Described, ExportRequest, KeySampler, Source, TableIntrospection};
 use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
-use rivet_core::facade::answer::Answer;
+use rivet_core::facade::answer::{Answer, Evidence, No};
 use rivet_core::facade::error::{Result, error_code};
-use rivet_core::facade::sql::{FoundRelation, NamePart, Statement, TableName};
+use rivet_core::facade::sql::{FoundRelation, NamePart, Sighting, Statement, TableName};
 use rivet_scenarios::source_method::SourceMethod;
 
 /// A connected source that records which methods its caller asked.
@@ -236,7 +236,17 @@ fn ways(engine: SqlEngine) -> Ways {
             int_is_integer: true,
             empty_result_schemas: &[true, false],
             finer_ddl: None,
-            found: None,
+            found: Some((
+                "rivet",
+                |t| {
+                    format!(
+                        "SELECT DATE_FORMAT(CONVERT_TZ(CREATE_TIME, @@session.time_zone, '+00:00'), \
+                         '%Y-%m-%dT%H:%i:%sZ') FROM information_schema.TABLES \
+                         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}'"
+                    )
+                },
+                None,
+            )),
         },
         SqlEngine::Mssql => Ways {
             source_type: SourceType::Mssql,
@@ -423,6 +433,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::ColumnMarks => marks_columns(s, engine, table),
         SourceMethod::CapturedRelations => resolves_captured_names(s, engine, table),
         SourceMethod::SchemasOf => finds_schemas(s, way, table),
+        SourceMethod::SameTable => tells_the_same_table(s, engine, table),
         SourceMethod::CapturedFacts => tells_the_captured_tables(s, engine, table),
     }
     noted.asked.into_inner()
@@ -806,7 +817,7 @@ fn refuses_the_read_it_cannot_carry(s: &mut Noted, engine: SqlEngine, table: &st
     }
 }
 
-/// The relation a captured name stands for: found by PostgreSQL, spelled as Oracle's catalog spells it, left to the log elsewhere.
+/// The relation a captured name stands for: found by PostgreSQL and MySQL, spelled as Oracle's catalog spells it, left to the capture on SQL Server.
 fn resolves_captured_names(s: &mut Noted, engine: SqlEngine, table: &str) {
     let absent = unique_name("conf_absent");
     let exact = |parts: &[&str]| {
@@ -823,7 +834,8 @@ fn resolves_captured_names(s: &mut Noted, engine: SqlEngine, table: &str) {
             exact(&[&table.to_uppercase()]),
             exact(&[&absent.to_uppercase()]),
         ],
-        SqlEngine::Mysql | SqlEngine::Mssql => vec![],
+        SqlEngine::Mysql => vec![exact(&["rivet", table]), None],
+        SqlEngine::Mssql => vec![],
     };
     let said = s
         .catalog()
@@ -1050,10 +1062,63 @@ fn finds_schemas(s: &mut Noted, way: &Ways, table: &str) {
             schema,
             number,
             database,
+            log: None,
         };
         vec![Some(found), None]
     });
-    assert_eq!(s.catalog().schemas_of(&asked).unwrap(), want);
+    let mut said = s.catalog().schemas_of(&asked).unwrap();
+    for found in said.iter_mut().flatten() {
+        let told = found.log.take().unwrap_or_default();
+        assert!(
+            !told.contains("file"),
+            "this login may not read a log: {told}"
+        );
+    }
+    assert_eq!(said, want);
+}
+
+/// What `told` proves the same table by, or why it does not.
+fn same_by(told: Answer<(), Replaced>) -> std::result::Result<Evidence, No<Replaced>> {
+    told.settle(|no| no).map(|same| same.evidence())
+}
+
+/// A table altered since is the same table, and one created again under its name is another; a MySQL login that may not read the log tells neither.
+fn tells_the_same_table(s: &mut Noted, engine: SqlEngine, table: &str) {
+    let name = [NamePart {
+        name: table.to_string(),
+        quoted: false,
+    }];
+    let see = |s: &mut Noted| {
+        let found = s.catalog().schemas_of(&[name.to_vec()]).unwrap();
+        let found = found.into_iter().next().flatten().expect("the table");
+        let (number, log) = (found.number.expect("a number"), found.log);
+        Sighting { number, log }
+    };
+    let unread = see(s);
+    *s = Noted::connect(ways(engine).source_type, &engine.url_that_reads_the_log());
+    let was = see(s);
+    engine.exec(&format!("ALTER TABLE {table} ADD conf_later INT"));
+    let altered = see(s);
+    let (kept, another) = match engine {
+        SqlEngine::Mysql => (Evidence::Log, Replaced::Logged),
+        SqlEngine::Pg | SqlEngine::Mssql => (Evidence::Catalog, Replaced::Renumbered),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => (Evidence::Catalog, Replaced::Renumbered),
+    };
+    let told = s.same_table(&name, &was, &altered).unwrap();
+    assert_eq!(same_by(told), Ok(kept));
+    if matches!(engine, SqlEngine::Mysql) {
+        let told = s.same_table(&name, &unread, &altered).unwrap();
+        let why = told.settle(|no| format!("{no:?}")).expect_err("unread");
+        assert!(why.contains("LogUnread") && why.contains("GRANT"), "{why}");
+    }
+    engine.drop_table(table);
+    engine.range_table_again(table);
+    let created = see(s);
+    for before in [&was, &altered] {
+        let told = s.same_table(&name, before, &created).unwrap();
+        assert_eq!(same_by(told), Err(No::Cause(another)));
+    }
 }
 
 /// `table` captured with all its columns.
@@ -1420,6 +1485,15 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             let (name, quoted) = ("t".to_string(), false);
             let asked = [vec![NamePart { name, quoted }]];
             assert_eq!(s.catalog().schemas_of(&asked).unwrap(), vec![]);
+        }
+        SourceMethod::SameTable => {
+            let seen = |number: &str| Sighting {
+                number: number.to_string(),
+                log: None,
+            };
+            let mut told = |now: &str| s.same_table(&[], &seen("1"), &seen(now)).unwrap();
+            assert_eq!(same_by(told("1")), Ok(Evidence::Catalog));
+            assert_eq!(same_by(told("2")), Err(No::Cause(Replaced::Renumbered)));
         }
         SourceMethod::CapturedFacts => {
             let told = s.catalog().captured_facts(&[whole("t")]).unwrap();
@@ -2501,6 +2575,42 @@ fn source_schemas_of_oracle() {
 fn source_schemas_of_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_source_answers(SourceType::Mongo, SourceMethod::SchemasOf)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_same_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_source_answers(SourceType::Postgres, SourceMethod::SameTable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_same_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_source_answers(SourceType::Mysql, SourceMethod::SameTable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_same_table_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_source_answers(SourceType::Mssql, SourceMethod::SameTable)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_same_table_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_source_answers(SourceType::Oracle, SourceMethod::SameTable)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn source_same_table_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_source_answers(SourceType::Mongo, SourceMethod::SameTable)
 }
 
 #[test]

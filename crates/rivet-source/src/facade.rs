@@ -26,8 +26,8 @@ pub mod source {
     pub mod catalog {
         pub use crate::source::catalog::{
             CapturedFacts, CapturedTable, Catalog, ColumnAlter, ColumnMark, Declared, Filled,
-            HoldsNull, LastDescribed, column_named, declared_nullability, nullability,
-            primary_key_of, primary_key_or_empty,
+            HoldsNull, LastDescribed, Replaced, column_named, declared_nullability, nullability,
+            primary_key_of, primary_key_or_empty, same_number,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod scripted {

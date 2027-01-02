@@ -68,10 +68,12 @@ macro_rules! source_methods {
                     => fn held_by_older_rows(&mut self, table: TableName<'_>, added: &[String]) -> Result<Vec<Filled>>;
                 ColumnMarks: "the catalog's column_marks numbers every column of a table so that a renamed one keeps its number and one added again under its name gets another, and tells a type change that wrote the rows anew by both its marks (MySQL, SQL Server, Oracle and MongoDB: an empty list)"
                     => fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
-                CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
+                CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL and MySQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"
                     => fn captured_relations(&mut self, captured: &[String]) -> Result<Vec<Option<Vec<NamePart>>>>;
-                SchemasOf: "the catalog's schemas_of answers the schema a bare name is found in and the server's own number of the table, and none for a name that finds nothing (MySQL and MongoDB: an empty list)"
+                SchemasOf: "the catalog's schemas_of answers the schema a bare name is found in and the server's own number of the table, and none for a name that finds nothing (MySQL: the second the table was last altered in, and where its log stood then; MongoDB: an empty list)"
                     => fn schemas_of(&mut self, relations: &[Vec<NamePart>]) -> Result<Vec<Option<FoundRelation>>>;
+                SameTable: "the catalog's same_table proves a table altered since it was last seen the same one, and refutes one created again under its name (MySQL by its binary log, the other engines by the catalog's number)"
+                    => fn same_table(&mut self, table: &[NamePart], was: &Sighting, now: &Sighting) -> Result<Answer<(), Replaced>>;
                 CapturedFacts: "the catalog's captured_facts answers of each table what type_mappings, column_marks and primary_key answer of it alone, none for a name that finds nothing, and waits for no lock on a table (MySQL, SQL Server, Oracle and MongoDB: an empty list)"
                     => fn captured_facts(&mut self, tables: &[CapturedTable]) -> Result<Vec<Option<CapturedFacts>>>;
             }

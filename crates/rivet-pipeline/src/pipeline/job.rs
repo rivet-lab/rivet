@@ -230,8 +230,11 @@ fn run_cdc_job(
             meta,
             run_lease.as_ref(),
         );
-        cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
-        admitted.keep(state, &outcome.0);
+        let told = admitted.told(&outcome.0);
+        let of = (&outcome.0, &told);
+        if !cdc_job::record_file_anchor(config, export, state, config_path, of) {
+            admitted.keep(state, &outcome.0);
+        }
         outcome
     });
     if run_lease.as_ref().is_none_or(LoadLease::is_held) {

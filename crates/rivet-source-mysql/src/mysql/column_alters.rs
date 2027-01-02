@@ -1,30 +1,22 @@
 //! What the binary log says was made of the columns of one table, and which changes of a type keep every value.
 
-use mysql::binlog::EventType;
-use mysql::binlog::events::EventData;
 use mysql::prelude::Queryable as _;
-use mysql::{BinlogDumpFlags, BinlogRequest};
 
-use crate::error::{Result, codes};
+use crate::error::Result;
 use crate::mysql::cdc::MysqlChangeStream;
-use crate::mysql::cdc::ddl::{
-    event_mode, is_schema_change_copy, significant, table_name_at, word_is,
-};
-use crate::mysql::cdc::place::look_id;
-use crate::mysql::cdc::query_refusal::client_collation;
+use crate::mysql::cdc::ddl::{is_schema_change_copy, significant, table_name_at, word_is};
 use crate::mysql::cdc::session::{binlog_read_error, connect_conn};
 use crate::mysql::cdc_names::own_db_on;
 use crate::mysql::cdc_server::folds_names_on;
 use crate::mysql::cell_fix::parse_enum_labels;
 use crate::mysql::errors::My as _;
-use crate::mysql::folded_name::{Spelling, lossless_text};
 use crate::mysql::harmless_ddl::specs;
+use crate::mysql::same_table::each_statement;
 use crate::mysql::statement::{SqlMode, Tok};
 use crate::source::catalog::{ColumnAlter, ColumnMark};
 use crate::source::cdc::Position;
 use crate::source::engine_interface::CdcAnchor;
 use crate::sql::TableName;
-use anyhow::OrCode as _;
 
 /// The marks of the columns of `table`: each with its type, and all with the second the table was last altered in, which is over when they are read.
 pub(super) fn marks(conn: &mut mysql::Conn, table: TableName<'_>) -> Result<Vec<ColumnMark>> {
@@ -73,17 +65,22 @@ pub(super) struct Watched {
 }
 
 impl Watched {
-    /// Whether the name read from a statement run in `event_db` is this table.
-    fn is(&self, (schema, table): &(String, String)) -> bool {
+    /// Whether the server takes both for one table.
+    pub(super) fn same(&self, a: &(String, String), b: &(String, String)) -> bool {
         let same = |a: &str, b: &str| match self.folds {
             true => a.to_lowercase() == b.to_lowercase(),
             false => a == b,
         };
-        same(schema, &self.schema) && same(table, &self.table)
+        same(&a.0, &b.0) && same(&a.1, &b.1)
+    }
+
+    /// Whether the name read from a statement is this table.
+    pub(super) fn is(&self, name: &(String, String)) -> bool {
+        self.same(name, &(self.schema.clone(), self.table.clone()))
     }
 
     /// Whether the name is the copy a schema-change tool fills to put it in the place of this table.
-    fn is_copy(&self, (schema, table): &(String, String)) -> bool {
+    pub(super) fn is_copy(&self, (schema, table): &(String, String)) -> bool {
         let same = self.is(&(schema.clone(), self.table.clone()));
         same && match self.folds {
             true => is_schema_change_copy(&table.to_lowercase(), &self.table.to_lowercase()),
@@ -172,7 +169,7 @@ impl Gathered {
 }
 
 /// The index of the table name of an `ALTER TABLE`.
-fn altered_table(toks: &[Tok<'_>]) -> Option<usize> {
+pub(super) fn altered_table(toks: &[Tok<'_>]) -> Option<usize> {
     let ignore = usize::from(word_is(toks, 1, "ignore"));
     (word_is(toks, 0, "alter") && word_is(toks, 1 + ignore, "table")).then_some(2 + ignore)
 }
@@ -430,26 +427,10 @@ pub(super) fn logged(at: &CdcAnchor<'_>, table: TableName<'_>) -> Result<Vec<Col
         table: name.to_string(),
         folds: folds_names_on(&mut conn)?,
     });
-    let request = BinlogRequest::new(look_id())
-        .with_filename(file.clone().into_bytes())
-        .with_pos(pos)
-        .with_flags(BinlogDumpFlags::BINLOG_DUMP_NON_BLOCK);
-    let log = conn
-        .get_binlog_stream(request)
-        .map_err(|e| binlog_read_error(e, &file))?;
-    for event in log {
-        let event = event.map_err(|e| binlog_read_error(e, &file))?;
-        if !matches!(event.header().event_type(), Ok(EventType::QUERY_EVENT)) {
-            continue;
-        }
-        let data = event.read_data().or_code(&codes::SOURCE_CDC_UNDECODABLE)?;
-        if let Some(EventData::QueryEvent(said)) = data {
-            let spelling = Spelling::of_collation(client_collation(said.status_vars_raw()));
-            let (sql, _) = lossless_text(said.query_raw(), spelling);
-            let (db, _) = lossless_text(said.schema_raw(), Spelling::Utf8);
-            gathered.read(&sql, &db, event_mode(&said));
-        }
-    }
+    each_statement(conn, (&file, pos), None, |said, mode, _| {
+        gathered.read(said.sql, said.db, mode)
+    })?
+    .map_err(|refused| binlog_read_error(mysql::Error::MySqlError(refused), &file))?;
     Ok(gathered.done())
 }
 

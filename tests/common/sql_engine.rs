@@ -667,13 +667,15 @@ impl SqlEngine {
     /// Drop `table`, made by [`SqlEngine::range_table`], and create it again with the rows it held.
     pub fn drop_and_create_again(self, table: &str) {
         let (kept, _guard) = self.range_table("kept");
-        let copy = |to: &str, from: &str| {
-            self.exec(&add_rows_sql(to, &format!("SELECT * FROM {from}")));
-        };
-        copy(&kept, table);
+        self.copy_rows(table, &kept);
         self.drop_table(table);
         self.range_table_again(table);
-        copy(table, &kept);
+        self.copy_rows(&kept, table);
+    }
+
+    /// Add every row of the table `from` to the table `to`, made by the same statement.
+    pub fn copy_rows(self, from: &str, to: &str) {
+        self.exec(&add_rows_sql(to, &format!("SELECT * FROM {from}")));
     }
 
     /// Do `act` while `table`, made by [`SqlEngine::range_table`], lacks its rows past the id `last`, then put them back as they were.
@@ -687,7 +689,34 @@ impl SqlEngine {
         done
     }
 
-    /// Whether the catalog numbers a table anew when it is created again, where a login may read the number (not MySQL).
+    /// The name of a table with the columns of `table`, both made anew by MySQL in one second, so its catalog tells them apart by nothing; `table` is empty after.
+    pub fn twin_made_at_once(self, table: &str) -> String {
+        let twin = format!("{table}_twin");
+        loop {
+            self.drop_table(table);
+            self.range_table_again(table);
+            self.range_table_again(&twin);
+            let seconds: Option<i64> = mysql::prelude::Queryable::query_first(
+                &mut crate::common::mysql_connect(),
+                format!(
+                    "SELECT COUNT(DISTINCT CREATE_TIME) FROM information_schema.TABLES \
+                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('{table}', '{twin}')"
+                ),
+            )
+            .unwrap();
+            if seconds == Some(1) {
+                return twin;
+            }
+            self.drop_table(&twin);
+        }
+    }
+
+    /// [`SqlEngine::url`] by a login that may be told another table took a name: on MySQL one that reads the binary log.
+    pub fn url_that_reads_the_log(self) -> String {
+        self.url().replace("mysql://rivet:", "mysql://root:")
+    }
+
+    /// Whether the login of [`SqlEngine::url`] is told of a table created again: by the catalog's number, which MySQL has none of.
     pub fn numbers_a_new_table(self) -> bool {
         !matches!(self, SqlEngine::Mysql)
     }

@@ -582,7 +582,9 @@ fn incremental_query_param_value_changes_between_runs(e: SqlEngine) {
 
     let rig = staged_for(
         e,
-        e.rig(&table).query(&written),
+        e.rig(&table)
+            .query(&written)
+            .source_url(&e.url_that_reads_the_log()),
         &INCREMENTAL_ID,
         dest.path(),
     );
@@ -958,14 +960,132 @@ fn an_interrupted_run_login_picks_another_schema(e: SqlEngine) {
     assert!(said.contains("source.url") && whole == 10, "{ids:?}");
 }
 
-/// The source table dropped and created again with the rows it held and more: refused twice, walked out by a reset, an export of its own or an acceptance that keeps the cursor. On MySQL, whose catalog shows no number of a table, the run continues.
+/// A table created again under a login that is not told of it: the run warns, continues from the cursor and is quiet after.
+fn a_login_that_cannot_tell_a_new_table_is_warned(e: SqlEngine) {
+    let (table, _guard, dest, rig) = ready_to_run(e);
+    rig.run_ok();
+    dest.added();
+    e.drop_and_create_again(&table);
+    e.insert(&table, 11..=13, 170, Some(10));
+    for (warned, delta) in [(true, vec![11, 12, 13]), (false, vec![])] {
+        let out = rig.run();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        assert_eq!(said.contains("altered or created again"), warned, "{said}");
+        assert_eq!(delivered_ids(e, dest.added().path()), delta);
+    }
+}
+
+/// Two MySQL tables with the same columns, made in one second and read by two exports of one run, in turn or at once: while neither is altered a run in turn opens one connection, as with no progress to bind, and after both were altered a run opens one more, over which the log is read for both; a machine too slow to ask of both within the time one look serves is asked once more. A table last read before the others has the earlier part of the log read for it, and is refused when that part holds its replacement.
+fn altered_tables_of_one_run_share_one_read_of_the_log(e: SqlEngine) {
+    let (table, _guard) = e.range_table("mode_transition");
+    let other = e.twin_made_at_once(&table);
+    let _other = MysqlTable::adopt(other.clone());
+    e.insert(&table, 1..=10, 180, Some(10));
+    e.insert(&other, 1..=3, 180, Some(10));
+    let dest = Stages::fresh();
+    let read = e.rig(&table).source_url(&e.url_that_reads_the_log());
+    let rig = staged_for(e, read, &INCREMENTAL_ID, dest.path());
+    let rig = (INCREMENTAL_ID.1.iter()).fold(
+        rig.also_batch_export("other", &other, INCREMENTAL_ID.0),
+        |rig, line| rig.also_export_line(line),
+    );
+    let (mut rig, forward) = rig.behind_a_forward();
+    rig.run_ok();
+    for at_once in [false, true] {
+        if at_once {
+            rig.rebuilt(|rig| rig.top_line("parallel_exports: true"));
+        }
+        let runs = || {
+            [false, true].map(|altered| {
+                for table in [&table, &other].into_iter().filter(|_| altered) {
+                    e.exec(&format!("ALTER TABLE {table} ENGINE = InnoDB"));
+                }
+                let before = forward.accepted();
+                let out = rig.run();
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    out.status.success() && !said.contains("does not tell"),
+                    "{said}"
+                );
+                forward.accepted() - before
+            })
+        };
+        let first = runs();
+        let opened = match first[1] == first[0] + 1 {
+            true => first,
+            false => runs(),
+        };
+        assert_eq!(opened[1], opened[0] + 1, "at once: {at_once}");
+        assert!(at_once || opened[0] == 1, "{opened:?}");
+    }
+    e.drop_and_create_again(&other);
+    for (run, refused) in [(&["--export", &table][..], false), (&[], true)] {
+        e.exec(&format!("ALTER TABLE {table} ENGINE = InnoDB"));
+        let out = rig.run_args(run);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("does not tell"), "{said}");
+        assert_eq!(
+            said.contains(&format!(
+                "table `rivet.{other}` was dropped and created again"
+            )),
+            refused
+        );
+        assert_eq!(out.status.success(), !refused, "{said}");
+        assert!(
+            !said.contains(&format!("table `rivet.{table}` was")),
+            "{said}"
+        );
+    }
+}
+
+/// A MySQL table swapped for one named like a schema-change tool's copy: the tool's own statement is read on from the cursor without a warning, and the same swap by hand is refused.
+fn a_copy_is_told_by_the_trace_of_its_tool(e: SqlEngine) {
+    for (by, copied) in [("/* gh-ost */", true), ("", false)] {
+        let (table, _guard) = e.range_table("mode_transition");
+        e.insert(&table, 1..=10, 180, Some(10));
+        let dest = Stages::fresh();
+        let read = e.rig(&table).source_url(&e.url_that_reads_the_log());
+        let rig = staged_for(e, read, &INCREMENTAL_ID, dest.path());
+        rig.run_ok();
+        dest.added();
+        let (copy, old) = (format!("_{table}_new"), format!("_{table}_old"));
+        e.range_table_again(&copy);
+        let _old = MysqlTable::adopt(old.clone());
+        e.copy_rows(&table, &copy);
+        e.insert(&copy, 11..=11, 170, Some(10));
+        e.exec(&format!(
+            "RENAME {by} TABLE {table} TO {old}, {copy} TO {table}"
+        ));
+        let out = rig.run();
+        if !copied {
+            crate::common::assert_refused(&out, STREAM_REFUSED);
+            continue;
+        }
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && !said.contains("does not tell"),
+            "{said}"
+        );
+        assert_eq!(delivered_ids(e, dest.added().path()), [11]);
+    }
+}
+
+/// The source table dropped and created again with the rows it held and more: refused twice, walked out by a reset, an export of its own or an acceptance that keeps the cursor; an `ALTER` before it stops nothing. A MySQL login that may not read the log is warned and the run continues.
 fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     e.alive();
+    if !e.numbers_a_new_table() {
+        a_login_that_cannot_tell_a_new_table_is_warned(e);
+        altered_tables_of_one_run_share_one_read_of_the_log(e);
+        a_copy_is_told_by_the_trace_of_its_tool(e);
+    }
     let (table, _guard) = e.range_table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));
     let dest = Stages::fresh();
-    let mut rig = staged_for(e, e.rig(&table), &INCREMENTAL_ID, dest.path());
+    let read = e.rig(&table).source_url(&e.url_that_reads_the_log());
+    let mut rig = staged_for(e, read, &INCREMENTAL_ID, dest.path());
     rig.run_ok();
+    e.exec(&format!("CREATE INDEX {table}_i ON {table} (time_spent)"));
     rig.run_ok();
     assert_eq!(
         delivered_ids(e, dest.added().path()),
@@ -973,9 +1093,6 @@ fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     );
     e.drop_and_create_again(&table);
     e.insert(&table, 11..=13, 170, Some(10));
-    if !e.numbers_a_new_table() {
-        return delivers_only(e, &rig, &dest, [11, 12, 13], "a new table on MySQL");
-    }
     for command in ["check", "plan"] {
         let out = rig.cli(&[command]);
         let said = String::from_utf8_lossy(&out.stderr);
@@ -1031,21 +1148,17 @@ fn incremental_table_dropped_and_created_again(e: SqlEngine) {
     rig.run_ok();
 }
 
-/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. On MySQL the resume finishes the run. Fix cell of #1831 (postgres, mssql, oracle).
+/// An interrupted range-chunk run over a table dropped and created again: refused twice and abandoned by `state reset-chunks`. Fix cell of #1831 (postgres, mssql, oracle).
 fn an_interrupted_run_table_created_again(e: SqlEngine) {
     e.alive();
     let (table, _guard) = e.range_table("mode_transition");
     e.insert(&table, 1..=10, 180, Some(10));
     let dest = Stages::fresh();
-    let mut rig = staged_for(e, e.rig(&table), &RANGE_CHUNKED, dest.path());
+    let read = e.rig(&table).source_url(&e.url_that_reads_the_log());
+    let mut rig = staged_for(e, read, &RANGE_CHUNKED, dest.path());
     let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:1");
     assert_eq!(crash.status.code(), Some(101), "the run is interrupted");
     e.drop_and_create_again(&table);
-    if !e.numbers_a_new_table() {
-        rig.run_ok();
-        let ids = delivered_ids(e, dest.path());
-        return assert_eq!(ids, (1..=10).collect::<Vec<_>>());
-    }
     let refused = Refused::by_code("RIVET_STATE_RUN_SHAPE_CHANGED", 5);
     let said = rig.refuses_twice_and_walks_out(
         &["run"],

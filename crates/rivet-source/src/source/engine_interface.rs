@@ -563,7 +563,7 @@ impl EngineInterface for ReadsNothing {
         use crate::config::capability::{EngineCapabilities as _, ProgressIdentity};
         match self.0.0.progress_identity() {
             ProgressIdentity::Incarnation => crate::config::cdc_captured_tables(export),
-            ProgressIdentity::Name | ProgressIdentity::Schema => Vec::new(),
+            ProgressIdentity::Schema => Vec::new(),
         }
     }
 

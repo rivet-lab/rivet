@@ -10,7 +10,9 @@ use crate::mysql::cdc::session::{
     MysqlRoutingVerdict, classify_mysql_routing, connect_conn, server_error_code,
     table_probe_refusal, unanswered,
 };
-use crate::source::cdc::identity::CapturedTable;
+use crate::mysql::same_table::literal;
+use crate::source::cdc::identity::{CapturedTable, CatalogMatch};
+use crate::sql::NamePart;
 
 /// A BARE configured name has matched an event from a schema that is NOT the connection's own database.
 pub(crate) fn bare_name_spans_databases(
@@ -58,28 +60,66 @@ pub(crate) fn bare_name_database(
 }
 
 /// Every relation outside the system databases the catalog names `table`, views included.
-pub(crate) fn catalog_matches_of(
+#[cfg(test)]
+pub(crate) fn catalog_matches_of(conn: &mut mysql::Conn, table: &str) -> Result<Vec<CatalogMatch>> {
+    let found = catalog_matches_of_each(conn, &[table])?;
+    Ok(found.into_iter().flatten().map(|(m, _)| m).collect())
+}
+
+/// A relation the catalog names, and the storage engine that keeps its rows.
+type Listed = (CatalogMatch, Option<String>);
+
+/// Every relation outside the system databases the catalog names as each BARE name of `configured`, views included.
+fn bare_name_matches(
     conn: &mut mysql::Conn,
-    table: &str,
-) -> Result<Vec<crate::source::cdc::identity::CatalogMatch>> {
-    conn.exec_map(
-        "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE \
-         FROM information_schema.TABLES \
-         WHERE TABLE_NAME = ? \
-           AND TABLE_SCHEMA NOT IN \
-               ('mysql','information_schema','performance_schema','sys')",
-        (table,),
-        |(schema, table, kind): (String, String, String)| {
-            let capturable = kind == "BASE TABLE";
-            crate::source::cdc::identity::CatalogMatch {
-                schema,
-                table,
-                kind,
-                capturable,
-            }
-        },
-    )
-    .map_err(unanswered)
+    configured: &[String],
+) -> Result<HashMap<String, Vec<Listed>>> {
+    let bare: Vec<&str> = (configured.iter().map(String::as_str))
+        .filter(|c| !c.contains('.'))
+        .collect();
+    let mut all = HashMap::new();
+    for asked in bare.chunks(NAMES_ASKED) {
+        let found = catalog_matches_of_each(conn, asked)?;
+        all.extend(asked.iter().map(|name| (*name).to_string()).zip(found));
+    }
+    Ok(all)
+}
+
+/// How many names one question to the catalog takes.
+const NAMES_ASKED: usize = 24;
+
+/// Every relation outside the system databases the catalog names as each of `names`, in one question.
+fn catalog_matches_of_each(conn: &mut mysql::Conn, names: &[&str]) -> Result<Vec<Vec<Listed>>> {
+    let one = |(nth, name): (usize, &&str)| {
+        format!(
+            "SELECT {nth}, TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ENGINE \
+              FROM information_schema.TABLES \
+              WHERE TABLE_NAME = {} AND TABLE_SCHEMA NOT IN \
+                    ('mysql','information_schema','performance_schema','sys')",
+            literal(name)
+        )
+    };
+    let each: Vec<String> = names.iter().enumerate().map(one).collect();
+    let told: Vec<(usize, String, String, String, Option<String>)> =
+        conn.query(each.join(" UNION ALL ")).map_err(unanswered)?;
+    let mut found: Vec<Vec<Listed>> = names.iter().map(|_| Vec::new()).collect();
+    for (nth, schema, table, kind, engine) in told {
+        if let Some(matches) = found.get_mut(nth) {
+            matches.push((listed(schema, table, kind), engine));
+        }
+    }
+    Ok(found)
+}
+
+/// The catalog's row of one relation; only a base table is captured.
+fn listed(schema: String, table: String, kind: String) -> CatalogMatch {
+    let capturable = kind == "BASE TABLE";
+    CatalogMatch {
+        schema,
+        table,
+        kind,
+        capturable,
+    }
 }
 
 /// The database each BARE configured name means on this connection, by [`bare_name_database`].
@@ -88,14 +128,30 @@ pub(crate) fn bare_name_databases(
     own_db: &str,
     configured: &[String],
 ) -> Result<HashMap<String, String>> {
-    let mut databases = HashMap::new();
-    for c in configured.iter().filter(|c| !c.contains('.')) {
-        let matches = catalog_matches_of(conn, c)?;
-        if let Some(db) = bare_name_database(own_db, &matches) {
-            databases.insert(c.clone(), db);
-        }
-    }
-    Ok(databases)
+    let matches = bare_name_matches(conn, configured)?;
+    let meant = |(name, listed): (String, Vec<Listed>)| {
+        let matches: Vec<CatalogMatch> = listed.into_iter().map(|(m, _)| m).collect();
+        Some((name, bare_name_database(own_db, &matches)?))
+    };
+    Ok(matches.into_iter().filter_map(meant).collect())
+}
+
+/// The database and the table each of `captured` stands for; `None` for a bare name that means no one database.
+pub(super) fn captured_relations(
+    conn: &mut mysql::Conn,
+    own_db: &str,
+    captured: &[String],
+) -> Result<Vec<Option<Vec<NamePart>>>> {
+    let bare = bare_name_databases(conn, own_db, captured)?;
+    let part = |name: &str| NamePart {
+        name: name.to_string(),
+        quoted: true,
+    };
+    let relation = |c: &String| match c.split_once('.') {
+        Some((db, table)) => Some(vec![part(db), part(table)]),
+        None => bare.get(c).map(|db| vec![part(db), part(c)]),
+    };
+    Ok(captured.iter().map(relation).collect())
 }
 
 /// The relation each configured name reads for its baseline.
@@ -139,31 +195,26 @@ pub(crate) fn check_configured_tables_are_routable(
     configured: &[String],
 ) -> Result<()> {
     let own_db_for_resolution = own_db_on(conn)?;
+    let bare = bare_name_matches(conn, configured)?;
     for cfg in configured {
         let (schema, table) = match cfg.split_once('.') {
             Some((s, t)) => (Some(s.to_string()), t.to_string()),
             None => (None, cfg.clone()),
         };
-        let matches: Vec<crate::source::cdc::identity::CatalogMatch> = match &schema {
+        let (matches, engines): (Vec<CatalogMatch>, Vec<Option<String>>) = match &schema {
             Some(sch) => conn
                 .exec_map(
-                    "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE \
+                    "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ENGINE \
                      FROM information_schema.TABLES \
                      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
                     (sch, &table),
-                    |(schema, table, kind): (String, String, String)| {
-                        let capturable = kind == "BASE TABLE";
-                        crate::source::cdc::identity::CatalogMatch {
-                            schema,
-                            table,
-                            kind,
-                            capturable,
-                        }
-                    },
+                    |(schema, table, kind, engine)| (listed(schema, table, kind), engine),
                 )
                 .map_err(unanswered)?,
-            None => catalog_matches_of(conn, &table)?,
-        };
+            None => bare.get(cfg).cloned().unwrap_or_default(),
+        }
+        .into_iter()
+        .unzip();
         let resolved = if matches.is_empty() {
             None
         } else {
@@ -204,13 +255,19 @@ pub(crate) fn check_configured_tables_are_routable(
             (None, Some(s)) => s,
             (None, None) => &own_db_for_resolution,
         };
-        let row: Option<(String, Option<String>)> = conn
-            .exec_first(
-                "SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES \
-                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-                (database, &table),
-            )
-            .map_err(unanswered)?;
+        let row: Option<(String, Option<String>)> = match (&resolved, &schema) {
+            (Some(r), _) => (matches.iter().zip(engines))
+                .find(|(m, _)| m.schema == r.schema && m.table == r.table)
+                .map(|(m, engine)| (m.kind.clone(), engine)),
+            (None, Some(_)) => None,
+            (None, None) => conn
+                .exec_first(
+                    "SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES \
+                     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                    (database, &table),
+                )
+                .map_err(unanswered)?,
+        };
         let (kind, engine) = row.map_or((None, None), |(kind, engine)| (Some(kind), engine));
         if let MysqlRoutingVerdict::Never(why) = classify_mysql_routing(cfg, kind.as_deref()) {
             crate::rivet_bail!(crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED, "{why}");

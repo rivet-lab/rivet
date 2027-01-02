@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::capability::{EngineCapabilities as _, ProgressIdentity};
 use crate::config::{
     CompressionType, DestinationConfig, FormatType, MetaColumns, ParquetConfig, QualityConfig,
     SchemaDriftPolicy, SourceConfig, TimeColumnType,
@@ -233,26 +232,6 @@ impl ResolvedRunPlan {
         crate::sql::dialect::SqlEngine::try_from(self.source.source_type)
     }
 
-    /// The query's tables where they were found: the source's own answer or, on an engine whose URL alone decides it, the URL's database for each name written without one.
-    pub(crate) fn tables_found(&self) -> Vec<FoundTable> {
-        if self.source.source_type.progress_identity() != ProgressIdentity::Name
-            || seeded!("progress-not-bound-to-the-url-database", true, false)
-        {
-            return self.found_tables.clone();
-        }
-        let (Ok(engine), Some(database)) = (self.sql_engine(), self.source.database_as_spelled())
-        else {
-            return Vec::new();
-        };
-        crate::sql::relations_read(&crate::sql::shared_text(engine, &self.base_query))
-            .iter()
-            .filter_map(|name| match name.as_slice() {
-                [table] => Some(FoundTable::new(&database, None, &table.name, None)),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// The query whose columns this plan delivers, as it was before a `--split` or `partition_by` window hid its table from the source's catalog.
     pub fn typed_query(&self) -> &Statement {
         seeded!(
@@ -296,7 +275,7 @@ impl ResolvedRunPlan {
                 )),
                 self.collection_incarnation
                     .clone()
-                    .or_else(|| crate::state::incarnation_of_tables(&self.tables_found()))
+                    .or_else(|| crate::state::incarnation_of_tables(&self.found_tables))
                     .as_deref(),
             ),
             column: self.strategy.cursor_identity(),

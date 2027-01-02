@@ -8,6 +8,7 @@ use crate::pipeline::cdc;
 use crate::pipeline::cdc::{CaptureMeta, CdcCapture, Hold, run_capture};
 use crate::pipeline::cdc_admission;
 use crate::pipeline::cdc_position;
+use crate::pipeline::cdc_tables;
 use crate::pipeline::dead_parts;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
@@ -455,27 +456,30 @@ pub(super) fn refuse_lost_file_anchor(
     }
 }
 
-/// Record after a run that delivered that the stream's checkpoint file exists.
+/// Record after a run that delivered that the stream's checkpoint file exists, with what the run `told` of its tables; whether it is recorded.
 pub(super) fn record_file_anchor(
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
     config_path: &str,
-    outcome: &Result<()>,
-) {
+    (outcome, told): (&Result<()>, &cdc_tables::Told),
+) -> bool {
     let Some((ckpt, key, dest)) =
         file_anchor_of(config, export, config_path).filter(|_| manifest_writer::landed(outcome))
     else {
-        return;
+        return false;
     };
-    if matches!(crate::source::cdc::Position::load(&ckpt), Ok(Some(_)))
-        && let Err(e) = state.baselines().record_captured_tables(&key, &dest)
-    {
+    if !matches!(crate::source::cdc::Position::load(&ckpt), Ok(Some(_))) {
+        return false;
+    }
+    let recorded = state.baselines().record_capture(&key, &dest, told);
+    if let Err(e) = &recorded {
         log::warn!(
             "cdc: could not record the anchor of export '{}' in the state DB: {e:#}",
             export.name
         );
     }
+    recorded.is_ok()
 }
 
 /// The grants every part of a `columns_from: grants` run takes, read once before the anchor.
@@ -1307,10 +1311,10 @@ mod tests {
         let (path, config, export) = anchored(dir.path(), "mysql", "./out");
         let state = StateStore::open_in_memory().unwrap();
         cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        cdc_job::record_file_anchor(&config, &export, &state, &path, (&Ok(()), &Told::new()));
         cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
         write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        cdc_job::record_file_anchor(&config, &export, &state, &path, (&Ok(()), &Told::new()));
         cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
         std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
         for _ in 0..2 {
@@ -1339,7 +1343,7 @@ mod tests {
         let (path, config, mut export) = anchored(dir.path(), "mysql", "./out");
         let state = StateStore::open_in_memory().unwrap();
         write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        cdc_job::record_file_anchor(&config, &export, &state, &path, (&Ok(()), &Told::new()));
         std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
         assert!(cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).is_err());
         export.cdc.as_mut().unwrap().initial = Some(crate::config::CdcInitialMode::Snapshot);
@@ -1371,7 +1375,7 @@ mod tests {
             format!("{:#}", asked(export, asker).unwrap_err())
         };
         assert!(refused(&export, Asker::Rehearsal).contains(of_the_server));
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        cdc_job::record_file_anchor(&config, &export, &state, &path, (&Ok(()), &Told::new()));
         std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
         assert!(refused(&export, run).contains(of_the_server));
         export.cdc.as_mut().unwrap().initial = Some(crate::config::CdcInitialMode::Snapshot);
@@ -1448,11 +1452,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, config, export) = anchored(dir.path(), "mongo", "./out");
         let state = StateStore::open_in_memory().unwrap();
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        cdc_job::record_file_anchor(&config, &export, &state, &path, (&Ok(()), &Told::new()));
         std::fs::create_dir_all(dir.path().join("cdc")).unwrap();
         cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
         write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        cdc_job::record_file_anchor(&config, &export, &state, &path, (&Ok(()), &Told::new()));
         std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
         let err = cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap_err();
         assert!(
@@ -1468,7 +1472,7 @@ mod tests {
         let (path, config, export) = anchored(dir.path(), "mysql", "./out");
         let state = StateStore::open_in_memory().unwrap();
         write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        cdc_job::record_file_anchor(&config, &export, &state, &path, (&Ok(()), &Told::new()));
         let mut moved = export.clone();
         moved.destination = anchored(dir.path(), "mysql", "./elsewhere").2.destination;
         std::fs::write(dir.path().join("cdc/o.ckpt"), "{not json").unwrap();
@@ -1485,7 +1489,7 @@ mod tests {
         let (path, config, export) = anchored(dir.path(), "postgres", "./out");
         let state = StateStore::open_in_memory().unwrap();
         write_checkpoint(dir.path());
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Ok(()));
+        cdc_job::record_file_anchor(&config, &export, &state, &path, (&Ok(()), &Told::new()));
         std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
         cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
     }
@@ -1498,7 +1502,13 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         write_checkpoint(dir.path());
         cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-        cdc_job::record_file_anchor(&config, &export, &state, &path, &Err(test_anyhow!("x")));
+        cdc_job::record_file_anchor(
+            &config,
+            &export,
+            &state,
+            &path,
+            (&Err(test_anyhow!("x")), &Told::new()),
+        );
         std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
         cdc_job::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
     }
@@ -1599,6 +1609,7 @@ mod tests {
         cdc_rollover_memory_bytes, rejoins_over_a_baseline, snapshot_plan, synth_snapshot_export,
         synth_snapshot_export_for_test, writes_before_the_drain,
     };
+    use crate::pipeline::cdc_tables::Told;
     use crate::pipeline::{cdc_admission, cdc_job};
     use crate::state::StateStore;
 

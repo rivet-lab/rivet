@@ -1001,6 +1001,38 @@ defects:
     oracle: { caught_by: ["a_replaced_cdc_table_is_refused_by_code_oracle"] }
     mongo: { caught_by: ["a_replaced_cdc_table_is_refused_by_code_mongo"] }
 
+  - id: mysql-cdc-table-changed-past-the-log-read-on
+    what: "a CDC stream reads on after its table was created again with the log turned off: no statement and no row change tells it, so the old table's rows stay live and the rows the new one held are never delivered, exit 0"
+    postgres: { na: "the catalog's number of the table is compared whatever was logged, graded by cdc-replaced-table-read-on" }
+    mysql: { caught_by: ["a_replaced_cdc_table_is_refused_by_code_mysql"] }
+    mssql: { na: "the capture instance follows the old table object whatever was logged" }
+    oracle: { na: "the catalog's number of the table is compared whatever was logged, graded by cdc-replaced-table-read-on" }
+    mongo: { na: "a member writes every drop and rename to the oplog the stream reads" }
+
+  - id: mysql-unlogged-change-behind-an-alter
+    what: "a logged ALTER is taken for the cause of any later time of the table, so a table created again after it with the log turned off passes: a CDC stream keeps the old table's rows and misses the new one's, exit 0"
+    postgres: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
+    mysql: { caught_by: ["lib:an_alter_explains_its_own_second_only", "a_replaced_cdc_table_is_refused_by_code_mysql"] }
+    mssql: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
+    oracle: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
+    mongo: { na: "the UUID of a collection outlives every collMod, so no statement is read to explain one" }
+
+  - id: mysql-copy-told-by-its-name
+    what: "a table swapped in under the name gh-ost or pt-online-schema-change gives its copy is taken for the table, though a person made and filled it: an incremental export goes on from the old cursor and leaves rows out, exit 0"
+    postgres: { na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called" }
+    mysql: { caught_by: ["lib:a_copy_is_told_by_the_trace_of_its_tool", "incremental_table_dropped_and_created_again_mysql"] }
+    mssql: { na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called" }
+    oracle: { na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called" }
+    mongo: { na: "a collection renamed over another keeps its own UUID" }
+
+  - id: mysql-altered-table-not-known-again
+    what: "the statement of the binary log that explains why a table was written down anew is not read, so an ALTER, an index or OPTIMIZE looks like a table created again and stops a healthy CDC stream"
+    postgres: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
+    mysql: { caught_by: ["lib:an_altered_table_is_the_same_table", "a_replaced_cdc_table_is_refused_by_code_mysql"] }
+    mssql: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
+    oracle: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
+    mongo: { na: "the UUID of a collection outlives every collMod, so no statement is read to explain one" }
+
   - id: cdc-sql-mode-not-read
     what: "the statement reader lexes a binlog statement in the default sql_mode whatever the QUERY event was logged under: under NO_BACKSLASH_ESCAPES a literal ending in a backslash, and under ANSI_QUOTES a double-quoted name ending in one, hide a following RENAME COLUMN or a name, so the rename is delivered with exit 0 and the column's later changes are lost"
     postgres: { na: "the defect is in another engine's reader; the PostgreSQL projection is seeded by its own rows (the column-grants-pg-* rows)" }

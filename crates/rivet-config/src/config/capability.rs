@@ -60,8 +60,6 @@ pub struct Refusal {
 /// What ties stored progress to the table it was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressIdentity {
-    /// The table's name: the URL names the database it is read from.
-    Name,
     /// The table's name and the schema the server finds it in, which the login decides for a name written without one.
     Schema,
     /// The incarnation the server lists for the name: a table dropped and made again is another one.
@@ -529,8 +527,7 @@ impl EngineCapabilities for SourceType {
 
     fn progress_identity(self) -> ProgressIdentity {
         match self {
-            SourceType::Mysql => ProgressIdentity::Name,
-            SourceType::Postgres | SourceType::Mssql | SourceType::Oracle => {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
                 ProgressIdentity::Schema
             }
             SourceType::Mongo => ProgressIdentity::Incarnation,
@@ -1146,7 +1143,7 @@ mod tests {
     /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with; where the login picks the schema, progress is tied to it.
     #[test]
     fn a_document_store_alone_reads_names_whole_binds_an_incarnation_and_is_not_recounted() {
-        use ProgressIdentity::{Incarnation, Name, Schema};
+        use ProgressIdentity::{Incarnation, Schema};
         use TableNames::{Literal, Qualified};
         assert_eq!(
             SourceType::ALL.map(table_names),
@@ -1154,7 +1151,7 @@ mod tests {
         );
         assert_eq!(
             SourceType::ALL.map(SourceType::progress_identity),
-            [Schema, Name, Schema, Schema, Incarnation]
+            [Schema, Schema, Schema, Schema, Incarnation]
         );
         assert_eq!(
             SourceType::ALL.map(SourceType::recount_gap),

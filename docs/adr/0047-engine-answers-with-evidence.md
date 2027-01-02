@@ -40,6 +40,19 @@ Where it is not known, `or_ask` looks for one row with a NULL cursor, on every `
 
 Under `incremental_cursor_mode: coalesce` the question is put to the fallback column. Where the catalog does not prove it, the rows are asked for one with NULL in both columns, and only such a row refuses: a fallback that is merely declared nullable does not. This reaches all four SQL engines, MySQL included.
 
+### `Catalog::same_table`
+
+Progress belongs to a table, not to its name. The question is put when the number the catalog gives the table is not the one the last run was told; on MySQL that is the time the table was last altered, which an `ALTER` moves too and which two tables made in one second share.
+
+| Engine | Proven | Refuted | Not known |
+|---|---|---|---|
+| PostgreSQL, SQL Server, Oracle, MongoDB | the number is the same | it is another one | |
+| MySQL | the time is the same and no other table with its columns had it, or the binary log holds the statement that altered the table in that second, or at the same time none that took it away | the log holds a statement that took the table away from the name | the log cannot be read from where it stood then (`LogUnread`), holds nothing about the table (`NotLogged`), or shows a table take the name from the name of a schema-change tool's copy and neither the tool nor where the copy came from (`CopyUntold`) |
+
+The name of a copy is no evidence: a person names a refilled table `_t_new` too. gh-ost writes itself into its statements, and pt-online-schema-change puts triggers of its own name on the table and takes them off after the swap. Another table with fewer columns is not taken for a twin, so a swap with it in one second is told only by the schema change.
+
+An incremental or chunked run goes on with a warning where it is not known, since a stop there would stop every healthy export after an `ALTER`. A CDC stream reads the log itself, so it leaves a statement to the stream, goes on with a warning at `LogUnread` and `CopyUntold`, and refuses `NotLogged`: the table was changed with the log turned off. `rivet state accept` takes it.
+
 ### How the next steps fit
 
 Each was written on these types before they were published.
@@ -47,7 +60,6 @@ Each was written on these types before they were published.
 | Step | Answer | What takes the proof |
 |---|---|---|
 | A key that is switched off | `refuted(Off)`; a state of the index nobody listed is `unknown(NotListed)` | the merge, which takes a key only a proof gives |
-| Is this still the table we read | one `Answer<(), Replaced>` for each table; a log too long to read is `unknown` | the stream is opened after all are settled |
 | The end of a change stream | `proven(ReadTo)` only at the end of the log, `refuted` when the reading was cut | the store saves a `ReadTo` and nothing else |
 | A column of a run that kept no record | `unknown`, then `or_ask` reads the file of that run; with no file it is settled as not known | `load` and `--resume` take the column's type from the proof |
 

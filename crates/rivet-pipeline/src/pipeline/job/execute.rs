@@ -308,13 +308,13 @@ fn publish_manifest(
 fn admitted_and_bound(
     plan: &ResolvedRunPlan,
     meta: &mut MetaConn<'_>,
-    config_path: &str,
+    of: (&StateStore, &str),
 ) -> Result<incarnation::Bound> {
     match unexpanded_partition_error(plan)
         .filter(|_| seeded!("apply-skips-partition-expansion", false, true))
     {
         Some(e) => Err(e),
-        None => incarnation::bound_for_the_run(plan, meta, config_path),
+        None => incarnation::bound_for_the_run(plan, meta, of),
     }
 }
 
@@ -361,7 +361,7 @@ impl EndedRun<'_> {
         keep_the_reason(summary, &settled);
         let recorded = record_metrics(owed, self.state, summary, self.plan);
         let settled = settled_and_recorded(settled, recorded, summary, kind);
-        commit_baselines_of_a_clean_run(self.state, summary, &settled);
+        commit_baselines_of_a_clean_run(self.state, self.progress, summary, &settled);
         report_a_stopped_delivery_failed(summary, &settled);
         summary.print();
         finalize_run_report(self.config_path, summary, kind);
@@ -398,7 +398,7 @@ pub(super) fn execute_resolved_plan(
     tail: TailPolicy<'_>,
     mut meta: MetaConn<'_>,
 ) -> (Result<()>, RunSummary) {
-    let bound = match admitted_and_bound(plan, &mut meta, tail.config_path) {
+    let bound = match admitted_and_bound(plan, &mut meta, (state, tail.config_path)) {
         Ok(bound) => bound,
         Err(e) => return refused_to_start(plan, e),
     };
@@ -715,7 +715,7 @@ mod tests {
             key_rest: Vec::new(),
         });
         let mut meta = MetaConn::empty(&plan.source);
-        let bound = incarnation::bound_for_the_run(&plan, &mut meta, "c.yaml");
+        let bound = incarnation::bound_for_the_run(&plan, &mut meta, (&state, "c.yaml"));
         assert!(refused(&plan, bound.unwrap().asked).is_err());
     }
 }

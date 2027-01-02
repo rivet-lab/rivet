@@ -28,6 +28,7 @@ mod folded_name;
 mod harmless_ddl;
 mod proxy;
 mod retyped;
+mod same_table;
 mod seek_bind;
 pub(crate) mod server_stats;
 mod statement;
@@ -70,9 +71,13 @@ pub struct MysqlSource {
     pool: Pool,
     /// The server's address as a URL without its login.
     at: String,
+    /// The database the URL names, as it spells it.
+    database: Option<String>,
     proxy_kind: MysqlProxyKind,
     session: std::sync::Arc<SessionPlan>,
     described: crate::source::catalog::LastDescribed<Vec<mysql::Column>>,
+    /// What was asked of the server's binary log about its tables.
+    log: std::sync::Arc<same_table::LogAsked>,
 }
 
 /// Pool options that prevent eager pre-connection.
@@ -136,8 +141,12 @@ impl MysqlSource {
         Self {
             pool,
             at: crate::source::silence::address(url),
+            database: Opts::from_url(url)
+                .ok()
+                .and_then(|opts| opts.get_db_name().map(str::to_string)),
             proxy_kind,
             described: Default::default(),
+            log: same_table::LogAsked::of(url),
             session: std::sync::Arc::new(SessionPlan {
                 keeps_session,
                 ..Default::default()
@@ -182,6 +191,16 @@ impl MysqlSource {
     pub fn proxy_kind(&self) -> MysqlProxyKind {
         self.proxy_kind
     }
+    /// The database a bare name is found in: the one the URL names, as it spells it, else the one the session is in.
+    fn own_database(&self) -> Result<String> {
+        match &self.database {
+            Some(database) => Ok(database.clone()),
+            None => Ok(self
+                .ask(|conn| current_database(conn).my())?
+                .unwrap_or_default()),
+        }
+    }
+
     /// The connection that answered a moment ago, else one of the pool, which has to answer first.
     fn conn(&self) -> Result<mysql::PooledConn> {
         match self.session.take_answered() {
@@ -198,7 +217,7 @@ impl MysqlSource {
         Ok(told)
     }
 
-    /// Run `read`, given the statement limit in seconds, on a connection under the limits, or as the pool hands it out when there are none.
+    /// Run `read`, which describes columns and reads no value, given the statement limit in seconds, on a connection under the limits, or as the pool hands it out when there are none; the clock is checked with the first settings of a connection, and by each read of rows.
     fn within_limits<T>(
         &self,
         read: impl FnOnce(&mut mysql::PooledConn, u64) -> Result<T>,
@@ -208,7 +227,11 @@ impl MysqlSource {
             if limits == crate::tuning::StatementLimits::default() {
                 return read(conn, 0);
             }
-            let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits.for_questions())?;
+            let limited = limits.for_questions();
+            let mut guard = match self.session.given(conn.connection_id()) {
+                None => MysqlSessionGuard::apply(conn, &self.session, limited)?,
+                Some(_) => MysqlSessionGuard::apply_for_catalog(conn, &self.session, limited)?,
+            };
             read(guard.conn(), limits.statement_timeout_s)
                 .map_err(|e| timed_out(e, limits.statement_timeout_s))
         })
@@ -1299,16 +1322,29 @@ impl Catalog for MysqlSource {
 
     fn captured_relations(
         &mut self,
-        _captured: &[String],
+        captured: &[String],
     ) -> Result<Vec<Option<Vec<crate::sql::NamePart>>>> {
-        Ok(Vec::new())
+        let own = self.own_database()?;
+        self.ask(|conn| cdc_names::captured_relations(conn.as_mut(), &own, captured))
     }
 
     fn schemas_of(
         &mut self,
-        _relations: &[Vec<crate::sql::NamePart>],
+        relations: &[Vec<crate::sql::NamePart>],
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
-        Ok(Vec::new())
+        let own = self.own_database()?;
+        self.ask(|conn| same_table::found(conn.as_mut(), &own, relations, &self.log))
+    }
+
+    fn same_table(
+        &mut self,
+        table: &[crate::sql::NamePart],
+        was: &crate::sql::Sighting,
+        now: &crate::sql::Sighting,
+    ) -> Result<Answer<(), crate::source::catalog::Replaced>> {
+        let own = self.own_database()?;
+        let dial = || Ok(self.conn()?.unwrap());
+        same_table::answered(dial, &self.log, (&own, table), (was, now))
     }
 
     fn captured_facts(

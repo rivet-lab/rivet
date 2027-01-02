@@ -43,6 +43,7 @@ pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::secret;
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use rivet_core::facade::skip_log;
+pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_budget;
 pub(crate) use rivet_core::facade::test_hook;

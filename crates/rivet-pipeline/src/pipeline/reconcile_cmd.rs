@@ -40,10 +40,9 @@ pub fn run_reconcile_command(
     let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
     let plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
-    let plan = incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
-
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
+    let plan = incarnation::bound_to_source(engines, &plan, &state)?.unwrap_or(plan);
 
     let report = match &plan.strategy {
         ExtractionStrategy::Chunked(_) => {

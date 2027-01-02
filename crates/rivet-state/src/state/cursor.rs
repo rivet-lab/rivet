@@ -1,6 +1,7 @@
 use crate::config::destination::{continues_at, named_place};
 use crate::config::unit_name::split_giant;
 use crate::error::Result;
+use crate::sql::Sighting;
 use crate::state::checkpoint;
 use crate::types::CursorState;
 
@@ -75,6 +76,9 @@ pub struct FoundTable {
     /// The database the server found it in, as the server spells it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    /// What the server told of the table last, where that is more than the number it had at first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Sighting>,
 }
 
 impl FoundTable {
@@ -86,7 +90,44 @@ impl FoundTable {
             written: written.is_some_and(|w| w.eq_ignore_ascii_case(schema)),
             number,
             database: None,
+            seen: None,
         }
+    }
+
+    /// The last look at the table, if the server numbers it.
+    pub fn sighting(&self) -> Option<Sighting> {
+        let first = || {
+            let number = self.number.clone()?;
+            Some(Sighting { number, log: None })
+        };
+        self.seen.clone().or_else(first)
+    }
+
+    /// This table under the number `was` first had: its source says both are one table.
+    pub fn kept_as(self, was: &Self) -> Self {
+        let number = was.number.clone();
+        let tells = |s: &Sighting| s.log.is_some() || Some(&s.number) != number.as_ref();
+        Self {
+            seen: self.sighting().filter(tells),
+            number,
+            ..self
+        }
+    }
+
+    /// This table, which took the name of `was`, under a number that is not that of `was`: its source can tell two tables apart that have one number.
+    pub fn in_place_of(self, was: &Self) -> Self {
+        let number = self
+            .number
+            .map(|number| match Some(&number) == was.number.as_ref() {
+                true => format!("{number}, of another table"),
+                false => number,
+            });
+        Self { number, ..self }
+    }
+
+    /// Whether both are found under one name.
+    pub fn is_namesake(&self, other: &Self) -> bool {
+        (&self.schema, &self.table) == (&other.schema, &other.table)
     }
 
     /// The table with its schema, a part that is no plain name in double quotes.
@@ -136,9 +177,7 @@ impl Recreated {
         }
         now.iter().find_map(|table| {
             let number = table.number.as_ref()?;
-            let then = was
-                .iter()
-                .filter(|t| (&t.schema, &t.table) == (&table.schema, &table.table));
+            let then = was.iter().filter(|t| t.is_namesake(table));
             let was = then.flat_map(|t| &t.number).find(|was| *was != number)?;
             Some(Self {
                 table: table.name(),
@@ -243,6 +282,16 @@ fn lacks_the_incarnation(stored: &str, now: &str) -> bool {
         || (!numbers(stored) && numbers(now))
         || (!databases(stored) && databases(now));
     lacks && same_rows(stored, now)
+}
+
+/// Whether `now` tells of a later look at the tables of `stored` than `stored` does.
+fn seen_since(stored: &str, now: &str) -> bool {
+    let looks = |p| {
+        let tables = tables_in(p).into_iter();
+        tables.map(|t| t.seen).collect::<Vec<_>>()
+    };
+    let now = looks(now);
+    now.iter().any(Option::is_some) && looks(stored) != now
 }
 
 /// A population split into its rows and the incarnation it names, if any.
@@ -586,12 +635,32 @@ impl ProgressKey {
 pub struct ProgressClaim<'s> {
     state: &'s StateStore,
     key: ProgressKey,
+    /// The stored rows, when this run saw their tables later than they tell.
+    looked_at_before: Option<String>,
 }
 
 impl ProgressClaim<'_> {
     /// The key this claim was granted for.
     pub fn key(&self) -> &ProgressKey {
         &self.key
+    }
+
+    /// Record how the tables of this stream were seen by the run that ends now; for a run that succeeded, since a failed one leaves the stored progress as it found it.
+    pub fn keep_last_look(&self) -> Result<()> {
+        let Some(before) = &self.looked_at_before else {
+            return Ok(());
+        };
+        self.state.db.execute(
+            "UPDATE export_state SET population = ?3 \
+             WHERE export_name = ?1 AND prefix = ?2 AND population = ?4",
+            &[
+                self.key.export_name.as_str().into(),
+                self.key.source.as_str().into(),
+                self.key.population.as_str().into(),
+                before.as_str().into(),
+            ],
+        )?;
+        Ok(())
     }
 
     /// The stored cursor, refused when it was written for another progress column.
@@ -622,7 +691,7 @@ impl ProgressClaim<'_> {
     pub fn resume_run_id(&self) -> Result<Option<String>> {
         self.state
             .cursors()
-            .get_resume_run_id(&self.key.export_name, &self.key.source)
+            .stored_resume_run_id(&self.key.export_name, &self.key.source)
     }
 
     /// The interrupted range-chunk run of this stream and its plan hash.
@@ -696,6 +765,11 @@ impl Cursors<'_> {
         self.store
             .progress()
             .adopt_respelled_source(export_name, scope)?;
+        self.stored(export_name, scope)
+    }
+
+    /// The cursor of `export_name` under `scope` itself, whose other spellings a claim has moved onto it.
+    fn stored(&self, export_name: &str, scope: &str) -> Result<CursorState> {
         Ok(self
             .store
             .db
@@ -719,9 +793,9 @@ impl Cursors<'_> {
             }))
     }
 
-    /// Read the cursor for a run progressing on `expected`, refusing one written for another column.
+    /// Read the cursor for a claimed run progressing on `expected`, refusing one written for another column.
     fn get_owned(&self, export_name: &str, scope: &str, expected: &str) -> Result<CursorState> {
-        let state = self.get(export_name, scope)?;
+        let state = self.stored(export_name, scope)?;
         let Some(value) = state.last_cursor_value.as_deref() else {
             return Ok(state);
         };
@@ -779,7 +853,7 @@ impl Cursors<'_> {
         })
     }
 
-    /// Advance the cursor of `key` and record which column/key and which stream it belongs to.
+    /// Advance the cursor of `key` and record which column/key and which stream it belongs to; an unfinished run keeps the rows it was opened over.
     pub fn update_with_column(&self, key: &ProgressKey, cursor_value: &str) -> Result<()> {
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
         let cursor_column = key.column.as_deref().ok_or_else(|| {
@@ -801,7 +875,9 @@ impl Cursors<'_> {
                 cursor_column = excluded.cursor_column,
                 stream = excluded.stream,
                 source_schema = excluded.source_schema,
-                population = excluded.population,
+                population = CASE WHEN export_state.resume_run_id IS NULL \
+                    THEN excluded.population \
+                    ELSE COALESCE(export_state.population, excluded.population) END,
                 destination = excluded.destination";
         let landing = (key.landing != Landing::default()).then_some(key.landing.to_stored());
         self.store.db.execute(
@@ -847,7 +923,9 @@ impl Cursors<'_> {
              ON CONFLICT(export_name, prefix) DO UPDATE SET \
                 resume_run_id = excluded.resume_run_id, stream = excluded.stream, \
                 resume_owner = excluded.resume_owner, source_schema = excluded.source_schema, \
-                population = excluded.population";
+                population = CASE WHEN export_state.resume_run_id = excluded.resume_run_id \
+                    THEN COALESCE(export_state.population, excluded.population) \
+                    ELSE excluded.population END";
         self.store.db.execute(
             sql,
             &[
@@ -872,6 +950,11 @@ impl Cursors<'_> {
         self.store
             .progress()
             .adopt_respelled_source(export_name, scope)?;
+        self.stored_resume_run_id(export_name, scope)
+    }
+
+    /// The in-progress run_id under `scope` itself, whose other spellings a claim has moved onto it.
+    fn stored_resume_run_id(&self, export_name: &str, scope: &str) -> Result<Option<String>> {
         let sql = "SELECT resume_run_id FROM export_state \
                    WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
                    ORDER BY prefix DESC LIMIT 1";
@@ -1573,6 +1656,23 @@ impl<'a> Progress<'a> {
         Ok(())
     }
 
+    /// The tables the stored progress of `key` was written reading, as they were seen last; none when none is recorded.
+    pub fn tables_read(&self, key: &ProgressKey) -> Result<Vec<FoundTable>> {
+        let superseded = key.superseded_source.as_deref().unwrap_or(&key.source);
+        let stored: Vec<Option<String>> = self.store.db.query(
+            "SELECT population FROM export_state WHERE export_name = ?1 AND prefix IN (?2, ?3, '') \
+             ORDER BY CASE prefix WHEN ?2 THEN 0 ELSE 1 END",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                superseded.into(),
+            ],
+            |r| r.opt_text(0),
+        )?;
+        let mut stored = stored.into_iter().flatten().map(|p| tables_in(&p));
+        Ok(stored.find(|t| !t.is_empty()).unwrap_or_default())
+    }
+
     /// Claim the stored progress of `key`: refuse progress stored for another stream (relation, schema or rows).
     pub fn claim(&self, key: ProgressKey) -> Result<ProgressClaim<'a>> {
         let (export_name, scope) = (&key.export_name, &key.source);
@@ -1595,6 +1695,7 @@ impl<'a> Progress<'a> {
             return Ok(ProgressClaim {
                 state: self.store,
                 key,
+                looked_at_before: None,
             });
         };
         if let Some((was, now)) = stored.another_than(&key) {
@@ -1642,9 +1743,11 @@ impl<'a> Progress<'a> {
             self.claim_landing(&key, &cursor, landing)?;
         }
         self.record_what_progress_lacks(&key, &stored, &held)?;
+        let looked_at_before = (stored.population).filter(|was| seen_since(was, &key.population));
         Ok(ProgressClaim {
             state: self.store,
             key,
+            looked_at_before,
         })
     }
 
@@ -1889,6 +1992,7 @@ impl<'a> Progress<'a> {
 #[cfg(test)]
 mod tests {
     use crate::error::Result;
+    use crate::sql::Sighting;
     use crate::state::cursor::{
         Accepted, CHUNKED, FoundTable, Landing, ProgressClaim, ProgressKey,
         descriptor_cursor_column, identity_matches, incarnation_of_tables, lacks_the_incarnation,
@@ -1907,6 +2011,7 @@ mod tests {
         let claim = ProgressClaim {
             state: &s,
             key: ProgressKey::chunked("orders", "src"),
+            looked_at_before: None,
         };
         let err = claim.cursor().unwrap_err();
         crate::error::assert_coded(&err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
@@ -4211,6 +4316,122 @@ mod tests {
         refusal(
             s.progress().claim(found_in(&["mta.t"])),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
+    }
+
+    /// A table kept as the one it was has its first number and the last look beside it where that tells more; one in its place is told apart even under the same number, and only the run that ends stores a look.
+    #[test]
+    fn the_last_look_at_a_table_is_kept_beside_its_first_number() {
+        let look = |number: &str, log: Option<&str>| Sighting {
+            number: number.into(),
+            log: log.map(str::to_string),
+        };
+        let seen = |number: &str, log: Option<&str>| FoundTable {
+            seen: Some(look(number, log)),
+            ..table("d.t#1")
+        };
+        let was = table("d.t#1");
+        assert_eq!(was.sighting(), Some(look("1", None)));
+        for (now, kept) in [
+            (table("d.t#1"), None),
+            (table("d.t#2"), Some(look("2", None))),
+            (seen("1", Some("b.1:4")), Some(look("1", Some("b.1:4")))),
+        ] {
+            let same = now.clone().kept_as(&was);
+            assert_eq!(same.number, was.number);
+            assert_eq!(same.seen, kept);
+            let told = now.in_place_of(&was).number;
+            assert_ne!(told, was.number);
+        }
+        assert_eq!(table("d.t#2").in_place_of(&was).number, Some("2".into()));
+
+        let of = |query: &str, table: FoundTable| {
+            let rows = incarnation_of_tables(&[table]);
+            reading("orders", "", &population_of(query.into(), rows.as_deref()))
+        };
+        let s = store();
+        let stored = || bound(&s)[0].clone();
+        let (first, later) = (of("q", was), of("q", seen("1", Some("b.1:4"))));
+        s.cursors().update_with_column(&first, "10").unwrap();
+        let begun = stored();
+        let claimed = s.progress().claim(later).expect("the same table");
+        assert_eq!(stored(), begun);
+        claimed.keep_last_look().unwrap();
+        assert!(stored().contains("b.1:4"), "{}", stored());
+        let ended = stored();
+        let plain = s.progress().claim(first).expect("the same table");
+        plain.keep_last_look().unwrap();
+        assert_eq!(
+            stored(),
+            ended,
+            "a run that looked no further stores nothing"
+        );
+    }
+
+    /// The tables of the stored progress are read back as they were seen, past a row that names none.
+    #[test]
+    fn the_tables_of_the_stored_progress_are_read_back() {
+        let s = store();
+        let found = FoundTable {
+            seen: Some(Sighting {
+                number: "7".into(),
+                log: Some("b.1:4".into()),
+            }),
+            ..table("d.t#1")
+        };
+        let rows = incarnation_of_tables(std::slice::from_ref(&found));
+        let named = reading("orders", "", &population_of("q".into(), rows.as_deref()));
+        let untold = reading("orders", "", &population_of("q".into(), None));
+        let read = || s.progress().tables_read(&named).unwrap();
+        assert!(read().is_empty(), "nothing is stored");
+        s.cursors().update_with_column(&untold, "10").unwrap();
+        assert!(read().is_empty(), "the stored row names no table");
+        s.cursors().update_with_column(&named, "10").unwrap();
+        assert_eq!(read(), [found]);
+    }
+
+    /// A run that goes on keeps the look it was opened with through its pages; another run, or a row that told of no table, takes the look of now.
+    #[test]
+    fn a_run_that_goes_on_keeps_the_look_it_was_opened_with() {
+        let of = |query: &str, number: Option<&str>| {
+            let found = number.map(|number| {
+                let log = Some("b.1:4".to_string());
+                let number = number.to_string();
+                FoundTable {
+                    seen: Some(Sighting { number, log }),
+                    ..table("d.t#1")
+                }
+            });
+            let rows = found.and_then(|found| incarnation_of_tables(&[found]));
+            reading("orders", "", &population_of(query.into(), rows.as_deref()))
+        };
+        let (first, later) = (of("q", Some("1")), of("q", Some("2")));
+        for (opened, run, now, kept) in [
+            (&first, "r1", &later, true),
+            (&first, "r2", &later, false),
+            (&of("q", None), "r1", &later, false),
+        ] {
+            let s = store();
+            s.cursors().set_resume_run_id(opened, "r1").unwrap();
+            s.progress().claim(now.clone()).unwrap();
+            s.cursors().set_resume_run_id(now, run).unwrap();
+            s.cursors().update_with_column(now, "10").unwrap();
+            let want = if kept { opened } else { now };
+            let held = column(&s, "SELECT population FROM export_state");
+            assert_eq!(
+                held.as_slice(),
+                std::slice::from_ref(&want.population),
+                "{run}"
+            );
+        }
+        let s = store();
+        s.cursors().update_with_column(&first, "10").unwrap();
+        s.cursors().update_with_column(&later, "11").unwrap();
+        let held = column(&s, "SELECT population FROM export_state");
+        assert_eq!(
+            held.as_slice(),
+            std::slice::from_ref(&later.population),
+            "no run is unfinished"
         );
     }
 

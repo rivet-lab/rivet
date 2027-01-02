@@ -167,7 +167,7 @@ impl LogPlace {
 }
 
 /// The most unread binary log a check reads through for a removed table.
-pub(super) const UNREAD_LOOK: u64 = 256 * 1024 * 1024;
+pub(in crate::mysql) const UNREAD_LOOK: u64 = 256 * 1024 * 1024;
 
 /// The replica id a check reads the binary log under, apart from the one a running stream holds.
 pub(in crate::mysql) fn look_id() -> u32 {
@@ -189,7 +189,7 @@ pub(super) fn start_of(end: u64, size: u64) -> Result<u64> {
 }
 
 /// How many bytes the `logs` of a server hold after `pos` of `file`.
-pub(super) fn unread_bytes(logs: &[(String, u64)], file: &str, pos: u64) -> u64 {
+pub(in crate::mysql) fn unread_bytes(logs: &[(String, u64)], file: &str, pos: u64) -> u64 {
     let after = logs.iter().skip_while(|(name, _)| name != file);
     let held = after.map(|(_, size)| size).sum::<u64>();
     held - pos.min(held)

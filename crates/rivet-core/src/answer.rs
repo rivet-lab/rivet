@@ -28,6 +28,8 @@ pub enum Evidence {
     Catalog,
     /// The server was asked about the rows of this object.
     Rows,
+    /// The server's log holds every statement made of this object since.
+    Log,
 }
 
 /// Why an engine cannot say; a question that failed is an `Err`, never this.
@@ -37,6 +39,12 @@ pub enum Why {
     NotSaid,
     /// The engine's table of cases has no row for this one, named here.
     NotListed(String),
+    /// The catalog shows a change, and the server's log holds no statement that made it.
+    NotLogged,
+    /// A table named like the copy a schema-change tool makes took the name, and the log as far as it was read shows neither the tool nor where the copy came from.
+    CopyUntold,
+    /// The log that would tell is not there or not for this login, in the words named here.
+    LogUnread(String),
 }
 
 /// What stands against going on: the cause of a no, or that nobody knows.

@@ -5263,7 +5263,7 @@ seeds:
       postgres:
         cells: [incremental_table_dropped_and_created_again_postgres]
       mysql:
-        na: "the MySQL catalog shows a login no number of a table that survives an ALTER, so nothing there is compared"
+        cells: [incremental_table_dropped_and_created_again_mysql]
       mssql:
         cells: [incremental_table_dropped_and_created_again_mssql]
       mongo:
@@ -8018,6 +8018,91 @@ seeds:
       mongo:
         switch: mongo-cdc-rename-onto-a-capture-read-on
         cells: [a_replaced_cdc_table_is_refused_by_code_mongo]
+
+  - name: mysql-cdc-table-changed-past-the-log-read-on
+    class: "a CDC stream reads on after its table was created again with the log turned off: no statement and no row change tells it, so the old table's rows stay live and the rows the new one held are never delivered, exit 0"
+    history: "2027-01-01 - reproduced on 0.35.0 with `sql_log_bin = 0` on MySQL 8.0 and 8.4; this seed reads on"
+    scope: source
+    engines:
+      mysql:
+        switch: cdc-replaced-table-read-on
+        cells: [a_replaced_cdc_table_is_refused_by_code_mysql]
+      postgres:
+        na: "the catalog's number of the table is compared whatever was logged, graded by cdc-replaced-table-read-on"
+      mssql:
+        na: "the capture instance follows the old table object whatever was logged"
+      oracle:
+        na: "the catalog's number of the table is compared whatever was logged, graded by cdc-replaced-table-read-on"
+      mongo:
+        na: "a member writes every drop and rename to the oplog the stream reads"
+
+  - name: mysql-log-read-again-for-every-table
+    class: "each MySQL table altered since the last run has the binary log read for it alone over a connection of its own, so 40 tables altered by one migration make the source send the same log 40 times"
+    history: "2027-01-02 - measured on PR 2259 before it merged: 40 tables and 100 MB of log were 4 GB of traffic and 41 connections in one run; this seed shares no read"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-log-read-again-for-every-table
+        cells: ["lib:a_log_read_once_answers_for_every_table", incremental_table_dropped_and_created_again_mysql]
+      postgres:
+        na: "the catalog numbers every table, so no log is read"
+      mssql:
+        na: "the catalog numbers every table, so no log is read"
+      oracle:
+        na: "the catalog numbers every table, so no log is read"
+      mongo:
+        na: "every collection has a UUID of its own, so no log is read"
+
+  - name: mysql-unlogged-change-behind-an-alter
+    class: "a logged ALTER is taken for the cause of any later time of the table, so a table created again after it with the log turned off passes: a CDC stream keeps the old table's rows and misses the new one's, exit 0"
+    history: "2027-01-01 - found by the critic of PR 2259 on MySQL 8.0.46; this seed compares no second"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-unlogged-change-behind-an-alter
+        cells: ["lib:an_alter_explains_its_own_second_only", a_replaced_cdc_table_is_refused_by_code_mysql]
+      postgres:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      mssql:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      oracle:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      mongo:
+        na: "the UUID of a collection outlives every collMod, so no statement is read to explain one"
+
+  - name: mysql-copy-told-by-its-name
+    class: "a table swapped in under the name gh-ost or pt-online-schema-change gives its copy is taken for the table, though a person made and filled it: an incremental export goes on from the old cursor and leaves rows out, exit 0"
+    history: "2027-01-01 - found by the review of PR 2259 on MySQL 8.0.46; this seed asks for no trace of the tool"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-copy-told-by-its-name
+        cells: ["lib:a_copy_is_told_by_the_trace_of_its_tool", incremental_table_dropped_and_created_again_mysql]
+      postgres:
+        na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
+      mssql:
+        na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
+      oracle:
+        na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
+      mongo:
+        na: "a collection renamed over another keeps its own UUID"
+
+  - name: mysql-altered-table-not-known-again
+    class: "the statement of the binary log that explains why a table was written down anew is not read, so an ALTER, an index or OPTIMIZE looks like a table created again and stops a healthy CDC stream"
+    history: "2027-01-01 - written with the refusal of a MySQL table created again; this seed explains no alter"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-altered-table-not-known-again
+        cells: ["lib:an_altered_table_is_the_same_table", a_replaced_cdc_table_is_refused_by_code_mysql]
+      postgres:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      mssql:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      oracle:
+        na: "the number of a table outlives every ALTER, so no statement is read to explain one"
+      mongo:
+        na: "the UUID of a collection outlives every collMod, so no statement is read to explain one"
 
   - name: cdc-sql-mode-not-read
     class: "the statement reader lexes a binlog statement in the default sql_mode whatever the QUERY event was logged under: under NO_BACKSLASH_ESCAPES a literal ending in a backslash, and under ANSI_QUOTES a double-quoted name ending in one, hide a following RENAME COLUMN or a name, so the rename is delivered with exit 0 and the column's later changes are lost"

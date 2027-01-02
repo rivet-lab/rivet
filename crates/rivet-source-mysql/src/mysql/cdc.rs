@@ -2,6 +2,7 @@
 
 pub(crate) mod account_grants;
 pub(crate) mod cells;
+pub(crate) mod copy_swap;
 pub(crate) mod ddl;
 pub(crate) mod identity;
 pub(crate) mod json_text;
@@ -1094,13 +1095,27 @@ mod tests {
     /// A bare name whose lookup the server does not answer is an error; a qualified one is not looked up.
     #[test]
     fn a_bare_name_the_server_does_not_look_up_is_an_error() {
-        let url = crate::mysql::fake_server::answering("nothing", None);
+        let url = crate::mysql::fake_server::scripted(&[("information_schema.TABLES", Err(1142))]);
         let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
         let mut databases = |name: &str| {
             crate::mysql::cdc_names::bare_name_databases(&mut conn, "db", &[name.into()])
         };
         assert!(databases("db.t").unwrap().is_empty());
         assert!(databases("t").is_err());
+    }
+
+    /// Bare names are looked up in one question, and each takes the database of its own answer.
+    #[test]
+    fn bare_names_looked_up_together_take_their_own_databases() {
+        let url = crate::mysql::fake_server::scripted(&[(
+            "SELECT 1, TABLE_SCHEMA",
+            Ok(&["1", "shop", "b", "BASE TABLE", "InnoDB"]),
+        )]);
+        let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+        let names = ["a", "b"].map(String::from);
+        let told = crate::mysql::cdc_names::bare_name_databases(&mut conn, "db", &names);
+        let want = [("b".to_string(), "shop".to_string())];
+        assert_eq!(told.unwrap(), std::collections::HashMap::from(want));
     }
 
     #[test]

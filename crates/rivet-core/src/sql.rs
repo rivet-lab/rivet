@@ -306,6 +306,16 @@ pub struct FoundRelation {
     pub schema: String,
     pub number: Option<String>,
     pub database: Option<String>,
+    /// Where the server's log stood when the number was read, for an engine whose number an alter of the table changes too.
+    pub log: Option<String>,
+}
+
+/// What a server told of a table at one look: the number its catalog gave it, and where its log stood then.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Sighting {
+    pub number: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
 }
 
 /// The answers of a CHAR(31)-joined catalog read in their order, each a schema and, behind a CHAR(30) each, a table's number and the database; `None` for a name that finds nothing.
@@ -321,6 +331,7 @@ pub fn answers_of(joined: &str) -> Vec<Option<FoundRelation>> {
                 schema,
                 number: told.next().flatten(),
                 database: told.next().flatten(),
+                log: None,
             })
         })
         .collect()
@@ -1495,6 +1506,7 @@ mod tests {
                 schema: schema.into(),
                 number: number.map(Into::into),
                 database: database.map(Into::into),
+                log: None,
             })
         };
         let a = |schema: &str, number: Option<&str>| of(schema, number, None);
