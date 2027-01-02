@@ -158,6 +158,36 @@ Not noticed: a table created again behind a view the export reads, and any table
 
 An export with `partition_by` keeps one cursor per partition (`<export>__<value>`), so the commands above name the declared export: `rivet state reset -c <config> --export <name>` clears the cursor of every partition and the next run delivers every partition in full. A refusal that names one partition (`--export <name>__2026-01-01`) is answered by resetting that partition alone, or the whole export; the suffix of a partition is a day, month or year label (`2026-01-01`, `2026-01`, `2026`) or `null`, whatever `partition_granularity` the export has now, and a name with any other suffix is refused as unknown. A reset that a run interrupts between its batches says how many partitions it had cleared; repeat it once the run ends. `rivet state accept` moves the progress of every partition (or of the one it names) onto the source the config names after `RIVET_STATE_CURSOR_SOURCE_RESPELLED`; for any other refusal it does not apply to a partitioned export (`RIVET_STATE_ACCEPT_PARTITIONED`). Empty the destination before the full pass if it lands there too.
 
+#### Columns that change between two runs
+
+A run reads only new rows, so the rows delivered before keep the columns they were written with. For a `table:` export with a cursor (`incremental`, and keyset with `keyset_incremental: true`) the run compares the columns with the ones of the run before:
+
+| The change | What happens |
+|---|---|
+| Two columns exchange their names, or a column is dropped and another is added under its name | `run`, `check` and `plan` stop with `RIVET_RUN_COLUMN_REPLACED` (exit 4) before a row is read: the older rows hold the values of the other column under that name |
+| A column is renamed (PostgreSQL, SQL Server) | the run goes on, its manifest names the rename in `renamed_columns`, and `rivet load` renames the column in ClickHouse and BigQuery. A load into Snowflake or Iceberg renames no column and stops with `RIVET_LOAD_TARGET_OBJECT_CONFLICT` (exit 5) |
+| A column is renamed (MySQL, Oracle) | the run goes on with a warning that names both columns: the server does not tell a renamed column from a new one. The older rows keep their values under the old name and hold NULL under the new one |
+| A column is added with a `DEFAULT` | the run goes on, its manifest gives the value the older rows have in `filled_columns`, and a load into ClickHouse shows it in them. Another warehouse leaves NULL there, and the load warns |
+| A column is added without a default, or dropped | the run goes on; the older rows hold NULL in a new column |
+
+After `RIVET_RUN_COLUMN_REPLACED`, `rivet state reset -c <config> --export <name>` makes the next run read the whole table again, and `rivet load` replaces the rows by their key. If the older rows are right as they are, because the new column was filled with the same values, `rivet state accept -c <config> --export <name>` takes the columns as they are now. `rivet state reset`, a run and a load also lead out of every other row of the table that leaves NULL or stops.
+
+Columns are told apart by the number the catalog gives each one on PostgreSQL and SQL Server, and by their order on MySQL and Oracle. So on MySQL and Oracle:
+
+- a column moved to another place (`MODIFY ... AFTER`) stops the run once; `rivet state accept` lets it go on;
+- the last column dropped and added again with the same type is not noticed.
+
+A healthy run asks the source nothing more for this. A run that meets a new column asks the catalog once for the value the older rows have:
+
+| Engine | What the login needs | Without it |
+|---|---|---|
+| PostgreSQL | nothing more | |
+| MySQL | `GRANT PROCESS ON *.* TO '<user>'@'%'` | a warning, and NULL in the older rows |
+| Oracle | `GRANT SELECT ON sys.ecol$ TO <user>` | a warning, and NULL in the older rows |
+| SQL Server | membership in `db_owner` | a warning, and NULL in the older rows |
+
+The same warning is given for a default that is not one value for all rows (`random()`, an identity, a generated column), for a column declared under `columns:`, and under `columns_from: grants`. A `query:` export is not compared. A new column reaches the warehouse with the next rows that are delivered. Columns recorded by rivet 0.35 or older have no numbers: the first run tells them apart by their order on every engine.
+
 `rivet load` follows what each run holds. A run that re-read the whole table — a full load, or an incremental export's first run — lands as a plain `<table>`. The first delta renames that table to `<table>__changes`, adds `__op` / `__pos` / `__seq` (NULL on the rows it already held) and makes `<table>` a view over it; the log keeps the table's partitioning and clustering, and nothing is copied or dropped. A whole-table load onto a table rivet did not load, one whose partitioning or clustering differs from the config, or a view left by an earlier incremental load fails naming the difference and changes nothing — drop or rename the table, or align the config. The rename refuses the same way when the table's columns differ from the export's or a `<table>__changes` already exists beside it. An append also refuses a view at `<table>`, or a `<table>__changes`, that the state DB has no record of rivet loading: it exits 5 with `RIVET_LOAD_TARGET_NOT_RIVETS` and writes nothing. The record lives in the state DB `rivet load` opens, so that state DB must outlive the run (a volume, or a PostgreSQL state); with a fresh one every cycle, the second load is refused.
 
 A delta is loaded only beside the rows delivered before it. When the warehouse no longer has the table (it was dropped or renamed, or `load:` names another database) and the load does not read the files of the earlier runs again, `rivet load` is refused with `RIVET_LOAD_TARGET_MISSING` and writes nothing, also when no new run is waiting. Put the table or the database back and load again, or deliver the whole table again: `rivet state reset -c <config> --export <name>`, `rivet run`, `rivet load`. A table that is there and holds no row (a `TRUNCATE`) is loaded: the load warns, and the table then holds only what changed since. The check reads the load ledger, so a load without a state database does not make it.

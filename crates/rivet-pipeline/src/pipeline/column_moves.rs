@@ -16,6 +16,8 @@ pub(super) struct Moves {
     pub(super) unproven: Vec<String>,
     /// The same column, its definition altered and the rows of the table written anew since.
     pub(super) rewritten: Vec<String>,
+    /// A new name in the place of a gone one of its type, as (before, now), where only the place tells the columns apart.
+    pub(super) likely: Vec<(String, String)>,
 }
 
 impl Moves {
@@ -50,19 +52,85 @@ impl Moves {
         moves
     }
 
+    /// The moves from `was` to `now` by what is known of both: the numbers of the catalog, or the order of the columns.
+    pub(super) fn known_by(was: &[SchemaColumn], now: &[SchemaColumn]) -> Self {
+        match was.iter().chain(now).all(|c| c.mark.is_some()) {
+            true => Self::between(was, now),
+            false => Self::by_place(was, now),
+        }
+    }
+
+    /// The moves from `was` to `now` by the order of the columns: names both hold keep their order as long as each is the column it was.
+    fn by_place(was: &[SchemaColumn], now: &[SchemaColumn]) -> Self {
+        let (before, after) = (gaps(was, now), gaps(now, was));
+        let pairs = || before.iter().zip(&after);
+        let replaced: Vec<String> = pairs()
+            .filter(|((b, _), (a, _))| a != b)
+            .filter_map(|(_, (a, _))| a.map(str::to_string))
+            .collect();
+        let mut likely = Vec::new();
+        for ((_, gone), (_, new)) in pairs().filter(|_| replaced.is_empty()) {
+            let of_one_type =
+                |(g, n): &(&&SchemaColumn, &&SchemaColumn)| g.data_type == n.data_type;
+            let alike = gone.iter().zip(new).filter(|_| gone.len() == new.len());
+            likely.extend(
+                alike
+                    .filter(of_one_type)
+                    .map(|(g, n)| (g.name.clone(), n.name.clone())),
+            );
+        }
+        let is_new =
+            |c: &&SchemaColumn| !holds(was, &c.name) && !likely.iter().any(|(_, to)| *to == c.name);
+        let added = now.iter().filter(is_new).map(|c| c.name.clone()).collect();
+        Self {
+            added,
+            replaced,
+            likely,
+            ..Self::default()
+        }
+    }
+
     /// The recorded name of the column now named `column`.
     pub(super) fn name_before<'a>(&'a self, column: &'a str) -> Option<&'a str> {
         let others = self
             .added
             .iter()
             .chain(&self.replaced)
-            .chain(&self.unproven);
+            .chain(&self.unproven)
+            .chain(self.likely.iter().map(|(_, to)| to));
         if others.into_iter().any(|c| c == column) {
             return None;
         }
         let renamed = self.renamed.iter().find(|(_, now)| now == column);
         Some(renamed.map_or(column, |(before, _)| before.as_str()))
     }
+}
+
+/// Whether the columns of `now` that `was` does not hold are sure to be new: each has a number of its own, or nothing recorded is gone and they all stand after it.
+pub(super) fn surely_added(was: &[SchemaColumn], now: &[SchemaColumn]) -> bool {
+    let numbered = was.iter().chain(now).all(|c| c.mark.is_some());
+    let mut head = now.iter().take(was.len());
+    numbered || head.all(|c| holds(was, &c.name))
+}
+
+/// Whether `columns` hold one named `name`.
+fn holds(columns: &[SchemaColumn], name: &str) -> bool {
+    columns.iter().any(|c| c.name == name)
+}
+
+/// Each column of `of` that `other` names too, with the ones only `of` has right after it; the first entry stands for the start of the table.
+fn gaps<'a>(
+    of: &'a [SchemaColumn],
+    other: &[SchemaColumn],
+) -> Vec<(Option<&'a str>, Vec<&'a SchemaColumn>)> {
+    let mut gaps = vec![(None, Vec::new())];
+    for column in of {
+        match (holds(other, &column.name), gaps.last_mut()) {
+            (false, Some((_, own))) => own.push(column),
+            (true, _) | (false, None) => gaps.push((Some(column.name.as_str()), Vec::new())),
+        }
+    }
+    gaps
 }
 
 /// Whether both are one column of the catalog.
@@ -149,7 +217,7 @@ pub(super) fn mark_bystanders(known: &mut [SchemaColumn], now: &[SchemaColumn]) 
 
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::column_moves::{Moves, mark_bystanders};
+    use crate::pipeline::column_moves::{Moves, mark_bystanders, surely_added};
     use crate::state::{CatalogMark, SchemaColumn};
 
     /// Columns as (name, number, definition, rows); number 0 is a column without a mark.
@@ -235,6 +303,65 @@ mod tests {
             assert_eq!(moves.added, names(&["x"]), "{now:?}");
         }
         assert_eq!(between(&[("w", 2)], &[("w", 0)]), Moves::default());
+    }
+
+    /// Columns of a server that gives no numbers, as (name, type).
+    fn plain(of: &[(&str, &str)]) -> Vec<SchemaColumn> {
+        let typed = |&(name, of_type): &(&str, &str)| SchemaColumn {
+            data_type: of_type.into(),
+            ..columns(&[(name, 0, "", "")]).remove(0)
+        };
+        of.iter().map(typed).collect()
+    }
+
+    /// Without numbers the order tells: names that changed places are replaced, a new name in the place of a gone one of its type is a likely rename, any other new name is added.
+    #[test]
+    fn without_numbers_the_order_tells_the_columns_apart() {
+        let was = plain(&[("id", "n"), ("a", "n"), ("b", "n")]);
+        let by = |now: &[(&str, &str)]| Moves::known_by(&was, &plain(now));
+        let swapped = by(&[("id", "n"), ("b", "n"), ("a", "n")]);
+        assert_eq!(swapped.replaced, names(&["b", "a"]));
+        assert!(swapped.added.is_empty() && swapped.likely.is_empty());
+        let renamed = by(&[("id", "n"), ("c", "n"), ("b", "n"), ("d", "n")]);
+        assert_eq!(renamed.likely, [pair("a", "c")]);
+        assert_eq!(renamed.added, names(&["d"]));
+        assert_eq!(
+            (renamed.name_before("c"), renamed.name_before("b")),
+            (None, Some("b"))
+        );
+        let of_another_type = by(&[("id", "n"), ("c", "t"), ("b", "n")]);
+        assert!(of_another_type.likely.is_empty());
+        assert_eq!(of_another_type.added, names(&["c"]));
+        let two_for_one = by(&[("id", "n"), ("c", "n"), ("d", "n"), ("b", "n")]);
+        assert!(two_for_one.likely.is_empty());
+        assert_eq!(two_for_one.added, names(&["c", "d"]));
+        let first = by(&[("x", "n"), ("a", "n"), ("b", "n")]);
+        assert_eq!(first.likely, [pair("id", "x")]);
+        let swapped_beside_a_new_one = by(&[("b", "n"), ("a", "n"), ("x", "n")]);
+        assert!(swapped_beside_a_new_one.likely.is_empty());
+        assert_eq!(by(&[("id", "n"), ("a", "n"), ("b", "n")]), Moves::default());
+    }
+
+    /// Numbers on every column are trusted over the order, and a single one without a number leaves the order.
+    #[test]
+    fn numbers_are_trusted_only_when_every_column_has_one() {
+        let was = numbered(&[("a", 1), ("b", 2)]);
+        let moved = Moves::known_by(&was, &numbered(&[("b", 2), ("a", 1)]));
+        assert_eq!(moved, Moves::default());
+        let half = Moves::known_by(&was, &numbered(&[("b", 0), ("a", 1)]));
+        assert_eq!(half.replaced, names(&["b", "a"]));
+    }
+
+    /// An added column is surely new by its number, or when every recorded one stands before it.
+    #[test]
+    fn an_added_column_is_proven_by_numbers_or_by_standing_last() {
+        let was = [("id", 0), ("a", 0)];
+        let proven =
+            |was: &[(&str, i64)], now: &[(&str, i64)]| surely_added(&numbered(was), &numbered(now));
+        assert!(proven(&was, &[("id", 0), ("a", 0), ("d", 0)]));
+        assert!(!proven(&was, &[("id", 0), ("d", 0), ("a", 0)]));
+        assert!(!proven(&was, &[("id", 0), ("d", 0)]));
+        assert!(proven(&[("id", 1), ("a", 2)], &[("id", 1), ("d", 3)]));
     }
 
     #[test]
