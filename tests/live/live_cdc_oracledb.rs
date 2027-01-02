@@ -740,46 +740,84 @@ fn utc_micros(dir: &Path, col: &str) -> std::collections::BTreeMap<i64, Option<i
     out
 }
 
-/// Drops a view on scope exit.
-struct OraView(String);
-impl Drop for OraView {
+/// Drops a view or a table on scope exit.
+struct OraObject(&'static str, String);
+impl Drop for OraObject {
     fn drop(&mut self) {
-        let sql = format!("DROP VIEW {}", self.0);
+        let sql = format!("DROP {} {}", self.0, self.1);
         let _ = std::panic::catch_unwind(|| ora_exec(&sql));
     }
 }
 
-/// A VIEW exists and has columns, but no redo ever names it.
+/// An object that exists and has columns, but that no redo ever names: a view, a temporary and an external table.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_refuses_a_view_before_the_first_ack() {
     let _oracle = needs::<InTurn<Oracle>>();
-    let d = tempfile::tempdir().unwrap();
     let base = cdc_table("ora_cvb", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
-    let view = OraView(format!("{}_V", base.name()));
-    ora_exec(&format!(
-        "CREATE VIEW {} AS SELECT id, v FROM {}",
-        view.0,
-        base.name()
-    ));
-    ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", view.0));
-    ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", base.name()));
+    ora_system_exec("CREATE OR REPLACE DIRECTORY rivet_ext AS '/etc'");
+    ora_system_exec("GRANT READ ON DIRECTORY rivet_ext TO rivet");
+    let (columns, name) = ("(id NUMBER(18), v NUMBER(18))", base.name());
+    let refused = Refused::by_code("RIVET_SOURCE_CDC_TABLE_UNRESOLVED", 1);
+    for (kind, suffix, create, said) in [
+        (
+            "VIEW",
+            "V",
+            format!("AS SELECT id, v FROM {name}"),
+            "a view",
+        ),
+        (
+            "TABLE",
+            "G",
+            format!("{columns} ON COMMIT PRESERVE ROWS"),
+            "a temporary table",
+        ),
+        (
+            "TABLE",
+            "X",
+            format!(
+                "{columns} ORGANIZATION EXTERNAL (DEFAULT DIRECTORY rivet_ext ACCESS PARAMETERS (NOLOGFILE NOBADFILE) \
+                 LOCATION ('hostname')) REJECT LIMIT UNLIMITED"
+            ),
+            "an external table",
+        ),
+    ] {
+        let object = OraObject(kind, format!("{name}_{suffix}"));
+        let of = if suffix == "G" {
+            "GLOBAL TEMPORARY TABLE"
+        } else {
+            kind
+        };
+        ora_exec(&format!("CREATE {of} {} {create}", object.1));
+        ora_exec(&format!("GRANT SELECT ON {} TO c##rivetcdc", object.1));
+        if suffix == "G" {
+            ora_exec(&format!(
+                "ALTER TABLE {} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS",
+                object.1
+            ));
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (ckpt, out) = (d.path().join("cdc.ckpt"), d.path().join("out"));
+        std::fs::create_dir_all(&out).unwrap();
+        let rig = Rig::oracle_cdc(&object.1)
+            .checkpoint_path(ckpt.clone())
+            .dest_path(out.clone());
+        rig.refused_before_the_run(false, &[], refused);
+        let run = rig.run();
+        assert_refused(&run, refused);
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            err.contains(&object.1) && err.contains(said),
+            "the refusal must name the object and what it is: {err}"
+        );
+        assert_refused_before_any_write(&out, &ckpt);
+    }
+    let d = tempfile::tempdir().unwrap();
     let (ckpt, out) = (d.path().join("cdc.ckpt"), d.path().join("out"));
-    std::fs::create_dir_all(&out).unwrap();
-    let err = Rig::oracle_cdc(&view.0)
-        .checkpoint_path(ckpt.clone())
-        .dest_path(out.clone())
-        .run_expect_fail();
-    assert!(
-        err.contains(&view.0),
-        "the refusal must name the view: {err}"
-    );
-    assert_eq!(
-        total_parquet_rows(&out),
-        0,
-        "a refused view delivers nothing"
-    );
-    assert_refused_before_any_write(&out, &ckpt);
+    rig(&base, &ckpt, &out).run_ok();
+    ora_exec(&format!("INSERT INTO {name} VALUES (1, 10)"));
+    rig(&base, &ckpt, &out).run_ok();
+    assert_eq!(total_parquet_rows(&out), 1, "the table under the view");
 }
 
 /// A change written before an ALTER and mined after it cannot be decoded by the online dictionary.
