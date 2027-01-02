@@ -10284,7 +10284,7 @@ seeds:
     switch: load-key-landed-type-not-admitted
     engines:
       postgres:
-        na: "a PostgreSQL numeric lands as a decimal and a timestamp is at most a microsecond, so no key column lands as text or finer-collapsed"
+        cells: [a_numeric_cursor_with_no_precision_is_refused]
       mysql:
         na: "a MySQL DECIMAL lands as a decimal and DATETIME(6) is at most a microsecond, so no key column lands as text or finer-collapsed"
       mssql:
@@ -15561,6 +15561,74 @@ seeds:
         cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
+
+  - name: way-out-blind-to-the-mode
+    class: "`rivet validate` tells an export whose delivered rows are lost to run again, whatever its mode: an incremental export reads only past its cursor and a stream only past its position, so the run exits 0 and the rows stay lost"
+    history: "2027-01-01 - the walk of every printed hint: 60 of 70 rows gone after the advice, `validate` green, on PostgreSQL, MySQL, SQL Server and Oracle, main 3557196 and 0.35.0"
+    scope: source
+    switch: way-out-blind-to-the-mode
+    engines:
+      postgres:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_postgres, validate_says_how_a_stream_delivers_lost_rows_again_postgres]
+      mysql:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_mysql, validate_says_how_a_stream_delivers_lost_rows_again_mysql]
+      mssql:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_mssql, validate_says_how_a_stream_delivers_lost_rows_again_mssql]
+      oracle:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_oracle, validate_says_how_a_stream_delivers_lost_rows_again_oracle]
+      mongo:
+        cells: [validate_says_how_a_stream_delivers_lost_rows_again_mongo]
+
+  - name: mongo-cdc-over-a-view-stays-empty
+    class: "a change stream is pointed at a name whose changes the log carries under another one, a view or a time series collection: the baseline arrives, no change ever does, and every command exits 0"
+    history: "2027-01-01 - found by the independent check of the hint that named a view: an insert, an update and a delete after the baseline were never delivered, on 0.35.0 too"
+    scope: source
+    switch: mongo-cdc-over-a-view-stays-empty
+    engines:
+      postgres:
+        na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED"
+      mysql:
+        na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED"
+      mssql:
+        na: "a stream reads a capture instance, which the server makes of a table only"
+      oracle:
+        na: "a view has no supplemental logging, which the open requires"
+      mongo:
+        cells: [a_stream_over_a_view_is_refused_before_it_stays_empty]
+
+  - name: source-ca-file-unread-before-the-dial
+    class: "a `source.tls.ca_file` that is missing or holds no certificate is met only at the dial, and told as a server that cannot be reached, on MySQL with the exit that a scheduler retries"
+    history: "2027-01-01 - the walk of every printed hint on 0.35.0: RIVET_SOURCE_CONNECT_FAILED on MySQL (exit 2), SQL Server and MongoDB (exit 1)"
+    scope: source
+    switch: source-ca-file-unread-before-the-dial
+    engines:
+      mysql:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_mysql]
+      mssql:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_mssql]
+      oracle:
+        na: "the Oracle dial takes no `tls.ca_file` and refuses it by its own code"
+      mongo:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_mongo]
+      postgres:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_postgres]
+
+  - name: cdc-off-told-as-a-missing-grant
+    class: "change data capture that is off for the whole SQL Server database is told as a login without SELECT on the cdc schema, so the operator grants a right on a schema that is not there"
+    history: "2027-01-01 - the walk of every printed hint on 0.35.0: RIVET_SOURCE_QUERY_FAILED naming the grant from `run`, `check` and `doctor`"
+    scope: source
+    switch: cdc-off-told-as-a-missing-grant
+    engines:
+      mssql:
+        cells: [change_data_capture_off_for_the_database_is_named_as_that]
+      postgres:
+        na: "capture instances and the cdc schema are SQL Server objects"
+      mysql:
+        na: "capture instances and the cdc schema are SQL Server objects"
+      oracle:
+        na: "capture instances and the cdc schema are SQL Server objects"
+      mongo:
+        na: "capture instances and the cdc schema are SQL Server objects"
 
   - name: apply-force-skips-a-finished-export
     class: "`rivet apply <config> --resume --force` skips an export whose prefix is complete, though its help says it runs"
