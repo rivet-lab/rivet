@@ -773,16 +773,16 @@ mod tests {
             strategy: ExtractionStrategy::Snapshot,
             ..plan()
         };
-        for (plan, want) in [(plan(), "b"), (full, "x")] {
-            let state = delivered(&plan, &[("b", 2)]);
-            let mut summary = RunSummary::new(&plan);
-            learn_recorded(&plan, &state, &mut summary);
+        for (read_by, want) in [(plan(), "b"), (full, "x")] {
+            let state = delivered(&plan(), &[("b", 2)]);
+            let mut summary = RunSummary::new(&read_by);
+            learn_recorded(&read_by, &state, &mut summary);
             let other = numbered_columns(&open(&[("x", 3)]));
-            let mut held = baselines_of(&plan);
-            held.store(&state, &plan.export_name, &other).unwrap();
+            let mut held = baselines_of(&read_by);
+            held.store(&state, &read_by.export_name, &other).unwrap();
             let read = summary
                 .pending_baselines
-                .in_force(&state, &plan.export_name);
+                .in_force(&state, &read_by.export_name);
             assert_eq!(names(&read.unwrap()), [want]);
         }
     }
