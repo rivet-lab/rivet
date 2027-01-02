@@ -11954,9 +11954,26 @@ seeds:
       mysql:
         na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
       oracle:
-        na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
+        na: "the switch is in the SQL Server reader; the Oracle batch reader has oracle-broken-text-unnamed, its stream oracle-cdc-broken-text-replaced"
       mongo:
         na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
+  - name: oracle-broken-text-unnamed
+    class: "an Oracle text that is not valid in its own encoding (an NVARCHAR2 with half of a surrogate pair, a VARCHAR2 with bytes that are not UTF-8) stops a batch export as a failed query that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the driver's words `invalid encoded string`; the column is now found by reading fewer and fewer text columns after such a failure"
+    scope: source
+    switch: oracle-broken-text-unnamed
+    engines:
+      oracle:
+        cells:
+          - a_text_with_no_utf8_form_is_refused_by_name_past_a_position_by_key_and_whole
+      postgres:
+        na: "the switch is in the Oracle reader; the PostgreSQL reader has pg-broken-text-unnamed"
+      mysql:
+        na: "the switch is in the Oracle reader; the MySQL reader already names the column of a ucs2 text with half of a surrogate pair"
+      mssql:
+        na: "the switch is in the Oracle reader; the SQL Server reader has mssql-broken-text-unnamed"
+      mongo:
+        na: "the switch is in the Oracle reader; the MongoDB reader has mongo-broken-text-unnamed"
   - name: pg-broken-text-unnamed
     class: "a PostgreSQL text with no UTF-8 form, unchecked bytes of a SQL_ASCII database or an unassigned byte of a WIN1252 one, stops a batch export or a CDC stream as a failed query that names no column, instead of a coded refusal of the value"
     history: "found 2027-01-01 on 0.35.0: exit 1 with the server's words `invalid byte sequence for encoding \"UTF8\"`"
@@ -11972,7 +11989,7 @@ seeds:
       mssql:
         na: "the switch is in the PostgreSQL reader; the SQL Server reader has mssql-broken-text-unnamed"
       oracle:
-        na: "the switch is in the PostgreSQL reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column in a batch export, a follow-up"
+        na: "the switch is in the PostgreSQL reader; the Oracle batch reader has oracle-broken-text-unnamed"
       mongo:
         na: "the switch is in the PostgreSQL reader; the MongoDB reader has mongo-broken-text-unnamed"
   - name: oracle-cdc-broken-text-replaced
