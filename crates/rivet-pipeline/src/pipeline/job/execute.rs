@@ -434,7 +434,7 @@ pub(super) fn execute_resolved_plan(
     let result = result
         .map_err(|e| failed_read(e, plan, run.cdc_leg, &meta, &mut summary))
         .and_then(|()| finalize_export(plan, Some(state), run.split_quality, &mut summary))
-        .and_then(|()| changed_columns::ask_of_added(plan, meta.engines(), &mut summary));
+        .and_then(|()| changed_columns::ask_of_added(plan, &mut meta, &mut summary));
 
     meter.record_on(plan, &mut summary);
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
