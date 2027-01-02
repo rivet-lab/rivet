@@ -550,6 +550,8 @@ mod tests {
             if let Ok(claimed) = claimed {
                 let run = state.cursors().set_resume_run_id(claimed.key(), "r1");
                 run.unwrap();
+                let page = state.cursors().update_with_column(claimed.key(), "8");
+                page.unwrap();
                 assert_eq!(stored(), "1", "{what}: a run that goes on records no look");
                 claimed.keep_last_look().unwrap();
                 assert_eq!(stored(), "2", "{what}: the run that ended records its look");
