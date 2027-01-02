@@ -571,6 +571,8 @@ A step is one or more small PRs, each green by itself, and architecture lands be
 
 The steps are built at the same time on local branches and land in this order.
 
+**Tests go to their crates** (owner, 2027-01-02), in every step: a test lives in the crate that owns the code it tests, and when code moves, its tests move in the same PR. Only tests of the whole binary, such as the live cells, stay in the root `tests/`.
+
 **Not in this amendment.** The end of a run and its retry are decided in several places (10 merged fixes, PR 2191), and a value is converted by one path in a batch export and by another in a stream (7 merged fixes). Each needs its own decision.
 
 ## Relation to other ADRs
