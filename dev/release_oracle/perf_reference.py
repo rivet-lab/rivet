@@ -11,37 +11,81 @@ import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
-from . import perf_matrix, perf_table
-from .core import ROOT, Ledger, rivet_bin, run
+from ..pytools import registry
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine
+from . import perf_matrix, perf_stream, perf_table
+from .core import ROOT, Ledger, rivet_bin
 from .live_owners import SOURCE_ENGINES
-from .perf import MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _own, _PgRequests, _timed, _tolerance, _Turns, harness_read
+from .perf import MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _PgRequests, _timed, _tolerance, _Turns, harness_read
 from .regression import HARM_GRADED
 
 RECORD = ROOT / "docs" / "bench" / "perf-reference.json"
 SMALL_TABLES, SMALL_ROWS = 20, 2_000
-KEY = {"mongo": "_id", "oracle": "ID"}
 EXACT = ("connections", "at_once", "requests")
-REQUEST_SLACK = {("mongo", "full"): 5, ("mongo", f"full-{SMALL_TABLES}-tables"): 5, ("mongo", "cdc"): 5, ("oracle", "cdc"): 5}
-UNSTABLE = {("oracle", "cdc"): ("oracle_logical_reads",), ("oracle", f"full-{SMALL_TABLES}-tables"): ("oracle_logical_reads",)}
-_NO_STATE = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
-PATHS = {"reference": ("full", f"full-{SMALL_TABLES}-tables", "keyset"), "cdc-reference": ("cdc",)}
+MANY = f"full-{SMALL_TABLES}-tables"
+PATHS = {"reference": ("full", MANY, "keyset"), "cdc-reference": ("cdc",)}
 
 
-def _proxied(engine: str, url: str) -> tuple[_CountingProxy, str]:
+class Steady(PerEngine):
+    """How steady equal runs are on one engine, by path: the further `requests` a run may send and the metrics that say nothing; `requests` counts them on the wire."""
+
+    requests: type[_Turns] | type[_PgRequests] = _Turns
+    request_slack: dict[str, int] = {}
+    unstable: dict[str, tuple[str, ...]] = {}
+
+
+class PostgresSteady(Steady):
+    """Its wire protocol names a request."""
+
+    engine = "postgres"
+    requests = _PgRequests
+
+
+class MySqlSteady(Steady):
+    """Equal runs are equal."""
+
+    engine = "mysql"
+
+
+class SqlServerSteady(Steady):
+    """Equal runs are equal."""
+
+    engine = "mssql"
+
+
+class OracleSteady(Steady):
+    """LogMiner and the parsing of many tables read a different number of blocks each time."""
+
+    engine = "oracle"
+    request_slack = {"cdc": 5}
+    unstable = dict.fromkeys(("cdc", MANY), ("oracle_logical_reads",))
+
+
+class MongoSteady(Steady):
+    """The driver checks its servers on a timer."""
+
+    engine = "mongo"
+    request_slack = dict.fromkeys(("full", MANY, "cdc"), 5)
+
+
+def _key(engine: str) -> str:
+    """The key column as the exported files name it."""
+    return perf_table.native(engine, Engine.of(engine).row_key)
+
+
+def proxied(engine: str, url: str) -> tuple[_CountingProxy, str]:
     """A counting proxy in front of `url`, and `url` through it."""
     u = urllib.parse.urlsplit(url)
-    proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0), _PgRequests if engine == "postgres" else _Turns)
+    proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0), Steady.of(engine).requests)
     login = u.netloc.rpartition("@")[0]
     return proxy, urllib.parse.urlunsplit(u._replace(netloc=(f"{login}@" if login else "") + f"127.0.0.1:{proxy.port}"))
 
 
 def config(engine: str, tables: list[str], keyset: bool) -> dict[str, object]:
     """One export a table, read whole or by its key."""
-    source: dict[str, object] = {"type": engine, "url_env": "RIVET_PERF_URL"}
-    if engine == "mssql":
-        source["tls"] = {"accept_invalid_certs": True}
-    mode = {"mode": "chunked", "chunk_by_key": KEY.get(engine, "id")} if keyset else {"mode": "full"}
-    return {"source": source, "exports": [
+    mode = {"mode": "chunked", "chunk_by_key": _key(engine)} if keyset else {"mode": "full"}
+    return {"source": perf_stream.source(engine), "exports": [
         {"name": f"e{i}", "table": t, **mode, "format": "parquet", "destination": {"type": "local", "path": f"./output/e{i}/"}}
         for i, t in enumerate(tables)]}
 
@@ -70,23 +114,24 @@ def _batch(binary: Path, engine: str, url: str, path: str) -> dict[str, int]:
     from .upgrade import _declared
 
     many = path.endswith("-tables")
-    names = [f"perf_ref_{engine[:2]}_{i}_{os.getpid()}" for i in range(SMALL_TABLES if many else 1)]
+    names = [registry.mint("perfref") for _ in range(SMALL_TABLES)] if many else [perf_table.native(engine, perf_table.table())]
     rows = SMALL_ROWS if many else ROWS
-    proxy, via = _proxied(engine, url)
+    proxy, via = proxied(engine, url)
     work = Path(tempfile.mkdtemp(prefix="rivet-oracle-reference-"))
     try:
-        for t in names:
-            perf_table.create(engine, url, t, rows)
+        statements = [s for t in names for s in perf_table.create(engine, t, rows)] if many else []
+        if why := perf_table.run(engine, url, statements) if many else perf_table.unfit(engine, url):
+            raise RuntimeError(why)
         (work / "c.yaml").write_text(json.dumps(config(engine, names, path == "keyset")))
         runs = []
         for _ in range(REPS + 1):
             shutil.rmtree(work / "output", ignore_errors=True)
             for f in work.glob(".rivet_state.db*"):
                 f.unlink()
-            runs.append(_counted(proxy, lambda: _timed(binary, work, {"RIVET_PERF_URL": via, **_NO_STATE}, "run", "-c", "c.yaml",
-                                                       probe=harness_read(engine, url), own="perf_ref_")))
+            runs.append(_counted(proxy, lambda: _timed(binary, work, {"RIVET_PERF_URL": via, **perf_stream.NO_STATE}, "run", "-c", "c.yaml",
+                                                       probe=harness_read(engine, url), own="perfref" if many else names[0])))
         costs = _costs(engine, [s for s, _ in runs[1:]], [c for _, c in runs[1:]])
-        key = KEY.get(engine, "id")
+        key = _key(engine)
         for i in range(len(names)):
             got = _declared(work / "output" / f"e{i}", f"SELECT count(DISTINCT {key}) FROM {{parts}}")
             if not got or got[0][0] != rows:
@@ -95,33 +140,24 @@ def _batch(binary: Path, engine: str, url: str, path: str) -> dict[str, int]:
     finally:
         proxy.close()
         shutil.rmtree(work, ignore_errors=True)
-        for t in names:
-            perf_table.drop(engine, url, t)
+        if many:
+            perf_table.run(engine, url, [perf_table.drop(engine, t).rstrip(";") for t in names])
 
 
 def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
     """The costs of one steady CDC run over a set of changes; every inserted row has to be delivered."""
-    from .perf import CDC_CHANGES
-    from .upgrade import _declared, cdc_stream
-
-    proxy, via = _proxied(engine, url)
+    each, runs = perf_stream.CHANGES, []
+    proxy, via = proxied(engine, url)
     try:
-        stream, changes = cdc_stream(engine, url, config_url=via, own=_own(engine))
-        with stream as probe:
-            if probe is None:
-                raise RuntimeError("no stream on this stand")
-            eng, work, _ = probe
-            anchor = run([str(binary), "run", "-c", "c.yaml"], env=_NO_STATE, cwd=work, timeout=None)
-            if anchor.returncode:
-                raise RuntimeError(f"the first run: exit {anchor.returncode}")
-            runs = []
+        with perf_stream.stream(engine, url) as s:
+            reader = s.reader(via)
+            reader.run(binary)
             for i in range(REPS + 1):
-                changes(engine, url, 1 + i * CDC_CHANGES)
-                runs.append(_counted(proxy, lambda: _timed(binary, work, _NO_STATE, "run", "-c", "c.yaml",
-                                                           probe=harness_read(engine, url), own=_own(engine))))
-            got = _declared(work / "output", f"SELECT count(DISTINCT {eng.id_col}) FROM {{parts}}")
-            if not got or got[0][0] < (REPS + 1) * CDC_CHANGES:
-                raise RuntimeError(f"cdc delivered {got[0][0] if got else 0} of {(REPS + 1) * CDC_CHANGES} inserted rows")
+                s.change(1 + i * each, each)
+                s.fresh()
+                runs.append(_counted(proxy, lambda: _timed(binary, reader.work, reader.env, "run", "-c", "c.yaml", probe=harness_read(engine, url), own=s.own)))
+            if (held := reader.delivered()) != (REPS + 1) * each:
+                raise RuntimeError(f"cdc delivered {held} of {(REPS + 1) * each} inserted rows")
             return _costs(engine, [s for s, _ in runs[1:]], [c for _, c in runs[1:]])
     finally:
         proxy.close()
@@ -130,13 +166,13 @@ def _cdc(binary: Path, engine: str, url: str) -> dict[str, int]:
 def measure(binary: Path, engine: str, url: str, path: str) -> dict[str, int]:
     """The costs of `path` on `engine`, without a counter that moves many times over between equal runs."""
     costs = _cdc(binary, engine, url) if path == "cdc" else _batch(binary, engine, url, path)
-    return {m: v for m, v in costs.items() if m not in UNSTABLE.get((engine, path), ())}
+    return {m: v for m, v in costs.items() if m not in Steady.of(engine).unstable.get(path, ())}
 
 
 def bound(engine: str, path: str, metric: str, recorded: int) -> int:
     """The most a run may show against `recorded`: nothing more for a count (5 requests more on MongoDB, whose driver checks its servers on a timer, and on Oracle CDC, where equal runs differ by one), the perf stage's tolerance for the rest."""
     if metric in EXACT:
-        return recorded + (REQUEST_SLACK.get((engine, path), 0) if metric == "requests" else 0)
+        return recorded + (Steady.of(engine).request_slack.get(path, 0) if metric == "requests" else 0)
     if metric == "peak_rss_mb":
         return int(recorded * _tolerance(os.environ.get("RIVET_PERF_RSS_TOL") or "1.3")) + 16
     return int(recorded * _tolerance(os.environ.get("RIVET_HARM_TOL") or "1.25")) + int(os.environ.get("RIVET_HARM_SLACK") or "200")
@@ -151,7 +187,8 @@ def verdict(engine: str, path: str, recorded: dict[str, int], now: dict[str, int
 
 def _missing(engine: str, path: str) -> str:
     """Why `engine` has no `path`; empty when it has one."""
-    return perf_matrix.MODES_NA.get((engine, "chunked"), "") if path == "keyset" else ""
+    gap = perf_matrix.NO_PATH.get((path, engine))
+    return gap.reason if gap else ""
 
 
 def verify_perf_reference(led: Ledger) -> None:

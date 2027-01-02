@@ -611,7 +611,7 @@ mod tests {
 
     fn minimal_plan() -> ResolvedRunPlan {
         ResolvedRunPlan {
-            base_query: "SELECT * FROM orders".into(),
+            base_query: crate::sql::Statement::in_test("SELECT * FROM orders"),
             compression: CompressionType::Zstd,
             destination: DestinationConfig {
                 destination_type: DestinationType::Local,
@@ -917,7 +917,7 @@ mod tests {
     #[test]
     fn an_edited_unreadable_or_malformed_plan_file_is_refused_by_code() {
         let mut artifact = minimal_artifact();
-        artifact.resolved_plan.base_query = "SELECT 1".into();
+        artifact.resolved_plan.base_query = crate::sql::Statement::in_test("SELECT 1");
         let err = artifact.verify_integrity().unwrap_err();
         crate::error::assert_coded(&err, "RIVET_PLAN_ARTIFACT_INVALID", 1);
         let err = PlanArtifact::from_file("/nonexistent/rivet-plan-test.json").unwrap_err();
@@ -980,7 +980,7 @@ mod tests {
     #[test]
     fn integrity_seal_rejects_tampered_base_query() {
         let mut artifact = minimal_artifact();
-        artifact.resolved_plan.base_query = "SELECT * FROM users".into();
+        artifact.resolved_plan.base_query = crate::sql::Statement::in_test("SELECT * FROM users");
         let err = artifact.verify_integrity().unwrap_err();
         let msg = format!("{err:#}");
         assert!(
@@ -1011,7 +1011,7 @@ mod tests {
     #[test]
     fn integrity_checksum_is_not_tamper_protection() {
         let mut artifact = minimal_artifact();
-        artifact.resolved_plan.base_query = "SELECT * FROM users".into();
+        artifact.resolved_plan.base_query = crate::sql::Statement::in_test("SELECT * FROM users");
         artifact.integrity = resolved_plan_integrity(&artifact.resolved_plan);
         artifact.verify_integrity().expect(
             "an unkeyed checksum cannot detect a deliberate edit + recompute — \

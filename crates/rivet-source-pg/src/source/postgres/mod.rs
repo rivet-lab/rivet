@@ -1,6 +1,7 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
+mod broken_text;
 mod captured_facts;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -10,6 +11,7 @@ mod engine_types;
 mod init;
 mod interface;
 mod preflight;
+use crate::answer::Answer;
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
 use crate::scalar::count_u64;
@@ -41,11 +43,13 @@ use crate::config::TlsConfig;
 pub use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{
     PgTxnGuard, TXN_FORMATS, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
-    text_row_within, text_rows,
+    text_row_within, text_rows, unchecked_text,
 };
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{
+    Catalog, Declared, HoldsNull, column_named, declared_nullability, nullability,
+};
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
@@ -73,15 +77,56 @@ pub fn pg_in_recovery(source_url: &str, tls: Option<&TlsConfig>) -> bool {
     )
 }
 
+/// Whether the index `i` tells every row read from its table apart: it is built, and no child table that inherits its table holds rows beside it; the chunks of a TimescaleDB hypertable do not, as each key of one holds the columns it is cut by.
+macro_rules! key_holds {
+    ($index:literal) => {
+        concat!(
+            $index,
+            ".indisvalid AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h \
+               JOIN pg_catalog.pg_class p ON p.oid = h.inhparent \
+               JOIN pg_catalog.pg_namespace s ON s.oid = p.relnamespace \
+              WHERE h.inhparent = ",
+            $index,
+            ".indrelid AND p.relkind <> 'p' \
+                AND CASE WHEN pg_catalog.to_regclass('_timescaledb_catalog.hypertable') IS NULL THEN TRUE \
+                    ELSE pg_catalog.strpos(pg_catalog.query_to_xml(pg_catalog.format( \
+                         'SELECT 1 FROM _timescaledb_catalog.hypertable WHERE schema_name = %L AND table_name = %L', \
+                         s.nspname, p.relname), FALSE, FALSE, '')::pg_catalog.text, '<row>') = 0 END)"
+        )
+    };
+}
+pub(crate) use key_holds;
+
+/// The columns the index `i` is unique over, in its order, without the ones it only carries.
+macro_rules! key_columns {
+    ($index:literal) => {
+        concat!(
+            "(",
+            $index,
+            ".indkey::pg_catalog.int2[])[0:",
+            $index,
+            ".indnkeyatts - 1]"
+        )
+    };
+}
+pub(crate) use key_columns;
+
+/// [`key_columns`] of the index `i`.
+const KEY_COLUMNS: &str = key_columns!("i");
+
+/// [`key_holds`] of the index `i`.
+pub(crate) const KEY_HOLDS: &str = key_holds!("i");
+
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
 pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord) \
          FROM pg_index i \
-         CROSS JOIN LATERAL unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, ord) \
+         CROSS JOIN LATERAL unnest({KEY_COLUMNS}) WITH ORDINALITY AS k(attnum, ord) \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
-         WHERE i.indrelid = to_regclass('{}') AND i.indisprimary",
-        table.as_written().replace('\'', "''")
+         WHERE i.indrelid = to_regclass('{}') AND i.indisprimary AND {}",
+        table.as_written().replace('\'', "''"),
+        seeded!("unheld-key-told-as-a-key", "TRUE", KEY_HOLDS)
     )
 }
 
@@ -339,10 +384,10 @@ impl PostgresSource {
             client.query(&probe, &[])
         })
         .map_err(|e| {
-            timed_out(
+            crate::source::StatementDurationTimeout::of_a_question(timed_out(
                 anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e),
                 statement_timeout_s,
-            )
+            ))
         })?;
         let Some(row) = rows.first() else {
             return Ok(None);
@@ -508,37 +553,47 @@ pub(crate) fn column_nullable_on(
     client: &mut Client,
     query: &str,
     column: &str,
-) -> Result<Option<bool>> {
-    nullable_through_views(client, query, column, 0)
+) -> Result<Answer<(), HoldsNull>> {
+    nullable_through_views(client, query, column, rows_of_the_relation(query), 0)
 }
 
 /// Views a column is followed through before it is left unclaimed.
 const VIEW_DEPTH: usize = 8;
 
-/// [`column_nullable_on`] after `depth` views: a view column is asked again of the view's own definition.
+/// [`column_nullable_on`] after `depth` views, `same_rows` when each read only the rows of the next: a view column is asked again of the view's own definition.
 fn nullable_through_views(
     client: &mut Client,
     query: &str,
     column: &str,
+    same_rows: bool,
     depth: usize,
-) -> Result<Option<bool>> {
+) -> Result<Answer<(), HoldsNull>> {
     let wrapped = format!("SELECT * FROM ({}) AS _rivet_type_probe LIMIT 0", query);
     let stmt = prepare_fresh(client, &wrapped).pg()?;
-    let Some(col) = stmt.columns().iter().find(|c| c.name() == column) else {
-        return Ok(None);
+    let Some(col) = column_named(stmt.columns(), |c| c.name(), column) else {
+        return Ok(nullability(None));
     };
     let (Some(table), Some(attnum)) = (col.table_oid(), col.column_id()) else {
-        return Ok(None);
+        return Ok(nullability(None));
     };
     let sql = format!("{ATTRIBUTE_SQL} a.attrelid = $1 AND a.attnum = $2");
     let Some(row) = client.query_opt(&sql, &[&table, &attnum]).pg()? else {
-        return Ok(None);
+        return Ok(nullability(None));
     };
-    nullable_as_cataloged(client, (0..4).map(|i| row.get(i)).collect(), depth)
+    let attribute = (0..4).map(|i| row.get(i)).collect();
+    nullable_as_cataloged(client, attribute, same_rows, depth)
 }
 
-/// What the catalog holds of an attribute, as text: whether it is NOT NULL, the kind of its relation, its name, and the definition of a view.
-const ATTRIBUTE_SQL: &str = "SELECT a.attnotnull::pg_catalog.text, c.relkind::pg_catalog.text, \
+/// Whether each row of `query` is a row of the relation it names.
+fn rows_of_the_relation(query: &str) -> bool {
+    let read = crate::sql::shared_text(crate::sql::dialect::SqlEngine::Postgres, query);
+    crate::sql::rows_of_one_relation(&read)
+}
+
+/// What the catalog holds of an attribute, as text: whether it is NOT NULL (nothing when it is declared and a table that inherits from this one, or a row older than the declaration, can hold NULL), the kind of its relation, its name, and the definition of a view.
+const ATTRIBUTE_SQL: &str = "SELECT CASE WHEN NOT a.attnotnull OR NOT (c.relkind = 'r' AND c.relhassubclass OR EXISTS (\
+     SELECT 1 FROM pg_constraint n WHERE n.conrelid = c.oid AND n.contype = 'n' \
+     AND NOT n.convalidated AND a.attnum = ANY (n.conkey))) THEN a.attnotnull::pg_catalog.text END, c.relkind::pg_catalog.text, \
      a.attname::pg_catalog.text, CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END \
      FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE";
 
@@ -552,48 +607,67 @@ fn attribute_named_sql(relation: &str, column: &str) -> String {
     )
 }
 
-/// Whether the attribute an answer of [`ATTRIBUTE_SQL`] tells of may hold NULL, a view column followed through the view's definition.
+/// Whether the attribute an answer of [`ATTRIBUTE_SQL`] tells of may hold NULL, a view column followed through the view's definition; a NOT NULL of it holds for the query only when `same_rows`.
 fn nullable_as_cataloged(
     client: &mut Client,
     attribute: Vec<Option<String>>,
+    same_rows: bool,
     depth: usize,
-) -> Result<Option<bool>> {
+) -> Result<Answer<(), HoldsNull>> {
     let Ok([Some(not_null), Some(kind), Some(name), definition]) =
         <[Option<String>; 4]>::try_from(attribute)
     else {
-        return Ok(None);
+        return Ok(nullability(None));
     };
     if seeded!(
         "cursor-nullability-claimed-without-the-table-catalog",
         true,
         matches!(kind.as_str(), "r" | "p")
     ) {
-        return Ok(Some(column_may_be_null(not_null == "true")));
+        let declared = Some(declared_of(&not_null));
+        return declared_nullability(declared, same_rows, || Ok(Some(true)));
     }
     let traced = seeded!(
         "cursor-nullability-not-traced-to-its-source-column",
         false,
         true
     );
-    let Some(sql) = view_to_follow(definition, traced, depth) else {
-        return Ok(None);
+    let Some(view) = view_to_follow(definition, traced, same_rows, depth) else {
+        return Ok(nullability(None));
     };
-    nullable_through_views(
-        client,
-        sql.trim_end().trim_end_matches(';'),
-        &name,
-        depth + 1,
-    )
+    nullable_through_views(client, &view.sql, &name, view.same_rows, view.depth)
 }
 
-/// Whether a base-table column with this `attnotnull` may hold NULL.
-fn column_may_be_null(attnotnull: bool) -> bool {
-    !attnotnull
+/// What a table whose `attnotnull`, as text, is `not_null` declares of the column.
+fn declared_of(not_null: &str) -> Declared {
+    Declared {
+        nullable: not_null != "true",
+        in_a_table: true,
+    }
 }
 
-/// The view definition to ask again, when tracing is on and the depth allows it.
-fn view_to_follow(definition: Option<String>, traced: bool, depth: usize) -> Option<String> {
-    definition.filter(|_| traced && depth < VIEW_DEPTH)
+/// A view's own query, asked after the `depth - 1` views before it; `same_rows` when each of them and this one reads only the rows of the next.
+#[derive(Debug, PartialEq)]
+struct FollowedView {
+    sql: String,
+    same_rows: bool,
+    depth: usize,
+}
+
+/// The view definition to ask again, when tracing is on and the `depth` already followed allows it.
+fn view_to_follow(
+    definition: Option<String>,
+    traced: bool,
+    same_rows: bool,
+    depth: usize,
+) -> Option<FollowedView> {
+    let definition = definition.filter(|_| traced && depth < VIEW_DEPTH)?;
+    let sql = definition.trim_end().trim_end_matches(';');
+    Some(FollowedView {
+        sql: sql.to_string(),
+        same_rows: same_rows && rows_of_the_relation(sql),
+        depth: depth + 1,
+    })
 }
 
 /// The primary-key column when the key is one column of an integer type.
@@ -618,7 +692,7 @@ pub(crate) fn single_int_pk_on(
     let pk_sql = format!(
         "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
          FROM pg_index i \
-         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY({KEY_COLUMNS}) \
          JOIN pg_type t ON t.oid = a.atttypid \
          WHERE i.indrelid = {NAMED_RELATION} \
            AND i.indisprimary"
@@ -674,7 +748,10 @@ fn introspect_pg_on(
              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
              WHERE i.indrelid = {NAMED_RELATION} \
                AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
-               AND i.indpred IS NULL AND i.indisvalid"
+               AND i.indpred IS NULL AND {KEY_HOLDS} \
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint n \
+                                WHERE n.conrelid = a.attrelid AND n.contype = 'n' \
+                                  AND NOT n.convalidated AND a.attnum = ANY(n.conkey))"
             ),
             &[&table],
         )
@@ -864,18 +941,20 @@ impl Batches<'_> {
     }
 }
 
-/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows.
+/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows; `asked` counts the rows asked for.
 fn pg_run_export(
     client: &mut Client,
     built_sql: &str,
     request: &crate::source::ExportRequest<'_>,
     sink: &mut dyn crate::source::BatchSink,
     digits: Digits,
+    asked: &mut usize,
 ) -> Result<(usize, bool)> {
     let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let mut txn = client.transaction().pg()?;
     txn.batch_execute(&format!(
-        "{TXN_FORMATS}{NO_PARALLEL_PLAN}{}",
+        "{TXN_FORMATS}{}{NO_PARALLEL_PLAN}{}",
+        unchecked_text(),
         set_local_limits(tuning.limits())
     ))
     .pg()?;
@@ -910,6 +989,7 @@ fn pg_run_export(
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
+        *asked += requested;
         let mut portion_rows = 0;
         let mut rows = txn.query_portal_raw(&portal, portion(requested)).pg()?;
         while let Some(row) = rows.next().pg()? {
@@ -959,7 +1039,7 @@ fn pg_run_export(
 impl Catalog for PostgresSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         self.within_limits(|client| type_mappings_on(client, query, column_overrides))
@@ -967,7 +1047,7 @@ impl Catalog for PostgresSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -986,25 +1066,32 @@ impl Catalog for PostgresSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         let Some(relation) = whole_relation(query) else {
             return self.within_limits(|client| column_nullable_on(client, query, column));
         };
         let attribute = self.text_row(&attribute_named_sql(&relation, column))?;
-        nullable_as_cataloged(&mut self.client, attribute, 0)
+        nullable_as_cataloged(&mut self.client, attribute, true, 0)
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         self.within_limits(|client| explain_read(client, query))
@@ -1034,6 +1121,14 @@ impl Catalog for PostgresSource {
             .into_iter()
             .filter(|f| added.contains(&f.column))
             .collect())
+    }
+
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        self.filled_without_a_change(table, added, false)
     }
 
     fn column_marks(
@@ -1153,9 +1248,20 @@ impl crate::source::Source for PostgresSource {
         };
         self.read_untold = true;
 
-        let (total_rows, had_schema) =
-            pg_run_export(&mut self.client, &built.sql, request, sink, digits)
-                .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
+        let mut asked = 0;
+        let (total_rows, had_schema) = pg_run_export(
+            &mut self.client,
+            &built.sql,
+            request,
+            sink,
+            digits,
+            &mut asked,
+        )
+        .map_err(|e| {
+            let (sql, limits) = (one_statement(&built.sql), request.tuning.limits());
+            broken_text::named(&mut self.client, sql, limits, asked, e)
+        })
+        .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
 
         if empty_result_needs_schema(had_schema) {
             sink.on_schema(Arc::new(Schema::empty()))?;
@@ -1182,13 +1288,13 @@ impl crate::source::Source for PostgresSource {
         cdc::slot::slot_exists_on(&mut self.client, slot)
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.scalar_within(sql, 0)
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
+        self.scalar_within(sql, self.limits.question_timeout_s)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.scalar_within(sql, statement_timeout_s)
@@ -1528,6 +1634,7 @@ mod tests {
         source.limits = crate::tuning::StatementLimits {
             statement_timeout_s: 7,
             lock_timeout_s: 2,
+            ..Default::default()
         };
         let context = source.server_context().unwrap();
         assert!(
@@ -1603,12 +1710,13 @@ mod tests {
                 &mut client,
                 "SELECT id FROM t",
                 &crate::source::ExportRequest::unwrapped(
-                    "SELECT id FROM t",
+                    &crate::sql::Statement::in_test("SELECT id FROM t"),
                     &crate::tuning::SourceTuning::from_config(Some(&cfg)),
                     &crate::types::ColumnOverrides::new(),
                 ),
                 &mut Seen::default(),
                 postgres::Digits::Asked(None),
+                &mut 0,
             )
             .map_err(|e| postgres::timed_out(e, seconds))
             .unwrap_err();
@@ -1640,6 +1748,7 @@ mod tests {
         source.limits = crate::tuning::StatementLimits {
             statement_timeout_s: 5,
             lock_timeout_s: 2,
+            ..Default::default()
         };
         source.server_context();
         drop(source);
@@ -1754,12 +1863,13 @@ mod tests {
             &mut client,
             "SELECT id FROM t",
             &crate::source::ExportRequest::unwrapped(
-                "SELECT id FROM t",
+                &crate::sql::Statement::in_test("SELECT id FROM t"),
                 &crate::tuning::SourceTuning::from_config(Some(tuning)),
                 &crate::types::ColumnOverrides::new(),
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         )
         .unwrap();
         drop(client);
@@ -1839,12 +1949,13 @@ mod tests {
             &mut client,
             "SELECT t FROM t",
             &crate::source::ExportRequest::unwrapped(
-                "SELECT t FROM t",
+                &crate::sql::Statement::in_test("SELECT t FROM t"),
                 &crate::tuning::SourceTuning::from_config(Some(&cfg)),
                 &crate::types::ColumnOverrides::new(),
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         );
         assert_eq!(read.unwrap(), (2_000, true));
         drop(client);
@@ -1875,8 +1986,10 @@ mod tests {
     /// A NOT NULL column cannot be null and a nullable one can.
     #[test]
     fn a_base_column_may_be_null_exactly_when_it_is_not_declared_not_null() {
-        assert!(!postgres::column_may_be_null(true));
-        assert!(postgres::column_may_be_null(false));
+        for (not_null, nullable) in [("true", false), ("false", true)] {
+            let declared = postgres::declared_of(not_null);
+            assert_eq!((declared.nullable, declared.in_a_table), (nullable, true));
+        }
     }
 
     /// The column of a whole relation is asked for by name, with a quote in either name doubled.
@@ -1902,15 +2015,24 @@ mod tests {
     /// A view definition is followed only while tracing is on and fewer than VIEW_DEPTH views were crossed.
     #[test]
     fn a_view_is_followed_only_while_traced_and_under_the_depth_bound() {
-        let def = || Some("SELECT 1".to_string());
-        assert_eq!(
-            postgres::view_to_follow(def(), true, 0).as_deref(),
-            Some("SELECT 1")
-        );
-        assert!(postgres::view_to_follow(def(), true, postgres::VIEW_DEPTH - 1).is_some());
-        assert!(postgres::view_to_follow(def(), true, postgres::VIEW_DEPTH).is_none());
-        assert!(postgres::view_to_follow(def(), false, 0).is_none());
-        assert!(postgres::view_to_follow(None, true, 0).is_none());
+        let follow = |sql: &str, traced, same_rows, depth| {
+            let view = postgres::view_to_follow(Some(sql.to_string()), traced, same_rows, depth);
+            view.map(|view| (view.sql, view.same_rows, view.depth))
+        };
+        let (plain, joined) = ("SELECT a FROM t", "SELECT a FROM t, u");
+        let last = postgres::VIEW_DEPTH - 1;
+        for (sql, same_rows, depth, still) in [
+            (plain, true, 0, true),
+            (plain, false, 0, false),
+            (joined, true, 2, false),
+            (plain, true, last, true),
+        ] {
+            let want = Some((sql.to_string(), still, depth + 1));
+            assert_eq!(follow(&format!("{sql};\n"), true, same_rows, depth), want);
+        }
+        assert_eq!(follow(plain, true, true, postgres::VIEW_DEPTH), None);
+        assert_eq!(follow(plain, false, true, 0), None);
+        assert_eq!(postgres::view_to_follow(None, true, true, 0), None);
     }
 
     /// Only a one-column primary key of an integer type is auto-resolved.

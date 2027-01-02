@@ -341,6 +341,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
                 key: None,
                 row_hash: crate::config::RowHash::All(false),
             }],
+            overrides: crate::types::ColumnOverrides::new(),
             format,
             max_events: a.max_events,
             rollover,
@@ -352,6 +353,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             refused_open: None,
             policy: crate::types::policy::TypePolicy::warn_only(),
             meta: crate::pipeline::cdc::CaptureMeta::Open(crate::engines::of(source_type)),
+            hold: crate::pipeline::cdc::Hold::FREE,
         },
         &__cdc_read_bytes,
     )

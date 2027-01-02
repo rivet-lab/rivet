@@ -1853,12 +1853,24 @@ pub(crate) fn declared_pairs(dir: &Path, key: &str, value: &str, latest: bool) -
 
 /// `(key, value)` integer pairs, sorted, of the Iceberg table at `dir`, read by the rig oracle's DuckDB.
 pub(crate) fn table_pairs(dir: &Path, key: &str, value: &str) -> Vec<(i64, i64)> {
-    let spec = serde_json::json!({
-        "export": "*",
-        "dir": dir.display().to_string(),
-        "key": key,
-        "value": value,
+    let dir = dir.display().to_string();
+    pairs_of_table(serde_json::json!({ "dir": dir, "key": key, "value": value }))
+}
+
+/// [`table_pairs`] of the table at `url` in the stand's MinIO.
+pub(crate) fn minio_table_pairs(url: &str, key: &str, value: &str) -> Vec<(i64, i64)> {
+    let (_, endpoint) = env::MINIO_ENDPOINT.split_once("://").expect("a URL");
+    let s3 = serde_json::json!({
+        "endpoint": endpoint,
+        "key_id": env::MINIO_ACCESS_KEY,
+        "secret": env::MINIO_SECRET_KEY,
     });
+    pairs_of_table(serde_json::json!({ "dir": url, "key": key, "value": value, "s3": s3 }))
+}
+
+/// The pairs the rig oracle's `table_pairs` reads by `spec`.
+fn pairs_of_table(mut spec: serde_json::Value) -> Vec<(i64, i64)> {
+    spec["export"] = "*".into();
     let verdict = run_rig_oracle(&spec, "table_pairs");
     serde_json::from_value(verdict["pairs"].clone())
         .unwrap_or_else(|e| panic!("the rig oracle's table_pairs: {e}; got {verdict}"))

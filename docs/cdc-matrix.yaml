@@ -90,6 +90,24 @@ scenarios:
     oracle: { test: oracle_cdc_crash_before_the_ack_is_reread_on_resume }
     mongo: { test: mongo_cdc_crash_before_the_ack_is_reread_on_resume }
 
+  - id: cdc_lease_lost
+    what: "a run stalled past its export lease with a part written and not declared, while another run delivered its changes, stops with the lost lease: no manifest, no file of its own, no move of the position, and the next run adds nothing."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_that_lost_its_lease_stops }
+    mysql: { test: mysql_cdc_that_lost_its_lease_stops }
+    mssql: { test: mssql_cdc_that_lost_its_lease_stops }
+    oracle: { test: oracle_cdc_that_lost_its_lease_stops }
+    mongo: { test: mongo_cdc_that_lost_its_lease_stops }
+
+  - id: cdc_lease_nobody_took
+    what: "a run stalled past its export lease with a part written and not declared, while no other run took the lease, takes it again and delivers every change once."
+    needs: [mode_cdc]
+    postgres: { test: postgres_cdc_whose_lease_nobody_took_goes_on }
+    mysql: { test: mysql_cdc_whose_lease_nobody_took_goes_on }
+    mssql: { test: mssql_cdc_whose_lease_nobody_took_goes_on }
+    oracle: { test: oracle_cdc_whose_lease_nobody_took_goes_on }
+    mongo: { test: mongo_cdc_whose_lease_nobody_took_goes_on }
+
   - id: cdc_schema_drift
     what: "a column added to a captured table after the stream began is delivered with its value: PostgreSQL, MySQL and Oracle on the next run, SQL Server through a new capture instance; MongoDB has no column, and a field added while the run is open is in the `document` column."
     needs: [mode_cdc]
@@ -540,7 +558,7 @@ scenarios:
     cell: { test: on_a_server_that_keeps_case_a_database_spelled_in_another_case_is_another_database_and_leaves_the_stream_running_mysql }
 
   - id: cdc_mysql_a_partition_removed_from_a_captured_table_stops_the_stream
-    what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table are refused with RIVET_SOURCE_CDC_TRUNCATED."
+    what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table, and a tablespace imported into one, are refused with RIVET_SOURCE_CDC_TRUNCATED."
     varies: none
     cell: { test: a_partition_removed_from_a_captured_table_stops_the_stream_mysql }
 

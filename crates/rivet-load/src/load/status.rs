@@ -166,15 +166,15 @@ fn load_row(plan: &LoadPlan, state: &StateStore) -> Result<Vec<String>> {
     let loader = plan
         .targets
         .build_loader(plan, "status", &JobJournal::default());
-    let target = target_of(loader.as_ref(), &plan.table);
+    let target = target_of(loader.as_ref(), state, &plan.table)?;
     let success = state.loads().last_filled_load(&target)?;
     let last = state.loads().recent_loads_of(&target, 1)?;
     let (success, last) = (success.as_ref(), last.first());
 
     let store = crate::load::open_store(&plan.destination)?;
-    let staged = staged_runs(&store, plan, Some(state)).context("reading the exported files")?;
+    let staged = staged_runs(&store, plan, state).context("reading the exported files")?;
     let running = staged.writers();
-    let loaded = already_loaded(Some(state), plan, &target)?;
+    let loaded = already_loaded(state, plan, &target)?;
     let mut waiting = select_runs(staged.keyed, &loaded, plan.mode)?;
     waiting.retain(|(_, run)| !loaded.contains(&run.run_id));
     let rows: i64 = waiting.iter().map(|(_, run)| run.row_count).sum();
@@ -236,9 +236,10 @@ fn warehouse(path: &str, targets: &Arc<dyn Targets>) -> Result<Told> {
         let loader = plan
             .targets
             .build_loader(plan, "status", &JobJournal::default());
-        let own = state
-            .loads()
-            .has_landed_load(&target_of(loader.as_ref(), &plan.table))?;
+        let own =
+            state
+                .loads()
+                .has_landed_load(&target_of(loader.as_ref(), state, &plan.table)?)?;
         let log = format!("{}__changes", plan.table);
         for table in [&plan.table, &log] {
             let kind = loader.object_kind(table)?;
@@ -409,9 +410,9 @@ fn at(time: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{fixed_place, is_data, store_row, to_the_second, uncounted};
     use crate::config::DestinationConfig;
     use crate::destination::ObjectMeta;
+    use crate::load::status::{fixed_place, is_data, store_row, to_the_second, uncounted};
     use std::time::{Duration, SystemTime};
 
     /// The part of a destination that no run fills in ends at a whole directory.

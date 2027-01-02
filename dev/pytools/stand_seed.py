@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from dev.pytools import registry
+from dev.pytools.engines import Engine
 
 ROOT = registry.ROOT
 READ_BACKS = ("rows",)
@@ -529,7 +530,7 @@ def _run_seed(engine: str, sizes: str, sources: tuple[tuple[str, str], ...]) -> 
         if name.endswith(".js"):
             js_rows(text, name, seeded)
         else:
-            sql_rows(text, name, engine == "mysql", seeded)
+            sql_rows(text, name, Engine.of(engine).backslash, seeded)
     return seeded
 
 
@@ -574,7 +575,7 @@ def qualifiers(files: list[str], engine: str, url: str) -> set[str]:
     for path in seed_paths(files):
         if path.suffix != ".sql":
             continue
-        for masked, original in statements(path.read_text(encoding="utf-8"), engine == "mysql"):
+        for masked, original in statements(path.read_text(encoding="utf-8"), Engine.of(engine).backslash):
             if m := _USE.match(masked):
                 out.add(table_name(original[m.end() : _NAME.match(masked, m.end()).end(1)])[0])
             for m in _CREATE_TABLE.finditer(masked):
@@ -639,7 +640,7 @@ def defined_objects(files: list[str], engine: str) -> set[str]:
     out = (seeded.created - seeded.dropped) | set(seeded.tables)
     for path in seed_paths(files):
         if path.suffix != ".js":
-            for masked, original in statements(path.read_text(encoding="utf-8"), engine == "mysql"):
+            for masked, original in statements(path.read_text(encoding="utf-8"), Engine.of(engine).backslash):
                 if m := _CREATE_VIEW.search(masked):
                     out.add(name_at(masked, original, m.end(), seeded.default)[0])
     return out
@@ -654,7 +655,7 @@ def object_key(kind: str, name: str, engine: str, url: str) -> str:
         return f"{kind} {name.lower()}"
     key = name.lower()
     database = urlsplit(url).path.lstrip("/").lower()
-    if engine == "mysql":
+    if Engine.of(engine).lists_with_database:
         key = key.removeprefix(f"{database}.")
     default = default_schema(engine)
     return key.removeprefix(f"{default}.") if default else key
@@ -890,7 +891,7 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
         for file, part in partly_held(plan, engine, lambda n, e=engine, u=url: rows(e, u, n)).items():
             print(f"{service}: {file} partly held: {part}")
             problems.append(part.problem(service, file))
-        hooks = registry.init_hooks(service, entries[service]) if todo and engine in engines.MAINTENANCE_DATABASE else []
+        hooks = registry.init_hooks(service, entries[service]) if todo and engines.maintenance_database(engine) else []
         refused = [h for h in hooks if not hook(engine, url, h)]
         for h in refused:
             print(f"{service}: init file {h.name} REFUSED")
@@ -1000,9 +1001,14 @@ def loader_exit_grade(returncode: int) -> bool:
     return returncode == 0
 
 
+def run_by(entries: dict[str, dict], engine: str) -> dict[str, dict]:
+    """The stand entries that run `engine`."""
+    return {s: e for s, e in entries.items() if e["subject"]["engine"] == engine}
+
+
 def _fixture_entries(files: list[str]) -> dict[str, dict]:
     """One stand view entry seeded by `files`, at a URL no client dials."""
-    return {"pg": {"subject": {"engine": "postgres"}, "url": "fixture://pg", "host_port": None, "port_env": None, "host_port_var": None, "seed": {"files": files, "read_back": "rows", "loaded_by": INIT, "script": None}}}
+    return {"fixture": {"subject": {"engine": "postgres"}, "url": "fixture://db", "host_port": None, "port_env": None, "host_port_var": None, "seed": {"files": files, "read_back": "rows", "loaded_by": INIT, "script": None}}}
 
 
 def _refuses(text: str, backslash: bool = False) -> bool:
@@ -1055,7 +1061,7 @@ def self_test_js() -> None:
             raise AssertionError(f"the derivation accepts a mongosh seed it cannot derive: {refused!r}")
         except SeedFault:
             pass
-    files = ["seeds/mongo.js", "seeds/wide_rows/mongo.js"]
+    files = ["seeds/mongo.js", "seeds/wide_rows/mongo.js", "seeds/perf/mongo.js"]
     real = {k: n for k, (_, n) in expected_rows(files, "mongo").items()}
     assert {"users", "orders", "content_items", "events", "wide_rows"} <= set(real) and all(n > 0 for n in real.values()), f"the Mongo seed derives {real}"
     mongo = registry.stand_entries()
@@ -1140,14 +1146,13 @@ def self_test_loaders() -> None:
     counted: list[str] = []
     real_sqlcmd, cdc._sqlcmd = cdc._sqlcmd, lambda url, q=None, sql=None: counted.append(q) or Proc(("sqlcmd",), 0, "1", "")
     try:
-        for service, entry in sorted(entries.items()):
-            if entry["subject"]["engine"] == "mssql":
-                counted.clear()
-                names = [n for n, _ in expected_rows(entry["seed"]["files"], "mssql").values()]
-                for name in names:
-                    engines.rows("mssql", registry.url_of(entry), name)
-                parts = [len(re.search(r"FROM (\S+)", q).group(1).split(".")) for q in counted]
-                assert len(parts) == len(names) and max(parts) <= 2, f"RED: the count of a schema-qualified table of {service} is asked as a three-part name: {[q for q in counted if q.count('.') > 1][:2]}"
+        for service, entry in sorted(run_by(entries, "mssql").items()):
+            counted.clear()
+            names = [n for n, _ in expected_rows(entry["seed"]["files"], "mssql").values()]
+            for name in names:
+                engines.rows("mssql", registry.url_of(entry), name)
+            parts = [len(re.search(r"FROM (\S+)", q).group(1).split(".")) for q in counted]
+            assert len(parts) == len(names) and max(parts) <= 2, f"RED: the count of a schema-qualified table of {service} is asked as a three-part name: {[q for q in counted if q.count('.') > 1][:2]}"
         cdc._sqlcmd = lambda url, q=None, sql=None: Proc(("sqlcmd",), 1, "", "Login timeout expired")
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
@@ -1165,7 +1170,7 @@ def self_test_hooks(entries: dict[str, dict]) -> None:
     from dev.release_oracle import engines
     from dev.release_oracle.core import Proc
 
-    inits = {s: e for s, e in entries.items() if e["seed"]["loaded_by"] == INIT and e["subject"]["engine"] in engines.MAINTENANCE_DATABASE}
+    inits = {s: e for s, e in entries.items() if e["seed"]["loaded_by"] == INIT and engines.maintenance_database(e["subject"]["engine"])}
     assert inits, "the stand registry holds no entry whose engine has a maintenance database"
     for service, entry in sorted(inits.items()):
         hooks = registry.init_hooks(service, entry)
@@ -1174,7 +1179,7 @@ def self_test_hooks(entries: dict[str, dict]) -> None:
         assert not {h.resolve() for h in hooks} & seeds, f"RED: a seed file of {service} is run as an init file: {hooks}"
     hooked: set[str] = set()
     ran_in: list[str] = []
-    MAINTENANCE = engines.MAINTENANCE_DATABASE["mssql"]
+    MAINTENANCE = engines.maintenance_database("mssql")
 
     def server(engine: str, url: str, statement: str) -> Proc:
         """A server that holds no database but `master` until an init file has run on it, and refuses a login to any other."""
@@ -1274,11 +1279,11 @@ def self_test_outside() -> None:
     seeded = {s: e for s, e in registry.stand_entries().items() if e.get("seed")}
     entries = {**{e["subject"]["engine"]: (s, e) for s, e in reversed(seeded.items())}, "again": ("mysql-stmt-80", seeded["mysql-stmt-80"])}
     entries = dict(entries.values())
-    mysql = {s: e for s, e in entries.items() if s != "mysql-stmt-80" and e["subject"]["engine"] == "mysql"}
+    mysql = {s: e for s, e in run_by(entries, "mysql").items() if s != "mysql-stmt-80"}
 
     def spelled(engine: str, key: str) -> str:
         """`key` as the engine's own listing prints it: qualified on an engine that has a default schema or database, in capitals on one that has neither."""
-        qualifier = default_schema(engine) or ("rivet" if engine == "mysql" else "")
+        qualifier = default_schema(engine) or ("rivet" if Engine.of(engine).lists_with_database else "")
         return f"{qualifier}.{key}" if qualifier and "." not in key else key if qualifier else key.upper()
 
     minted = registry.mint("rivet_probe")
@@ -1332,21 +1337,22 @@ def self_test_grade() -> None:
         nonascii = {s for s in seeded if [t for p in seed_paths(entries[s]["seed"]["files"]) if p.suffix == ".sql" for t in re.findall(r"'([^']*)'", p.read_text(encoding="utf-8")) if not t.isascii()]}
         assert texted and nonascii <= texted, f"RED: a seeded entry whose SQL seed writes non-ASCII text has no text cell to read back: {sorted(nonascii - texted)}"
         assert all("no readable count" in m for m in read_back("postgres", lambda e, u, t: None, entries)), "RED: an unreadable count is graded as a count"
-        short = grade(lambda e, u, t: wants[(u, t)] - 1 if t == "wide_rows" and "postgres" in e else wants[(u, t)], running_={"postgres"})
+        short = grade(lambda e, u, t: wants[(u, t)] - 1 if t == "wide_rows" and u == registry.url_of(entries["postgres"]) else wants[(u, t)], running_={"postgres"})
         assert short == [f"postgres: wide_rows holds {postgres['wide_rows'] - 1} rows, the seed writes {postgres['wide_rows']}"], f"RED: a count other than the seed's passes the grade: {short}"
         assert grade(lambda e, u, t: 0, running_=set()) == [], "an entry that is not running is graded"
+        only = {name: entries[name] for name in ["postgres"]}
         bad = {**entries["postgres"], "seed": {**entries["postgres"]["seed"], "files": ["seeds/never.sql"]}}
-        faults = grade(lambda e, u, t: 0, {"bad": bad, "postgres": entries["postgres"]})
+        faults = grade(lambda e, u, t: 0, {"bad": bad, **only})
         assert services(faults) == {"bad", "postgres"} and any("does not exist" in m for m in faults), f"RED: a fault stops the grade of the entries after it: {faults}"
         sent: list[str] = []
         plan = roles(entries["postgres"]["seed"]["files"], "postgres")
         file = next(r.file for r in plan if len([1 for _, w in expected_rows([r.file], "postgres").values() if w]) > 1)
         names = [n for n, w in expected_rows([file], "postgres").values() if w]
-        problems, loaded = load_absent(lambda e, u, p: sent.append(label(p)) or True, lambda e, u, t: 1 if t == names[0] else 0, {"postgres": entries["postgres"]})
+        problems, loaded = load_absent(lambda e, u, p: sent.append(label(p)) or True, lambda e, u, t: 1 if t == names[0] else 0, only)
         remedy = [m for m in problems if "partly held" in m and file in m]
         assert remedy and f"--load-absent postgres" in remedy[0] and names[0] in remedy[0] and file not in sent, f"RED: a partly held file is neither reloaded nor refused with its remedy: {problems} {sent}"
         assert partly_held(plan, "postgres", lambda n: 0) == {} and partly_held(plan, "postgres", lambda n: 1) == {}, "GREEN: a file held whole or not at all is not partly held"
-        problems, _ = load_absent(lambda e, u, p: True, lambda e, u, t: 1 if t == names[0] else None, {"postgres": entries["postgres"]})
+        problems, _ = load_absent(lambda e, u, p: True, lambda e, u, t: 1 if t == names[0] else None, only)
         unread = [m for m in problems if file in m]
         assert unread and not [m for m in unread if "drop" in m] and "could not be read" in unread[0], f"RED: an unreadable count is read as a table holding none and gets the drop remedy: {unread}"
     running = {"postgres"}
@@ -1367,7 +1373,7 @@ def self_test_grade() -> None:
     try:
         hooked: list[str] = []
         globals()["run_hook"] = lambda e, u, p: hooked.append(u) or True
-        hooked_entries = {s: e for s, e in entries.items() if isinstance(e.get("seed"), dict) and e["seed"]["loaded_by"] == INIT and e["subject"]["engine"] in engines.MAINTENANCE_DATABASE}
+        hooked_entries = {s: e for s, e in entries.items() if isinstance(e.get("seed"), dict) and e["seed"]["loaded_by"] == INIT and engines.maintenance_database(e["subject"]["engine"])}
         with contextlib.redirect_stdout(io.StringIO()):
             load_absent(lambda e, u, p: True, lambda e, u, t: 0, hooked_entries)
         assert hooked, "RED: a patch of run_hook does not reach load_absent, which would dial a real server"
@@ -1384,7 +1390,7 @@ def self_test_grade() -> None:
         assert rc == 1 and "SEED NOT LOADED: ghost: not running on this stand, nothing was loaded" in lines, f"RED: --load-absent exits {rc} over a named service that is not running: {lines}"
         running.discard("ghost")
         running.add("bad")
-        rc, lines = run(lambda e, u, t: 0, {"bad": bad, "postgres": entries["postgres"]})
+        rc, lines = run(lambda e, u, t: 0, {"bad": bad, **only})
         assert rc == 1 and sum(m.startswith("SEED NOT LOADED: bad: ") for m in lines) == 1 and any(m.startswith("SEED NOT LOADED: postgres: ") for m in lines), f"RED: a fault in one entry is not one line beside the grade of the others: {lines}"
     finally:
         globals().update(saved)
@@ -1442,23 +1448,23 @@ def self_test() -> None:
         return want - 1
 
     assert loader_exit_grade(0), "RED fixture: the loader-exit grade passes a load whose loader exited 0"
-    assert read_back("pg", full, entries) == [], "GREEN: a server holding every seeded row is graded good"
-    missing = read_back("pg", dropped, entries)
+    assert read_back("fixture", full, entries) == [], "GREEN: a server holding every seeded row is graded good"
+    missing = read_back("fixture", dropped, entries)
     assert missing and "rivet_type_matrix" in missing[0] and str(want) in missing[0], f"a server missing one seeded row passes the read-back: {missing}"
-    assert read_back("pg", lambda e, u, t: None, entries), "a count the client could not read passes the read-back"
+    assert read_back("fixture", lambda e, u, t: None, entries), "a count the client could not read passes the read-back"
     try:
         seed_of("absent", entries)
         raise AssertionError("an unknown service passes")
     except SeedFault:
         pass
     try:
-        seed_of("pg", {"pg": {**entries["pg"], "seed": None}})
+        seed_of("fixture", {"fixture": {**entries["fixture"], "seed": None}})
         raise AssertionError("an entry that names no seed passes")
     except SeedFault:
         pass
     assert any("does not exist" in p for p in check(_fixture_entries(["seeds/never.sql"]))), "a seed file that does not exist passes the check"
-    assert any("read-back" in p for p in check({"pg": {**entries["pg"], "seed": {"files": files, "read_back": "hash"}}})), "an unknown read-back passes the check"
-    two = {"a": entries["pg"], "b": {**entries["pg"], "url": "fixture://b"}, "c": {**entries["pg"], "seed": None}}
+    assert any("read-back" in p for p in check({"fixture": {**entries["fixture"], "seed": {"files": files, "read_back": "hash"}}})), "an unknown read-back passes the check"
+    two = {"a": entries["fixture"], "b": {**entries["fixture"], "url": "fixture://b"}, "c": {**entries["fixture"], "seed": None}}
     calls = []
 
     def seen(engine: str, url: str, table: str) -> int:
@@ -1482,9 +1488,9 @@ def self_test() -> None:
         sent.append(str(path.relative_to(ROOT)))
         return True
 
-    assert load_absent(record, gone, both) == ([], [f"pg: {wide}"]) and sent == [wide], f"a file whose tables the server holds is reloaded, or the absent one is not: {sent}"
+    assert load_absent(record, gone, both) == ([], [f"fixture: {wide}"]) and sent == [wide], f"a file whose tables the server holds is reloaded, or the absent one is not: {sent}"
     sent.clear()
-    assert load_absent(record, lambda e, u, t: 0, both)[1] == [f"pg: {f}" for f in both["pg"]["seed"]["files"]], f"a table the server counts as 0 rows is not loaded: {sent}"
+    assert load_absent(record, lambda e, u, t: 0, both)[1] == [f"fixture: {f}" for f in both["fixture"]["seed"]["files"]], f"a table the server counts as 0 rows is not loaded: {sent}"
     sent.clear()
     assert len(load_absent(record, lambda e, u, t: None, both)[1]) == 2, "a table with no readable count is not loaded"
     with tempfile.TemporaryDirectory() as tmp:
@@ -1494,16 +1500,16 @@ def self_test() -> None:
         empty.write_text("-- no statement\nSELECT 1;\n", encoding="utf-8")
         order: list[str] = []
         split = _fixture_entries([str(schema), str(fill)])
-        assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0, split) == ([], [f"pg: {schema}", f"pg: {fill}"]) and order == ["schema.sql", "fill.sql"], f"RED: a schema file is not loaded before the fill file whose absent table it creates: {order}"
+        assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0, split) == ([], [f"fixture: {schema}", f"fixture: {fill}"]) and order == ["schema.sql", "fill.sql"], f"RED: a schema file is not loaded before the fill file whose absent table it creates: {order}"
         order.clear()
         assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 2, split) == ([], []) and order == [], f"a schema file is loaded while its tables are held: {order}"
         order.clear()
         apart = _fixture_entries([str(schema), str(wide)])
         assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0, apart)[0] == [] and order == ["schema.sql", "postgres.sql"], f"a schema-only file is not loaded when the server holds none of the entry's tables: {order}"
         order.clear()
-        assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0 if t == "wide_rows" else 2, _fixture_entries([str(schema), *both["pg"]["seed"]["files"]]))[0] == [] and order == ["postgres.sql"], f"a schema file is reloaded while the entry holds other tables: {order}"
-        assert read_back("pg", lambda e, u, t: 2, split) == [], "GREEN: a schema file plus its fill file reads back the filled table"
-        split_db = {"pg": {**split["pg"], "url": "fixture://pg:1/Db"}}
+        assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0 if t == "wide_rows" else 2, _fixture_entries([str(schema), *both["fixture"]["seed"]["files"]]))[0] == [] and order == ["postgres.sql"], f"a schema file is reloaded while the entry holds other tables: {order}"
+        assert read_back("fixture", lambda e, u, t: 2, split) == [], "GREEN: a schema file plus its fill file reads back the filled table"
+        split_db = {"fixture": {**split["fixture"], "url": "fixture://db:1/Db"}}
         assert seed_tables(split_db) == {"files": sorted([str(schema), str(fill)]), "tables": ["t", "u"], "qualifiers": ["db", "public"]}, f"the seed tables are not the tables the seed files create and the schemas they load into: {seed_tables(split_db)}"
         assert qualifiers(["seeds/mssql.sql"], "mssql", "fixture://h") == {"rivet", "dbo", "ext"}, "RED: the database a seed file USEs or a qualifier of a table it creates is not a qualifier"
         assert qualifiers([str(wide)], "postgres", "fixture://h:1/Db") == {"db", "public"}, "RED: the database of the entry's URL or the engine's default schema is not a qualifier"
@@ -1516,9 +1522,9 @@ def self_test() -> None:
     assert load_absent(lambda e, u, p: False, gone, both)[0], "a refused load is not a problem"
     assert load_absent(record, gone, both, set()) == ([], []), "a service that is not running is loaded"
     required = {"cell": ("wide_rows",)}
-    primary = {"pg": {**both["pg"], "primary_source": True}}
+    primary = {"fixture": {**both["fixture"], "primary_source": True}}
     assert requirement_problems(primary, required) == [], "GREEN: the files create the table the cell requires"
-    short = {"pg": {**primary["pg"], "seed": {"files": ["seeds/generated/postgres.sql"], "read_back": "rows"}}}
+    short = {"fixture": {**primary["fixture"], "seed": {"files": ["seeds/generated/postgres.sql"], "read_back": "rows"}}}
     assert any("wide_rows" in m and "cell" in m for m in requirement_problems(short, required)), "RED: a required table no seed file creates passes"
     assert requirement_problems(registry.stand_entries()) == [], f"a stand entry's files miss a table a cell requires: {requirement_problems(registry.stand_entries())}"
     assert required_tables().get("memory_within_budget") == ("wide_rows",), "the memory cell's requirement is not read"

@@ -1541,9 +1541,11 @@ fn write_lock_not_taken(db: Option<&str>, e: rusqlite::Error) -> anyhow::Error {
             crate::error::codes::STATE_FILE_CORRUPT,
             format!(
                 "state: {msg} — the state DB file is CORRUPT (or not a SQLite file at \
-             all), not locked. Move it aside and re-run (rivet rebuilds state; \
-             incremental cursors and skip-ledgers start fresh), or restore it from \
-             a backup."
+             all), not locked. Restore it from a backup, or move it aside and re-run: rivet \
+             rebuilds the state, and an export that reads past a stored cursor then stops and \
+             says how to keep its progress or start it over. One with `{{date}}` in its destination \
+             does not find the files of an earlier day: it reads the whole table again and delivers \
+             it beside them."
             ),
         );
     }
@@ -2590,7 +2592,7 @@ mod tests {
     /// A reader is told of an empty state, an older and a newer one, and reads this release's; the file is not written.
     #[test]
     fn a_state_is_graded_for_a_reader_without_writing_it() {
-        use super::{needs_a_migration, version_at};
+        use crate::state::migrations::{needs_a_migration, version_at};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         std::fs::write(&path, b"").unwrap();

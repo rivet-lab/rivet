@@ -186,7 +186,9 @@ records it in the manifest; GCS and Azure compute their own for a part uploaded
 as a single PUT and return it in object listings. `--validate` compares the two
 with **no download**. Parts large enough to stream as multipart / block-list get
 no checksum, and neither does S3 (its ETag is not an MD5 under SSE-KMS / SSE-C, so
-rivet does not trust it) or local FS. Under `verify: content` on GCS / Azure, set
+rivet does not trust it) or local FS. `rivet load` compares the size and, where
+listed, the MD5 of each part the same way before it writes, and refuses a part that
+was changed after its run (`RIVET_LOAD_RUN_NOT_LOADABLE`). Under `verify: content` on GCS / Azure, set
 `destination.oneshot_budget_mb` (default 64 MB) comfortably above your part size:
 the budget is shared by concurrent uploads, so a part one-shots only if it fits
 what is free at that moment.
@@ -314,7 +316,10 @@ surface). Key shapes: a bare column name applies to every captured table that
 has the column — on a multi-table CDC export that means ALL of them; a
 qualified `"table.column"` key targets one table and **wins** over the bare
 key there. A qualified key naming a table the export does not capture — or
-used on a query-shaped export — is a config error at load.
+used on a query-shaped export — is a config error at load. A key that names no
+column of any table it applies to stops `check`, `doctor`, `plan` and `run` with
+`RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN` before anything is written; remove the key
+when the column is dropped from the source.
 
 Example:
 
@@ -474,7 +479,7 @@ is in the generated [config-reference.md](config-reference.md) (section
 
 A relative local `path` (`./output/orders`) names the directory beside the config file, whatever directory rivet is started from: `rivet run -c /etc/rivet/rivet.yaml` from a cron entry and from a shell in `/home/op` both deliver to `/etc/rivet/output/orders`, where the state (`.rivet_state.db`) and a `cdc.checkpoint` already live. Every command resolves it the same way, once, when the config is loaded: `run`, `plan`/`apply`, `validate`, `reconcile`, `repair`, `state`, `doctor` and `load`.
 
-Before 0.32 the path was relative to the working directory, so only a run started outside the config's directory lands elsewhere now; a cursor stored by such a run continues under the anchored path. While the working-directory place still holds the export's files (its `manifest.json`) and the directory beside the config holds none, every command is refused with `RIVET_DEST_RELATIVE_PATH_MOVED` (exit 5) naming both directories: move the files beside the config, or make the path absolute. A path that should not move with the config is written absolute.
+Before 0.32 the path was relative to the working directory, so only a run started outside the config's directory lands elsewhere now; a cursor stored by such a run continues under the anchored path. While the working-directory place still holds the export's files (its `manifest.json`) and the directory beside the config holds none, every command is refused with `RIVET_DEST_RELATIVE_PATH_MOVED` (exit 5) naming both directories: move the files beside the config (or remove them if nothing needs them any more), or make the path absolute. This covers the directories of a `{date}` or `{export}` path, of the partitions of a `partition_by` export and of a change stream, not only a `manifest.json` in the directory itself. A path that should not move with the config is written absolute.
 
 ### Path and prefix placeholders
 
@@ -507,7 +512,7 @@ rivet does not refuse two exports that deliver to one directory, in one config o
 
 Moving an export that keeps a cursor to a directory of its own needs a full pass, see below.
 
-For an export that continues from a stored cursor (`incremental`, `keyset_incremental`, MongoDB `resume`), the destination and the `format` are compared between runs. The destination is compared as written, with the placeholder in place: `exports/{date}/{export}/` is the same destination on every day. Another bucket, `path` or `prefix`, another store or another `format` is refused (`RIVET_STATE_CURSOR_DESTINATION_MISMATCH`, exit 5), because the new location would hold only the rows past the cursor: restore the setting to continue, or run `rivet state reset -c <config> --export <name>` for a full pass delivered where the config points now. A value that comes from `${VAR}` is compared after substitution, so a destination that should change from run to run is spelled with `{date}`.
+For an export that continues from a stored cursor (`incremental`, `keyset_incremental`, MongoDB `resume`), the destination and the `format` are compared between runs. The destination is compared as written, with the placeholder in place: `exports/{date}/{export}/` is the same destination on every day. A fixed folder in the place of `{date}` is another destination, unless the folder is a day (`YYYY-MM-DD`) that the config now spells as `{date}`; `{export}` and the export's own name are one place. Another bucket, `path` or `prefix`, another store or another `format` is refused (`RIVET_STATE_CURSOR_DESTINATION_MISMATCH`, exit 5), because the new location would hold only the rows past the cursor: restore the setting to continue, or run `rivet state reset -c <config> --export <name>` for a full pass delivered where the config points now. A value that comes from `${VAR}` is compared after substitution, so a destination that should change from run to run is spelled with `{date}`.
 
 A run of such an export that reads no row checks that its source still holds one at or past the stored cursor. When it does not, the export is refused (`RIVET_STATE_CURSOR_PAST_SOURCE`, exit 5): the table was emptied, refilled with lower cursor values, or its newest rows were deleted, and rows below the cursor would never be delivered. `rivet check` and `rivet plan` refuse it too. If only the newest rows were deleted, `rivet state accept -c <config> --export <name>` moves the cursor back to the newest row left. If the table was refilled, `rivet state reset -c <config> --export <name>` starts over with a full pass, and a `rivet load` of it replaces the warehouse rows that have the same key; to keep those, give the export another name, a destination and a warehouse table of its own first. A filter that hides the newest row does not stop a `query:` that reads one table, because the table itself is asked. Not noticed: a refill that already reached past the cursor before the next run; and an emptied source of a `query:` that reads more than one table, or whose cursor column is not a column of that table.
 
@@ -561,6 +566,8 @@ Any string value can reference environment variables:
 source:
   url: "postgresql://${DB_USER}:${DB_PASS}@${DB_HOST}:5432/mydb"
 ```
+
+A placeholder is replaced by one value, and the value never changes the config around it: a password with `: `, ` #`, a quote or a line break is that password, and a value such as `text, id: text` or `[a, b]` is one string, not a second key or a list. A placeholder that stands alone without quotes keeps the type YAML gives its value (`parallel: ${WORKERS}` is a number, `null` is no value); in quotes it is text. A value its place cannot hold is refused with `RIVET_CONFIG_VALUE_OUT_OF_RANGE`; write that key's value in double quotes. A placeholder inside a YAML comment is not processed, so its variable need not be set.
 
 The config text is substituted once: a value that itself holds `${...}`, such as a password, is used as it is. The URL that `url_env`, `url_file` or `url_secret` names is substituted once too, so write a literal `${` inside its password as `%24%7B`. The values of `password_env` and `password_secret` are never substituted.
 

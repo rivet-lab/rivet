@@ -22,6 +22,7 @@ from dev.pytools import registry
 NULL = "<NULL>"
 BUCKET = "operator-walk"
 MARKER = "operator_walk_marker"
+CLIENT_TIMEOUT = 300
 REFUSED_BY_CLIENT = re.compile(r"^(ORA-|SP2-|Msg \d+|ERROR )", re.MULTILINE)
 
 Row = tuple[int, str, decimal.Decimal, str, str]
@@ -51,7 +52,7 @@ def rows_of(fields: Iterable[Sequence]) -> Rows:
 
 def client(args: Sequence[str], text: str) -> str:
     """The stdout of a database client that reads its statements from stdin; a refusal raises."""
-    p = subprocess.run(list(args), input=text, capture_output=True, text=True, check=False, timeout=300)
+    p = subprocess.run(list(args), input=text, capture_output=True, text=True, check=False, timeout=CLIENT_TIMEOUT)
     if p.returncode or REFUSED_BY_CLIENT.search(p.stdout):
         raise RuntimeError(f"{args[4] if len(args) > 4 else args[0]} refused {text[:200]!r}: {p.stdout[-800:]} {p.stderr[-800:]}")
     return p.stdout
@@ -91,6 +92,12 @@ class Engine:
     truncates = True
     #: The flags `rivet cdc` needs beside the table.
     cdc_flags = ""
+    #: The keyword the DSN of `dev/correctness/verify_export.py` names the database by, None where it does not read the engine.
+    verifier_database: str | None = None
+    #: What two streams over the same changes have in common of a delivered row, as DuckDB selects it.
+    streamed = "*"
+    #: Whether parallel pages of the key are cut at the same keys in every run.
+    even_pages = True
 
     @functools.cached_property
     def statement(self) -> Statements:
@@ -129,9 +136,25 @@ class Engine:
         """The warehouse table a CDC load of `table` fills."""
         return table
 
+    def column(self, name: str) -> str:
+        """`name` as the engine stores an unquoted column."""
+        return name.upper() if self.upper else name
+
+    def keyset(self, table: str, page: int) -> dict:
+        """The export keys of a read of `table` by pages of its key, side by side."""
+        return {"table": table, "mode": "chunked", "chunk_by_key": self.column("id"), "chunk_size": page, "parallel": 4}
+
+    def incremental(self, table: str, page: int) -> dict:
+        """The export keys of a read of what `table` gained since the last run."""
+        return {"query": f"SELECT * FROM {table}", "mode": "incremental", "cursor_column": self.column("updated_at")}
+
     def drop(self, table: str, cdc: bool = False) -> None:
         """Drop `table` when it exists."""
         self.sql(self.statement("drop", t=table), cdc)
+
+    def forget(self, table: str) -> None:
+        """Drop the CDC source `table` and what its streams left on the server."""
+        self.drop(table, cdc=True)
 
     def create(self, table: str, rows: int, cdc: bool = False) -> None:
         """(Re)create `table` with ids 1..`rows` and fresh statistics."""
@@ -162,6 +185,9 @@ class Engine:
     def stream_ready(self, table: str) -> None:
         """Make `table` a CDC source."""
 
+    def drop_slots(self, like: str) -> None:
+        """Drop what an idle stream named like `like` left on the server."""
+
     def settle(self) -> None:
         """Wait until the changes already committed are in the change stream."""
 
@@ -172,6 +198,7 @@ class Postgres(Engine):
     name, batch, stream = "postgres", "postgres", "postgres-cdc"
     touched = "timestamp '2026-02-01'+({k}*100+id)*interval '1 second'"
     cdc_flags = " --slot {t}_slot"
+    verifier_database = "dbname"
 
     def client_args(self) -> list[str]:
         """psql, tuples only, stopping at the first error."""
@@ -180,6 +207,11 @@ class Postgres(Engine):
     def stream_ready(self, table: str) -> None:
         """Drop the idle slots an earlier walk left for `table`."""
         self.drop_slots(f"%{table}%")
+
+    def forget(self, table: str) -> None:
+        """Drop the slots of `table` with it."""
+        self.drop_slots(f"%{table}%")
+        super().forget(table)
 
     def drop_slots(self, like: str) -> None:
         """Drop the idle replication slots whose name matches `like`."""
@@ -193,6 +225,7 @@ class MySql(Engine):
     decimal_as_float = True
     touched = "'2026-02-01'+INTERVAL ({k}*100+id) SECOND"
     cdc_flags = " --server-id 990811"
+    verifier_database = "database"
 
     def client_args(self) -> list[str]:
         """mysql, raw rows without a header."""
@@ -243,6 +276,8 @@ class Oracle(Engine):
     name, batch, stream, upper = "oracle", "oracle", "oracle", True
     decimal_as_float = True
     touched = "TIMESTAMP '2026-02-01 00:00:00'+NUMTODSINTERVAL({k}*100+id,'SECOND')"
+    #: `low_water` is where the run began to read the redo, not where the change is.
+    streamed = "* REPLACE (json_extract_string(__pos, '$.commit_scn') AS __pos)"
 
     def loaded(self, table: str) -> str:
         """The warehouse table a CDC load of `table` fills: Oracle's carries the schema."""
@@ -277,11 +312,21 @@ class Mongo(Engine):
     name, batch, stream = "mongo", "mongo", "mongo-rs"
     password = ""
     truncates = False
+    #: The pages start at keys of a random sample.
+    even_pages = False
 
     def url(self, cdc: bool) -> str:
         """The walk's own database of the server, `directConnection` on the replica set."""
         u = urllib.parse.urlsplit(super().url(cdc))
         return urllib.parse.urlunsplit(u._replace(path="/rivet", query="directConnection=true" if cdc else ""))
+
+    def keyset(self, table: str, page: int) -> dict:
+        """MongoDB pages by `_id` inside its one mode; the page size is a source setting."""
+        return {"table": table, "mode": "full", "parallel": 4, "source": {self.name: {"page_size": page}}}
+
+    def incremental(self, table: str, page: int) -> dict:
+        """MongoDB goes on after the last `_id` it read."""
+        return {"table": table, "mode": "full", "source": {self.name: {"page_size": page, "resume": True}}}
 
     def sql(self, text: str, cdc: bool = False) -> str:
         """Run a mongosh script."""
@@ -289,6 +334,8 @@ class Mongo(Engine):
 
 
 ENGINES: dict[str, Engine] = {e.name: e() for e in Engine.__subclasses__()}
+#: The batch and the CDC service of every engine.
+SOURCES = tuple(dict.fromkeys(s for e in ENGINES.values() for s in (e.batch, e.stream)))
 
 
 def _document(text: str) -> list:
@@ -365,7 +412,7 @@ class ClickHouse:
     def table(self, database: str, table: str) -> str:
         """The name the load gave `table`, whatever its case or schema prefix."""
         names = self.query(f"SELECT name FROM system.tables WHERE database='{database}'").split()
-        return next((n for n in names if n.lower() in (table.lower(), f"dbo_{table.lower()}")), table)
+        return next((n for n in names if f"_{n}".lower().endswith(f"_{table}".lower())), table)
 
     def rows(self, database: str, table: str, mongo: bool = False, live: bool = False) -> Rows:
         """The rows of `table`, only those not flagged deleted when `live`."""

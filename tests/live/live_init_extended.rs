@@ -640,8 +640,8 @@ fn stamps(engine: SqlEngine) -> Vec<Stamp> {
     }
     vec![
         stamp("DATETIME2(6)", true, true, ""),
-        stamp("DATETIME2", false, true, "timestamp"),
-        stamp("DATETIMEOFFSET", false, true, "timestamp_tz"),
+        stamp("DATETIME2", true, true, ""),
+        stamp("DATETIMEOFFSET", true, true, ""),
     ]
 }
 

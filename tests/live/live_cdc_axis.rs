@@ -176,6 +176,7 @@ fn a_cdc_stream(kind: SourceType, drill: CdcDrill) {
         CdcDrill::Checkpoint => the_position_file_decides_the_start(kind),
         CdcDrill::Capped => a_capped_run_defers_the_rest(kind),
         CdcDrill::MemoryRoll => a_memory_budget_cuts_parts(kind),
+        CdcDrill::Held => a_change_made_during_a_run_is_delivered(kind),
         CdcDrill::OwnStream => the_own_fields_name_the_stream(kind),
         CdcDrill::Tables => two_tables_in_one_export(kind),
     }
@@ -242,7 +243,7 @@ fn the_position_file_decides_the_start(kind: SourceType) {
 }
 
 /// Whether `probe` came true within a minute.
-fn within_a_minute(mut probe: impl FnMut() -> bool) -> bool {
+pub(crate) fn within_a_minute(mut probe: impl FnMut() -> bool) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed().as_secs() < 60 {
         if probe() {
@@ -342,6 +343,61 @@ fn a_capped_run_defers_the_rest(kind: SourceType) {
     );
 }
 
+/// A run of `scn` held at `at` while `act` changes the source, which the run must outlive; it then ends well.
+pub(crate) fn a_run_held_at(
+    scn: &mut CdcScenario,
+    at: CdcHook,
+    act: impl FnOnce(&mut CdcScenario),
+) {
+    let marker = scn
+        .rig
+        .out_dir()
+        .with_file_name(format!("{}.held", at.id()));
+    let (point, reached) = (format!("{}:4000", at.id()), marker.display().to_string());
+    let hold = [
+        ("RIVET_TEST_PAUSE_AT", point.as_str()),
+        ("RIVET_TEST_PAUSE_MARKER", reached.as_str()),
+    ];
+    let twin = scn.rig.twin();
+    let mut live = twin.spawn_mid_run(&hold, |_| marker.is_file());
+    act(scn);
+    let ended = live.try_wait().expect("look at the run").is_some();
+    assert!(!ended, "{at:?}: the run ended before the change was made");
+    let run = live.wait_with_output().expect("reap the run");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{at:?}: {said}");
+}
+
+/// At each crash point in turn a bounded run that owes one change is held there while another is committed, and the source is then quiet: that run and the next deliver both, once.
+fn a_change_made_during_a_run_is_delivered(kind: SourceType) {
+    let mut scn = stream(kind, "axis_held", 0, &|rig| {
+        if kind == SourceType::Mssql {
+            rig.cdc("until_current: true")
+        } else {
+            rig
+        }
+    });
+    let out = scn.rig.out_dir();
+    scn.rig.run_ok();
+    let mut made = Vec::new();
+    for hook in CdcHook::ALL {
+        let owed = i64::try_from(made.len()).expect("a count") + 1;
+        scn.insert(owed);
+        scn.settle();
+        a_run_held_at(&mut scn, *hook, |scn| scn.insert(owed + 1));
+        scn.settle();
+        scn.rig.run_ok();
+        scn.rig.run_ok();
+        made.extend([owed, owed + 1]);
+        let mut got = delivered(kind, &out);
+        got.sort_unstable();
+        assert_eq!(
+            got, made,
+            "{hook:?}: each change once, two quiet runs later"
+        );
+    }
+}
+
 /// Ten commits of 500 rows are past one megabyte of buffered changes: more than one part, every row once.
 fn a_memory_budget_cuts_parts(kind: SourceType) {
     let mut scn = stream(kind, "axis_mem", 0, &|rig| rig.cdc("rollover_memory_mb: 1"));
@@ -387,7 +443,7 @@ fn the_own_fields_name_the_stream(kind: SourceType) {
     }
 }
 
-/// PostgreSQL: another slot does not hold the pending change; the named publication is read with the default one gone, and named when it is gone itself.
+/// PostgreSQL: a slot made after the named publication, so that no neighbour writes between them; another slot does not hold the pending change; the named publication is read with the default one gone, and named when it is gone itself.
 fn the_named_slot_and_publication_are_read() {
     let kind = SourceType::Postgres;
     let named = unique_name("axis_pub");
@@ -396,8 +452,14 @@ fn the_named_slot_and_publication_are_read() {
     });
     let (out, own) = (scn.rig.out_dir(), field(&scn.rig, "slot"));
     let table = scn.table.clone();
+    let drop_own = format!("DROP PUBLICATION {own}");
     scn.sql(&format!("CREATE PUBLICATION {named} FOR TABLE {table}"));
-    scn.sql(&format!("DROP PUBLICATION {own}"));
+    scn.sql(&format!("SELECT pg_drop_replication_slot('{own}')"));
+    scn.sql(&drop_own);
+    let mut server = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
+    anchor_slot(&mut server, &own, &[&table]);
+    scn.sql(&drop_own);
     scn.rig.run_ok();
     scn.insert(1);
     let other = unique_name("axis_other_slot");
@@ -687,7 +749,59 @@ fn a_crash_before_the_ack_is_read_again(kind: SourceType) {
     assert_eq!(delivered(kind, &out), [2, 3], "read by the second reader");
 }
 
-/// A bounded run ends at the position the source had when it opened though rows keep coming, and the next run delivers the rest.
+/// A run stalled past its lease with a part written and not declared. Where another run delivered its changes meanwhile it stops with the lost lease, declares nothing, leaves no file and keeps the position; where nobody took the lease (`alone`) it goes on. An idle run then adds nothing.
+fn a_stream_stalled_past_its_lease(kind: SourceType, alone: bool) {
+    needs_stream::<PostgresState>(kind);
+    let mut scn = stream(kind, "lost_lease", 0, &|rig| rig.cdc("rollover: 1"));
+    let db = ScratchStateDb::new("cdc_lease_lost");
+    let url = db.url();
+    let state = [("RIVET_STATE_URL", url.as_str())];
+    let run = |scn: &CdcScenario| {
+        let ran = scn.rig.run_args_env(&[], &state);
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{said}");
+    };
+    run(&scn);
+    scn.insert(1);
+    scn.insert(2);
+    scn.settle();
+    let (held, is_held) = scn.rig.held_with_a_part_unacknowledged(400);
+    let mut envs: Vec<(&str, &str)> = held.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    envs.extend([state[0], ("RIVET_STATE_LEASE_TTL_S", "3")]);
+    let mut stalled = scn.rig.spawn_mid_run(&envs, is_held);
+    let stopped = crate::common::Held::stop(stalled.id());
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    if !alone {
+        run(&scn);
+    }
+    drop(stopped);
+    let status = std::process::Child::wait(&mut stalled).expect("reap the stalled run");
+    let said = stalled.reaped_beside_a_delivery(status);
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    let lost = said.contains("RIVET_STATE_RUN_LEASE_LOST");
+    let ends = if alone { 0 } else { 2 };
+    assert_eq!((status.code(), lost), (Some(ends), !alone), "{said}");
+    let out = scn.rig.out_dir();
+    assert_eq!(
+        on_disk(&out).len(),
+        2,
+        "the parts of the run that delivered"
+    );
+    run(&scn);
+    assert_eq!(delivered(kind, &out), [1, 2], "every change once");
+}
+
+/// [`a_stream_stalled_past_its_lease`] while another run delivers.
+fn a_stream_that_lost_its_lease_stops(kind: SourceType) {
+    a_stream_stalled_past_its_lease(kind, false);
+}
+
+/// [`a_stream_stalled_past_its_lease`] with no other run.
+fn a_stream_whose_lease_nobody_took_goes_on(kind: SourceType) {
+    a_stream_stalled_past_its_lease(kind, true);
+}
+
+/// A bounded run ends at the position the source had when it opened though rows keep coming, and the next run delivers the rest; a row written once the run is open, with no other behind it, is delivered once.
 fn a_bounded_run_ends_while_rows_keep_coming(kind: SourceType) {
     needs_stream::<()>(kind);
     let mut scn = own_position(kind, "bounded", 0, &|rig| {
@@ -719,6 +833,22 @@ fn a_bounded_run_ends_while_rows_keep_coming(kind: SourceType) {
     let source: BTreeSet<i64> = scn.id_v_pairs().into_iter().map(|(id, _)| id).collect();
     assert!(source.len() > backlog.len(), "rows came during the run");
     assert_eq!(got, source, "the two runs deliver every row");
+
+    let out = scn.rig.resume_into_fresh_dest();
+    scn.insert(50_000);
+    scn.settle();
+    let rig = scn.rig.twin();
+    let run = crate::live_cdc_column_grants::run_parked_at(&rig, "cdc_after_open", 3000, || {
+        scn.insert(50_001);
+    });
+    assert!(run.status.success(), "{run:?}");
+    scn.settle();
+    scn.rig.run_ok();
+    assert_eq!(
+        delivered(kind, &out),
+        [50_000, 50_001],
+        "the row written while the run was open arrives once"
+    );
 }
 
 /// The first run of a stream and the one after it open the run's own connection and the stream's, and on MongoDB the driver's pool of up to six.
@@ -729,7 +859,7 @@ fn a_steady_run_opens_no_extra_connection(kind: SourceType) {
     scn.rig = rig;
     let opened = scn.connections_of_two_runs(&forward);
     let least = if kind == SourceType::Postgres { 2 } else { 1 };
-    let most = if kind == SourceType::Mongo { 6 } else { 2 };
+    let most = if kind == SourceType::Mongo { 3 } else { 2 };
     let allowed = least..=most;
     let within = opened.iter().all(|n| allowed.contains(n));
     assert!(within, "{kind:?} opened {opened:?}");
@@ -1218,6 +1348,78 @@ fn oracle_cdc_crash_before_the_ack_is_reread_on_resume() {
 fn mongo_cdc_crash_before_the_ack_is_reread_on_resume() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_crash_before_the_ack_is_read_again(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_that_lost_its_lease_stops(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_that_lost_its_lease_stops(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_that_lost_its_lease_stops(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_that_lost_its_lease_stops(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_that_lost_its_lease_stops() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_that_lost_its_lease_stops(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn postgres_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mysql_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn oracle_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mongo_cdc_whose_lease_nobody_took_goes_on() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_stream_whose_lease_nobody_took_goes_on(SourceType::Mongo)
 }
 
 #[test]
@@ -1923,6 +2125,42 @@ fn cdc_axis_tables_oracle() {
 fn cdc_axis_tables_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_stream(SourceType::Mongo, CdcDrill::Tables)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_cdc_stream(SourceType::Postgres, CdcDrill::Held)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_cdc_stream(SourceType::Mysql, CdcDrill::Held)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_cdc_stream(SourceType::Mssql, CdcDrill::Held)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_cdc_stream(SourceType::Oracle, CdcDrill::Held)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn cdc_axis_held_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_cdc_stream(SourceType::Mongo, CdcDrill::Held)
 }
 
 // @generated end

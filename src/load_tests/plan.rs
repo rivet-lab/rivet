@@ -509,6 +509,7 @@ load: {{ target: bigquery, project: p, dataset: d, pk: [id], cluster_by: none }}
         };
         let column = |name: &str| LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: name.into(),
             source_type: "int8".into(),
             rivet_type: RivetType::Int64,
@@ -630,6 +631,7 @@ load:
             );
             let column = |name: &str| LoadSpecColumn {
                 finer_than_microsecond: false,
+                in_read_key: false,
                 name: name.into(),
                 source_type: "int8".into(),
                 rivet_type: RivetType::Int64,
@@ -1122,6 +1124,7 @@ load:
             rivet_type: &crate::types::RivetType::Json,
             arrow_type: None,
             fidelity: TypeFidelity::Exact,
+            declared_json: false,
         });
         assert_ne!(
             resolved.autoload_type, resolved.target_type,
@@ -1160,6 +1163,7 @@ load:
             rivet_type: &crate::types::RivetType::Int64,
             arrow_type: None,
             fidelity: TypeFidelity::Exact,
+            declared_json: false,
         });
         assert_eq!(plain.autoload_type, plain.target_type, "fixture premise");
         let plans =
@@ -1240,7 +1244,7 @@ load:
         ))
     }
 
-    /// A Mongo CDC table loads keyed exactly when the `_id` guards consider it keyed, for every spelling of `pk`.
+    /// A Mongo CDC table loads keyed exactly when the `_id` guards consider it keyed, for every spelling of `pk`, and by the type of each `_id` too where its run delivered it.
     #[test]
     fn a_mongo_cdc_load_is_keyed_exactly_where_the_id_type_guards_see_a_key() {
         use crate::types::{RivetType, TypeFidelity};
@@ -1256,33 +1260,37 @@ load:
                  cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: gcs, bucket: b, prefix: p/ }}\n\
                  load: {{ target: clickhouse, url: \"http://127.0.0.1:1\", database: d, user: u, password_env: P{pk} }}\n"
             ));
-            let col = |name: &str| crate::state::LoadSpecColumn {
+            let col = |name: &str, native: &str| crate::state::LoadSpecColumn {
                 finer_than_microsecond: false,
+                in_read_key: false,
                 name: name.into(),
-                source_type: "native".into(),
+                source_type: native.into(),
                 rivet_type: RivetType::String,
                 fidelity: TypeFidelity::Exact,
                 nullable: false,
                 warnings: Vec::new(),
             };
-            crate::state::StateStore::open(&path)
-                .unwrap()
-                .load_specs()
-                .record_load_spec(
-                    "orders",
-                    None,
-                    "",
-                    &[col("_id"), col("document")],
-                    Some(&["_id".to_string()]),
-                    "run_1",
-                )
-                .unwrap();
-            let plans = plan_loads(&path, &Selection::default()).unwrap();
+            let plans_over = |columns: &[crate::state::LoadSpecColumn], key: &[&str], run| {
+                let key: Vec<String> = key.iter().map(ToString::to_string).collect();
+                let state = crate::state::StateStore::open(&path).unwrap();
+                let specs = state.load_specs();
+                specs
+                    .record_load_spec("orders", None, "", columns, Some(&key), run)
+                    .unwrap();
+                plan_loads(&path, &Selection::default()).unwrap()
+            };
+            let (id, document) = (col("_id", "mixed"), col("document", "document"));
+            let id_type = col("_id_type", &crate::types::key_type_native("_id"));
+            let plans = plans_over(&[id.clone(), document.clone()], &["_id"], "run_1");
             let cfg = crate::config::Config::load(&path).unwrap();
             let guarded =
                 crate::source::mongo::id_types::keyed_tables(&cfg, &cfg.exports[0]).len() == 1;
             assert_eq!(!plans[0].pk.is_empty(), keyed, "plan pk{pk}");
             assert_eq!(guarded, keyed, "guard pk{pk}");
+            let typed = ["_id", "_id_type"];
+            let plans = plans_over(&[id, id_type, document], &typed, "run_2");
+            let want = if keyed { &typed[..] } else { &[] };
+            assert_eq!(plans[0].pk, want, "typed plan pk{pk}");
         }
     }
 
@@ -1296,6 +1304,7 @@ load:
             "format: parquet, destination: { type: gcs, bucket: b, prefix: \"p/{export}/\" }";
         let id = crate::state::LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: "id".into(),
             source_type: "bigint".into(),
             rivet_type: RivetType::Int64,
@@ -1385,6 +1394,7 @@ load:
         let (_dir, path) = orders_on_a_closed_source();
         let col = |name: &str, rivet_type| crate::state::LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: name.into(),
             source_type: "native".into(),
             rivet_type,
@@ -1446,6 +1456,7 @@ load:
         ));
         let col = crate::state::LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: "id".into(),
             source_type: "native".into(),
             rivet_type: RivetType::Int64,
@@ -2017,6 +2028,37 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         assert!(e.contains("at most 4"), "{e}");
     }
 
+    /// Snowflake takes no semi-structured clustering key: a written one is refused, an automatic one is left out.
+    #[test]
+    fn a_semi_structured_column_is_no_clustering_key_where_the_warehouse_takes_none() {
+        for (held, name) in [(SfType::Variant, "VARIANT"), (SfType::Array, "ARRAY")] {
+            let specs = [typed("id", SfType::Integer), typed("doc", held)];
+            let resolve = |extra, recorded: &[&str]| {
+                resolve_keys(
+                    "e",
+                    &load_with("snowflake", extra),
+                    Some(&cols(recorded)),
+                    &specs,
+                    SpecFit::Strict,
+                )
+            };
+            let e = resolve(serde_json::json!({ "cluster_by": ["id", "doc"] }), &["id"])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains(&format!("cannot cluster on `doc` ({name})")),
+                "{e}"
+            );
+            let (_, auto) = resolve(serde_json::json!({}), &["id", "doc"]).unwrap();
+            assert_eq!(auto, cols(&["id"]));
+        }
+        for clusters in [SfType::Binary, SfType::Float, SfType::Time, SfType::Text] {
+            let specs = [typed("id", clusters)];
+            let load = load_with("snowflake", serde_json::json!({ "cluster_by": ["id"] }));
+            assert!(resolve_keys("e", &load, None, &specs, SpecFit::Strict).is_ok());
+        }
+    }
+
     /// A key column the export does not project cannot partition the dedup view.
     #[test]
     fn resolve_keys_refuses_a_pk_column_the_export_does_not_have() {
@@ -2321,13 +2363,13 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         let p = resolve(serde_json::json!({ "column": "ts", "granularity": "month" }))
             .unwrap()
             .unwrap();
-        assert_eq!(p.expr, "DATE_TRUNC('MONTH', ts)");
+        assert_eq!(p.expr, "DATE_TRUNC('MONTH', \"TS\")");
         assert_eq!(
             resolve(serde_json::json!({ "column": "d" }))
                 .unwrap()
                 .unwrap()
                 .expr,
-            "DATE_TRUNC('DAY', d)"
+            "DATE_TRUNC('DAY', \"D\")"
         );
         let err = |block| resolve(block).unwrap_err().to_string();
         let e = err(serde_json::json!({ "column": "ts", "expiration_days": 30 }));
@@ -2578,7 +2620,10 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none, pk: [id] }
         for op in ["load", "compact"] {
             assert_eq!(
                 code_of(crate::load::pin::pin_plan_to_its_run(
-                    &reserved, None, &cfg, op
+                    &reserved,
+                    &crate::state::StateStore::open_in_memory().unwrap(),
+                    &cfg,
+                    op
                 )),
                 Some("RIVET_LOAD_RESERVED_COLUMN"),
                 "{op} refuses before any pin"

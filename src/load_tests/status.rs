@@ -78,6 +78,7 @@ impl Site {
     fn exported() -> Self {
         let site = Self::new("load: { target: iceberg }\n");
         let id = crate::state::LoadSpecColumn {
+            in_read_key: false,
             finer_than_microsecond: false,
             name: "id".into(),
             source_type: "int8".into(),

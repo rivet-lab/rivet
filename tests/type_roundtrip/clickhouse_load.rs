@@ -282,14 +282,14 @@ fn clickhouse_validates_mssql_type_matrix_parquet() {
         ("c_real", "Nullable(Float32)"),
         ("c_float", "Nullable(Float64)"),
         ("c_date", "Nullable(Date32)"),
-        ("created_at_tz", "Nullable(DateTime64(9, 'UTC'))"),
+        ("created_at_tz", "Nullable(DateTime64(6, 'UTC'))"),
         ("label", "Nullable(String)"),
         ("c_varchar", "Nullable(String)"),
         ("raw_bytes", "Nullable(String)"),
         ("c_nvarchar", "Nullable(String)"),
     ];
     let versioned = [
-        ("created_at", Autoload::NaiveTimestamp(9)),
+        ("created_at", Autoload::NaiveTimestamp(6)),
         ("uid", Autoload::Uuid),
     ];
     assert_autoload_types(&actual, &expected, &versioned);

@@ -55,6 +55,18 @@ pub struct TcpForward {
     most: Arc<AtomicUsize>,
     answers: Arc<Answers>,
     reworded: Arc<Mutex<Vec<Reworded>>>,
+    awaited: Arc<Mutex<Awaited>>,
+}
+
+/// The request a forwarder keeps back before the server sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Awaited {
+    /// None is kept back.
+    No,
+    /// The one after so many more.
+    After(usize),
+    /// It is here and waits.
+    Here,
 }
 
 /// The bytes of a client's statement and those of the same length the server gets in their place.
@@ -82,9 +94,26 @@ struct Tap {
     requests: Arc<AtomicUsize>,
     most: Arc<AtomicUsize>,
     reworded: Arc<Mutex<Vec<Reworded>>>,
+    awaited: Arc<Mutex<Awaited>>,
 }
 
 impl Tap {
+    /// Count a request down, and return once it may go to the server.
+    fn wait_its_turn(&self) {
+        let here = {
+            let mut awaited = self.awaited.lock().expect("the awaited request");
+            *awaited = match *awaited {
+                Awaited::After(0) => Awaited::Here,
+                Awaited::After(more) => Awaited::After(more - 1),
+                Awaited::No | Awaited::Here => return,
+            };
+            *awaited == Awaited::Here
+        };
+        while here && *self.awaited.lock().expect("the awaited request") == Awaited::Here {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     /// Put the changed statements into `bytes`, record them, and answer how many of them go upstream.
     fn take(&self, bytes: &mut [u8]) -> usize {
         self.requests.fetch_add(1, SeqCst);
@@ -135,6 +164,12 @@ impl Answers {
     }
 }
 
+/// What a connection carries before [`TcpForward::hold_mid_read`] keeps the rest back: more than any catalog answer, less than the rows of a megabyte.
+pub const MID_READ: usize = 256 * 1024;
+
+/// What a held connection gets when the action beside it waits for a lock of the read.
+const MORE_BYTES: usize = 64 * 1024;
+
 /// The source reads of a run, kept back from the moment it has delivered a part: the run cannot read on until the cell lets it.
 pub struct HeldReads<'a> {
     front: &'a TcpForward,
@@ -156,6 +191,8 @@ impl HeldReads<'_> {
                 while answered.recv_timeout(step) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                 {
                     self.allowed.fetch_add(1, SeqCst);
+                    let more = |bytes: usize| bytes.checked_add(MORE_BYTES);
+                    let _ = self.front.answers.pass.try_update(SeqCst, SeqCst, more);
                 }
             });
             let acted = act();
@@ -188,6 +225,16 @@ impl TcpForward {
             front: self,
             allowed,
         }
+    }
+
+    /// [`TcpForward::hold_reads_once`], and in the middle of the first part as well once a connection has carried [`MID_READ`] bytes: a run that writes one part at its end has read rows and has more to read.
+    pub fn hold_mid_read(
+        &self,
+        parts: impl Fn() -> usize + Send + Sync + 'static,
+    ) -> HeldReads<'_> {
+        let held = self.hold_reads_once(parts);
+        self.hold_answers_after(MID_READ);
+        held
     }
 
     /// Close each connection once the server has sent `bytes` on it.
@@ -234,7 +281,9 @@ impl TcpForward {
         let requests = Arc::new(AtomicUsize::new(0));
         let most = Arc::new(AtomicUsize::new(usize::MAX));
         let reworded = Arc::new(Mutex::new(Vec::new()));
+        let awaited = Arc::new(Mutex::new(Awaited::No));
         let tap = Tap {
+            awaited: awaited.clone(),
             sent: sent.clone(),
             requests: requests.clone(),
             most: most.clone(),
@@ -275,7 +324,23 @@ impl TcpForward {
             most,
             answers,
             reworded,
+            awaited,
         }
+    }
+
+    /// Keep back the request that follows `passed` more, until [`TcpForward::let_the_request_through`].
+    pub fn hold_the_request_after(&self, passed: usize) {
+        *self.awaited.lock().expect("the awaited request") = Awaited::After(passed);
+    }
+
+    /// Whether the request of [`TcpForward::hold_the_request_after`] has come and waits.
+    pub fn holds_the_request(&self) -> bool {
+        *self.awaited.lock().expect("the awaited request") == Awaited::Here
+    }
+
+    /// Give the server the request that waits, and every later one at once.
+    pub fn let_the_request_through(&self) {
+        *self.awaited.lock().expect("the awaited request") = Awaited::No;
     }
 
     /// Bring `most` more bytes back from the upstream over all connections, until [`TcpForward::heal`]: the reply that carries the last of them is cut there.
@@ -371,6 +436,7 @@ impl TcpForward {
 impl Drop for TcpForward {
     /// Stop accepting: flag the loop and wake it with one connection.
     fn drop(&mut self) {
+        self.let_the_request_through();
         self.let_answers_through();
         self.stop.store(true, SeqCst);
         let _ = TcpStream::connect(self.addr);
@@ -390,6 +456,9 @@ fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Tap>, gate: Option<
                 gate.wait_for(carried);
             }
             if let Some(tap) = &tap {
+                if n > 0 {
+                    tap.wait_its_turn();
+                }
                 pass = tap.take(&mut buf[..n]);
             }
             if n == 0 || std::io::Write::write_all(&mut to, &buf[..pass]).is_err() || pass < n {

@@ -13,6 +13,7 @@ use crate::config::format::{CompressionProfile, CompressionType, FormatType, Par
 use crate::config::quantity;
 use crate::config::resolve::{parse_file_size, resolve_vars};
 use crate::tuning::TuningConfig;
+use rivet_core::facade::sql::{Statement, TableName};
 
 /// A keyset key: one column, or a composite primary key's columns in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,7 +201,7 @@ pub struct ExportConfig {
     pub snapshot_label: Option<String>,
     /// The `SELECT` a `table:` read runs instead of `SELECT *`: a `columns_from: grants` snapshot leg.
     #[serde(skip)]
-    pub table_select: Option<String>,
+    pub table_select: Option<Statement>,
     /// Set ONLY on a range sub-export the pool synthesizes under `apply --pool --split` (#167).
     #[serde(skip)]
     pub split: Option<SplitSynth>,
@@ -438,6 +439,10 @@ pub struct ExportConfig {
     ///
     /// Overrides take priority over autodetection and are validated at
     /// plan time — an invalid type string fails before the export runs.
+    ///
+    /// `rivet load` writes a source JSON column as text. `json` here builds the
+    /// warehouse's own type instead (BigQuery `JSON`, Snowflake `VARIANT`),
+    /// which rounds numbers it cannot hold: at your own risk.
     #[serde(default)]
     pub columns: std::collections::BTreeMap<String, String>,
 
@@ -515,6 +520,13 @@ impl ExportConfig {
             .map_or(&self.name, |w| &w.parent)
     }
 
+    /// The name the config file gives the export this one was made from: a partition's or a key window's parent, else its own.
+    pub fn configured_as(&self) -> &str {
+        let window = self.split.as_ref().map(|s| s.parent.as_str());
+        let bucket = self.partition_window.as_ref().map(|p| p.parent.as_str());
+        window.or(bucket).unwrap_or(&self.name)
+    }
+
     /// The export FAMILY this export's runs belong to.
     pub fn family(&self) -> String {
         if let Some(s) = &self.split {
@@ -561,17 +573,20 @@ impl ExportConfig {
     }
 
     /// The table of `table:`, the one name the catalog probes and the read both take.
-    pub fn table_name(&self) -> Option<rivet_core::facade::sql::TableName<'_>> {
-        self.table
-            .as_deref()
-            .map(rivet_core::facade::sql::TableName::written)
+    pub fn table_name(&self) -> Option<TableName<'_>> {
+        self.table.as_deref().map(TableName::written)
+    }
+
+    /// The inline `query:` with its placeholders in place, or `SELECT 1` without one: what a probe asks when the query does not resolve.
+    pub fn unresolved_query(&self) -> Statement {
+        Statement::spelled_by_owner(self.query.as_deref().unwrap_or("SELECT 1"))
     }
 
     pub fn resolve_query(
         &self,
         config_dir: &Path,
         params: Option<&std::collections::BTreeMap<String, String>>,
-    ) -> crate::error::Result<String> {
+    ) -> crate::error::Result<Statement> {
         Ok(self.resolve_query_and_template(config_dir, params)?.0)
     }
 
@@ -580,7 +595,7 @@ impl ExportConfig {
         &self,
         config_dir: &Path,
         params: Option<&std::collections::BTreeMap<String, String>>,
-    ) -> crate::error::Result<(String, Option<String>)> {
+    ) -> crate::error::Result<(Statement, Option<Statement>)> {
         if let Some(table) = self.table_name() {
             validate_table_shortcut_ident(&self.name, table.as_written())?;
             let select = self.table_select.clone();
@@ -590,7 +605,7 @@ impl ExportConfig {
             (Some(q), None) => {
                 let written = self.query_as_written.clone();
                 let written = written.filter(|w| resolve_vars(w, params).is_ok_and(|r| r == *q));
-                if params.is_some() {
+                if params.is_some() && self.query_as_written.is_none() {
                     resolve_vars(q, params).map(|q| (q, written))
                 } else {
                     Ok((q.clone(), written))
@@ -637,7 +652,7 @@ impl ExportConfig {
                 )
             }
         }?;
-        let wrappable = |q: &String| wrappable_query(q);
+        let wrappable = |q: &String| Statement::spelled_by_owner(wrappable_query(q));
         Ok((wrappable(&q), written.as_ref().map(wrappable)))
     }
 }
@@ -659,6 +674,9 @@ pub(crate) fn check_query_file_path(export_name: &str, file: &str) -> crate::err
     }
     Ok(())
 }
+
+/// How a table whose name `table:` cannot spell is exported.
+const QUOTED_NAME: &str = "quote such a name in `query:`; MongoDB takes no `query:`: a batch export reads a view of the collection under a plain name; a change stream reads no view, so for `mode: cdc` rename the collection";
 
 /// Validate the value of the `table:` YAML shortcut.
 pub(crate) fn validate_table_shortcut_ident(
@@ -690,13 +708,13 @@ pub(crate) fn validate_table_shortcut_ident(
         if !(first.is_ascii_alphabetic() || first == '_') {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
-                "export '{export_name}': 'table' segment '{part}' must start with a letter or underscore (use 'query:' for quoted identifiers)"
+                "export '{export_name}': 'table' segment '{part}' must start with a letter or underscore ({QUOTED_NAME})"
             );
         }
         if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
             crate::config_bail!(
                 crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
-                "export '{export_name}': 'table' segment '{part}' contains non-identifier characters (use 'query:' for quoted identifiers)"
+                "export '{export_name}': 'table' segment '{part}' contains non-identifier characters ({QUOTED_NAME})"
             );
         }
     }
@@ -1136,6 +1154,8 @@ mod tests {
             "daily",
             "a split sub-export must fold to the parent family for the merge-back"
         );
+        assert_eq!(e.configured_as(), "daily");
+        assert_eq!(sample_export("daily#0").configured_as(), "daily#0");
     }
 
     /// The one decision "is this export ONE unit or N?".

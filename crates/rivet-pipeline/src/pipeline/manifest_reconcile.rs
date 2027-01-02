@@ -3,37 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::destination::ObjectMeta;
+pub(crate) use crate::manifest::presence::PartPresence;
 use crate::manifest::{
-    DOCTOR_PROBE_FILENAME, MANIFEST_FILENAME, ManifestPart, PartStatus, QUARANTINE_PREFIX,
-    RunManifest, SUCCESS_FILENAME, is_run_unique_manifest_name, join_key,
+    DOCTOR_PROBE_FILENAME, MANIFEST_FILENAME, PartStatus, QUARANTINE_PREFIX, RunManifest,
+    SUCCESS_FILENAME, is_run_unique_manifest_name, join_key,
 };
-
-/// Normalise a stored MD5 to its 16 raw digest bytes so encodings from different backends compare equal.
-pub(crate) fn md5_digest_bytes(s: &str) -> Option<[u8; 16]> {
-    if s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let mut out = [0u8; 16];
-        for (i, slot) in out.iter_mut().enumerate() {
-            *slot = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
-        }
-        return Some(out);
-    }
-    use base64::Engine as _;
-    let decoded = base64::engine::general_purpose::STANDARD.decode(s).ok()?;
-    decoded.try_into().ok()
-}
-
-/// Presence verdict for one committed manifest part against the listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PartPresence {
-    /// Object exists and its size matches the manifest.
-    Present { md5_verified: bool },
-    /// Manifest declares the part but no object exists at its key.
-    Missing,
-    /// Object exists but its size differs from the manifest's record.
-    SizeMismatch { expected: u64, actual: u64 },
-    /// Object exists at the recorded size, but its content MD5 (from the listing metadata.
-    ChecksumMismatch { expected: String, actual: String },
-}
 
 /// One committed part's reconciliation outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,31 +40,6 @@ fn outside_quarantine<'l>(
         .collect()
 }
 
-/// How the object at a part's key compares with what the manifest records of it.
-fn presence_of(part: &ManifestPart, found: Option<&ObjectMeta>) -> PartPresence {
-    let Some(meta) = found else {
-        return PartPresence::Missing;
-    };
-    if meta.size_bytes != part.size_bytes {
-        return PartPresence::SizeMismatch {
-            expected: part.size_bytes,
-            actual: meta.size_bytes,
-        };
-    }
-    let want = md5_digest_bytes(&part.content_md5);
-    let got = meta.content_md5.as_deref().and_then(md5_digest_bytes);
-    match (want, got) {
-        (Some(a), Some(b)) if a == b => PartPresence::Present { md5_verified: true },
-        (Some(_), Some(_)) => PartPresence::ChecksumMismatch {
-            expected: part.content_md5.clone(),
-            actual: meta.content_md5.clone().unwrap_or_default(),
-        },
-        _ => PartPresence::Present {
-            md5_verified: false,
-        },
-    }
-}
-
 /// How each committed part of `manifest` stands in the destination `listing` (keys joined under `manifest_dir`).
 pub(crate) fn parts_against_listing(
     manifest: &RunManifest,
@@ -108,7 +57,7 @@ pub(crate) fn parts_against_listing(
             PartCheck {
                 part_id: part.part_id,
                 path: part.path.clone(),
-                presence: presence_of(part, listed.get(key.as_str()).copied()),
+                presence: part.presence_of(listed.get(key.as_str()).copied()),
             }
         })
         .collect()

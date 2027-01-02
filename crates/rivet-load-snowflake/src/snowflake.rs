@@ -3,7 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::host_env::EnvVar;
 use crate::load::TargetLoader;
-use crate::load::target::Warehouse as _;
+use crate::load::target::{TypeClash, Warehouse as _};
 use crate::snowflake_rest::SnowflakeApi;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::Result;
@@ -49,21 +49,25 @@ impl SnowflakeLoader {
         }
     }
 
-    /// `  id NUMBER(38,0),\n  meta VARIANT` — the native column DDL.
+    /// `  "ID" NUMBER(38,0),\n  "META" VARIANT` — the native column DDL.
     fn build_schema_ddl(specs: &[TargetColumnSpec]) -> String {
         specs
             .iter()
-            .map(|s| format!("  {} {}", s.column_name, s.target_type))
+            .map(|s| format!("  {} {}", quoted(&s.column_name), s.target_type))
             .collect::<Vec<_>>()
             .join(",\n")
     }
 
-    /// The `COPY` transform projection: a `VARIANT` column is parsed with `PARSE_JSON` (a plain `COPY` would leave it a string), everything else is passed through `$1:col` (the path key preserves the Parquet field case) and coerced by the target column's type.
+    /// The `COPY` transform projection: a `VARIANT` column is parsed with `PARSE_JSON` (a plain `COPY` would leave it a string), everything else is passed through `$1:"col"` (the path key preserves the Parquet field case) and coerced by the target column's type.
     fn build_copy_select(specs: &[TargetColumnSpec]) -> String {
         specs
             .iter()
             .map(|s| {
-                let path = format!("$1:{}", s.column_name);
+                let path = seeded!(
+                    "snowflake-names-left-bare",
+                    format!("$1:{}", s.column_name),
+                    format!("$1:\"{}\"", s.column_name)
+                );
                 if seeded!("snowflake-baseline-flag-left-null", false, true)
                     && s.column_name == crate::load::cdc::DELETE_FLAG_COLUMN
                     && s.fill.is_some()
@@ -85,16 +89,16 @@ impl SnowflakeLoader {
             .join(", ")
     }
 
-    /// `id, meta` — the explicit column list the transform loads into.
+    /// `"ID", "META"` — the explicit column list the transform loads into.
     fn build_column_list(specs: &[TargetColumnSpec]) -> String {
         specs
             .iter()
-            .map(|s| s.column_name.clone())
+            .map(|s| quoted(&s.column_name))
             .collect::<Vec<_>>()
             .join(", ")
     }
 
-    /// ` CLUSTER BY (created, region)` — the clustering-key clause (empty when no key).
+    /// ` CLUSTER BY ("CREATED", "REGION")` — the clustering-key clause (empty when no key).
     fn cluster_clause(cluster_by: &[String]) -> String {
         if cluster_by.is_empty() {
             String::new()
@@ -107,8 +111,8 @@ impl SnowflakeLoader {
     fn cluster_keys(&self) -> Vec<String> {
         self.partition_expr
             .iter()
-            .chain(self.cluster_by.iter())
             .cloned()
+            .chain(self.cluster_by.iter().map(|c| quoted(c)))
             .collect()
     }
 
@@ -213,6 +217,27 @@ impl SnowflakeLoader {
     }
 }
 
+/// A column name as Snowflake keeps it: quoted, in the upper case an unquoted name is stored under.
+fn quoted(column: &str) -> String {
+    seeded!(
+        "snowflake-names-left-bare",
+        column.to_string(),
+        format!("\"{}\"", column.to_ascii_uppercase())
+    )
+}
+
+/// `db.schema.table` with the table quoted in upper case; the database and schema, and a table already in quotes, stay as written.
+fn quoted_table(fqtn: &str) -> String {
+    match fqtn.rsplit_once('.') {
+        Some((place, table))
+            if !seeded!("snowflake-names-left-bare", true, table.starts_with('"')) =>
+        {
+            format!("{place}.\"{}\"", table.to_ascii_uppercase())
+        }
+        _ => fqtn.to_string(),
+    }
+}
+
 /// `text` as a single-quoted SQL string.
 fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
@@ -277,7 +302,7 @@ impl TargetLoader for SnowflakeLoader {
     ) -> Result<u64> {
         let sql = crate::load::before_write(self.build_append_changelog_sql(table, specs, uris))?;
         if let Some(mark) = over_held {
-            let log = self.fqtn(&format!("{table}__changes"));
+            let log = self.sql_name(&format!("{table}__changes"));
             self.run_sql(&format!(
                 "ALTER SESSION SET QUERY_TAG = '{tag}';\nUSE WAREHOUSE {wh};\n{};",
                 crate::load::cdc::rank_held_below_sql(&log, mark),
@@ -345,6 +370,27 @@ impl TargetLoader for SnowflakeLoader {
         Ok((total, matched))
     }
 
+    fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        let answer = self.run_sql(&self.build_held_types_sql(names))?;
+        read_held_types(&answer, names).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE,
+                "column type probe ran but its answer was not one row of JSON_ and TEXT_ per table",
+            )
+        })
+    }
+
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        Ok(text_cells(
+            &self.run_sql(&self.build_column_names_sql(table))?,
+            "COLUMN_",
+        ))
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
+    }
+
     fn row_count(&self, table: &str) -> Result<u64> {
         let sql = format!(
             "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
@@ -352,7 +398,7 @@ impl TargetLoader for SnowflakeLoader {
              SELECT COUNT(*) AS N_ FROM {fqtn};",
             tag = self.query_tag(table),
             wh = self.warehouse,
-            fqtn = self.fqtn(table),
+            fqtn = self.sql_name(table),
         );
         extract_named(&self.run_sql(&sql)?, "N_").ok_or_else(|| {
             crate::error::coded(
@@ -505,6 +551,11 @@ impl TargetLoader for SnowflakeLoader {
 }
 
 impl SnowflakeLoader {
+    /// `table` qualified and quoted, as a statement names it.
+    fn sql_name(&self, table: &str) -> String {
+        quoted_table(&self.fqtn(table))
+    }
+
     /// The landing script: COPY the parts into the fresh `staging` table and count it; `table` is not touched.
     fn build_materialize_sql(
         &self,
@@ -513,7 +564,7 @@ impl SnowflakeLoader {
         specs: &[TargetColumnSpec],
         uris: &[String],
     ) -> Result<String> {
-        let staging = self.fqtn(seeded!(
+        let staging = self.sql_name(seeded!(
             "snowflake-full-load-empties-before-copy",
             table,
             staging
@@ -560,14 +611,14 @@ impl SnowflakeLoader {
              CREATE OR REPLACE TABLE {fqtn} CLONE {staging} COPY GRANTS;\n\
              DROP TABLE {staging};",
             tag = self.query_tag(table),
-            fqtn = self.fqtn(table),
-            staging = self.fqtn(staging),
+            fqtn = self.sql_name(table),
+            staging = self.sql_name(staging),
         )
     }
 
     /// Drop a load's staging table after a failure; one that cannot be dropped is named for the operator.
     fn drop_staging(&self, staging: &str) {
-        let fq = self.fqtn(staging);
+        let fq = self.sql_name(staging);
         if let Err(e) = self.run_sql(&format!("DROP TABLE IF EXISTS {fq};")) {
             eprintln!("  note: could not drop the staging table `{fq}` ({e:#}); drop it by hand");
         }
@@ -575,7 +626,7 @@ impl SnowflakeLoader {
 
     /// The re-baseline probe, as one request.
     fn build_prior_changes_sql(&self, table: &str) -> String {
-        let changes_fqtn = self.fqtn(&format!("{table}__changes"));
+        let changes_fqtn = self.sql_name(&format!("{table}__changes"));
         let tag = sanitize_tag(table);
         let filter = seeded!(
             "rebaseline-over-a-first-baseline",
@@ -622,6 +673,49 @@ impl SnowflakeLoader {
         )
     }
 
+    /// Probe returning, for each table among `names`, its `VARIANT` columns as `JSON_` and its text columns as `TEXT_`, comma-separated.
+    fn build_held_types_sql(&self, names: &[String]) -> String {
+        let list = names
+            .iter()
+            .map(|n| format!("UPPER('{n}')"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
+             USE WAREHOUSE {wh};\n\
+             SELECT C.TABLE_NAME AS TABLE_, \
+             LISTAGG(CASE WHEN C.DATA_TYPE = 'VARIANT' THEN C.COLUMN_NAME END, ',') AS JSON_, \
+             LISTAGG(CASE WHEN C.DATA_TYPE = 'TEXT' THEN C.COLUMN_NAME END, ',') AS TEXT_ \
+             FROM {db}.INFORMATION_SCHEMA.COLUMNS C \
+             JOIN {db}.INFORMATION_SCHEMA.TABLES T \
+             ON T.TABLE_SCHEMA = C.TABLE_SCHEMA AND T.TABLE_NAME = C.TABLE_NAME \
+             WHERE C.TABLE_SCHEMA = UPPER('{sc}') AND T.TABLE_TYPE = 'BASE TABLE' \
+             AND C.TABLE_NAME IN ({list}) GROUP BY C.TABLE_NAME;",
+            tag = self.query_tag(names.last().map_or("", String::as_str)),
+            wh = self.warehouse,
+            db = self.database,
+            sc = self.schema,
+        )
+    }
+
+    /// The `COLUMN_` names of the base table `table`; no row for a view or a free name.
+    fn build_column_names_sql(&self, table: &str) -> String {
+        format!(
+            "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
+             USE WAREHOUSE {wh};\n\
+             SELECT C.COLUMN_NAME AS COLUMN_ \
+             FROM {db}.INFORMATION_SCHEMA.COLUMNS C \
+             JOIN {db}.INFORMATION_SCHEMA.TABLES T \
+             ON T.TABLE_SCHEMA = C.TABLE_SCHEMA AND T.TABLE_NAME = C.TABLE_NAME \
+             WHERE C.TABLE_SCHEMA = UPPER('{sc}') AND C.TABLE_NAME = UPPER('{table}') \
+             AND T.TABLE_TYPE = 'BASE TABLE';",
+            tag = self.query_tag(table),
+            wh = self.warehouse,
+            db = self.database,
+            sc = self.schema,
+        )
+    }
+
     /// Probe returning the `TOTAL_` columns of `table` and how many are `MATCHED_` in `names`.
     fn build_column_overlap_sql(&self, table: &str, names: &[&str]) -> String {
         let list = if names.is_empty() {
@@ -649,7 +743,7 @@ impl SnowflakeLoader {
 
     /// Rename `table` to `<table>__changes` and add the meta columns (NULL on every row), keeping its rows and clustering.
     fn build_adoption_sql(&self, table: &str) -> String {
-        let changes = self.fqtn(&format!("{table}__changes"));
+        let changes = self.sql_name(&format!("{table}__changes"));
         let meta = crate::load::cdc::meta_column_specs(&crate::snowflake::Snowflake);
         format!(
             "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
@@ -658,7 +752,7 @@ impl SnowflakeLoader {
              {add}",
             tag = self.query_tag(table),
             wh = self.warehouse,
-            src = self.fqtn(table),
+            src = self.sql_name(table),
             add = build_alter_add_columns_sql(&changes, &meta),
         )
     }
@@ -697,7 +791,7 @@ impl SnowflakeLoader {
     ) -> String {
         let full = Self::changes_specs(specs);
         let changes = format!("{table}__changes");
-        let changes_fqtn = self.fqtn(&changes);
+        let changes_fqtn = self.sql_name(&changes);
         let create = self.build_create_changes_sql(&changes_fqtn, &Self::build_schema_ddl(&full));
         let columns: Vec<&str> = specs
             .iter()
@@ -739,10 +833,10 @@ impl SnowflakeLoader {
         leftover: bool,
     ) -> String {
         use crate::load::cdc::{merge_inputs, replace_compact_sql};
-        let base = self.fqtn(table);
-        let changes_fqtn = self.fqtn(&format!("{table}__changes"));
+        let base = self.sql_name(table);
+        let changes_fqtn = self.sql_name(&format!("{table}__changes"));
         let merging = merging_table(table);
-        let merging_fqtn = self.fqtn(&merging);
+        let merging_fqtn = self.sql_name(&merging);
         let (columns, keys, deleted_flag) = merge_inputs(specs, pk);
         let merge = replace_compact_sql(
             &crate::snowflake::Snowflake,
@@ -788,7 +882,7 @@ impl SnowflakeLoader {
         let full = Self::changes_specs(specs);
 
         let changes = format!("{table}__changes");
-        let changes_fqtn = self.fqtn(&changes);
+        let changes_fqtn = self.sql_name(&changes);
         let ddl = Self::build_schema_ddl(&full);
         let select = Self::build_copy_select(&full);
         let columns = Self::build_column_list(&full);
@@ -863,7 +957,7 @@ pub(crate) fn partition_expr(
             column: Some(column.clone()),
             granularity: *granularity,
         },
-        format!("DATE_TRUNC('{}', {column})", granularity.as_sql()),
+        format!("DATE_TRUNC('{}', {})", granularity.as_sql(), quoted(column)),
     ))
 }
 
@@ -883,7 +977,7 @@ fn build_alter_add_columns_sql(fqtn: &str, specs: &[TargetColumnSpec]) -> String
             format!(
                 "{}IF NOT EXISTS {} {}",
                 seeded!("snowflake-add-column-per-column-keyword", "ADD COLUMN ", ""),
-                s.column_name,
+                quoted(&s.column_name),
                 s.target_type
             )
         })
@@ -994,6 +1088,38 @@ fn extract_named(value: &serde_json::Value, key: &str) -> Option<u64> {
     None
 }
 
+/// The columns [`SnowflakeLoader::build_held_types_sql`] answered with, each under the name of `names` it was asked by.
+fn read_held_types(
+    answer: &serde_json::Value,
+    names: &[String],
+) -> Option<Vec<crate::load::HeldType>> {
+    let rows = answer.as_array()?.last()?.as_array()?;
+    let mut held = Vec::new();
+    for row in rows {
+        let stored = row.get("TABLE_")?.as_str()?;
+        let table = names.iter().find(|n| n.eq_ignore_ascii_case(stored))?;
+        for (key, ty) in [("JSON_", SfType::Variant), ("TEXT_", SfType::Text)] {
+            let listed = row.get(key)?.as_str().unwrap_or_default();
+            held.extend(listed.split(',').filter(|c| !c.is_empty()).map(|column| {
+                crate::load::HeldType {
+                    table: table.clone(),
+                    column: column.to_string(),
+                    held: ty.clone().into(),
+                }
+            }));
+        }
+    }
+    Some(held)
+}
+
+/// The text of every cell under `key`, in the order of the answer.
+fn text_cells(value: &serde_json::Value, key: &str) -> Vec<String> {
+    let blocks = value.as_array().into_iter().flatten();
+    let rows = blocks.filter_map(serde_json::Value::as_array).flatten();
+    rows.filter_map(|row| Some(row.get(key)?.as_str()?.to_string()))
+        .collect()
+}
+
 /// The Snowflake target.
 #[derive(Debug)]
 pub struct Snowflake;
@@ -1008,11 +1134,11 @@ impl crate::load::target::Warehouse for Snowflake {
     }
 
     fn quote_fqtn(&self, fqtn: &str) -> String {
-        fqtn.to_string()
+        quoted_table(fqtn)
     }
 
     fn quote_ident(&self, col: &str) -> String {
-        col.to_string()
+        quoted(col)
     }
 
     fn position_order(&self, engine: crate::config::SourceType) -> Vec<String> {
@@ -1066,8 +1192,10 @@ impl crate::load::target::Warehouse for Snowflake {
         None
     }
 
-    fn unclusterable(&self, _t: &TargetType) -> Option<&'static str> {
-        None
+    fn unclusterable(&self, t: &TargetType) -> Option<&'static str> {
+        let refused = matches!(t, TargetType::Snowflake(SfType::Variant | SfType::Array));
+        (refused && !seeded!("snowflake-clusters-on-semi-structured", true, false))
+            .then_some("all but VARIANT, ARRAY, OBJECT and GEOGRAPHY")
     }
 
     fn dedups_within_a_partition_only(&self) -> bool {
@@ -1102,6 +1230,18 @@ impl crate::load::target::Warehouse for Snowflake {
             table.to_string(),
             table.to_uppercase()
         )
+    }
+
+    fn type_clash(&self, writes: &TargetType, held: &TargetType) -> Option<TypeClash> {
+        use SfType::{LongText, Text, Varchar, Variant};
+        let (TargetType::Snowflake(writes), TargetType::Snowflake(held)) = (writes, held) else {
+            return None;
+        };
+        match (writes, held) {
+            (Text | LongText | Varchar, Variant) => Some(TypeClash::TextIntoJson),
+            (Variant, Text | LongText | Varchar) => Some(TypeClash::JsonIntoText),
+            _ => None,
+        }
     }
 
     fn scratch_tables(&self, table: &str, mode: crate::load::plan::LoadMode) -> Vec<String> {
@@ -1259,9 +1399,28 @@ mod tests {
     use crate::load::TargetLoader;
     use crate::snowflake::{
         Place, SnowflakeLoader, build_alter_add_columns_sql, copy_files_clause, extract_count,
-        extract_named, is_meta_column, missing_snowflake_place, staging_table,
+        extract_named, is_meta_column, missing_snowflake_place, quoted, quoted_table,
+        staging_table,
     };
     use crate::types::target::{SfType, TargetColumnSpec, TargetStatus};
+
+    /// Every spelling of text clashes with VARIANT in both directions, and nothing else does.
+    #[test]
+    fn text_and_variant_cannot_share_a_snowflake_column() {
+        use crate::load::target::TypeClash::{JsonIntoText, TextIntoJson};
+        use crate::load::target::Warehouse as _;
+        let clash = |writes: SfType, held: SfType| {
+            crate::snowflake::Snowflake.type_clash(&writes.into(), &held.into())
+        };
+        for text in [SfType::Text, SfType::LongText, SfType::Varchar] {
+            assert_eq!(clash(text.clone(), SfType::Variant), Some(TextIntoJson));
+            assert_eq!(clash(SfType::Variant, text), Some(JsonIntoText));
+        }
+        assert_eq!(clash(SfType::LongText, SfType::Text), None);
+        assert_eq!(clash(SfType::Variant, SfType::Variant), None);
+        assert_eq!(clash(SfType::Array, SfType::Variant), None);
+        assert_eq!(clash(SfType::Text, SfType::Binary), None);
+    }
 
     fn spec(name: &str, ty: SfType) -> TargetColumnSpec {
         TargetColumnSpec {
@@ -1345,7 +1504,7 @@ mod tests {
             spec("created", SfType::Date),
         ];
         let sel = SnowflakeLoader::build_copy_select(&specs);
-        assert_eq!(sel, "$1:id, PARSE_JSON($1:meta), $1:created");
+        assert_eq!(sel, r#"$1:"id", PARSE_JSON($1:"meta"), $1:"created""#);
     }
 
     #[test]
@@ -1356,7 +1515,7 @@ mod tests {
         ];
         assert_eq!(
             SnowflakeLoader::build_copy_select(&specs),
-            "$1:id, COALESCE($1:__is_deleted::BOOLEAN, FALSE)"
+            r#"$1:"id", COALESCE($1:"__is_deleted"::BOOLEAN, FALSE)"#
         );
     }
 
@@ -1366,22 +1525,25 @@ mod tests {
         for ty in [SfType::NumberPs(1, 0), SfType::Boolean] {
             assert_eq!(
                 SnowflakeLoader::build_copy_select(&[spec("__is_deleted", ty)]),
-                "$1:__is_deleted"
+                r#"$1:"__is_deleted""#
             );
         }
     }
 
     #[test]
-    fn schema_ddl_and_column_list_are_unquoted() {
+    fn schema_ddl_and_column_list_are_quoted_in_upper_case() {
         let specs = [
             spec("id", SfType::NumberPs(38, 0)),
             spec("meta", SfType::Variant),
         ];
         assert_eq!(
             SnowflakeLoader::build_schema_ddl(&specs),
-            "  id NUMBER(38,0),\n  meta VARIANT"
+            "  \"ID\" NUMBER(38,0),\n  \"META\" VARIANT"
         );
-        assert_eq!(SnowflakeLoader::build_column_list(&specs), "id, meta");
+        assert_eq!(
+            SnowflakeLoader::build_column_list(&specs),
+            r#""ID", "META""#
+        );
     }
 
     #[test]
@@ -1391,7 +1553,7 @@ mod tests {
         l.partition_expr = Some("DATE_TRUNC('DAY', created)".into());
         assert_eq!(
             SnowflakeLoader::cluster_clause(&l.cluster_keys()),
-            " CLUSTER BY (DATE_TRUNC('DAY', created), customer)"
+            " CLUSTER BY (DATE_TRUNC('DAY', created), \"CUSTOMER\")"
         );
         l.database = "DB".into();
         l.schema = "SC".into();
@@ -1404,7 +1566,7 @@ mod tests {
             .unwrap();
         assert!(
             append.contains(
-                "CREATE TABLE IF NOT EXISTS DB.SC.t__changes (\n  __op VARCHAR,\n  __pos VARCHAR,\n  __seq INTEGER,\n  id NUMBER\n) CLUSTER BY (DATE_TRUNC('DAY', created), customer);"
+                "CREATE TABLE IF NOT EXISTS DB.SC.\"T__CHANGES\" (\n  \"__OP\" VARCHAR,\n  \"__POS\" VARCHAR,\n  \"__SEQ\" INTEGER,\n  \"ID\" NUMBER\n) CLUSTER BY (DATE_TRUNC('DAY', created), \"CUSTOMER\");"
             ),
             "the change log rivet creates takes the same key:\n{append}"
         );
@@ -1433,20 +1595,20 @@ mod tests {
             spec("__op", SfType::Varchar),
             spec(crate::enrich::COL_ROW_HASH, SfType::NumberPs(38, 0)),
         ];
-        let sql = build_alter_add_columns_sql("DB.SC.t__changes", &specs);
+        let sql = build_alter_add_columns_sql("DB.SC.\"T__CHANGES\"", &specs);
         assert!(
-            sql.starts_with("ALTER TABLE DB.SC.t__changes"),
+            sql.starts_with("ALTER TABLE DB.SC.\"T__CHANGES\""),
             "must ALTER the log in place; got: {sql}"
         );
         assert!(
-            sql.contains("IF NOT EXISTS __op VARCHAR")
-                && sql.contains("IF NOT EXISTS _rivet_row_hash NUMBER(38,0)"),
+            sql.contains("IF NOT EXISTS \"__OP\" VARCHAR")
+                && sql.contains("IF NOT EXISTS \"_RIVET_ROW_HASH\" NUMBER(38,0)"),
             "every declared column is added idempotently; got: {sql}"
         );
         assert_eq!(
             sql,
-            "ALTER TABLE DB.SC.t__changes ADD COLUMN\n  IF NOT EXISTS __op VARCHAR,\n  \
-             IF NOT EXISTS _rivet_row_hash NUMBER(38,0);\n",
+            "ALTER TABLE DB.SC.\"T__CHANGES\" ADD COLUMN\n  IF NOT EXISTS \"__OP\" VARCHAR,\n  \
+             IF NOT EXISTS \"_RIVET_ROW_HASH\" NUMBER(38,0);\n",
             "one ADD COLUMN, IF NOT EXISTS per column: the form Snowflake parses"
         );
         assert!(
@@ -1454,8 +1616,7 @@ mod tests {
             "reconciliation must never replace or drop — the log holds history \
              rivet does not own; got: {sql}"
         );
-        assert!(!sql.contains('"'), "identifiers stay bare; got: {sql}");
-        assert_eq!(build_alter_add_columns_sql("DB.SC.t", &[]), "");
+        assert_eq!(build_alter_add_columns_sql("DB.SC.\"T\"", &[]), "");
     }
 
     /// The reconciliation must actually be IN the append script.
@@ -1471,7 +1632,7 @@ mod tests {
         let create = sql
             .find("CREATE TABLE IF NOT EXISTS")
             .expect("create present");
-        let alter = sql.find("ALTER TABLE DB.SC.t__changes").expect(
+        let alter = sql.find("ALTER TABLE DB.SC.\"T__CHANGES\"").expect(
             "the append script must reconcile an existing log — without this the COPY \
              names columns the table lacks and the load fails after the extract",
         );
@@ -1489,6 +1650,32 @@ mod tests {
         assert!(is_meta_column("__seq"));
         assert!(!is_meta_column("id"));
         assert!(!is_meta_column("__other"));
+    }
+
+    /// A reserved word is quoted as any name is, in the upper case Snowflake stores an unquoted one under, and a table already in quotes stays as written.
+    #[test]
+    fn a_name_is_quoted_in_the_case_an_unquoted_one_is_stored_under() {
+        for (name, want) in [
+            ("id", r#""ID""#),
+            ("by", r#""BY""#),
+            ("Unit_Price", r#""UNIT_PRICE""#),
+        ] {
+            assert_eq!(quoted(name), want);
+        }
+        for (fqtn, want) in [
+            ("db.sc.orders", r#"db.sc."ORDERS""#),
+            ("db.sc.order", r#"db.sc."ORDER""#),
+            (r#""my.db".sc.T"#, r#""my.db".sc."T""#),
+            (r#"db.sc."Kept""#, r#"db.sc."Kept""#),
+        ] {
+            assert_eq!(quoted_table(fqtn), want);
+            assert_eq!(quoted_table(want), want, "quoting twice changes nothing");
+        }
+        assert_eq!(
+            SnowflakeLoader::build_copy_select(&[spec("By", SfType::Varchar)]),
+            r#"$1:"By""#,
+            "a path into the file keeps the file's case"
+        );
     }
 
     #[test]
@@ -1562,8 +1749,8 @@ mod tests {
                 );
                 assert!(sql.contains("URL='gcs://bkt/exports/orders/' "), "{sql}");
                 assert!(sql.contains("FILES=('part-0.parquet')"), "{sql}");
-                assert!(sql.contains("$1:raw::BINARY"), "{sql}");
-                assert!(sql.contains("$1:id,") || sql.contains("$1:id "), "{sql}");
+                assert!(sql.contains("$1:\"raw\"::BINARY"), "{sql}");
+                assert!(sql.contains("$1:\"id\","), "{sql}");
             }
         }
     }
@@ -1599,9 +1786,56 @@ mod tests {
              default — every sibling query here does: {sql}"
         );
         assert!(
-            sql.contains("(SELECT 1 FROM DB.SC.orders__changes LIMIT 1)"),
+            sql.contains("(SELECT 1 FROM DB.SC.\"ORDERS__CHANGES\" LIMIT 1)"),
             "and it must ask the change log for any row, a baseline's too: {sql}"
         );
+    }
+
+    /// The JSON and text columns of every asked table come from one statement over base tables, and an answer of another shape is no answer.
+    #[test]
+    fn the_type_of_each_json_and_text_column_is_read_from_the_catalog() {
+        use crate::types::target::SfType::{Text, Variant};
+        let names = ["Orders__changes", "Orders"].map(String::from);
+        let asked = |row: &str| {
+            let there = Stand::scripted(&[("AS JSON_", 0, &answer(row), "")]);
+            (there.loader().held_types(&names), there.sent())
+        };
+        let (held, sent) = asked(r#"{"TABLE_":"ORDERS","JSON_":"DOC,META","TEXT_":"NOTE"}"#);
+        let held: Vec<_> = held
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.table, h.column, h.held))
+            .collect();
+        let of = |column: &str, ty| {
+            (
+                "Orders".to_string(),
+                column.to_string(),
+                crate::types::target::TargetType::from(ty),
+            )
+        };
+        assert_eq!(
+            held,
+            [of("DOC", Variant), of("META", Variant), of("NOTE", Text)]
+        );
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        for part in [
+            "DATA_TYPE = 'VARIANT'",
+            "DATA_TYPE = 'TEXT'",
+            "T.TABLE_TYPE = 'BASE TABLE'",
+            "C.TABLE_NAME IN (UPPER('Orders__changes'), UPPER('Orders'))",
+        ] {
+            assert!(sent[0].contains(part), "{}", sent[0]);
+        }
+        let nulls = asked(r#"{"TABLE_":"ORDERS","JSON_":null,"TEXT_":""}"#).0;
+        assert_eq!(nulls.unwrap(), []);
+        for odd in [
+            r#"{"TABLE_":"OTHER","JSON_":"A","TEXT_":""}"#,
+            r#"{"N_":1}"#,
+        ] {
+            let refused = asked(odd).0.unwrap_err();
+            let code = crate::error::error_code(&refused);
+            assert_eq!(code, Some("RIVET_LOAD_WAREHOUSE_ANSWER_UNREADABLE"));
+        }
     }
 
     #[test]
@@ -1814,15 +2048,15 @@ mod tests {
             let got = l.materialize("orders", &specs, &uris, expected);
             let sent = stand.sent();
             let case = format!("{copy_exit}/{clone_exit}/{expected:?}: {sent:#?}");
-            let staging = staging_in(&sent[0], "DB.SC.orders__rivet_load_");
+            let staging = staging_in(&sent[0], "DB.SC.\"ORDERS__RIVET_LOAD_");
             assert_eq!(
                 staging.len(),
-                "DB.SC.orders__rivet_load_".len() + 16,
+                "DB.SC.\"ORDERS__RIVET_LOAD_\"".len() + 16,
                 "{case}"
             );
             assert!(
                 sent[0].contains(&format!("CREATE TABLE {staging} (\n"))
-                    && sent[0].contains(&format!("COPY INTO {staging} (id)"))
+                    && sent[0].contains(&format!("COPY INTO {staging} (\"ID\")"))
                     && sent[0].contains(&format!("SELECT COUNT(*) AS ROWS_ FROM {staging};")),
                 "{case}"
             );
@@ -1830,8 +2064,8 @@ mod tests {
                 sent.iter().filter(|q| !q.contains(" CLONE ")).all(|q| !q
                     .contains("OR REPLACE TABLE")
                     && !q.contains("TRUNCATE")
-                    && !q.contains("DROP TABLE DB.SC.orders;")
-                    && !q.contains("COPY INTO DB.SC.orders ")),
+                    && !q.contains("DROP TABLE DB.SC.\"ORDERS\";")
+                    && !q.contains("COPY INTO DB.SC.\"ORDERS\" ")),
                 "no statement but the clone writes the table: {case}"
             );
             assert_eq!(sent.iter().any(|q| q.contains(" CLONE ")), cloned, "{case}");
@@ -1840,7 +2074,7 @@ mod tests {
                     sent[1],
                     format!(
                         "ALTER SESSION SET QUERY_TAG = '{}';\n\
-                         CREATE OR REPLACE TABLE DB.SC.orders CLONE {staging} COPY GRANTS;\n\
+                         CREATE OR REPLACE TABLE DB.SC.\"ORDERS\" CLONE {staging} COPY GRANTS;\n\
                          DROP TABLE {staging};",
                         l.query_tag("orders")
                     ),
@@ -1884,7 +2118,7 @@ mod tests {
     /// What an old CLI printed for a table that is not there: an 80-column box, the text wrapped by words.
     const BOXED_MISSING: &str = "╭─ Error ──────────────────────────────────────────────────────────────────────╮\n\
         │ 002003 (42S02): SQL compilation error:                                       │\n\
-        │ Object 'DB.SC.SF_PROBE_WRAP_AAAAAAAAAA__CHANGES' does not                    │\n\
+        │ Object 'DB.SC.\"SF_PROBE_WRAP_AAAAAAAAAA__CHANGES\"' does not                    │\n\
         │ exist or not authorized.                                                     │\n\
         ╰──────────────────────────────────────────────────────────────────────────────╯\n";
 
@@ -2064,7 +2298,7 @@ mod tests {
         assert_eq!(l.fqtn("orders"), "DB.SC.orders");
         let sent = stand.sent();
         assert!(sent[0].contains("IN ('id', 'amount')"), "{}", sent[0]);
-        assert!(sent[1].contains("FROM DB.SC.orders;"), "{}", sent[1]);
+        assert!(sent[1].contains("FROM DB.SC.\"ORDERS\";"), "{}", sent[1]);
         let none = Stand::scripted(&[(
             "INFORMATION_SCHEMA.COLUMNS",
             0,
@@ -2097,7 +2331,7 @@ mod tests {
         let landed = loader.append_changelog("t", &specs, &uris, &[], Some(7));
         assert_eq!(landed.unwrap(), 4);
         let sent = over.sent();
-        let held = "UPDATE DB.SC.t__changes SET __seq = -9223372036854775800 + COALESCE(__seq, 0) WHERE __seq IS NULL OR __seq > 0;";
+        let held = "UPDATE DB.SC.\"T__CHANGES\" SET __seq = -9223372036854775800 + COALESCE(__seq, 0) WHERE __seq IS NULL OR __seq > 0;";
         assert!(sent[0].contains(held), "{}", sent[0]);
         assert!(sent[1].contains("BEFORE_"), "{}", sent[1]);
         let lost = Stand::scripted(&[("BEFORE_", 0, &answer(r#"{"BEFORE_":14,"AFTER_":10}"#), "")]);
@@ -2126,11 +2360,11 @@ mod tests {
         ]);
         let l = stand.loader();
         l.adopt_as_changelog("orders").unwrap();
-        l.create_view("orders", "CREATE OR REPLACE VIEW DB.SC.v AS SELECT 1")
+        l.create_view("orders", "CREATE OR REPLACE VIEW DB.SC.\"V\" AS SELECT 1")
             .unwrap();
         let sent = stand.sent();
         assert!(
-            sent[0].contains("ALTER TABLE DB.SC.orders RENAME TO DB.SC.orders__changes;"),
+            sent[0].contains("ALTER TABLE DB.SC.\"ORDERS\" RENAME TO DB.SC.\"ORDERS__CHANGES\";"),
             "{}",
             sent[0]
         );
@@ -2140,7 +2374,7 @@ mod tests {
             sent[1]
         );
         assert!(
-            sent[1].ends_with("CREATE OR REPLACE VIEW DB.SC.v AS SELECT 1"),
+            sent[1].ends_with("CREATE OR REPLACE VIEW DB.SC.\"V\" AS SELECT 1"),
             "{}",
             sent[1]
         );
@@ -2155,6 +2389,23 @@ mod tests {
                 .create_view("orders", "CREATE OR REPLACE VIEW v AS SELECT 1")
                 .is_err()
         );
+    }
+
+    /// The column names are asked of a base table alone and read from every row of the answer.
+    #[test]
+    fn the_columns_of_a_table_are_read_by_name() {
+        let answer = r#"[[{"COLUMN_": "ID"}, {"COLUMN_": "V"}]]"#;
+        let stand = Stand::scripted(&[("AS COLUMN_", 0, answer, "")]);
+        let loader = stand.loader();
+        assert_eq!(loader.column_names("orders").unwrap(), ["ID", "V"]);
+        assert!(loader.same_column("ID", "id") && !loader.same_column("ID", "V"));
+        let sql = loader.build_column_names_sql("orders");
+        for part in [
+            "C.TABLE_SCHEMA = UPPER('SC') AND C.TABLE_NAME = UPPER('orders')",
+            "T.TABLE_TYPE = 'BASE TABLE'",
+        ] {
+            assert!(sql.contains(part), "{sql}");
+        }
     }
 
     #[test]
@@ -2173,11 +2424,18 @@ mod tests {
     fn adoption_renames_the_table_and_adds_the_meta_columns() {
         let sql = adoption_loader().build_adoption_sql("orders");
         assert!(
-            sql.contains("ALTER TABLE DB.SC.orders RENAME TO DB.SC.orders__changes;"),
+            sql.contains("ALTER TABLE DB.SC.\"ORDERS\" RENAME TO DB.SC.\"ORDERS__CHANGES\";"),
             "{sql}"
         );
-        assert!(sql.contains("ALTER TABLE DB.SC.orders__changes"), "{sql}");
-        for col in ["__op VARCHAR", "__pos VARCHAR", "__seq INTEGER"] {
+        assert!(
+            sql.contains("ALTER TABLE DB.SC.\"ORDERS__CHANGES\""),
+            "{sql}"
+        );
+        for col in [
+            r#""__OP" VARCHAR"#,
+            r#""__POS" VARCHAR"#,
+            r#""__SEQ" INTEGER"#,
+        ] {
             assert!(sql.contains(col), "{sql}");
         }
         assert!(!sql.contains("SELECT"), "no query reads the table: {sql}");
@@ -2299,18 +2557,18 @@ mod tests {
             pos(&sql, "USE WAREHOUSE WH;"),
             pos(
                 &sql,
-                "ALTER TABLE DB.SC.orders__changes RENAME TO DB.SC.orders__changes__merging;",
+                "ALTER TABLE DB.SC.\"ORDERS__CHANGES\" RENAME TO DB.SC.\"ORDERS__CHANGES__MERGING\";",
             ),
             pos(
                 &sql,
-                "SELECT COUNT(*) AS CHANGES_ FROM DB.SC.orders__changes__merging;",
+                "SELECT COUNT(*) AS CHANGES_ FROM DB.SC.\"ORDERS__CHANGES__MERGING\";",
             ),
             pos(&sql, "BEGIN;"),
-            pos(&sql, "DELETE FROM DB.SC.orders USING"),
-            pos(&sql, "INSERT INTO DB.SC.orders"),
-            pos(&sql, "UPDATE DB.SC.orders SET __is_deleted = TRUE"),
+            pos(&sql, "DELETE FROM DB.SC.\"ORDERS\" USING"),
+            pos(&sql, "INSERT INTO DB.SC.\"ORDERS\""),
+            pos(&sql, "UPDATE DB.SC.\"ORDERS\" SET \"__IS_DELETED\" = TRUE"),
             pos(&sql, "COMMIT;"),
-            pos(&sql, "DROP TABLE DB.SC.orders__changes__merging;"),
+            pos(&sql, "DROP TABLE DB.SC.\"ORDERS__CHANGES__MERGING\";"),
         ];
         assert!(steps.windows(2).all(|w| w[0] < w[1]), "{sql}");
         assert!(sql.contains(r#""rivet_op":"compact""#), "{sql}");
@@ -2335,10 +2593,10 @@ mod tests {
         );
         let recovered = pos(
             &sql,
-            "SELECT COUNT(*) AS RECOVERED_ FROM DB.SC.orders__changes__merging;",
+            "SELECT COUNT(*) AS RECOVERED_ FROM DB.SC.\"ORDERS__CHANGES__MERGING\";",
         );
-        let first_drop = pos(&sql, "DROP TABLE DB.SC.orders__changes__merging;");
-        let rename = pos(&sql, "RENAME TO DB.SC.orders__changes__merging;");
+        let first_drop = pos(&sql, "DROP TABLE DB.SC.\"ORDERS__CHANGES__MERGING\";");
+        let rename = pos(&sql, "RENAME TO DB.SC.\"ORDERS__CHANGES__MERGING\";");
         let first_commit = pos(&sql, "COMMIT;");
         assert!(
             recovered < first_commit && first_commit < first_drop && first_drop < rename,
@@ -2373,10 +2631,10 @@ mod tests {
         );
         let alter = pos(
             &sql,
-            "ALTER TABLE DB.SC.orders ADD COLUMN\n  IF NOT EXISTS id",
+            "ALTER TABLE DB.SC.\"ORDERS\" ADD COLUMN\n  IF NOT EXISTS \"ID\"",
         );
         assert!(alter < pos(&sql, "BEGIN;"), "{sql}");
-        assert!(!sql.contains("__is_deleted"), "{sql}");
+        assert!(!sql.to_lowercase().contains("__is_deleted"), "{sql}");
         assert!(!sql.contains("UPDATE"), "{sql}");
     }
 
@@ -2389,7 +2647,7 @@ mod tests {
         buffer.cluster_by = vec!["id".into()];
         let sql = buffer.build_flag_absent_sql("orders", &specs, &pk);
         assert!(
-            sql.contains("CREATE TRANSIENT TABLE IF NOT EXISTS DB.SC.orders__changes")
+            sql.contains("CREATE TRANSIENT TABLE IF NOT EXISTS DB.SC.\"ORDERS__CHANGES\"")
                 && sql.contains("DATA_RETENTION_TIME_IN_DAYS = 0;"),
             "{sql}"
         );
@@ -2399,7 +2657,7 @@ mod tests {
         log.cluster_by = vec!["id".into()];
         let sql = log.build_flag_absent_sql("orders", &specs, &pk);
         assert!(
-            sql.contains("CREATE TABLE IF NOT EXISTS DB.SC.orders__changes")
+            sql.contains("CREATE TABLE IF NOT EXISTS DB.SC.\"ORDERS__CHANGES\"")
                 && !sql.contains("TRANSIENT")
                 && !sql.contains("DATA_RETENTION"),
             "{sql}"
@@ -2420,8 +2678,8 @@ mod tests {
             .join("\n");
         assert_eq!(
             insert,
-            "INSERT INTO DB.SC.orders__changes (id, v, __op)\n\
-             SELECT __rivet_t.id, __rivet_t.v, 'delete'",
+            "INSERT INTO DB.SC.\"ORDERS__CHANGES\" (\"ID\", \"V\", \"__OP\")\n\
+             SELECT __rivet_t.\"ID\", __rivet_t.\"V\", 'delete'",
             "{sql}"
         );
     }
