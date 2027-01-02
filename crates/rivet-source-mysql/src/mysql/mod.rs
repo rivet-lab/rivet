@@ -76,10 +76,8 @@ pub struct MysqlSource {
     proxy_kind: MysqlProxyKind,
     session: std::sync::Arc<SessionPlan>,
     described: crate::source::catalog::LastDescribed<Vec<mysql::Column>>,
-    /// What the log held about tables as far as it was read.
-    logged: Option<same_table::LogRead>,
-    /// Where the log ended when it was last asked.
-    log_end: Option<same_table::LogEnd>,
+    /// What was asked of the server's binary log about its tables.
+    log: std::sync::Arc<same_table::LogAsked>,
 }
 
 /// Pool options that prevent eager pre-connection.
@@ -148,8 +146,7 @@ impl MysqlSource {
                 .and_then(|opts| opts.get_db_name().map(str::to_string)),
             proxy_kind,
             described: Default::default(),
-            logged: None,
-            log_end: None,
+            log: same_table::LogAsked::of(url),
             session: std::sync::Arc::new(SessionPlan {
                 keeps_session,
                 ..Default::default()
@@ -1328,10 +1325,7 @@ impl Catalog for MysqlSource {
         relations: &[Vec<crate::sql::NamePart>],
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         let own = self.own_database()?;
-        let mut end = self.log_end.take();
-        let found = self.ask(|conn| same_table::found(conn.as_mut(), &own, relations, &mut end));
-        self.log_end = end;
-        found
+        self.ask(|conn| same_table::found(conn.as_mut(), &own, relations, &self.log))
     }
 
     fn same_table(
@@ -1341,11 +1335,8 @@ impl Catalog for MysqlSource {
         now: &crate::sql::Sighting,
     ) -> Result<Answer<(), crate::source::catalog::Replaced>> {
         let own = self.own_database()?;
-        let mut logged = self.logged.take();
         let dial = || Ok(self.conn()?.unwrap());
-        let told = same_table::answered(dial, &mut logged, (&own, table), (was, now));
-        self.logged = logged;
-        told
+        same_table::answered(dial, &self.log, (&own, table), (was, now))
     }
 
     fn captured_facts(

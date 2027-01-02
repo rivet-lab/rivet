@@ -976,7 +976,7 @@ fn a_login_that_cannot_tell_a_new_table_is_warned(e: SqlEngine) {
     }
 }
 
-/// Two MySQL tables with the same columns, made in one second and read by two exports of one run: while neither is altered a run opens one connection, as with no progress to bind, and after both were altered it opens one more, over which the log is read for both.
+/// Two MySQL tables with the same columns, made in one second and read by two exports of one run, in turn or at once: while neither is altered a run in turn opens one connection, as with no progress to bind, and after both were altered a run opens one more, over which the log is read for both.
 fn altered_tables_of_one_run_share_one_read_of_the_log(e: SqlEngine) {
     let (table, _guard) = e.range_table("mode_transition");
     let other = e.twin_made_at_once(&table);
@@ -990,22 +990,27 @@ fn altered_tables_of_one_run_share_one_read_of_the_log(e: SqlEngine) {
         rig.also_batch_export("other", &other, INCREMENTAL_ID.0),
         |rig, line| rig.also_export_line(line),
     );
-    let (rig, forward) = rig.behind_a_forward();
+    let (mut rig, forward) = rig.behind_a_forward();
     rig.run_ok();
-    for (altered, opens) in [(false, 1), (true, 2)] {
-        for table in [&table, &other] {
-            if altered {
+    for at_once in [false, true] {
+        if at_once {
+            rig.rebuilt(|rig| rig.top_line("parallel_exports: true"));
+        }
+        let opened = [false, true].map(|altered| {
+            for table in [&table, &other].into_iter().filter(|_| altered) {
                 e.exec(&format!("ALTER TABLE {table} ENGINE = InnoDB"));
             }
-        }
-        let before = forward.accepted();
-        let out = rig.run();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success() && !said.contains("does not tell"),
-            "{said}"
-        );
-        assert_eq!(forward.accepted() - before, opens, "altered: {altered}");
+            let before = forward.accepted();
+            let out = rig.run();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success() && !said.contains("does not tell"),
+                "{said}"
+            );
+            forward.accepted() - before
+        });
+        assert_eq!(opened[1], opened[0] + 1, "at once: {at_once}");
+        assert!(at_once || opened[0] == 1, "{opened:?}");
     }
 }
 
