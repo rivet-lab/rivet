@@ -5,6 +5,7 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 
 use crate::error::{codes, registered_code};
+use crate::iceberg::names::Names;
 use crate::iceberg::schema::{Ids, Type, columns_of, field_with_id, primitive, spelled};
 
 /// A column `c` of type `ty`, marked `mark` when it has an extension name.
@@ -38,23 +39,47 @@ fn a_list_widens_by_its_element() {
         ArrowSchema::new(vec![column(DataType::List(item), None)])
     };
     let mut ids = Ids { last: 0 };
-    let held = columns_of(&list(DataType::Int32), &[], true, &mut ids).unwrap();
-    let wide = columns_of(&list(DataType::Int64), &held, true, &mut ids).unwrap();
+    let held = columns_of(
+        &list(DataType::Int32),
+        &[],
+        (&Names::default(), true),
+        &mut ids,
+    )
+    .unwrap();
+    let wide = columns_of(
+        &list(DataType::Int64),
+        &held,
+        (&Names::default(), true),
+        &mut ids,
+    )
+    .unwrap();
     assert_eq!(spelled(&wide[0].ty), "list<long>");
     let Type::List(kept) = &wide[0].ty else {
         panic!("a list stays a list: {wide:?}");
     };
     assert_eq!((wide[0].id, kept.element_id, ids.last), (1, 2, 2));
-    let narrow = columns_of(&list(DataType::Int32), &wide, true, &mut ids).unwrap();
+    let narrow = columns_of(
+        &list(DataType::Int32),
+        &wide,
+        (&Names::default(), true),
+        &mut ids,
+    )
+    .unwrap();
     assert_eq!(spelled(&narrow[0].ty), "list<long>");
-    let text = columns_of(&list(DataType::Utf8), &wide, true, &mut ids).unwrap_err();
+    let text = columns_of(
+        &list(DataType::Utf8),
+        &wide,
+        (&Names::default(), true),
+        &mut ids,
+    )
+    .unwrap_err();
     let text = text.to_string();
     assert!(
         text.contains("list<long>") && text.contains("list<string>"),
         "{text}"
     );
     let flat = ArrowSchema::new(vec![column(DataType::Int64, None)]);
-    let flat = columns_of(&flat, &wide, true, &mut ids).unwrap_err();
+    let flat = columns_of(&flat, &wide, (&Names::default(), true), &mut ids).unwrap_err();
     assert!(
         flat.to_string()
             .contains("is list<long> in the Iceberg table and long")

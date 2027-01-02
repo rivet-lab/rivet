@@ -13883,6 +13883,98 @@ seeds:
       mongo:
         na: "a collection lands as its `_id` and one document column, which is text under every type `columns:` takes; a_load_of_types_that_read_equal_is_not_stopped asserts its runs load together"
 
+  - name: load-adds-a-lost-column-again
+    class: "a column of the warehouse table that earlier loads filled is dropped or renamed by hand, and `rivet load` adds it again as a new one: every row loaded before reads NULL there, exit 0"
+    history: "2027-01-01 - the walk of changes between two commands: a dropped column on five engines and a renamed one on the four SQL engines into ClickHouse, 0.35.0 too"
+    scope: source
+    switch: load-adds-a-lost-column-again
+    engines:
+      postgres:
+        cells:
+          - a_lost_column_stops_an_incremental_load_postgres
+          - a_lost_column_stops_a_keyset_load_postgres
+          - a_lost_column_stops_a_stream_load_postgres
+          - "lib:a_table_that_lost_a_loaded_column_stops_the_load_on_every_cycle"
+      mysql:
+        cells:
+          - a_lost_column_stops_an_incremental_load_mysql
+          - a_lost_column_stops_a_keyset_load_mysql
+          - a_lost_column_stops_a_stream_load_mysql
+      mssql:
+        cells:
+          - a_lost_column_stops_an_incremental_load_mssql
+          - a_lost_column_stops_a_keyset_load_mssql
+          - a_lost_column_stops_a_stream_load_mssql
+      oracle:
+        cells:
+          - a_lost_column_stops_an_incremental_load_oracle
+          - a_lost_column_stops_a_keyset_load_oracle
+          - a_lost_column_stops_a_stream_load_oracle
+      mongo:
+        cells:
+          - a_lost_column_stops_a_resume_load
+          - a_lost_column_stops_a_stream_load_mongo
+
+  - name: iceberg-tells-columns-apart-by-case
+    class: "a source column gets the same name in another letter case, `rivet load` gives the Iceberg table a second column for it, and the readers, which match names in any case, read one of the two as NULL in every row, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by a hand run on the branch of PR 2205 and on main"
+    scope: source
+    switch: iceberg-tells-columns-apart-by-case
+    engines:
+      postgres:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_postgres
+      mysql:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_mysql
+      mssql:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_mssql
+      oracle:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whose names rivet gives"
+
+  - name: iceberg-forgets-the-names-of-a-column
+    class: "another writer renames a column of the Iceberg table, and `rivet compact` or the next `rivet load` looks for it in the older files by its new name only: their rows read NULL, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by the critic of PR 2217 on its branch and on main"
+    scope: source
+    switch: iceberg-forgets-the-names-of-a-column
+    engines:
+      postgres:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_postgres
+      mysql:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mysql
+      mssql:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql
+      oracle:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle
+      mongo:
+        na: "the walk is a source column renamed beside the table's, and a collection lands as its `_id` and one document column, whose names rivet gives"
+
+  - name: load-takes-two-columns-of-one-name
+    class: "a source table has two columns whose names differ only in letter case, the target takes them for one, and the table `rivet load` makes reads one of them as NULL and the other under its name, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by a hand run on main"
+    scope: target
+    switch: load-takes-two-columns-of-one-name
+    engines:
+      bigquery:
+        cells:
+          - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
+      snowflake:
+        cells:
+          - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
+      clickhouse:
+        na: "ClickHouse tells column names apart by letter case, so both columns land"
+      iceberg:
+        cells:
+          - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
+
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"
     history: "2026-12-24 - MongoDB `source.mongo.resume` into BigQuery, seen by a hand run; `keyset_incremental` shares the path"
