@@ -102,7 +102,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_CHUNK_WINDOWS_BROKEN` | refusal | 5 | `rivet state reset-chunks -c <config> --export <name>` abandons the run; the next run plans the export again and reads every key |
 | `RIVET_STATE_LEASE_KEEPER_UNAVAILABLE` | environment | 2 if its cause is transient, else 1 | free a connection on the state database (rivet holds one per worker plus one for the lease keeper), raise the open-file limit, or lower `--pool`, then run again; nothing ran under the lease |
 | `RIVET_STATE_LEASE_LOST` | busy | 2 | wait for the other `rivet load` or `rivet compact` of that table to end, then run again; nothing was written to the warehouse |
-| `RIVET_STATE_RUN_LEASE_LOST` | busy | 2 | run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS` |
+| `RIVET_STATE_RUN_LEASE_LOST` | busy | 2 | run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS` after that |
 | `RIVET_PLAN_SOURCE_UNREADABLE` | environment | 2 if its cause is transient, else 1 | fix what the message names (the connection, the credentials, or the table the export reads), then run `rivet plan` again |
 | `RIVET_SOURCE_COLLECTION_NOT_FOUND` | environment | 1 | correct the export's `table:` (a dotted collection name is written whole), or create the collection |
 | `RIVET_SOURCE_TABLE_NOT_FOUND` | environment | 1 | correct the export's `table:` (or the relation its `query:` reads), or remove the export from `exports:` if the table was dropped on purpose |
@@ -206,6 +206,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_RUN_QUALITY_FAILED` | integrity | 3 | check the rows the message names at the source, or change the export's `quality:` rule if it is wrong; `rivet load` does not read the run |
 | `RIVET_RUN_RETRY_WOULD_DUPLICATE` | integrity | 3 | run `rivet run` again: it delivers every row the failed run was to deliver, and the files of the failed run belong to no delivery |
 | `RIVET_RUN_SCHEMA_DRIFT` | drift | 4 | review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back |
+| `RIVET_RUN_COLUMN_REPLACED` | drift | 4 | run `rivet state accept` when the rows delivered before are right as they are, or `rivet state reset` to read the whole table again |
 | `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them |
 | `RIVET_RUN_QUALITY_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again from the start, without `--resume`; the run is recorded failed and `rivet load` does not read it |
 | `RIVET_INTERNAL_RUN_INVARIANT` | internal | 6 | a run invariant did not hold — a bug; report it with the message |

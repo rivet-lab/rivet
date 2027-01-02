@@ -1,5 +1,6 @@
 //! **Layer: Execution** — MSSQL / SQL Server source engine.
 
+mod added_columns;
 mod arrow_convert;
 mod capture_lag;
 pub(crate) mod cdc;
@@ -14,6 +15,7 @@ mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
+mod server_stats;
 use crate::mssql::errors::{MSSQL, Ms as _, rows_failed};
 use crate::scalar::count_u64;
 pub use interface::MssqlEngine;
@@ -605,8 +607,8 @@ impl MssqlSource {
             return Some(hints);
         }
         let mut complete = true;
-        let decimals = match self.fetch_mssql_decimal_catalog_hints(&table) {
-            Ok(m) => m.unwrap_or_default(),
+        let (numbers, decimals) = match self.fetch_column_facts(&table) {
+            Ok(facts) => facts,
             Err(e) => {
                 complete = false;
                 log::warn!(target: "rivet::source::mssql",
@@ -614,7 +616,7 @@ impl MssqlSource {
                      will fall back to first-batch inference (declare it with a `columns:` \
                      override if an all-NULL first batch truncates it): {e}"
                 );
-                HashMap::new()
+                Default::default()
             }
         };
         let fine_timestamps = match finer_than_microsecond_columns(self, TableName::written(&table))
@@ -649,6 +651,7 @@ impl MssqlSource {
             scales: HashMap::new(),
             fine_timestamps,
             fine_times,
+            numbers,
             from_statement: false,
             complete,
         });
@@ -665,7 +668,7 @@ impl MssqlSource {
         let name = TableName::written(table);
         let asked = format!(
             "{}; {}; {}",
-            decimal_digits_sql(name),
+            column_facts_sql(name),
             finer_than_microsecond_sql(name),
             finer_time_sql(name)
         );
@@ -679,11 +682,13 @@ impl MssqlSource {
                 .await
                 .ok()
         })?;
-        let [decimals, timestamps, times] = told.as_slice() else {
+        let [facts, timestamps, times] = told.as_slice() else {
             return None;
         };
+        let (numbers, decimals) = column_facts_of(facts).ok()?;
         Some(arrow_convert::CatalogHints {
-            decimals: decimals_of(decimals).ok()?,
+            numbers,
+            decimals,
             scales: HashMap::new(),
             fine_timestamps: joined_columns(timestamps).ok()?,
             fine_times: joined_columns(times).ok()?,
@@ -692,12 +697,9 @@ impl MssqlSource {
         })
     }
 
-    /// Probe `sys.columns` for each `decimal`/`numeric` column's declared `(precision, scale)`.
-    fn fetch_mssql_decimal_catalog_hints(
-        &mut self,
-        table: &str,
-    ) -> Result<Option<HashMap<String, (u8, i8)>>> {
-        let sql = decimal_digits_sql(TableName::written(table));
+    /// Probe `sys.columns` for what [`column_facts_sql`] tells of each column.
+    fn fetch_column_facts(&mut self, table: &str) -> Result<ColumnFacts> {
+        let sql = column_facts_sql(TableName::written(table));
         let (rt, client) = self.session()?;
         let rows = rt.block_on(async {
             client
@@ -723,8 +725,7 @@ impl MssqlSource {
                 })
         })?;
 
-        let map = decimals_of(&rows).ms()?;
-        Ok((!map.is_empty()).then_some(map))
+        column_facts_of(&rows).ms()
     }
 }
 
@@ -958,6 +959,14 @@ impl Catalog for MssqlSource {
         _under_grants: bool,
     ) -> Result<Vec<crate::source::catalog::Filled>> {
         Ok(Vec::new())
+    }
+
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        added_columns::held_by_older_rows(self, table, added)
     }
 
     fn column_marks(
@@ -1856,31 +1865,35 @@ fn settings_told(told: &str) -> serde_json::Value {
     })
 }
 
-/// SQL for the declared digits of each `decimal` / `numeric` column of `table`.
-fn decimal_digits_sql(table: TableName<'_>) -> String {
+/// The `column_id` of each column of a table, and the declared digits of its `decimal` / `numeric` ones.
+type ColumnFacts = (HashMap<String, i64>, HashMap<String, (u8, i8)>);
+
+/// SQL for the number of each column of `table`, and the declared digits of a `decimal` / `numeric` one.
+fn column_facts_sql(table: TableName<'_>) -> String {
     format!(
-        "SELECT c.name, c.precision, c.scale \
+        "SELECT c.name, c.column_id, CASE WHEN t.name IN ('decimal', 'numeric') THEN c.precision END, c.scale \
          FROM sys.columns c \
          JOIN sys.types t ON t.user_type_id = c.user_type_id \
-         WHERE c.object_id = {} \
-         AND t.name IN ('decimal', 'numeric')",
+         WHERE c.object_id = {}",
         object_id(table)
     )
 }
 
-/// The digits in the rows of [`decimal_digits_sql`], by column.
-fn decimals_of(rows: &[tiberius::Row]) -> tiberius::Result<HashMap<String, (u8, i8)>> {
-    let mut told = HashMap::new();
+/// The facts in the rows of [`column_facts_sql`].
+fn column_facts_of(rows: &[tiberius::Row]) -> tiberius::Result<ColumnFacts> {
+    let mut told = ColumnFacts::default();
     for row in rows {
-        let cells = (
-            row.try_get::<&str, _>(0)?,
-            row.try_get::<u8, _>(1)?,
-            row.try_get::<u8, _>(2)?,
-        );
-        if let (Some(name), Some(precision), Some(scale)) = cells
+        let Some(name) = row.try_get::<&str, _>(0)? else {
+            continue;
+        };
+        if let Some(number) = row.try_get::<i32, _>(1)? {
+            told.0.insert(name.to_string(), i64::from(number));
+        }
+        let digits = (row.try_get::<u8, _>(2)?, row.try_get::<u8, _>(3)?);
+        if let (Some(precision), Some(scale)) = digits
             && let Some(digits) = catalog_decimal_to_params(precision, scale)
         {
-            told.insert(name.to_string(), digits);
+            told.1.insert(name.to_string(), digits);
         }
     }
     Ok(told)

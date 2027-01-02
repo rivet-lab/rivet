@@ -42,6 +42,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+mod server_stats;
 pub(crate) use document_text::DocumentText;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
@@ -1058,6 +1059,14 @@ impl Catalog for MongoSource {
         _table: TableName<'_>,
         _added: &[String],
         _under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        Ok(Vec::new())
+    }
+
+    fn held_by_older_rows(
+        &mut self,
+        _table: TableName<'_>,
+        _added: &[String],
     ) -> Result<Vec<crate::source::catalog::Filled>> {
         Ok(Vec::new())
     }

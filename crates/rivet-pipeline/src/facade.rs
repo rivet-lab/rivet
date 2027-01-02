@@ -15,7 +15,7 @@ pub mod pipeline {
     }
     pub mod cdc {
         pub use crate::pipeline::cdc::{
-            CaptureMeta, CaptureOutput, CdcCapture, run_capture, schema_resolver,
+            CaptureMeta, CaptureOutput, CdcCapture, Hold, run_capture, schema_resolver,
         };
     }
     pub mod cdc_admission {

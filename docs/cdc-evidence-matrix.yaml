@@ -2006,6 +2006,14 @@ defects:
     oracle: { caught_by: ["oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack"] }
     mongo: { caught_by: ["mongo_cdc_refuses_a_configured_collection_that_does_not_exist"] }
 
+  - id: cdc-object-logged-elsewhere-passes
+    what: "a change stream opens over an object whose changes the log names otherwise or not at all (an Oracle view, external or temporary table; a MySQL MERGE, FEDERATED, performance_schema or server log table, an information_schema view) and every run succeeds without them"
+    postgres: { na: "PostgreSQL judges every kind of relation in one place, which the seed cdc-table-not-checked-at-open turns off" }
+    mysql: { caught_by: ["roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table"] }
+    mssql: { na: "the server enables capture on a table only: sp_cdc_enable_table refuses a view, a synonym and a temporal history table (measured 2027-01-01)" }
+    oracle: { caught_by: ["oracle_cdc_refuses_a_view_before_the_first_ack"] }
+    mongo: { na: "a view and a time-series collection are judged by the listing of collections, a seed of its own" }
+
   - id: cdc-table-name-read-as-written
     what: "one reading of a change stream's `table:` takes the configured text instead of the relation the other readings resolved: another table's columns, baseline or changes reach the export"
     postgres: { caught_by: ["pg_cdc_classification_asks_about_the_resolved_relation_not_the_search_path_one"] }
@@ -2101,3 +2109,19 @@ defects:
     mssql: { caught_by: ["change_data_capture_off_for_the_database_is_named_as_that"] }
     oracle: { na: "capture instances and the cdc schema are SQL Server objects" }
     mongo: { na: "capture instances and the cdc schema are SQL Server objects" }
+
+  - id: stalled-stream-publishes
+    what: "a cdc run that lost its export lease publishes its manifest and moves the position, so the changes of the run that took over are delivered again, or on PostgreSQL the next run asks for a new baseline"
+    postgres: { caught_by: ["postgres_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mysql: { caught_by: ["mysql_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mssql: { caught_by: ["mssql_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    oracle: { caught_by: ["oracle_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mongo: { caught_by: ["mongo_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+
+  - id: expired-lease-not-taken-again
+    what: "a cdc run that slept longer than its lease stops although no other run took the lease, so a healthy stream ends with exit 2"
+    postgres: { caught_by: ["postgres_cdc_whose_lease_nobody_took_goes_on"] }
+    mysql: { caught_by: ["mysql_cdc_whose_lease_nobody_took_goes_on"] }
+    mssql: { caught_by: ["mssql_cdc_whose_lease_nobody_took_goes_on"] }
+    oracle: { caught_by: ["oracle_cdc_whose_lease_nobody_took_goes_on"] }
+    mongo: { caught_by: ["mongo_cdc_whose_lease_nobody_took_goes_on"] }

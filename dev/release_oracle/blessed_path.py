@@ -84,6 +84,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..pytools import registry
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine
 from .core import (Ledger, SkipCause, cell_gate, cell_parallel, container_for_port, docker_exec,
                    have, port_of, run, rivet)
 from . import readiness, scenarios
@@ -116,6 +118,49 @@ GOLDEN_TABLES = ("users", "orders", "content_items")
 # scenario. Read from the seed, not assumed.
 DATE_COLUMN = {"users": "created_at", "orders": "ordered_at", "content_items": "created_at"}
 
+
+class Golden(PerEngine):
+    """Which golden table an engine refuses to chunk by its id range, by design."""
+
+    unchunked: tuple[str, ...] = ()
+
+
+class PostgresGolden(Golden):
+    """PostgreSQL."""
+
+    engine = "postgres"
+
+
+class MySqlGolden(Golden):
+    """MySQL."""
+
+    engine = "mysql"
+
+
+class SqlServerGolden(Golden):
+    """SQL Server."""
+
+    engine = "mssql"
+
+
+class OracleGolden(Golden):
+    """Oracle chunks by a NUMBER(p <= 18, 0) only (docs/reference/oracle.md), and content_items.id is NUMBER(19)."""
+
+    engine = "oracle"
+    unchunked = ("content_items",)
+
+
+class MongoGolden(Golden):
+    """MongoDB refuses `mode: chunked` for every table."""
+
+    engine = "mongo"
+
+
+def _sql(engine: str) -> bool:
+    """Whether the engine holds SQL tables."""
+    return not Engine.of(engine).documents
+
+
 # The READ STRATEGIES, which are a separate axis from the tables. rivet has
 # four export runners and three of them own their own execution loop that
 # returns before the shared one — so a feature proven on `full` is proven on
@@ -133,30 +178,26 @@ DATE_COLUMN = {"users": "created_at", "orders": "ordered_at", "content_items": "
 SCENARIOS: dict[str, dict] = {
     "full":     {"block": "    mode: full", "applies": lambda t, e: True},
     "keyset":   {"block": "    mode: chunked\n    chunk_by_key: id\n    chunk_size: 20000",
-                 "applies": lambda t, e: e != "mongo"},
-    # Oracle range chunking needs NUMBER(p <= 18, 0) (docs/reference/oracle.md); content_items.id is
-    # NUMBER(19), which rivet refuses at plan by design.
+                 "applies": lambda t, e: _sql(e)},
     "chunked":  {"block": "    mode: chunked\n    chunk_column: id\n    chunk_size: 20000",
-                 "applies": lambda t, e: e != "mongo" and not (e == "oracle" and t == "content_items")},
+                 "applies": lambda t, e: _sql(e) and t not in Golden.of(e).unchunked},
     # `{date_col}` is substituted per table: the golden seed does NOT use one
     # name everywhere (orders has `ordered_at`, not `created_at`), and hard-
     # coding one produced a plan failure that looked like a product defect for
     # exactly as long as it took to read rivet's error — which named the real
     # column and suggested the right one.
     "datewin":  {"block": "    mode: chunked\n    chunk_column: {date_col}\n    chunk_by_days: 30",
-                 "applies": lambda t, e: e != "mongo" and t in DATE_COLUMN},
+                 "applies": lambda t, e: _sql(e) and t in DATE_COLUMN},
     "mongo_resume":   {"block": "    mode: full", "source": "  mongo: { page_size: 20000, resume: true }\n",
-                       "applies": lambda t, e: e == "mongo"},
+                       "applies": lambda t, e: not _sql(e)},
     "mongo_parallel": {"block": "    mode: full\n    parallel: 4", "source": "  mongo: { page_size: 20000 }\n",
-                       "applies": lambda t, e: e == "mongo"},
+                       "applies": lambda t, e: not _sql(e)},
 }
 
 
 def _block(engine: str, scenario: str, table: str) -> str:
     """The scenario's strategy block, its columns spelled as the engine's catalog does."""
     block = SCENARIOS[scenario]["block"].format(date_col=DATE_COLUMN.get(table, "created_at"))
-    if engine != "oracle":
-        return block
     return "\n".join(
         f"{k}: {scenarios.key_column(engine, v.strip())}" if k.strip() in ("chunk_by_key", "chunk_column") else line
         for line in block.splitlines() for k, _, v in [line.partition(":")]
@@ -230,7 +271,7 @@ def _parquet_rows_and_files(path: Path) -> tuple[int, int]:
 
 def _source_rows(engine: str, url: str, table: str) -> int:
     """Row count from the source engine's own client (`scenarios.source_query`); -1 when unresolvable, which the caller SKIPs, never agrees with."""
-    query = f"db.{table}.countDocuments({{}})" if engine == "mongo" else f"SELECT count(*) FROM {table}"
+    query = f"db.{table}.countDocuments({{}})" if Engine.of(engine).documents else f"SELECT count(*) FROM {table}"
     head = scenarios.source_query(engine, url, query)
     return int(head) if head.isdigit() else -1
 
@@ -316,7 +357,7 @@ def _downstream_unreached(led: Ledger, engine: str, tag: str, store: str, after:
     Silence here is the false-green shape: a run that dies at `check` and
     records nothing for `apply` looks, in a 200-row report, exactly like a run
     where apply was not applicable."""
-    order = ["init", "doctor", "check", "plan", "apply", "artifacts", "state", "oracle", "validate"]
+    order = "init doctor check plan apply artifacts state oracle validate".split()
     if after not in order:
         return
     for s in order[order.index(after) + 1 :]:
@@ -457,7 +498,7 @@ def sc_blessed_path(
     # `require` (= TLS + accept-any after the 2026-08-08 fix) is its honest
     # posture; the loopback SQL/Mongo stands serve plaintext, so `disable` is
     # theirs. Either way the flag must REACH the scaffold's source.tls block.
-    init_tls = "require" if engine == "mssql" else "disable"
+    init_tls = "require" if Engine.of(engine).tls else "disable"
     p = rivet(
         "init", "--source-env", "ORACLE_URL", "--tls", init_tls, "-o", str(cfg),
         env=env, timeout=scenarios.NO_TIMEOUT,
@@ -756,9 +797,8 @@ def sc_bq_cycle(led: Ledger, engine: str, tag: str, url: str, table: str) -> Non
     # load had in fact landed 1000 rows correctly.
     tbl = table.split(".")[-1]
     cfg = work / "rivet.yaml"
-    tls = "\n  tls: {accept_invalid_certs: true}" if engine == "mssql" else ""
     cfg.write_text(
-        f"source:\n  type: {engine}\n  url_env: ORACLE_URL{tls}\n"
+        f"source:\n  type: {engine}\n  url_env: ORACLE_URL{Engine.of(engine).tls_yaml}\n"
         f"exports:\n  - name: {cell_export(work)}\n    table: {table}\n"
         f"    mode: full\n    format: parquet\n"
         f"    destination: {{type: gcs, bucket: {bucket}, prefix: {pfx}/}}\n"
@@ -849,7 +889,7 @@ def verify_blessed_path(
         led.skipped(engine, tag, "blessed:store", "gcs", f"{engine} {tag} · gcs — store not up", cause=SkipCause.ENV,
                     target=readiness.store_target("gcs"))
 
-    if engine == "mongo" and not table:
+    if Engine.of(engine).documents and not table:
         sc_same_name_resume(led, engine, tag, url, state_url)
 
     if not tasks:

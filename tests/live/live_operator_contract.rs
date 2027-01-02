@@ -1371,7 +1371,7 @@ fn validate_on_a_recorded_delivery_that_is_gone(
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(
         said.contains("[RIVET_VERIFY_DELIVERY_ABSENT]")
-            && said.contains("rivet run --export")
+            && said.contains("run `rivet run` again")
             && !said.contains("legacy_run"),
         "the verdict names the gone delivery under its verify code and the remedy\n{said}"
     );
@@ -4902,7 +4902,7 @@ fn a_cdc_baseline_under_reconcile_is_not_counted(kind: SourceType) {
     let (hold, spare, key) = match LiveSource::of(kind) {
         LiveSource::Mongo => {
             let port = mongo_rs_port();
-            let hold = WireHold::holding(port, the_count_or_a_resumed_stream);
+            let hold = WireHold::holding(port, the_count_or_a_resumed_stream_past_the_scan());
             let url = s.rig.cdc_source_url();
             let through = url.replace(&format!(":{port}/"), &format!(":{}/", hold.port()));
             s.rig = s.rig.source_url(&through);

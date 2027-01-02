@@ -1080,7 +1080,7 @@ pub(crate) mod codes {
         );
         /// A statement that ran past the configured duration cap, carried by the existing
         /// `source::StatementDurationTimeout` marker (recognised in [`super::error_code`]).
-        pub(crate) const SOURCE_STATEMENT_TIMEOUT: Code = environment(
+        pub const SOURCE_STATEMENT_TIMEOUT: Code = environment(
             "RIVET_SOURCE_STATEMENT_TIMEOUT",
             Retry::Never,
             "raise `tuning.statement_timeout_s`, or narrow the chunk",
@@ -1341,7 +1341,7 @@ pub(crate) mod codes {
         /// A batch run's export lease stopped being its own while it ran, so it publishes no manifest and no `_SUCCESS`.
         pub const STATE_RUN_LEASE_LOST: Code = busy(
             "RIVET_STATE_RUN_LEASE_LOST",
-            "run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS`",
+            "run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS` after that",
         );
         /// `rivet plan` could not read the source it plans over (no connection, a refused login, a missing table or collection).
         pub const PLAN_SOURCE_UNREADABLE: Code = environment(
@@ -1875,6 +1875,11 @@ pub(crate) mod codes {
         pub const RUN_SCHEMA_DRIFT: Code = drift(
             "RIVET_RUN_SCHEMA_DRIFT",
             "review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back",
+        );
+        /// A name of the table stands for another column than in the rows delivered before, which an incremental run does not read again.
+        pub const RUN_COLUMN_REPLACED: Code = drift(
+            "RIVET_RUN_COLUMN_REPLACED",
+            "run `rivet state accept` when the rows delivered before are right as they are, or `rivet state reset` to read the whole table again",
         );
         /// `run --reconcile` could not obtain the source count to compare.
         pub const RUN_RECONCILE_UNVERIFIED: Code = environment(
