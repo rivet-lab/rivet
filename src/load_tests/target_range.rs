@@ -10,7 +10,7 @@ mod tests {
     use parquet::file::properties::{EnabledStatistics, WriterProperties};
     use parquet::schema::types::ColumnPath;
     use rivet_load::facade::load::target_range::{
-        Ranges, holds_temporal, refuse_null_lists, refuse_outside_ranges,
+        Ranges, refuse_null_lists, refuse_outside_ranges,
     };
     use std::sync::Arc;
 
@@ -139,35 +139,19 @@ mod tests {
         assert!(said.contains("column `d` holds +10000-01-01"), "{said}");
     }
 
-    /// The ranges the orchestrator checks are BigQuery's alone; ClickHouse checks its own reads and Snowflake holds every date.
+    /// The ranges of a column are checked when BigQuery declares it a date or timestamp, or a list of them, and for no other warehouse.
     #[test]
-    fn only_a_bigquery_load_is_checked_by_the_orchestrator() {
-        let ranges = |t: &crate::config::load::LoadTarget| {
-            crate::targets::targets()
-                .warehouse_of(t)
-                .orchestrated_ranges()
-        };
-        let checked: Vec<(&str, usize)> = crate::targets::tests::every_target()
-            .iter()
-            .map(|t| (t.name(), ranges(t).len()))
-            .filter(|(_, n)| *n > 0)
-            .collect();
-        assert_eq!(checked, [("bigquery", 2)]);
-    }
-
-    /// A column is temporal when BigQuery declares it a date or timestamp, or a list of them, and for no other warehouse.
-    #[test]
-    fn a_column_is_temporal_by_its_bigquery_type_alone() {
-        use crate::types::target::{BqType, ChType, TargetColumnSpec, TargetStatus, TargetType};
-        let spec = |t: TargetType| TargetColumnSpec {
-            column_name: "c".into(),
-            target_type: t.clone(),
-            autoload_type: t,
-            status: TargetStatus::Ok,
-            note: None,
-            cast_sql: None,
-            fill: None,
-            read_from: None,
+    fn only_a_temporal_bigquery_column_is_checked_by_the_orchestrator() {
+        use crate::types::target::{BqType, ChType, TargetType};
+        let checked = |t: TargetType| -> Vec<&str> {
+            crate::targets::tests::every_target()
+                .iter()
+                .filter(|at| {
+                    let warehouse = crate::targets::targets().warehouse_of(at);
+                    !warehouse.orchestrated_ranges(&t).is_empty()
+                })
+                .map(|at| at.name())
+                .collect()
         };
         for (t, want) in [
             (BqType::Date, true),
@@ -179,10 +163,27 @@ mod tests {
             (BqType::String, false),
             (BqType::Array(Box::new(BqType::Int64)), false),
         ] {
-            assert_eq!(holds_temporal(&spec(t.clone().into())), want, "{t}");
+            let by: &[&str] = if want { &["bigquery"] } else { &[] };
+            assert_eq!(checked(t.clone().into()), by, "{t}");
         }
-        assert!(!holds_temporal(&spec(ChType::Date32.into())));
-        assert!(!holds_temporal(&spec(TargetType::Unmapped)));
+        assert!(checked(ChType::Date32.into()).is_empty());
+        assert!(checked(TargetType::Unmapped).is_empty());
+    }
+
+    /// The reason BigQuery gives for refusing a NULL list; no other warehouse gives one, and no other type has one.
+    fn null_list_refusal() -> &'static str {
+        use crate::types::target::{BqType, TargetType};
+        let list: TargetType = BqType::Array(Box::new(BqType::Int64)).into();
+        let told: Vec<_> = crate::targets::tests::every_target()
+            .iter()
+            .filter_map(|at| {
+                let warehouse = crate::targets::targets().warehouse_of(at);
+                assert_eq!(warehouse.null_list_refusal(&BqType::Int64.into()), None);
+                warehouse.null_list_refusal(&list)
+            })
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        told[0]
     }
 
     fn list_part_refusal(
@@ -224,10 +225,9 @@ mod tests {
         }];
         let err = refuse_null_lists(
             &store,
-            "p.parquet",
-            "gs://b/p.parquet",
+            ("p.parquet", "gs://b/p.parquet"),
             &meta,
-            &columns,
+            (&columns, null_list_refusal()),
             cdc,
         )
         .err()?;

@@ -133,7 +133,7 @@ scenarios:
     cell: { test: stand_dest_gcs_postgres }
 
   - id: DestinationConfig.oneshot_budget_mb
-    what: "`exports[].destination.oneshot_budget_mb`: Cap on the RAM one-shot (single-PUT) upload buffers may hold, in MB (default 64; cloud destinations only). A one-shot PUT buffers the whole part; on GCS and Azure the store then records a `Content-MD5` that `validate` checks, and on every store it is one request instead of a sequential multipart (S3 verifies size-only either way). A part that does not fit the remaining budget streams instead (memory-bounded). `0` streams every non-empty part. Each distinct value is one pool per rivet process, shared by every destination configured with it (including each table of a CDC export). Different values are separate pools, so worst-case one-shot RAM is the sum of the distinct values in use; under `parallel_export_processes` every child has its own."
+    what: "`exports[].destination.oneshot_budget_mb`: Cap on the RAM one-shot (single-PUT) upload buffers may hold, in MB (default 64; cloud destinations only). A one-shot PUT buffers the whole part; on GCS and Azure the store then records a `Content-MD5` that `validate` checks, and on every store it is one request instead of a multipart upload (S3 verifies size-only either way). A part that does not fit the remaining budget streams instead, in several pieces of 5 MB at once; all streams together hold at most half of this value on top of it. `0` streams every non-empty part, one piece after another. Each distinct value is one pool per rivet process, shared by every destination configured with it (including each table of a CDC export). Different values are separate pools, so worst-case one-shot RAM is the sum of the distinct values in use; under `parallel_export_processes` every child has its own."
     varies: none
     cell: { test: a_part_over_the_one_shot_budget_is_uploaded_in_pieces }
 
@@ -361,6 +361,11 @@ scenarios:
     what: "`exports[].time_column_type`"
     varies: none
     cell: { test: a_unix_time_column_takes_the_rows_of_the_window }
+
+  - id: ExportConfig.upload_parallelism
+    what: "`exports[].upload_parallelism`: How many finished files of one read are uploaded at once (default 1, at most 16). A read whose rows make several files (`max_file_size`) writes all of them on this machine's disk first and then uploads them one after another; `4` uploads four at a time, which shortens the run when the store answers slowly. With `parallel` above 1 every worker uploads its own files this way, so up to `parallel` x `upload_parallelism` uploads are on their way. A read that makes one file is not changed. A change stream (`mode: cdc`) does not read it; its `initial: snapshot` does."
+    varies: none
+    cell: { test: several_files_of_one_read_are_uploaded_at_once }
 
   - id: ExportConfig.verify
     what: "`exports[].verify`: Integrity depth `--validate` requires: `size` (default), or `content` (every part's MD5 as the store lists it; validation is refused on `local` and `s3`)."

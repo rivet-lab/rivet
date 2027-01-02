@@ -53,10 +53,10 @@ pub mod config {
     }
     pub mod load {
         pub use crate::config::load::{
-            BaseSupport, Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LayoutChoice, LoadSection,
-            LoadTarget, LoadTargetKind, MAX_TABLE_PARTITIONS, PartitionForm, PartitionSpec,
-            effective_load,
+            Granularity, HOURLY_LIFETIME_DAYS, KeyColumns, LayoutChoice, LoadSection,
+            MAX_TABLE_PARTITIONS, PartitionForm, PartitionSpec, effective_load,
         };
+        pub use crate::config::load_target::{BaseSupport, LoadTarget, LoadTargetKind};
     }
     pub mod quantity {
         pub use crate::config::quantity::{DEFAULT_COUNT, Knob};
@@ -72,9 +72,10 @@ pub mod config {
     }
     pub mod url {
         pub use crate::config::url::{
-            host_is_loopback, require_https_bigquery_endpoint, require_https_clickhouse_url,
-            require_https_webhook, url_tls,
+            require_https_bigquery_endpoint, require_https_clickhouse_url, require_https_webhook,
+            url_tls,
         };
+        pub use crate::egress::host_is_loopback;
     }
 }
 pub mod enrich {

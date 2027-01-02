@@ -129,6 +129,7 @@ scenarios:
     what: "a column read as `interval` is delivered by the change stream with the type and values of the source, as batch delivers it"
     reads: interval
     postgres: { test: postgres_cdc_delivers_values_as_batch_does, oracle: independent }
+    oracle: { test: oracle_cdc_delivers_values_as_batch_does, oracle: independent }
 
   - id: override_text_over_a_typed_column_is_admitted_where_one_spelling_is_proven
     what: "a PostgreSQL boolean, smallint, integer, bigint, oid or integer domain, or a SQL Server bigint, int, smallint, tinyint, decimal, numeric, money or smallmoney column declared `text` under `columns:` is delivered as the server's own text by a batch export, the CDC baseline leg and the change stream alike (one spelling per value in one `__changes` log), where a batch export and a CDC baseline leg refused it RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) before 2026-11-30; a PostgreSQL timestamp column declared `text` on a stream-only export is the server's own text too"

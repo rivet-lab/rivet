@@ -5,7 +5,7 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::load::renamed::{HeldColumn, RenameControl};
-use crate::load::target::TypeClash;
+use crate::load::target::{TypeClash, Warehouse as _};
 use crate::scalar::to_usize;
 use crate::types::target::{BqType, FileColumn, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};
@@ -311,7 +311,7 @@ impl TargetLoader for BigQueryLoader {
     }
 
     fn server(&self) -> String {
-        crate::config::load::LoadTargetKind::Bigquery.server_key(&self.project)
+        BigQuery.server_key(&self.project)
     }
 
     fn object_kind(&self, table: &str) -> Result<crate::load::ObjectKind> {
@@ -1160,11 +1160,22 @@ impl crate::load::target::Warehouse for BigQuery {
 
     fn orchestrated_ranges(
         &self,
+        ty: &TargetType,
     ) -> &'static [(
         crate::types::target::TemporalKind,
         crate::types::target::ValueRange,
     )] {
-        &crate::types::target::BIGQUERY_TEMPORAL_RANGES
+        match ty {
+            TargetType::BigQuery(t) if t.is_temporal() => {
+                &crate::types::target::BIGQUERY_TEMPORAL_RANGES
+            }
+            TargetType::BigQuery(_)
+            | TargetType::Snowflake(_)
+            | TargetType::ClickHouse(_)
+            | TargetType::DuckDb(_)
+            | TargetType::Iceberg(_)
+            | TargetType::Unmapped => &[],
+        }
     }
 
     fn checked_list(&self, t: &TargetType) -> Option<crate::load::target::ListShape> {
@@ -1198,6 +1209,17 @@ impl crate::load::target::Warehouse for BigQuery {
             | TargetType::Iceberg(_)
             | TargetType::Unmapped => None,
         }
+    }
+
+    fn null_list_refusal(&self, ty: &TargetType) -> Option<&'static str> {
+        matches!(
+            ty,
+            TargetType::BigQuery(BqType::Array(_) | BqType::PlainArray(_))
+        )
+        .then_some(
+            "a BigQuery REPEATED field cannot be NULL: it would load as [], the same value as an \
+             empty list",
+        )
     }
 
     fn asks_with_the_destination_credential(&self) -> bool {
@@ -1236,6 +1258,77 @@ impl crate::load::target::Warehouse for BigQuery {
             names.push(merging_table(table));
         }
         names
+    }
+
+    fn place(&self, names: &[&str]) -> String {
+        format!("BigQuery dataset `{}`", names.join(":"))
+    }
+
+    fn keeps_beside_the_parts(&self, _key: &str, _dir: &str) -> bool {
+        false
+    }
+
+    fn server_key(&self, _address: &str) -> String {
+        String::new()
+    }
+
+    fn reads_from(&self, dest: crate::config::DestinationType) -> bool {
+        dest == crate::config::DestinationType::Gcs
+    }
+
+    fn readable_destinations(&self) -> &'static str {
+        "GCS only (Snowflake via storage integration, BigQuery via LOAD DATA; \
+         ClickHouse also reads S3 and Azure). Stage the export to a gcs destination, \
+         or drop the load block."
+    }
+
+    fn names_jobs(&self) -> bool {
+        true
+    }
+
+    fn renames_lookalikes(&self) -> bool {
+        true
+    }
+
+    fn budgets_partitions(&self) -> bool {
+        true
+    }
+
+    fn fills_an_added_column(&self) -> bool {
+        false
+    }
+
+    fn renames_a_column(&self) -> bool {
+        true
+    }
+
+    fn stops_at_a_retype(&self, _was: &str, _now: &str) -> bool {
+        false
+    }
+
+    fn keeps_column_types(&self, _mode: crate::load::plan::LoadMode) -> bool {
+        true
+    }
+
+    fn draft(
+        &self,
+        flag: &dyn Fn(&str) -> Option<crate::secret::Secret>,
+    ) -> Option<crate::load::target::LoadDraft> {
+        use crate::load::target::{DraftLine, LoadDraft};
+        Some(LoadDraft {
+            intro: &[
+                "# The warehouse half of the cycle: `rivet load` fills it, `rivet compact` merges.",
+                "# Review every value below — they are guesses from the catalog, not decisions.",
+            ],
+            own: vec![
+                DraftLine::Value("project", flag("--bigquery-project")?, ""),
+                DraftLine::Value("dataset", flag("--bigquery-dataset")?, ""),
+            ],
+            partition: (
+                crate::config::load::Granularity::Day,
+                "day holds ~4,000 partitions (11 years); use month for a longer history",
+            ),
+        })
     }
 }
 

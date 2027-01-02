@@ -280,7 +280,7 @@ fn has_a_part(dir: &std::path::Path) -> bool {
 }
 
 /// While the run is alive every reset is refused, twice over; it then delivers every row,
-/// and once it has ended the same resets go through.
+/// and once it has ended the same resets go through. Fix cell of #2126.
 fn a_reset_is_refused_while_the_run_is_alive_and_works_after_it(
     engine: SqlEngine,
     key_line: &str,
@@ -289,6 +289,7 @@ fn a_reset_is_refused_while_the_run_is_alive_and_works_after_it(
     let s = Scenario::new(engine, key_line, state);
     let export = s.rig.export_name().to_string();
     let mut owner = s.spawn_mid_run();
+    let held = s.rig.held_still(owner.id(), &s.url);
     let live_run = s.state.running_run_id(&s.rig.config_path(), &export);
     let runs_before = s.chunk_runs();
 
@@ -336,6 +337,7 @@ fn a_reset_is_refused_while_the_run_is_alive_and_works_after_it(
         );
     }
 
+    drop(held);
     assert!(
         owner.wait().unwrap().success(),
         "the run the resets were refused for must finish"
@@ -358,6 +360,7 @@ fn a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
     s.rig = s.rig.source_url_env(SOURCE_VAR);
     let export = s.rig.export_name().to_string();
     let mut owner = s.spawn_mid_run_with(&[(SOURCE_VAR, engine.url())]);
+    let held = s.rig.held_still(owner.id(), &s.url);
     let (runs, tasks) = (s.chunk_runs(), s.chunk_tasks());
     assert_eq!(runs, 1, "fixture: a range run keeps one chunk run");
     assert!(tasks > 1, "fixture: the run holds its chunk tasks");
@@ -427,6 +430,7 @@ fn a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
         );
     }
 
+    drop(held);
     let out = owner.wait_with_output().unwrap();
     assert!(
         out.status.success(),
@@ -442,6 +446,7 @@ fn a_killed_run_does_not_block_the_reset(engine: SqlEngine, key_line: &str, stat
     let s = Scenario::new(engine, key_line, state);
     let export = s.rig.export_name().to_string();
     let mut owner = s.spawn_mid_run();
+    let held = s.rig.held_still(owner.id(), &s.url);
     let live_run = s.state.running_run_id(&s.rig.config_path(), &export);
     s.assert_refused(
         &["reset-chunks", "--export", &export],
@@ -449,6 +454,7 @@ fn a_killed_run_does_not_block_the_reset(engine: SqlEngine, key_line: &str, stat
         &live_run,
     );
     owner.kill().expect("SIGKILL the run");
+    drop(held);
     assert!(
         !owner.wait().unwrap().success(),
         "fixture: the run was killed"
@@ -492,6 +498,7 @@ fn a_run_whose_checkpoint_rows_vanish_fails_loudly(engine: SqlEngine, state: Sta
     s.rig = s.rig.leaving_its_pages_beside_a_released_claim();
     let export = s.rig.export_name().to_string();
     let mut owner = s.spawn_mid_run();
+    let held = s.rig.held_still(owner.id(), &s.url);
     s.state.exec(
         &s.rig.config_path(),
         &format!(
@@ -504,6 +511,7 @@ fn a_run_whose_checkpoint_rows_vanish_fails_loudly(engine: SqlEngine, state: Sta
         owner.try_wait().unwrap().is_none(),
         "fixture: the run must still be alive when its checkpoint rows go"
     );
+    drop(held);
     let out = owner.wait_with_output().unwrap();
     assert_eq!(
         out.status.code(),
@@ -554,6 +562,7 @@ fn a_run_that_loses_its_checkpoint_rows_ends_gone(
     s.rig = s.rig.leaving_its_pages_beside_a_released_claim();
     let export = s.rig.export_name().to_string();
     let mut owner = s.spawn_mid_run();
+    let still = s.rig.held_still(owner.id(), &s.url);
     let mut held = None;
     match how {
         Vanish::HeldDelete => {
@@ -586,6 +595,7 @@ fn a_run_that_loses_its_checkpoint_rows_ends_gone(
             );
         }
     }
+    drop(still);
     if let Some(c) = held.as_mut() {
         let t0 = std::time::Instant::now();
         while t0.elapsed().as_secs() < 8 && owner.try_wait().unwrap().is_none() {
@@ -908,6 +918,7 @@ fn an_accept_under_another_host_spelling_leaves_the_live_run(state: State) {
     s.rig = s.rig.source_url_env(SOURCE_VAR);
     let export = s.rig.export_name().to_string();
     let mut owner = s.spawn_mid_run_with(&[(SOURCE_VAR, engine.url())]);
+    let held = s.rig.held_still(owner.id(), &s.url);
     let live_run = s.state.running_run_id(&s.rig.config_path(), &export);
     let (_forward, other) = respelled_source(engine.url());
     let mut envs = s.env().to_vec();
@@ -927,6 +938,7 @@ fn an_accept_under_another_host_spelling_leaves_the_live_run(state: State) {
             out.status.code()
         );
     }
+    drop(held);
     assert!(owner.wait().unwrap().success(), "the run must finish");
     s.assert_every_row_delivered_once("after the refused accepts");
 }
