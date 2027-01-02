@@ -11950,13 +11950,31 @@ seeds:
           - a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column
           - a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined
       postgres:
-        na: "the switch is in the SQL Server reader; 2027-01-01: a text that is not UTF-8 in a SQL_ASCII database is still a failed query without its column, a follow-up; every other encoding refuses it at the write"
+        na: "the switch is in the SQL Server reader; the PostgreSQL reader has pg-broken-text-unnamed"
       mysql:
         na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
       oracle:
         na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
       mongo:
         na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
+  - name: pg-broken-text-unnamed
+    class: "a PostgreSQL text with no UTF-8 form, unchecked bytes of a SQL_ASCII database or an unassigned byte of a WIN1252 one, stops a batch export or a CDC stream as a failed query that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the server's words `invalid byte sequence for encoding \"UTF8\"`"
+    scope: source
+    switch: pg-broken-text-unnamed
+    engines:
+      postgres:
+        cells:
+          - a_text_value_that_is_not_utf8_is_refused_by_name_not_a_panic
+          - a_captured_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined
+      mysql:
+        na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
+      mssql:
+        na: "the switch is in the PostgreSQL reader; the SQL Server reader has mssql-broken-text-unnamed"
+      oracle:
+        na: "the switch is in the PostgreSQL reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column in a batch export, a follow-up"
+      mongo:
+        na: "the switch is in the PostgreSQL reader; the MongoDB reader has mongo-broken-text-unnamed"
   - name: oracle-cdc-broken-text-replaced
     class: "an Oracle CDC run delivers a captured NVARCHAR2 with half of a surrogate pair with U+FFFD in place of it, exit 0: the SQL text of the change is taken for one of an unknown shape and the value is asked of MINE_VALUE, which converts it to the database character set"
     history: "found 2027-01-01 on 0.35.0: D83D0078 in the table, U+FFFD and x in the file, exit 0"
@@ -12432,13 +12450,13 @@ seeds:
     switch: check-probes-an-unordered-row
     engines:
       postgres:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_postgres, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_postgres, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       mysql:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mysql, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mysql, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       mssql:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mssql, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mssql, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       oracle:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_oracle, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_oracle, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       mongo:
         na: "a MongoDB export has no converter override, so check reads no document for one"
 
@@ -14638,7 +14656,7 @@ seeds:
       mssql:
         na: "the description the types come from holds no nullability, so sp_describe_first_result_set is asked (crates/rivet-source-mssql)"
       oracle:
-        cells: [not_null_cursor_delivers_once_oracle]
+        cells: [a_view_over_a_nullable_cursor_is_refused_oracle]
       mongo:
         na: "a collection has no described columns (crates/rivet-source-mongo)"
       lib:

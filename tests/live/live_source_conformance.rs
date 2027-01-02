@@ -24,7 +24,7 @@ use rivet::tuning::{SourceTuning, StatementLimits};
 use rivet::types::{ColumnOverrides, EngineTypes, TypeMapping};
 use rivet_core::facade::answer::Answer;
 use rivet_core::facade::error::{Result, error_code};
-use rivet_core::facade::sql::{FoundRelation, NamePart, TableName};
+use rivet_core::facade::sql::{FoundRelation, NamePart, Statement, TableName};
 use rivet_scenarios::source_method::SourceMethod;
 
 /// A connected source that records which methods its caller asked.
@@ -131,7 +131,7 @@ impl BatchSink for Collected {
 /// Read `query` whole (of `relation`, for an engine that reads a collection by name) into `sink`; whoever hears its columns waits on a runtime of its own, as a state session that connects again does.
 fn export(
     source: &mut Noted,
-    query: &str,
+    query: &Statement,
     relation: Option<&str>,
     sink: &mut Collected,
 ) -> Result<()> {
@@ -170,7 +170,7 @@ fn export(
 /// What one whole read of `query` hands its sink.
 fn read(source: &mut Noted, query: &str, relation: Option<&str>) -> Collected {
     let mut sink = Collected::default();
-    export(source, query, relation, &mut sink).expect("export");
+    export(source, &Statement::in_test(query), relation, &mut sink).expect("export");
     sink
 }
 
@@ -370,12 +370,12 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::ServerContext => context_names_the_engine(s, way.label),
         SourceMethod::TypeMappings => {
             maps_every_column(s, engine, table, |c, q| {
-                c.type_mappings(q, &Default::default())
+                c.type_mappings(&Statement::in_test(q), &Default::default())
             });
         }
         SourceMethod::StatementMappings => {
             maps_every_column(s, engine, table, |c, q| {
-                c.statement_mappings(q, &Default::default())
+                c.statement_mappings(&Statement::in_test(q), &Default::default())
             });
             types_a_literal_as_the_read_delivers_it(s, table);
         }
@@ -396,7 +396,9 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
         SourceMethod::FinerThanMicrosecondInQuery => {
             names_finer_columns(engine, table, |t| {
                 let query = format!("SELECT * FROM {t}");
-                s.catalog().finer_than_microsecond_in_query(&query).unwrap()
+                s.catalog()
+                    .finer_than_microsecond_in_query(&Statement::in_test(&query))
+                    .unwrap()
             });
         }
         SourceMethod::RefuseRead => refuses_the_read_it_cannot_carry(s, engine, table),
@@ -426,7 +428,10 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
     let (table, _guard) = engine.create("conf_lock", &columns);
     engine.insert_rows(&table, "id, payload", 1..=1, |i| format!("({i}, {i})"));
     let query = format!("SELECT * FROM {table}");
-    let described = |s: &mut Noted| s.catalog().type_mappings(&query, &Default::default());
+    let described = |s: &mut Noted| {
+        s.catalog()
+            .type_mappings(&Statement::in_test(&query), &Default::default())
+    };
     s.limit_statements(LOCK_LIMIT).unwrap();
     assert_eq!(described(s).unwrap().len(), 2);
     if let Some(_held) = crate::live_stop_class::locked_against_readers(engine, &table) {
@@ -437,7 +442,9 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
         assert!(refused.contains(lock_timeout_error(engine)), "{refused}");
         assert!(waited < 15_000, "waited {waited} ms");
         if matches!(engine, SqlEngine::Mssql) {
-            let set = s.query_scalar("SELECT @@LOCK_TIMEOUT").unwrap();
+            let set = s
+                .query_scalar(&Statement::in_test("SELECT @@LOCK_TIMEOUT"))
+                .unwrap();
             assert_eq!(set.as_deref(), Some("1000"), "the session's limit");
         } else {
             assert!(waited >= 500, "waited {waited} ms");
@@ -466,7 +473,10 @@ fn renews_without_the_last_limits(s: &mut Noted, engine: SqlEngine) {
     if let Some(held) = crate::live_stop_class::locked_against_readers(engine, &table) {
         let query = format!("SELECT * FROM {table}");
         let described = std::thread::scope(|scope| {
-            let asked = scope.spawn(|| s.catalog().type_mappings(&query, &Default::default()));
+            let asked = scope.spawn(|| {
+                s.catalog()
+                    .type_mappings(&Statement::in_test(&query), &Default::default())
+            });
             std::thread::sleep(std::time::Duration::from_millis(2_500));
             drop(held);
             asked.join().unwrap()
@@ -498,7 +508,7 @@ fn names_its_engine(s: &Noted, kind: SourceType) {
 /// A number is its text and a NULL is none; Oracle's BINARY_FLOAT, BINARY_DOUBLE and BOOLEAN are text too.
 fn answers_scalars(s: &mut Noted, engine: SqlEngine, table: &str) {
     let mut scalar = |sql: String| {
-        s.query_scalar(&sql)
+        s.query_scalar(&Statement::in_test(&sql))
             .unwrap_or_else(|e| panic!("{sql}: {e:#}"))
     };
     assert_eq!(
@@ -597,10 +607,10 @@ fn types_a_literal_as_the_read_delivers_it(s: &mut Noted, table: &str) {
     let query = &format!("SELECT 1 AS a FROM {table}");
     let described = s
         .catalog()
-        .statement_mappings(query, &Default::default())
+        .statement_mappings(&Statement::in_test(query), &Default::default())
         .expect("statement_mappings");
     let mut sink = Collected::default();
-    export(s, query, None, &mut sink).expect("the literal is read");
+    export(s, &Statement::in_test(query), None, &mut sink).expect("the literal is read");
     assert_eq!(described[0].arrow_type.as_ref(), sink.first_type.as_ref());
     assert!(sink.first_type.is_some());
 }
@@ -645,7 +655,9 @@ fn tells_nullable_columns(s: &mut Noted, engine: SqlEngine, table: &str) {
         ("updated_at", Some(true)),
         ("no_such_column", None),
     ] {
-        let said = s.catalog().column_nullable(&probe, &column(engine, name));
+        let said = s
+            .catalog()
+            .column_nullable(&Statement::in_test(&probe), &column(engine, name));
         let (said, want) = (said.unwrap(), nullability(want));
         assert_eq!(said.settle(|no| no), want.settle(|no| no), "{name}");
     }
@@ -683,7 +695,9 @@ fn proves_no_column_that_holds_null(s: &mut Noted, engine: SqlEngine) {
             engine.exec(&create);
             engine.view_made(format!("{table}_v"))
         });
-        let said = s.catalog().column_nullable(&query, &column);
+        let said = s
+            .catalog()
+            .column_nullable(&Statement::in_test(&query), &column);
         let nulls = engine.nulls_in(&query, "c");
         let proof = said.expect("column_nullable").settle(|no| no).is_ok();
         holding += usize::from(nulls > 0);
@@ -726,7 +740,9 @@ fn proves_no_declaration_the_rows_escape(s: &mut Noted, engine: SqlEngine) {
         exec("ALTER TABLE {t} MODIFY (c NOT NULL ENABLE NOVALIDATE)");
     }
     let query = format!("SELECT * FROM {table}");
-    let said = s.catalog().column_nullable(&query, &column(engine, "c"));
+    let said = s
+        .catalog()
+        .column_nullable(&Statement::in_test(&query), &column(engine, "c"));
     let nulls = engine.nulls_in(&query, "c");
     assert_eq!(nulls, 1);
     let proof = said.expect("column_nullable").settle(|no| no);
@@ -751,9 +767,10 @@ fn refuses_the_read_it_cannot_carry(s: &mut Noted, engine: SqlEngine, table: &st
             mode: IncrementalCursorMode::SingleColumn,
             settle: None,
         });
-        let read = s
-            .catalog()
-            .refuse_read(&format!("SELECT * FROM {table}"), plan.as_ref());
+        let read = s.catalog().refuse_read(
+            &Statement::in_test(format!("SELECT * FROM {table}")),
+            plan.as_ref(),
+        );
         read.err().map(|e| error_code(&e))
     };
     assert_eq!(code(table, None), None);
@@ -1000,10 +1017,14 @@ fn finds_schemas(s: &mut Noted, way: &Ways, table: &str) {
     };
     let asked = [bare(table.to_string()), bare(unique_name("conf_absent"))];
     let want = way.found.map_or(vec![], |(schema, number, database)| {
-        let number = s.query_scalar(&number(table)).unwrap();
+        let number = s.query_scalar(&Statement::in_test(number(table))).unwrap();
         assert!(number.is_some(), "the server numbers {table}");
         let schema = schema.to_string();
-        let database = database.map(|asked| s.query_scalar(asked).unwrap().expect("a name"));
+        let database = database.map(|asked| {
+            s.query_scalar(&Statement::in_test(asked))
+                .unwrap()
+                .expect("a name")
+        });
         let found = FoundRelation {
             schema,
             number,
@@ -1041,7 +1062,7 @@ fn names_the_error_of_a_probe_of_a_user_type(s: &mut Noted, engine: SqlEngine) {
         mood.0
     );
     let refused = s
-        .query_scalar_within(&probe, 30)
+        .query_scalar_within(&Statement::in_test(&probe), 30)
         .expect_err("it divides by zero");
     let said = format!("{refused:#}");
     assert!(said.contains("division by zero"), "{said}");
@@ -1084,7 +1105,7 @@ fn tells_the_captured_tables(s: &mut Noted, engine: SqlEngine, table: &str) {
         relation: typed.clone(),
         readable: Some(ReadableColumns {
             columns: vec!["b".into(), "n".into(), "Odd name".into()],
-            select: format!("SELECT \"b\", \"n\", \"Odd name\" FROM {typed}"),
+            select: Statement::in_test(format!("SELECT \"b\", \"n\", \"Odd name\" FROM {typed}")),
             unreadable: vec!["a".into()],
         }),
     };
@@ -1164,7 +1185,13 @@ fn samples_the_servers_counter(s: &mut Noted, engine: SqlEngine) {
         engine.exec("CHECKPOINT");
     }
     let counter = |s: &mut Noted| {
-        let read = |sql: &&str| s.query_scalar(sql).ok().flatten()?.parse::<u64>().ok();
+        let read = |sql: &&str| {
+            s.query_scalar(&Statement::in_test(*sql))
+                .ok()
+                .flatten()?
+                .parse::<u64>()
+                .ok()
+        };
         ways(engine)
             .pressure_sql
             .iter()
@@ -1223,18 +1250,34 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         SourceMethod::PinIncarnation => refuses_another_incarnation(s),
         SourceMethod::KeySampler => samples_its_own_keys(s.key_sampler().expect("a sampler")),
         SourceMethod::QueryScalar => {
-            assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
-            assert_eq!(s.query_scalar("SELECT MIN(_id) FROM t").unwrap(), None);
+            assert_eq!(
+                s.query_scalar(&Statement::in_test(count))
+                    .unwrap()
+                    .as_deref(),
+                Some("40")
+            );
+            assert_eq!(
+                s.query_scalar(&Statement::in_test("SELECT MIN(_id) FROM t"))
+                    .unwrap(),
+                None
+            );
         }
         SourceMethod::QueryScalarWithin => {
             for budget in [0, 1] {
-                let said = s.query_scalar_within(count, budget).unwrap();
+                let said = s
+                    .query_scalar_within(&Statement::in_test(count), budget)
+                    .unwrap();
                 assert_eq!(said.as_deref(), Some("40"), "a budget of {budget} s");
             }
         }
         SourceMethod::LimitStatements => {
             s.limit_statements(LOCK_LIMIT).unwrap();
-            assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
+            assert_eq!(
+                s.query_scalar(&Statement::in_test(count))
+                    .unwrap()
+                    .as_deref(),
+                Some("40")
+            );
         }
         SourceMethod::Renew => {
             m.create_empty_collection("none");
@@ -1265,10 +1308,14 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         SourceMethod::HarmCounters => counters_are_the_engines_own(s, "mongo_"),
         SourceMethod::ServerContext => context_names_the_engine(s, "mongodb"),
         SourceMethod::TypeMappings => {
-            maps_the_document(s, |c, q| c.type_mappings(q, &Default::default()));
+            maps_the_document(s, |c, q| {
+                c.type_mappings(&Statement::in_test(q), &Default::default())
+            });
         }
         SourceMethod::StatementMappings => {
-            maps_the_document(s, |c, q| c.statement_mappings(q, &Default::default()));
+            maps_the_document(s, |c, q| {
+                c.statement_mappings(&Statement::in_test(q), &Default::default())
+            });
         }
         SourceMethod::PrimaryKey => assert_eq!(
             s.catalog().primary_key(TableName::written("t")).unwrap(),
@@ -1286,7 +1333,10 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
             );
         }
         SourceMethod::ColumnNullable => {
-            let said = s.catalog().column_nullable("t", "_id").unwrap();
+            let said = s
+                .catalog()
+                .column_nullable(&Statement::in_test("t"), "_id")
+                .unwrap();
             assert_eq!(said.settle(|no| no), nullability(None).settle(|no| no));
         }
         SourceMethod::FinerThanMicrosecondColumns => assert_eq!(
@@ -1297,13 +1347,17 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         ),
         SourceMethod::FinerThanMicrosecondInQuery => assert_eq!(
             s.catalog()
-                .finer_than_microsecond_in_query("SELECT * FROM t")
+                .finer_than_microsecond_in_query(&Statement::in_test("SELECT * FROM t"))
                 .unwrap(),
             Vec::<String>::new()
         ),
         SourceMethod::RefuseRead => {
-            s.catalog().refuse_read("SELECT * FROM t", None).unwrap();
-            let refused = s.catalog().refuse_read("SELECT _id FROM t", None);
+            s.catalog()
+                .refuse_read(&Statement::in_test("SELECT * FROM t"), None)
+                .unwrap();
+            let refused = s
+                .catalog()
+                .refuse_read(&Statement::in_test("SELECT _id FROM t"), None);
             assert_eq!(
                 error_code(&refused.unwrap_err()),
                 Some("RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED")
@@ -1386,8 +1440,13 @@ fn samples_its_own_keys(sampler: &mut dyn KeySampler) {
 /// A read of a collection pinned to a UUID it does not have stops by its code.
 fn refuses_another_incarnation(s: &mut Noted) {
     s.pin_incarnation("t", &"00".repeat(16));
-    let refused = export(s, "SELECT * FROM t", Some("t"), &mut Collected::default())
-        .expect_err("the collection is not the pinned one");
+    let refused = export(
+        s,
+        &Statement::in_test("SELECT * FROM t"),
+        Some("t"),
+        &mut Collected::default(),
+    )
+    .expect_err("the collection is not the pinned one");
     assert_eq!(
         error_code(&refused),
         Some("RIVET_SOURCE_COLLECTION_NOT_FOUND"),
