@@ -78,6 +78,8 @@ pub struct MysqlSource {
     described: crate::source::catalog::LastDescribed<Vec<mysql::Column>>,
     /// What the log held about tables as far as it was read.
     logged: Option<same_table::LogRead>,
+    /// Where the log ended when it was last asked.
+    log_end: Option<same_table::LogEnd>,
 }
 
 /// Pool options that prevent eager pre-connection.
@@ -147,6 +149,7 @@ impl MysqlSource {
             proxy_kind,
             described: Default::default(),
             logged: None,
+            log_end: None,
             session: std::sync::Arc::new(SessionPlan {
                 keeps_session,
                 ..Default::default()
@@ -217,7 +220,7 @@ impl MysqlSource {
         Ok(told)
     }
 
-    /// Run `read`, given the statement limit in seconds, on a connection under the limits, or as the pool hands it out when there are none.
+    /// Run `read`, which describes columns and reads no value, given the statement limit in seconds, on a connection under the limits, or as the pool hands it out when there are none; the clock is checked with the first settings of a connection, and by each read of rows.
     fn within_limits<T>(
         &self,
         read: impl FnOnce(&mut mysql::PooledConn, u64) -> Result<T>,
@@ -227,7 +230,11 @@ impl MysqlSource {
             if limits == crate::tuning::StatementLimits::default() {
                 return read(conn, 0);
             }
-            let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits.for_questions())?;
+            let limited = limits.for_questions();
+            let mut guard = match self.session.given(conn.connection_id()) {
+                None => MysqlSessionGuard::apply(conn, &self.session, limited)?,
+                Some(_) => MysqlSessionGuard::apply_for_catalog(conn, &self.session, limited)?,
+            };
             read(guard.conn(), limits.statement_timeout_s)
                 .map_err(|e| timed_out(e, limits.statement_timeout_s))
         })
@@ -1321,7 +1328,10 @@ impl Catalog for MysqlSource {
         relations: &[Vec<crate::sql::NamePart>],
     ) -> Result<Vec<Option<crate::sql::FoundRelation>>> {
         let own = self.own_database()?;
-        self.ask(|conn| same_table::found(conn.as_mut(), &own, relations))
+        let mut end = self.log_end.take();
+        let found = self.ask(|conn| same_table::found(conn.as_mut(), &own, relations, &mut end));
+        self.log_end = end;
+        found
     }
 
     fn same_table(

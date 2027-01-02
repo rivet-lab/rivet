@@ -1,6 +1,7 @@
 //! Whether a name finds the table it found before: by the second the table was last altered in and, when that moved, by what the binary log says was done to it. An equal second costs nothing: two tables made in one second with the same columns are not told apart.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use mysql::binlog::EventType;
 use mysql::binlog::events::EventData;
@@ -84,11 +85,65 @@ fn server_of(conn: &mut mysql::Conn) -> Result<Option<String>> {
     conn.query_first("SELECT @@server_uuid").my()
 }
 
-/// The schema each of `relations` is found in, `own` for a bare name, and the second its table was last altered in, which is over when it is read.
+/// Where the log of a server ended, asked at one moment and true of every table not altered since.
+#[derive(Debug, Clone)]
+pub(super) struct LogEnd {
+    /// As [`end_of_log`] tells it.
+    at: Option<(String, u64)>,
+    asked: Instant,
+    /// The server that answered.
+    server: Option<String>,
+    /// A second of the server's clock that was over when it was asked.
+    before: i64,
+}
+
+impl LogEnd {
+    /// The end of the log of the server behind `conn` now.
+    fn now(conn: &mut mysql::Conn) -> Self {
+        Self {
+            asked: Instant::now(),
+            at: end_of_log(conn),
+            server: None,
+            before: i64::MIN,
+        }
+    }
+
+    /// Whether it still stands for now: a log read from it on is not much longer.
+    fn is_recent(&self) -> bool {
+        self.asked.elapsed() < END_ASKED_AGAIN
+    }
+
+    /// Learn from `looks`, taken right after it was asked, which server answers and which second was over at the question.
+    fn dated(self, looks: &[Option<Look>]) -> Self {
+        let since = self.asked.elapsed().as_secs() + 2;
+        let first = looks.iter().flatten().next();
+        Self {
+            before: first
+                .and_then(|look| look.now.checked_sub_unsigned(since))
+                .unwrap_or(i64::MIN),
+            server: first.and_then(Look::server).map(str::to_string),
+            ..self
+        }
+    }
+
+    /// Whether each of `looks` finds, on the same server, a table last altered before it was asked.
+    fn is_after(&self, looks: &[Option<Look>]) -> bool {
+        looks.iter().flatten().all(|look| {
+            look.server() == self.server.as_deref()
+                && look.altered_at.is_none_or(|at| at <= self.before)
+        })
+    }
+}
+
+/// How long the exports of one run share one answer of where the log ends.
+const END_ASKED_AGAIN: Duration = Duration::from_secs(10);
+
+/// The schema each of `relations` is found in, `own` for a bare name, and the second its table was last altered in, which is over when it is read; `end` is the answer a former question left and this one leaves.
 pub(super) fn found(
     conn: &mut mysql::Conn,
     own: &str,
     relations: &[Vec<NamePart>],
+    end: &mut Option<LogEnd>,
 ) -> Result<Vec<Option<FoundRelation>>> {
     let names: Vec<(&str, &str)> = relations
         .iter()
@@ -97,22 +152,48 @@ pub(super) fn found(
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let end = end_of_log(conn);
-    let mut looks = look(conn, &names, &end)?;
-    if looks.iter().flatten().any(|look| look.over == Some(false)) {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        looks = look(conn, &names, &end)?;
-    }
+    let shared = end.take().filter(LogEnd::is_recent);
+    let looked = match shared {
+        Some(shared) => Some((look(conn, &names, &shared.at)?, shared)),
+        None => None,
+    };
+    let (looks, at) = match looked.filter(|(looks, shared)| shared.is_after(looks)) {
+        Some(told) => told,
+        None => looked_afresh(conn, &names)?,
+    };
+    *end = Some(at);
     let found = |((schema, _), look): (&(&str, &str), Option<Look>)| {
         look.filter(|_| seeded!("progress-not-bound-to-the-url-database", false, true))
             .map(|look| FoundRelation {
                 schema: (*schema).to_string(),
                 log: look.kept.stored().filter(|_| look.altered_at.is_some()),
-                number: look.altered_at,
+                number: look.altered_at.and_then(told_second),
                 database: None,
             })
     };
     Ok(names.iter().zip(looks).map(found).collect())
+}
+
+/// Each of the tables `names` once the second it was last altered in is over, and where the log ended before the look.
+fn looked_afresh(
+    conn: &mut mysql::Conn,
+    names: &[(&str, &str)],
+) -> Result<(Vec<Option<Look>>, LogEnd)> {
+    let end = LogEnd::now(conn);
+    let mut looks = look(conn, names, &end.at)?;
+    let end = end.dated(&looks);
+    let just_altered = |look: &Look| look.altered_at.is_some_and(|at| at >= look.now);
+    if looks.iter().flatten().any(just_altered) {
+        std::thread::sleep(Duration::from_secs(1));
+        looks = look(conn, names, &end.at)?;
+    }
+    Ok((looks, end))
+}
+
+/// The second `at` as the state keeps it.
+fn told_second(at: i64) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp(at, 0)?;
+    Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 /// The database and the name `relation` spells, `own` for one written without a database.
@@ -127,10 +208,17 @@ fn schema_and_table<'a>(own: &'a str, relation: &'a [NamePart]) -> (&'a str, &'a
 /// What the catalog tells of a table at one look.
 struct Look {
     /// The second it was last altered in, `None` for a view.
-    altered_at: Option<String>,
-    /// Whether that second is over.
-    over: Option<bool>,
+    altered_at: Option<i64>,
+    /// The second of the server's clock at the look.
+    now: i64,
     kept: Kept,
+}
+
+impl Look {
+    /// The server whose log the look kept a place of.
+    fn server(&self) -> Option<&str> {
+        self.kept.at.as_ref().map(|place| place.server.as_str())
+    }
 }
 
 /// `name` as a literal no SQL mode reads another way.
@@ -147,7 +235,7 @@ fn look(
     let server = end.as_ref().map_or("NULL", |_| "@@server_uuid");
     let one = |(nth, (schema, table)): (usize, &(&str, &str))| {
         format!(
-            "SELECT {nth}, UNIX_TIMESTAMP(CREATE_TIME), CREATE_TIME < NOW(), {server} \
+            "SELECT {nth}, UNIX_TIMESTAMP(CREATE_TIME), UNIX_TIMESTAMP(), {server} \
                FROM information_schema.TABLES \
               WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {}",
             literal(schema),
@@ -155,19 +243,15 @@ fn look(
         )
     };
     let each: Vec<String> = names.iter().enumerate().map(one).collect();
-    type Told = (usize, Option<i64>, Option<bool>, Option<String>);
+    type Told = (usize, Option<i64>, i64, Option<String>);
     let told: Vec<Told> = conn.query(each.join(" UNION ALL ")).my()?;
-    let second = |at| {
-        let at = chrono::DateTime::from_timestamp(at, 0)?;
-        Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-    };
     let mut looks: Vec<Option<Look>> = names.iter().map(|_| None).collect();
-    for (nth, at, over, server) in told {
+    for (nth, altered_at, now, server) in told {
         let place = server.zip(end.clone());
         if let Some(look) = looks.get_mut(nth) {
             *look = Some(Look {
-                altered_at: at.and_then(second),
-                over,
+                altered_at,
+                now,
                 kept: Kept {
                     at: place.map(|(server, (file, pos))| LogPlace { server, file, pos }),
                 },
@@ -547,11 +631,12 @@ mod tests {
     use crate::answer::{Evidence, No, Why};
     use crate::mysql::column_alters::Watched;
     use crate::mysql::same_table::{
-        Followed, Kept, LogPlace, LogRead, Logged, answered, literal, no_place,
+        Followed, Kept, LogEnd, LogPlace, LogRead, Logged, Look, answered, found, literal, no_place,
     };
     use crate::mysql::statement::SqlMode;
     use crate::source::catalog::Replaced;
     use crate::sql::{NamePart, Sighting};
+    use std::time::{Duration, Instant};
 
     /// What the statements, run in the database `d`, say of the table `d.t`.
     fn told(statements: &[&str], folds: bool) -> Result<Evidence, No<Replaced>> {
@@ -734,6 +819,82 @@ mod tests {
     #[test]
     fn a_name_is_a_literal_by_its_bytes() {
         assert_eq!(literal("t'\\é"), "_utf8mb4 X'74275cc3a9'");
+    }
+
+    /// The end of the log asked for one table stands for another of the same server last altered two seconds or more before, and for no longer than its time.
+    #[test]
+    fn the_end_of_the_log_is_shared_by_tables_altered_before_it() {
+        let look = |altered_at, server: &str| {
+            let at = Some(LogPlace {
+                server: server.into(),
+                ..place("b.1", 4)
+            });
+            let kept = Kept { at };
+            let now = 1_000;
+            Some(Look {
+                altered_at,
+                now,
+                kept,
+            })
+        };
+        let asked = |ago| LogEnd {
+            at: Some(("b.1".into(), 4)),
+            asked: Instant::now()
+                .checked_sub(Duration::from_secs(ago))
+                .unwrap(),
+            server: None,
+            before: i64::MIN,
+        };
+        let end = asked(0).dated(&[None, look(Some(1_000), "u")]);
+        for (looks, shared) in [
+            (vec![look(Some(998), "u"), None, look(None, "u")], true),
+            (vec![look(Some(998), "u"), look(Some(999), "u")], false),
+            (vec![look(Some(998), "v")], false),
+            (vec![], true),
+        ] {
+            assert_eq!(end.is_after(&looks), shared);
+        }
+        let late = asked(3).dated(&[look(Some(1), "u")]);
+        assert!(late.is_after(&[look(Some(995), "u")]));
+        assert!(!late.is_after(&[look(Some(996), "u")]));
+        assert!(!asked(0).dated(&[None]).is_after(&[look(Some(1), "u")]));
+        assert!(asked(8).is_recent() && !asked(10).is_recent());
+    }
+
+    /// A table looked at after another keeps the end of the log asked for that one, unless it was altered since.
+    #[test]
+    fn a_second_table_asks_for_the_end_of_the_log_only_when_altered_since() {
+        let script = |told| {
+            [
+                ("MASTER STATUS", Ok(&["b.2", "8"][..])),
+                ("TABLES", Ok(told)),
+            ]
+        };
+        let (before, since) = (
+            script(&["0", "990", "1000", "u"]),
+            script(&["0", "999", "1000", "u"]),
+        );
+        let name = NamePart {
+            name: "t".into(),
+            quoted: false,
+        };
+        for (script, kept) in [(before, "b.1"), (since, "b.2")] {
+            let url = crate::mysql::fake_server::scripted(Box::leak(Box::new(script)));
+            let mut conn = crate::mysql::dial_conn(&url, None).unwrap();
+            let mut end = Some(LogEnd {
+                at: Some(("b.1".into(), 4)),
+                asked: Instant::now(),
+                server: Some("u".into()),
+                before: 998,
+            });
+            let told = found(&mut conn, "db", &[vec![name.clone()]], &mut end).unwrap();
+            let log = told[0].as_ref().unwrap().log.clone();
+            let at = end.unwrap().at.unwrap().0;
+            assert_eq!(
+                (Kept::read(log.as_deref()).at.unwrap().file, at),
+                (kept.into(), kept.into())
+            );
+        }
     }
 
     fn place(file: &str, pos: u64) -> LogPlace {
