@@ -1967,6 +1967,11 @@ mod load_ledger_tests {
                 stage_ended(dir, run, mode, at, None);
             }
         }
+        let manifest = format!("p/manifest-{run}.json");
+        let staged = std::fs::read(dir.path().join(&manifest)).unwrap();
+        let mut m: crate::manifest::RunManifest = serde_json::from_slice(&staged).unwrap();
+        m.parts[0].size_bytes = u64::try_from(part.len()).unwrap();
+        live_only_decisions::write_at(dir, &manifest, &serde_json::to_vec(&m).unwrap());
         live_only_decisions::write_at(dir, &format!("p/part-{run}.parquet"), part);
     }
 
