@@ -5,6 +5,14 @@ use crate::state::StateConn;
 use crate::state::StateStore;
 use crate::state::run_status_store::{RunScope, RunTable, own_runs, scoped_metrics};
 
+/// What a run read: the key it started after, its last key and the shape of its rows.
+#[derive(Debug, Default)]
+pub struct ReadRange<'a> {
+    pub low: Option<&'a str>,
+    pub high: Option<&'a str>,
+    pub schema_fingerprint: Option<&'a str>,
+}
+
 /// One row from `export_metrics`.
 #[derive(Debug)]
 pub struct ExportMetric {

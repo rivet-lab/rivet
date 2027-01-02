@@ -134,12 +134,12 @@ pub(in crate::sql) fn past(engine: SqlEngine, key: &str, value: &str, rhs: &str)
     }
 }
 
-/// The rows of `base` past `last`, in the order of `cursor`.
+/// The rows of `base` past `last`, in the order of `cursor`; `upper`, inclusive, asks for the rows an earlier run read, NULL cursors with its first and settled ones without a second wait.
 pub fn incremental_sql(
     engine: SqlEngine,
     base: &Statement,
     cursor: CursorColumns<'_>,
-    last: Option<&str>,
+    (last, upper): (Option<&str>, Option<&str>),
 ) -> BuiltQuery {
     let rivet = alias(engine, "_rivet");
     let prefix = match cursor.fallback {
@@ -154,7 +154,16 @@ pub fn incremental_sql(
         preds.push(past(engine, &expr, val, &rhs));
         cursor_param = param;
     }
-    preds.extend(cursor.settled(engine, &prefix, base, last));
+    match upper {
+        None => preds.extend(cursor.settled(engine, &prefix, base, last)),
+        Some(hi) => {
+            let hi = engine.key_literal(hi, base, &cursor.expr(engine, ""));
+            preds.push(match last {
+                Some(_) => format!("{expr} <= {hi}"),
+                None => format!("({expr} <= {hi} OR {expr} IS NULL)"),
+            });
+        }
+    }
     let filter = where_all(&preds);
     let from_rivet = derived(engine, "_rivet");
     let primary = quote_ident(engine, cursor.primary);

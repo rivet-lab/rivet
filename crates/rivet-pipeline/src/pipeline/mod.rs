@@ -51,6 +51,7 @@ mod refilled;
 mod renamed;
 pub(crate) mod repair_cmd;
 pub(crate) mod report;
+mod restore;
 mod resume_decisions;
 /// The runners' names for the retry classifier in `error` and the backoff in `tuning`.
 pub(crate) mod retry {

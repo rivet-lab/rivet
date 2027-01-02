@@ -8,6 +8,7 @@ mod cdc_snapshot_store;
 mod checkpoint;
 pub(crate) mod copy;
 mod cursor;
+mod due_runs;
 mod file_log;
 mod journal_store;
 mod keyset_range;
@@ -47,6 +48,7 @@ pub use checkpoint::ChunkTasks;
 pub use checkpoint::{ChunkTaskInfo, StrategySnapshot};
 pub use cursor::Cursors;
 pub use cursor::Progress;
+pub use due_runs::{DueRun, History};
 pub use file_log::PartLog;
 #[allow(unused_imports)]
 pub use file_log::{DurablePart, FilePart, FileRecord};
@@ -63,8 +65,7 @@ pub use load_spec_store::{LoadSpec, LoadSpecColumn};
 #[allow(unused_imports)]
 pub use metrics::ExportMetric;
 pub use metrics::MetricRow;
-pub use metrics::Metrics;
-pub use metrics::REPAIR_MODE;
+pub use metrics::{Metrics, REPAIR_MODE, ReadRange};
 pub use progression::Progression;
 #[allow(unused_imports)]
 pub use progression::{Boundary, ExportProgression};
@@ -694,6 +695,11 @@ impl StateStore {
     /// The schema and the value shape an export had last.
     pub fn schemas(&self) -> Schemas<'_> {
         Schemas { store: self }
+    }
+
+    /// What the runs of `scope` delivered.
+    pub fn history<'a>(&'a self, scope: RunScope<'a>) -> History<'a> {
+        History { store: self, scope }
     }
 
     /// The status of the runs.

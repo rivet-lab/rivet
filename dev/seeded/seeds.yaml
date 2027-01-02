@@ -5174,6 +5174,57 @@ seeds:
       lib:
         cells: ["lib:a_source_with_no_row_at_or_past_the_cursor_is_refused"]
 
+  - name: removed-part-read-again-as-empty
+    class: "a resume over a finished export whose part was removed takes the part out of the manifest and puts none of its rows back, exit 0"
+    history: "see #1364 - 2027-01-01, before the restore every such resume was refused and the export had to run whole again; this seed is the restore that reads nothing"
+    scope: source
+    switch: removed-part-read-again-as-empty
+    engines:
+      postgres:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_postgres, resume_over_a_finished_export_with_a_gone_part_is_refused_postgres]
+      mysql:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_mysql, resume_over_a_finished_export_with_a_gone_part_is_refused_mysql]
+      mssql:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_mssql, resume_over_a_finished_export_with_a_gone_part_is_refused_mssql]
+      mongo:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_mongo, resume_over_a_finished_export_with_a_gone_part_is_refused_mongo]
+      oracle:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_oracle, resume_over_a_finished_export_with_a_gone_part_is_refused_oracle]
+
+  - name: lost-file-of-an-earlier-run-untold
+    class: "a resume of a cursor export looks only for the files of the last run that delivered rows, so a lost file of an earlier run stays lost, exit 0"
+    history: "see #1364 - 2027-01-01, every release before 0.36; the owner's rule is that a resume reads what is missing, whichever run delivered it"
+    scope: source
+    switch: lost-file-of-an-earlier-run-untold
+    engines:
+      postgres:
+        cells: [resume_over_the_last_runs_gone_part_delivers_it_again_postgres, resume_over_complete_gone_postgres]
+      mysql:
+        cells: [resume_over_the_last_runs_gone_part_delivers_it_again_mysql, resume_over_complete_gone_mysql]
+      mssql:
+        cells: [resume_over_the_last_runs_gone_part_delivers_it_again_mssql, resume_over_complete_gone_mssql]
+      mongo:
+        cells: [resume_over_complete_gone_mongo]
+      oracle:
+        cells: [resume_over_the_last_runs_gone_part_delivers_it_again_oracle, resume_over_complete_gone_oracle]
+
+  - name: restored-delivery-ungraded
+    class: "a resume that reads a lost file of a finished export again publishes the delivery without the quality rules, the count and the verification the export asks for, and ends exit 0 over a delivery that breaks them"
+    history: "see #1364 - 2027-01-01, found by the independent review of PR 2200 before it was merged; `--validate` and `--reconcile` were told as not run"
+    scope: source
+    switch: restored-delivery-ungraded
+    engines:
+      postgres:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_postgres]
+      mysql:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_mysql]
+      mssql:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_mssql]
+      mongo:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_mongo]
+      oracle:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_oracle]
+
   - name: progress-not-bound-to-the-schema-read
     class: "the cursor or the unfinished run of a SQL export is not bound to the schema its bare table names are found in, so after only the login of the source URL changes the run reads another table of the same name from the old position and ends exit 0"
     history: "2026-12-23 - found by the mode-transition matrix work: on PostgreSQL (`$user`), SQL Server (default schema) and Oracle (the user's schema) a run under another login delivered 3 of 13 rows with exit 0, through 0.34.0; the schemas the server names for the query's tables are now part of the stored population and of the run shape; this seed binds nothing"

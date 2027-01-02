@@ -23,6 +23,11 @@ impl OwedRow {
         (owed, summary)
     }
 
+    /// A summary that tells of runs already recorded: no part is recorded under it, so it owes no row.
+    pub(crate) fn none_for(plan: &ResolvedRunPlan) -> RunSummary {
+        Self::opened(plan).1
+    }
+
     /// The row of a test's run.
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
