@@ -279,7 +279,30 @@ pub(crate) fn own_db_on(conn: &mut mysql::Conn) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::mysql::cdc_names::written_elsewhere;
+    use crate::mysql::cdc::session::connect_conn;
+    use crate::mysql::cdc_names::{check_configured_tables_are_routable, written_elsewhere};
+
+    /// A name the catalog does not list as written is judged by its database, the connection's own one for a bare name.
+    #[test]
+    fn a_name_the_catalog_does_not_list_is_judged_by_its_database() {
+        use crate::mysql::fake_server::{Reply, scripted};
+        const NO_PROXY: (&str, Reply) = ("PROXYSQL", Err(1193));
+        const IN_USERS: &[(&str, Reply)] = &[NO_PROXY, ("SELECT DATABASE()", Ok(&["app"]))];
+        const IN_CATALOG: &[(&str, Reply)] =
+            &[NO_PROXY, ("SELECT DATABASE()", Ok(&["information_schema"]))];
+        for (server, name, passes) in [
+            (IN_USERS, "information_schema.tables", false),
+            (IN_USERS, "app.tables", true),
+            (IN_USERS, "tables", true),
+            (IN_CATALOG, "tables", false),
+        ] {
+            let mut conn = connect_conn(&scripted(server), None).unwrap();
+            let asked = check_configured_tables_are_routable(&mut conn, &[name.to_string()]);
+            let code = asked.as_ref().err().map(crate::error::error_code);
+            let refused = Some(Some("RIVET_SOURCE_CDC_TABLE_UNRESOLVED"));
+            assert_eq!(code, refused.filter(|_| !passes), "{name}: {asked:?}");
+        }
+    }
 
     /// A table whose rows are written elsewhere is told apart from one that holds its own.
     #[test]
