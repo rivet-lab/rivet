@@ -632,6 +632,18 @@ impl SqlEngine {
         });
     }
 
+    /// Give `column` of `table` the name `to`, both spelled exactly.
+    pub fn rename_column(self, table: &str, column: &str, to: &str) {
+        let (from, quoted) = (self.quoted(column), self.quoted(to));
+        let rename = || format!("ALTER TABLE {table} RENAME COLUMN {from} TO {quoted}");
+        self.exec(&match self {
+            SqlEngine::Mssql => format!("EXEC sp_rename '{table}.{from}', '{to}', 'COLUMN'"),
+            SqlEngine::Mysql | SqlEngine::Pg => rename(),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => rename(),
+        });
+    }
+
     /// Drop `table` under the guard that made it.
     pub fn drop_table(self, table: &str) {
         self.exec(&format!("DROP TABLE {table}"));
