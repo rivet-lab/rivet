@@ -25,7 +25,7 @@ pub struct SettlePlan {
 
 impl IncrementalCursorPlan {
     /// Synthetic column name in the result set for [`IncrementalCursorMode::Coalesce`] (stripped before write).
-    pub const RIVET_COALESCE_CURSOR_COL: &'static str = "_rivet_coalesced_cursor";
+    pub const RIVET_COALESCE_CURSOR_COL: &'static str = crate::sql::COALESCED_CURSOR;
 
     /// Column to read when advancing stored cursor after export (primary name, or synthetic coalesce column).
     pub fn column_for_storage_extract(&self) -> &str {

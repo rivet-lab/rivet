@@ -311,8 +311,8 @@ def _consts(trees: dict[str, ast.Module]) -> dict[str, set[str]]:
 
 
 def _built(name: str, assigned: dict[str, ast.expr]) -> bool:
-    """Whether module constant `name` holds a formatted string, itself or through a constant it names."""
-    return name in assigned and any(isinstance(n, ast.JoinedStr) or isinstance(n, ast.Name) and n.id != name and _built(n.id, assigned) for n in ast.walk(assigned[name]))
+    """Whether module constant `name` holds a formatted string, itself or through a constant it names, or starts as an empty list that later calls fill."""
+    return name in assigned and any(isinstance(n, ast.JoinedStr) or isinstance(n, ast.List) and not n.elts or isinstance(n, ast.Name) and n.id != name and _built(n.id, assigned) for n in ast.walk(assigned[name]))
 
 
 @functools.cache
@@ -320,10 +320,11 @@ def _harness_consts() -> dict[str, set[str]]:
     """`_consts` of the harness modules on disk, with the values of every built constant a registrar call names, read from its imported module; once per process."""
     consts = _consts(_harness_trees())
     for file, tree in _harness_trees().items():
-        assigned = {n.targets[0].id: n.value for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
+        assigned = {t.id: n.value for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value
+                    for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}
         for name in {n.id for call in _registrar_calls(tree) for n in ast.walk(call) if isinstance(n, ast.Name)}:
             if _built(name, assigned):
-                consts[name] |= _held(getattr(importlib.import_module(f"{__package__}.{Path(file).stem}"), name))
+                consts.setdefault(name, set()).update(_held(getattr(importlib.import_module(f"{__package__}.{Path(file).stem}"), name)))
     return consts
 
 
@@ -773,10 +774,11 @@ def self_test() -> None:
     assert dedicated_t == {"same_named_configs_share_a_postgres_state_cdc_cycle"} and not dedicated_m, (dedicated_m, dedicated_t)
     assert dedicated_live({"a.py": 'RAN_LIVE_TESTS.add(T)\nT = "roast_pg_cdc_bounded_on_a_standby_fails_loud"\n'})[1] == {"roast_pg_cdc_bounded_on_a_standby_fails_loud"}, "a registration through a named constant is not read"
     real_dedicated_modules, real_dedicated_tests = dedicated_live()
-    from . import cdc_schema_drift, clickhouse_load, init_delta
+    from . import cdc_schema_drift, clickhouse_load, init_delta, scenarios
 
-    unread = sorted({*clickhouse_load.CELLS, *cdc_schema_drift.CELLS, *init_delta.CELLS} - real_dedicated_tests)
-    assert not unread, f"a stage's test whose name is built per engine is read as dedicated: {unread}"
+    replicas = {test for _, _, test, _ in scenarios.REPLICA_CELLS}
+    unread = sorted({*clickhouse_load.CELLS, *cdc_schema_drift.CELLS, *init_delta.CELLS, *replicas} - real_dedicated_tests)
+    assert not unread, f"a stage registers a test the static dedicated set does not read: {unread}"
     held, ghost = sorted(real_dedicated_tests)[0], "a_test_no_source_names_registered_at_run_time"
     saved_tests, saved_modules = set(RAN_LIVE_TESTS), set(RAN_LIVE_MODULES)
     try:

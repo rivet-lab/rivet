@@ -74,6 +74,7 @@ STAGED_BQ_SPELLING = "access-token-env"
 GCLOUD_SPELLING = "gcloud"
 LIVE_PATHS = ("wrong-password", "live-state", "live-source", *STAGED_PATHS)
 STAGE_BUCKET = "pm-no-secret"
+MERGED_MODE = "incremental"
 STAGE_TIMEOUT_S = 120
 STAGE_S3_LOGIN = {"CANARY_AK": "minioadmin", "CANARY_SK": "minioadmin"}
 STAGED_STORE_SPELLING = "s3:access_key_env"
@@ -838,8 +839,8 @@ class WarehouseLogin(PerWarehouse):
     def spellings(self, stores: list[str]) -> list[str]:
         """Every way a config can hand it a credential; `stores` are the ways it can hand one to a destination."""
 
-    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str]]:
-        """The (spelling, path) of each cell that runs `command` over a staged export; `key_cells` are the remote endpoints a Google key can name."""
+    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str, str]]:
+        """The (spelling, path, mode) of each cell that runs `command` over a staged export; `key_cells` are the remote endpoints a Google key can name."""
         return []
 
     def staging(self, command: str) -> tuple[str, ...]:
@@ -861,9 +862,9 @@ class ClickHouseLogin(WarehouseLogin):
         """The places of a password."""
         return list(LOAD_SPELLINGS)
 
-    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str]]:
+    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str, str]]:
         """Every spelling, against a stub that refuses and one that reflects."""
-        return [(sp, pa) for sp in LOAD_SPELLINGS for pa in STAGED_PATHS if command == "load"]
+        return [(sp, pa, "full") for sp in LOAD_SPELLINGS for pa in STAGED_PATHS if command == "load"]
 
     def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
         """A stub server, with a second password behind the variable where the spelling is a URL."""
@@ -903,14 +904,15 @@ class BigQueryLogin(WarehouseLogin):
                   if DEST_CREDENTIAL_FIELD.search(f) and f != "allow_anonymous" and "gcs" in credential_field_dests(f)]
         return ["service-account-key", *fields, *(f"redirect-{n}" for n in product_redirect_env() if n in self.redirects)]
 
-    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str]]:
-        """The ready token on both stubs; gcloud's token and each remote endpoint of the key on the one that refuses."""
-        token = [(STAGED_BQ_SPELLING, pa) for pa in STAGED_PATHS if command == "load"]
-        return token + [(sp, STAGED_PATHS[0]) for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells)) if command in STAGED_COMMANDS]
+    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str, str]]:
+        """The ready token on both stubs; gcloud's token and each remote endpoint of the key on the one that refuses, `compact` over an export it can merge."""
+        token = [(STAGED_BQ_SPELLING, pa, "full") for pa in STAGED_PATHS if command == "load"]
+        mode = MERGED_MODE if command == "compact" else "full"
+        return token + [(sp, STAGED_PATHS[0], mode) for sp in (GCLOUD_SPELLING, *(f"service-account-key@{k}" for k in key_cells)) if command in STAGED_COMMANDS]
 
     def scene(self, spec: Spec, tag: str, root: Path, env: dict[str, str], stubs: dict[str, Stub], roles: dict[str, Canary], cfg: dict) -> dict | None:
         """A stub that is token server and API at once; a key from the destination brings the destination."""
-        cfg["load"] = {"target": self.engine, "project": "canary-project", "dataset": "canary"}
+        cfg["load"] = {"target": self.engine, "project": "canary-project", "dataset": "canary", **({} if spec.mode == "full" else {"pk": ["id"], "layout": "base_buffer"})}
         dest = None
         token = token_canary(tag + "bqtoken")
         redirect = spec.spelling.startswith("redirect-")
@@ -978,9 +980,9 @@ class IcebergLogin(WarehouseLogin):
         """Every spelling of a destination."""
         return stores
 
-    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str]]:
+    def staged_cells(self, command: str, key_cells: list[str]) -> list[tuple[str, str, str]]:
         """The S3 login, against a store that refuses and one that reflects."""
-        return [(STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if command in STAGED_COMMANDS]
+        return [(STAGED_STORE_SPELLING, pa, "full") for pa in STAGED_PATHS if command in STAGED_COMMANDS]
 
     def staging(self, command: str) -> tuple[str, ...]:
         """`compact` needs the table a load wrote."""
@@ -1548,7 +1550,7 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
             if staged and c.name == "load":
                 specs += [Spec(c, "postgres", "dest", STAGED_STORE_SPELLING, pa) for pa in STAGED_PATHS if "s3" in dests]
             if staged:
-                specs += [Spec(c, "postgres", slot, sp, pa) for slot, w in logins.items() for sp, pa in w.staged_cells(c.name, key_cells)]
+                specs += [Spec(c, "postgres", slot, sp, pa, mode) for slot, w in logins.items() for sp, pa, mode in w.staged_cells(c.name, key_cells)]
             if live_source:
                 specs += [Spec(c, "postgres", "dest", dest_recipes[d][0], "live-source") for d in dests if d in dest_recipes]
                 specs += [Spec(c, "postgres", "notify", sp, "live-source") for sp in ("webhook-url", "webhook-url-env")]
@@ -1618,7 +1620,7 @@ def grade(led: Ledger, outs: list[Outcome]) -> tuple[dict[str, int], set[int]]:
             led.skipped(s.engine, "-", s.scenario, s.store,
                         f"{label}: NOT GRADED, the staged load never reached the {s.slot} warehouse stub {det}", cause=SkipCause.ENV)
             counts["SKIP"] += 1
-        elif not s.key_endpoint and base_key(s) not in by_base or (dest_login(s) not in logins and not turned_away and not s.key_endpoint):
+        elif base_key(s) not in by_base and not (s.key_endpoint and turned_away) or (dest_login(s) not in logins and not turned_away and not s.key_endpoint):
             counts["N/A"] += 1
             row = (*base_key(s), dest_login(s) if base_key(s) in by_base else "")
             if row in na_seen:
@@ -1907,6 +1909,11 @@ def _self_test() -> None:
         assert grade(Ledger(), [dest(check, "s3", True), dest(check, "gcs", False)])[0]["N/A"] == 1, "a login no command takes to its store is not judged by another store's"
         lost = grade(Ledger(), [dest(plan, "s3", True), dest(check, "azure", True), dest(check, "s3", False)])[0]
         assert lost["SKIP"] == 1 and lost["N/A"] == 0, "a login another command takes to its store stays ungraded where it is missed"
+    keyed = lambda cmd, rc: Outcome(Spec(cmd, "postgres", "dest", "gcs:credentials_file@token_uri=remote-http"), [], False, None, [rc], rc != 0, False, False, [])
+    stored = Outcome(Spec(plan, "postgres", "dest", "s3:x"), [], True, None, [1], True, False, False, [])
+    for outs, word in (([keyed(check, 0), stored], "N/A"), ([keyed(plan, 0), stored], "SKIP"), ([keyed(plan, 1), stored], "PASS"), ([keyed(check, 1), stored], "PASS")):
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert grade(Ledger(), outs)[0][word] == (2 if word == "PASS" else 1), f"a key's endpoint is asked only of a command that opens the store: {outs[0]} is not {word}"
     for spelling in LOAD_SPELLINGS:
         root = Path(tempfile.mkdtemp(prefix="ss-"))
         sc = build_scene(Spec(load, "postgres", "load", spelling, "staged-hostile"), root, CONNECT_VARIANTS[0], Path("rivet"), {"port": 1})

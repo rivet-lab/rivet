@@ -38,7 +38,7 @@ impl ExportProbe for OracleProbe {
 }
 
 fn scalar_i64(conn: &mut OracleSource, sql: &str, what: &str) -> Option<i64> {
-    match conn.query_scalar(sql) {
+    match conn.scalar_read(sql) {
         Ok(v) => v.and_then(|s| s.trim().parse::<i64>().ok()),
         Err(e) => {
             log::debug!(
@@ -52,8 +52,8 @@ fn scalar_i64(conn: &mut OracleSource, sql: &str, what: &str) -> Option<i64> {
 fn grants_projection(
     export: &ExportConfig,
     grants: bool,
-    readable: impl FnOnce(&str) -> Result<String>,
-) -> Result<Option<String>> {
+    readable: impl FnOnce(&str) -> Result<crate::sql::Statement>,
+) -> Result<Option<crate::sql::Statement>> {
     let Some(table) = export.table.as_ref().filter(|_| grants) else {
         return Ok(None);
     };
@@ -73,7 +73,7 @@ fn facts_oracle(
         Some(select) => select,
         None => resolve_preflight_base_query(export),
     };
-    let base_query = base_query.as_str();
+    let base_query = &base_query;
     if let Some(fail) = conn
         .parses(base_query)
         .err()
@@ -140,7 +140,7 @@ fn facts_oracle(
     let catalog_index = index_probe_target(export, auto_pk.as_deref(), base_table)
         .and_then(|(table, col)| column_has_index_oracle(conn, table, col));
     let db_max_connections = conn
-        .query_scalar("SELECT value FROM v$parameter WHERE name = 'processes'")
+        .scalar_read("SELECT value FROM v$parameter WHERE name = 'processes'")
         .ok()
         .flatten()
         .and_then(|s| process_limit(&s));
@@ -265,7 +265,7 @@ fn range_min_max_oracle(
         None => format!("({base_query}) \"_rivet\""),
     };
     let mut bound = |agg: &str| {
-        conn.query_scalar(&range_bound_sql(agg, expr, &from))
+        conn.scalar_read(&range_bound_sql(agg, expr, &from))
             .inspect_err(|e| log::debug!(
                 target: "rivet::preflight::oracle","preflight: oracle range probe on '{expr}' failed: {e:#}"))
             .ok()
@@ -409,9 +409,11 @@ mod tests {
             ..crate::config::sample_export("orders")
         };
         let seen = std::cell::RefCell::new(Vec::new());
-        let readable = |t: &str| -> Result<String> {
+        let readable = |t: &str| -> Result<crate::sql::Statement> {
             seen.borrow_mut().push(t.to_string());
-            Ok(format!("SELECT \"ID\" FROM \"RIVET\".\"{t}\""))
+            Ok(crate::sql::Statement::in_test(format!(
+                "SELECT \"ID\" FROM \"RIVET\".\"{t}\""
+            )))
         };
         let on = grants_projection(&orders, true, readable).unwrap();
         assert_eq!(
