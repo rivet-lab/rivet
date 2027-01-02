@@ -47,6 +47,30 @@ impl LoadMode {
             LoadMode::Cdc => "cdc",
         }
     }
+
+    /// How an export in this mode delivers again the rows a lost or damaged file held; `asked` is the config and the export as a command takes them, `then` what follows the run.
+    pub fn delivers_again(self, asked: &str, then: &str) -> String {
+        let mode = seeded!("way-out-blind-to-the-mode", LoadMode::Full, self);
+        match mode {
+            LoadMode::Full => format!(
+                "run `rivet run {asked}` again (a `mode: time_window` export reads only its last days, so \
+                 first set `days_window` wide enough to reach the lost rows){then}"
+            ),
+            LoadMode::Incremental => format!(
+                "delete each named file that is cut or changed (for a value checksum, every file of \
+                 the run it names), then run `rivet run {asked} --resume`, which reads the rows of \
+                 every missing file again{then}"
+            ),
+            LoadMode::Cdc => format!(
+                "the lost change events cannot be read again from the source, so take a new \
+                 baseline: set a new `destination.prefix` (`path` for a local one) for this export, \
+                 not one inside the old one, and keep its `cdc.backfill:` (an export without one needs `cdc.initial: \
+                 snapshot`), then `rivet run {asked}`{then}; that load refuses while `<table>__changes` holds \
+                 rows, so empty it first: run `rivet compact` where the table is a base that `compact` merges \
+                 into, TRUNCATE `<table>__changes` where it is the change log behind a view"
+            ),
+        }
+    }
 }
 
 /// The warehouse layout of one export: a `backfill:` stream keeps a physical base and a disposable change buffer.

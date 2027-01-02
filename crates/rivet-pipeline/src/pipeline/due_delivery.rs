@@ -11,68 +11,50 @@ use crate::manifest::{ManifestPart, PartStatus, RunManifest, join_key, run_uniqu
 use crate::pipeline::commit;
 use crate::pipeline::finalize::{stands_on_a_later_day, warn_of_untold_runs};
 use crate::pipeline::manifest_reconcile::{PartPresence, outside_quarantine};
-use crate::pipeline::prefix_gate::mode_class;
-use crate::pipeline::prefix_verdict::ModeClass;
 use crate::pipeline::validate_manifest::{Failure, GoneRuns};
+use crate::plan::load_settings::{LoadMode, load_mode_of};
 use crate::redact::coded_line;
 use crate::state::{FileRecord, PromisedRun, RunScope, StateStore};
 
-/// How the rows of a lost or damaged delivery come back, by what the export can read again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
-    /// The export knows the key range of each run and reads it again.
-    ReadAgain,
-    /// Every run delivers the whole export.
-    RunAgain,
-    /// The source's log may have moved on: only a new baseline holds every row.
-    NewBaseline,
-}
-
-/// The way back of one export, with the command that runs it.
+/// The way out of a loss in one export, with the command that runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WayBack {
-    way: Way,
+pub struct WayOut {
+    mode: LoadMode,
     /// The config and the export, as a command takes them.
     asked: String,
 }
 
-impl WayBack {
-    /// The way back of `export` of the config at `config_path`.
+impl WayOut {
+    /// The way out of `export` of the config at `config_path`.
     pub(crate) fn of(config: &Config, config_path: &str, export: &ExportConfig) -> Self {
         let declared = export
             .partition_window
             .as_ref()
             .map_or(&export.name, |window| &window.parent);
         Self {
-            way: match mode_class(config, export) {
-                ModeClass::Cursor => Way::ReadAgain,
-                ModeClass::Cdc => Way::NewBaseline,
-                ModeClass::Snapshot
-                | ModeClass::CheckpointedPaging
-                | ModeClass::UncheckpointedPaging
-                | ModeClass::SplitUnit => Way::RunAgain,
-            },
+            mode: load_mode_of(config, export),
             asked: format!("-c {config_path} --export {declared}"),
         }
     }
 
     /// Whether every run delivers the whole export, so that the last one answers for it alone.
     pub(crate) fn is_any_run(&self) -> bool {
-        self.way == Way::RunAgain
+        self.mode == LoadMode::Full
     }
 
-    /// The way back of a prefix no recorded run delivered to: a run delivers it.
+    /// The way out at a prefix no recorded run delivered to: a run delivers it.
     pub(crate) fn of_an_undelivered(self) -> Self {
         Self {
-            way: Way::RunAgain,
+            mode: LoadMode::Full,
             ..self
         }
     }
 
-    /// The way back as `validate` prints it; `altered` says that a part stands there changed.
-    pub(crate) fn told(&self, altered: bool) -> String {
-        let way = self.rows_return(altered);
-        if altered || self.is_any_run() {
+    /// The way out as `validate` prints it.
+    pub(crate) fn told(&self) -> String {
+        let loaded = ", then `rivet load` if the export is loaded";
+        let way = self.mode.delivers_again(&self.asked, loaded);
+        if self.is_any_run() {
             return way;
         }
         format!(
@@ -80,25 +62,6 @@ impl WayBack {
              a second time. `rivet validate {} --depth light` does not ask for them",
             self.asked
         )
-    }
-
-    /// What makes the lost rows stand at the destination again.
-    fn rows_return(&self, altered: bool) -> String {
-        let asked = &self.asked;
-        let run = format!("rivet run {asked}");
-        match self.way {
-            Way::ReadAgain if altered => format!(
-                "delete each changed part named above (for a value checksum, every part of the \
-                 run it names), then `{run} --resume` reads the rows of every missing part again"
-            ),
-            Way::ReadAgain => {
-                format!("`{run} --resume` reads the rows of every missing part again")
-            }
-            Way::RunAgain => format!("`{run}` delivers the whole export again"),
-            Way::NewBaseline => "take a new baseline, a run alone does not read these changes \
-                 again: \"Re-baseline\" in docs/reference/cdc-failure-modes.md"
-                .to_string(),
-        }
     }
 }
 
@@ -359,7 +322,7 @@ mod tests {
     use crate::destination::ObjectMeta;
     use crate::manifest::census::ManifestCensus;
     use crate::manifest::{PartStatus, RunManifest};
-    use crate::pipeline::due_delivery::{DueLedger, WayBack, add_due_parts, stands_as_logged};
+    use crate::pipeline::due_delivery::{DueLedger, WayOut, add_due_parts, stands_as_logged};
     use crate::pipeline::manifest_reconcile::outside_quarantine;
     use crate::pipeline::validate_manifest::{Failure, GoneRuns};
     use crate::state::{FilePart, FileRecord, PromisedRun, StateStore};
@@ -389,7 +352,7 @@ mod tests {
             standing: crate::state::Standing::Own,
             loaded_into: Vec::new(),
             run_id: run.into(),
-            export: "orders".into(),
+            export: "e".into(),
             prefix: "file:///out".into(),
             started_at: String::new(),
             finished_at: String::new(),
@@ -420,39 +383,29 @@ mod tests {
         .unwrap()
     }
 
-    /// Each kind of export is told the way that returns its rows, and only a cursor export is told to delete what was altered.
+    /// Each kind of export is told the way that returns its rows, by the command that runs it, and not to follow it over files its own job took.
     #[test]
-    fn the_way_back_is_the_one_the_mode_can_walk() {
-        let told = |mode: &str, altered| {
+    fn the_way_out_is_the_one_the_mode_can_walk() {
+        let of = |mode: &str| {
             let config = config(mode);
-            let way = WayBack::of(&config, "c.yaml", &config.exports[0]);
-            (way.told(altered), way.is_any_run())
+            WayOut::of(&config, "c.yaml", &config.exports[0])
         };
-        let cursor = "mode: incremental, cursor_column: id";
-        let again = "`rivet run -c c.yaml --export e --resume` reads the rows of every missing \
-                     part again";
-        let (gone, any) = told(cursor, false);
-        assert!(gone.starts_with(again) && !any, "{gone}");
-        assert!(
-            gone.ends_with(
-                "`rivet validate -c c.yaml --export e --depth light` does not ask for them"
-            ),
-            "{gone}"
-        );
-        let (altered, _) = told(cursor, true);
-        assert!(altered.starts_with("delete each changed part") && altered.ends_with(again));
-        let whole = "`rivet run -c c.yaml --export e` delivers the whole export again";
-        for altered in [false, true] {
-            assert_eq!(told("mode: full", altered), (whole.to_string(), true));
+        let (cursor, whole) = (of("mode: incremental, cursor_column: id"), of("mode: full"));
+        let stream = of("mode: cdc, cdc: {checkpoint: /out/c, slot: s}");
+        let run = "`rivet run -c c.yaml --export e";
+        for (way, want) in [
+            (&cursor, format!("{run} --resume`, which reads the rows")),
+            (&stream, "take a new baseline: ".to_string()),
+        ] {
+            let told = way.told();
+            let light = "`rivet validate -c c.yaml --export e --depth light` does not ask for them";
+            assert!(told.contains(&want) && told.ends_with(light), "{told}");
+            assert!(!way.is_any_run());
         }
-        let (stream, any) = told("mode: cdc, cdc: {checkpoint: /out/c, slot: s}", false);
-        assert!(
-            stream.starts_with("take a new baseline") && !any,
-            "{stream}"
-        );
-        let config = config(cursor);
-        let way = WayBack::of(&config, "c.yaml", &config.exports[0]);
-        assert_eq!(way.of_an_undelivered().told(false), whole);
+        assert!(stream.told().contains(&format!("{run}`")));
+        assert!(whole.told().starts_with(&format!("run {run}` again")));
+        assert!(whole.is_any_run());
+        assert_eq!(cursor.of_an_undelivered(), whole);
     }
 
     /// The other days are those whose folder a due run delivered to, also one begun just before midnight, and never the folder asked about.

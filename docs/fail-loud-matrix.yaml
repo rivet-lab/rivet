@@ -421,7 +421,7 @@ scenarios:
     oracle: { test: refusal_load_lost_part_chunked_oracle }
 
   - id: refusal_load_lost_part__incremental
-    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source; `rivet run --resume`, then load delivers a vanished run."
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source."
     code: [RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_incremental]
     postgres: { test: refusal_load_lost_part_incremental_postgres }
@@ -430,7 +430,7 @@ scenarios:
     oracle: { test: refusal_load_lost_part_incremental_oracle }
 
   - id: refusal_load_lost_part__keyset_incremental
-    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source; `rivet run --resume`, then load delivers a vanished run."
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source."
     code: [RIVET_LOAD_RUN_NOT_LOADABLE]
     needs: [mode_chunked]
     postgres: { test: refusal_load_lost_part_keyset_incremental_postgres }
@@ -439,7 +439,7 @@ scenarios:
     oracle: { test: refusal_load_lost_part_keyset_incremental_oracle }
 
   - id: refusal_load_lost_part__resume
-    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source."
+    what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source."
     code: [RIVET_LOAD_RUN_NOT_LOADABLE]
     varies: none
     cell: { test: a_resume_export_that_lost_a_part_is_refused_and_walked_out }

@@ -529,7 +529,7 @@ fn an_older_state_put_back_stops_the_load(served: Option<Served>) {
                 run_beside(&files, r, false);
             }),
             Remedy::new(
-                "--resume`, which reads the lost rows",
+                "--resume`, which reads the rows of every missing file",
                 Then::DeliversTheSource,
                 |r| {
                     assert_eq!(tables_of(&db), nothing, "no refused load creates a table");

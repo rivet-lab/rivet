@@ -1371,7 +1371,7 @@ fn validate_on_a_recorded_delivery_that_is_gone(
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(
         said.contains("[RIVET_VERIFY_DELIVERY_ABSENT]")
-            && said.contains("way back: `rivet run -c ")
+            && said.contains("or: run `rivet run -c ")
             && !said.contains("legacy_run"),
         "the verdict names the gone delivery under its verify code and the remedy\n{said}"
     );
@@ -4740,7 +4740,7 @@ fn a_split_export_is_graded_as_one(kind: SourceType) {
         text(&whole)
     );
 
-    let again = "way back:  `rivet run -c ";
+    let again = "or: run `rivet run -c ";
     rig.validate_answers_for(again, |_| {
         for argv in [&["run", "--export", rig.export_name()][..], &["validate"]] {
             let out = rig.cli(argv);

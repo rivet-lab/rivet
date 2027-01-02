@@ -1579,7 +1579,7 @@ define_scenarios! {
     RefusalLoadLostPartIncremental => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__incremental",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source; `rivet run --resume`, then load delivers a vanished run.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Incremental)],
         body: Body::LiveSource(LiveBody {
@@ -1591,7 +1591,7 @@ define_scenarios! {
     RefusalLoadLostPartKeysetIncremental => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__keyset_incremental",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source; `rivet run --resume`, then load delivers a vanished run.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
@@ -1603,7 +1603,7 @@ define_scenarios! {
     RefusalLoadLostPartResume => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__resume",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run vanished whole from the bucket, or lost one part; two loads say so, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         body: Body::External(External {
             file: "tests/live/live_load_missing_part.rs",
@@ -7324,6 +7324,167 @@ define_scenarios! {
             file: "tests/live/live_reserved_column.rs",
             body: "reserved_column_is_refused_into_snowflake",
             stem: "reserved_column_is_refused_into_snowflake",
+        }),
+    };
+    ContractWayOutValidateIncremental => {
+        matrix: OperatorContract,
+        id: "way_out_validate_incremental",
+        what: "`rivet validate` finds a part of an incremental export gone or cut, its manifest gone, or the whole prefix gone: it prints `rivet run --resume`, which reads the rows of every missing file again; done as printed, the prefix holds every row of the source once and `validate` passes",
+        codes: &[codes::VALIDATE_FAILED],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "validate_says_how_an_incremental_export_delivers_lost_rows_again",
+            stem: "validate_says_how_an_incremental_export_delivers_lost_rows_again",
+        }),
+    };
+    ContractWayOutValidateWindow => {
+        matrix: OperatorContract,
+        id: "way_out_validate_window",
+        what: "`rivet validate` finds a part of a `time_window` export gone after the window moved past its rows: it prints that `days_window` must first reach them; done as printed, the run delivers every row of the source and `validate` passes",
+        codes: &[codes::VALIDATE_FAILED],
+        needs: TIME_WINDOW,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "validate_says_how_a_window_delivers_lost_rows_again",
+            stem: "validate_says_how_a_window_delivers_lost_rows_again",
+        }),
+    };
+    ContractWayOutValidateCdc => {
+        matrix: OperatorContract,
+        id: "way_out_validate_cdc",
+        what: "`rivet validate` finds a part of a change stream gone: it prints that the stream needs a new baseline under a new `destination.prefix`; done as printed, the baseline and the stream hold every row of the source and `validate` passes",
+        codes: &[codes::VALIDATE_FAILED],
+        needs: CDC,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "validate_says_how_a_stream_delivers_lost_rows_again",
+            stem: "validate_says_how_a_stream_delivers_lost_rows_again",
+        }),
+    };
+    ContractWayOutStoreLost => {
+        matrix: OperatorContract,
+        id: "way_out_store_lost",
+        what: "RIVET_DEST_MANIFEST_NOT_WRITTEN: the store goes away after a run that reads one query delivered parts (`mode: full`, with partitions too, and `incremental`): once it is back, `rivet run` again delivers every row of the source once",
+        codes: &[codes::DEST_MANIFEST_NOT_WRITTEN],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "a_run_again_delivers_what_a_lost_store_cut_off",
+            stem: "a_run_again_delivers_what_a_lost_store_cut_off",
+        }),
+    };
+    ContractWayOutSpillDir => {
+        matrix: OperatorContract,
+        id: "way_out_spill_dir",
+        what: "RIVET_SOURCE_CDC_SPILL_UNWRITABLE: a transaction past the memory cap and a spill directory that cannot be made: the stop names the directory and RIVET_CDC_SPILL_DIR, and a writable one delivers every change",
+        codes: &[codes::SOURCE_CDC_SPILL_UNWRITABLE],
+        needs: CDC_COLUMNS,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "an_unusable_spill_directory_is_named_with_its_variable",
+            stem: "an_unusable_spill_directory_is_named_with_its_variable",
+        }),
+    };
+    ContractWayOutCaFileMissing => {
+        matrix: OperatorContract,
+        id: "way_out_ca_file_missing",
+        what: "RIVET_CONFIG_TLS_CA_INVALID: `source.tls.ca_file` names a file that is not there: the run stops before any dial and names the setting (Oracle, which takes no `ca_file`, by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), and the source is delivered once the `tls:` block is right",
+        codes: &[codes::CONFIG_TLS_CA_INVALID],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "a_ca_file_that_is_not_there_is_named_before_the_dial",
+            stem: "a_ca_file_that_is_not_there_is_named_before_the_dial",
+        }),
+    };
+    ContractWayOutStateNotADatabase => {
+        matrix: OperatorContract,
+        id: "way_out_state_not_a_database",
+        what: "RIVET_STATE_FILE_CORRUPT: the SQLite state file is no database: moved aside as the stop says, the next run of an incremental export stops with RIVET_STATE_PROGRESS_LOST, and `rivet state accept` keeps the progress and delivers the rest",
+        codes: &[codes::STATE_FILE_CORRUPT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_way_out.rs",
+            body: "a_state_file_that_is_no_database_is_moved_aside_and_the_progress_kept",
+            stem: "a_state_file_that_is_no_database_is_moved_aside_and_the_progress_kept",
+        }),
+    };
+    ContractWayOutMongoView => {
+        matrix: OperatorContract,
+        id: "way_out_mongo_view",
+        what: "MongoDB: RIVET_CONFIG_EXPORT_SOURCE_INVALID for a collection whose name `table:` cannot spell names a view under a plain name, which delivers the collection",
+        codes: &[codes::CONFIG_EXPORT_SOURCE_INVALID],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_dashed_collection_is_exported_through_a_view",
+        }),
+    };
+    ContractWayOutMongoRename => {
+        matrix: OperatorContract,
+        id: "way_out_mongo_rename",
+        what: "MongoDB stream: RIVET_CONFIG_EXPORT_SOURCE_INVALID for a collection whose name `table:` cannot spell names a rename, after which the stream delivers the baseline and a change",
+        codes: &[codes::CONFIG_EXPORT_SOURCE_INVALID],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_dashed_collection_is_streamed_after_a_rename",
+        }),
+    };
+    ContractWayOutMongoStreamOverView => {
+        matrix: OperatorContract,
+        id: "way_out_mongo_stream_over_view",
+        what: "MongoDB stream over a view, a time series collection or a `system.` collection, which no change event names: `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_TABLE_UNRESOLVED (exit 1) where 0.35.0 delivered no change at exit 0; the collection under the view streams, and `mode: full` delivers the view",
+        codes: &[codes::SOURCE_CDC_TABLE_UNRESOLVED],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_stream_over_a_view_is_refused_before_it_stays_empty",
+        }),
+    };
+    ContractWayOutCdcOffMssql => {
+        matrix: OperatorContract,
+        id: "way_out_cdc_off_mssql",
+        what: "SQL Server: change data capture is off for the whole database: `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_PREREQUISITE (exit 1), name `sp_cdc_enable_db` and no missing grant, and the two named procedures make the stream deliver",
+        codes: &[codes::SOURCE_CDC_PREREQUISITE],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "change_data_capture_off_for_the_database_is_named_as_that",
+        }),
+    };
+    ContractWayOutCdcBfileOracle => {
+        matrix: OperatorContract,
+        id: "way_out_cdc_bfile_oracle",
+        what: "Oracle: RIVET_SOURCE_CDC_TABLE_UNSUPPORTED for a table with a BFILE names a batch export whose `query:` leaves the column out, which delivers the table",
+        codes: &[codes::SOURCE_CDC_TABLE_UNSUPPORTED],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_stream_over_a_bfile_is_exported_in_batch_without_it",
+        }),
+    };
+    ContractWayOutTooManyPartitions => {
+        matrix: OperatorContract,
+        id: "way_out_too_many_partitions",
+        what: "RIVET_LOAD_WAREHOUSE_REJECTED: ClickHouse refuses a first load over more days than one insert takes: the stop names a coarser `granularity:` for a first load and the user's `max_partitions_per_insert_block` for a table already loaded, and each loads every row",
+        codes: &[codes::LOAD_WAREHOUSE_REJECTED],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_way_out.rs",
+            test: "a_load_over_too_many_partitions_names_the_coarser_granularity",
+        }),
+    };
+    ContractWayOutNumericCursorPostgres => {
+        matrix: OperatorContract,
+        id: "way_out_numeric_cursor_postgres",
+        what: "PostgreSQL: an incremental cursor of type `numeric` with no precision lands as text: `check` and `load` refuse it with RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), and the named `decimal(20,0)` orders the rows as numbers and loads them",
+        codes: &[codes::LOAD_KEY_COLUMN_LANDS_INEXACT],
+        needs: &[],
+        body: Body::External(External {
+            file: "tests/live/live_load_key_admission.rs",
+            test: "a_numeric_cursor_with_no_precision_is_refused",
         }),
     };
     ContractLoadPrimaryKeyLandingFinerThanMicrosecond => {

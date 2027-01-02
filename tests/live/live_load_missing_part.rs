@@ -295,7 +295,7 @@ fn a_vanished_run_stops_the_load(w: &Warehouse, rig: &Rig, table: &str) {
 
 /// Load a whole run, lose the next one whole, then one part of it: each time the load refuses twice with the table unchanged, also after one more run of an export that reads only the rows past the last one, and the printed remedy of `pipeline` delivers the source, once more after an idle load.
 fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pipeline) {
-    let Some(mut d) = Delivery::of(kind, state, pipeline) else {
+    let Some(d) = Delivery::of(kind, state, pipeline) else {
         return;
     };
     (d.insert)(1..=ROWS);
@@ -327,13 +327,11 @@ fn a_lost_part_stops_the_load(kind: SourceType, state: &StateCell, pipeline: Pip
             d.source(ROWS),
             "a run after the lost part does not bring its load past the refusal"
         );
-        into_a_new_prefix(&mut d.rig);
-        let reset = d
-            .rig
-            .cli(&["state", "reset", "--export", d.rig.export_name()]);
-        assert!(reset.status.success(), "state reset: {reset:?}");
+        let out = d.rig.run_args(&["--resume"]);
+        assert!(out.status.success(), "run --resume: {out:?}");
+    } else {
+        d.rig.run_ok();
     }
-    d.rig.run_ok();
     d.w.load(&d.rig);
     assert_eq!(
         d.served(),
@@ -409,7 +407,7 @@ fn a_resume_export_that_lost_a_part_is_refused_and_walked_out(state: &StateCell)
     let rig = Rig::mongo_batch(&coll)
         .source_url(&url)
         .mongo("page_size: 100, resume: true");
-    let mut rig = w.shape(state.rig(rig), "_id").dest_gcs(
+    let rig = w.shape(state.rig(rig), "_id").dest_gcs(
         BUCKET,
         &unique_name("lostresume"),
         FAKE_GCS_ENDPOINT,
@@ -432,10 +430,8 @@ fn a_resume_export_that_lost_a_part_is_refused_and_walked_out(state: &StateCell)
     refused_twice(&w, &rig, &coll, &lost);
     assert_eq!(served_ids(&coll), first, "the table keeps what it served");
 
-    into_a_new_prefix(&mut rig);
-    let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
-    assert!(reset.status.success(), "state reset: {reset:?}");
-    rig.run_ok();
+    let out = rig.run_args(&["--resume"]);
+    assert!(out.status.success(), "run --resume: {out:?}");
     w.load(&rig);
     assert_eq!(
         served_ids(&coll),

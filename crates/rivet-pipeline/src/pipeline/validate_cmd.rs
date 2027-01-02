@@ -9,7 +9,7 @@ use chrono::NaiveDate;
 use crate::config::{Config, ExportConfig};
 use crate::destination::placeholder::PlaceholderContext;
 use crate::error::Result;
-use crate::pipeline::due_delivery::{DueLedger, Told, WayBack};
+use crate::pipeline::due_delivery::{DueLedger, Told, WayOut};
 use crate::pipeline::prefix_verdict::PrefixVerdict;
 use crate::pipeline::run_set::RunSet;
 use crate::pipeline::validate_manifest::ManifestVerification;
@@ -81,7 +81,7 @@ fn exports_to_validate(
                     "validate could not list the partitions of a `partition_by` export: the \
                          source holds the partition list and was not readable.\n  {e:#}\n  \
                          Validate one partition without the source with \
-                         `rivet validate --export <name> --prefix <partition directory>`."
+                         `rivet validate -c <config> --export <name> --prefix <partition directory>`."
                 ),
             )
         })
@@ -93,8 +93,8 @@ struct Asked<'a> {
     target: &'a ValidateTarget,
     warehouses: crate::load::target::Warehouses,
     ledger: &'a DueLedger,
-    /// How rows this export lost come back, `None` under a pinned `--prefix`.
-    way_back: Option<WayBack>,
+    /// How this export delivers lost rows again, `None` under a pinned `--prefix`.
+    way_out: Option<WayOut>,
 }
 
 impl<'a> Asked<'a> {
@@ -111,10 +111,10 @@ impl<'a> Asked<'a> {
             target,
             warehouses,
             ledger,
-            way_back: target
+            way_out: target
                 .prefix_override
                 .is_none()
-                .then(|| WayBack::of(config, config_path, export)),
+                .then(|| WayOut::of(config, config_path, export)),
         }
     }
 
@@ -149,7 +149,7 @@ impl<'a> Asked<'a> {
                  ones could not be read: {e}",
                 self.export.name
             );
-            let whole = self.way_back.as_ref().is_some_and(WayBack::is_any_run);
+            let whole = self.way_out.as_ref().is_some_and(WayOut::is_any_run);
             if !whole && !hard_failures.contains(&told) {
                 hard_failures.push(told);
             }
@@ -563,17 +563,15 @@ pub struct ExportVerdict {
     pub resolved_prefix: String,
     pub verification: ManifestVerification,
     pub recorded_as: Option<(String, crate::config::DestinationConfig)>,
-    /// How lost rows of this export come back.
-    pub way_back: Option<WayBack>,
+    /// How this export delivers lost rows again.
+    pub way_out: Option<WayOut>,
 }
 
 impl ExportVerdict {
-    /// The way back, when the verdict names rows that are gone or damaged.
-    fn way_back(&self) -> Option<String> {
-        let found = &self.verification.failures;
-        let lost = found.iter().any(Failure::costs_rows);
-        let way = self.way_back.as_ref().filter(|_| lost)?;
-        Some(way.told(found.iter().any(Failure::names_altered_part)))
+    /// How the export delivers again the rows its findings say are lost; `None` when none are.
+    fn way_out(&self) -> Option<String> {
+        let lost = self.verification.failures.iter().any(Failure::loses_rows);
+        self.way_out.as_ref().filter(|_| lost).map(WayOut::told)
     }
 }
 
@@ -775,7 +773,7 @@ fn verify_one_prefix(
                 v.require_recorded_delivery(&resolved_prefix, &export.name);
             }
             let delivered = v.manifest_found || !due.is_empty();
-            let way_back = asked.way_back.clone().map(|way| match delivered {
+            let way_out = asked.way_out.clone().map(|way| match delivered {
                 true => way,
                 false => way.of_an_undelivered(),
             });
@@ -785,7 +783,7 @@ fn verify_one_prefix(
                 resolved_prefix,
                 verification: v,
                 recorded_as,
-                way_back,
+                way_out,
             });
             if target.depth.runs_part_download()
                 && run_cdc_pos_check
@@ -810,6 +808,14 @@ fn verify_one_prefix(
                 display_name, resolved_prefix, e
             ));
         }
+    }
+}
+
+/// One line under the findings that lost rows: how this export delivers them again.
+fn render_way_out(h: &mut impl std::io::Write, r: &ExportVerdict) -> std::io::Result<()> {
+    match r.way_out() {
+        Some(way) => writeln!(h, "  way out:   restore the files from a copy, or: {way}"),
+        None => Ok(()),
     }
 }
 
@@ -841,9 +847,7 @@ fn render_pretty(
             for failure in &v.failures {
                 writeln!(h, "  failure:   [{}] {}", failure.error_code(), failure)?;
             }
-            if let Some(way) = r.way_back() {
-                writeln!(h, "  way back:  {way}")?;
-            }
+            render_way_out(h, r)?;
             continue;
         }
         writeln!(
@@ -892,9 +896,7 @@ fn render_pretty(
             };
             writeln!(h, "  {}   [{}] {}", label, failure.error_code(), failure)?;
         }
-        if let Some(way) = r.way_back() {
-            writeln!(h, "  way back:  {way}")?;
-        }
+        render_way_out(h, r)?;
     }
 
     if !hard_failures.is_empty() {
@@ -957,8 +959,8 @@ fn render_json(
                 serde_json::json!({
                     "export_name": r.name,
                     "resolved_prefix": r.resolved_prefix,
-                    "way_back": r.way_back(),
                     "verification": verification_json(&r.verification),
+                    "way_out": r.way_out(),
                 })
             })
             .collect::<Vec<_>>(),
@@ -1057,7 +1059,7 @@ pub mod test_support {
                 };
                 (export.to_string(), dest)
             }),
-            way_back: None,
+            way_out: None,
         }
     }
 }
@@ -1065,7 +1067,7 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use crate::config::{Config, ExportConfig};
-    use crate::pipeline::due_delivery::{DueLedger, WayBack};
+    use crate::pipeline::due_delivery::{DueLedger, WayOut};
     use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::pipeline::validate_cmd::test_support::*;
     use crate::pipeline::validate_cmd::{
@@ -1074,7 +1076,7 @@ mod tests {
         resolved_prefix_for_display, run_validate_command, settle_recorded_deliveries,
         verdict_fails_exit, verify_export,
     };
-    use crate::pipeline::validate_manifest::{Failure, ManifestVerification, ValidateDepth};
+    use crate::pipeline::validate_manifest::{ManifestVerification, ValidateDepth};
     use chrono::NaiveDate;
     use std::path::Path;
 
@@ -1149,6 +1151,52 @@ mod tests {
         }
     }
 
+    /// A verdict over lost rows ends with the way out of its export; one that lost none, or has no way out, prints none.
+    #[test]
+    fn only_lost_rows_are_followed_by_the_way_out_of_the_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
+        let way = WayOut::of(&config, "c.yaml", &config.exports[0]);
+        let missing = || VFailure::PartMissing {
+            part_id: 0,
+            path: "part-0.parquet".into(),
+        };
+        let untracked = || VFailure::UntrackedObject {
+            key: "stray.parquet".into(),
+            size_bytes: 1,
+        };
+        let unread = || VFailure::ManifestReadError {
+            detail: "permission denied".into(),
+        };
+        let printed = |failure: VFailure, way_out: Option<WayOut>| {
+            let verdict = ExportVerdict {
+                verification: ManifestVerification {
+                    legacy_run: false,
+                    manifest_found: true,
+                    failures: vec![failure],
+                    ..ManifestVerification::legacy()
+                },
+                way_out,
+                ..bare_verdict("orders", "file:///data/out", false)
+            };
+            let mut out: Vec<u8> = Vec::new();
+            render_pretty(&mut out, &[verdict], &[]).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let line = format!(
+            "  way out:   restore the files from a copy, or: {}\n",
+            way.told()
+        );
+        let text = printed(missing(), Some(way.clone()));
+        assert!(text.contains(&line), "{text}");
+        for kept in [untracked(), unread()] {
+            let text = printed(kept, Some(way.clone()));
+            assert!(!text.contains("way out:"), "{text}");
+        }
+        assert!(!printed(missing(), None).contains("way out:"));
+    }
+
     #[test]
     fn exit_gate_counts_manifest_read_error_as_failure() {
         assert!(verdict_fails_exit(&read_error_verdict()));
@@ -1178,7 +1226,7 @@ mod tests {
             resolved_prefix: "./output/orders/".into(),
             verification: ManifestVerification::legacy(),
             recorded_as: None,
-            way_back: None,
+            way_out: None,
         };
         let mut out: Vec<u8> = Vec::new();
         render_pretty(&mut out, std::slice::from_ref(&verdict), &[]).unwrap();
@@ -1206,7 +1254,7 @@ mod tests {
                     ..read_error_verdict()
                 },
                 recorded_as: None,
-                way_back: None,
+                way_out: None,
             };
             let mut out: Vec<u8> = Vec::new();
             render_pretty(&mut out, &[verdict], errors).unwrap();
@@ -1647,7 +1695,9 @@ mod tests {
         let text = format!("{err:#}");
         assert!(
             text.contains("validate could not list the partitions of a `partition_by` export")
-                && text.contains("rivet validate --export <name> --prefix <partition directory>"),
+                && text.contains(
+                    "rivet validate -c <config> --export <name> --prefix <partition directory>"
+                ),
             "the refusal names its cause and its remedy: {text}"
         );
         assert!(
@@ -2093,9 +2143,9 @@ mod tests {
         assert!(!asks(ValidateDepth::Light, None) && !asks(ValidateDepth::Full, Some("p")));
     }
 
-    /// A recorded run whose files are all gone fails with the way back of its mode, and a prefix no run delivered to with a plain run.
+    /// A recorded run whose files are all gone fails with the way out of its mode, and a prefix no run delivered to with a plain run.
     #[test]
-    fn a_lost_due_run_is_told_with_the_way_back_of_its_mode() {
+    fn a_lost_due_run_is_told_with_the_way_out_of_its_mode() {
         for recorded in [true, false] {
             let dir = tempfile::tempdir().unwrap();
             let out = dir.path().join("out");
@@ -2136,7 +2186,7 @@ mod tests {
                 &ledger,
             );
             verify_export(&asked, &mut results, &mut Vec::new());
-            let way = results[0].way_back.as_ref().unwrap();
+            let way = results[0].way_out.as_ref().unwrap();
             assert_eq!(way.is_any_run(), !recorded);
             assert_eq!(results[0].verification.has_failures(), recorded);
         }
@@ -2178,38 +2228,6 @@ mod tests {
         };
         let on = asked.on(day.unwrap());
         assert_eq!((on.date, on.depth), (day, ValidateDepth::Sample));
-    }
-
-    /// The way back is told for rows that are gone, asks to delete first a part that stands changed, and is not told for a failure that lost nothing.
-    #[test]
-    fn the_way_back_is_told_only_where_rows_are_lost() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
-        let yaml = std::fs::read_to_string(&cfg).unwrap();
-        let cursor = "mode: incremental\n    cursor_column: id";
-        std::fs::write(&cfg, yaml.replace("mode: full", cursor)).unwrap();
-        let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
-        let told = |failure| {
-            let mut verdict = bare_verdict("orders", "file:///data/out", true);
-            verdict.way_back = Some(WayBack::of(&config, "c.yaml", &config.exports[0]));
-            verdict.verification.failures = vec![failure];
-            verdict.way_back()
-        };
-        let (part_id, path) = (1, "p".to_string());
-        let gone = told(Failure::PartMissing {
-            part_id,
-            path: path.clone(),
-        });
-        assert!(gone.is_some_and(|way| way.starts_with("`rivet run")));
-        let altered = told(Failure::PartChecksumMismatch {
-            part_id,
-            path,
-            expected: "a".into(),
-            actual: "b".into(),
-        });
-        assert!(altered.is_some_and(|way| way.starts_with("delete each changed part")));
-        let detail = "timeout".to_string();
-        assert_eq!(told(Failure::ListPrefixError { detail }), None);
     }
 
     /// A bare verdict with no recorded success for its export at its prefix stays the legacy pass.
@@ -2257,7 +2275,7 @@ mod tests {
                     v.failures[0].to_string(),
                     "the run 'r1' of `orders` began at out and did not finish, so the files there \
                      are not a complete export. If that run is still going, wait for it; otherwise \
-                     finish the export with `rivet run --export orders`, then validate"
+                     finish the export with `rivet run -c <config> --export orders`, then validate"
                 );
             }
         }

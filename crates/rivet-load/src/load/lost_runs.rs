@@ -3,7 +3,6 @@
 use crate::error::Result;
 use crate::load::before_write;
 use crate::load::plan::{LoadMode, LoadPlan};
-use crate::load::reconcile::lost_part_remedy;
 use crate::manifest::RunManifest;
 use crate::state::{Due, PromisedRun, RunScope, StateStore};
 use anyhow::Context as _;
@@ -57,18 +56,6 @@ pub(crate) fn due_at(plan: &LoadPlan, state: &StateStore) -> Result<Due> {
     Ok(due)
 }
 
-/// How an export loaded in `mode` delivers the rows of a run that is gone.
-fn lost_run_remedy(mode: LoadMode, export: &str) -> String {
-    let again = lost_part_remedy(mode);
-    match mode {
-        LoadMode::Full | LoadMode::Cdc => again.to_string(),
-        LoadMode::Incremental => format!(
-            "run `rivet run -c <config> --export {export} --resume`, which reads the lost rows \
-             again, then load. Where that run refuses, {again}"
-        ),
-    }
-}
-
 /// The refusal text: the lost runs, that no row was written, and the remedy for the mode of `plan`.
 fn lost_runs_refusal(plan: &LoadPlan, lost: &[&PromisedRun]) -> String {
     let named: Vec<&str> = lost
@@ -90,7 +77,10 @@ fn lost_runs_refusal(plan: &LoadPlan, lost: &[&PromisedRun]) -> String {
         lost.len(),
         plan.gcs_prefix,
         named.join(", "),
-        lost_run_remedy(plan.mode, &plan.export_name)
+        plan.mode.delivers_again(
+            &format!("-c <config> --export {}", plan.export_name),
+            ", then load"
+        )
     )
 }
 

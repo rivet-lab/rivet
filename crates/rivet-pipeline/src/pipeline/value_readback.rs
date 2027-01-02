@@ -860,7 +860,7 @@ mod tests {
                 standing: crate::state::Standing::Own,
                 loaded_into: Vec::new(),
                 run_id: run.into(),
-                export: "orders".into(),
+                export: "e".into(),
                 prefix: String::new(),
                 started_at: String::new(),
                 finished_at: String::new(),
