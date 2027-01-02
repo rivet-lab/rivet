@@ -626,15 +626,14 @@ fn an_older_copy_put_back_is_warned_of(served: Option<Served>) {
     s.two_rounds_loaded();
     let db = s.w.database().to_string();
     let log = format!("{db}.{}__changes", s.landed());
-    let copy = format!("{db}.copied");
-    clickhouse_run_sql_json(&format!("CREATE TABLE {copy} AS {log}"));
-    clickhouse_run_sql_json(&format!("INSERT INTO {copy} SELECT * FROM {log}"));
+    let copy = format!("File('{db}.zip')");
+    clickhouse_run_sql_json(&format!("BACKUP TABLE {log} TO {copy}"));
     clickhouse_run_sql_json(&format!("OPTIMIZE TABLE {log} FINAL"));
     s.export_a_round();
     quiet(&s.w.load(s.export_rig()), "a round after a merge by hand");
 
-    clickhouse_run_sql_json(&format!("DROP TABLE {log} SYNC"));
-    clickhouse_run_sql_json(&format!("RENAME TABLE {copy} TO {log}"));
+    clickhouse_drop(&log);
+    clickhouse_run_sql_json(&format!("RESTORE TABLE {log} FROM {copy}"));
     s.delete_the_last_round();
     let third = s.last - ROUND + 1..=s.last;
     s.export_a_round();
