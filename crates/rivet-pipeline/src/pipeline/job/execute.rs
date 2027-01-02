@@ -192,6 +192,25 @@ fn run_batch_runner(
     }
 }
 
+/// Finalize what was read, then ask about the columns the run added; a failed read keeps its own code.
+fn close_the_read(
+    read: Result<()>,
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    run: &RunTail<'_>,
+    summary: &mut RunSummary,
+    meta: &MetaConn<'_>,
+) -> Result<()> {
+    match read {
+        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, summary)
+            .and_then(|()| changed_columns::ask_of_added(plan, meta.engines(), summary)),
+        Err(e) => {
+            finalize::finalize_export_records(summary);
+            Err(coded_read_failure(e, plan, run.cdc_leg, meta))
+        }
+    }
+}
+
 /// `e` with the code of a revoked column or a missing relation where the read failed for one.
 fn coded_read_failure(
     e: anyhow::Error,
@@ -405,14 +424,7 @@ pub(super) fn execute_resolved_plan(
     let (result, lease_lost) =
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
     let data_complete = result.is_ok();
-    let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary)
-            .and_then(|()| changed_columns::ask_of_added(plan, meta.engines(), &mut summary)),
-        Err(e) => {
-            finalize::finalize_export_records(&mut summary);
-            Err(coded_read_failure(e, plan, run.cdc_leg, &meta))
-        }
-    };
+    let result = close_the_read(result, state, plan, run, &mut summary, &meta);
 
     meter.record_on(plan, &mut summary);
 
