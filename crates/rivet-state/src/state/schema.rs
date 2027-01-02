@@ -224,15 +224,13 @@ impl Schemas<'_> {
             &names.map(Into::into),
             |r| (r.text(0), r.text(1)),
         )?;
-        let mut found = [None, None, None, None];
+        let mut found = std::collections::BTreeMap::new();
         for (name, json) in rows {
             let columns: Vec<SchemaColumn> =
                 serde_json::from_str(&json).or_code(&codes::STATE_RECORD_UNREADABLE)?;
-            for (at, _) in names.iter().enumerate().filter(|(_, n)| **n == name) {
-                found[at] = Some(columns.clone());
-            }
+            found.insert(name, columns);
         }
-        Ok(found)
+        Ok(names.map(|name| found.get(name).cloned()))
     }
 
     pub fn store_schema(&self, export_name: &str, columns: &[SchemaColumn]) -> Result<()> {
