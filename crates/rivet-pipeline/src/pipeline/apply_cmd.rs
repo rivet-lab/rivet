@@ -571,6 +571,7 @@ mod tests {
             nullable: false,
             warnings: Vec::new(),
             finer_than_microsecond: false,
+            in_read_key: false,
         }];
         let key = plan.source.state_key();
         state

@@ -1575,7 +1575,7 @@ fn assert_scalar_within_obeys_its_budget(
 ) {
     let started = std::time::Instant::now();
     let err = source
-        .query_scalar_within(slow_count, 1)
+        .query_scalar_within(&rivet_core::facade::sql::Statement::in_test(slow_count), 1)
         .expect_err("a read that takes seconds is cancelled at 1 s");
     assert_eq!(
         rivet_core::facade::error::error_code(&err),
@@ -1592,12 +1592,16 @@ fn assert_scalar_within_obeys_its_budget(
         started.elapsed()
     );
     assert_eq!(
-        source.query_scalar_within(forty_two, 1).unwrap(),
+        source
+            .query_scalar_within(&rivet_core::facade::sql::Statement::in_test(forty_two), 1)
+            .unwrap(),
         Some("42".to_string()),
         "the connection serves the next read after a cancelled one"
     );
     assert_eq!(
-        source.query_scalar_within(slow_count, 0).unwrap(),
+        source
+            .query_scalar_within(&rivet_core::facade::sql::Statement::in_test(slow_count), 0)
+            .unwrap(),
         Some(TIMEOUT_ROWS.to_string()),
         "no budget: the read finishes"
     );
@@ -1657,6 +1661,8 @@ pub(crate) fn assert_a_question_keeps_the_standing_limit(
     slow: &str,
     quick: (&str, &str),
 ) {
+    let asked = |sql: &str| rivet_core::facade::sql::Statement::in_test(sql);
+    let slow = asked(slow);
     source
         .limit_statements(rivet::tuning::StatementLimits {
             question_timeout_s: 1,
@@ -1664,18 +1670,18 @@ pub(crate) fn assert_a_question_keeps_the_standing_limit(
         })
         .unwrap();
     let err = source
-        .query_scalar(slow)
+        .query_scalar(&slow)
         .expect_err("a question that takes seconds stops at the standing limit");
     assert_eq!(
         rivet_core::facade::error::error_code(&err),
         Some("RIVET_SOURCE_STATEMENT_TIMEOUT"),
         "{err:#}"
     );
-    let answered = source.query_scalar(quick.0).unwrap();
+    let answered = source.query_scalar(&asked(quick.0)).unwrap();
     assert_eq!(answered.as_deref(), Some(quick.1), "the next question");
     assert!(source.renew(false), "the connection can be used again");
     let whole = source
-        .query_scalar(slow)
+        .query_scalar(&slow)
         .expect("a renewed source has no limit");
     assert!(whole.is_some(), "the slow question is answered");
 }

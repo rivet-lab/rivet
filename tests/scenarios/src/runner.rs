@@ -988,7 +988,7 @@ pub const RUNNER_ROWS: &[RunnerRow] = &[
     RunnerRow {
         matrix: RunnerMatrix::Coverage,
         id: "oracle_value_the_type_cannot_carry_is_refused",
-        what: "an Oracle NUMBER or FLOAT holding infinity (or an exact 1E125 the client prints with the same bytes) and an INTERVAL DAY TO SECOND with a sub-microsecond fraction stop the run with RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5), naming the column and the `TO_CHAR(col) AS col` remedy, before any part is written (a CDC run refuses the NUMBER infinity LogMiner prints as `~` the same way); finite values and microsecond-exact intervals are delivered unchanged",
+        what: "an Oracle NUMBER or FLOAT holding infinity stops the run with RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5), naming the column and the `TO_CHAR(col) AS col` remedy, before any part is written (a CDC run refuses the NUMBER infinity LogMiner prints as `~` the same way); finite values, 1E125 among them, are delivered unchanged",
         reach: Reach::Every,
         seam: Some(Seam::RowConverter),
         cells: &[

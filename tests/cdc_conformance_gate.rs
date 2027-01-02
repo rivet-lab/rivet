@@ -978,7 +978,9 @@ fn oracle_class_census_is_pinned() {
 // 209 -> 211 (2027-01-01): main and the 0.36 branch together, the two cells of main above beside the generated ones.
 // 211 -> 212 (2027-01-01): the MongoDB cell of an event over 16 MB counts the whole documents with DuckDB.
 // 212 -> 213 (2027-01-01): the MongoDB cell of a checkpoint on an event of a collection no longer captured counts the changes with DuckDB.
-const PIN_INDEPENDENT: usize = 213; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 213 -> 215 (2027-01-01): the SQL Server and Oracle cells of a captured text with no UTF-8 form compare the re-baselined table with DuckDB.
+// 215 -> 216 (2027-01-01): the PostgreSQL cell of a captured text that is not UTF-8 is graded against the source by DuckDB and by the source's own row count.
+const PIN_INDEPENDENT: usize = 216; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.

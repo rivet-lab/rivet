@@ -188,7 +188,7 @@ fn refuse_unreadable_statement(
 }
 
 /// The statement of a `time_window` or incremental `plan` in a form the source describes without reading, `None` for a read over the base query itself.
-fn described_statement(plan: &ResolvedRunPlan) -> Result<Option<String>> {
+fn described_statement(plan: &ResolvedRunPlan) -> Result<Option<crate::sql::Statement>> {
     let source = plan.source.source_type;
     if let crate::plan::ExtractionStrategy::TimeWindow { .. } = plan.strategy {
         return Ok(plan
@@ -1060,7 +1060,7 @@ mod tests {
         };
         let readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".into()],
-            select: "SELECT id FROM t".into(),
+            select: crate::sql::Statement::in_test("SELECT id FROM t"),
             unreadable: Vec::new(),
         };
         let ask = |catalog: ScriptedCatalog, grants: bool| {
@@ -1074,7 +1074,7 @@ mod tests {
             ))
         };
         let whole = crate::source::cdc::ReadableColumns {
-            select: "SELECT id, __op FROM t".into(),
+            select: crate::sql::Statement::in_test("SELECT id, __op FROM t"),
             ..readable.clone()
         };
         assert_eq!(ask(describes().readable("t", readable), true), None);

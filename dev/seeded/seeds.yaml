@@ -1575,6 +1575,39 @@ seeds:
       iceberg:
         na: "the seeded code runs only for a Snowflake load; an Iceberg load writes files through crates/rivet-load-iceberg and sends no SQL"
 
+  - name: snowflake-names-left-bare
+    class: "a load whose source column or table is named with a reserved word of the warehouse is refused by the warehouse, since the statements carry the bare name"
+    history: "2026-12-24 - a source column `by` loaded into real Snowflake failed in CREATE TABLE; every statement named columns and tables without quotes through 0.35.0"
+    scope: target
+    switch: snowflake-names-left-bare
+    engines:
+      bigquery:
+        na: "the seeded code runs only for a Snowflake load; the BigQuery dialect puts every name in back-ticks"
+      snowflake:
+        cells:
+          - "lib:a_name_is_quoted_in_the_case_an_unquoted_one_is_stored_under"
+          - "lib:identifiers_are_quoted_per_dialect_so_a_reserved_word_column_is_safe"
+      clickhouse:
+        na: "the seeded code runs only for a Snowflake load; the ClickHouse dialect puts every name in back-ticks"
+      iceberg:
+        na: "the seeded code runs only for a Snowflake load; an Iceberg load writes files and sends no SQL"
+
+  - name: snowflake-clusters-on-semi-structured
+    class: "a clustering key of a type the warehouse does not take passes `check` and fails at the load"
+    history: "2027-01-01 - `cluster_by:` over a JSON column passed for Snowflake, whose documentation takes no VARIANT, ARRAY, OBJECT or GEOGRAPHY key; through 0.35.0, read in the code"
+    scope: target
+    switch: snowflake-clusters-on-semi-structured
+    engines:
+      bigquery:
+        na: "the seeded code runs only for a Snowflake load; BigQuery names its clusterable types"
+      snowflake:
+        cells:
+          - "lib:a_semi_structured_column_is_no_clustering_key_where_the_warehouse_takes_none"
+      clickhouse:
+        na: "the seeded code runs only for a Snowflake load"
+      iceberg:
+        na: "the seeded code runs only for a Snowflake load; an Iceberg load takes no `cluster_by`"
+
   - name: load-replaces-before-the-count
     class: a whole-table load replaces the target before the rows it staged are compared with the count its runs declare, so a load that fails its count has already served a partial table
     history: "2026-12-22 #1088 - ClickHouse exchanged its swap table in and BigQuery overwrote the target, then the driver failed RIVET_LOAD_COUNT_MISMATCH over the replaced table; 18 of 18 live cells red on main 4dc0ca8b plus the missing-part refusal"
@@ -5648,6 +5681,22 @@ seeds:
         cells: [an_incremental_load_after_an_older_state_oracle, a_keyset_incremental_load_after_an_older_state_oracle]
       mongo:
         cells: [a_resume_load_after_an_older_state]
+  - name: unrecorded-start-not-looked-for
+    class: "a manifest field added by a newer release is absent from the manifests of an older one, and its absence is read as `no`: a keyset run of rivet 0.34 that read the whole table counts as a tail, and the first load after the upgrade refuses a table it holds every file of"
+    history: "2027-01-01 - regression hunt of main against 0.34.0: runs of 0.34.0 not loaded yet, then a run and a load of main: RIVET_LOAD_TARGET_MISSING in 7 of 8 walks, 0 of 8 on 0.35.0; came with #2131"
+    scope: source
+    switch: unrecorded-start-not-looked-for
+    engines:
+      postgres:
+        cells: [a_keyset_incremental_load_after_an_older_state_postgres]
+      mysql:
+        cells: [a_keyset_incremental_load_after_an_older_state_mysql]
+      mssql:
+        cells: [a_keyset_incremental_load_after_an_older_state_mssql]
+      oracle:
+        cells: [a_keyset_incremental_load_after_an_older_state_oracle]
+      mongo:
+        cells: [a_resume_load_after_an_older_state]
   - name: lost-run-lease-publishes
     class: "a batch run whose export lease was taken over while it was stalled still publishes its manifest and _SUCCESS and exits 0, naming parts the run that took over removed"
     history: "2026-12-08 - found by review of #1441 (a SIGSTOP past the lease TTL: the stalled run logged `state lease lost` and exited 0 over a manifest naming a missing part); fixed by refusing publication with RIVET_STATE_RUN_LEASE_LOST and removing the run's own parts"
@@ -7981,6 +8030,25 @@ seeds:
           - "lib:a_retry_after_a_failed_first_load_refuses_a_table_that_appeared_since"
           - "lib:a_table_is_rivets_own_only_after_its_first_successful_load"
 
+  - name: load-of-a-writing-run-owns-nothing
+    class: "the first load of a table reads only a run that has not ended, and its ledger row names no run: the table it made reads as someone else's, and every later load is refused RIVET_LOAD_TARGET_NOT_RIVETS"
+    history: "found 2027-01-01 by the bug hunt for 0.36 (finding D), ClickHouse, five engines; RED on 0.35.0"
+    scope: source
+    switch: load-of-a-writing-run-owns-nothing
+    engines:
+      postgres:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_postgres]
+      mysql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mysql]
+      mssql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mssql]
+      mongo:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mongo]
+      oracle:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_oracle]
+      lib:
+        cells: ["lib:a_first_load_beside_an_ending_run_owns_its_table"]
+
   - name: clickhouse-paren-sorting-key
     class: "an existing ClickHouse change log's key is read from `system.tables.sorting_key` text without its tuple parentheses taken off, so ClickHouse 26's `(id)` reads as another key than `load.pk` and every CDC load into an existing log is refused RIVET_LOAD_TARGET_OBJECT_CONFLICT"
     history: "found 2026-10-31 by the ClickHouse version matrix (dev/clickhouse/version_matrix.py): every change-log cell red on 26.8 and 26.10, green on 24.8-26.3"
@@ -8232,7 +8300,6 @@ seeds:
         cells:
           - "lib:a_run_committed_during_the_jobs_keeps_its_canonical_markers_through_cleanup"
           - "lib:every_path_cleans_its_own_runs_and_spares_one_committed_during_the_jobs"
-          - "lib:a_stateless_cleanup_keeps_a_pair_committed_after_the_plan"
           - "lib:a_canonical_unreadable_at_delete_time_stays_with_its_marker"
 
   - name: cdc-no-policy-name-compare-ignores-the-fold
@@ -8302,6 +8369,40 @@ seeds:
       oracle:
         switch: cdc-partition-data-change-not-refused
         cells: [oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes]
+      mongo:
+        na: "the change stream carries no statement text: this path is never reached"
+
+  - name: cdc-tablespace-change-not-refused
+    class: "an ALTER TABLE ... DISCARD TABLESPACE or IMPORT TABLESPACE of a captured MySQL table or of its partitions is not read by the log reader: the rows it takes out and brings in have no row events, so the run exits 0, the old rows stay live in the destination and the new ones never arrive"
+    history: "critic of the engine answers 2027-01-01; RED on 0.35.0: the run ends with exit 0 and the imported row 7 is not delivered"
+    scope: source
+    engines:
+      mysql:
+        switch: cdc-tablespace-change-not-refused
+        cells: [a_partition_removed_from_a_captured_table_stops_the_stream_mysql, "lib:a_partition_of_a_captured_table_that_loses_or_gains_rows_without_a_row_event_is_refused"]
+      postgres:
+        na: "PostgreSQL has no statement that replaces the file of a table"
+      mssql:
+        na: "SQL Server has no statement that replaces the file of a table"
+      oracle:
+        na: "an Oracle tablespace is plugged in with its tables as new objects, never under a table that exists"
+      mongo:
+        na: "the change stream carries no statement text: this path is never reached"
+
+  - name: mysql-cdc-bare-name-means-any-database
+    class: "a captured table configured by its bare name is compared with the statements and the unreadable events of every database, so a TRUNCATE, DROP or tablespace change of a table of that name in another database stops a healthy stream"
+    history: "critic of PR 2227, 2027-01-01; RED on 0.35.0: TRUNCATE of the namesake ends the run with RIVET_SOURCE_CDC_TRUNCATED (exit 5)"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-cdc-bare-name-means-any-database
+        cells: [the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running_mysql, "lib:a_bare_name_reads_one_database"]
+      postgres:
+        na: "a slot carries the changes of one database and every event names its schema, and no statement text is compared"
+      mssql:
+        na: "a capture instance belongs to one table of one database, and no statement text is compared by name"
+      oracle:
+        na: "a bare name is resolved to its owner before LogMiner is asked, and a redo record is matched by the object"
       mongo:
         na: "the change stream carries no statement text: this path is never reached"
 
@@ -9005,7 +9106,7 @@ seeds:
       mongo:
         na: "the seed edits the PostgreSQL list builder; a MongoDB array is a value inside the one document column, never a list column"
   - name: oracle-number-infinity-delivered-finite
-    class: "an Oracle NUMBER or FLOAT of infinity, or an exact 1E125 the client prints with the same bytes, is delivered as a finite number with exit 0"
+    class: "an Oracle NUMBER or FLOAT of infinity is delivered as a finite number with exit 0"
     history: "type matrix class ORACLE_NUMBER_INF_FINITE (2026-11-16): FLOAT arithmetic that overflows 9.99E125 stores infinity, which the client prints as 1 and 125 zeros; RED from this patch: the live cell sees the run succeed where it must exit 5"
     scope: source
     engines:
@@ -9023,14 +9124,14 @@ seeds:
         na: "a document source has no Oracle NUMBER column"
   - name: oracle-interval-ns-truncated
     class: "an Oracle INTERVAL DAY TO SECOND with a sub-microsecond fraction is delivered truncated to microseconds with exit 0"
-    history: "type matrix class ORACLE_INTERVAL_DS_NS (2026-11-16): the converter wrote microseconds and a per-column warning; RED from this patch: the live cell sees the run succeed where it must exit 5 and the lib cell sees the nanoseconds dropped"
+    history: "type matrix class ORACLE_INTERVAL_DS_NS (2026-11-16): the converter wrote microseconds and a per-column warning; RED from this patch: the live cell and the lib cell see the nanoseconds dropped"
     scope: source
     engines:
       oracle:
         switch: oracle-interval-ns-truncated
         cells:
-          - an_oracle_interval_with_nanoseconds_is_refused_by_code_and_to_char_delivers_the_text
-          - "lib:a_sub_microsecond_interval_is_refused_with_its_column_and_remedy"
+          - an_oracle_interval_with_nanoseconds_is_delivered_whole
+          - "lib:a_day_to_second_interval_keeps_every_nanosecond"
       postgres:
         na: "a PostgreSQL interval is microsecond-exact, so no value has a sub-microsecond fraction to drop"
       mysql:
@@ -9206,7 +9307,7 @@ seeds:
 
   - name: ca-file-second-trust-anchor
     class: "`tls.ca_file` is trusted beside the system store instead of alone, so a server certificate any system-trusted CA signed is accepted under `verify-ca` or `verify-full` although the config names one CA"
-    history: "issue #789; RED on main 2026-11-06 on Linux (a certificate from a CA installed through SSL_CERT_FILE was accepted with ca_file naming another CA, PostgreSQL, MySQL and SQL Server); the cell reads the system store through SSL_CERT_FILE, so it runs on Linux stands only; the mysql and mssql seeds restore the registry driver in place of the rivet-lab fork"
+    history: "issue #789; RED on main 2026-11-06 on Linux (a certificate from a CA installed through SSL_CERT_FILE was accepted with ca_file naming another CA, PostgreSQL, MySQL and SQL Server); the cell reads the system store through SSL_CERT_FILE, so it runs on Linux stands only; the mysql and mssql seeds restore the registry driver in place of the rivet-lab fork, and the mssql one drops the fork's `InvalidText` from the reader"
     scope: source
     platform: linux
     engines:
@@ -9241,6 +9342,7 @@ seeds:
       mssql:
         cells:
           - a_connection_cut_mid_read_is_retried_mssql
+          - a_connection_lost_at_any_request_is_told_as_lost
       mongo:
         cells:
           - mongo_export_recovers_after_mid_stream_connection_cut_with_retries
@@ -10150,6 +10252,23 @@ seeds:
         cells: [nullable_cursor_is_refused_mssql, unrenderable_cursor_is_refused_mssql]
       oracle:
         cells: [nullable_cursor_is_refused_oracle, unrenderable_cursor_is_refused_oracle]
+      mongo:
+        na: "a MongoDB export has no incremental cursor_column: mode full only"
+
+  - name: cursor-null-unknown-read-as-not-null
+    class: "a cursor column whose NOT NULL the catalog does not prove of the query's own rows (an outer join, a rollup, a union with NULL, a scalar subquery, a view of one) is admitted without a look at the rows, so a row whose cursor becomes NULL after the first run is never delivered, exit 0"
+    history: "2027-01-01 - each engine's answers held against the server's rows: 3 rows in the source, 2 delivered over a LEFT JOIN (PostgreSQL, SQL Server, Oracle) and over a UNION ALL with NULL (the same three), on main c7134d49c and on 0.35.0"
+    scope: source
+    switch: cursor-null-unknown-read-as-not-null
+    engines:
+      postgres:
+        cells: [a_null_the_query_makes_is_refused_postgres]
+      mysql:
+        na: "the MySQL description tells of the query's own column: it was right in every query measured, so the rows are not asked"
+      mssql:
+        cells: [a_null_the_query_makes_is_refused_mssql]
+      oracle:
+        cells: [a_null_the_query_makes_is_refused_oracle]
       mongo:
         na: "a MongoDB export has no incremental cursor_column: mode full only"
 
@@ -11818,6 +11937,82 @@ seeds:
         na: "Oracle has no MONEY type, so no Oracle column reaches the SQL Server money decode"
       mongo:
         na: "BSON has no MONEY type, so no MongoDB value reaches the SQL Server money decode"
+  - name: mssql-broken-text-unnamed
+    class: "a SQL Server text that is not valid in its own encoding (an nvarchar with half of a surrogate pair) stops a batch export or a CDC stream as a failed query that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the driver's words `nvarchar: invalid UTF-16 sequence`; the driver now carries the column as a typed error"
+    scope: source
+    switch: mssql-broken-text-unnamed
+    engines:
+      mssql:
+        cells:
+          - "lib:a_text_no_encoding_reads_is_a_refused_value"
+          - "lib:a_captured_text_no_encoding_reads_is_refused_with_the_rebaseline"
+          - a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column
+          - a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "the switch is in the SQL Server reader; the PostgreSQL reader has pg-broken-text-unnamed"
+      mysql:
+        na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
+      oracle:
+        na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
+      mongo:
+        na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
+  - name: pg-broken-text-unnamed
+    class: "a PostgreSQL text with no UTF-8 form, unchecked bytes of a SQL_ASCII database or an unassigned byte of a WIN1252 one, stops a batch export or a CDC stream as a failed query that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the server's words `invalid byte sequence for encoding \"UTF8\"`"
+    scope: source
+    switch: pg-broken-text-unnamed
+    engines:
+      postgres:
+        cells:
+          - a_text_value_that_is_not_utf8_is_refused_by_name_not_a_panic
+          - a_captured_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined
+      mysql:
+        na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
+      mssql:
+        na: "the switch is in the PostgreSQL reader; the SQL Server reader has mssql-broken-text-unnamed"
+      oracle:
+        na: "the switch is in the PostgreSQL reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column in a batch export, a follow-up"
+      mongo:
+        na: "the switch is in the PostgreSQL reader; the MongoDB reader has mongo-broken-text-unnamed"
+  - name: oracle-cdc-broken-text-replaced
+    class: "an Oracle CDC run delivers a captured NVARCHAR2 with half of a surrogate pair with U+FFFD in place of it, exit 0: the SQL text of the change is taken for one of an unknown shape and the value is asked of MINE_VALUE, which converts it to the database character set"
+    history: "found 2027-01-01 on 0.35.0: D83D0078 in the table, U+FFFD and x in the file, exit 0"
+    scope: source
+    switch: oracle-cdc-broken-text-replaced
+    engines:
+      oracle:
+        cells:
+          - "lib:half_of_a_surrogate_pair_has_no_utf8_form"
+          - oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mysql:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mssql:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mongo:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+  - name: mongo-broken-text-unnamed
+    class: "a BSON string or field name that is not valid UTF-8 stops a batch export or a CDC stream as a failed query that names no document and no field, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 (batch) and exit 2 (CDC) with the driver's words `utf-8 encoding error`"
+    scope: source
+    switch: mongo-broken-text-unnamed
+    engines:
+      mongo:
+        cells:
+          - "lib:a_text_that_is_not_utf8_is_refused_by_its_field"
+          - a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field
+          - a_document_id_that_is_not_utf8_is_refused_by_name
+          - a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "the switch is in the MongoDB reader; a value is delivered in a typed column"
+      mysql:
+        na: "the switch is in the MongoDB reader; a value is delivered in a typed column"
+      mssql:
+        na: "the switch is in the MongoDB reader; the SQL Server reader has mssql-broken-text-unnamed"
+      oracle:
+        na: "the switch is in the MongoDB reader; a value is delivered in a typed column"
   - name: ch-date-footer-guard-skips-dates
     class: "the ClickHouse load reads the footer statistics of a timestamp column only, so a Date32 column is never checked: 2300-01-01 is stored as 2299-12-31 silently, and a date before 1900-01-01 or after 2300-01-01 is refused by ClickHouse as RIVET_LOAD_WAREHOUSE_REJECTED instead of by rivet's coded range refusal"
     history: "owner-approved 2026-11-20 (DEFECT_CH_DATE_CLAMP); RED on main 2026-11-20 by the type matrix (PostgreSQL, MySQL, SQL Server DATE 2300-01-01 read back 2299-12-31) and by the offline footer cell"
@@ -12255,13 +12450,13 @@ seeds:
     switch: check-probes-an-unordered-row
     engines:
       postgres:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_postgres, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_postgres, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       mysql:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mysql, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mysql, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       mssql:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mssql, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mssql, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       oracle:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_oracle, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_oracle, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       mongo:
         na: "a MongoDB export has no converter override, so check reads no document for one"
 
@@ -13454,6 +13649,42 @@ seeds:
         cells:
           - "lib:select_load_uris_refuses_a_partial_loss_and_names_the_part_and_the_remedy"
 
+  - name: load-takes-an-altered-part
+    class: "`rivet load` checks only that the parts a manifest names are listed, so a part written over in the bucket after its run is loaded: exit 0, `integrity` passes on the row count, and the altered values are in the warehouse"
+    history: "2027-01-01 - walk of the hints (g_load_altered): one value altered at the same size, loaded from four SQL engines, while `rivet validate` names the part; in 0.35.0 too"
+    scope: target
+    switch: load-takes-an-altered-part
+    engines:
+      bigquery:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      snowflake:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      clickhouse:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+      iceberg:
+        cells:
+          - "lib:select_load_uris_refuses_a_part_that_is_not_what_the_run_wrote"
+
+  - name: busy-warehouse-read-as-rejected
+    class: "an HTTP 429, 502, 503 or 504 of the warehouse, or of a proxy before it, is coded as a rejected statement, so `rivet load` exits 1 and a scheduler does not try again"
+    history: "2027-01-01 - walk of the LOAD codes (answer_down): the INSERT of a load answered 503 gave RIVET_LOAD_WAREHOUSE_REJECTED, exit 1; in 0.35.0 too"
+    scope: target
+    switch: busy-warehouse-read-as-rejected
+    engines:
+      bigquery:
+        na: "every request is retried on these statuses and then coded as unavailable where it is sent, before this function"
+      snowflake:
+        na: "every request is retried on these statuses and then coded as unavailable where it is sent, before this function"
+      clickhouse:
+        cells:
+          - a_clickhouse_load_that_reaches_no_server_keeps_its_exit
+          - "lib:a_statement_a_busy_server_turned_away_exits_retryable"
+      iceberg:
+        na: "the load writes files itself and talks to no warehouse"
+
   - name: load-takes-the-prefix-listing
     class: "`rivet load` selects every parquet file under the prefix instead of the parts the not-yet-loaded runs' manifests name, so another run's parts and a killed run's orphans load into the table beside the run's own"
     history: "2026-12-10 - the whole-prefix fallback of select_load_keys closed with the missing-part refusal: a manifest that declared parts and resolved none returned the whole listing"
@@ -13546,6 +13777,73 @@ seeds:
         na: "SQL Server refuses to drop the PRIMARY KEY of a table with a capture instance (Msg 22979); a_changed_source_key_stops_a_stream_load_mssql asserts it"
       mongo:
         na: "the key is always `_id`, which no update can change; a_changed_source_key_stops_a_stream_load_mongo asserts it"
+
+  - name: load-by-a-key-the-runs-did-not-read
+    class: "`load.pk` of a change stream is given one more column by hand, and the rows read by the narrower key are merged by the wider one, so an old version of a row stays beside the new one, exit 0"
+    history: "2027-01-01 - #1094, recount of the backlog: an UPDATE of a column, then `pk: [id]` to `pk: [id, code]`, then run and load; both versions served on the local Snowflake stand-in, and by ClickHouse when all the runs wait for one load"
+    scope: source
+    switch: load-by-a-key-the-runs-did-not-read
+    engines:
+      postgres:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_postgres
+          - "lib:a_stream_is_not_loaded_by_a_key_its_rows_were_not_read_by"
+      mysql:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_mysql
+      oracle:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_oracle
+      mssql:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_mssql
+      mongo:
+        cells:
+          - a_changed_source_key_stops_a_stream_load_mongo
+
+  - name: snowflake-ledger-tells-case-apart
+    class: "a load whose config spells a Snowflake name in another letter case reads an empty history and takes another lease than the loads before it, so rivet's own table is refused as foreign and two processes may write it at once"
+    history: "2027-01-01 - #1094, recount of the backlog: `schema: SC` to `schema: sc` on the local Snowflake stand-in, a full load refused RIVET_LOAD_TARGET_NOT_RIVETS over the table rivet had written"
+    scope: target
+    switch: snowflake-ledger-tells-case-apart
+    engines:
+      bigquery:
+        na: "table names are case-sensitive in a dataset with the default settings, so two spellings are two tables"
+      snowflake:
+        cells:
+          - "lib:two_spellings_of_one_table_share_its_history_and_its_lease"
+      clickhouse:
+        na: "table names are case-sensitive, so two spellings are two tables"
+      iceberg:
+        na: "the table is a directory of the bucket, whose names are case-sensitive, so two spellings are two tables"
+
+  - name: dead-load-left-writing
+    class: "the ledger row of a load whose process died stays `writing` for good, so the history shows a load that is not running"
+    history: "2027-01-01 - #1093, recount of the backlog: the closing write cut after the warehouse append, then a load again; the first row stayed `writing` beside the later `success`"
+    scope: state
+    switch: dead-load-left-writing
+    engines:
+      postgres-state:
+        cells: ["lib:a_dead_load_is_closed_in_both_state_backends"]
+      sqlite-state:
+        cells:
+          - "lib:a_dead_load_is_closed_in_both_state_backends"
+          - "lib:a_load_closes_what_a_dead_one_left_open"
+
+  - name: expired-warehouse-job-left-running
+    class: "a load that waited out its four hours reports the warehouse job as failed and leaves it running, so it writes after the load has ended"
+    history: "2027-01-01 - #1096 W04 and W05, read from the code: no request to cancel was ever sent"
+    scope: target
+    switch: expired-warehouse-job-left-running
+    engines:
+      bigquery:
+        cells: ["lib:a_job_that_outlasts_its_wait_is_cancelled"]
+      snowflake:
+        cells: ["lib:a_statement_that_outlasts_its_wait_is_cancelled"]
+      clickhouse:
+        na: "a statement runs inside its own HTTP request; rivet polls no job there"
+      iceberg:
+        na: "the load writes files itself and starts no warehouse job"
 
   - name: load-over-a-changed-type
     class: "`rivet load` reads the files of every waiting run as the newest run typed the column, so values an older run wrote under another type are changed on the way into the warehouse or stand beside the new ones in another form, exit 0"
@@ -14266,7 +14564,7 @@ seeds:
       mssql:
         na: "the description the types come from holds no nullability, so sp_describe_first_result_set is asked (crates/rivet-source-mssql)"
       oracle:
-        cells: [not_null_cursor_delivers_once_oracle]
+        cells: [a_view_over_a_nullable_cursor_is_refused_oracle]
       mongo:
         na: "a collection has no described columns (crates/rivet-source-mongo)"
       lib:

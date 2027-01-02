@@ -9,7 +9,7 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::engine_interface::SourceLink;
 use crate::sql::dialect::SqlEngine;
-use crate::sql::quote_ident;
+use crate::sql::{Statement, quote_ident};
 use crate::tuning::StatementLimits;
 
 /// The source a preflight probe connects to, its URL resolved.
@@ -268,7 +268,7 @@ pub fn index_probe_target<'a>(
 }
 
 /// Resolve the base query the runner will issue, for the preflight probes.
-pub fn resolve_preflight_base_query(export: &ExportConfig) -> String {
+pub fn resolve_preflight_base_query(export: &ExportConfig) -> Statement {
     match export.resolve_query(std::path::Path::new(""), None) {
         Ok(q) => q,
         Err(e) => {
@@ -277,10 +277,7 @@ pub fn resolve_preflight_base_query(export: &ExportConfig) -> String {
                 "preflight: base-query resolution failed for export '{}': {e}",
                 export.name
             );
-            export
-                .query
-                .clone()
-                .unwrap_or_else(|| "SELECT 1".to_string())
+            export.unresolved_query()
         }
     }
 }

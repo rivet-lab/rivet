@@ -9,7 +9,7 @@ use crate::source::preflight::{
     incremental_key_expr, index_probe_target, preflight_range_col_resolved,
     resolve_preflight_base_query, whole_table_relation,
 };
-use crate::sql::TableName;
+use crate::sql::{Statement, TableName};
 use crate::tuning::StatementLimits;
 
 /// SQL Server's preflight probe over one connection.
@@ -39,7 +39,7 @@ impl ExportProbe for MssqlProbe {
 
 /// `@@MAX_CONNECTIONS` — SQL Server's configured `user connections` cap and the portable analogue of PG `max_connections` / MySQL `@@max_connections`.
 fn fetch_max_connections_mssql(conn: &mut MssqlSource) -> Option<u32> {
-    conn.query_scalar("SELECT @@MAX_CONNECTIONS")
+    conn.scalar_read("SELECT @@MAX_CONNECTIONS")
         .ok()
         .flatten()
         .and_then(|s| s.trim().parse::<u32>().ok())
@@ -51,7 +51,7 @@ fn grants_projection(
     conn: &mut dyn Source,
     export: &ExportConfig,
     grants: bool,
-) -> Result<Option<String>> {
+) -> Result<Option<Statement>> {
     let Some(table) = export.table.as_ref().filter(|_| grants) else {
         return Ok(None);
     };
@@ -66,11 +66,11 @@ fn facts_mssql(conn: &mut MssqlSource, export: &ExportConfig, grants: bool) -> R
         Some(select) => select,
         None => resolve_preflight_base_query(export),
     };
-    let base_query = base_query.as_str();
+    let base_query = &base_query;
 
     let probe = format!("SELECT TOP 0 1 AS _ok FROM ({base_query}) AS _rivet_probe");
     if let Some(fail) = conn
-        .query_scalar(&probe)
+        .scalar_read(&probe)
         .err()
         .and_then(|e| mssql_schema_verdict(e, export))
     {
@@ -159,7 +159,7 @@ fn mssql_error_code(msg: &str) -> Option<u16> {
 }
 
 fn row_estimate_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -> Option<i64> {
-    match conn.query_scalar(&crate::mssql::row_count_sql(qualified_table)) {
+    match conn.scalar_read(&crate::mssql::row_count_sql(qualified_table)) {
         Ok(opt) => opt.and_then(|s| s.parse::<i64>().ok()).map(|n| n.max(0)),
         Err(e) => {
             log::debug!(
@@ -178,7 +178,7 @@ fn avg_row_bytes_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -
          WHERE p.object_id = {} AND p.index_id IN (0,1)",
         crate::mssql::object_id(qualified_table),
     );
-    match conn.query_scalar(&sql) {
+    match conn.scalar_read(&sql) {
         Ok(opt) => opt.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0),
         Err(e) => {
             log::debug!(
@@ -203,7 +203,7 @@ fn range_min_max_mssql(
         Some(table) => format!("SELECT {select_list} FROM {table}"),
         None => format!("SELECT {select_list} FROM ({base_query}) AS _rivet"),
     };
-    match conn.query_scalar(&sql) {
+    match conn.scalar_read(&sql) {
         Ok(Some(agg)) => {
             let mut parts = agg.splitn(2, US);
             let min_v = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
@@ -221,7 +221,7 @@ fn range_min_max_mssql(
 
 /// `Some(true)` when `column` is the single leading key of *some* index on `[schema.]table`, `Some(false)` when the catalog probe ran cleanly and found none, `None` when the probe itself failed.
 fn single_int_pk_mssql(conn: &mut MssqlSource, qualified_table: TableName<'_>) -> Option<String> {
-    conn.query_scalar(&crate::mssql::single_int_pk_sql(qualified_table))
+    conn.scalar_read(&crate::mssql::single_int_pk_sql(qualified_table))
         .ok()
         .flatten()
 }
@@ -240,7 +240,7 @@ fn column_has_index_mssql(
         crate::mssql::object_id(qualified_table),
         column.replace('\'', "''"),
     );
-    match conn.query_scalar(&sql) {
+    match conn.scalar_read(&sql) {
         Ok(opt) => Some(opt.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) > 0),
         Err(e) => {
             log::debug!(
@@ -272,7 +272,7 @@ mod tests {
                 "dbo.t",
                 ReadableColumns {
                     columns: vec!["id".into()],
-                    select: select.into(),
+                    select: crate::sql::Statement::in_test(select),
                     unreadable: Vec::new(),
                 },
             ),
