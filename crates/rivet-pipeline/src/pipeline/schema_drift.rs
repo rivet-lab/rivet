@@ -197,7 +197,7 @@ pub(super) fn recall_windowed_probe(
         return;
     }
     let stored = match baselines_of(plan).effective(state, &plan.export_name) {
-        Ok(Some(stored)) if stored != delivered_columns(mappings) => stored,
+        Ok(Some(stored)) if holds_another_type(&stored, mappings) => stored,
         _ => return,
     };
     let guesses = if last_delivered(state, plan, &stored) {
@@ -217,6 +217,14 @@ pub(super) fn recall_windowed_probe(
             .find(|t| held.is_some_and(|c| c.data_type == format!("{t:?}")))
             .cloned();
     }
+}
+
+/// Whether a column of `mappings` has another type in the baseline `stored`.
+fn holds_another_type(stored: &[SchemaColumn], mappings: &[crate::types::TypeMapping]) -> bool {
+    delivered_columns(mappings).iter().any(|now| {
+        let held = stored.iter().find(|c| c.name == now.name);
+        held.is_some_and(|c| c.data_type != now.data_type)
+    })
 }
 
 /// Whether the newest successful run of `plan` delivered the columns `stored`, so that they are no probe's guess.
@@ -460,9 +468,9 @@ mod tests {
     use crate::pipeline::schema_drift::baselines_of;
     use crate::pipeline::schema_drift::{
         BaselineOf, check_and_persist, check_from_cdc_mappings, check_from_sink_schema,
-        check_from_type_mappings, delivered_columns, drift_lines, is_upgrade_label_migration,
-        judge_mappings, migrate_baseline, migrate_upgrade_labels, recall_windowed_probe,
-        refuse_open_drift,
+        check_from_type_mappings, delivered_columns, drift_lines, holds_another_type,
+        is_upgrade_label_migration, judge_mappings, migrate_baseline, migrate_upgrade_labels,
+        recall_windowed_probe, refuse_open_drift,
     };
     use crate::pipeline::summary::RunSummary;
     use crate::plan::ResolvedRunPlan;
@@ -652,6 +660,28 @@ mod tests {
         assert_eq!(judged(&plan, "Decimal128(38, 0)", None), (true, 1));
         assert_eq!(judged(&plan, real, None), (true, 0));
         assert_eq!(judged(&plan, "Decimal128(12, 4)", None), (false, 1));
+    }
+
+    /// Only a type that differs asks what a baseline was recorded from: a catalog number, a fill or another column does not.
+    #[test]
+    fn a_numbered_baseline_of_the_same_types_is_no_guess() {
+        let now = [mapping("c", "bigint", crate::types::RivetType::Int64)];
+        let marked = |name: &str, data_type: &str| SchemaColumn {
+            mark: Some(crate::state::CatalogMark::numbered(1)),
+            ..col(name, data_type)
+        };
+        for (stored, other) in [
+            (marked("c", "Int64"), false),
+            (marked("gone", "Utf8"), false),
+            (marked("c", "Utf8"), true),
+            (col("c", "Utf8"), true),
+        ] {
+            assert_eq!(
+                holds_another_type(std::slice::from_ref(&stored), &now),
+                other,
+                "{stored:?}"
+            );
+        }
     }
 
     /// The baseline a refused run left, taken by `migrate_baseline` under `fail`; a typed column and a genuinely retyped one are not.
