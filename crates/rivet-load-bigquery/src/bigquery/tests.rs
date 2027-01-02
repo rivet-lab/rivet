@@ -2317,5 +2317,7 @@ fn a_column_is_renamed_unless_the_table_is_laid_out_by_it() {
     control.rename_column("t", "w", "x").unwrap();
     let sent = statements(&stand);
     assert_eq!(sent, ["ALTER TABLE `p.d.t` RENAME COLUMN `w` TO `x`;"]);
-    assert!(control.same_column("Name", "name") && !control.same_column("a", "b"));
+    let loader: &dyn TargetLoader = &loader;
+    assert!(loader.same_column("Name", "name") && !loader.same_column("a", "b"));
+    assert_eq!(loader.column_names("t").unwrap().len(), held.len());
 }

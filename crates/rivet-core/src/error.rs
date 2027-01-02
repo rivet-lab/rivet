@@ -191,6 +191,21 @@ pub struct StatementDurationTimeout {
 }
 
 impl StatementDurationTimeout {
+    /// `error`, whose advice is the one for a question about the rows, where it is a stop at the statement limit: `mode: chunked` splits no such question.
+    pub fn of_a_question(error: anyhow::Error) -> anyhow::Error {
+        let stop = match error.downcast::<Self>() {
+            Ok(stop) => stop,
+            Err(other) => return other,
+        };
+        let met = stop.message.split(" — ").next().unwrap_or_default();
+        let message = format!(
+            "{met} — a question about the rows, such as the MIN and MAX of a key, cannot be \
+             answered within the budget; index the column it asks about, or raise \
+             `tuning.statement_timeout_s` (0 = no limit)"
+        );
+        Self { message }.into()
+    }
+
     /// MSSQL client-side statement-duration timeout (no server-side `SET`).
     pub fn mssql(seconds: u64) -> Self {
         Self {
@@ -1353,7 +1368,7 @@ pub(crate) mod codes {
         );
         pub const LOAD_ADOPTION_COLUMN_MISMATCH: Code = refusal(
             "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH",
-            "add the export's new columns to the table (`ALTER TABLE … ADD COLUMN`) and re-run; do not rename it aside",
+            "give the table the columns the message names (its old name back to a renamed one, or `ALTER TABLE … ADD COLUMN`) and re-run; do not rename the table aside",
         );
         pub const LOAD_TARGET_NOT_RIVETS: Code = refusal(
             "RIVET_LOAD_TARGET_NOT_RIVETS",
@@ -1389,10 +1404,10 @@ pub(crate) mod codes {
             "RIVET_LOAD_LOOKALIKE_COLUMN",
             "rename the column with Cyrillic look-alike letters in the source to Latin letters, as the message names",
         );
-        /// Two exports of one config resolve to the same warehouse object.
+        /// Two exports of one config resolve to the same warehouse object, or two columns of one export to the same column.
         pub const LOAD_TARGET_COLLISION: Code = usage(
             "RIVET_LOAD_TARGET_COLLISION",
-            "give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own",
+            "give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own; of two columns with one name, rename one in the source or in a `query:`",
         );
         /// A `destination.prefix` the load cannot list the way the export wrote it.
         pub const LOAD_STAGING_PREFIX_INVALID: Code = usage(
@@ -1942,7 +1957,7 @@ pub(crate) mod codes {
         /// A MongoDB collection under a keyed load holds `_id` values of more than one BSON type.
         pub const SOURCE_ID_TYPES_MIXED: Code = refusal(
             "RIVET_SOURCE_ID_TYPES_MIXED",
-            "load the collection with `mode: full`, or make its `_id` values one BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a fresh snapshot (loading mixed-type `_id` under a keyed load is tracked in #926)",
+            "re-baseline the stream as the message says, so that its rows carry the type of each `_id` and its load keys on it, or load the collection with `mode: full` under a `destination.prefix` of its own",
         );
         /// An option given a value in a form it does not take (`--format`, `--mode`, `--date`, `--param`).
         pub const CLI_VALUE_INVALID: Code = usage(

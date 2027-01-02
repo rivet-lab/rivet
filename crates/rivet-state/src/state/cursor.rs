@@ -1,3 +1,5 @@
+use crate::config::destination::{continues_at, named_place};
+use crate::config::unit_name::split_giant;
 use crate::error::Result;
 use crate::sql::Sighting;
 use crate::state::checkpoint;
@@ -332,24 +334,6 @@ fn joins(parts: &[String], text: &str) -> bool {
         .is_some()
 }
 
-/// Whether two recorded destinations are one.
-fn same_place(a: &str, b: &str) -> bool {
-    let around = crate::config::destination::literal_parts;
-    let fills = |template: &str, text: &str| matches!((around(template), around(text)), (Some(parts), None) if joins(&parts, text));
-    let anchors = crate::config::destination::anchors;
-    a == b || fills(a, b) || fills(b, a) || anchors(a, b) || anchors(b, a)
-}
-
-/// The destination `written` with the tokens that stand for the export's name replaced by `name`.
-fn named_place(written: &str, name: &str) -> String {
-    use crate::config::destination::Placeholder;
-    [Placeholder::Export, Placeholder::Table]
-        .iter()
-        .fold(written.to_string(), |place, p| {
-            place.replace(p.token(), name)
-        })
-}
-
 /// Where the parts of an export land and in what format.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
 pub struct Landing {
@@ -376,10 +360,10 @@ impl Landing {
     }
 
     /// Whether a recorded part proves a cursor stored for this landing was not delivered where `now` delivers.
-    fn another_than(&self, now: &Landing) -> bool {
+    fn another_than(&self, now: &Landing, export: &str) -> bool {
         let both = |a: &str, b: &str| !a.is_empty() && !b.is_empty();
         let moved = both(&self.destination, &now.destination)
-            && !same_place(&self.destination, &now.destination);
+            && !continues_at(&self.destination, &now.destination, export);
         seeded!(
             "cursor-continued-into-another-destination",
             moved && (both(&self.format, &now.format) && self.format != now.format),
@@ -525,12 +509,6 @@ impl ElsewhereRow {
         };
         wrote.or_else(landed).filter(|place| !place.is_empty())
     }
-}
-
-/// The export `name` is a split unit of (`<export>#<n>`), if it is one.
-pub fn split_giant(name: &str) -> Option<&str> {
-    let (giant, index) = name.rsplit_once('#')?;
-    (!index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())).then_some(giant)
 }
 
 /// Whether two source keys name one engine.
@@ -1302,7 +1280,7 @@ impl<'a> Progress<'a> {
                     && stored.another_than(key).is_none()
                     && Landing::stored(landing).is_some_and(|was| {
                         !was.destination.is_empty()
-                            && same_place(&named_place(&was.destination, name), &here)
+                            && continues_at(&named_place(&was.destination, name), &here, name)
                     })
             })
             .map(|(held, ..)| held)
@@ -1375,7 +1353,7 @@ impl<'a> Progress<'a> {
                     || crate::config::key_cut_in_a_password(&stored)
                         && same_engine(&stored, scope));
             let landed_here = match row.destination() {
-                Some(was) => same_place(&was, here),
+                Some(was) => continues_at(&was, here, export_name),
                 None => superseded,
             };
             if !landed_here {
@@ -1415,7 +1393,7 @@ impl<'a> Progress<'a> {
         )?;
         Ok(finished
             .iter()
-            .any(|place| same_place(place, &key.landing.destination)))
+            .any(|place| continues_at(place, &key.landing.destination, &key.export_name)))
     }
 
     /// The source whose progress `accept` would move onto `key`'s, if any.
@@ -1559,7 +1537,7 @@ impl<'a> Progress<'a> {
             );
             return Ok(());
         };
-        if !was.another_than(now) {
+        if !was.another_than(now, export_name) {
             return Ok(());
         }
         crate::rivet_bail!(
@@ -2002,8 +1980,8 @@ mod tests {
     use crate::state::cursor::{
         Accepted, CHUNKED, FoundTable, Landing, ProgressClaim, ProgressKey,
         descriptor_cursor_column, identity_matches, incarnation_of_tables, lacks_the_incarnation,
-        one_incarnation, population_of, resolved, same_place, same_rows, schemas_moved,
-        shown_source, streams_differ,
+        one_incarnation, population_of, resolved, same_rows, schemas_moved, shown_source,
+        streams_differ,
     };
     use crate::state::{RunShape, StateStore};
 
@@ -5540,23 +5518,16 @@ mod tests {
     #[test]
     fn a_dated_destination_is_one_place_and_a_resolved_one_fills_it() {
         let dated = "s3://b/{date}/{export}/";
-        assert!(same_place(dated, dated));
-        assert!(same_place(dated, "s3://b/2026-10-08/orders/"));
-        assert!(same_place("s3://b/2026-10-08/orders/", dated));
-        assert!(!same_place(dated, "s3://b/2026-10-08/orders"));
-        assert!(!same_place(dated, "s3://c/2026-10-08/orders/"));
-        assert!(!same_place(dated, "s3://b/{date}/moved/{export}/"));
-        assert!(!same_place(
-            "s3://b/2026-10-08/orders/",
-            "s3://b/2026-10-09/orders/"
-        ));
         let at = |destination: &str, format: &str| landing(destination, format).landing;
-        let home = at(dated, "parquet");
-        assert!(!home.another_than(&at("s3://b/2026-10-09/orders/", "parquet")));
-        assert!(home.another_than(&at("s3://b/2026-10-09/orders/", "csv")));
-        assert!(home.another_than(&at("s3://b/moved/", "parquet")));
-        assert!(!home.another_than(&at("", "")), "a key that names none");
-        assert!(!at("", "").another_than(&home), "a row that names none");
+        let (home, day) = (at(dated, "parquet"), "s3://b/2026-10-08/orders/");
+        let another = |was: &Landing, now: &Landing| was.another_than(now, "orders");
+        assert!(!another(&home, &home));
+        assert!(!another(&at(day, "parquet"), &home));
+        assert!(another(&home, &at(day, "parquet")), "one day is not all");
+        assert!(another(&home, &at(dated, "csv")));
+        assert!(another(&home, &at("s3://b/fixed/orders/", "parquet")));
+        assert!(!another(&home, &at("", "")), "a key that names none");
+        assert!(!another(&at("", ""), &home), "a row that names none");
         assert_eq!(Landing::stored(&home.to_stored()), Some(home));
         assert_eq!(Landing::stored("b/out"), None);
     }

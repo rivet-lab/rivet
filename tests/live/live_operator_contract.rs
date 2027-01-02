@@ -6847,7 +6847,7 @@ fn checkpoint_identity(
     const NO_SERVER: &str = "00000000-0000-0000-0000-000000000000";
     match LiveSource::of(kind) {
         LiveSource::Sql(SqlEngine::Pg) => Err(&["lsn", "confirmed_first"]),
-        LiveSource::Mongo => Err(&["_data", "rt", "ct", "ord"]),
+        LiveSource::Mongo => Err(&["_data", "rt", "ct", "ord", "idu"]),
         LiveSource::Sql(SqlEngine::Mysql) => Ok(("server_uuid", NO_SERVER)),
         LiveSource::Sql(SqlEngine::Mssql) => Ok(("family_guid", NO_SERVER)),
         #[cfg(feature = "oracle")]
