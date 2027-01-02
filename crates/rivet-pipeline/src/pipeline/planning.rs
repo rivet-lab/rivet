@@ -23,7 +23,7 @@ use crate::state::StateStore;
 use crate::pipeline::job::execute::unexpanded_partition_error;
 use crate::pipeline::job::open_columns_check::plan_open_columns;
 use crate::pipeline::job::plan_warnings::log_plan_diagnostics;
-use crate::pipeline::job::settle::{settle_columns_are_temporal, unsettled_cursor_warning};
+use crate::pipeline::job::settle::{time_columns_are_comparable, unsettled_cursor_warning};
 use crate::pipeline::run_set::RunSet;
 
 /// The run-only switches that change what a plan decides.
@@ -139,7 +139,7 @@ pub(crate) fn admit_columns(
     if let Some(state) = state {
         schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
     }
-    settle_columns_are_temporal(plan, Some(&mappings))?;
+    time_columns_are_comparable(plan, Some(&mappings))?;
     if let Some(w) = unsettled_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
     }
@@ -188,7 +188,7 @@ fn refuse_unreadable_statement(
 }
 
 /// The statement of a `time_window` or incremental `plan` in a form the source describes without reading, `None` for a read over the base query itself.
-fn described_statement(plan: &ResolvedRunPlan) -> Result<Option<String>> {
+fn described_statement(plan: &ResolvedRunPlan) -> Result<Option<crate::sql::Statement>> {
     let source = plan.source.source_type;
     if let crate::plan::ExtractionStrategy::TimeWindow { .. } = plan.strategy {
         return Ok(plan
@@ -243,6 +243,15 @@ fn connected(src: &mut Result<Box<dyn Source>>) -> Option<&mut dyn Source> {
         Ok(s) => Some(s.as_mut()),
         Err(_) => None,
     }
+}
+
+/// [`connected`], with the limits of the last batch export off.
+fn without_limits(src: &mut Result<Box<dyn Source>>) -> Result<Option<&mut dyn Source>> {
+    let mut shared = connected(src);
+    if let Some(src) = &mut shared {
+        src.limit_statements(Default::default())?;
+    }
+    Ok(shared)
 }
 
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
@@ -334,7 +343,7 @@ fn refuse_recorded_unit(
         return Ok(());
     };
     let overrides = load_spec::declared_overrides(config, export)?;
-    load_spec::refuse_recorded_microseconds(
+    load_spec::refuse_recorded_unit(
         assembly, config, export, state, config_dir, params, &overrides,
     )
 }
@@ -469,7 +478,7 @@ pub fn plan_run_over(
         if !whole_run || seeded!("check-skips-cdc-baseline-leg", true, false) {
             continue;
         }
-        let shared = src.as_deref_mut().ok();
+        let shared = without_limits(&mut src)?;
         let stream = Stream {
             engines,
             warehouses,
@@ -647,6 +656,7 @@ mod tests {
         AdmittedExport, PlanFlags, admit_columns, connected, described_statement,
         plan_batch_export, plan_run, refuse_recorded_unit, refuse_stream_columns, refuse_to_seal,
         refuse_uncuttable_chunks, refuse_unless_the_source_was_away, refuse_unreadable_statement,
+        without_limits,
     };
     use crate::source::Source;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
@@ -660,6 +670,23 @@ mod tests {
         assert!(connected(&mut up).is_some());
         let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
         assert!(connected(&mut down).is_none());
+    }
+
+    /// A stream is asked over the same connection, whose limits are set anew first.
+    #[test]
+    fn a_stream_is_given_the_connection_without_the_last_limits() {
+        let set = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut source = ScriptedSource::default();
+        let counted = set.clone();
+        source.limited = Box::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        });
+        let mut up: Result<Box<dyn Source>> = Ok(Box::new(source));
+        assert!(without_limits(&mut up).unwrap().is_some());
+        assert_eq!(set.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
+        assert!(without_limits(&mut down).unwrap().is_none());
     }
 
     /// A source that answers the column probe with one Lossy column.
@@ -1033,7 +1060,7 @@ mod tests {
         };
         let readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".into()],
-            select: "SELECT id FROM t".into(),
+            select: crate::sql::Statement::in_test("SELECT id FROM t"),
             unreadable: Vec::new(),
         };
         let ask = |catalog: ScriptedCatalog, grants: bool| {
@@ -1047,7 +1074,7 @@ mod tests {
             ))
         };
         let whole = crate::source::cdc::ReadableColumns {
-            select: "SELECT id, __op FROM t".into(),
+            select: crate::sql::Statement::in_test("SELECT id, __op FROM t"),
             ..readable.clone()
         };
         assert_eq!(ask(describes().readable("t", readable), true), None);

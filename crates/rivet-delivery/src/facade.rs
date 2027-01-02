@@ -37,12 +37,15 @@ pub mod manifest {
         ColumnChecksum, ColumnFill, ColumnRename, DOCTOR_PROBE_FILENAME, ExtractionMetadata,
         MANIFEST_FILENAME, MANIFEST_MAX_BYTES, MANIFEST_VERSION, ManifestDestination,
         ManifestInconsistency, ManifestPart, ManifestSource, ManifestStatus, PartStatus,
-        QUARANTINE_PREFIX, RunManifest, SCHEMA_FINGERPRINT_UNAVAILABLE, SNAPSHOT_LEG_INFIX,
-        SUCCESS_FILENAME, SplitWindow, destination_uri_for_manifest, file_token,
-        guard_manifest_mode, identity_family, identity_source, is_run_unique_manifest_name,
-        join_key, manifest_keys, parse_success_marker, part_id_after, run_unique_manifest_name,
-        snapshot_family, snapshot_leg_name, success_marker_body,
+        QUARANTINE_PREFIX, ReadStart, RunManifest, SCHEMA_FINGERPRINT_UNAVAILABLE,
+        SNAPSHOT_LEG_INFIX, SUCCESS_FILENAME, SplitWindow, destination_uri_for_manifest,
+        file_token, guard_manifest_mode, identity_family, identity_source,
+        is_run_unique_manifest_name, join_key, manifest_keys, parse_success_marker, part_id_after,
+        run_unique_manifest_name, snapshot_family, snapshot_leg_name, success_marker_body,
     };
+    pub mod presence {
+        pub use crate::manifest::presence::{PartPresence, md5_digest_bytes};
+    }
     pub mod census {
         pub use crate::manifest::census::{
             CensusRun, ManifestCensus, dedupe_by_run_id, ensure_single_generation, finished_after,

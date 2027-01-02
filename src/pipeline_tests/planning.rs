@@ -220,7 +220,7 @@ fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
     }
 }
 
-/// The verdict of planning an incremental export of `source_type` whose cursor `k` is detected as `detected` and declared `declared`.
+/// The verdict of planning an incremental export of `source_type` whose columns `k`, the cursor, and `other` are detected as `detected`, and `column` is declared `declared`.
 fn cursor_verdict(
     source_type: &str,
     detected: crate::types::RivetType,
@@ -231,12 +231,14 @@ fn cursor_verdict(
     config.exports[0].mode = crate::config::ExportMode::Incremental;
     config.exports[0].cursor_column = Some("k".into());
     config.exports[0].columns = [(column.to_string(), declared.to_string())].into();
-    let mapping = crate::types::TypeMapping::from_source(
-        &crate::types::SourceColumn::simple("k", "native", true),
-        detected,
-    );
+    let mapping = |name: &str| {
+        crate::types::TypeMapping::from_source(
+            &crate::types::SourceColumn::simple(name, "native", true),
+            detected.clone(),
+        )
+    };
     let catalog = ScriptedCatalog::default()
-        .mapping(vec![mapping])
+        .mapping(vec![mapping("k"), mapping("other")])
         .nullable(false);
     admitted(&config, catalog)
 }

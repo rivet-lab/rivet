@@ -336,6 +336,15 @@ impl TargetLoader for BigQueryLoader {
         Ok(held)
     }
 
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        let held = self.held_columns(table)?;
+        Ok(held.into_iter().map(|c| c.name).collect())
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
+    }
+
     fn row_count(&self, table: &str) -> Result<u64> {
         self.count_rows(table)
     }
@@ -765,10 +774,6 @@ impl RenameControl for BigQueryLoader {
             Some(rename) => self.run_sql(&rename, "load", table),
             None => Ok(()),
         }
-    }
-
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a.eq_ignore_ascii_case(b)
     }
 }
 

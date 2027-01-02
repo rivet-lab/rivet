@@ -50,7 +50,6 @@ from ..pytools import registry
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset, typed_seed
-from .engines import SOURCES
 from .journeys import stand as walk_stand
 from .halves import FIX_STAGES, FULL_TIER, LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, LIVE_REPLICAS_STAGE, OWN_RUNNERS, half_seeds, live_slices, parse_live_shard, slice_stack, stage_half, stage_slices
 from . import (
@@ -79,6 +78,7 @@ from . import (
     cloud_legs,
     partner_shape,
     perf,
+    perf_table,
     perf_reference,
     prebuilt,
     properties,
@@ -814,12 +814,12 @@ def _skip_cause_self_test() -> None:
     assert all(skip_allow.excused(a.scenario, a.engine.value, a.store, date.fromisoformat(a.expires)) is a
                and skip_allow.excused(a.scenario, a.engine.value, a.store, date.fromisoformat(a.expires) + timedelta(days=1)) is None
                for a in skip_allow.EXCUSES), "an excuse ends on its day"
-    scale = [skip_allow.excused(regression._S_SCENARIO, e, regression._S_STORE, date(2026, 11, 14)) for e in SOURCES if e != "oracle"]
-    assert all(scale), "the scale-memory env skip the island records on every engine is excused today"
-    assert skip_allow.excused(regression._S_SCENARIO, "oracle", regression._S_STORE, date(2026, 11, 14)) is None, "the excuse names the four engines the stage loops"
-    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("memory", "postgress", "-") is None, \
+    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("cloud_legs", "postgress", "-") is None, \
         "no excuse names another cell or a misspelled engine"
-    assert skip_allow.excused("memory", "postgres", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
+    assert skip_allow.excused("cloud_legs", "-", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
+    assert skip_allow.unrecorded() == [], "an excuse no stage of the gate can use is deleted with its stage"
+    dead = tuple(skip_allow.Excuse(sc, skip_allow.Scope.NONE, st, "2026-12-18: x", "2027-01-31") for sc, st in (("cloud_leg", "-"), ("cloud_legs", "bucket-of-nobody"), ("no_secret_in_output/slot-reach/nobody", "-")))
+    assert len(skip_allow.unrecorded(dead)) == len(dead), "a misspelled stage, store or name inside an f-string is found without a run"
     for bad in (lambda: skip_allow.Excuse("memory", "postgres", "-", "2026-12-18: x", "2027-01-31"), lambda: skip_allow.SourceEngine("postgress"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "*", "2026-12-18: x", "2027-01-31"),
                 lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "-", "2026-12-18: x", "2027-01-31", "ENV")):
@@ -1195,6 +1195,7 @@ def _stages_self_test() -> None:
     property_no_silent_null_cdc.self_test()
     property_no_silent_null_load.self_test()
     type_legs.self_test()
+    perf_table.self_test()
     property_no_silent_null_matrix_only.self_test()
     cloud_legs.self_test()
     bigquery.self_test()
@@ -1351,8 +1352,8 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
     island, measured_names = island_keys(table), {st.name for st in island_stages(table)}
     per_run = {st.name for st in selected_stages(parse_args([]), table)}
     assert measured_names and not measured_names & per_run, "the island is the measured stages and the per-run gate runs none of them"
-    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/batch]: x", "perf A/A[x]: y", "harm[mysql] regression: x",
-                 "field replay: x", "release regression: x", "scale[mysql]: x"):
+    for owed in ("ab-diff[x]: DIFFERS", "ab-diff: 8 scenarios compared", "perf[postgres/full]: x", "perf A/A[x]: y", "harm[mysql] regression: x",
+                 "field replay: x", "release regression: x"):
         assert kr.lane_of(owed, island) == kr.ISLAND, f"a measured stage's red is owed by the island, never the per-run gate: {owed}"
     assert kr.lane_of("flat-rss[mysql/cdc]: x", island) == kr.GATE, "a peak of memory is graded by the per-run gate"
     for k in kr.KNOWN_RED:
@@ -1867,19 +1868,6 @@ def _self_test() -> int:
         assert implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 100}) == [], "the knob widens the ratio"
     finally:
         del os.environ["RIVET_LOSS_RATIO"]
-    from .perf import LOSS_RATIO_CELL
-    from .perf_matrix import PERF_MATRIX
-    assert all(e in PERF_MATRIX[stage] and ratio > 4 and "2026-" in why for (e, stage), (ratio, why) in LOSS_RATIO_CELL.items()), "a wider ratio names a cell and carries a dated reason"
-    wide_prev = Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 165})
-    wide_cur = Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 34})
-    spread = Ledger(colour=False)
-    spread._buf = []
-    _grade(spread, "mssql", "cdc-snapshot", wide_prev, wide_cur)
-    assert not spread.red, f"the measured spread passes on its own cell: {spread._buf}"
-    gone = Ledger(colour=False)
-    gone._buf = []
-    _grade(gone, "mssql", "cdc-snapshot", wide_prev, Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 1}))
-    assert gone.red and "lost the run's cursors" in gone._buf[-1] and "/10:" in gone._buf[-1], f"a counter that lost the run is red on the wide cell too: {gone._buf}"
     os.environ["RIVET_LOSS_RATIO"] = "abc"
     try:
         junk = implausibly_low("oracle", {"oracle_logical_reads": 436}, {"oracle_logical_reads": 436})
@@ -1888,8 +1876,8 @@ def _self_test() -> int:
         del os.environ["RIVET_LOSS_RATIO"]
     other = Ledger(colour=False)
     other._buf = []
-    _grade(other, "mssql", "cdc", wide_prev, wide_cur)
-    assert other.red and "lost the run's cursors" in other._buf[-1], "every other mssql cell keeps the loss rule"
+    _grade(other, "mssql", "cdc-snapshot", Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 165}), Sample(True, 0.2, 0.02, 0, {"mssql_logical_reads": 34}))
+    assert other.red and "lost the run's cursors" in other._buf[-1], "no cell is excused from the loss rule"
     assert _login("oracle://c%23%23rivetcdc:rivet@h:1521/FREEPDB1") == "C##RIVETCDC" and COUNTERS["oracle"].user("oracle://rivet:x@h/F") == "RIVET"
     asked: list = []
     loads = [2]
@@ -1951,11 +1939,23 @@ def _self_test() -> int:
     assert harness_read("postgres", PG_TOXI_URL) == Probe("postgres", "postgresql://rivet:rivet@127.0.0.1:5432/rivet")
     plain = "postgresql://rivet:rivet@127.0.0.1:5432/rivet"
     assert harness_read("postgres", plain) == Probe("postgres", plain) and harness_read("mysql", plain) == Probe("mysql", plain) and harness_read("clickhouse", plain) is None
+    from unittest import mock
+
+    # A cost that grew a little in each release is within the previous release's tolerance and red against the pinned one.
+    first, last, now = (Sample(True, w, c, 50 * 1024 * 1024, {"pg_tup_returned": 9, "pg_tup_fetched": 9, "pg_temp_files": 0}, w) for w, c in ((1.0, 1.0), (1.2, 1.25), (1.4, 1.5)))
+    for pinned, red in ({}, False), ({"rivet 0.35.0": last}, False), ({"rivet 0.35.0": first}, True), ({"rivet 0.35.0": None}, True):
+        slow = Ledger(colour=False)
+        _grade(slow, "postgres", "cdc", last, now, pinned=pinned)
+        assert slow.red == red, slow.cells[-1]
+    assert perf_verdict("postgres", Sample(True, 1.0, 1.0, 9, {}, asked={"store requests": 5}), Sample(True, 1.0, 1.0, 9, {}, asked={"store requests": 6})) == ["store requests 6 > 5"]
+    with mock.patch.dict(os.environ, {"RIVET_PERF_PINNED_BIN": ""}):
+        unset = Ledger(colour=False)
+        assert perf.releases(unset, Path("prev")) == {"prev": Path("prev")} and unset.cells[-1].store == "pinned release" and unset.cells[-1].status is not Status.PASS
     # cdc-conns: the ceiling holds even when the previous release was worse, and one
     # connection more than the previous release is a regression under the ceiling too.
     from .perf import conns_verdict
-    assert conns_verdict("postgres", 5, 2) == [] and conns_verdict("postgres", 2, 3)
-    assert conns_verdict("mongo", 3, 4) and conns_verdict("mongo", 6, 6) == []
+    assert conns_verdict(2, 5, 2) == [] and conns_verdict(2, 2, 3) and conns_verdict(2, 3, 3)
+    assert conns_verdict(6, 3, 4) and conns_verdict(6, 6, 6) == []
     # cdc-conns-tables: a kept extra connection passes, one per table does not, whatever the previous total.
     from .perf_conns import growth_verdict
     assert growth_verdict((2, 2), (3, 3)) == [] and growth_verdict((2, 11), (3, 12)) == []
@@ -1973,8 +1973,6 @@ def _self_test() -> int:
     got = perf_reference._costs("oracle", [lost, cold, whole], [turn] * 3)
     assert (got["oracle_logical_reads"], got["oracle_rows_processed"]) == (761, 40_360), "neither a run that lost a cursor nor a cold one is the cost"
     assert len(perf_reference.verdict("postgres", "full", {}, held)) == len(held) and len(perf_reference.verdict("postgres", "full", held, {})) == len(held)
-    from unittest import mock
-
     from . import perf_matrix, skip_allow
     from .live_owners import SOURCE_ENGINES
     from .perf import SCEN, _cells
@@ -1985,15 +1983,13 @@ def _self_test() -> int:
     assert perf_matrix.problems(perf_matrix.PERF_MATRIX, SOURCE_ENGINES[:-1]), "an engine the gate does not name is a problem"
     seen = Ledger(colour=False)
     seen._buf = []
-    with mock.patch.dict(os.environ, {perf_matrix.url_var("batch", "postgres"): "postgresql://h"}):
-        assert list(_cells(seen, "batch")) == [("postgres", "postgresql://h")]
+    with mock.patch.dict(os.environ, {perf_matrix.url_var("full", "postgres"): "postgresql://h"}):
+        assert list(_cells(seen, "full")) == [("postgres", "postgresql://h")]
     skipped = {c.engine: c for c in seen.cells if c.status is Status.SKIP}
-    assert set(SOURCE_ENGINES) - {"postgres", "mssql"} <= set(skipped) and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
-    gap = perf_matrix.Gap("why", "it runs")
-    assert perf_matrix.excuses({"harm": {"oracle": gap, "mongo": None}}) == [("harm_regression", "oracle", "local", gap.text())], "a gap carries a dated excuse, a measured cell none"
-    assert not any(skip_allow.excused(SCEN, e, "batch") or skip_allow.excused("harm_regression", e, "local") for e in SOURCE_ENGINES), "an unset URL is not excused"
+    assert set(skipped) == set(SOURCE_ENGINES) - {"postgres"} and all(c.cause == SkipCause.ENV for c in skipped.values()), skipped
+    assert not any(skip_allow.excused(*perf_matrix.key(stage)[:1], e, perf_matrix.key(stage)[1]) for stage in perf_matrix.PERF_MATRIX for e in SOURCE_ENGINES), "an unset URL is not excused on any cell"
     assert perf_matrix.key("harm") == ("harm_regression", "local") and perf_matrix.key("cdc") == (SCEN, "cdc")
-    assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "batch has no declared N/A"
+    assert [c.engine for c in seen.cells if c.status is Status.NA] == [], "a full export has no declared N/A"
     dropped = Ledger(colour=False)
     dropped._buf = []
     assert list(_cells(dropped, "cdc-spill", without_mongo)) == [] and any(c.status is Status.NA for c in dropped.cells)
@@ -2294,7 +2290,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--island", action="store_true",
         help="run ONLY the measured stages (the ones holding the whole machine: release regression, perf, source harm, "
-             "previous-release differential, field symptom replay, scale memory, flat RSS) and record a `release-oracle-island` "
+             "previous-release differential, field symptom replay, flat RSS) and record a `release-oracle-island` "
              "verdict line; every other run leaves them out. A tag needs this record green for the same commit "
              "(`make release-oracle-island`).")
     ap.add_argument(
@@ -2646,11 +2642,10 @@ def gate_stages(ns: argparse.Namespace) -> list[Stage]:
               servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
         Stage("upgrade from a field state cloud", lambda led: field_state.verify_upgrade_from_field_state(led, cloud=True), frozenset({STAND}),
               servers=at(upgrade_matrix.CH_URL, field_state.GCS)),
-        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", *at(perf.CH_URL)),
+        measured("perf regression", perf.verify_perf_regression, r"^perf(?:\[| A/A)", "minio", *at(perf.CH_URL)),
         measured("source harm regression", regression.verify_harm_regression, r"^harm\["),
         measured("previous-release differential", regression.verify_previous_release_differential, r"^ab-diff[\[:]", *walk_stand.SOURCES),
         measured("field symptom replay", regression.verify_field_symptom_replay, r"^field replay", "mysql"),
-        measured("scale memory", regression.verify_scale_memory, r"^scale\["),
         serial("flat rss", lambda led: guarantees.verify_flat_rss(led)),
         serial("memory within budget", lambda led: memory_within_budget.verify_memory_within_budget(led)),
         serial("perf reference", lambda led: perf_reference.verify_perf_reference(led)),

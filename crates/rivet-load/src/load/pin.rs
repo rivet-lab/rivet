@@ -47,7 +47,7 @@ fn refuse_respelled_columns(
 /// `plan` retyped from the spec of the NEWEST loadable run under its own prefix.
 pub fn pin_plan_to_its_run(
     plan: &load::plan::LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     cfg: &crate::config::Config,
     op: &str,
 ) -> Result<load::plan::LoadPlan> {
@@ -59,9 +59,6 @@ pub fn pin_plan_to_its_run(
         );
         load::plan::check_spec_fit(plan)?;
         Ok(plan.clone())
-    };
-    let Some(s) = state else {
-        return unpinned("no state DB, so no per-run spec to pin to");
     };
     let runs = match load::open_store(&plan.destination)
         .and_then(|store| load::reconcile::fetch_manifests_keyed(&store, &plan.gcs_prefix))
@@ -86,7 +83,7 @@ pub fn pin_plan_to_its_run(
     let mut pinned: Option<(String, crate::state::LoadSpec)> = None;
     let mut skipped: Vec<&str> = Vec::new();
     for (_, run_id) in &newest_first {
-        match s.load_specs().load_spec_of_run_with_init_key(
+        match state.load_specs().load_spec_of_run_with_init_key(
             &plan.export_name,
             plan.unit.as_deref(),
             &plan.source_key,
@@ -114,12 +111,12 @@ pub fn pin_plan_to_its_run(
     if let Some(note) = skipped_runs_note(&plan.table, &run_id, &skipped) {
         eprintln!("{note}");
     }
-    let loaded = match s
-        .loads()
-        .loaded_source_run_ids(&crate::load::ledger::target_of(
-            &*plan.targets.build_loader(plan, op, &Default::default()),
-            &plan.table,
-        )) {
+    let target = crate::load::ledger::target_of(
+        &*plan.targets.build_loader(plan, op, &Default::default()),
+        state,
+        &plan.table,
+    )?;
+    let loaded = match state.loads().loaded_source_run_ids(&target) {
         Ok(loaded) => loaded,
         Err(e) => {
             return unpinned(&format!(
@@ -128,7 +125,7 @@ pub fn pin_plan_to_its_run(
             ));
         }
     };
-    refuse_respelled_columns(plan, s, op, (&run_id, &spec), &newest_first, &loaded)?;
+    refuse_respelled_columns(plan, state, op, (&run_id, &spec), &newest_first, &loaded)?;
     let Some(target) = crate::types::target::ExportTarget::parse(plan.load.target.name()) else {
         return unpinned("unknown load target");
     };

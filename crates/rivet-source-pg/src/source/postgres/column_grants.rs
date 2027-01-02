@@ -262,7 +262,7 @@ mod tests {
     fn readable(cols: &[&str]) -> ReadableColumns {
         ReadableColumns {
             columns: names(cols),
-            select: String::new(),
+            select: crate::sql::Statement::in_test(String::new()),
             unreadable: Vec::new(),
         }
     }

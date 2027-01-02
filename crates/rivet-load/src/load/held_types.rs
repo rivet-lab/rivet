@@ -35,7 +35,7 @@ fn first_clash<'a>(
         let name = renames.name_of_loaded(&held.column);
         let spec = specs
             .iter()
-            .find(|s| s.column_name.eq_ignore_ascii_case(&name))?;
+            .find(|s| loader.same_column(&s.column_name, &name))?;
         let clash = loader
             .warehouse()
             .type_clash(&spec.target_type, &held.held)?;

@@ -48,8 +48,8 @@ stays per engine, in the engine's own decoder
 | float64 | `float64` | `double precision` | `double` | `float` | `BINARY_DOUBLE` |
 | decimal | `decimal(p,s)` | `numeric(p,s)` | `decimal(p,s)` | `decimal(p,s)`, `numeric(p,s)` | `NUMBER(19..38, 0)`, `NUMBER(p,s)` with a scale |
 | date | `date` | `date` | `date` | `date` | none (`DATE` carries a time) |
-| timestamp | `timestamp(µs, none)` | `timestamp` | `datetime` | `datetime`, `smalldatetime`, `datetime2(0..6)` | `DATE`, `TIMESTAMP(0..6)` |
-| timestamp_tz | `timestamp_tz(µs, UTC)` | `timestamptz` | `timestamp` | `datetimeoffset(0..6)` | `TIMESTAMP WITH TIME ZONE`, `WITH LOCAL TIME ZONE` |
+| timestamp | `timestamp(µs, none)` | `timestamp` | `datetime` | `datetime`, `smalldatetime`, `datetime2` | `DATE`, `TIMESTAMP(0..6)` |
+| timestamp_tz | `timestamp_tz(µs, UTC)` | `timestamptz` | `timestamp` | `datetimeoffset` | `TIMESTAMP WITH TIME ZONE`, `WITH LOCAL TIME ZONE` |
 | text | `string` | `text`, `varchar`, `char`, `name` | `char`, `varchar`, `text` family | `char`, `varchar`, `nchar`, `nvarchar`, `text`, `ntext` | `VARCHAR2`, `NVARCHAR2`, `CHAR`, `NCHAR`, `LONG`, `CLOB`, `NCLOB`; a `NUMBER` no decimal holds |
 | binary | `binary` | `bytea` | `binary`, `varbinary`, `blob` | `binary`, `varbinary`, `image` | `RAW`, `LONG RAW`, `BLOB` |
 | json | `json` | `json`, `jsonb` | `json` | none | `JSON` |
@@ -82,7 +82,7 @@ one either.
 |--------------|-------------------|--------|
 | MySQL zero, partial or invalid date (`0000-00-00`, `2026-00-15`, `2024-02-31` under `ALLOW_INVALID_DATES`) in `DATE`, `DATETIME`, `TIMESTAMP` | NULL, exit 0, batch and CDC | a WARN per column with the count; the batch summary has a `fidelity` row; `nulled_cells` in the manifest; `validate` warns |
 | A date or instant the target type cannot hold (PostgreSQL `infinity` or an out-of-range date, a `timestamp_ns` value outside 1677..2262) | nothing: the run is refused; declaring the column `text` under `columns:` delivers the server's own text for every row, timestamps rendered in UTC (PostgreSQL batch exports; a CDC export with a pending baseline refuses the declaration, because the change stream renders the same cell in its own form; when the source cannot be connected or described that check does not run and a WARN says so) | `RIVET_SOURCE_VALUE_UNREPRESENTABLE`, exit 5 |
-| An Oracle `NUMBER` or `FLOAT` of infinity (or an exact `1E125`, which the client prints with the same bytes), an Oracle `INTERVAL DAY TO SECOND` with a sub-microsecond fraction | nothing: the run is refused; `TO_CHAR(col) AS col` in the query exports the exact text | `RIVET_SOURCE_VALUE_UNREPRESENTABLE`, exit 5 |
+| An Oracle `NUMBER` or `FLOAT` of infinity | nothing: the run is refused; `TO_CHAR(col) AS col` in the query exports the exact text | `RIVET_SOURCE_VALUE_UNREPRESENTABLE`, exit 5 |
 
 The columns are labelled `rivet.fidelity: compatible`, never `exact`. The run records
 the per-column count in its manifest (`nulled_cells`); `validate` prints it as a
@@ -147,7 +147,7 @@ exports:
     columns:
       uid: uuid              # MySQL VARCHAR(36) → UUID semantic
       amount: decimal(18,2)  # also valid for MySQL DECIMAL without catalog
-      event_ts: timestamp    # SQL Server datetime2(7) in microseconds over the full range (see gap 4)
+      event_ts: timestamp_ns # SQL Server datetime2(7) with its 100 ns digit, 1677..2262 only (see gap 4)
 ```
 
 Supported override types: `bool`, `int2/int4/int8`, `float4/float8`,
@@ -169,8 +169,8 @@ microsecond (an Oracle `TIMESTAMP(7..9)` or `TIMESTAMP(7..9) WITH TIME ZONE`, a 
 report says `lossy` with the cause and the remedy, the default policy runs, and `--strict` refuses it
 (`RIVET_TYPE_UNSAFE_MAPPING`). The verdict follows the column the query returns:
 an alias keeps it, a `CAST` to a coarser type or a column that is not finer is
-`exact`. When the source cannot say whether the column is finer (the query cannot be described), the column is graded `lossy` with that cause. To keep the digits, drop the override on SQL Server, or declare
-`timestamp_ns` on an Oracle `TIMESTAMP(7..9)` and `timestamp_tz_ns` on an Oracle `TIMESTAMP(7..9) WITH TIME ZONE`. SQL Server refuses `timestamp_tz_ns` over `datetimeoffset(7)` on batch (`RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`). A `date` declared over such a column is refused by code, on `check` and on `run`, with the same `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`: a time column keeps its time type or is read as text.
+`exact`. A SQL Server `datetime2(7)` or `datetimeoffset(7)` with no declaration is delivered at microseconds and graded the same way. When the source cannot say whether the column is finer (the query cannot be described), the column is graded `lossy` with that cause. To keep the digits, declare
+`timestamp_ns` on a SQL Server `datetime2(7)` or an Oracle `TIMESTAMP(7..9)`, and `timestamp_tz_ns` on a SQL Server `datetimeoffset(7)` or an Oracle `TIMESTAMP(7..9) WITH TIME ZONE`. A `date` declared over such a column is refused by code, on `check` and on `run`, with the same `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH`: a time column keeps its time type or is read as text.
 
 An override the source reader cannot build is refused by code, not run:
 `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) names the column, the declared
@@ -463,10 +463,10 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
 | `time(0..6)` | `time(µs)` | `Time64(µs)` | time text | µs precision | live matrix |
 | `time(7)` (the bare `time`) | `time(ns)` | `Time64(ns)` | time text | the 100 ns tick is kept; ClickHouse `Decimal(18, 9)`, BigQuery INT64 nanoseconds of day, Snowflake NUMBER recovered with `TIME_FROM_PARTS`; declare `time` to keep microseconds | live matrix |
 | `datetime2(0..6)` / `datetime` / `smalldatetime` | `timestamp(µs, none)` | `Timestamp(µs, None)` | datetime text | naive; µs, full range | live matrix |
-| `datetime2(7)` | `timestamp(ns, none)` | `Timestamp(ns, None)` | datetime text | naive; the 100 ns tick is kept, 1677-09-21..2262-04-11 (a value outside it is refused); declare `timestamp` for µs over the full range, see known gap 4 | live matrix |
+| `datetime2(7)` (the bare `datetime2`) | `timestamp(µs, none)` | `Timestamp(µs, None)` | datetime text | naive; µs, full range, the 100 ns digit is cut and the type report says `lossy`; declare `timestamp_ns` to keep it, see known gap 4 | live matrix |
 | `datetimeoffset(0..6)` | `timestamp_tz(µs, UTC)` | `Timestamp(µs, UTC)` | datetime text | normalised to UTC | type_roundtrip |
-| `datetimeoffset(7)` | `timestamp_tz(ns, UTC)` | `Timestamp(ns, UTC)` | datetime text | normalised to UTC; the 100 ns tick is kept, 1677-09-21..2262-04-11 (a value outside it is refused); declare `timestamp_tz` for µs over the full range, see known gap 4; BigQuery lands it as INT64 UTC nanoseconds since the epoch | live matrix |
-| `nvarchar` / `varchar` / `nchar` / `char` / `text` / `ntext` | `string` | `Utf8` | escaped UTF-8 | | live matrix |
+| `datetimeoffset(7)` (the bare `datetimeoffset`) | `timestamp_tz(µs, UTC)` | `Timestamp(µs, UTC)` | datetime text | normalised to UTC; µs, full range, the 100 ns digit is cut and the type report says `lossy`; declare `timestamp_tz_ns` to keep it, see known gap 4 | live matrix |
+| `nvarchar` / `varchar` / `nchar` / `char` / `text` / `ntext` | `string` | `Utf8` | escaped UTF-8 | a text that is not valid in its own encoding (an `nvarchar` with half of a surrogate pair) is refused by the name of its column: `RIVET_SOURCE_VALUE_UNREPRESENTABLE` on batch, where `CAST(c AS varbinary(max))` in the `query:` delivers the bytes, `RIVET_SOURCE_CDC_CELL_UNSUPPORTED` on a CDC stream | live matrix |
 | `varbinary` / `binary` / `image` | `binary` | `Binary` | hex in CSV | under `columns: {c: json}` `varbinary` and `binary` are refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` on batch and on CDC, snapshot and stream, and the message says to remove the override (`a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql`); before this change a stream-only CDC export delivered the hex | live matrix |
 | `uniqueidentifier` | `uuid` | `FixedSizeBinary(16)` + Parquet `LogicalType::Uuid` | canonical UUID text | native UUID downstream | live matrix |
 | `sql_variant` | `string` | `Utf8` | the value as text (`rivet.text_form: server_text`) | under `columns: {c: json}` refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` on batch and on CDC, snapshot and stream (`a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_mssql`); the base value rendered as text, in the form of its base type: integers as digits and `bit` as `1` or `0`; `decimal` and `numeric` as digits at the declared scale (`12.50`); `money` and `smallmoney` with 4 decimals (`12345.6789`); `float` and `real` in plain notation without an exponent (`1.7976931348623157E+308` is 309 digits, `0.1` is `0.1`); `char` and `nchar` padded as stored, `varchar` and `nvarchar` as is; `binary` and `varbinary` as lowercase hex without `0x`; `uniqueidentifier` upper-case; `date` as `YYYY-MM-DD`; `time(n)`, `datetime2(n)` and `datetimeoffset(n)` as `hh:mm:ss`, `YYYY-MM-DD hh:mm:ss` and `YYYY-MM-DD hh:mm:ss +hh:mm` with a fraction of the declared scale; `datetime` always with 3 fraction digits (`.000`); `smalldatetime` with none (`CONVERT(…, 121)` prints `.000` there, rivet does not). The text is not `CAST(c AS nvarchar)`: that conversion gives `money` 2 decimals and `float` in exponent notation. Parsing the text back in the server as the stored base type gives the stored value (the live cells run that round trip for every base type above), but the base type itself is not delivered (an `int` 42 and a `varchar` '42' both arrive as `42`; a `varbinary` and a `varchar` holding the same hex digits arrive alike); to keep the type, select `SQL_VARIANT_PROPERTY(c, 'BaseType')` beside the column in the export's `query:`; a `columns: {c: text}` declaration delivers the same text without the label; before 2026-11-28 the column carried no label | live (batch + CDC) |
@@ -499,7 +499,7 @@ and scale.
 | `TIMESTAMP(0..6)` | `timestamp(µs, none)` | `Timestamp(µs, None)` | datetime text | naive | type table |
 | `TIMESTAMP(7..9)` | `timestamp(µs, none)` | `Utf8` (`text:iso_timestamp_nanos`) | datetime text | undeclared, delivered as nanosecond text (`Utf8`, `logical_string`); declared `timestamp` it is `Timestamp(µs, None)` and labelled `lossy`; declared `timestamp_ns` it is a native nanosecond timestamp | type table |
 | `TIMESTAMP WITH TIME ZONE` / `WITH LOCAL TIME ZONE` | `timestamp_tz(µs, UTC)` | `Timestamp(µs, UTC)` | datetime text | normalised to UTC; a `WITH LOCAL TIME ZONE` value Oracle stored outside 4712 BC to 9999 is refused with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) under every mapping, and so is any timestamp or date value read past 9999 outside the 1 January 10000 window whatever produced it or stored it (a stored `DATE`, `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE` value past the window, a `CAST` to `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE` or `DATE`, a view, `TRUNC`, `ADD_MONTHS` including `ADD_MONTHS(l, -11)` over a shifted row, `FROM_TZ`, `COALESCE`, `UNION ALL`, the `text`, `json`, `timestamp_ns` and `date` overrides, and a value Oracle computes in a `query:` from a real year-10000 instant), except a real instant on 1 January 10000 before 16:00, which is delivered as a `TIMESTAMP WITH TIME ZONE` column delivers it; limit: `TRUNC(l, 'YYYY')` over a shifted row lands inside that window and is delivered a year off, exactly as on main, because it cannot be told apart from `TRUNC` of a real instant; an undeclared `(7..9)` is `Utf8` nanosecond text (`logical_string`) with a trailing `Z`; declared `timestamp_tz` it is `lossy` | type table |
-| `INTERVAL DAY TO SECOND`, `INTERVAL YEAR TO MONTH` | `interval` | `Utf8` labelled `rivet.text_form = iso8601_duration` | ISO 8601 duration text | a day-to-second value with a sub-microsecond fraction is refused (`RIVET_SOURCE_VALUE_UNREPRESENTABLE`) | type table |
+| `INTERVAL DAY TO SECOND`, `INTERVAL YEAR TO MONTH` | `interval` | `Utf8` labelled `rivet.text_form = iso8601_duration` | ISO 8601 duration text | a day-to-second fraction has six digits, or nine when it is finer than a microsecond | type table |
 | `VARCHAR2` / `NVARCHAR2` / `CHAR` / `NCHAR` / `LONG` / `CLOB` / `NCLOB` | `string` | `Utf8` | escaped UTF-8 | | type table |
 | `JSON` | `json` | `Utf8` + Parquet `LogicalType::Json` (via `arrow.json` extension) | JSON string | labelled `logical_string` | type table |
 | `XMLTYPE` | `string` | `Utf8` | the document as the server serializes it | batch only: a CDC run of a table holding one stops with `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` on the snapshot and the stream leg, whatever `columns:` declares (`a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle`); under `columns: {c: json}` a batch export is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` and "its text is never JSON", and `declare V: text` delivers the document (`a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle`); `check` of a `mode: cdc` export stops with the same code and names the column, as the run does | type table, live `live_oracle` |
@@ -552,49 +552,49 @@ CDC (change streams) emits the same two-column shape prefixed with the
    nanosecond timestamp (an Oracle `TIMESTAMP(9)` declared `timestamp_ns`; undeclared it is already text) is written as text (see [CSV serialization](#csv-serialization)); a nested
    array and non-UUID fixed binary have no CSV cell — the export **fails loudly** naming the column
    rather than silently writing empty values.
-4. **SQL Server `datetime2(7)` / `datetimeoffset(7)` sub-microsecond precision** — *default is
-   nanosecond; microsecond is the per-column opt-out.* rivet delivers a column whose declared
-   scale is above 6 (a bare `datetime2` is `datetime2(7)`) as `Timestamp(ns)` on batch and on CDC,
-   so the 7th fractional digit (the 100 ns tick) is kept. Arrow nanosecond timestamps are i64 ns
-   and span only **1677-09-21 .. 2262-04-11**, while `datetime2` spans 0001–9999, so a value outside
-   that window is refused by code (below), never written as NULL or clamped. The scale comes from the
-   catalog for a single-table `SELECT` (and for every CDC table), and from the server's description of the
-   statement for any other query; only a statement the server cannot describe is read from its first non-null
-   value, and there a first batch that is all NULL stays microseconds with a warning.
-   `datetime2(0..6)`, `datetime` and `smalldatetime` are microseconds as before, lossless.
+4. **SQL Server `datetime2(7)` / `datetimeoffset(7)` sub-microsecond precision**: *the default is
+   microseconds; nanoseconds are declared per column.* rivet delivers a column whose declared
+   scale is above 6 (a bare `datetime2` is `datetime2(7)`) as `Timestamp(µs)` on batch and on CDC, as it
+   delivers `datetime2(0..6)`, `datetime` and `smalldatetime`. Every date of the type is exported, `0001-01-01`
+   and `9999-12-31` included. The 7th fractional digit (the 100 ns tick) is cut, never rounded: `check` and the
+   type report grade the column `lossy` and say so, and `--strict` refuses it (`RIVET_TYPE_UNSAFE_MAPPING`).
+   Releases 0.34.0 and 0.35.0 delivered nanoseconds here and refused a value outside 1677-09-21 .. 2262-04-11.
 
-   To get **microseconds over the full 0001..9999 range** instead (dropping the 100 ns tick), declare
-   the column per export:
+   To keep **the 100 ns digit** instead, declare the column per export:
 
    ```yaml
    columns:
-     event_ts: timestamp          # naive; use timestamp_tz for datetimeoffset
+     event_ts: timestamp_ns       # naive; use timestamp_tz_ns for datetimeoffset
    ```
 
-   Over a `datetime2(7)`, `timestamp_ns` stays accepted and means the same as the default. Over a `datetimeoffset(7)`, `timestamp_tz_ns` is accepted on CDC (the same as the default) and refused on batch with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) on `check` and on `run`: the batch default is already nanoseconds, so drop the declaration.
-   **Caveats (verified live 2026-06-07; the default now takes this path):**
-   - A value outside 1677-09-21 .. 2262-04-11 (Arrow's nanosecond range) is **refused**: the run stops with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column and the value, before any part is written. Declare `<column>: text` under `columns:` of a batch export to receive the server's own text of every value (`0001-01-01 00:00:00.1234567`, `9999-12-31 23:59:59.9999999 +00:00`). Or declare the column `timestamp` / `timestamp_tz` (microseconds, full range; `timestamp_tz` keeps microseconds and drops a finer part silently, `2300-01-01 00:00:00.0000001 +02:00` arrives as `2299-12-31T22:00:00Z`). Before 0.33.0 such a value was written as NULL with exit 0; before this release a `datetime2(7)` landed at microseconds over the full range with no override. A `mode: cdc` export that declares `text` over a SQL Server `datetime`, `datetime2`, `datetimeoffset` or `smalldatetime` is refused with `RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH` (exit 1) before any row, on the pending baseline leg and on a stream-only export alike, because the change stream renders the same cell in its own form (a `datetime2(7)` with nine fraction digits, a `datetime` as `.996667`, a `datetimeoffset` shifted to UTC with its offset dropped) and one `__changes` log would hold two spellings of it. For a `mode: cdc` export, declare the column `timestamp` / `timestamp_tz` (microseconds, full range, on the baseline and the stream), or remove the declaration when no value is outside the nanosecond range, and the column's own type is delivered on both.
+   **A table loaded by 0.34.0 or 0.35.0** holds nanoseconds. An incremental or CDC export of such a table is refused
+   with `RIVET_LOAD_COLUMN_UNIT_CHANGED` (exit 5) before it writes anything, and the message prints the declaration
+   that keeps the table as it is. To move the table to microseconds, build it anew and declare
+   `timestamp` / `timestamp_tz`. A `mode: full` table is replaced by its next load.
+   Load every run that still waits before the upgrade, so that one load never takes nanosecond and microsecond files together.
+
+   **Caveats of `timestamp_ns` / `timestamp_tz_ns`:**
+   - A value outside 1677-09-21 .. 2262-04-11 (Arrow's nanosecond range) is **refused**: the run stops with `RIVET_SOURCE_VALUE_UNREPRESENTABLE` (exit 5) naming the column and the value, before any part is written. Drop the declaration for microseconds over the full range, or declare `<column>: text` under `columns:` to receive the server's own text of every value (`0001-01-01 00:00:00.1234567`, `9999-12-31 23:59:59.9999999 +00:00`), on batch and on CDC.
    - **DuckDB** — native `TIMESTAMP_NS`, fully lossless.
    - **Snowflake** — autoloads as `NUMBER(38,0)` (raw nanos); `TO_TIMESTAMP_NTZ(col, 9)`
      recovers a **lossless** `TIMESTAMP_NTZ` (it holds 9 digits — the 7th survives).
    - **BigQuery** — autoloads as `INT64` (raw nanos, lossless as an integer); a
      native `TIMESTAMP_MICROS(DIV(col,1000))` is **lossy** (BigQuery `TIMESTAMP`
-     is microsecond — the 7th digit drops). Keep the default `timestamp` for
+     is microsecond — the 7th digit drops). Keep the microsecond default for
      BigQuery unless you carry the raw nanos.
 
    **Keyset key:** a µs cursor cannot page a `datetime2`/`datetimeoffset` key with
    more than 6 fractional digits, so
-   `chunk_by_key:` refuses it with `RIVET_PLAN_CHUNK_KEY_UNUSABLE` when the column is declared
-   `timestamp` / `timestamp_tz`; by default a `datetime2(7)` / `datetimeoffset(7)` key is delivered as a nanosecond timestamp and admitted; for a BigQuery
+   `chunk_by_key:` refuses it with `RIVET_PLAN_CHUNK_KEY_UNUSABLE` unless the column is declared
+   `timestamp_ns` / `timestamp_tz_ns`; for a BigQuery
    `TIMESTAMP` use a `datetime2(6)`, an integer key or `mode: full` instead. On Oracle no override lifts the refusal of a `TIMESTAMP(7..9)` key.
 
-   **Incremental mode:** a µs cursor on a `datetime2(7)` (declared `timestamp`) lands one tick
-   below the source max, re-exporting the boundary row every run; the default nanosecond cursor
-   literal carries all 9 digits, as does a `datetime2(6)` (or coarser) or an integer/identity cursor.
+   **Incremental mode:** the stored cursor keeps every digit of a `datetime2(7)` / `datetimeoffset(7)` column, whatever
+   its column is delivered as, so an idle run exports nothing and a row 100 ns newer is exported.
 
    **Primary key of an incremental or CDC load:** a `datetime2(7)` / `datetimeoffset(7)` (or Oracle `TIMESTAMP(7..9)` declared `timestamp`) key column
-   lands at microseconds when declared `timestamp`, so two rows that differ only below a microsecond would collapse into one row of the current-state view.
-   `rivet load` and `rivet check` refuse it with `RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT` (exit 5) until `timestamp_ns` / `timestamp_tz_ns` is declared (the SQL Server default) or a `pk:` that
+   lands at microseconds, so two rows that differ only below a microsecond would collapse into one row of the current-state view.
+   `rivet load` and `rivet check` refuse it with `RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT` (exit 5) until `timestamp_ns` / `timestamp_tz_ns` is declared or a `pk:` that
    does not depend on it is named; parts already extracted hold microseconds, so run `rivet state reset --export <name>` and the export again before the reload. A table already loaded keeps its column type: drop its change log and view first.
    A cursor that lands as text (a bare Oracle `NUMBER`) is refused the same way for an incremental load: declare `int64` or `decimal(p,s)`.
 
