@@ -720,7 +720,7 @@
           "default": false
         },
         "columns": {
-          "description": "Per-column type overrides (roadmap §8). Keys are column names; values\nare short type strings such as `decimal(18,2)`, `timestamp_tz`, `json`.\n\n```yaml\nexports:\n  - name: payments\n    columns:\n      amount: decimal(18,2)\n      fee: decimal(18,6)\n      created_at: timestamp_tz\n```\n\nOverrides take priority over autodetection and are validated at\nplan time — an invalid type string fails before the export runs.",
+          "description": "Per-column type overrides (roadmap §8). Keys are column names; values\nare short type strings such as `decimal(18,2)`, `timestamp_tz`, `json`.\n\n```yaml\nexports:\n  - name: payments\n    columns:\n      amount: decimal(18,2)\n      fee: decimal(18,6)\n      created_at: timestamp_tz\n```\n\nOverrides take priority over autodetection and are validated at\nplan time — an invalid type string fails before the export runs.\n\n`rivet load` writes a source JSON column as text. `json` here builds the\nwarehouse's own type instead (BigQuery `JSON`, Snowflake `VARIANT`),\nwhich rounds numbers it cannot hold: at your own risk.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
