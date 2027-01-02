@@ -485,6 +485,101 @@ fn a_sub_microsecond_key_is_refused_into_clickhouse(kind: SourceType) {
     }
 }
 
+/// The operator-contract row `load_key_that_is_its_own_cursor_is_admitted` on the source `kind`: a number key that lands as text pages or orders the export, and every run reaches the view across a digit boundary.
+fn a_key_that_is_its_own_cursor_loads_every_run(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            a_number_key_orders_the_runs(SqlEngine::Pg, "NUMERIC");
+            a_cursor_whose_twin_is_in_the_key_is_refused(SqlEngine::Pg, "NUMERIC", "INT");
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            a_number_key_orders_the_runs(SqlEngine::Oracle, "NUMBER");
+            a_cursor_whose_twin_is_in_the_key_is_refused(SqlEngine::Oracle, "NUMBER", "NUMBER(10)");
+        }
+        LiveSource::Sql(e) => a_number_key_orders_the_runs(e, &e.decimal(20, 0)),
+        LiveSource::Mongo => a_resume_export_loads_every_run(),
+    }
+}
+
+/// An incremental export of `e` whose primary key of type `ty` is its cursor too: two runs, each loaded.
+fn a_number_key_orders_the_runs(e: SqlEngine, ty: &str) {
+    let warehouse = WarehouseKind::ClickHouse;
+    warehouse.needs_source::<()>(e.source_type());
+    let Some(mut w) = Warehouse::of(warehouse, "kadmi") else {
+        return;
+    };
+    let shape = format!("id {ty} NOT NULL PRIMARY KEY, v INT NOT NULL");
+    let (table, _guard) = e.create("kadmi", &shape);
+    w.adopt(&table);
+    let (key, value) = if e.folds_upper() {
+        ("ID", "V")
+    } else {
+        ("id", "v")
+    };
+    let rig = incremental(e, &w, &table, "id", key);
+    let mut want = Vec::new();
+    for ids in [9..=99, 100..=1000] {
+        e.insert_rows(&table, "id, v", ids.clone(), |id| format!("({id}, {id})"));
+        want.extend(ids.map(|id| (id, id)));
+        rig.run_ok();
+        let check = rig.cli(&["check"]);
+        assert!(check.status.success(), "check admits the key: {check:?}");
+        w.load(&rig);
+        let loaded = w.pairs(&rig, &table, key, value, false, false);
+        assert_eq!(loaded, want, "every row of every run, each once");
+    }
+}
+
+/// A cursor `VER` of type `text`, which lands as text, beside another column `ver` of type `number` in the load's key: `check` refuses it by the rule `load` asks too, whichever column stands first.
+fn a_cursor_whose_twin_is_in_the_key_is_refused(e: SqlEngine, text: &str, number: &str) {
+    let Some(mut w) = Warehouse::of(WarehouseKind::ClickHouse, "kadmt") else {
+        return;
+    };
+    let id = if e.folds_upper() { "ID" } else { "id" };
+    let (cursor, twin) = (
+        format!("\"VER\" {text} NOT NULL"),
+        format!("\"ver\" {number} NOT NULL"),
+    );
+    for pair in [[&cursor, &twin], [&twin, &cursor]] {
+        let shape = format!("id {number} PRIMARY KEY, {}, {}", pair[0], pair[1]);
+        let (table, _guard) = e.create("kadmt", &shape);
+        w.adopt(&table);
+        let rig = incremental(e, &w, &table, "VER", &format!("{id}, ver"));
+        assert_refused(&rig.cli(&["check"]), INEXACT);
+    }
+}
+
+/// A `mongo.resume` export of whole-number `_id`s: two runs, each loaded.
+fn a_resume_export_loads_every_run() {
+    let warehouse = WarehouseKind::ClickHouse;
+    warehouse.needs_source::<()>(SourceType::Mongo);
+    let Some(w) = Warehouse::of(warehouse, "kadmi") else {
+        return;
+    };
+    let mdb = unique_name("kadmi");
+    let url = mongo_url(SourceType::Mongo, &mdb);
+    let m = MongoTest::connect_url(&url, &mdb);
+    m.seed_int_id("t", 95);
+    let rig = Rig::mongo_batch("t")
+        .source_url(&url)
+        .mongo("page_size: 500, resume: true");
+    let rig = w.shape(rig, "_id");
+    for last in [95, 1005] {
+        if last > 95 {
+            m.append_int_id("t", 96, last - 95);
+        }
+        rig.run_ok();
+        let check = rig.cli(&["check"]);
+        assert!(check.status.success(), "check admits the key: {check:?}");
+        w.load(&rig);
+        let value = "substring(JSONExtractString(document, 'v'), 4)";
+        let loaded = w.pairs(&rig, "t", "_id", value, false, false);
+        let want: Vec<(i64, i64)> = (1..=last).map(|i| (i, i)).collect();
+        assert_eq!(loaded, want, "every document of every run, each once");
+    }
+}
+
 /// MongoDB has no `query:` export whose key could land: the run refuses the option by code, quoting the query.
 fn mongo_refuses_a_query_export() {
     let _mongo = needs::<Mongo>();
@@ -646,6 +741,42 @@ fn a_sub_microsecond_query_key_is_refused_into_clickhouse_oracle() {
 fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_that_is_its_own_cursor_loads_every_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_key_that_is_its_own_cursor_loads_every_run(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_that_is_its_own_cursor_loads_every_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_key_that_is_its_own_cursor_loads_every_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_that_is_its_own_cursor_loads_every_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_key_that_is_its_own_cursor_loads_every_run(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_that_is_its_own_cursor_loads_every_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_key_that_is_its_own_cursor_loads_every_run(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_that_is_its_own_cursor_loads_every_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_key_that_is_its_own_cursor_loads_every_run(SourceType::Mongo)
 }
 
 // @generated end
