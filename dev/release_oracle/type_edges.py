@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
+from ..pytools.engines import Engine
+
 TARGETS = ("bigquery", "snowflake", "clickhouse", "iceberg")
 EXTRACT, LOAD = "extract", "load"
 EXACT, NULL, FORM, REFUSE = "exact", "null", "form", "refuse"
@@ -222,7 +224,7 @@ def reduce(engine: str, lit: str) -> str:
     if isinstance(joined, bytes):
         return "0x" + joined.hex()
     text = joined.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
-    body = text.replace("\\", "\\\\").replace("'", "''") if engine == "mysql" else text.replace("'", "''")
+    body = text.replace("\\", "\\\\").replace("'", "''") if Engine.of(engine).backslash else text.replace("'", "''")
     return "'" + body + "'"
 
 
@@ -367,8 +369,8 @@ def self_test() -> None:
         except ValueError:
             continue
         raise AssertionError(f"{bad!r} must not parse")
-    e = edge_of({"v": "1", "x": "exact", "snowflake": "refuse:RIVET_X"})
-    assert e.verdict("snowflake").kind == REFUSE and e.verdict("bigquery") == EXACT_V and e.solo and not edge_of("1").solo
+    e = edge_of({"v": "1", "x": "exact", TARGETS[1]: "refuse:RIVET_X"})
+    assert e.verdict(TARGETS[1]).kind == REFUSE and e.verdict(TARGETS[0]) == EXACT_V and e.solo and not edge_of("1").solo
     for bad_item in ({"v": "1", "oops": "exact"}, {"x": "exact"}):
         try:
             edge_of(bad_item)

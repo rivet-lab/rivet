@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import gcp, property_no_silent_null as psn, scenarios, stand_health, type_edges, type_matrix as tm, typed_seed
-from .engines import SQL_SOURCES
+from ..pytools.engines import Engine, on_a_server
+from .engines import SQL_SOURCES, CommandProbe
 from .core import (
     Ledger, SkipCause,
     docker,
@@ -46,7 +47,7 @@ def _grade_chain(led: Ledger, engine: str, url: str, table: str, bucket: str, pf
     from .value_diff import chain_census, chain_disagreements
 
     state = os.environ.get("RIVET_STATE_URL", "")
-    if not state.startswith("postgres"):
+    if not on_a_server(state):
         state = str(config.with_name(".rivet_state.db"))  # rivet keeps its state beside the config
     try:
         c = chain_census(engine, url, table, bucket, pfx, state, dset, table)
@@ -93,8 +94,8 @@ def _text_columns(engine: str) -> str:
     return f"    columns: {{{', '.join(f'{c}: string' for c in cols)}}}\n" if cols else ""
 
 
-def matrix_faults(engine: str, url: str, target: str, read: Callable[[list[str]], dict]) -> tuple[int, list[str]]:
-    """(rows, faults) of the loaded matrix: every cell `read` returns against what the type ledger says the seeded literal is at `target`, and every column type."""
+def matrix_faults(engine: str, url: str, read: Callable[[list[str]], dict]) -> tuple[int, list[str]]:
+    """(rows, faults) of the loaded matrix: every cell `read` returns against what the type ledger says the seeded literal is at BigQuery, and every column type."""
     refused, n_rows = _refused_nulls(engine), typed_seed.tables(engine)[typed_seed.TABLE]
     cols = {c.name: (c, tm.column_of(engine, c.name, r)) for r, c in zip(psn.ledger_rows(engine), typed_seed.seed_columns(engine)) if c.table == typed_seed.TABLE}
     spare = [c.name for c in typed_seed.extra_columns(engine)]
@@ -102,7 +103,7 @@ def matrix_faults(engine: str, url: str, target: str, read: Callable[[list[str]]
     for name, (seeded, col) in cols.items():
         kind, values = got[name]
         want_kind = "STRING" if name in refused[_NO_TYPE] else col.bq_type
-        if target == "bigquery" and kind != want_kind:
+        if kind != want_kind:
             bad.append(f"`{name}` is {kind or 'absent'}, the ledger says {want_kind}")
         if set(values) != set(range(1, n_rows + 1)):
             bad.append(f"`{name}` holds {len(values)} of {n_rows} rows")
@@ -115,7 +116,7 @@ def matrix_faults(engine: str, url: str, target: str, read: Callable[[list[str]]
         edges = dict(zip(col.lits, col.edges))
         for i in range(1, n_rows + 1):
             lit = seeded.lits[i - 1] if i <= len(seeded.lits) else _empty_list(seeded) if name in refused[_NULL_LIST] else "NULL"
-            want = edges[lit].verdict(target) if lit in edges else type_edges.EXACT_V
+            want = edges[lit].verdict("bigquery") if lit in edges else type_edges.EXACT_V
             want = type_edges.EXACT_V if want.kind == type_edges.REFUSE and name in refused[_NO_TYPE] else want
             seen = tm.observe_server_text(texts[i - 1], values[i]) if graded else tm.observe(engine, col, lit, values[i], want)
             if klass := tm.klass(want, seen):
@@ -129,7 +130,7 @@ def _grade_against_source(led: Ledger, engine: str, url: str, proj: str, dset: s
     from .property_no_silent_null_load import read_bigquery_columns
 
     try:
-        rows, bad = matrix_faults(engine, url, "bigquery", lambda cols: read_bigquery_columns(proj, dset, table, cols))
+        rows, bad = matrix_faults(engine, url, lambda cols: read_bigquery_columns(proj, dset, table, cols))
     except Exception as e:  # noqa: BLE001 — an oracle that cannot read is a FAIL, never a pass
         led.failed("bigquery", engine, "golden", "-",
                    f"BigQuery[{engine}]: the loaded matrix could not be read — {(str(e).splitlines() or [repr(e)])[0][:160]}",
@@ -591,7 +592,6 @@ def _bq_one_engine(
             docker("rm", "-fv", engine_container(engine, _TAG))
         return None
 
-    tlsblk = "\n  tls: {accept_invalid_certs: true}" if engine == "mssql" else ""
     exp = matrix
     # ONE DATASET PER SOURCE. Every engine exports a table called `rivet_type_matrix`
     # and `rivet load` derives the warehouse table from that name, so a shared dataset
@@ -607,7 +607,7 @@ def _bq_one_engine(
     cfgf.write_text(
         "source:\n"
         f"  type: {engine}\n"
-        f"  url_env: ORACLE_URL{tlsblk}\n"
+        f"  url_env: ORACLE_URL{Engine.of(engine).tls_yaml}\n"
         "exports:\n"
         f"  - name: {scenarios.cell_export(cfgf)}\n"
         f"    table: {matrix}\n"
@@ -656,10 +656,7 @@ def _bq_one_engine(
         verify_gc_survival(led, bucket=bucket, pfx=pfx, cfg_text=cfgf.read_text(),
                            work=work, child=child, engine=engine)
 
-    # The LOAD pool, at its full declared width. Postgres only — the load reads
-    # Parquet from GCS and talks to BigQuery, so the source engine cannot change
-    # how the pool behaves; see verify_load_pool's own doc.
-    if engine == "postgres":
+    if CommandProbe.every().get(engine):
         with led.span(f"{engine}: load_pool"):
             verify_load_pool(led, proj=proj, dset=dset, bucket=bucket, work=work,
                              child=child, engine=engine, url=url)
@@ -695,8 +692,8 @@ def run_bigquery_golden(
 ) -> None:
     _up, _seed = bring_up, seed_engine
 
-    proj_env = scenarios.cfg("bq", "project_env")
-    dset_env = scenarios.cfg("bq", "dataset_env")
+    proj_env = scenarios.cfg("final", "project_env")
+    dset_env = scenarios.cfg("final", "dataset_env")
     proj = os.environ.get(proj_env, "")
     dset = os.environ.get(dset_env, "")
 
@@ -713,11 +710,11 @@ def run_bigquery_golden(
 
     led.phase(f"BigQuery golden stage ({proj}.{dset}_<engine>) — one dataset PER SOURCE")
     bucket = os.environ.get("BQ_ORACLE_BUCKET", "")
-    matrix = scenarios.cfg("bq", "tables")  # the single comprehensive matrix name
+    matrix = scenarios.cfg("final", "tables")  # the single comprehensive matrix name
     work = _work_dir()
 
     engines = [e for e in scenarios.cfg("engines").split()
-               if e != "mongo" and _PORTS.get(e) is not None]  # mongo: no type matrix
+               if not Engine.of(e).documents and _PORTS.get(e) is not None]
 
     kw = dict(proj=proj, dset=dset, bucket=bucket, matrix=matrix, work=work,
               keep=keep, up=_up, seed=_seed)
@@ -756,7 +753,7 @@ def self_test() -> None:
     ints = [k for k, c in seeded.items() if c.native == "BIGINT"]
     value = lambda c, i: psn.parse_lit(engine, c.lits[i - 1]) if i <= len(c.lits) else None  # noqa: E731
     good = {k: (cols[k].bq_type if k in cols else "INT64", {i: value(c, i) for i in range(1, n + 1)}) for k, c in seeded.items()}
-    faults = lambda got: [f for f in matrix_faults(engine, "", "bigquery", lambda names: {c: got[c] for c in names})[1] if f.startswith(f"`{ints[0]}`")]  # noqa: E731
+    faults = lambda got: [f for f in matrix_faults(engine, "", lambda names: {c: got[c] for c in names})[1] if f.startswith(f"`{ints[0]}`")]  # noqa: E731
     kind, held = good[ints[0]]
     assert not faults(good), faults(good)
     assert faults({**good, ints[0]: (kind, {**held, 1: held[1] + 1})}), "a changed value is a fault"
