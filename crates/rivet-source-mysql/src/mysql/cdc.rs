@@ -20,7 +20,6 @@ use crate::mysql::cdc::account_grants::{
     GrantWatch, grants_re_read_due, readable_on, refuse_grants_moved_since_resolved,
 };
 use crate::mysql::cdc::cells::render_images;
-use crate::mysql::cdc::copy_swap::CapturedCopies;
 use crate::mysql::cdc::ddl::{event_mode, is_commit_statement};
 use crate::mysql::cdc::identity::{CheckpointIdentity, commit_verdict};
 use crate::mysql::cdc::place::{
@@ -77,7 +76,6 @@ pub(crate) struct MysqlChangeStream {
     stream: BinlogStream,
     place: LogPlace,
     scope: Scope,
-    copies: CapturedCopies,
     maps: TableMaps,
     grants: GrantWatch,
     tx: OpenTx,
@@ -219,7 +217,6 @@ impl MysqlChangeStream {
         };
         let row_image = row_image_on(&mut conn)?;
         let scope = Scope::read(&mut conn, configured_tables)?;
-        let copies = CapturedCopies::new(&scope.named, scope.fold_names);
         let utc = keeps_utc(&mut conn)?;
         conn.query_drop(format!(
             "SET SESSION net_write_timeout = {DUMP_WRITE_TIMEOUT_SECS}, \
@@ -258,7 +255,6 @@ impl MysqlChangeStream {
                 identity,
             },
             scope,
-            copies,
             maps: TableMaps::new(utc),
             grants: GrantWatch::default(),
             tx: OpenTx::new(None),
@@ -523,7 +519,7 @@ impl MysqlChangeStream {
     fn next_event(&mut self) -> Result<Option<mysql::binlog::events::Event>> {
         let Some(ev) = self.stream.next() else {
             self.refuse_changed_grants()?;
-            self.copies.warn_of_untold(None);
+            self.scope.copies.warn_of_untold(None);
             self.place.quiet.drained = true;
             self.place.follow = None;
             return Ok(None);
@@ -556,7 +552,7 @@ impl MysqlChangeStream {
             &self.scope.named,
             &self.scope.databases,
         )
-        .or_else(|| self.copies.take_in(&text, event_mode(qe), at));
+        .or_else(|| self.scope.copies.take_in(&text, event_mode(qe), at));
         refusal.map_or(Ok(()), |r| Err(r.into_error()))
     }
 
@@ -661,7 +657,7 @@ impl MysqlChangeStream {
     /// Pull one binlog event and expand it into `pending`.
     fn fill(&mut self) -> Result<bool> {
         if self.place.past_bound {
-            self.copies.warn_of_untold(None);
+            self.scope.copies.warn_of_untold(None);
             return Ok(false);
         }
         let Some(ev) = self.next_event()? else {

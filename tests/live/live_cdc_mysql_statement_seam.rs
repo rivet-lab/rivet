@@ -501,6 +501,8 @@ fn an_imported_tablespace_stops_the_stream() {
 fn a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream() {
     declare::<MysqlCdc>();
     let away = "RENAME TABLE kinds TO kinds_o";
+    let made = CREATE_KINDS.replace("kinds", "_kinds_new");
+    let swap = "RENAME TABLE kinds TO _kinds_old, _kinds_new TO kinds";
     for steps in [
         vec!["RENAME TABLE kinds TO kinds_o, other TO kinds"],
         vec!["ALTER TABLE kinds RENAME TO kinds_o", CREATE_KINDS],
@@ -510,10 +512,8 @@ fn a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream() {
             "RENAME TABLE other TO _other_gho",
             "RENAME TABLE kinds TO _kinds_del, _other_gho TO kinds",
         ],
-        vec![
-            "CREATE TABLE _kinds_new LIKE kinds",
-            "RENAME TABLE kinds TO _kinds_old, _kinds_new TO kinds",
-        ],
+        vec![made.as_str(), swap],
+        vec!["RENAME TABLE swap TO _kinds_new", swap],
     ] {
         let s = Seam::new("seam_rn");
         let steps: Vec<String> = steps.into_iter().map(str::to_string).collect();
@@ -551,7 +551,7 @@ fn the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running() {
         ("__kinds_new", "__kinds_old", ""),
     ] {
         let s = Seam::new("seam_osc");
-        let trigger = format!("pt_osc_{}_kinds_ins", s.db);
+        let trigger = format!("TRIGGER pt_osc_{}_kinds_ins", s.db);
         let mut steps = vec![
             format!("CREATE {by} TABLE {copy} LIKE kinds"),
             format!("INSERT INTO {copy} SELECT * FROM kinds"),
@@ -560,11 +560,11 @@ fn the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running() {
         ];
         if by.is_empty() {
             let watch = format!(
-                "CREATE TRIGGER {trigger} AFTER INSERT ON kinds FOR EACH ROW \
+                "CREATE {trigger} AFTER INSERT ON kinds FOR EACH ROW \
                  REPLACE INTO {copy} VALUES (NEW.id, NEW.v)"
             );
             steps.insert(1, watch);
-            steps.push(format!("DROP TRIGGER IF EXISTS {trigger}"));
+            steps.push(format!("DROP {trigger}"));
         }
         delivers(&s, "kinds", &steps, &[1, 2, 3]);
     }
