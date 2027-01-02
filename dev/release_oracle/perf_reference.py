@@ -17,7 +17,7 @@ from ..pytools.per_engine import PerEngine
 from . import perf_matrix, perf_stream, perf_table
 from .core import ROOT, Ledger, rivet_bin
 from .live_owners import SOURCE_ENGINES
-from .perf import MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _MongoRequests, _PgRequests, _timed, _tolerance, _Turns, harness_read
+from .perf import MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _MongoRequests, _PgRequestsButIdle, _PgRequests, _timed, _tolerance, _Turns, harness_read
 from .regression import HARM_GRADED
 
 RECORD = ROOT / "docs" / "bench" / "perf-reference.json"
@@ -40,7 +40,7 @@ class PostgresSteady(Steady):
     """Its wire protocol names a request."""
 
     engine = "postgres"
-    requests = exact = _PgRequests
+    requests, exact = _PgRequests, _PgRequestsButIdle
 
 
 class MySqlSteady(Steady):

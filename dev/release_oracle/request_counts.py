@@ -27,7 +27,7 @@ from ..pytools.e2e import s3_make_bucket
 from . import perf_load, perf_matrix, perf_stream, perf_table, property_no_silent_null, property_no_silent_null_cdc
 from .core import ROOT, isolate_state_db, read_yaml, run
 from .live_owners import SOURCE_ENGINES
-from .perf import _CountingProxy, _MongoRequests
+from .perf import _CountingProxy, _MongoRequests, _PgRequestsButIdle
 from .perf_reference import proxied
 
 RECORD = ROOT / "docs" / "bench" / "request-counts.yaml"
@@ -183,7 +183,7 @@ def count(binary: Path, engine: str, case: Case) -> dict[str, list[int]] | None:
     with _source(engine, case) as (config, url, tables, change):
         work, target = Path(tempfile.mkdtemp(prefix="rivet-oracle-counts-")), None
         source, via = proxied(engine, url, CuttingProxy, exact=True)
-        state, state_via = proxied("postgres", _state(_migrated(binary)))
+        state, state_via = proxied("postgres", _state(_migrated(binary)), exact=True)
         try:
             if case.loads:
                 target = perf_load.target()
@@ -302,6 +302,10 @@ def self_test() -> None:
     ask = [b"\0" * 12 + (2013).to_bytes(4, "little") + b"\0" * 10 + name + b"\0" for name in (b"hello", b"find", b"getMore")]
     wire, counter = b"".join((len(m) + 4).to_bytes(4, "little") + m[4:] + b"\0" * 4 for m in ask), _MongoRequests()
     assert sum(counter.client(wire[i:i + 7]) for i in range(0, len(wire), 7)) == 2, "two commands beside a `hello`, however the bytes arrive"
+    session, empty = _PgRequestsButIdle(), _PgRequestsButIdle.EMPTY
+    assert session.client((8).to_bytes(4, "big") + b"\0\3\0\0") == 1 and session.client(empty) == 1, "an empty query right after another message is a request"
+    session.at -= 1
+    assert session.client(empty) == 0, "one after a second of silence is not"
     proxied("", perf_load.STORE["url"])[0].close()
     record = read_yaml(RECORD)
     assert tuple(record) == SOURCE_ENGINES, f"{RECORD.name} holds {tuple(record)}"

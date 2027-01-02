@@ -954,6 +954,22 @@ class _PgRequests:
         """The server's bytes do not matter here."""
 
 
+class _PgRequestsButIdle(_PgRequests):
+    """The same but for the empty query rivet asks a session that was idle for a second, whose number follows the speed of the machine."""
+
+    IDLE, EMPTY = 0.9, b"Q\0\0\0\5\0"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.at = time.monotonic()
+
+    def client(self, data: bytes) -> int:
+        """What `data` completes, an empty query after a wait left out; the end of an earlier statement may come before it and is no request."""
+        asked, waited = super().client(data), time.monotonic() - self.at
+        self.at += waited if asked else 0
+        return asked - (self.EMPTY in data and waited >= self.IDLE)
+
+
 class _MongoRequests:
     """Counts the commands of an unencrypted MongoDB connection but for `hello`, which the driver sends on a timer."""
 
