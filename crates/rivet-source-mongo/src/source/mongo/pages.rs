@@ -1,9 +1,13 @@
 //! Pages by `_id`, and what the server and the views say that decides how they are read.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use futures_util::TryStreamExt as _;
 use mongodb::Cursor;
 use mongodb::action::Action as _;
 use mongodb::bson::{Bson, Document, RawDocumentBuf, doc};
+use xxhash_rust::xxh3::Xxh3;
 
 use crate::error::{Result, codes};
 use crate::scalar::to_i64;
@@ -94,6 +98,44 @@ impl Built {
     }
 }
 
+/// The documents of one `_id` that were handed on before the page was known to end inside it, each by its hash and how many times.
+#[derive(Debug, Default)]
+pub(super) struct HandedOn(HashMap<u128, usize>);
+
+impl HandedOn {
+    /// The hash of a row, cell by cell.
+    fn hash(row: &Row) -> u128 {
+        let mut hash = Xxh3::new();
+        for cell in row.cells() {
+            hash.update(&cell.len().to_le_bytes());
+            hash.update(cell.as_bytes());
+        }
+        hash.digest128()
+    }
+
+    /// Notes `row` as handed on.
+    fn note(&mut self, row: &Row) {
+        *self.0.entry(Self::hash(row)).or_default() += 1;
+    }
+
+    /// Takes `row` off, and tells whether it was there.
+    fn take(&mut self, row: &Row) -> bool {
+        let Entry::Occupied(mut one) = self.0.entry(Self::hash(row)) else {
+            return false;
+        };
+        *one.get_mut() -= 1;
+        if *one.get() == 0 {
+            one.remove();
+        }
+        true
+    }
+
+    /// How many there are.
+    fn len(&self) -> usize {
+        self.0.values().sum()
+    }
+}
+
 /// Where a read of whole `_id` groups ended.
 #[derive(Debug, Default)]
 pub(super) struct End {
@@ -105,8 +147,8 @@ pub(super) struct End {
     pub(super) next: Option<Bson>,
     /// Whether a document was read.
     pub(super) any: bool,
-    /// Whether documents of `last` are left: none of them was handed on.
-    pub(super) inside: bool,
+    /// Where documents of `last` are left: the ones of it that were handed on already.
+    pub(super) inside: Option<HandedOn>,
 }
 
 /// How the documents of one collection are read by `_id`.
@@ -172,7 +214,7 @@ impl Pages<'_> {
         Ok(last)
     }
 
-    /// Reads `left` documents after `after` and sees one more, which tells whether the page ends inside an `_id`. A document without an `_id` is handed on at once: no page can start after it. The documents of the last `_id` are kept back until it does not; where it does, or they are more than one batch, none of them is handed on.
+    /// Reads `left` documents after `after` and sees one more, which tells whether the page ends inside an `_id`. The documents of the last `_id` are kept back, one batch at most, so that a page that ends inside them hands none of them on; of a larger group what was handed on is noted. A document without an `_id` is handed on at once: no page can start after it.
     pub(super) async fn groups(
         &self,
         after: Option<&Bson>,
@@ -180,40 +222,49 @@ impl Pages<'_> {
         out: &mut Documents<'_>,
     ) -> Result<End> {
         let filter = id_filter(self.by.0, after, self.upper.as_ref());
-        let mut cursor = self
-            .open(filter, Some(left.min(usize::MAX - 1) + 1))
-            .await?;
-        let mut kept: Vec<Row> = Vec::new();
+        let limit = left.min(usize::MAX - 1) + 1;
+        let mut cursor = self.open(filter, Some(limit)).await?;
+        let (mut kept, mut handed) = (Vec::new(), HandedOn::default());
         let (mut end, mut read) = (End::default(), 0usize);
         while let Some((id, row)) = self.next(&mut cursor).await? {
             read += 1;
-            end.any = true;
-            let same = !kept.is_empty() && id == end.last;
-            if same && (read > left || kept.len() >= out.most) {
-                end.inside = true;
-                return Ok(end);
-            }
+            let same = id.is_some() && id == end.last;
             if read > left {
+                if same {
+                    end.inside = Some(handed);
+                    return Ok(end);
+                }
                 end.next = Some(id.unwrap_or(Bson::Null));
                 break;
             }
             if !same {
                 kept.drain(..).try_for_each(|row| out.take(row))?;
+                handed = HandedOn::default();
+            } else if kept.len() >= out.most {
+                for row in kept.drain(..) {
+                    handed.note(&row);
+                    out.take(row)?;
+                }
             }
             if id.is_some() {
                 kept.push(row);
             } else {
                 out.take(row)?;
             }
-            end.last = id;
+            (end.last, end.any) = (id, true);
         }
-        end.taken = kept.len();
+        end.taken = kept.len() + handed.len();
         kept.into_iter().try_for_each(|row| out.take(row))?;
         Ok(end)
     }
 
-    /// Reads every document whose `_id` the server holds equal to `id`, refused where one of them is another value, and counts them.
-    pub(super) async fn group(&self, id: &Bson, out: &mut Documents<'_>) -> Result<usize> {
+    /// Reads every document whose `_id` the server holds equal to `id` and hands on the ones `handed` lacks, refused where one of them is another value or one handed on is not among them, and counts them.
+    pub(super) async fn group(
+        &self,
+        id: &Bson,
+        mut handed: HandedOn,
+        out: &mut Documents<'_>,
+    ) -> Result<usize> {
         let mut cursor = self
             .open(doc! { "_id": { "$eq": id.clone() } }, None)
             .await?;
@@ -223,10 +274,29 @@ impl Pages<'_> {
                 return Err(split(self.name, id));
             }
             found += 1;
-            out.take(row)?;
+            if !handed.take(&row) {
+                out.take(row)?;
+            }
+        }
+        if found > 0 && handed.len() > 0 {
+            return Err(changed(self.name, id));
         }
         Ok(found)
     }
+}
+
+/// The refusal of a page over `collection` that ends inside the documents of `id`, which two reads gave in two forms.
+fn changed(collection: &str, id: &Bson) -> anyhow::Error {
+    crate::error::coded(
+        codes::SOURCE_KEYSET_KEY_UNORDERED,
+        format!(
+            "'{collection}' gives many documents with the `_id` {}, a page ends among them, and two \
+             reads of them did not give the same ones: they were written meanwhile, or the view \
+             computes a value anew for each read. Run again, or remove `page_size`, `resume` and \
+             `parallel` to read it with a single cursor.",
+            id.clone().into_relaxed_extjson()
+        ),
+    )
 }
 
 /// The refusal of pages over `collection`, which gives other values the server holds equal to `id`.

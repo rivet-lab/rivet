@@ -732,8 +732,8 @@ impl MongoSource {
             let Some(id) = &last else {
                 return Ok(None);
             };
-            if end.inside {
-                let found = self.session.block_on(read.group(id, out))?;
+            if let Some(handed) = end.inside {
+                let found = self.session.block_on(read.group(id, handed, out))?;
                 if found == 0 {
                     self.refuse_an_unfound_id(
                         read.name,
@@ -2663,26 +2663,32 @@ mod collection_identity_tests {
         assert_eq!(rows, 2);
     }
 
-    /// Lets `fake` answer a find by its filter, sort and limit, numbers of two types held equal, and by `$eq` only what `hidden` leaves; gives the count of the finds by `$eq`.
-    fn finds_by_id(fake: &FakeMongo, hidden: bool) -> Arc<std::sync::Mutex<usize>> {
+    /// Lets `fake` answer a find by its filter, sort and limit, numbers of two types held equal, and by `$eq` each document as `by_id` gives it; gives the count of the finds by `$eq`.
+    fn finds_by_id(
+        fake: &FakeMongo,
+        by_id: fn(Document) -> Option<Document>,
+    ) -> Arc<std::sync::Mutex<usize>> {
         let all = fake.shelf.lock().unwrap().docs.clone();
         let asked_by_id = Arc::new(std::sync::Mutex::new(0));
         let count = asked_by_id.clone();
         let number = |id: &Bson| id.as_f64().or(id.as_i32().map(f64::from)).unwrap();
         fake.shelf.lock().unwrap().on_find = Some(Box::new(move |shelf, asked| {
-            let by_id = asked
+            let filter = asked
                 .get_document("filter")
                 .and_then(|f| f.get_document("_id"));
-            let bound = |op: &str| by_id.as_ref().ok().and_then(|id| id.get(op)).map(number);
+            let bound = |op: &str| filter.as_ref().ok().and_then(|id| id.get(op)).map(number);
             let (same, past) = (bound("$eq"), bound("$gt"));
             *count.lock().unwrap() += usize::from(same.is_some());
             let id = |doc: &Document| doc.get("_id").map_or(0.0, number);
             let gives = |doc: &&Document| {
-                same.is_none_or(|n| !hidden && id(doc).total_cmp(&n).is_eq())
+                same.is_none_or(|n| id(doc).total_cmp(&n).is_eq())
                     && past.is_none_or(|n| id(doc) > n)
             };
             let up_to = asked.get("limit").and_then(Bson::as_i64).unwrap_or(99);
             let mut found: Vec<_> = all.iter().filter(gives).cloned().collect();
+            if same.is_some() {
+                found = found.into_iter().filter_map(by_id).collect();
+            }
             if asked
                 .get_document("sort")
                 .is_ok_and(|s| s.get_i32("_id") == Ok(-1))
@@ -2705,7 +2711,7 @@ mod collection_identity_tests {
                 (shelf.view, shelf.wire) = (view, wire);
                 shelf.stages = vec![doc! { stage: { "_id": { "k": "$a" } } }];
             }
-            finds_by_id(&fake, true);
+            finds_by_id(&fake, |_| None);
             let mut source = source(&fake);
             source.confirm_collection("t").unwrap();
             let span = Some((doc! { "_id": 0 }, doc! { "_id": hi }));
@@ -2752,13 +2758,17 @@ mod collection_identity_tests {
     /// A page of a view, or through a `mongos`, goes on to the last document of the `_id` it ends on and no further, and only a page that ends inside one is asked for it; a page of another collection ends at its limit. Ids that differ and are equal to the server stop a page that ends between them.
     #[test]
     fn a_page_of_a_view_ends_after_the_last_document_of_an_id() {
-        let paged = |(view, mongos): (bool, bool), docs: &[Document], page, batch: usize| {
+        let paged_as = |(view, mongos): (bool, bool),
+                        docs: &[Document],
+                        page,
+                        batch: usize,
+                        by_id: fn(Document) -> Option<Document>| {
             let fake = FakeMongo::serving(&FIRST, docs.to_vec());
             (
                 fake.shelf.lock().unwrap().view,
                 fake.shelf.lock().unwrap().mongos,
             ) = (view, mongos);
-            let by_id = finds_by_id(&fake, false);
+            let by_id = finds_by_id(&fake, by_id);
             let tuning = SourceTuning {
                 batch_size: batch,
                 batch_size_memory_mb: None,
@@ -2772,6 +2782,7 @@ mod collection_identity_tests {
                 by_id,
             )
         };
+        let paged = |kind, docs: &[Document], page, batch| paged_as(kind, docs, page, batch, Some);
         let (view, routed, plain) = ((true, false), (false, true), (false, false));
         let docs = [1, 2, 2, 2, 3, 3].map(|id| doc! { "_id": id });
         assert_eq!(paged(routed, &docs, 2, 99), (Ok(()), 4, 1));
@@ -2781,8 +2792,13 @@ mod collection_identity_tests {
         assert_eq!(paged(view, &docs, 7, 99), (Ok(()), 6, 0));
         assert_eq!(
             paged(view, &docs, 7, 2),
-            (Ok(()), 6, 1),
+            (Ok(()), 6, 0),
             "a group over a batch"
+        );
+        assert_eq!(
+            paged(view, &docs, 3, 1),
+            (Ok(()), 4, 1),
+            "a page ends inside it"
         );
         assert_eq!(paged(plain, &docs, 2, 99), (Ok(()), 2, 0));
 
@@ -2794,6 +2810,12 @@ mod collection_identity_tests {
         let refused = Err(Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
         let some_nameless = [doc! { "n": 1 }, doc! { "_id": 2 }];
         assert_eq!(paged(view, &some_nameless, 1, 99), (refused, 0, 0));
+        let anew = |mut doc: Document| {
+            doc.insert("n", 9);
+            Some(doc)
+        };
+        assert_eq!(paged_as(view, &docs, 3, 1, anew).0, refused, "read anew");
+        assert_eq!(paged_as(view, &docs, 3, 99, anew), (Ok(()), 4, 1));
         let twins = [doc! { "_id": 1 }, doc! { "_id": 1.0 }, doc! { "_id": 2 }];
         assert_eq!(paged(view, &twins, 1, 99), (refused, 0, 1));
         assert_eq!(paged(view, &twins, 2, 99), (Ok(()), 2, 0));
