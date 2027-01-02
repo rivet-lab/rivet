@@ -238,6 +238,10 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             return Ok(Vec::new());
         };
         let mut rows = Vec::new();
+        let is_apart = |row: &CdcPositionRow| {
+            self.stream.mark.is_some() && StreamMark::is_elsewhere(&row.stream.checkpoint)
+        };
+        let has_own = own.is_some();
         let written = state.of_config(self.file.me.config())?;
         let has_ended = |row: &CdcPositionRow| self.still_read(row).is_none();
         let mut ended: Vec<CdcPositionRow> = written.clone();
@@ -255,6 +259,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         {
             let mut before = state.before_a_change_of(&self.stream.now())?;
             before.retain(|row| !rows.iter().any(|ours| ours.stream == row.stream));
+            before.retain(|row| !has_own || !is_apart(row));
             before.retain(|row| {
                 gained.iter().any(|table| reads(row, table))
                     && self.was_read_here(row)
@@ -1644,6 +1649,9 @@ mod tests {
                     if engine != PINNED {
                         now.reader.slot = "s".into();
                     }
+                    if host == "h1" {
+                        now.reader.tables.push("joined".into());
+                    }
                     now
                 };
                 for (host, n) in [("h1", 1), ("h2", 5)] {
@@ -1660,6 +1668,12 @@ mod tests {
                     now.save(&at(n)).unwrap();
                 }
                 for host in ["h1", "h2"] {
+                    if host == "h2" {
+                        let mut gains = run("h2", 17);
+                        gains.reader.tables.push("joined".into());
+                        let at_own = gains.load().unwrap();
+                        assert_eq!(at_own, Some(at(16)), "{engine}, {out}: a table joins");
+                    }
                     let gone = dir.join(format!("{host}.elsewhere"));
                     std::fs::rename(dir.join(host), gone).unwrap();
                 }
