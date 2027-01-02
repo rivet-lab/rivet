@@ -17,7 +17,7 @@ use crate::server_truth::{
 };
 use rivet::config::{IncrementalCursorMode, SourceType};
 use rivet::source::catalog::{
-    CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled, HoldsNull, nullability,
+    CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled, HoldsNull, Since, nullability,
 };
 use rivet::source::cdc::ReadableColumns;
 use rivet::source::cdc::value::RivetValue;
@@ -940,6 +940,7 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
                 TableName::written(table),
                 &columns(engine, added),
                 under_grants,
+                Since::default(),
             )
             .unwrap()
             .iter()
@@ -970,16 +971,53 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
     }
     assert_eq!(answered, under_grants);
     if let SqlEngine::Pg = engine {
+        let bare: Vec<String> = (0..101).map(|n| format!("bare{n}")).collect();
         engine.exec(&format!(
             "ALTER TABLE {table} ADD COLUMN num INT GENERATED ALWAYS AS IDENTITY, \
              ADD COLUMN chance DOUBLE PRECISION DEFAULT random(), \
-             ADD COLUMN calc INT GENERATED ALWAYS AS (time_spent + 1) STORED, ADD COLUMN bare INT"
+             ADD COLUMN calc INT GENERATED ALWAYS AS (time_spent + 1) STORED, ADD COLUMN bare INT, \
+             ADD COLUMN {} INT",
+            bare.join(" INT, ADD COLUMN ")
         ));
         assert_eq!(
             named(&["num", "chance", "calc", "bare"], false),
             ["num", "chance", "calc"],
             "a table whose file was rewritten"
         );
+        let in_rows = |s: &mut Noted, table: &str, column: &str| {
+            let anew = Since {
+                rewritten: true,
+                filled: &[],
+            };
+            let table = TableName::written(table);
+            let added: Vec<String> = column.split(',').map(String::from).collect();
+            let filled = s
+                .catalog()
+                .filled_without_a_change(table, &added, false, anew);
+            filled.unwrap().iter().map(filled_text).collect::<Vec<_>>()
+        };
+        assert!(in_rows(s, table, "bare").is_empty(), "NULL in every row");
+        assert!(in_rows(s, table, &bare.join(",")).is_empty(), "101 columns");
+        engine.exec(&format!(
+            "ALTER TABLE {table} ALTER COLUMN chance DROP DEFAULT"
+        ));
+        assert_eq!(in_rows(s, table, "chance"), ["chance"]);
+        let role = crate::common::PgRole::on(postgres_url(), "conf_role", "");
+        let mut limited = Noted::connect(SourceType::Postgres, &role.url(postgres_url()));
+        assert_eq!(in_rows(&mut limited, table, "bare"), ["bare"], "no SELECT");
+        engine.exec(&format!("GRANT SELECT ON {table} TO {}", role.name));
+        assert!(in_rows(&mut limited, table, "bare").is_empty());
+        engine.exec(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"));
+        let hidden = in_rows(&mut limited, table, "bare");
+        assert_eq!(hidden, ["bare"], "a policy hides the rows");
+        let slow = engine.view("conf_slow", "SELECT pg_sleep(9) IS NULL AS c");
+        s.limit_statements(StatementLimits {
+            statement_timeout_s: 9,
+            lock_timeout_s: 1,
+            question_timeout_s: 1,
+        })
+        .unwrap();
+        assert_eq!(in_rows(s, slow.name(), "c"), ["c"], "a read past its limit");
     }
 }
 
@@ -1404,7 +1442,12 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
         ),
         SourceMethod::FilledWithoutAChange => assert_eq!(
             s.catalog()
-                .filled_without_a_change(TableName::written("t"), &["document".to_string()], false)
+                .filled_without_a_change(
+                    TableName::written("t"),
+                    &["document".to_string()],
+                    false,
+                    Since::default()
+                )
                 .unwrap(),
             Vec::<Filled>::new()
         ),

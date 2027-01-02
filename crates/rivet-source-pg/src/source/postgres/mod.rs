@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
+use postgres::error::SqlState;
 use postgres::fallible_iterator::FallibleIterator as _;
 use postgres::types::Type;
 use postgres::{Client, GenericClient, Transaction};
@@ -48,12 +49,12 @@ use crate::connect::postgres::{
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::{
-    Catalog, Declared, HoldsNull, column_named, declared_nullability, nullability,
+    Catalog, Declared, Filled, HoldsNull, Since, column_named, declared_nullability, nullability,
 };
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::{BuiltQuery, build_export_query};
-use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
+use crate::sql::{TableName, quote_ident};
 use crate::tuning::StatementLimits;
 use crate::types::{ColumnOverrides, TypeMapping};
 
@@ -156,6 +157,43 @@ fn filled_without_a_change_sql(table: TableName<'_>) -> String {
            LEFT JOIN pg_catalog.pg_type e ON e.oid = t.typelem AND t.typcategory = 'A' \
           WHERE t.typtype <> 'd'",
         table.as_written().replace('\'', "''")
+    )
+}
+
+/// The most arguments PostgreSQL passes to one function.
+const MOST_ARGUMENTS: usize = 100;
+
+/// Whether a row of `table` may hold a value in each of `columns`: read from the rows, in one pass where they all are empty, if their file is not the one the table was created with, and taken as true where a policy hides rows from this login.
+fn held_in_rows_sql(table: TableName<'_>, columns: &[&String]) -> String {
+    let named = table.as_written();
+    let relation = format!(
+        "pg_catalog.to_regclass('{}')::pg_catalog.oid",
+        named.replace('\'', "''")
+    );
+    let quoted: Vec<String> = columns
+        .iter()
+        .map(|column| quote_ident(SqlEngine::Postgres, column))
+        .collect();
+    let asked: Vec<String> = quoted
+        .iter()
+        .map(|column| {
+            format!("EXISTS (SELECT 1 FROM {named} WHERE {column} IS DISTINCT FROM NULL)")
+        })
+        .collect();
+    format!(
+        "SELECT CASE WHEN pg_catalog.pg_relation_filenode({relation}) IS NOT DISTINCT FROM {relation} \
+                     THEN NULL \
+                     WHEN pg_catalog.row_security_active({relation}) THEN ARRAY[{}] \
+                     WHEN NOT EXISTS (SELECT 1 FROM {named} WHERE {} > 0) THEN ARRAY[{}] \
+                     ELSE ARRAY[{}] END",
+        vec!["true"; asked.len()].join(", "),
+        quoted
+            .chunks(MOST_ARGUMENTS)
+            .map(|some| format!("pg_catalog.num_nonnulls({})", some.join(", ")))
+            .collect::<Vec<_>>()
+            .join(" + "),
+        vec!["false"; asked.len()].join(", "),
+        asked.join(", ")
     )
 }
 
@@ -291,6 +329,35 @@ fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
 }
 
 impl PostgresSource {
+    /// The ones among `columns` of a `table` written anew that a row may hold a value in; all of them where the server stops the read at its time limit or refuses it to this login.
+    fn held_in_rows(&mut self, table: TableName<'_>, columns: &[&String]) -> Result<Vec<Filled>> {
+        if columns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = held_in_rows_sql(table, columns);
+        let limits = self.limits.for_questions();
+        let read = read_pinned_within(&mut self.client, limits, |client| {
+            client
+                .query_one(&sql, &[])?
+                .try_get::<_, Option<Vec<bool>>>(0)
+        });
+        let untold = [SqlState::QUERY_CANCELED, SqlState::INSUFFICIENT_PRIVILEGE];
+        let held = match read {
+            Ok(held) => held.unwrap_or_else(|| vec![false; columns.len()]),
+            Err(e) if e.code().is_some_and(|code| untold.contains(code)) => {
+                vec![true; columns.len()]
+            }
+            Err(e) => return Err(e).pg(),
+        };
+        let named = columns.iter().zip(held).filter(|(_, held)| *held);
+        Ok(named
+            .map(|(column, _)| Filled {
+                column: (*column).clone(),
+                value: None,
+            })
+            .collect())
+    }
+
     /// Connect with no transport security (legacy path).
     pub fn connect(url: &str) -> Result<Self> {
         Self::connect_with_tls(url, None)
@@ -1106,7 +1173,8 @@ impl Catalog for PostgresSource {
         table: TableName<'_>,
         added: &[String],
         _under_grants: bool,
-    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        since: Since<'_>,
+    ) -> Result<Vec<Filled>> {
         let sql = filled_without_a_change_sql(table);
         let json: Option<String> = read_pinned_within(&mut self.client, self.limits, |client| {
             client.batch_execute(SERVER_TEXT_SESSION)?;
@@ -1114,13 +1182,17 @@ impl Catalog for PostgresSource {
             client.query_one(&asked, &[])?.try_get(0)
         })
         .pg()?;
-        let Some(json) = json else {
-            return Ok(Vec::new());
+        let mut filled = match json {
+            Some(json) => cdc::cell::held_defaults(&json)?,
+            None => Vec::new(),
         };
-        Ok(cdc::cell::held_defaults(&json)?
-            .into_iter()
-            .filter(|f| added.contains(&f.column))
-            .collect())
+        filled.retain(|f| added.contains(&f.column));
+        if since.rewritten {
+            let untold = |c: &&String| !filled.iter().any(|f| f.column == **c);
+            let untold: Vec<&String> = added.iter().filter(untold).collect();
+            filled.extend(self.held_in_rows(table, &untold)?);
+        }
+        Ok(filled)
     }
 
     fn held_by_older_rows(
@@ -1128,7 +1200,7 @@ impl Catalog for PostgresSource {
         table: TableName<'_>,
         added: &[String],
     ) -> Result<Vec<crate::source::catalog::Filled>> {
-        self.filled_without_a_change(table, added, false)
+        self.filled_without_a_change(table, added, false, Since::default())
     }
 
     fn column_marks(

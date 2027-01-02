@@ -18,7 +18,7 @@ use crate::mysql::cdc_server::folds_names_on;
 use crate::mysql::cell_fix::parse_enum_labels;
 use crate::mysql::errors::My as _;
 use crate::mysql::folded_name::{Spelling, lossless_text};
-use crate::mysql::harmless_ddl::specs;
+use crate::mysql::harmless_ddl::{past_group, specs};
 use crate::mysql::statement::{SqlMode, Tok};
 use crate::source::catalog::{ColumnAlter, ColumnMark};
 use crate::source::cdc::Position;
@@ -221,12 +221,18 @@ fn alter_of(toks: &[Tok<'_>]) -> ColumnAlter {
                 alter
                     .retyped
                     .extend(type_at(spec, at + 2).map(|t| (to.clone(), t)));
+                if fills(spec, at + 2) {
+                    alter.filled.push(to.clone());
+                }
                 if from != to {
                     alter.renamed.push((from, to));
                 }
             }
         } else if word_is(spec, 0, "modify") {
             if let (Some(name), Some(of)) = (name_at(spec, at), type_at(spec, at + 1)) {
+                if fills(spec, at + 1) {
+                    alter.filled.push(name.clone());
+                }
                 alter.retyped.push((name, of));
             }
         } else if word_is(spec, 0, "drop") && !(plain && is_no_column(spec)) {
@@ -259,13 +265,42 @@ fn is_no_column(spec: &[Tok<'_>]) -> bool {
 /// Note the columns an `ADD` adds from `at` on: one, or a list in parentheses.
 fn added_by(spec: &[Tok<'_>], at: usize, alter: &mut ColumnAlter) {
     if spec.get(at) != Some(&Tok::Punct('(')) {
-        alter.added.extend(name_at(spec, at));
+        adds_one(spec, at, alter);
         return;
     }
     let inside = spec.get(at + 1..spec.len() - 1).unwrap_or_default();
     for column in specs(inside).unwrap_or_default() {
-        alter.added.extend(name_at(column, 0));
+        adds_one(column, 0, alter);
     }
+}
+
+/// Note the column whose name is at `at` as added, and as filled when its definition gives the rows there are a value.
+fn adds_one(spec: &[Tok<'_>], at: usize, alter: &mut ColumnAlter) {
+    let Some(name) = name_at(spec, at) else {
+        return;
+    };
+    let given =
+        words_from(spec, at).any(|i| word_is(spec, i, "default") && !word_is(spec, i + 1, "null"));
+    if given || fills(spec, at + 1) {
+        alter.filled.push(name.clone());
+    }
+    alter.added.push(name);
+}
+
+/// Whether the column definition that starts at `from` leaves no row with NULL: NOT NULL, a key, a counter or a generated value.
+fn fills(spec: &[Tok<'_>], from: usize) -> bool {
+    let sole = ["auto_increment", "as", "serial", "primary"];
+    words_from(spec, from).any(|i| {
+        sole.iter().any(|w| word_is(spec, i, w))
+            || (word_is(spec, i, "not") && word_is(spec, i + 1, "null"))
+            || (word_is(spec, i, "key") && !word_is(spec, i - 1, "unique"))
+    })
+}
+
+/// The places of `spec` from `from` on that are outside parentheses.
+fn words_from<'a>(spec: &'a [Tok<'_>], from: usize) -> impl Iterator<Item = usize> + 'a {
+    let next = |at: &usize| Some(past_group(spec, *at)?.max(at + 1));
+    std::iter::successors(Some(from), next).take_while(|at| spec.get(*at).is_some())
 }
 
 /// The type that starts at `at`, its arguments and its sign with it, as the catalog spells one.
@@ -514,6 +549,37 @@ mod tests {
         ] {
             let told = gathered(&[&format!("ALTER TABLE t {sql}")], false);
             assert_eq!(told.iter().map(shown).collect::<Vec<_>>(), [want], "{sql}");
+        }
+    }
+
+    /// A definition fills the rows there are by a default when it adds the column, and by what allows no NULL in them whenever it is given.
+    #[test]
+    fn a_statement_tells_which_columns_it_filled() {
+        for (sql, want) in [
+            ("ADD c INT", ""),
+            ("ADD c INT DEFAULT NULL", ""),
+            ("ADD serial INT", ""),
+            ("MODIFY serial INT", ""),
+            ("CHANGE c serial INT", ""),
+            ("ADD c INT NULL DEFAULT NULL COMMENT 'DEFAULT 7'", ""),
+            ("ADD c INT UNIQUE KEY CHECK (c IS NOT NULL)", ""),
+            ("ADD c INT, ADD COLUMN v INT DEFAULT 7", "v"),
+            ("ADD (c INT NOT NULL, v INT, w INT DEFAULT (1 + 2))", "c;w"),
+            ("ADD c INT AUTO_INCREMENT UNIQUE", "c"),
+            ("ADD c SERIAL", "c"),
+            ("ADD c INT KEY", "c"),
+            ("ADD c INT PRIMARY KEY", "c"),
+            ("ADD c INT AS (k + 1) STORED", "c"),
+            ("ADD c INT GENERATED ALWAYS AS (k + 1)", "c"),
+            ("MODIFY c INT DEFAULT 7", ""),
+            ("MODIFY c INT NOT NULL", "c"),
+            ("CHANGE c v INT NOT NULL", "v"),
+            ("CHANGE c v INT", ""),
+            ("ALTER c SET DEFAULT 7, DROP DEFAULT", ""),
+        ] {
+            let told = gathered(&[&format!("ALTER TABLE t {sql}")], false);
+            let filled: Vec<_> = told.iter().map(|a| a.filled.join(";")).collect();
+            assert_eq!(filled, [want], "{sql}");
         }
     }
 

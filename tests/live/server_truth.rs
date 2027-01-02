@@ -158,6 +158,39 @@ fn a_key_the_server_does_not_hold_stops_the_pages(kind: SourceType) {
         stopped.push(shape);
     }
     assert!(!stopped.into_iter().any(holds), "a proven key pages");
+    a_pair_key_switched_off_stops_the_pages(engine);
+}
+
+/// Pages by both columns of a key that is switched off and repeats, in three rows of each four, stop with the code, and `mode: full` delivers every row; not on an engine that switches no key off.
+fn a_pair_key_switched_off_stops_the_pages(engine: SqlEngine) {
+    let (kind, off) = match engine {
+        SqlEngine::Pg | SqlEngine::Mysql => return,
+        SqlEngine::Mssql => ("NONCLUSTERED", "ALTER INDEX ALL ON {t} DISABLE"),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => ("", "ALTER TABLE {t} DISABLE PRIMARY KEY"),
+    };
+    let int = engine.range_int();
+    let columns = format!("k {int}, w {int}, v {int}, PRIMARY KEY {kind} (k, w)");
+    let (table, _guard) = engine.create("pair", &columns);
+    engine.exec(&off.replace("{t}", &table));
+    engine.insert_rows(&table, "k, w, v", 1..=20, |i| {
+        format!("({}, 1, {i})", i / 4)
+    });
+    let pages = |r: Rig, by: &str| engine.staged(r, "chunked", &[by, "chunk_size: 3"]);
+    let whole = Remedy::new("mode: full", Then::DeliversTheSource, |r| {
+        r.rebuilt(|r| engine.staged(r, "full", &[]))
+    });
+    let another = Remedy::wrong(
+        "pages by a column with no index",
+        Then::Refuses(NO_KEY_TO_PAGE),
+        |r| r.rebuilt(|r| pages(r, "chunk_by_key: v")),
+    );
+    pages(engine.rig(&table), "chunk_by_key: [k, w]").refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        NO_KEY_TO_PAGE,
+        vec![another, whole],
+    );
 }
 
 /// An incremental load over every shaped table with no `pk:` serves every row after two cycles, or it stops with the code and `pk:` naming the columns that tell the rows apart serves them.

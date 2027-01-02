@@ -94,5 +94,25 @@ Two recovery paths cover the table:
    failed (destination outage, crash, ENOSPC, revoked grant). The at-least-once
    contract replays the un-acked tail; no baseline needed.
 
+### One table of a stream
+
+When one table of a `tables:` export needs its rows again, the others need no new baseline. Give that table an
+export of its own:
+
+- take it out of the `tables:` list of the stream;
+- add an export for it with a name, a destination, a checkpoint and, on PostgreSQL, a slot, on MySQL a
+  `server_id` that no other export has, and `cdc.initial: snapshot`;
+- if a warehouse load consumes it, truncate its `<table>__changes` table before the next load. Its view is empty
+  until that load ends;
+- run. The new export reads the table whole and goes on from there; the stream goes on with the others from where
+  it was.
+
+An export of one table is read again the same way, with the old export removed. On PostgreSQL drop the slot of a
+removed export, or it keeps the log.
+
+After `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` the rows can also come without a new baseline: run
+`rivet state accept -c <config> --export <name>`, then change those rows in the source. The stream delivers every row
+the server logs. PostgreSQL and Oracle log an `UPDATE t SET v = v`; MySQL logs only a row whose values change.
+
 The rule of thumb: **source-side loss ⇒ re-baseline; sink-side or process
 failure ⇒ re-run.** rivet always fails loud enough to tell you which.

@@ -22,6 +22,30 @@ pub struct Filled {
     pub value: Option<crate::source::cdc::value::RivetValue>,
 }
 
+/// What is known of a table since a stream last looked at it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Since<'a> {
+    /// Whether its rows may stand in another file now.
+    pub rewritten: bool,
+    /// The added columns a logged statement may have given a value to in the rows there were.
+    pub filled: &'a [String],
+}
+
+impl Since<'_> {
+    /// `told` of the columns `added`, and with no value the ones only the log says were filled.
+    pub fn and_logged(&self, mut told: Vec<Filled>, added: &[String]) -> Vec<Filled> {
+        for column in added.iter().filter(|c| self.filled.contains(c)) {
+            if !told.iter().any(|f| f.column == *column) {
+                told.push(Filled {
+                    column: column.clone(),
+                    value: None,
+                });
+            }
+        }
+        told
+    }
+}
+
 /// What a server's catalog holds of a column under any name, so a rename, a column made again and a rewrite of its values can be told apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnMark {
@@ -36,7 +60,7 @@ pub struct ColumnMark {
     pub signs: Option<crate::types::ColumnSigns>,
 }
 
-/// What one logged statement made of the columns of a table; every name but those of `added` and `retyped` is the one before the statement.
+/// What one logged statement made of the columns of a table; every name but those of `added`, `retyped` and `filled` is the one before the statement.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ColumnAlter {
     /// The columns renamed, as (before, after).
@@ -45,6 +69,8 @@ pub struct ColumnAlter {
     pub added: Vec<String>,
     /// The columns declared anew, by their name after the statement, each with its type as the statement spells it.
     pub retyped: Vec<(String, String)>,
+    /// The columns, by their name after the statement, it may have given a value to in the rows there were (a default, NOT NULL, an identity, a generated value).
+    pub filled: Vec<String>,
 }
 
 /// A captured table a stream has opened on, named as its catalog is asked.
@@ -167,12 +193,13 @@ pub trait Catalog {
     /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels.
     fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
 
-    /// The columns among `added` of `table` that may hold a value in a row the log has no change for (a default, an identity, a generated value); an engine whose capture, with `columns_from: grants` when `under_grants`, stops at such a column or logs it answers with an empty list.
+    /// The columns among `added` of `table` that may hold a value in a row the log has no change for (a default, an identity, a generated value); an engine whose capture, with `columns_from: grants` when `under_grants`, stops at such a column or logs it answers with an empty list. `since` is what became of the table since the stream last looked.
     fn filled_without_a_change(
         &mut self,
         table: TableName<'_>,
         added: &[String],
         under_grants: bool,
+        since: Since<'_>,
     ) -> Result<Vec<Filled>>;
 
     /// The columns among `added` of `table` that rows older than the column may hold a value of (a default, an identity, a generated value), each with the one value the server keeps for all of them; asked for an export that reads no row twice.
@@ -251,9 +278,10 @@ mod tests {
     use crate::source::catalog::LastDescribed;
     use crate::source::catalog::scripted::ScriptedCatalog;
     use crate::source::catalog::{
-        Catalog, Declared, HoldsNull, column_named, declared_nullability, primary_key_of,
-        primary_key_or_empty,
+        Catalog, Declared, Filled, HoldsNull, Since, column_named, declared_nullability,
+        primary_key_of, primary_key_or_empty,
     };
+    use crate::source::cdc::value::RivetValue;
     use crate::sql::TableName;
     use crate::types::ColumnOverrides;
 
@@ -266,6 +294,24 @@ mod tests {
 
     fn plain_failure() -> anyhow::Error {
         test_anyhow!("connection reset")
+    }
+
+    /// What the log says was filled joins what the catalog told, once and for the columns asked about.
+    #[test]
+    fn what_the_log_filled_joins_what_the_catalog_told() {
+        let filled = ["a", "b", "z"].map(String::from);
+        let of = |column: &str, value: Option<RivetValue>| Filled {
+            column: column.to_string(),
+            value,
+        };
+        let since = Since {
+            rewritten: false,
+            filled: &filled,
+        };
+        let told = vec![of("a", Some(RivetValue::Int(7)))];
+        let added = ["a", "b", "c"].map(String::from);
+        let want = [of("a", Some(RivetValue::Int(7))), of("b", None)];
+        assert_eq!(since.and_logged(told, &added), want);
     }
 
     #[test]

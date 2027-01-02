@@ -115,7 +115,7 @@ fn is_index_name(toks: &[Tok<'_>], at: usize) -> bool {
 }
 
 /// The index past the parenthesised group that opens at `at`; `at` when none opens there, `None` when it never closes.
-fn past_group(toks: &[Tok<'_>], at: usize) -> Option<usize> {
+pub(super) fn past_group(toks: &[Tok<'_>], at: usize) -> Option<usize> {
     if toks.get(at) != Some(&Tok::Punct('(')) {
         return Some(at);
     }

@@ -188,6 +188,23 @@ seeds:
       mongo:
         na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
 
+  - name: cdc-value-of-an-added-column-forgotten
+    class: "a column added to a captured table with a value in every row, and declared without a default or NOT NULL before the next run, is taken into the stream as empty: the rows that were there stay NULL in the destination while the source holds the value, exit 0"
+    history: "found 2027-01-01 by 47 sequences of ALTERs put to real servers; wrong in 0.35.0 on PostgreSQL (the table was written anew), MySQL and Oracle"
+    scope: source
+    switch: cdc-value-of-an-added-column-forgotten
+    engines:
+      postgres:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_postgres]
+      mysql:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_mysql, "lib:a_column_the_log_says_was_filled_stops_the_stream"]
+      oracle:
+        cells: [an_added_column_the_server_fills_reaches_the_earlier_rows_oracle]
+      mssql:
+        na: "a capture instance never carries a column added after it was created, so the run is refused as RIVET_SOURCE_CDC_PREREQUISITE before a change is read (an_added_column_the_server_fills_reaches_the_earlier_rows_mssql)"
+      mongo:
+        na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
+
   - name: cdc-image-before-an-added-column-left-null
     class: "a row image logged before a column was added with a default, and read after it, is written with NULL in the column while the source shows the default in that row"
     history: "found 2026-12-25 on the stand while the value of an added default was brought to the earlier rows"

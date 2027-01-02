@@ -19,12 +19,16 @@ struct Living {
     recorded: Option<usize>,
     /// The types it was altered to, in order.
     retyped: Vec<String>,
+    /// Whether a statement may have given it a value in the rows there were.
+    filled: bool,
 }
 
 /// The recorded columns and the marks of the ones there are now, under numbers that outlive a name.
 pub(super) struct Numbered {
     pub(super) was: Vec<SchemaColumn>,
     pub(super) marks: Vec<ColumnMark>,
+    /// The columns added since that the log says may hold a value in the rows before them.
+    pub(super) filled: Vec<String>,
 }
 
 /// Number `marks` over the recorded columns `was`: the log is read by `alters` only when the table was altered since, and a recorded column that is gone with no statement to tell why loses its number.
@@ -36,7 +40,11 @@ pub(super) fn numbered(
 ) -> Result<Numbered> {
     let mut was = was.to_vec();
     if marks.iter().all(|m| m.number.is_some()) {
-        return Ok(Numbered { was, marks });
+        return Ok(Numbered {
+            was,
+            marks,
+            filled: Vec::new(),
+        });
     }
     let stamp = marks.first().map(|m| m.rows.clone());
     let altered = was.iter().any(|c| {
@@ -65,6 +73,7 @@ pub(super) fn numbered(
             number,
             recorded: Some(at),
             retyped: Vec::new(),
+            filled: false,
         });
     }
     if altered && seeded!("cdc-logged-alters-not-asked", false, true) {
@@ -72,6 +81,7 @@ pub(super) fn numbered(
             living = after(living, &alter, &mut fresh);
         }
     }
+    let mut filled = Vec::new();
     for mark in &mut marks {
         if let Some(column) = judged.iter().find(|l| l.name == mark.column) {
             mark.number = Some(column.number);
@@ -82,6 +92,9 @@ pub(super) fn numbered(
             continue;
         };
         mark.number = Some(column.number);
+        if column.filled && column.recorded.is_none() {
+            filled.push(mark.column.clone());
+        }
         if let Some(recorded) = column.recorded.and_then(|at| was.get_mut(at)) {
             recorded.mark = Some(CatalogMark {
                 number: column.number,
@@ -96,7 +109,7 @@ pub(super) fn numbered(
             recorded.mark = None;
         }
     }
-    Ok(Numbered { was, marks })
+    Ok(Numbered { was, marks, filled })
 }
 
 /// The number a recorded column was given.
@@ -140,12 +153,18 @@ fn after(living: Vec<Living>, alter: &ColumnAlter, fresh: &mut dyn FnMut() -> i6
                 number: fresh(),
                 recorded: None,
                 retyped: Vec::new(),
+                filled: false,
             });
         }
     }
     for (name, to) in &alter.retyped {
         if let Some(column) = place_of(&left, name).and_then(|at| left.get_mut(at)) {
             column.retyped.push(to.clone());
+        }
+    }
+    for name in &alter.filled {
+        if let Some(column) = place_of(&left, name).and_then(|at| left.get_mut(at)) {
+            column.filled = true;
         }
     }
     left
@@ -243,6 +262,7 @@ mod tests {
             dropped: one(dropped),
             added: one(added),
             retyped: two(retyped),
+            filled: Vec::new(),
         }
     }
 

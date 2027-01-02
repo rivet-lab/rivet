@@ -1273,12 +1273,14 @@ impl Catalog for MysqlSource {
         table: TableName<'_>,
         added: &[String],
         under_grants: bool,
+        since: crate::source::catalog::Since<'_>,
     ) -> Result<Vec<crate::source::catalog::Filled>> {
         if under_grants {
             return Ok(Vec::new());
         }
         let mut conn = self.conn()?;
-        added_columns::filled_without_a_change(conn.as_mut(), table, added)
+        let told = added_columns::filled_without_a_change(conn.as_mut(), table, added)?;
+        Ok(since.and_logged(told, added))
     }
 
     fn held_by_older_rows(
@@ -1286,7 +1288,12 @@ impl Catalog for MysqlSource {
         table: TableName<'_>,
         added: &[String],
     ) -> Result<Vec<crate::source::catalog::Filled>> {
-        self.filled_without_a_change(table, added, false)
+        self.filled_without_a_change(
+            table,
+            added,
+            false,
+            crate::source::catalog::Since::default(),
+        )
     }
 
     fn column_marks(

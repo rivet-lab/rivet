@@ -36,6 +36,8 @@ pub struct ScriptedCatalog {
     nullable: Scripted<Option<bool>>,
     finer_columns: Vec<String>,
     filled: Vec<Filled>,
+    /// The column a row holds a value in, told only of a table written anew.
+    held: Option<String>,
     captured: Captured,
     /// How many times `filled_without_a_change` was asked.
     pub filled_reads: usize,
@@ -58,6 +60,7 @@ impl Default for ScriptedCatalog {
             nullable: Scripted::default(),
             finer_columns: Vec::new(),
             filled: Vec::new(),
+            held: None,
             captured: Captured::default(),
             filled_reads: 0,
             finer_in_query: Scripted::default(),
@@ -163,6 +166,12 @@ impl ScriptedCatalog {
     /// The columns the catalog declares finer than a microsecond.
     pub fn finer_columns(mut self, columns: &[&str]) -> Self {
         self.finer_columns = columns.iter().map(ToString::to_string).collect();
+        self
+    }
+
+    /// `filled_without_a_change` tells `column` of a table whose rows were written anew.
+    pub fn held(mut self, column: &str) -> Self {
+        self.held = Some(column.to_string());
         self
     }
 
@@ -283,10 +292,21 @@ impl Catalog for ScriptedCatalog {
         _table: TableName<'_>,
         added: &[String],
         _under_grants: bool,
+        since: crate::source::catalog::Since<'_>,
     ) -> Result<Vec<Filled>> {
         self.filled_reads += 1;
         let asked = |f: &&Filled| added.contains(&f.column);
-        Ok(self.filled.iter().filter(asked).cloned().collect())
+        let held = self
+            .held
+            .iter()
+            .filter(|c| since.rewritten && added.contains(c));
+        let held = held.map(|column| Filled {
+            column: column.clone(),
+            value: None,
+        });
+        let told = self.filled.iter().filter(asked).cloned().chain(held);
+        let told = told.collect();
+        Ok(since.and_logged(told, added))
     }
 
     fn held_by_older_rows(
@@ -294,7 +314,12 @@ impl Catalog for ScriptedCatalog {
         table: TableName<'_>,
         added: &[String],
     ) -> Result<Vec<Filled>> {
-        self.filled_without_a_change(table, added, false)
+        self.filled_without_a_change(
+            table,
+            added,
+            false,
+            crate::source::catalog::Since::default(),
+        )
     }
 
     fn column_marks(&mut self, _table: TableName<'_>) -> Result<Vec<ColumnMark>> {

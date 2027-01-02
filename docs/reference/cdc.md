@@ -1401,6 +1401,14 @@ carries it. That is so when:
 - the table was rewritten between the `ALTER` and the run (`VACUUM FULL`, `CLUSTER`, a type change on PostgreSQL;
   `ALTER TABLE ... FORCE`, `OPTIMIZE TABLE` on MySQL): the server then keeps the value in the rows alone. On
   PostgreSQL such a table no longer tells a default set later from one the column was added with, so both stop;
+- the column was added with a value and declared without one before the run (`DROP DEFAULT`, `MODIFY` to a plain
+  nullable column), and the server no longer keeps that value apart from the rows. MySQL and Oracle tell it by the
+  statements in the log. PostgreSQL logs none: when the table was rewritten since the last run, rivet asks the rows
+  whether one holds a value in the new column. Where they all are empty that reads the
+  table once, for all of them together; a run that meets no new column of a rewritten table asks nothing. Where
+  `statement_timeout_s` is set the read ends at that time. A read that does not end in that time, or that the login may not do (no `SELECT`, a row security
+  policy), stops the stream too. A value written to the column since then counts as well, so a healthy stream can
+  stop here once: `state accept` is right;
 - the column was placed among the others (`AFTER`, `FIRST` on MySQL), is retyped by `columns:`, or the MySQL
   table has a name outside ASCII;
 - the export loads into BigQuery or Snowflake, which cannot show a value in rows already loaded;
@@ -1410,9 +1418,11 @@ carries it. That is so when:
 Three ways on:
 
 - Grant what the table above names, when that is what is missing, and run again.
-- [Re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream: every row arrives with its value.
+- Read the table again: every row arrives with its value. An
+  [export of its own](cdc-failure-modes.md#one-table-of-a-stream) reads this table alone; a
+  [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) reads every table of the stream.
 - `rivet state accept -c <config> --export <name>`: the stream goes on, and the rows not changed since the
-  `ALTER` keep NULL in the new column until their next change. Right when the column was added empty and filled
+  `ALTER` keep NULL in the new column until their next change, which brings the value. Right when the column was added empty and filled
   by an `UPDATE`, which is logged, or when the old rows do not matter. It covers the columns there are now; the
   next one stops the stream again.
 
@@ -1447,8 +1457,9 @@ meets new columns, and tells a renamed column from a new one by:
 | MySQL, Oracle: `MODIFY` or `CHANGE` to a type that may not hold every value as it was (fewer fraction digits, `VARCHAR` to `CHAR`, an `ENUM` without a label it had) | Stops under the same condition. A type that only got wider passes, and so do an index, a comment, a default and a table rebuild. |
 
 Each stop is `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` (exit 5), by `run`, `check` and `doctor`, with nothing past the last
-delivered change acknowledged. The way on is to [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the
-stream, or `rivet state accept -c <config> --export <name>` when what the delivered rows hold is right: the stream
+delivered change acknowledged. The way on is to read the table again by an
+[export of its own](cdc-failure-modes.md#one-table-of-a-stream), to
+[re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the whole stream, or `rivet state accept -c <config> --export <name>` when what the delivered rows hold is right: the stream
 goes on, and each row not changed since keeps what it held.
 
 - A reader of the files renames too: every part of the manifests before, and the first `parts_before` parts of this

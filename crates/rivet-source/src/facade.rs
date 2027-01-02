@@ -26,7 +26,7 @@ pub mod source {
     pub mod catalog {
         pub use crate::source::catalog::{
             CapturedFacts, CapturedTable, Catalog, ColumnAlter, ColumnMark, Declared, Filled,
-            HoldsNull, LastDescribed, column_named, declared_nullability, nullability,
+            HoldsNull, LastDescribed, Since, column_named, declared_nullability, nullability,
             primary_key_of, primary_key_or_empty,
         };
         #[cfg(any(test, feature = "testkit"))]
@@ -53,9 +53,9 @@ pub mod source {
         pub use crate::source::cdc::{assert_names_refused_port, assert_setup_hint};
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{
-                ALTER_BACK, CheckpointOwner, IdentityVerdict, RECOVER, canonical_place,
-                checkpoint_invalid, claim_checkpoint, log_gap, lost_file_anchor, owner_of,
-                refuse_a_shared_checkpoint, truncated, undecodable,
+                ALTER_BACK, CheckpointOwner, IdentityVerdict, RECOVER, RECOVER_ONE_TABLE,
+                canonical_place, checkpoint_invalid, claim_checkpoint, log_gap, lost_file_anchor,
+                owner_of, refuse_a_shared_checkpoint, truncated, undecodable,
             };
         }
         pub mod identity {
