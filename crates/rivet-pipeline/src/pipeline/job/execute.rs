@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::pipeline::chunked::run_chunked_parallel_checkpoint;
 use crate::pipeline::dead_parts::{publish_under_lease, settle_run_lease};
-use crate::pipeline::finalize::{finalize_manifest, finalize_run_report};
+use crate::pipeline::finalize::{finalize_export, finalize_manifest, finalize_run_report};
 use crate::pipeline::job::gates::{
     grade_restored, judge_reconcile, reconcile_counts, resolve_final_result, should_reconcile,
     validate_then_publish_marker, validation_gate,
@@ -260,6 +260,18 @@ fn run_batch_runner(
     }
 }
 
+/// A failed read: its records are finalized and its error keeps its own code.
+fn failed_read(
+    e: anyhow::Error,
+    plan: &ResolvedRunPlan,
+    cdc_leg: bool,
+    meta: &MetaConn<'_>,
+    summary: &mut RunSummary,
+) -> anyhow::Error {
+    finalize::finalize_export_records(summary);
+    coded_read_failure(e, plan, cdc_leg, meta)
+}
+
 /// `e` with the code of a revoked column or a missing relation where the read failed for one.
 fn coded_read_failure(
     e: anyhow::Error,
@@ -286,15 +298,15 @@ fn refused_before_reading<'a>(
     plan: &ResolvedRunPlan,
     state: &'a StateStore,
     summary: &mut RunSummary,
-    strict: bool,
+    (strict, engines): (bool, crate::source::engine_interface::Engines),
     unresolved: Option<anyhow::Error>,
     asked: incarnation::Asked,
 ) -> Result<TypesFrom<'a>> {
     let answered = asked.told_to(summary);
     let types = if read_tells_types(plan) {
-        TypesFrom::the_read(state, strict)
+        TypesFrom::the_read(state, strict, engines)
     } else {
-        judge_open_columns(plan, state, summary, strict, unresolved)?;
+        judge_open_columns(plan, state, summary, (strict, engines), unresolved)?;
         TypesFrom::Question
     };
     frame::RunnerFrame::refuse_cross_shape_prefix(plan)?;
@@ -468,22 +480,18 @@ pub(super) fn execute_resolved_plan(
     let run = &tail.run;
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
-    let gate = refused_before_reading(plan, state, &mut summary, run.strict, cause, bound.asked);
+    let judging = (run.strict, meta.engines());
+    let gate = refused_before_reading(plan, state, &mut summary, judging, cause, bound.asked);
     let source = run.source_of(tail.runner_config_path, tail.chunk_source, plan);
     let claimed = (&progress, &run_lease);
     let (result, lease_lost) =
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
     let data_complete = result.is_ok();
-    let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary),
-        Err(e) => {
-            finalize::finalize_export_records(&mut summary);
-            Err(coded_read_failure(e, plan, run.cdc_leg, &meta))
-        }
-    };
+    let result = result
+        .map_err(|e| failed_read(e, plan, run.cdc_leg, &meta, &mut summary))
+        .and_then(|()| finalize_export(plan, Some(state), run.split_quality, &mut summary));
 
     meter.record_on(plan, &mut summary);
-
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
     let failed = result.is_err();
     settle_summary_status(plan, &mut summary, tail.kind, &result);
@@ -742,7 +750,14 @@ mod tests {
         let mut plan = crate::plan::test_support::test_plan();
         let state = StateStore::open_in_memory().unwrap();
         let refused = |plan: &ResolvedRunPlan, asked| {
-            refused_before_reading(plan, &state, &mut RunSummary::new(plan), false, None, asked)
+            refused_before_reading(
+                plan,
+                &state,
+                &mut RunSummary::new(plan),
+                (false, crate::pipeline::TEST_ENGINES),
+                None,
+                asked,
+            )
         };
         assert!(refused(&plan, Default::default()).is_ok());
         plan.source.source_type = crate::config::SourceType::Postgres;

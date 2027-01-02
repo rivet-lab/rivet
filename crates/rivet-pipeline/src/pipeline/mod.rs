@@ -12,6 +12,7 @@ mod cdc_tables;
 pub(crate) mod chunked;
 #[doc(hidden)]
 pub use chunked::run_lease_key;
+mod changed_columns;
 mod cli;
 mod column_moves;
 mod column_replay;

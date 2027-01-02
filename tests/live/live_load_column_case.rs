@@ -146,6 +146,57 @@ fn a_column_renamed_in_the_table_keeps_its_values(kind: SourceType, into: Export
     }
 }
 
+/// The source gives a column a new name after a load: where its server numbers columns, two loads are refused and write nothing; the whole table delivered again after `rivet state reset` has every value under the new name.
+fn a_column_renamed_in_the_source_is_delivered_again(kind: SourceType, into: ExportTarget) {
+    let into = WarehouseKind::from(into);
+    into.needs_source::<()>(kind);
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        panic!("{kind:?} has no column to rename");
+    };
+    let (key, old, new) = match e.folds_upper() {
+        true => ("ID", "T0", "NOTE"),
+        false => ("id", "t0", "note"),
+    };
+    let Some(mut w) = Warehouse::of(into, "sourcerename") else {
+        return;
+    };
+    let (table, _guard) = e.table("sourcerename");
+    w.adopt(&table);
+    e.exec(&format!("ALTER TABLE {table} ADD t0 VARCHAR(40)"));
+    let mut rig = w.shape(
+        e.staged(e.rig(&table), "incremental", &["cursor_column: id"]),
+        key,
+    );
+    let add = |id: i64, column: &str| {
+        e.insert(&table, id..=id, 10, Some(1));
+        let column = e.quoted(column);
+        e.exec(&format!(
+            "UPDATE {table} SET {column} = 'v{id}' WHERE id = {id}"
+        ));
+    };
+    (1..=3).for_each(|id| add(id, old));
+    rig.run_ok();
+    w.load(&rig);
+    e.rename_column(&table, old, new);
+    add(4, new);
+    let proven = e.numbers_columns();
+    let told: &[&str] = if proven { &[] } else { &[new] };
+    rig.rebuilt(|r| r.retyped(told));
+    rig.run_ok();
+    rig.rebuilt(|r| r.retyped(&[]));
+    if proven {
+        let held = w.fingerprint(&rig, &table);
+        let renamed = Refused::by_code("RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
+        rig.refuses_twice_then(&["load"], &w.load_envs(), renamed, vec![]);
+        assert_eq!(w.fingerprint(&rig, &table), held, "no refused load writes");
+    }
+    cli_ok(&rig, &["state", "reset", "--export", rig.export_name()]);
+    rig.run_ok();
+    w.load(&rig);
+    let want: Vec<_> = (1..=4).map(|id| (id, Some(format!("v{id}")))).collect();
+    assert_eq!(w.landed_texts(&rig, &table, key, new), want);
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
@@ -204,6 +255,35 @@ fn a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql() {
 fn a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_column_renamed_in_the_table_keeps_its_values(SourceType::Oracle, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_renamed_in_the_source_is_delivered_again_in_iceberg_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_column_renamed_in_the_source_is_delivered_again(SourceType::Postgres, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_renamed_in_the_source_is_delivered_again_in_iceberg_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_column_renamed_in_the_source_is_delivered_again(SourceType::Mysql, ExportTarget::Iceberg)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_renamed_in_the_source_is_delivered_again_in_iceberg_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_column_renamed_in_the_source_is_delivered_again(SourceType::Mssql, ExportTarget::Iceberg)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_column_renamed_in_the_source_is_delivered_again_in_iceberg_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_column_renamed_in_the_source_is_delivered_again(SourceType::Oracle, ExportTarget::Iceberg)
 }
 
 // @generated end

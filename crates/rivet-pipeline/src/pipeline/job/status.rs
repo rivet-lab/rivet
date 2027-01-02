@@ -19,6 +19,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         cursor_high: None,
         from_first_key: None,
         open_mappings: None,
+        earlier_rows: Default::default(),
         pending_baselines: Default::default(),
         open_primary_key: None,
         open_finer_than_microsecond: Vec::new(),

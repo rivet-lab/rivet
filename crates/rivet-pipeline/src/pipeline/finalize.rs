@@ -6,8 +6,8 @@ use crate::error::codes;
 use crate::pipeline::commit;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::prefix_gate;
-use crate::pipeline::schema_drift;
 use crate::pipeline::validate_manifest;
+use crate::pipeline::{changed_columns, schema_drift};
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 use anyhow::OrCode as _;
@@ -43,6 +43,10 @@ pub(super) fn finalize_export(
             plan.schema_drift_policy,
             summary,
         )?;
+    }
+
+    if let Some(st) = state {
+        changed_columns::hold_for_the_next(plan, st, summary);
     }
 
     if plan.shape_drift_warn_factor > 0.0
@@ -392,7 +396,12 @@ fn run_manifest(
     }
     builder.set_source_row_count(summary.source_count);
     builder.set_from_first_key(summary.from_first_key);
-    builder.finalize(status)
+    let earlier = &summary.earlier_rows;
+    crate::manifest::RunManifest {
+        filled_columns: (!earlier.filled.is_empty()).then(|| earlier.filled.clone()),
+        renamed_columns: (!earlier.renamed.is_empty()).then(|| earlier.renamed.clone()),
+        ..builder.finalize(status)
+    }
 }
 
 /// The success manifest of `run` from what the state recorded of it, for a delivery no manifest at the prefix names.
@@ -2016,6 +2025,35 @@ pub(crate) mod tests {
             }),
             "export 'orders': manifest skipped (streaming destination)"
         );
+    }
+
+    /// What the older rows hold is in the manifest of the run that found it, and no key of it in any other.
+    #[test]
+    fn the_manifest_states_what_the_older_rows_hold() {
+        let written = |earlier| {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = fin_plan(dir.path());
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            let mut summary = fin_summary(&plan, "success");
+            summary.earlier_rows = earlier;
+            finalize_manifest(&plan, "e", &state, &summary, "export");
+            let manifest = read_manifest(dir.path());
+            (manifest.filled_columns, manifest.renamed_columns)
+        };
+        let filled = vec![crate::manifest::ColumnFill {
+            column: "d".into(),
+            value: crate::types::FillValue::Text("7".into()),
+        }];
+        let renamed = vec![crate::manifest::ColumnRename {
+            from: "a".into(),
+            to: "c".into(),
+            parts_before: None,
+        }];
+        let mut earlier = crate::pipeline::changed_columns::EarlierRows::default();
+        assert_eq!(written(earlier.clone()), (None, None));
+        earlier.filled = filled.clone();
+        earlier.renamed = renamed.clone();
+        assert_eq!(written(earlier), (Some(filled), Some(renamed)));
     }
 
     /// A manifest that cannot be written reaches the stop with the text that names the parts it leaves unnamed.

@@ -205,6 +205,57 @@ seeds:
       mongo:
         na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
 
+  - name: batch-columns-known-by-name-alone
+    class: "an export that reads on from a cursor knows its columns by name alone: after two exchange their names, one is dropped and added again, or one is renamed, the rows delivered before keep the values of another column or hold NULL, exit 0"
+    history: "found 2027-01-01 in the walk of changes between two commands"
+    scope: source
+    switch: batch-columns-known-by-name-alone
+    engines:
+      postgres:
+        cells: [a_replaced_column_stops_an_incremental_export_postgres, a_replaced_column_stops_a_keyset_export_postgres]
+      mysql:
+        cells: [a_replaced_column_stops_an_incremental_export_mysql, a_replaced_column_stops_a_keyset_export_mysql]
+      oracle:
+        cells: [a_replaced_column_stops_an_incremental_export_oracle, a_replaced_column_stops_a_keyset_export_oracle]
+      mssql:
+        cells: [a_replaced_column_stops_an_incremental_export_mssql, a_replaced_column_stops_a_keyset_export_mssql]
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
+  - name: batch-added-column-left-null
+    class: "a column added with a default between two runs of an export that reads on from a cursor is NULL in every row delivered before, exit 0"
+    history: "found 2027-01-01 in the walk of changes between two commands"
+    scope: source
+    switch: batch-added-column-left-null
+    engines:
+      postgres:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_postgres, a_changed_column_keeps_the_rows_of_a_keyset_export_postgres]
+      mysql:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_mysql, a_changed_column_keeps_the_rows_of_a_keyset_export_mysql]
+      oracle:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_oracle, a_changed_column_keeps_the_rows_of_a_keyset_export_oracle]
+      mssql:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_mssql, a_changed_column_keeps_the_rows_of_a_keyset_export_mssql]
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
+  - name: adoption-refuses-a-filled-column
+    class: "the first append after a whole-table load refuses a column the source added with a default, though the run tells what the older rows hold in it"
+    history: "found 2027-01-01 in the walk of changes between two commands"
+    scope: source
+    switch: adoption-refuses-a-filled-column
+    engines:
+      postgres:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_postgres]
+      mysql:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_mysql]
+      oracle:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_oracle]
+      mssql:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_mssql]
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
   - name: clickhouse-part-without-a-filled-column-left-null
     class: "a part written before a column was added with a default lands in a ClickHouse table that has the column with NULL there instead of the default"
     history: "found 2026-12-25 on the stand while the value of an added default was brought to the earlier rows"
@@ -8226,6 +8277,25 @@ seeds:
           - "lib:a_retry_after_a_failed_first_load_refuses_a_table_that_appeared_since"
           - "lib:a_table_is_rivets_own_only_after_its_first_successful_load"
 
+  - name: ledger-row-lost-with-its-session
+    class: "the connection to a PostgreSQL state drops for a moment under the ledger row that closes a load, the row is not written again, and the table of a first load is refused RIVET_LOAD_TARGET_NOT_RIVETS from then on"
+    history: "found 2027-01-01 by the review of PR 2220, PostgreSQL state, ClickHouse; RED on 0.35.0"
+    scope: source
+    switch: ledger-row-lost-with-its-session
+    engines:
+      postgres:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_postgres]
+      mysql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mysql]
+      mssql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mssql]
+      mongo:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mongo]
+      oracle:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_oracle]
+      lib:
+        cells: ["lib:a_repeatable_unit_of_work_outlives_one_lost_session"]
+
   - name: load-of-a-writing-run-owns-nothing
     class: "the first load of a table reads only a run that has not ended, and its ledger row names no run: the table it made reads as someone else's, and every later load is refused RIVET_LOAD_TARGET_NOT_RIVETS"
     history: "found 2027-01-01 by the bug hunt for 0.36 (finding D), ClickHouse, five engines; RED on 0.35.0"
@@ -15421,6 +15491,23 @@ seeds:
         cells: [mongo_cdc_refuses_a_configured_collection_that_does_not_exist]
       oracle:
         cells: [oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack]
+
+  - name: cdc-object-logged-elsewhere-passes
+    class: "a change stream opens over an object whose changes the log names otherwise or not at all (an Oracle view, external or temporary table; a MySQL MERGE, FEDERATED, performance_schema or server log table, an information_schema view) and every run succeeds without them"
+    history: "MEASURED 2027-01-01 on 0.35.0: check, doctor, run and validate exit 0 over an Oracle view under database-wide ALL COLUMNS logging and over a MySQL MERGE table, and no later change is delivered"
+    scope: source
+    switch: cdc-object-logged-elsewhere-passes
+    engines:
+      postgres:
+        na: "PostgreSQL judges every kind of relation in one place, which the seed cdc-table-not-checked-at-open turns off"
+      mysql:
+        cells: [roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table]
+      mssql:
+        na: "the server enables capture on a table only: sp_cdc_enable_table refuses a view, a synonym and a temporal history table (measured 2027-01-01)"
+      mongo:
+        na: "a view and a time-series collection are judged by the listing of collections, a seed of its own"
+      oracle:
+        cells: [oracle_cdc_refuses_a_view_before_the_first_ack]
 
   - name: cdc-table-name-read-as-written
     class: "one reading of a change stream's `table:` takes the configured text instead of the relation the other readings resolved: another table's columns, baseline or changes reach the export"

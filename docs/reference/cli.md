@@ -866,6 +866,8 @@ A run refuses stored progress that was written reading another table, another sc
 
 `state accept` also answers a source table that was dropped and created again (`RIVET_STATE_CURSOR_STREAM_MISMATCH` naming the table and its two numbers in the source's catalog): it records the new table as the export's, and the next run continues from the cursor. Rows of the new table below the cursor are not delivered; when no row of it reaches the cursor, the same command moves the cursor back to its newest row. The next `DROP` and `CREATE` is refused again. See [a source table that is rebuilt](../modes/incremental.md#a-source-table-that-is-rebuilt).
 
+`state accept` also answers `RIVET_RUN_COLUMN_REPLACED`: it records the columns the table has now as the export's, and the next run continues from the cursor. The rows delivered before keep what they hold, so use it when that is right; `state reset` reads the whole table again. See [columns that change between two runs](../modes/incremental.md#columns-that-change-between-two-runs).
+
 - It acts on the one export named, on the source this config names, once. A later edit is refused again until it is accepted too; there is no setting that accepts edits in advance.
 - It reads the config as `rivet run` does, so pass the same `--param` values.
 - A cursor written for another `cursor_column` or keyset key is not accepted: the command stops with `RIVET_STATE_CURSOR_OWNER_MISMATCH` (exit 5) and changes nothing.

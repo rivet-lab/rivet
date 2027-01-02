@@ -1632,8 +1632,8 @@ def renames_since(root: str, graded: list[str], snapshots: list[str]) -> dict[st
     return now
 
 
-def older_legs(ora, files: list[str], fills: dict, renamed: dict, types: dict, engine: str, snapshot: bool) -> list[str]:
-    """[`_meta_leg`] over parquet `files`, each column under the name `renamed` says it has now, a part without a column of `fills` given the value its manifest states for the rows older than that column, as its type in `types`."""
+def older_legs(files: list[str], fills: dict, renamed: dict, types: dict, read) -> list[str]:
+    """`read` over parquet `files`, each column under the name `renamed` says it has now, a part without a column of `fills` given the value its manifest states for the rows older than that column, as its type in `types`."""
     import pyarrow.parquet as pq
 
     alike: dict = {}
@@ -1646,9 +1646,23 @@ def older_legs(ora, files: list[str], fills: dict, renamed: dict, types: dict, e
     for (names, lacking), group in alike.items():
         given = "".join(f", CAST({fill_text(fills[c])} AS {types[c]}) AS {_qi(c)}" for c in lacking)
         spelled = f" RENAME ({', '.join(f'{_qi(o)} AS {_qi(n)}' for o, n in names)})" if names else ""
-        leg = _meta_leg(ora, group, engine, snapshot)
+        leg = read(group)
         legs.append(f"SELECT *{spelled}{given} FROM ({leg})" if names or lacking else leg)
     return legs
+
+
+def told_changes(ora, root: str, graded: list[str], parts: list[str], snaps: list[str]) -> tuple[dict, dict, dict] | None:
+    """`(fills, renamed, types)` for [`older_legs`] as the manifests of `graded` state them, or None where they state no fill and no rename."""
+    fills = {c["column"]: c["value"] for m in graded for c in _load(root, m).get("filled_columns") or []}
+    renamed = renames_since(root, graded, snaps)
+    if not fills and not any(renamed.values()):
+        return None
+    latest = [p for p in parts + snaps if not renamed[p]]
+    types = dict(_columns(ora, "source_rows"))
+    for older in (p for p in snaps + parts if renamed[p]):
+        types |= {renamed[older].get(c, c): t for c, t in _columns(ora, _parts(ora, [older]))}
+    types |= dict(_columns(ora, _parts(ora, latest))) if latest else {}
+    return {c: v for c, v in fills.items() if c in types}, renamed, types
 
 
 def _image(rel: str) -> str:
@@ -2002,21 +2016,14 @@ def grade(spec: dict) -> dict:
         if spec.get("retyped"):
             extra += one_typed(spec["retyped"], declared_parts(out_dir, graded) + snaps + [
                 p for d in others for p in declared_parts(d["dir"], d["manifests"])])
-            partial.append(f"column(s) {spec['retyped']} changed type between runs of this export: every other column is graded")
+            partial.append(f"column(s) {spec['retyped']} changed between runs of this export: every other column is graded")
         dst: str | None = None
         if cdc:
             if not key:
                 raise Unreachable("CDC on a relation with no primary key (and no census key): its values cannot be folded per row")
-            fills = {c["column"]: c["value"] for m in graded for c in _load(out_dir, m).get("filled_columns") or []}
-            renamed = renames_since(out_dir, graded, snaps)
-            if fmt == "parquet" and (fills or any(renamed.values())):
-                latest = [p for p in changes + snaps if not renamed[p]]
-                types = dict(_columns(ora, "source_rows"))
-                for older in (p for p in snaps + changes if renamed[p]):
-                    types |= {renamed[older].get(c, c): t for c, t in _columns(ora, _parts(ora, [older]))}
-                types |= dict(_columns(ora, _parts(ora, latest))) if latest else {}
-                fills = {c: v for c, v in fills.items() if c in types}
-                legs = older_legs(ora, changes, fills, renamed, types, engine, False) + older_legs(ora, snaps, fills, renamed, types, engine, True)
+            if fmt == "parquet" and (told := told_changes(ora, out_dir, graded, changes, snaps)):
+                legs = older_legs(changes, *told, lambda ps: _meta_leg(ora, ps, engine, False))
+                legs += older_legs(snaps, *told, lambda ps: _meta_leg(ora, ps, engine, True))
             else:
                 legs = [_meta_leg(ora, changes, engine, False, fmt)] if changes else []
                 legs += [_meta_leg(ora, snaps, engine, True, fmt)] if snaps else []
@@ -2076,10 +2083,12 @@ def grade(spec: dict) -> dict:
                     this_run = f"{delivered} AND {low_edge}" if spec["new_manifests"] else "FALSE"
                     extra += settle_findings(ora, src, c, _qi(spec["settle"]["column"]) if spec["settle"].get("column") else c, delivered, this_run, spec)
                     src = f"(SELECT * FROM {src} WHERE {delivered})"
-            legs = [
-                f"SELECT *, {i} AS __mseq FROM {_parts(ora, ps, fmt)}"
-                for i, ps in enumerate(declared_parts(out_dir, [m]) for m in graded) if ps
-            ]
+            told = told_changes(ora, out_dir, graded, declared_parts(out_dir, graded), []) if fmt == "parquet" and cumulative else None
+            legs = []
+            for i, ps in enumerate(declared_parts(out_dir, [m]) for m in graded):
+                def read(files: list[str], run: int = i) -> str:
+                    return f"SELECT *, {run} AS __mseq FROM {_parts(ora, files, fmt)}"
+                legs += older_legs(ps, *told, read) if told else [read(ps)] if ps else []
             if legs:
                 ora.db.sql("CREATE OR REPLACE TEMP TABLE got AS " + " UNION ALL BY NAME ".join(f"({x})" for x in legs))
                 if key and (cumulative or spec.get("replay")):
@@ -2145,14 +2154,16 @@ def without(ora, rel: str, columns: list[str]) -> str:
 
 
 def one_typed(columns: list[str], parts: list[str]) -> list[str]:
-    """A finding per column of `columns` that `parts` all hold under one type of file and source: a column declared retyped that never changed."""
+    """A finding per column of `columns` that `parts` all hold under one type of file and source, or none holds: a column declared retyped that never changed."""
     import pyarrow.parquet as pq
 
     held = {c.lower(): set() for c in columns}
     for part in parts:
-        for field in pq.read_schema(part):
-            native = (field.metadata or {}).get(b"rivet.native_type", b"").decode()
-            held.get(field.name.lower(), set()).add(f"{field.type} {native}".strip())
+        fields = {f.name.lower(): f for f in pq.read_schema(part)}
+        for name, types in held.items():
+            field = fields.get(name)
+            native = ((field.metadata if field else None) or {}).get(b"rivet.native_type", b"").decode()
+            types.add(f"{field.type} {native}".strip() if field else "no such column")
     return [f"RETYPED: `{c}` is declared retyped, the parts hold {sorted(types) or 'no such column'}" for c, types in held.items() if len(types) < 2]
 
 
@@ -2179,6 +2190,9 @@ def _retyped_self_test() -> None:
         assert [f.split(",")[0] for f in one_typed(["w", "id", "gone"], parts)] == [
             "RETYPED: `id` is declared retyped", "RETYPED: `gone` is declared retyped"]
         assert len(one_typed(["w"], parts[:1])) == 1
+        later = os.path.join(d, "later.parquet")
+        pq.write_table(pa.table({"new": [1]}), later)
+        assert one_typed(["new"], [parts[0], later]) == [] and len(one_typed(["new"], [later])) == 1
 
 
 def _superseded_self_test() -> None:
