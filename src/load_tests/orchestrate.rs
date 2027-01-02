@@ -1883,6 +1883,58 @@ mod load_ledger_tests {
         }
     }
 
+    /// A dropped view is not made again by a `load.pk` that leaves out a column of the source key, or that a stream was not read by; the load stops before a write and names the key to put back, and a wider key of a batch export is taken.
+    #[test]
+    fn a_dropped_view_is_not_made_by_a_key_its_rows_are_not_told_apart_by() {
+        use load::ObjectKind::{Absent, Table};
+        use load::cdc::{CompactOrder, CursorKey};
+        use load::plan::{CdcLayout, LoadMode};
+        for (mode, pk, made) in [
+            (LoadMode::Incremental, vec!["tag"], false),
+            (LoadMode::Incremental, vec!["code", "ID"], true),
+            (LoadMode::Cdc, vec!["id", "tag"], false),
+            (LoadMode::Cdc, vec!["id"], true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut plan = plan_of(&dir, "unviewed", mode, CdcLayout::LogAndView);
+            plan.pk = pk.iter().map(ToString::to_string).collect();
+            delivered_before(&state, &plan, "db.unviewed", "r-0", "cdc", 6);
+            match mode {
+                LoadMode::Cdc => read_by(&state, &plan, "r-0", &["id"]),
+                LoadMode::Incremental | LoadMode::Full => {
+                    keyed(&state, &plan, "r-0", Some(&["id"]));
+                }
+            }
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("unviewed", Absent)
+                .with_kind("unviewed__changes", Table)
+                .holding("unviewed__changes", 6);
+            let writes = fake.writes();
+            let mut job = cdc_job(&dir, &state, &plan);
+            job.mode = mode;
+            job.loader = Box::new(fake);
+            job.view_order = Some(CompactOrder::Cursor(CursorKey::of("id", &plan.specs)));
+            let out = execute_load(
+                job,
+                |_| {},
+                |_, _, _, _: &mut LegLedger<'_>| -> Result<(u64, ())> { panic!("no run waits") },
+                |_, (), _| {},
+            );
+            assert_eq!(writes.borrow().len(), usize::from(made), "{mode:?} {pk:?}");
+            let stop = out.err().map(|e| {
+                let code = crate::error::error_code(&e);
+                assert_eq!(code, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT"), "{e:#}");
+                format!("{e:#}")
+            });
+            assert_eq!(stop.is_none(), made, "{mode:?} {pk:?}: {stop:?}");
+            assert!(stop.is_none_or(|said| said.contains("set `pk: [id]`")));
+            let last = &state.loads().recent_loads(Some("db.unviewed"), 10).unwrap();
+            let refused = last.iter().filter(|l| l.status == "refused").count();
+            assert_eq!(refused, usize::from(!made), "{mode:?} {pk:?}");
+        }
+    }
+
     /// Record `key` as the source key run `run` of `plan` read under.
     fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
         let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());

@@ -199,6 +199,40 @@ pub(crate) fn refuse_wider_key(
     }
 }
 
+/// Refuse to make the view of `plan` again by a key its loaded rows are not told apart by: a column a stream was not read by, or a key that leaves out a column of the source key of any other export.
+pub(crate) fn refuse_view_by_another_key(
+    plan: &LoadPlan,
+    state: &StateStore,
+    (loader, target): (&dyn TargetLoader, &TargetTable),
+    renames: &Renames,
+) -> Result<()> {
+    if plan.mode == LoadMode::Cdc {
+        return refuse_wider_key(plan, state, (loader, target), (&[], renames));
+    }
+    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
+    let source: Option<Vec<String>> =
+        before_write(specs.last_loaded_key(&plan.export_name, unit, target))?
+            .map(|key| key.iter().map(|c| renames.name_of_loaded(c)).collect());
+    match source.filter(|key| !covers(&plan.pk, key)) {
+        None => Ok(()),
+        Some(key) => Err(refused(
+            crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+            format!(
+                "the view `{fqtn}` does not exist in the warehouse, and it is not made again over \
+                 `{fqtn}__changes`: `pk: [{pk}]` in the export's `load:` block leaves out a column \
+                 of the source key ({key}), so rows that share ({pk}) would be served as one. \
+                 Nothing was written. To keep the table, set `pk: [{key}]` in the \
+                 export's `load:` block and load again. To load by the key it has now, drop `{fqtn}__changes` and deliver the whole table again: \
+                 {again}",
+                fqtn = loader.fqtn(&plan.table),
+                pk = plan.pk.join(", "),
+                key = key.join(", "),
+                again = remedy(plan.mode, &plan.export_name),
+            ),
+        )),
+    }
+}
+
 /// Refuse to merge a buffer by the key of a run whose load is still owed, when the loaded runs recorded another.
 pub fn refuse_merge_by_another_key(
     plan: &LoadPlan,

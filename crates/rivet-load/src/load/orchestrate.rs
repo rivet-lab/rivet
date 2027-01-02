@@ -4,10 +4,10 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
-use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
+use crate::load::key_change::{refuse_changed_key, refuse_view_by_another_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::missing_tables::{
-    is_whole_pass, make_dropped_view_again, refuse_changes_without_a_base, refuse_missing_table,
+    is_whole_pass, only_the_view_is_gone, refuse_changes_without_a_base, refuse_missing_table,
 };
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
@@ -1470,6 +1470,30 @@ pub fn execute_load<R>(
     Ok(Some(report))
 }
 
+/// Make the current-state view again over its change log, where the view alone is gone and the key still fits the rows.
+fn make_dropped_view_again(
+    job: &LoadJob<'_>,
+    target: &TargetTable,
+    renames: &Renames,
+) -> Result<()> {
+    let (plan, loader) = (job.plan, &*job.loader);
+    let Some(order) = job.view_order.as_ref() else {
+        return Ok(());
+    };
+    if !only_the_view_is_gone(plan, &ownership_of(job.state, target, "load"), loader)? {
+        return Ok(());
+    }
+    refuse_view_by_another_key(plan, job.state, (loader, target), renames)?;
+    let pk: Vec<&str> = plan.pk.iter().map(String::as_str).collect();
+    loader.create_current_view(&plan.table, &pk, order)?;
+    eprintln!(
+        "  note: the view `{fqtn}` did not exist in the warehouse — it is made again over \
+         `{fqtn}__changes`",
+        fqtn = loader.fqtn(&plan.table)
+    );
+    Ok(())
+}
+
 /// End a load that has no row to write: the names `empty` runs changed are carried, a dropped view is made again, and the runs are recorded as read.
 fn end_without_a_write(
     job: &LoadJob<'_>,
@@ -1477,10 +1501,9 @@ fn end_without_a_write(
     empty: Option<&LoadInputs>,
 ) -> Result<()> {
     let carried = empty.map_or(Ok(()), |i| carry_renames(job, ctx, i));
-    let served = carried.and_then(|()| {
-        let ownership = ownership_of(job.state, &ctx.target, "load");
-        make_dropped_view_again(job.plan, &ownership, &*job.loader, job.view_order.as_ref())
-    });
+    let unchanged = Renames::default();
+    let renames = empty.map_or(&unchanged, |i| &i.renames);
+    let served = carried.and_then(|()| make_dropped_view_again(job, &ctx.target, renames));
     if let Err(e) = served {
         ctx.record(&[], 0, closing_status(&e, &[]));
         return Err(e);

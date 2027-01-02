@@ -9087,8 +9087,8 @@ define_scenarios! {
     SabotageWarehouseViewDroppedIncremental => {
         matrix: Sabotage,
         id: "warehouse_view_dropped__incremental",
-        what: "an incremental export whose ClickHouse view was dropped while its change log was not: a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too",
-        codes: &[],
+        what: "an incremental export whose ClickHouse view was dropped while its change log was not: a load under another `load.pk` is refused (RIVET_LOAD_TARGET_OBJECT_CONFLICT) and makes no view, and with the key put back a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "an_incremental_load_over_a_dropped_view", stem: "an_incremental_load_over_a_dropped_view" }),
     };
@@ -9102,8 +9102,8 @@ define_scenarios! {
     SabotageWarehouseViewDroppedCdc => {
         matrix: Sabotage,
         id: "warehouse_view_dropped__cdc",
-        what: "a change stream whose ClickHouse view was dropped while its change log was not: a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too",
-        codes: &[],
+        what: "a change stream whose ClickHouse view was dropped while its change log was not: a load under another `load.pk` is refused (RIVET_LOAD_TARGET_OBJECT_CONFLICT) and makes no view, and with the key put back a load with no run waiting and the load of a run that found nothing new each make the view again, which serves the source, and the next round is served too",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_stream_load_over_a_dropped_view", stem: "a_stream_load_over_a_dropped_view" }),
     };
