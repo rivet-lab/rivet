@@ -193,7 +193,7 @@ fn described_statement(plan: &ResolvedRunPlan) -> Result<Option<crate::sql::Stat
     if let crate::plan::ExtractionStrategy::TimeWindow { .. } = plan.strategy {
         return Ok(plan
             .strategy
-            .resolve_query(&plan.base_query, source)
+            .resolve_query(&plan.base_query, source, plan.window_day.get())
             .filter(|_| seeded!("check-skips-the-time-window", false, true)));
     }
     let cursor = plan

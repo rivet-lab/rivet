@@ -33,13 +33,13 @@ pub mod engine {
 pub mod error {
     pub use crate::error::{
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
-        Driver, ErrorKind, ExitClass, Finding, JobLeft, JobWaitTimeout, ManifestInconsistency,
-        NO_DRIVER, PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout,
-        Surface, absent_object, best_effort, classify_exit, code_of, coded, coded_driver,
-        coded_flat, coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code,
-        failed_connect_of, findings, is_config_fault, named_code, recoded, registered_code,
-        representative_failure_idx, rule_of, states_code, store_connect_failure,
-        values_unread_note, worst_typed_failure_idx,
+        Driver, ErrorKind, ExitClass, FailureGroup, Finding, JobLeft, JobWaitTimeout,
+        ManifestInconsistency, NO_DRIVER, PreclassifiedExit, Refused, Result, Retry, Said,
+        StatementDurationTimeout, Surface, absent_object, best_effort, classify_exit, code_of,
+        coded, coded_driver, coded_flat, coded_from, coded_io, coded_over, codes_markdown,
+        connect_failure, error_code, failed_connect_of, failure_group, findings, is_config_fault,
+        named_code, recoded, registered_code, representative_failure_idx, rule_of, states_code,
+        store_connect_failure, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, server_said, test_error};
@@ -253,7 +253,7 @@ pub mod test_stub {
     pub use crate::test_stub::{CLOSED_PORT, Listener, bind, socket_failed, stderr_of};
     pub mod http {
         pub use crate::test_stub::http::{
-            SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+            SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, Unfinished, json, url_of, within,
         };
     }
     pub mod pg_wire {
