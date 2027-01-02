@@ -308,7 +308,7 @@ Four processes of a run have no owner either, found by going through the process
 |---|---|---|---|---|---|
 | 9 | nobody counts the connections and the memory of all exports together | the run owner | `rivet-access` | compiler: a connection is handed out with a permit; the counts | 7, step 2a |
 | 10 | the cost of a run grows with the history of the state | `CommandState` | `rivet-state` | the state counts, taken at two lengths of history | 10, step 3a |
-| 11 | retry, exit code and notification are decided per command | `CommandEnd` | `rivet-core`; sent by `rivet-cli` | compiler: a command returns nothing else | 8, step 8 |
+| 11 | retry, exit code and notification are decided per command | `CommandEnd` | `rivet-core`; sent by `rivet-cli` | compiler: a command returns nothing else; the crate graph | 8, step 8 |
 | 12 | a batch export and a stream convert one value by two paths | the converter `source::declared`; the decoders of an engine | `rivet-source`; `rivet-source-*` | compiler for declared columns; a generated matrix for the rest | 9, step 9 |
 
 Two patterns behind the fixes are not in the tables. Which column is which between two runs is part 3. The order a server sorts a key type in is an `Answer` of the engine (PR 2277).
@@ -570,35 +570,38 @@ Not needed by, and not replaced by, this part: 2259, 2269, 2272 (which table and
 **Decision.** The run owner (part 1) holds one limit for all exports of a command.
 
 1. **A connection comes with a permit.** The owner hands out a connection for a purpose and counts it until it is closed. The purposes of part 1 stay the only reasons for one.
-2. **The limit takes workers away, never an export.** The first connection of an export waits for its turn. A parallel worker is asked for, and may be refused: the export then reads with the workers it has. Nobody waits for a permit while holding one, so two exports cannot block each other.
-3. **Memory is the second limit of the same permit.** A new worker starts only while the memory of the process is below the limit. A worker that runs is not stopped.
-4. **Child processes share the limit.** With `--parallel-export-processes` the parent gives each child its part of it.
-5. **`check` and `plan` tell the sum.** They ask the same function what the command would open, and name the exports that would get fewer workers.
+2. **An export takes what it cannot do without in one step**: one permit for a batch export, one or two for a stream, by engine (its log and its questions). It waits for all of them and holds none while it waits, so two exports cannot block each other. A stream lends its permit to its baselines before they start, as `lend_to_baselines` does today.
+3. **The limit takes workers away, never an export.** A parallel worker is asked for and may be refused: the export reads with the workers it has, and with none it reads over the connection it holds. The range and key runners cannot do the last yet.
+4. **A lost connection keeps its permit**, so a retry does not wait for one.
+5. **A stream without an end** (`until_current: false`) never gives its permits back. Its permits are taken off the limit at the start, and where such streams alone reach the limit, the command refuses at the start, and `check` says it.
+6. **Memory is the second limit of the same permit.** A new worker starts only while the memory that the running workers hold is below the limit. It is not the memory of the process, which does not go down after a large export. A worker that runs is not stopped.
+7. **Child processes share the limit.** With `--parallel-export-processes` the parent keeps the permits, gives a child its part when it starts, and hands the part on when it ends. It starts no child without one.
+8. **`check` and `plan` tell the sum.** They ask the same function what the command would open, and name the exports that would get fewer workers.
 
 The limit comes from what the run knows without a new request. Its default, and what happens on a server whose limit a run does not learn, are measured on five engines and put to the owner with the step. So is a setting for it: no flag and no key is added without his word.
 
 **What holds it.** Compiler: a runner gets a connection only from the owner (part 1), and the permit is a private field of it, given back when it is closed. The limit's own numbers are held by a live cell: many wide exports beside another application, which must be able to log in.
 
-**What nothing holds.** Two `rivet` commands started at the same time do not know of each other. Another application may take the connections that the limit left free. An engine's own pool counts as what it is told to hold (MongoDB opens three sockets for a client).
+**What nothing holds.** Two `rivet` commands started at the same time do not know of each other. Another application may take the connections that the limit left free. An engine's own pool counts as what it is told to hold (MongoDB opens three sockets for a client). The connections of the state store are not counted, and it may be on the same server.
 
-**Done when** (limit)**.** On five engines the case above refuses no login of the other application and no export fails. One export alone opens as many connections and takes as long as on 0.35.0. Both are measured before the merge.
+**Done when** (limit)**.** On five engines the case above refuses no login of the other application and no export fails. One export alone opens as many connections and takes as long as on 0.35.0. The twelve exports together take no longer than on 0.35.0; if fewer workers make them slower, the step is reworked. All of it is measured before the merge, and the default is put to the owner with these numbers.
 
 ### 8. The end of a run
 
 **Problem.** Each command decides by itself what its end is. When `rivet run` fails, a notification is sent; when `rivet load` fails, none is, so a nightly `run` and `load` can fail with nobody told. After a lost connection a batch export reads again and succeeds, and a stream stops with exit 2 until somebody starts it again. Ten fixes after 0.35.0 repair one such decision, and PR 2191 made them read the type or the code of an error, not its words.
 
-**Decision.** A command ends with one value, `CommandEnd` in `rivet-core`, next to the error codes and `classify_error`. It holds what was done for each export or table, the error, the exit code that follows from its code, and whether a retry may help.
+**Decision.** An export or a table ends with one value, `CommandEnd` in `rivet-core`, next to the error codes and `classify_error`. It holds the run id, the status (with `degraded`), the rows, the duration, whether the schema changed, the error with the exit code that follows from its code, and whether a retry may help. The end of a command is the list of them.
 
-1. **One function decides the retry.** It takes the class of the error, the attempts left and what was already delivered, and answers: again, stop, or stop because reading again would deliver rows twice. `decide_export_retry` of a batch export is where its rules come from. A stream and a load ask it too.
-2. **A stream goes on from its stored position.** After a lost connection it is opened again through the run owner, at the position the delivery record holds (`OpenStream`, part 2). So this step needs steps 2 and 4.
-3. **One place notifies.** `rivet-cli` takes the `CommandEnd` of every command that delivers (`run`, `cdc`, `apply`, `repair`, `load`), prints it, sends the notification and exits with its code. `notify` is called from there only, and a run of many exports still sends what it sends today.
+1. **One function decides the retry.** It takes the class of the error, the attempts left and what is known of the delivery: nothing delivered, something delivered, or **not known**. It answers: again, stop, or stop because doing it again would deliver rows twice. The rule of a batch export comes from `decide_export_retry`. That rule does not know the third case, so it is not enough for a load: a connection lost after an `INSERT` or a job was sent may have delivered. There the rule is the one of `Repeat::Undelivered` of the ClickHouse loader: a request whose result is not known is not repeated. What may be repeated is the whole load, under the same lease, as a second `rivet load` is today.
+2. **A stream goes on from its stored position.** After a lost connection it is opened again through the run owner, at the position the delivery record holds (`OpenStream`, part 2). So this step needs steps 2 and 4. Its attempts are counted from the last stored position, or a stream that runs for months would end at its fourth cut. On PostgreSQL the server may still hold the slot for the old reader (55006): the stream waits for it.
+3. **One place notifies.** `rivet-cli` takes the ends of every command that reads a config and delivers (`run`, `apply`, `repair`, `load`), prints them, sends the notification and exits with the code. `rivet cdc` reads no config and has no webhook, so it takes only the exit code. `notify` is called from there only, and a run of many exports sends what it sends today, `schema_change` and `degraded` of a run that succeeded included. With `--parallel-export-processes` each child tells its own export, as today, and the parent tells only a child that ended without telling.
 4. **The retry of one request stays where it is:** the object store's retry layer and the warehouse's poll loop repeat a request, not a run. They use the same classes.
 
-**What holds it.** Compiler: the entry of each such command returns `CommandEnd`, its fields are private, and one constructor takes the error. The crate graph: `notify` leaves `rivet-pipeline` for `rivet-cli`, which no library crate may depend on, so a runner cannot send by itself. An export that ends early in a long run is told through the value's own callback, passed in from `rivet-cli`.
+**What holds it.** Compiler: the entry of each such command returns the list, and the fields of `CommandEnd` are private. The crate graph: `notify` leaves `rivet-pipeline` for `rivet-cli`, which no library crate may depend on, so a runner cannot call it. An export that ends early in a long run is told through a callback that `rivet-cli` passes in.
 
-**What nothing holds.** A process killed from outside tells nobody. Code can loop over a failing call by itself; review and the gate's counts see it.
+**What nothing holds.** The HTTP client is in `rivet-core`, so a runner could send a message by itself, and any crate could build a `CommandEnd`. A process killed from outside tells nobody. Code can loop over a failing call by itself; review and the gate's counts see it.
 
-**Done when** (end)**.** On five engines, for each command: a failure sends a notification where one is configured; a connection cut once during a read is passed without a stop, with every row delivered once to the warehouse; the exit code is the one of the error's code. The number of requests of a run with no failure does not change.
+**Done when** (end)**.** On five engines, for each command: a failure sends a notification where one is configured; a connection cut once during a read is passed without a stop, with every row once in the warehouse, and a load cut after its request was sent does not write twice; the exit code is the one of the error's code. The number of requests of a run with no failure does not change.
 
 ### 9. One conversion of a value
 
@@ -607,26 +610,26 @@ The limit comes from what the run knows without a new request. Its default, and 
 **Decision.**
 
 1. **A column named in `columns:` has one path**: the value of the source, then the converter `source::declared` in `rivet-source`. Batch, stream and `check` call it, so a pair of types is accepted or refused in one place. This amends the rejection in ADR-0038 for declared columns only.
-2. **A column that is not declared keeps its decoder in each mode**, because a query result and a log carry it in different forms. Both decoders are in the crate of the engine, and both end in the same typed value and the same renderer (CP12). What one of them refuses, the other refuses.
+2. **A column that is not declared keeps its decoder in each mode**, because a query result and a log carry it in different forms. Both decoders are in the crate of the engine. They share the planner, the number and date parsers and the text renderers (CP12); batch writes straight into the Arrow builder, and only the stream goes through `RivetValue`.
 3. Nothing is converted after the file is written.
 
 The converter is written and measured on a local branch: batch, `check` and stream give one answer for 924 pairs of ordinary and 1,946 pairs of edge values. The step lays it onto the new main.
 
-**What holds it.** Compiler: a declared column is a type of its own, which only `source::declared` turns into a value. For the other columns no compiler can compare two decoders: a generated matrix reads each type of each engine through both modes and compares the files.
+**What holds it.** Compiler: a declared column is a type of its own, which only `source::declared` turns into a value. For the other columns no compiler can compare two decoders: a generated matrix reads each type of each engine through both modes and compares the files and the refusals. That one mode refuses what the other refuses is held by this matrix only.
 
 **What nothing holds.** A type the matrix has no row for. A server that sends a value in a new form.
 
-**Done when** (conversion)**.** The matrix has no difference on five engines, and each difference from 0.35.0 is listed for the owner. An export with no declared column is as fast as on 0.35.0; the pairs that cost more time are listed with their number.
+**Done when** (conversion)**.** The matrix has no difference on five engines, and each difference from 0.35.0 is listed for the owner. No export is slower than on 0.35.0, with a declared column or without. The local branch is not there yet: a few declared pairs cost 0.1 to 0.2 s more CPU for a million rows, and they are reworked before the merge.
 
 ### 10. The cost of a run does not grow with the history
 
 **Problem.** After 100,000 runs (one export every five minutes for a year) the state store had 224 MB, and a run with nothing to read took 0.4 s instead of 0.05 s.
 
-**Decision.** The whole history is kept (owner, 2027-01-02): nothing is deleted or thinned out by itself. What changes is how it is asked. A question of a run reads the rows it needs and not the history: it goes through an index to the newest run, to one export, or to the runs still open. What needs more than that is kept as one row that each run updates. `CommandState` owns these questions, so they are repaired in one place, after step 3.
+**Decision.** The whole history is kept (owner, 2027-01-02): nothing is deleted or thinned out by itself. What changes is how it is asked. A question of a run reads the rows it needs and not the history: it goes through an index to the newest run, to one export, or to the runs still open. What needs more than that is kept in a row that a statement the run already sends updates with it. `CommandState` owns these questions, so they are repaired in one place, after step 3. `DeliveryRecord::promise()` (part 2) lands later and names every run that delivered: the store answers it with what is still due, not with the whole history, and the two lengths are measured again after each of the steps 4 to 6.
 
 Which questions grow, and the repair of each, comes from a measurement of every state statement and its plan on SQLite and PostgreSQL, with 1,000 to 1,000,000 runs. It is not finished; its result is written here before the step starts. A new index or table is a migration of the state, and the time it takes on a long history is part of that measurement.
 
-**What holds it.** The state counts of part 6 get a second number, the rows read, and are taken at two lengths of history. The two must be equal for `run`, `cdc` and `load`.
+**What holds it.** The state counts of part 6 get a second number and are taken at two lengths of history: on SQLite the steps of a full scan and of the virtual machine (`sqlite3_stmt_status`), on PostgreSQL the rows read from `pg_stat_user_tables`. No full scan of a table that grows with the history is allowed, and the second number must not grow with it for `run`, `cdc` and `load`.
 
 **What nothing holds.** Commands that list the history (`state runs`, `state files`) read what they print. The store itself grows, and so does a backup of it.
 
