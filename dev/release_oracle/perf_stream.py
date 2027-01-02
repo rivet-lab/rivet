@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import tempfile
+import threading
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +59,10 @@ class Feed(PerEngine):
     def forget(self, url: str, slot: str) -> None:
         """Remove what the stream left on the server."""
 
+    def awake(self, url: str) -> contextlib.AbstractContextManager[None]:
+        """Keep the server's log moving where a stream over a silent server waits for it to."""
+        return contextlib.nullcontext()
+
 
 class PostgresFeed(Feed):
     """A replication slot holds the position."""
@@ -83,8 +89,8 @@ class MySqlFeed(Feed):
     engine = "mysql"
 
     def anchor(self, slot: str) -> dict[str, object]:
-        """The replica's id beside the file."""
-        return {**super().anchor(slot), "server_id": 20000 + os.getpid() % 40000}
+        """The replica's id beside the file, one a slot: the server ends the older of two streams with one id."""
+        return {**super().anchor(slot), "server_id": 20000 + zlib.crc32(slot.encode()) % 4_000_000_000}
 
 
 class SqlServerFeed(Feed):
@@ -118,9 +124,32 @@ class OracleFeed(Feed):
 
 
 class MongoFeed(Feed):
-    """The defaults."""
+    """A stream ends at the first write after its start, and a silent server writes one in 10 seconds."""
 
     engine = "mongo"
+
+    @contextlib.contextmanager
+    def awake(self, url: str) -> Iterator[None]:
+        """Five writes a second to a collection of its own."""
+        import pymongo
+
+        stop, name = threading.Event(), registry.mint("awake")
+        with pymongo.MongoClient(url) as client:
+            collection = client.get_default_database("rivet")[name]
+
+            def write() -> None:
+                """Until the end."""
+                while not stop.wait(0.2):
+                    collection.update_one({"_id": 1}, {"$inc": {"n": 1}}, upsert=True)
+
+            writer = threading.Thread(target=write, daemon=True)
+            writer.start()
+            try:
+                yield
+            finally:
+                stop.set()
+                writer.join()
+                collection.drop()
 
 
 def must(engine: str, url: str, statements: list[str]) -> None:

@@ -380,6 +380,9 @@ jobs:
         run: |
           cargo build --bin rivet
           python3 -m dev.pytools.docgen --check
+      - name: The doc-tests, `compile_fail` ones included, which nextest does not run
+        if: ${{ !cancelled() }}
+        run: cargo test --doc --workspace
       - name: Every test a ledger, seed, gate list or nextest filter names is in the nextest listing
         if: ${{ !cancelled() }}
         run: python3 dev/pytools/named_cells.py
@@ -450,8 +453,14 @@ jobs:
           mkdir -p tests/.live-tmp
           uv run --frozen python -m dev.release_oracle.stand_stacks up "smoke-${{ matrix.engine }}"
           uv run --frozen python -m dev.release_oracle.stand_stacks up object-stores
+          uv run --frozen python -m dev.release_oracle.stand_stacks up state-store
           sudo chmod -R 0777 tests/.live-tmp
+      - name: No command sends its source or its state store more connections or requests than recorded
+        run: |
+          tar --zstd -xf "$RUNNER_TEMP/check-run.tar.zst" target/debug/rivet
+          uv run --frozen python -m dev.release_oracle.request_counts "${{ matrix.engine }}" target/debug/rivet
       - name: Every pre-run command answers what the run will do
+        if: ${{ !cancelled() }}
         env:
           PM_CHECK_EQUALS_RUN_ENGINE: ${{ matrix.engine }}
         run: |

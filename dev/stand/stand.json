@@ -1442,7 +1442,8 @@
         "replicas",
         "engines",
         "offline",
-        "replica-seeds"
+        "replica-seeds",
+        "state-store"
       ],
       "half": null,
       "seed_sql": null,

@@ -123,6 +123,7 @@ labelled_enum! {
         SmokeOracle => "smoke-oracle",
         SmokeMongo => "smoke-mongo",
         ObjectStores => "object-stores",
+        StateStore => "state-store",
     }
 }
 

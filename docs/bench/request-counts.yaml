@@ -1,0 +1,426 @@
+# source connections, source connections at once, source requests, state connections, state connections at once, state requests, warehouse requests, store requests of each command, the last two where it loads; `0.35.0` stands beside a limit that is above that release.
+# Written by python -m dev.release_oracle.request_counts ENGINE BINARY --write; read by the jobs `Tests (check equals run, ENGINE)`.
+postgres:
+  "full: first": {"limit": [1, 1, 18, 3, 2, 131], "0.35.0": [1, 1, 18, 3, 2, 115]}
+  "full: more rows": {"limit": [1, 1, 18, 3, 2, 125], "0.35.0": [1, 1, 18, 3, 2, 113]}
+  "full: check": {"limit": [1, 1, 23, 2, 1, 74]}
+  "full: plan": {"limit": [2, 1, 27, 2, 1, 78], "0.35.0": [2, 1, 25, 2, 1, 78]}
+  "full: apply": {"limit": [1, 1, 17, 2, 2, 124], "0.35.0": [1, 1, 17, 2, 2, 112]}
+  "full: doctor": {"limit": [2, 1, 16, 2, 1, 67]}
+  "full: type report": {"limit": [1, 1, 24, 2, 1, 74]}
+  "full: run and validate": {"limit": [1, 1, 22, 3, 2, 125], "0.35.0": [1, 1, 22, 3, 2, 113]}
+  "full: validate": {"limit": [0, 0, 0, 0, 0, 0]}
+  "full: state show": {"limit": [0, 0, 0, 1, 1, 11]}
+  "full: metrics": {"limit": [0, 0, 0, 1, 1, 9]}
+  "full: journal": {"limit": [0, 0, 0, 1, 1, 7]}
+  "init: table": {"limit": [2, 1, 22, 3, 1, 18]}
+  "init: discover": {"limit": [1, 1, 16, 1, 1, 4]}
+  "init: three tables": {"limit": [2, 1, 52, 3, 1, 26]}
+  "six tables: run": {"limit": [1, 1, 73, 8, 2, 738], "0.35.0": [1, 1, 73, 8, 2, 642]}
+  "six tables: parallel": {"limit": [8, 6, 115, 9, 7, 717], "0.35.0": [8, 6, 115, 9, 7, 645]}
+  "six tables: processes": {"limit": [8, 6, 120, 21, 12, 779], "0.35.0": [8, 6, 120, 21, 12, 707]}
+  "six tables: apply pool": {"limit": [3, 1, 85, 13, 3, 776], "0.35.0": [3, 1, 85, 13, 3, 703]}
+  "six tables: check": {"limit": [1, 1, 98, 2, 1, 394]}
+  "six tables: doctor": {"limit": [2, 1, 51, 2, 1, 357]}
+  "six tables: plan": {"limit": [7, 1, 137, 2, 1, 442], "0.35.0": [7, 1, 125, 2, 1, 442]}
+  "query: run": {"limit": [1, 1, 17, 3, 2, 131], "0.35.0": [1, 1, 17, 3, 2, 115]}
+  "incremental: first": {"limit": [1, 1, 23, 3, 2, 181], "0.35.0": [1, 1, 23, 3, 2, 153]}
+  "incremental: more rows": {"limit": [1, 1, 22, 3, 2, 173], "0.35.0": [1, 1, 22, 3, 2, 147]}
+  "incremental: nothing new": {"limit": [1, 1, 28, 3, 2, 139], "0.35.0": [1, 1, 28, 3, 2, 117]}
+  "incremental: check": {"limit": [1, 1, 44, 2, 1, 94], "0.35.0": [2, 1, 45, 2, 1, 84]}
+  "incremental: plan": {"limit": [3, 1, 54, 2, 1, 102], "0.35.0": [3, 1, 52, 2, 1, 92]}
+  "incremental: apply": {"limit": [1, 1, 23, 2, 2, 136], "0.35.0": [1, 1, 23, 2, 2, 114]}
+  "incremental query: first": {"limit": [1, 1, 22, 3, 2, 169], "0.35.0": [1, 1, 22, 3, 2, 153]}
+  "incremental query: more rows": {"limit": [1, 1, 21, 3, 2, 159], "0.35.0": [1, 1, 21, 3, 2, 147]}
+  "incremental query: nothing new": {"limit": [1, 1, 27, 3, 2, 129], "0.35.0": [1, 1, 27, 3, 2, 117]}
+  "keyset: run": {"limit": [1, 1, 48, 3, 2, 169], "0.35.0": [1, 1, 48, 3, 2, 153]}
+  "keyset, 3 workers: run": {"limit": [4, 4, 961, 3, 2, 533], "0.35.0": [4, 4, 961, 3, 2, 517]}
+  "range: run": {"limit": [2, 2, 70, 3, 2, 209], "0.35.0": [2, 2, 72, 3, 2, 193]}
+  "range: reconcile": {"limit": [3, 1, 36, 1, 1, 31]}
+  "range: repair": {"limit": [3, 1, 36, 1, 1, 53]}
+  "range: check": {"limit": [1, 1, 59, 2, 1, 78]}
+  "range: plan": {"limit": [4, 1, 79, 2, 1, 82], "0.35.0": [4, 1, 77, 2, 1, 82]}
+  "range: apply": {"limit": [2, 2, 40, 2, 2, 202], "0.35.0": [2, 2, 40, 2, 2, 190]}
+  "range, 3 workers: run": {"limit": [4, 4, 101, 3, 2, 179], "0.35.0": [4, 4, 101, 3, 2, 163]}
+  "range, governed: run": {"limit": [5, 5, 154, 3, 2, 179], "0.35.0": [5, 5, 154, 3, 2, 163]}
+  "time window: run": {"limit": [1, 1, 21, 3, 2, 131], "0.35.0": [1, 1, 21, 3, 2, 111]}
+  "partitions: run": {"limit": [2, 1, 38, 3, 2, 135], "0.35.0": [2, 1, 38, 3, 2, 117]}
+  "lost connection: full": {"limit": [2, 1, 28, 3, 2, 136], "0.35.0": [2, 1, 28, 3, 2, 119]}
+  "lost connection, range: run": {"limit": [3, 2, 80, 3, 2, 210], "0.35.0": [3, 2, 82, 3, 2, 193]}
+  "resume: stopped": {"limit": [4, 2, 77, 3, 2, 157], "0.35.0": [4, 2, 79, 3, 2, 149]}
+  "resume: resumed": {"limit": [2, 2, 56, 3, 2, 217], "0.35.0": [2, 2, 58, 3, 2, 195]}
+  "load full: run": {"limit": [1, 1, 18, 3, 2, 133, 0, 16], "0.35.0": [1, 1, 18, 3, 2, 115, 0, 16]}
+  "load full: first": {"limit": [0, 0, 0, 4, 2, 72, 8, 13], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 17]}
+  "load full: run again": {"limit": [1, 1, 18, 3, 2, 127, 0, 10], "0.35.0": [1, 1, 18, 3, 2, 113, 0, 10]}
+  "load full: again": {"limit": [0, 0, 0, 4, 2, 68, 8, 17], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 21]}
+  "load incremental: run": {"limit": [1, 1, 23, 3, 2, 183, 0, 17], "0.35.0": [1, 1, 23, 3, 2, 153, 0, 17]}
+  "load incremental: first": {"limit": [0, 0, 0, 4, 2, 84, 11, 14], "0.35.0": [0, 0, 0, 4, 2, 62, 11, 18]}
+  "load incremental: run more rows": {"limit": [1, 1, 22, 3, 2, 175, 0, 11], "0.35.0": [1, 1, 22, 3, 2, 147, 0, 11]}
+  "load incremental: more rows": {"limit": [0, 0, 0, 4, 2, 82, 25, 19], "0.35.0": [0, 0, 0, 4, 2, 64, 24, 24]}
+  "load incremental: run nothing new": {"limit": [1, 1, 28, 3, 2, 141, 0, 9], "0.35.0": [1, 1, 28, 3, 2, 117, 0, 9]}
+  "load incremental: nothing new": {"limit": [0, 0, 0, 4, 2, 76, 5, 19], "0.35.0": [0, 0, 0, 4, 2, 58, 3, 19]}
+  "load incremental: no new run": {"limit": [0, 0, 0, 4, 2, 52, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
+  "cdc: first": {"limit": [2, 2, 51, 4, 3, 132], "0.35.0": [2, 2, 51, 4, 3, 110]}
+  "cdc: more rows": {"limit": [2, 2, 48, 4, 3, 120], "0.35.0": [2, 2, 48, 4, 3, 108]}
+  "cdc: nothing new": {"limit": [2, 2, 41, 4, 3, 106], "0.35.0": [2, 2, 41, 4, 3, 98]}
+  "cdc: check": {"limit": [3, 3, 46, 2, 1, 34], "0.35.0": [6, 2, 51, 2, 1, 32]}
+  "cdc: doctor": {"limit": [7, 2, 55, 2, 1, 33], "0.35.0": [7, 2, 49, 2, 1, 31]}
+  "cdc, 5 tables: first": {"limit": [2, 2, 51, 4, 3, 252], "0.35.0": [2, 2, 51, 4, 3, 182]}
+  "cdc, 5 tables: more rows": {"limit": [2, 2, 48, 4, 3, 200], "0.35.0": [2, 2, 48, 4, 3, 188]}
+  "cdc, 5 tables: nothing new": {"limit": [2, 2, 41, 4, 3, 154], "0.35.0": [2, 2, 41, 4, 3, 146]}
+  "cdc snapshot: first": {"limit": [4, 3, 98, 4, 3, 254], "0.35.0": [5, 2, 98, 4, 3, 220]}
+  "cdc snapshot: more rows": {"limit": [3, 2, 64, 4, 3, 134], "0.35.0": [3, 2, 64, 4, 3, 116]}
+  "cdc load: run": {"limit": [3, 2, 58, 4, 3, 150, 0, 7], "0.35.0": [3, 2, 58, 4, 3, 118, 0, 7]}
+  "cdc load: run changes": {"limit": [3, 2, 55, 4, 3, 138, 0, 10], "0.35.0": [3, 2, 55, 4, 3, 116, 0, 10]}
+  "cdc load: first": {"limit": [0, 0, 0, 4, 2, 104, 13, 18], "0.35.0": [0, 0, 0, 4, 2, 68, 13, 22]}
+  "cdc load: run more changes": {"limit": [3, 2, 55, 4, 3, 138, 0, 10], "0.35.0": [3, 2, 55, 4, 3, 116, 0, 10]}
+  "cdc load: changes": {"limit": [0, 0, 0, 4, 2, 90, 16, 22], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 26]}
+  "cdc load: compact": {"limit": [0, 0, 0, 3, 1, 17, 0, 0]}
+  "cdc load: no new run": {"limit": [0, 0, 0, 4, 2, 50, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
+  "cdc snapshot load: run": {"limit": [5, 3, 105, 4, 3, 272, 0, 26], "0.35.0": [6, 2, 105, 4, 3, 228, 0, 26]}
+  "cdc snapshot load: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 21], "0.35.0": [0, 0, 0, 4, 2, 66, 14, 25]}
+  "cdc snapshot load: run changes": {"limit": [4, 2, 71, 4, 3, 152, 0, 11], "0.35.0": [4, 2, 71, 4, 3, 124, 0, 11]}
+  "cdc snapshot load: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 30]}
+  "cdc snapshot load: run again": {"limit": [4, 2, 71, 4, 3, 152, 0, 11], "0.35.0": [4, 2, 71, 4, 3, 124, 0, 11]}
+  "cdc snapshot load: run more changes": {"limit": [4, 2, 71, 4, 3, 152, 0, 11], "0.35.0": [4, 2, 71, 4, 3, 124, 0, 11]}
+  "cdc snapshot load: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 68, 15, 45]}
+  "cdc snapshot load, key from the source: run": {"limit": [5, 3, 105, 4, 3, 272, 0, 26], "0.35.0": [6, 2, 105, 4, 3, 228, 0, 26]}
+  "cdc snapshot load, key from the source: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 21], "0.35.0": [0, 0, 0, 4, 2, 72, 14, 25]}
+  "cdc snapshot load, key from the source: run changes": {"limit": [4, 2, 71, 4, 3, 152, 0, 11], "0.35.0": [4, 2, 71, 4, 3, 124, 0, 11]}
+  "cdc snapshot load, key from the source: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 68, 14, 30]}
+  "cdc snapshot load, key from the source: run again": {"limit": [4, 2, 71, 4, 3, 152, 0, 11], "0.35.0": [4, 2, 71, 4, 3, 124, 0, 11]}
+  "cdc snapshot load, key from the source: run more changes": {"limit": [4, 2, 71, 4, 3, 152, 0, 11], "0.35.0": [4, 2, 71, 4, 3, 124, 0, 11]}
+  "cdc snapshot load, key from the source: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 74, 15, 45]}
+mysql:
+  "full: first": {"limit": [1, 1, 22, 3, 2, 125], "0.35.0": [1, 1, 22, 3, 2, 109]}
+  "full: more rows": {"limit": [1, 1, 22, 3, 2, 119], "0.35.0": [1, 1, 22, 3, 2, 107]}
+  "full: check": {"limit": [1, 1, 21, 2, 1, 74]}
+  "full: plan": {"limit": [2, 1, 28, 2, 1, 78], "0.35.0": [2, 1, 24, 2, 1, 78]}
+  "full: apply": {"limit": [1, 1, 21, 2, 2, 118], "0.35.0": [1, 1, 21, 2, 2, 106]}
+  "full: doctor": {"limit": [2, 1, 21, 2, 1, 67]}
+  "full: type report": {"limit": [1, 1, 22, 2, 1, 74]}
+  "full: run and validate": {"limit": [1, 1, 26, 3, 2, 119], "0.35.0": [1, 1, 26, 3, 2, 107]}
+  "full: validate": {"limit": [0, 0, 0, 0, 0, 0]}
+  "full: state show": {"limit": [0, 0, 0, 1, 1, 11]}
+  "full: metrics": {"limit": [0, 0, 0, 1, 1, 9]}
+  "full: journal": {"limit": [0, 0, 0, 1, 1, 7]}
+  "init: table": {"limit": [2, 1, 25, 3, 1, 18]}
+  "init: discover": {"limit": [1, 1, 11, 1, 1, 4]}
+  "init: three tables": {"limit": [2, 1, 39, 3, 1, 26]}
+  "six tables: run": {"limit": [1, 1, 62, 8, 2, 702], "0.35.0": [1, 1, 62, 8, 2, 606]}
+  "six tables: parallel": {"limit": [8, 6, 112, 9, 7, 681], "0.35.0": [8, 6, 112, 9, 7, 609]}
+  "six tables: processes": {"limit": [8, 6, 147, 21, 12, 743], "0.35.0": [8, 6, 147, 21, 12, 671]}
+  "six tables: apply pool": {"limit": [3, 1, 72, 13, 3, 740], "0.35.0": [3, 1, 72, 13, 3, 667]}
+  "six tables: check": {"limit": [1, 1, 46, 2, 1, 394]}
+  "six tables: doctor": {"limit": [2, 1, 31, 2, 1, 357]}
+  "six tables: plan": {"limit": [7, 1, 98, 2, 1, 442], "0.35.0": [7, 1, 74, 2, 1, 442]}
+  "query: run": {"limit": [1, 1, 21, 3, 2, 125], "0.35.0": [1, 1, 21, 3, 2, 109]}
+  "incremental: first": {"limit": [1, 1, 25, 3, 2, 175], "0.35.0": [1, 1, 29, 3, 2, 147]}
+  "incremental: more rows": {"limit": [1, 1, 25, 3, 2, 167], "0.35.0": [1, 1, 29, 3, 2, 141]}
+  "incremental: nothing new": {"limit": [1, 1, 28, 3, 2, 133], "0.35.0": [1, 1, 32, 3, 2, 111]}
+  "incremental: check": {"limit": [1, 1, 35, 2, 1, 94], "0.35.0": [2, 1, 40, 2, 1, 84]}
+  "incremental: plan": {"limit": [3, 1, 48, 2, 1, 102], "0.35.0": [3, 1, 47, 2, 1, 92]}
+  "incremental: apply": {"limit": [1, 1, 24, 2, 2, 130], "0.35.0": [1, 1, 26, 2, 2, 108]}
+  "incremental query: first": {"limit": [1, 1, 24, 3, 2, 163], "0.35.0": [1, 1, 28, 3, 2, 147]}
+  "incremental query: more rows": {"limit": [1, 1, 24, 3, 2, 153], "0.35.0": [1, 1, 28, 3, 2, 141]}
+  "incremental query: nothing new": {"limit": [1, 1, 27, 3, 2, 123], "0.35.0": [1, 1, 31, 3, 2, 111]}
+  "keyset: run": {"limit": [1, 1, 46, 3, 2, 163], "0.35.0": [1, 1, 46, 3, 2, 147]}
+  "keyset, 3 workers: run": {"limit": [4, 4, 706, 3, 2, 527], "0.35.0": [4, 4, 705, 3, 2, 511]}
+  "range: run": {"limit": [2, 2, 65, 3, 2, 203], "0.35.0": [2, 2, 63, 3, 2, 187]}
+  "range: reconcile": {"limit": [2, 1, 36, 1, 1, 31]}
+  "range: repair": {"limit": [2, 1, 36, 1, 1, 53]}
+  "range: check": {"limit": [1, 1, 47, 2, 1, 78]}
+  "range: plan": {"limit": [4, 1, 79, 2, 1, 82], "0.35.0": [4, 1, 75, 2, 1, 82]}
+  "range: apply": {"limit": [2, 2, 40, 2, 2, 196], "0.35.0": [2, 2, 40, 2, 2, 184]}
+  "range, 3 workers: run": {"limit": [4, 4, 93, 3, 2, 173], "0.35.0": [4, 4, 93, 3, 2, 157]}
+  "range, governed: run": {"limit": [8, 8, 115, 3, 2, 173], "0.35.0": [8, 8, 115, 3, 2, 157]}
+  "time window: run": {"limit": [1, 1, 25, 3, 2, 125], "0.35.0": [1, 1, 25, 3, 2, 105]}
+  "partitions: run": {"limit": [2, 1, 41, 3, 2, 129], "0.35.0": [2, 1, 39, 3, 2, 111]}
+  "lost connection: full": {"limit": [2, 1, 33, 3, 2, 130], "0.35.0": [2, 1, 33, 3, 2, 113]}
+  "lost connection, range: run": {"limit": [3, 2, 77, 3, 2, 204], "0.35.0": [3, 2, 75, 3, 2, 187]}
+  "resume: stopped": {"limit": [4, 2, 77, 3, 2, 151], "0.35.0": [4, 2, 75, 3, 2, 143]}
+  "resume: resumed": {"limit": [2, 2, 59, 3, 2, 211], "0.35.0": [2, 2, 57, 3, 2, 189]}
+  "load full: run": {"limit": [1, 1, 22, 3, 2, 127, 0, 16], "0.35.0": [1, 1, 22, 3, 2, 109, 0, 16]}
+  "load full: first": {"limit": [0, 0, 0, 4, 2, 72, 8, 13], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 17]}
+  "load full: run again": {"limit": [1, 1, 22, 3, 2, 121, 0, 10], "0.35.0": [1, 1, 22, 3, 2, 107, 0, 10]}
+  "load full: again": {"limit": [0, 0, 0, 4, 2, 68, 8, 17], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 21]}
+  "load incremental: run": {"limit": [1, 1, 25, 3, 2, 177, 0, 17], "0.35.0": [1, 1, 29, 3, 2, 147, 0, 17]}
+  "load incremental: first": {"limit": [0, 0, 0, 4, 2, 84, 11, 14], "0.35.0": [0, 0, 0, 4, 2, 62, 11, 18]}
+  "load incremental: run more rows": {"limit": [1, 1, 25, 3, 2, 169, 0, 11], "0.35.0": [1, 1, 29, 3, 2, 141, 0, 11]}
+  "load incremental: more rows": {"limit": [0, 0, 0, 4, 2, 82, 25, 19], "0.35.0": [0, 0, 0, 4, 2, 64, 24, 24]}
+  "load incremental: run nothing new": {"limit": [1, 1, 28, 3, 2, 135, 0, 9], "0.35.0": [1, 1, 32, 3, 2, 111, 0, 9]}
+  "load incremental: nothing new": {"limit": [0, 0, 0, 4, 2, 76, 5, 19], "0.35.0": [0, 0, 0, 4, 2, 58, 3, 19]}
+  "load incremental: no new run": {"limit": [0, 0, 0, 4, 2, 52, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
+  "cdc: first": {"limit": [2, 2, 61, 3, 2, 110], "0.35.0": [2, 2, 61, 3, 2, 91]}
+  "cdc: more rows": {"limit": [3, 2, 63, 3, 2, 93], "0.35.0": [3, 2, 63, 3, 2, 85]}
+  "cdc: nothing new": {"limit": [2, 2, 56, 3, 2, 83], "0.35.0": [2, 2, 56, 3, 2, 77]}
+  "cdc: check": {"limit": [6, 3, 99, 2, 1, 32], "0.35.0": [8, 2, 107, 2, 1, 30]}
+  "cdc: doctor": {"limit": [9, 2, 106, 2, 1, 31], "0.35.0": [9, 2, 110, 2, 1, 29]}
+  "cdc, 5 tables: first": {"limit": [2, 2, 109, 3, 2, 230], "0.35.0": [2, 2, 109, 3, 2, 163]}
+  "cdc, 5 tables: more rows": {"limit": [3, 2, 111, 3, 2, 173], "0.35.0": [3, 2, 111, 3, 2, 165]}
+  "cdc, 5 tables: nothing new": {"limit": [2, 2, 96, 3, 2, 133], "0.35.0": [2, 2, 96, 3, 2, 125]}
+  "cdc snapshot: first": {"limit": [4, 3, 103, 3, 2, 213], "0.35.0": [6, 2, 118, 3, 2, 185]}
+  "cdc snapshot: more rows": {"limit": [4, 2, 72, 3, 2, 103], "0.35.0": [4, 2, 73, 3, 2, 89]}
+  "cdc load: run": {"limit": [3, 2, 71, 3, 2, 128, 0, 7], "0.35.0": [3, 2, 71, 3, 2, 99, 0, 7]}
+  "cdc load: run changes": {"limit": [4, 2, 73, 3, 2, 111, 0, 10], "0.35.0": [4, 2, 73, 3, 2, 93, 0, 10]}
+  "cdc load: first": {"limit": [0, 0, 0, 4, 2, 104, 13, 18], "0.35.0": [0, 0, 0, 4, 2, 68, 13, 22]}
+  "cdc load: run more changes": {"limit": [4, 2, 74, 3, 2, 111, 0, 10], "0.35.0": [4, 2, 74, 3, 2, 93, 0, 10]}
+  "cdc load: changes": {"limit": [0, 0, 0, 4, 2, 90, 16, 22], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 26]}
+  "cdc load: compact": {"limit": [0, 0, 0, 3, 1, 17, 0, 0]}
+  "cdc load: no new run": {"limit": [0, 0, 0, 4, 2, 50, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
+  "cdc snapshot load: run": {"limit": [5, 3, 113, 3, 2, 233, 0, 25], "0.35.0": [7, 2, 128, 3, 2, 193, 0, 25]}
+  "cdc snapshot load: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 66, 14, 26]}
+  "cdc snapshot load: run changes": {"limit": [5, 2, 83, 3, 2, 121, 0, 11], "0.35.0": [5, 2, 83, 3, 2, 97, 0, 11]}
+  "cdc snapshot load: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 30]}
+  "cdc snapshot load: run again": {"limit": [5, 2, 83, 3, 2, 121, 0, 11], "0.35.0": [5, 2, 83, 3, 2, 97, 0, 11]}
+  "cdc snapshot load: run more changes": {"limit": [5, 2, 83, 3, 2, 121, 0, 11], "0.35.0": [5, 2, 83, 3, 2, 97, 0, 11]}
+  "cdc snapshot load: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 68, 15, 45]}
+  "cdc snapshot load, key from the source: run": {"limit": [5, 3, 116, 3, 2, 232, 0, 25], "0.35.0": [7, 2, 129, 3, 2, 193, 0, 25]}
+  "cdc snapshot load, key from the source: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 72, 14, 26]}
+  "cdc snapshot load, key from the source: run changes": {"limit": [5, 2, 83, 3, 2, 121, 0, 11], "0.35.0": [5, 2, 83, 3, 2, 97, 0, 11]}
+  "cdc snapshot load, key from the source: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 68, 14, 30]}
+  "cdc snapshot load, key from the source: run again": {"limit": [5, 2, 84, 3, 2, 121, 0, 11], "0.35.0": [5, 2, 84, 3, 2, 97, 0, 11]}
+  "cdc snapshot load, key from the source: run more changes": {"limit": [5, 2, 84, 3, 2, 121, 0, 11], "0.35.0": [5, 2, 84, 3, 2, 97, 0, 11]}
+  "cdc snapshot load, key from the source: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 74, 15, 45]}
+mssql:
+  "full: first": {"limit": [1, 1, 20, 3, 2, 127], "0.35.0": [1, 1, 19, 3, 2, 111]}
+  "full: more rows": {"limit": [1, 1, 20, 3, 2, 121], "0.35.0": [1, 1, 19, 3, 2, 109]}
+  "full: check": {"limit": [1, 1, 17, 2, 1, 74]}
+  "full: plan": {"limit": [2, 1, 26, 2, 1, 78]}
+  "full: apply": {"limit": [1, 1, 17, 2, 2, 120], "0.35.0": [1, 1, 17, 2, 2, 108]}
+  "full: doctor": {"limit": [3, 1, 32, 2, 1, 67]}
+  "full: type report": {"limit": [1, 1, 19, 2, 1, 74]}
+  "full: run and validate": {"limit": [1, 1, 21, 3, 2, 121], "0.35.0": [1, 1, 20, 3, 2, 109]}
+  "full: validate": {"limit": [0, 0, 0, 0, 0, 0]}
+  "full: state show": {"limit": [0, 0, 0, 1, 1, 11]}
+  "full: metrics": {"limit": [0, 0, 0, 1, 1, 9]}
+  "full: journal": {"limit": [0, 0, 0, 1, 1, 7]}
+  "init: table": {"limit": [2, 1, 26, 3, 1, 18]}
+  "init: discover": {"limit": [1, 1, 16, 1, 1, 4]}
+  "init: three tables": {"limit": [2, 1, 43, 3, 1, 26]}
+  "six tables: run": {"limit": [1, 1, 65, 8, 2, 714], "0.35.0": [1, 1, 59, 8, 2, 618]}
+  "six tables: parallel": {"limit": [8, 6, 137, 9, 7, 693], "0.35.0": [8, 6, 131, 9, 7, 621]}
+  "six tables: processes": {"limit": [8, 6, 142, 21, 12, 755], "0.35.0": [8, 6, 136, 21, 12, 683]}
+  "six tables: apply pool": {"limit": [3, 1, 87, 13, 3, 752], "0.35.0": [3, 1, 81, 13, 3, 679]}
+  "six tables: check": {"limit": [1, 1, 57, 2, 1, 394]}
+  "six tables: doctor": {"limit": [3, 1, 52, 2, 1, 357], "0.35.0": [3, 1, 47, 2, 1, 357]}
+  "six tables: plan": {"limit": [7, 1, 111, 2, 1, 442], "0.35.0": [7, 1, 106, 2, 1, 442]}
+  "query: run": {"limit": [1, 1, 19, 3, 2, 127], "0.35.0": [1, 1, 18, 3, 2, 111]}
+  "incremental: first": {"limit": [1, 1, 24, 3, 2, 177], "0.35.0": [1, 1, 25, 3, 2, 149]}
+  "incremental: more rows": {"limit": [1, 1, 24, 3, 2, 169], "0.35.0": [1, 1, 25, 3, 2, 143]}
+  "incremental: nothing new": {"limit": [1, 1, 29, 3, 2, 137], "0.35.0": [1, 1, 30, 3, 2, 115]}
+  "incremental: check": {"limit": [1, 1, 27, 2, 1, 94], "0.35.0": [2, 1, 36, 2, 1, 84]}
+  "incremental: plan": {"limit": [3, 1, 48, 2, 1, 102], "0.35.0": [3, 1, 48, 2, 1, 92]}
+  "incremental: apply": {"limit": [1, 1, 24, 2, 2, 134], "0.35.0": [1, 1, 25, 2, 2, 112]}
+  "incremental query: first": {"limit": [1, 1, 23, 3, 2, 165], "0.35.0": [1, 1, 25, 3, 2, 149]}
+  "incremental query: more rows": {"limit": [1, 1, 23, 3, 2, 155], "0.35.0": [1, 1, 25, 3, 2, 143]}
+  "incremental query: nothing new": {"limit": [1, 1, 28, 3, 2, 127], "0.35.0": [1, 1, 30, 3, 2, 115]}
+  "keyset: run": {"limit": [1, 1, 35, 3, 2, 165], "0.35.0": [1, 1, 34, 3, 2, 149]}
+  "keyset, 3 workers: run": {"limit": [4, 4, 360, 3, 2, 530], "0.35.0": [4, 4, 360, 3, 2, 513]}
+  "range: run": {"limit": [2, 2, 50, 3, 2, 205], "0.35.0": [2, 2, 49, 3, 2, 189]}
+  "range: reconcile": {"limit": [3, 1, 36, 1, 1, 31]}
+  "range: repair": {"limit": [3, 1, 36, 1, 1, 53]}
+  "range: check": {"limit": [1, 1, 30, 2, 1, 78]}
+  "range: plan": {"limit": [4, 1, 63, 2, 1, 82]}
+  "range: apply": {"limit": [2, 2, 36, 2, 2, 198], "0.35.0": [2, 2, 36, 2, 2, 186]}
+  "range, 3 workers: run": {"limit": [4, 4, 78, 3, 2, 175], "0.35.0": [4, 4, 78, 3, 2, 159]}
+  "range, governed: run": {"limit": [5, 5, 89, 3, 2, 175], "0.35.0": [5, 5, 89, 3, 2, 159]}
+  "time window: run": {"limit": [1, 1, 22, 3, 2, 127], "0.35.0": [1, 1, 21, 3, 2, 107]}
+  "partitions: run": {"limit": [2, 1, 36, 3, 2, 131], "0.35.0": [2, 1, 33, 3, 2, 113]}
+  "lost connection: full": {"limit": [2, 1, 33, 3, 2, 132], "0.35.0": [2, 1, 32, 3, 2, 115]}
+  "lost connection, range: run": {"limit": [3, 2, 62, 3, 2, 206], "0.35.0": [3, 2, 61, 3, 2, 189]}
+  "resume: stopped": {"limit": [4, 2, 70, 3, 2, 153], "0.35.0": [4, 2, 69, 3, 2, 145]}
+  "resume: resumed": {"limit": [2, 2, 46, 3, 2, 213], "0.35.0": [2, 2, 45, 3, 2, 191]}
+  "load full: run": {"limit": [1, 1, 20, 3, 2, 129, 0, 16], "0.35.0": [1, 1, 19, 3, 2, 111, 0, 16]}
+  "load full: first": {"limit": [0, 0, 0, 4, 2, 72, 8, 13], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 17]}
+  "load full: run again": {"limit": [1, 1, 20, 3, 2, 123, 0, 10], "0.35.0": [1, 1, 19, 3, 2, 109, 0, 10]}
+  "load full: again": {"limit": [0, 0, 0, 4, 2, 68, 8, 17], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 21]}
+  "load incremental: run": {"limit": [1, 1, 24, 3, 2, 179, 0, 17], "0.35.0": [1, 1, 25, 3, 2, 151, 0, 17]}
+  "load incremental: first": {"limit": [0, 0, 0, 4, 2, 84, 11, 14], "0.35.0": [0, 0, 0, 4, 2, 62, 11, 18]}
+  "load incremental: run more rows": {"limit": [2, 1, 37, 3, 2, 171, 0, 11], "0.35.0": [2, 1, 38, 3, 2, 145, 0, 11]}
+  "load incremental: more rows": {"limit": [0, 0, 0, 4, 2, 82, 25, 19], "0.35.0": [0, 0, 0, 4, 2, 64, 24, 24]}
+  "load incremental: run nothing new": {"limit": [2, 1, 42, 3, 2, 139, 0, 9], "0.35.0": [2, 1, 43, 3, 2, 117, 0, 9]}
+  "load incremental: nothing new": {"limit": [0, 0, 0, 4, 2, 76, 5, 19], "0.35.0": [0, 0, 0, 4, 2, 58, 3, 19]}
+  "load incremental: no new run": {"limit": [0, 0, 0, 4, 2, 52, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
+  "cdc: first": {"limit": [2, 2, 36, 3, 2, 109], "0.35.0": [2, 2, 36, 3, 2, 91]}
+  "cdc: more rows": {"limit": [2, 2, 39, 3, 2, 103], "0.35.0": [2, 2, 39, 3, 2, 95]}
+  "cdc: nothing new": {"limit": [2, 2, 36, 3, 2, 85], "0.35.0": [2, 2, 36, 3, 2, 79]}
+  "cdc: check": {"limit": [3, 3, 44, 2, 1, 32], "0.35.0": [6, 2, 71, 2, 1, 30]}
+  "cdc: doctor": {"limit": [8, 2, 89, 2, 1, 31], "0.35.0": [8, 2, 89, 2, 1, 29]}
+  "cdc, 5 tables: first": {"limit": [2, 2, 104, 7, 2, 507], "0.35.0": [2, 2, 104, 7, 2, 417]}
+  "cdc, 5 tables: more rows": {"limit": [2, 2, 119, 7, 2, 477], "0.35.0": [2, 2, 119, 7, 2, 437]}
+  "cdc, 5 tables: nothing new": {"limit": [2, 2, 104, 7, 2, 387], "0.35.0": [2, 2, 104, 7, 2, 357]}
+  "cdc snapshot: first": {"limit": [2, 2, 57, 3, 2, 215], "0.35.0": [2, 2, 56, 3, 2, 187]}
+  "cdc snapshot: more rows": {"limit": [2, 2, 40, 3, 2, 105], "0.35.0": [2, 2, 40, 3, 2, 91]}
+  "cdc load: run": {"limit": [4, 2, 58, 3, 2, 127, 0, 7], "0.35.0": [4, 2, 58, 3, 2, 101, 0, 7]}
+  "cdc load: run changes": {"limit": [6, 2, 84, 3, 2, 121, 0, 10], "0.35.0": [6, 2, 84, 3, 2, 105, 0, 10]}
+  "cdc load: first": {"limit": [0, 0, 0, 4, 2, 104, 13, 18], "0.35.0": [0, 0, 0, 4, 2, 68, 13, 22]}
+  "cdc load: run more changes": {"limit": [6, 2, 84, 3, 2, 113, 0, 10], "0.35.0": [6, 2, 84, 3, 2, 97, 0, 10]}
+  "cdc load: changes": {"limit": [0, 0, 0, 4, 2, 90, 16, 22], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 26]}
+  "cdc load: compact": {"limit": [0, 0, 0, 3, 1, 17, 0, 0]}
+  "cdc load: no new run": {"limit": [0, 0, 0, 4, 2, 50, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
+  "cdc snapshot load: run": {"limit": [4, 2, 79, 3, 2, 233, 0, 25], "0.35.0": [4, 2, 78, 3, 2, 197, 0, 25]}
+  "cdc snapshot load: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 66, 14, 26]}
+  "cdc snapshot load: run changes": {"limit": [6, 2, 85, 3, 2, 123, 0, 11], "0.35.0": [6, 2, 85, 3, 2, 101, 0, 11]}
+  "cdc snapshot load: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 30]}
+  "cdc snapshot load: run again": {"limit": [6, 2, 85, 3, 2, 123, 0, 11], "0.35.0": [6, 2, 85, 3, 2, 101, 0, 11]}
+  "cdc snapshot load: run more changes": {"limit": [6, 2, 85, 3, 2, 123, 0, 11], "0.35.0": [6, 2, 85, 3, 2, 101, 0, 11]}
+  "cdc snapshot load: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 68, 15, 45]}
+  "cdc snapshot load, key from the source: run": {"limit": [4, 2, 80, 3, 2, 233, 0, 25], "0.35.0": [4, 2, 79, 3, 2, 197, 0, 25]}
+  "cdc snapshot load, key from the source: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 72, 14, 26]}
+  "cdc snapshot load, key from the source: run changes": {"limit": [6, 2, 86, 3, 2, 123, 0, 11], "0.35.0": [6, 2, 86, 3, 2, 101, 0, 11]}
+  "cdc snapshot load, key from the source: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 68, 14, 30]}
+  "cdc snapshot load, key from the source: run again": {"limit": [6, 2, 86, 3, 2, 123, 0, 11], "0.35.0": [6, 2, 86, 3, 2, 101, 0, 11]}
+  "cdc snapshot load, key from the source: run more changes": {"limit": [6, 2, 86, 3, 2, 123, 0, 11], "0.35.0": [6, 2, 86, 3, 2, 101, 0, 11]}
+  "cdc snapshot load, key from the source: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 74, 15, 45]}
+oracle:
+  "full: first": {"limit": [1, 1, 16, 3, 2, 123], "0.35.0": [1, 1, 16, 3, 2, 107]}
+  "full: more rows": {"limit": [1, 1, 16, 3, 2, 117], "0.35.0": [1, 1, 16, 3, 2, 105]}
+  "full: check": {"limit": [1, 1, 18, 2, 1, 74]}
+  "full: plan": {"limit": [2, 1, 24, 2, 1, 78]}
+  "full: apply": {"limit": [1, 1, 15, 2, 2, 116], "0.35.0": [1, 1, 15, 2, 2, 104]}
+  "full: doctor": {"limit": [3, 1, 24, 2, 1, 67]}
+  "full: type report": {"limit": [1, 1, 22, 2, 1, 74]}
+  "full: run and validate": {"limit": [1, 1, 18, 3, 2, 117], "0.35.0": [1, 1, 18, 3, 2, 105]}
+  "full: validate": {"limit": [0, 0, 0, 0, 0, 0]}
+  "full: state show": {"limit": [0, 0, 0, 1, 1, 11]}
+  "full: metrics": {"limit": [0, 0, 0, 1, 1, 9]}
+  "full: journal": {"limit": [0, 0, 0, 1, 1, 7]}
+  "init: table": {"limit": [2, 1, 27, 3, 1, 18]}
+  "init: discover": {"limit": [1, 1, 20, 1, 1, 4]}
+  "init: three tables": {"limit": [2, 1, 56, 3, 1, 26]}
+  "six tables: run": {"limit": [1, 1, 56, 8, 2, 690], "0.35.0": [1, 1, 56, 8, 2, 594]}
+  "six tables: parallel": {"limit": [8, 6, 100, 9, 7, 669], "0.35.0": [8, 6, 100, 9, 7, 597]}
+  "six tables: processes": {"limit": [8, 6, 110, 21, 12, 731], "0.35.0": [8, 6, 110, 21, 12, 659]}
+  "six tables: apply pool": {"limit": [3, 1, 70, 13, 3, 728], "0.35.0": [3, 1, 70, 13, 3, 655]}
+  "six tables: check": {"limit": [1, 1, 78, 2, 1, 394]}
+  "six tables: doctor": {"limit": [3, 1, 44, 2, 1, 357]}
+  "six tables: plan": {"limit": [7, 1, 114, 2, 1, 442]}
+  "query: run": {"limit": [1, 1, 15, 3, 2, 123], "0.35.0": [1, 1, 15, 3, 2, 107]}
+  "incremental: first": {"limit": [1, 1, 22, 3, 2, 173], "0.35.0": [1, 1, 32, 3, 2, 145]}
+  "incremental: more rows": {"limit": [1, 1, 22, 3, 2, 165], "0.35.0": [1, 1, 32, 3, 2, 139]}
+  "incremental: nothing new": {"limit": [1, 1, 26, 3, 2, 133], "0.35.0": [1, 1, 36, 3, 2, 111]}
+  "incremental: check": {"limit": [1, 1, 42, 2, 1, 94], "0.35.0": [2, 1, 51, 2, 1, 84]}
+  "incremental: plan": {"limit": [3, 1, 59, 2, 1, 102], "0.35.0": [3, 1, 65, 2, 1, 92]}
+  "incremental: apply": {"limit": [1, 1, 20, 2, 2, 130], "0.35.0": [1, 1, 24, 2, 2, 108]}
+  "incremental query: first": {"limit": [1, 1, 21, 3, 2, 161], "0.35.0": [1, 1, 30, 3, 2, 145]}
+  "incremental query: more rows": {"limit": [1, 1, 21, 3, 2, 151], "0.35.0": [1, 1, 30, 3, 2, 139]}
+  "incremental query: nothing new": {"limit": [1, 1, 25, 3, 2, 123], "0.35.0": [1, 1, 34, 3, 2, 111]}
+  "keyset: run": {"limit": [1, 1, 49, 3, 2, 162], "0.35.0": [1, 1, 49, 3, 2, 145]}
+  "keyset, 3 workers: run": {"limit": [4, 4, 608, 3, 2, 527], "0.35.0": [4, 4, 608, 3, 2, 509]}
+  "range: run": {"limit": [2, 2, 68, 3, 2, 202], "0.35.0": [2, 2, 68, 3, 2, 185]}
+  "range: reconcile": {"limit": [3, 1, 37, 1, 1, 31]}
+  "range: repair": {"limit": [3, 1, 37, 1, 1, 53]}
+  "range: check": {"limit": [1, 1, 50, 2, 1, 78]}
+  "range: plan": {"limit": [4, 1, 80, 2, 1, 82]}
+  "range: apply": {"limit": [2, 2, 40, 2, 2, 194], "0.35.0": [2, 2, 40, 2, 2, 182]}
+  "range, 3 workers: run": {"limit": [4, 4, 99, 3, 2, 172], "0.35.0": [4, 4, 99, 3, 2, 155]}
+  "range, governed: run": {"limit": [5, 5, 107, 3, 2, 172], "0.35.0": [5, 5, 107, 3, 2, 155]}
+  "time window: run": {"limit": [1, 1, 23, 3, 2, 123], "0.35.0": [1, 1, 23, 3, 2, 103]}
+  "partitions: run": {"limit": [2, 1, 35, 3, 2, 127], "0.35.0": [2, 1, 35, 3, 2, 109]}
+  "lost connection: full": {"limit": [2, 1, 25, 3, 2, 128], "0.35.0": [2, 1, 25, 3, 2, 111]}
+  "lost connection, range: run": {"limit": [3, 2, 77, 3, 2, 203], "0.35.0": [3, 2, 77, 3, 2, 185]}
+  "resume: stopped": {"limit": [4, 2, 78, 3, 2, 150], "0.35.0": [4, 2, 78, 3, 2, 141]}
+  "resume: resumed": {"limit": [2, 2, 58, 3, 2, 209], "0.35.0": [2, 2, 58, 3, 2, 187]}
+  "load full: run": {"limit": [1, 1, 16, 3, 2, 125, 0, 16], "0.35.0": [1, 1, 16, 3, 2, 107, 0, 16]}
+  "load full: first": {"limit": [0, 0, 0, 4, 2, 72, 8, 13], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 17]}
+  "load full: run again": {"limit": [1, 1, 16, 3, 2, 119, 0, 10], "0.35.0": [1, 1, 16, 3, 2, 105, 0, 10]}
+  "load full: again": {"limit": [0, 0, 0, 4, 2, 68, 8, 17], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 21]}
+  "load incremental: run": {"limit": [1, 1, 22, 3, 2, 175, 0, 17], "0.35.0": [1, 1, 32, 3, 2, 145, 0, 17]}
+  "load incremental: first": {"limit": [0, 0, 0, 4, 2, 84, 11, 14], "0.35.0": [0, 0, 0, 4, 2, 62, 11, 18]}
+  "load incremental: run more rows": {"limit": [1, 1, 22, 3, 2, 167, 0, 11], "0.35.0": [1, 1, 32, 3, 2, 139, 0, 11]}
+  "load incremental: more rows": {"limit": [0, 0, 0, 4, 2, 82, 25, 19], "0.35.0": [0, 0, 0, 4, 2, 64, 24, 24]}
+  "load incremental: run nothing new": {"limit": [1, 1, 26, 3, 2, 135, 0, 9], "0.35.0": [1, 1, 36, 3, 2, 111, 0, 9]}
+  "load incremental: nothing new": {"limit": [0, 0, 0, 4, 2, 76, 5, 19], "0.35.0": [0, 0, 0, 4, 2, 58, 3, 19]}
+  "load incremental: no new run": {"limit": [0, 0, 0, 4, 2, 52, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
+  "cdc: first": {"limit": [2, 2, 46, 3, 2, 102], "0.35.0": [2, 2, 46, 3, 2, 83]}
+  "cdc: more rows": {"limit": [2, 2, 56, 3, 2, 86], "0.35.0": [2, 2, 56, 3, 2, 77]}
+  "cdc: nothing new": {"limit": [2, 2, 56, 3, 2, 75], "0.35.0": [2, 2, 56, 3, 2, 69]}
+  "cdc: check": {"limit": [4, 2, 67, 2, 1, 32], "0.35.0": [6, 2, 77, 2, 1, 30]}
+  "cdc: doctor": {"limit": [7, 2, 91, 2, 1, 31], "0.35.0": [7, 2, 90, 2, 1, 29]}
+  "cdc, 5 tables: first": {"limit": [2, 2, 98, 3, 2, 221], "0.35.0": [2, 2, 98, 3, 2, 155]}
+  "cdc, 5 tables: more rows": {"limit": [2, 2, 108, 3, 2, 165], "0.35.0": [2, 2, 108, 3, 2, 157]}
+  "cdc, 5 tables: nothing new": {"limit": [2, 2, 108, 3, 2, 123], "0.35.0": [2, 2, 108, 3, 2, 117]}
+  "cdc snapshot: first": {"limit": [4, 2, 102, 3, 2, 192], "0.35.0": [4, 2, 101, 3, 2, 163]}
+  "cdc snapshot: more rows": {"limit": [2, 2, 56, 3, 2, 95], "0.35.0": [2, 2, 56, 3, 2, 81]}
+  "cdc load: run": {"limit": [3, 2, 58, 3, 2, 119, 0, 7], "0.35.0": [3, 2, 57, 3, 2, 91, 0, 7]}
+  "cdc load: run changes": {"limit": [3, 2, 68, 3, 2, 103, 0, 10], "0.35.0": [3, 2, 67, 3, 2, 85, 0, 10]}
+  "cdc load: first": {"limit": [0, 0, 0, 4, 2, 104, 13, 18], "0.35.0": [0, 0, 0, 4, 2, 68, 13, 22]}
+  "cdc load: run more changes": {"limit": [3, 2, 68, 3, 2, 103, 0, 10], "0.35.0": [3, 2, 67, 3, 2, 85, 0, 10]}
+  "cdc load: changes": {"limit": [0, 0, 0, 4, 2, 90, 16, 22], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 26]}
+  "cdc load: compact": {"limit": [0, 0, 0, 3, 1, 17, 0, 0]}
+  "cdc load: no new run": {"limit": [0, 0, 0, 4, 2, 50, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
+  "cdc snapshot load: run": {"limit": [5, 2, 115, 3, 2, 209, 0, 25], "0.35.0": [5, 2, 113, 3, 2, 171, 0, 25]}
+  "cdc snapshot load: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 66, 14, 26]}
+  "cdc snapshot load: run changes": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 67, 3, 2, 89, 0, 11]}
+  "cdc snapshot load: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 30]}
+  "cdc snapshot load: run again": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 67, 3, 2, 89, 0, 11]}
+  "cdc snapshot load: run more changes": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 67, 3, 2, 89, 0, 11]}
+  "cdc snapshot load: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 68, 15, 45]}
+  "cdc snapshot load, key from the source: run": {"limit": [5, 2, 114, 3, 2, 209, 0, 25], "0.35.0": [5, 2, 116, 3, 2, 171, 0, 25]}
+  "cdc snapshot load, key from the source: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 72, 14, 26]}
+  "cdc snapshot load, key from the source: run changes": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 68, 3, 2, 89, 0, 11]}
+  "cdc snapshot load, key from the source: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 68, 14, 30]}
+  "cdc snapshot load, key from the source: run again": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 68, 3, 2, 89, 0, 11]}
+  "cdc snapshot load, key from the source: run more changes": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 68, 3, 2, 89, 0, 11]}
+  "cdc snapshot load, key from the source: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 74, 15, 45]}
+mongo:
+  "full: first": {"limit": [3, 3, 14, 3, 2, 121], "0.35.0": [3, 3, 14, 3, 2, 105]}
+  "full: more rows": {"limit": [3, 3, 14, 3, 2, 115], "0.35.0": [3, 3, 14, 3, 2, 103]}
+  "full: check": {"limit": [3, 3, 11, 2, 1, 74]}
+  "full: plan": {"limit": [6, 3, 16, 2, 1, 78]}
+  "full: apply": {"limit": [3, 3, 14, 2, 2, 114], "0.35.0": [3, 3, 14, 2, 2, 102]}
+  "full: doctor": {"limit": [9, 3, 19, 2, 1, 67], "0.35.0": [6, 3, 13, 2, 1, 67]}
+  "full: type report": {"limit": [3, 3, 13, 2, 1, 74]}
+  "full: run and validate": {"limit": [3, 3, 15, 3, 2, 115], "0.35.0": [3, 3, 15, 3, 2, 103]}
+  "full: validate": {"limit": [0, 0, 0, 0, 0, 0]}
+  "full: state show": {"limit": [0, 0, 0, 1, 1, 11]}
+  "full: metrics": {"limit": [0, 0, 0, 1, 1, 9]}
+  "full: journal": {"limit": [0, 0, 0, 1, 1, 7]}
+  "init: table": {"limit": [6, 3, 11, 3, 1, 18]}
+  "init: discover": {"limit": [3, 3, 6, 1, 1, 4]}
+  "init: three tables": {"limit": [6, 3, 15, 3, 1, 26]}
+  "six tables: run": {"limit": [3, 3, 49, 8, 2, 678], "0.35.0": [3, 3, 49, 8, 2, 582]}
+  "six tables: parallel": {"limit": [14, 8, 71, 9, 7, 657], "0.35.0": [14, 8, 71, 9, 7, 585]}
+  "six tables: processes": {"limit": [24, 18, 96, 21, 12, 722], "0.35.0": [24, 18, 96, 21, 12, 647]}
+  "six tables: apply pool": {"limit": [9, 3, 61, 13, 3, 716], "0.35.0": [9, 3, 61, 13, 3, 643]}
+  "six tables: check": {"limit": [3, 3, 41, 2, 1, 394]}
+  "six tables: doctor": {"limit": [9, 3, 34, 2, 1, 357], "0.35.0": [6, 3, 28, 2, 1, 357]}
+  "six tables: plan": {"limit": [21, 3, 71, 2, 1, 442]}
+  "query: run": {"limit": [3, 3, 14, 3, 2, 121], "0.35.0": [3, 3, 14, 3, 2, 105]}
+  "lost connection: full": {"limit": [5, 3, 16, 3, 2, 109], "0.35.0": [5, 3, 16, 3, 2, 93]}
+  "load full: run": {"limit": [3, 3, 14, 3, 2, 123, 0, 16], "0.35.0": [3, 3, 14, 3, 2, 105, 0, 16]}
+  "load full: first": {"limit": [0, 0, 0, 4, 2, 72, 8, 13], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 17]}
+  "load full: run again": {"limit": [3, 3, 14, 3, 2, 117, 0, 10], "0.35.0": [3, 3, 14, 3, 2, 103, 0, 10]}
+  "load full: again": {"limit": [0, 0, 0, 4, 2, 68, 8, 17], "0.35.0": [0, 0, 0, 4, 2, 60, 8, 21]}
+  "cdc: first": {"limit": [3, 3, 19, 3, 2, 109], "0.35.0": [3, 3, 17, 3, 2, 91]}
+  "cdc: more rows": {"limit": [3, 3, 18, 3, 2, 93], "0.35.0": [3, 3, 19, 3, 2, 85]}
+  "cdc: nothing new": {"limit": [3, 3, 17, 3, 2, 83], "0.35.0": [3, 3, 18, 3, 2, 77]}
+  "cdc: check": {"limit": [3, 3, 20, 2, 1, 32]}
+  "cdc: doctor": {"limit": [12, 3, 35, 2, 1, 31], "0.35.0": [10, 4, 30, 2, 1, 29]}
+  "cdc, 5 tables: first": {"limit": [3, 3, 27, 3, 2, 229], "0.35.0": [3, 3, 25, 3, 2, 163]}
+  "cdc, 5 tables: more rows": {"limit": [3, 3, 26, 3, 2, 173], "0.35.0": [3, 3, 26, 3, 2, 165]}
+  "cdc, 5 tables: nothing new": {"limit": [3, 3, 25, 3, 2, 131], "0.35.0": [3, 3, 26, 3, 2, 125]}
+  "cdc snapshot: first": {"limit": [3, 3, 37, 3, 2, 207], "0.35.0": [4, 4, 37, 3, 2, 179]}
+  "cdc snapshot: more rows": {"limit": [3, 3, 18, 3, 2, 103], "0.35.0": [3, 3, 19, 3, 2, 89]}
+  "cdc load: run": {"limit": [6, 3, 26, 3, 2, 127, 0, 7], "0.35.0": [6, 3, 26, 3, 2, 99, 0, 7]}
+  "cdc load: run changes": {"limit": [6, 3, 25, 3, 2, 111, 0, 10], "0.35.0": [6, 3, 28, 3, 2, 93, 0, 10]}
+  "cdc load: first": {"limit": [0, 0, 0, 4, 2, 104, 13, 18], "0.35.0": [0, 0, 0, 4, 2, 68, 13, 22]}
+  "cdc load: run more changes": {"limit": [6, 3, 25, 3, 2, 111, 0, 10], "0.35.0": [6, 3, 28, 3, 2, 93, 0, 10]}
+  "cdc load: changes": {"limit": [0, 0, 0, 4, 2, 90, 16, 22], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 26]}
+  "cdc load: compact": {"limit": [0, 0, 0, 3, 1, 17, 0, 0]}
+  "cdc load: no new run": {"limit": [0, 0, 0, 4, 2, 50, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
+  "cdc snapshot load: run": {"limit": [6, 3, 47, 3, 2, 225, 0, 25], "0.35.0": [7, 4, 49, 3, 2, 187, 0, 25]}
+  "cdc snapshot load: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 66, 14, 26]}
+  "cdc snapshot load: run changes": {"limit": [6, 3, 25, 3, 2, 121, 0, 11], "0.35.0": [6, 3, 28, 3, 2, 97, 0, 11]}
+  "cdc snapshot load: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 30]}
+  "cdc snapshot load: run again": {"limit": [6, 3, 25, 3, 2, 121, 0, 11], "0.35.0": [6, 3, 28, 3, 2, 97, 0, 11]}
+  "cdc snapshot load: run more changes": {"limit": [6, 3, 25, 3, 2, 121, 0, 11], "0.35.0": [6, 3, 28, 3, 2, 97, 0, 11]}
+  "cdc snapshot load: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 68, 15, 45]}
+  "cdc snapshot load, key from the source: run": {"limit": [6, 3, 47, 3, 2, 225, 0, 25], "0.35.0": [7, 4, 50, 3, 2, 187, 0, 25]}
+  "cdc snapshot load, key from the source: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 72, 14, 26]}
+  "cdc snapshot load, key from the source: run changes": {"limit": [6, 3, 25, 3, 2, 121, 0, 11], "0.35.0": [6, 3, 28, 3, 2, 97, 0, 11]}
+  "cdc snapshot load, key from the source: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 68, 14, 30]}
+  "cdc snapshot load, key from the source: run again": {"limit": [6, 3, 25, 3, 2, 121, 0, 11], "0.35.0": [6, 3, 28, 3, 2, 97, 0, 11]}
+  "cdc snapshot load, key from the source: run more changes": {"limit": [6, 3, 25, 3, 2, 121, 0, 11], "0.35.0": [6, 3, 28, 3, 2, 97, 0, 11]}
+  "cdc snapshot load, key from the source: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 74, 15, 45]}
