@@ -124,8 +124,16 @@ pub(super) fn may_be_one(a: &Bson, b: &Bson, collated: bool) -> bool {
         (Bson::Array(a), Bson::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| may_be_one(x, y, collated))
         }
-        _ => a == b || (none(a) && none(b)) || number(a).is_some_and(|n| number(b) == Some(n)),
+        _ => a == b || (none(a) && none(b)) || one_number(number(a), number(b)),
     }
+}
+
+/// Whether two numbers are equal to the server, which holds NaN equal to itself.
+fn one_number(a: Option<f64>, b: Option<f64>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| {
+        a.partial_cmp(&b)
+            .map_or(a.is_nan() && b.is_nan(), std::cmp::Ordering::is_eq)
+    })
 }
 
 /// The text of a string or a symbol.

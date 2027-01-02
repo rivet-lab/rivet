@@ -532,8 +532,9 @@ impl MongoSource {
     ) -> Result<IdSpan> {
         let span = asked.map_or_else(|| self.id_span(collection), Ok)?;
         if let Some((lo, hi)) = &span
-            && let (Some(lo_id), Some(hi_id)) = (lo.get("_id"), hi.get("_id"))
+            && let Some(hi_id) = hi.get("_id")
         {
+            let lo_id = lo.get("_id").unwrap_or(&Bson::Null);
             seekable_id_span(collection, lo_id, hi_id)?;
         }
         Ok(span)
@@ -725,7 +726,9 @@ impl MongoSource {
             let end = self
                 .session
                 .block_on(read.groups(after.as_ref(), left, out))?;
-            last = end.last.or(last);
+            if end.any {
+                last = end.last;
+            }
             let Some(id) = &last else {
                 return Ok(None);
             };
@@ -2673,7 +2676,7 @@ mod collection_identity_tests {
             let bound = |op: &str| by_id.as_ref().ok().and_then(|id| id.get(op)).map(number);
             let (same, past) = (bound("$eq"), bound("$gt"));
             *count.lock().unwrap() += usize::from(same.is_some());
-            let id = |doc: &Document| number(doc.get("_id").unwrap());
+            let id = |doc: &Document| doc.get("_id").map_or(0.0, number);
             let gives = |doc: &&Document| {
                 same.is_none_or(|n| !hidden && id(doc).total_cmp(&n).is_eq())
                     && past.is_none_or(|n| id(doc) > n)
@@ -2783,7 +2786,14 @@ mod collection_identity_tests {
         );
         assert_eq!(paged(plain, &docs, 2, 99), (Ok(()), 2, 0));
 
+        let nameless = [1, 2, 3, 4].map(|n| doc! { "n": n });
+        for (page, batch, rows) in [(9, 2, 4), (4, 99, 4), (2, 99, 2)] {
+            assert_eq!(paged(view, &nameless, page, batch), (Ok(()), rows, 0));
+        }
+
         let refused = Err(Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
+        let some_nameless = [doc! { "n": 1 }, doc! { "_id": 2 }];
+        assert_eq!(paged(view, &some_nameless, 1, 99), (refused, 0, 0));
         let twins = [doc! { "_id": 1 }, doc! { "_id": 1.0 }, doc! { "_id": 2 }];
         assert_eq!(paged(view, &twins, 1, 99), (refused, 0, 1));
         assert_eq!(paged(view, &twins, 2, 99), (Ok(()), 2, 0));
@@ -2801,6 +2811,8 @@ mod collection_identity_tests {
         let decimal = |s: &str| Bson::Decimal128(s.parse().unwrap());
         assert!(one(Bson::Int32(1), Bson::Double(1.0)) && one(Bson::Int64(1), decimal("1.0")));
         assert!(one(Bson::Null, Bson::Undefined));
+        let nan = || doc! { "k": f64::NAN }.into();
+        assert!(one(nan(), nan()), "the server holds NaN equal to itself");
         assert!(one(text("a"), Bson::Symbol("a".into())));
         assert!(may_be_one(&text("a"), &text("A"), true));
         assert!(one(doc! { "k": [1] }.into(), doc! { "k": [1.0] }.into()));

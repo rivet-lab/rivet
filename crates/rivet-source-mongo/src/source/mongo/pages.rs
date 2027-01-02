@@ -97,12 +97,14 @@ impl Built {
 /// Where a read of whole `_id` groups ended.
 #[derive(Debug, Default)]
 pub(super) struct End {
-    /// The last `_id` read, none where the read found no document that has one.
+    /// The `_id` of the last document read, none where it has none or there was no document.
     pub(super) last: Option<Bson>,
     /// How many documents of it were read.
     pub(super) taken: usize,
-    /// The `_id` the next page starts with, where it was seen.
+    /// The `_id` the next page starts with, where a document of it was seen.
     pub(super) next: Option<Bson>,
+    /// Whether a document was read.
+    pub(super) any: bool,
     /// Whether documents of `last` are left: none of them was handed on.
     pub(super) inside: bool,
 }
@@ -170,7 +172,7 @@ impl Pages<'_> {
         Ok(last)
     }
 
-    /// Reads `left` documents after `after` and sees one more, which tells whether the page ends inside an `_id`. The documents of the last `_id` are kept back until it does not; where it does, or they are more than one batch, none of them is handed on.
+    /// Reads `left` documents after `after` and sees one more, which tells whether the page ends inside an `_id`. A document without an `_id` is handed on at once: no page can start after it. The documents of the last `_id` are kept back until it does not; where it does, or they are more than one batch, none of them is handed on.
     pub(super) async fn groups(
         &self,
         after: Option<&Bson>,
@@ -185,6 +187,7 @@ impl Pages<'_> {
         let (mut end, mut read) = (End::default(), 0usize);
         while let Some((id, row)) = self.next(&mut cursor).await? {
             read += 1;
+            end.any = true;
             let same = !kept.is_empty() && id == end.last;
             if same && (read > left || kept.len() >= out.most) {
                 end.inside = true;
@@ -196,9 +199,13 @@ impl Pages<'_> {
             }
             if !same {
                 kept.drain(..).try_for_each(|row| out.take(row))?;
-                end.last = id;
             }
-            kept.push(row);
+            if id.is_some() {
+                kept.push(row);
+            } else {
+                out.take(row)?;
+            }
+            end.last = id;
         }
         end.taken = kept.len();
         kept.into_iter().try_for_each(|row| out.take(row))?;
