@@ -108,7 +108,7 @@ pub(crate) fn refuse_retyped_columns(
         return Ok(());
     }
     let columns_of = |run: &str| -> Result<Option<Vec<LoadSpecColumn>>> {
-        let spec = read.of(run)?.cloned();
+        let spec = read.of_run(run)?;
         let manifest = runs.iter().find(|(_, m)| m.run_id == run);
         Ok(spec.map(|s| match manifest {
             Some((key, _)) => renamed(s.columns, |name| renames.name_now(key, name)),

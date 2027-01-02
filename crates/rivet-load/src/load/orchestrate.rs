@@ -898,14 +898,14 @@ fn refuse_another_source(
     Ok(())
 }
 
-/// The extraction runs `target` already holds, by the ledger; `None` (warned) when it cannot be read and the mode overwrites.
+/// The extraction runs `target` already holds, by the ledger, and that answer whole; none and `None` (warned) when it cannot be read and the mode overwrites.
 pub(crate) fn already_loaded(
     state: &StateStore,
     plan: &load::plan::LoadPlan,
     target: &TargetTable,
-) -> Result<Option<LoadedRuns>> {
+) -> Result<(std::collections::HashSet<String>, Option<LoadedRuns>)> {
     Ok(match state.loads().loaded_runs(target) {
-        Ok(loaded) => Some(loaded),
+        Ok(known) => (known.run_ids.clone(), Some(known)),
         Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
             return Err(crate::error::coded_over(
                 crate::error::codes::LOAD_LEDGER_UNREADABLE,
@@ -926,7 +926,7 @@ pub(crate) fn already_loaded(
                  consults the set",
                 target.table
             );
-            None
+            Default::default()
         }
     })
 }
@@ -1000,11 +1000,7 @@ pub fn prepare_load(
         active_at_fetch,
         marker_active,
     } = staged_runs(store, plan, state)?;
-    let known = already_loaded(state, plan, target)?;
-    let loaded = known
-        .as_ref()
-        .map(|k| k.run_ids.clone())
-        .unwrap_or_default();
+    let (loaded, known) = already_loaded(state, plan, target)?;
     if let Some(note) = empty_prefix_note(&plan.table, &plan.gcs_prefix, keyed.is_empty(), &loaded)
     {
         eprintln!("{note}");

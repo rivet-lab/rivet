@@ -32,8 +32,8 @@ pub(crate) fn refuse_columns_of_one_name(
         if pair.is_some() {
             break;
         }
-        let columns = specs.of(&run.run_id)?.map_or(&[][..], |s| &s.columns);
-        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        let columns = specs.of_run(&run.run_id)?.map(|s| s.columns);
+        let names: Vec<String> = columns.into_iter().flatten().map(|c| c.name).collect();
         pair = one_name(loader, &names);
     }
     let Some((a, b)) = pair else {

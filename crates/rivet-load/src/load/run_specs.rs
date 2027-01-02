@@ -46,7 +46,7 @@ impl<'a> RunSpecs<'a> {
     }
 
     /// What `run` recorded, or `None` for a run that recorded nothing.
-    pub(crate) fn of(&self, run: &str) -> Result<Option<&LoadSpec>> {
+    pub(crate) fn of_run(&self, run: &str) -> Result<Option<LoadSpec>> {
         if self.read.get().is_none() || seeded!("load-asks-the-state-twice", true, false) {
             let pinned = self.plan.pinned_run.iter().map(|(id, _)| id.as_str());
             let mut ids: Vec<&str> = self.runs.iter().map(|(_, m)| m.run_id.as_str()).collect();
@@ -58,6 +58,6 @@ impl<'a> RunSpecs<'a> {
             let found = before_write(specs.load_specs_of_runs(&self.plan.export_name, unit, &ids))?;
             self.read.get_or_init(|| found);
         }
-        Ok(self.read.get().and_then(|specs| specs.get(run)))
+        Ok(self.read.get().and_then(|specs| specs.get(run)).cloned())
     }
 }

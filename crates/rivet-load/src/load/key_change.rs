@@ -181,10 +181,10 @@ pub(crate) fn refuse_changed_key(
     let mut keys = Vec::new();
     let mut untold = None;
     for (manifest, run) in before_write(oldest_first(runs))? {
-        let spec = specs.of(&run.run_id)?;
+        let spec = specs.of_run(&run.run_id)?;
         let name_now = |c: &str| renames.name_now(manifest, c);
-        untold = untold.or_else(|| spec.and_then(|spec| untold_key(plan, spec)));
-        keys.extend(spec.and_then(|spec| key_of(plan, spec.clone(), name_now)));
+        untold = untold.or_else(|| spec.as_ref().and_then(|spec| untold_key(plan, spec)));
+        keys.extend(spec.and_then(|spec| key_of(plan, spec, name_now)));
     }
     let mut change = first_change(&keys);
     let loaded = specs
@@ -268,7 +268,8 @@ pub(crate) fn refuse_wider_key(
     }
     let mut read: Vec<Vec<String>> = Vec::new();
     for (manifest, run) in runs {
-        if let Some(key) = specs.of(&run.run_id)?.and_then(LoadSpec::read_key) {
+        let spec = specs.of_run(&run.run_id)?;
+        if let Some(key) = spec.and_then(|s| s.read_key()) {
             read.push(key.iter().map(|c| renames.name_now(manifest, c)).collect());
         }
     }
