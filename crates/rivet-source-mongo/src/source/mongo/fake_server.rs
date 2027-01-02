@@ -29,6 +29,10 @@ pub(super) struct Shelf {
     /// The id a change stream's cursor stays open under; 0 closes it at once.
     pub stream_cursor: i64,
     pub cursors_killed: usize,
+    /// A change stream opens on a batch that holds an event, unless its pipeline matches none.
+    pub busy: bool,
+    /// A change stream opens without saying how far its first batch goes.
+    pub tokenless: bool,
     /// The batches an open change stream gets next, each with the token it was read up to; an empty one at `00` after them.
     pub stream_batches: std::collections::VecDeque<(Vec<Document>, &'static str)>,
     /// The cluster time `hello` tells.
@@ -182,7 +186,19 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                 let rows: Vec<Bson> = shelf.docs.iter().cloned().map(Bson::Document).collect();
                 doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": rows }, "ok": 1.0 }
             } else if watch {
-                doc! { "cursor": { "id": shelf.stream_cursor, "ns": ns, "firstBatch": [], "postBatchResumeToken": { "_data": "00" } }, "ok": 1.0 }
+                let none = doc! { "$match": { "operationType": { "$in": [] } } };
+                let matches_none = command
+                    .get_array("pipeline")
+                    .is_ok_and(|stages| stages.contains(&Bson::Document(none)));
+                let batch = match shelf.busy && !matches_none {
+                    true => vec![Bson::Document(doc! { "_id": { "_data": "01" } })],
+                    false => Vec::new(),
+                };
+                let mut cursor = doc! { "id": shelf.stream_cursor, "ns": ns, "firstBatch": batch };
+                if !shelf.tokenless {
+                    cursor.insert("postBatchResumeToken", doc! { "_data": "00" });
+                }
+                doc! { "cursor": cursor, "ok": 1.0 }
             } else {
                 let n = i64::try_from(shelf.docs.len()).unwrap_or(i64::MAX);
                 doc! { "cursor": { "id": 0i64, "ns": ns, "firstBatch": [{ "_id": 1, "n": n }] }, "ok": 1.0 }

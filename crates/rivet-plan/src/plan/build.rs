@@ -2,7 +2,7 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::scalar::{count_usize, to_i64};
-use crate::sql::{Statement, TableName};
+use crate::sql::{Statement, TableName, UNHELD_KEY};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -472,10 +472,15 @@ fn introspect_table(
             && source_type.keyset_rules().pages_unique_key_without_int_pk);
     if !composite && pages_by_key && !introspection.keyset_keys.is_empty() {
         let overrides = parse_column_overrides(&export.columns, &export.name)?;
-        let mappings = src
-            .catalog()
-            .type_mappings(&key_base_query(export, table), &overrides)?;
-        introspection.admit_keyset_keys(source_type, &mappings);
+        let base = key_base_query(export, table);
+        let mappings = src.catalog().type_mappings(&base, &overrides)?;
+        let keys: Vec<&str> = introspection
+            .keyset_keys
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let stored = crate::source::stored_mappings(src, &base, &overrides, &keys)?;
+        introspection.admit_keyset_keys(source_type, &mappings, &stored);
     }
     if composite {
         let overrides = parse_column_overrides(&export.columns, &export.name)?;
@@ -917,6 +922,9 @@ fn validated_implicit_key<'a>(
         }
         Some(key) => Ok(key),
         None => {
+            for (key, _) in &introspection.refused_keyset_keys {
+                refuse_mysql_uuid_keyset_key(source_type, export, key)?;
+            }
             let refused: String = introspection
                 .refused_keyset_keys
                 .iter()
@@ -987,7 +995,7 @@ fn check_chunk_by_key(
                 "export '{}': chunk_by_key {} is not a usable composite keyset key on {} — a \
                  list must be the table's PRIMARY KEY columns in key order (the primary key is \
                  [{}]), each of an integer / string / date / timestamp without time zone / uuid \
-                 type. Name the primary key's columns in order, key on a single unique column, \
+                 type. {UNHELD_KEY}. Name the primary key's columns in order, key on a single unique column, \
                  or use `mode: full`.",
                 export.name,
                 chunk_key,
@@ -999,7 +1007,7 @@ fn check_chunk_by_key(
         let cause = introspection
             .refused_keyset_key(key)
             .map(|c| format!(" Column '{key}' {c}."))
-            .unwrap_or_default();
+            .unwrap_or_else(|| format!(" {UNHELD_KEY}."));
         crate::rivet_bail!(
             crate::error::codes::PLAN_CHUNK_KEY_UNUSABLE,
             "export '{}': chunk_by_key '{}' is not a usable keyset key on {} — it must be a \
@@ -1055,6 +1063,9 @@ fn chunked_strategy_from_introspection(
     }
 
     if let Some(chunk_key) = export.chunk_by_key.as_ref() {
+        for column in chunk_key.columns() {
+            refuse_mysql_uuid_keyset_key(source_type, export, column)?;
+        }
         check_chunk_by_key(source_type, export, tbl, chunk_key, introspection)?;
         log::info!(target: "rivet::plan::build",
             "export '{}': keyset (seek) pagination on '{}' (chunk_size={})",
@@ -1062,9 +1073,6 @@ fn chunked_strategy_from_introspection(
             chunk_key,
             chunk_size
         );
-        for column in chunk_key.columns() {
-            refuse_mysql_uuid_keyset_key(source_type, export, column)?;
-        }
         let rest = chunk_key.rest().to_vec();
         return Ok((
             keyset_plan(export, chunk_key.lead(), rest, chunk_size),
@@ -1867,6 +1875,36 @@ mod tests {
         assert_eq!(queries, vec!["SELECT k FROM t WHERE live".to_string()]);
     }
 
+    /// A key `columns:` declares a type it is not sorted by is no candidate, and is asked about under its own type too.
+    #[test]
+    fn a_key_declared_out_of_its_own_order_is_no_candidate() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let introspection = crate::source::TableIntrospection {
+            keyset_keys: vec!["k".into()],
+            row_estimate: 10,
+            ..Default::default()
+        };
+        let mut export = chunked_by(Some(&["k"]), None);
+        export.columns = [("k".to_string(), "int64".to_string())].into();
+        let catalog = ScriptedCatalog::default().mapping_with(|_, declared| {
+            let held = declared.get("k").cloned().unwrap_or(RivetType::Text);
+            let column = SourceColumn::simple("k", "varchar", false);
+            Ok(vec![TypeMapping::from_source(&column, held)])
+        });
+        let mut src = ScriptedSource::over(catalog)
+            .introspect_with(move |_| Ok(introspection.clone()))
+            .scalar_with(|_| Ok(Some("1".into())));
+        let table = crate::sql::TableName::written("t");
+        let got = introspect_table(&mut src, SourceType::Mysql, table, &export).unwrap();
+        assert!(got.keyset_keys.is_empty());
+        assert!(
+            got.refused_keyset_key("k")
+                .unwrap()
+                .starts_with("holds text")
+        );
+        assert_eq!(src.catalog.seen_queries.len(), 2);
+    }
+
     /// A composite key reads the primary key and the columns a tuple cursor can advance.
     #[test]
     fn a_composite_key_reads_the_columns_a_tuple_cursor_can_advance() {
@@ -1904,7 +1942,6 @@ mod tests {
         let unusable = [
             (SourceType::Mysql, RivetType::Binary, "is binary"),
             (SourceType::Mysql, RivetType::Bool, "is a boolean"),
-            (SourceType::Mysql, RivetType::Enum, "is an ENUM or SET"),
             (
                 SourceType::Mysql,
                 RivetType::Time {
@@ -1960,6 +1997,7 @@ mod tests {
                 &crate::types::SourceColumn::simple("payload", "bytea", false),
                 RivetType::Binary,
             )],
+            &[],
         );
         let mut export = minimal_export();
         export.name = "events".into();
@@ -2671,6 +2709,15 @@ mod tests {
             ),
             "PostgreSQL casts the literal to uuid, so its keyset stays"
         );
+        let mut refused = intro(None, &[], 1_000_000, Some(100), &[]);
+        refused.refused_keyset_keys = vec![("id".into(), "holds bytes")];
+        for key in [Some("id".into()), None] {
+            e.chunk_by_key = key;
+            let err = chunked_strategy_from_introspection(SourceType::Mysql, &e, "t", 3, &refused)
+                .unwrap_err();
+            let code = crate::error::error_code(&err);
+            assert_eq!(code, Some("RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE"), "{err}");
+        }
     }
 
     fn intro(
