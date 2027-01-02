@@ -764,7 +764,7 @@ mod tests {
     fn a_partition_is_only_told_to_reset_its_export() {
         let partition = ResolvedRunPlan {
             export_name: "orders__x__2026-01-01".into(),
-            catalog_query: Some("SELECT * FROM orders".into()),
+            catalog_query: Some(crate::sql::Statement::in_test("SELECT * FROM orders")),
             ..plan()
         };
         let said = ways_out(&partition);

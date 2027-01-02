@@ -211,7 +211,8 @@ mod tests {
     ) -> (crate::error::Result<()>, RunSummary, StateStore) {
         let state = StateStore::open_in_memory().unwrap();
         let mut summary = RunSummary::new(plan);
-        let request = ExportRequest::unwrapped("q", &plan.tuning, &plan.column_overrides);
+        let asked = crate::sql::Statement::in_test("q");
+        let request = ExportRequest::unwrapped(&asked, &plan.tuning, &plan.column_overrides);
         let TypesFrom::Read(judging) = TypesFrom::the_read(&state, strict) else {
             unreachable!("the read tells them")
         };
@@ -308,7 +309,7 @@ mod tests {
         }
         plan.source.source_type = SourceType::Postgres;
         plan.strategy = cursor(single, None);
-        plan.catalog_query = Some("own".into());
+        plan.catalog_query = Some(crate::sql::Statement::in_test("own"));
         assert!(!read_tells_types(&plan), "a window over a window");
     }
 
@@ -317,7 +318,7 @@ mod tests {
     fn only_a_read_of_the_own_statement_tells_its_types() {
         let mut plan = test_plan();
         assert!(read_tells_types(&plan));
-        plan.catalog_query = Some("own".into());
+        plan.catalog_query = Some(crate::sql::Statement::in_test("own"));
         assert!(!read_tells_types(&plan));
         plan.catalog_query = None;
         plan.strategy = ExtractionStrategy::Keyset(KeysetPlan {

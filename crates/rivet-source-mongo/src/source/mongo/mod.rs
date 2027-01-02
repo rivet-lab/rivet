@@ -581,7 +581,7 @@ impl MongoSource {
     }
 
     /// The row count `sql` asks for, counted within `limit_s` seconds (0 = no limit); `None` for any other question.
-    fn counted_within(&self, sql: &str, limit_s: u64) -> Result<Option<String>> {
+    fn counted_within(&self, sql: &crate::sql::Statement, limit_s: u64) -> Result<Option<String>> {
         if !sql.to_ascii_lowercase().contains("count(") {
             return Ok(None);
         }
@@ -972,7 +972,7 @@ impl Catalog for MongoSource {
     /// The JSON-blob model has a fixed two-column schema; the flat `_id` is labelled by the BSON types the named collection holds.
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         self.flat_mappings(
@@ -985,7 +985,7 @@ impl Catalog for MongoSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -999,7 +999,11 @@ impl Catalog for MongoSource {
         column_grants::readable_columns_for_batch(&self.session, table.as_written()).map(Some)
     }
 
-    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Answer<(), HoldsNull>> {
+    fn column_nullable(
+        &mut self,
+        _query: &crate::sql::Statement,
+        _column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         Ok(nullability(None))
     }
 
@@ -1007,13 +1011,16 @@ impl Catalog for MongoSource {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         let collection = collection_of(crate::sql::strip_select_star_from(query), query)?;
@@ -1109,7 +1116,7 @@ impl Source for MongoSource {
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.counted_within(sql, statement_timeout_s)
@@ -1277,7 +1284,7 @@ impl Source for MongoSource {
     }
 
     /// The only scalar rivet asks a `mode: full` source is the reconcile row count.
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
         self.counted_within(sql, 0)
     }
 
@@ -2095,7 +2102,8 @@ mod collection_identity_tests {
         tuning: &SourceTuning,
     ) -> (Result<()>, usize) {
         let overrides = ColumnOverrides::default();
-        let mut request = ExportRequest::unwrapped("SELECT * FROM t", tuning, &overrides);
+        let whole = crate::sql::Statement::in_test("SELECT * FROM t");
+        let mut request = ExportRequest::unwrapped(&whole, tuning, &overrides);
         request.page_limit = page_limit;
         let mut sink = Rows::default();
         let outcome = source.export(&request, &mut sink);
@@ -2184,7 +2192,7 @@ mod collection_identity_tests {
         let mut mongo = source(&fake);
         assert_eq!(
             mongo
-                .query_scalar_within("SELECT count(*) FROM t", 1)
+                .query_scalar_within(&crate::sql::Statement::in_test("SELECT count(*) FROM t"), 1)
                 .unwrap(),
             Some("5".to_string())
         );
@@ -2478,7 +2486,7 @@ mod collection_identity_tests {
     fn a_read_past_its_limit_is_cut_by_the_server() {
         let fake = FakeMongo::serving(&FIRST, documents(3));
         fake.shelf.lock().unwrap().works_ms = 5_000;
-        let count = "SELECT COUNT(*) FROM t";
+        let count = &crate::sql::Statement::in_test("SELECT COUNT(*) FROM t");
         let within = |limit_s: u64| {
             let mut run = source(&fake);
             let tuning = SourceTuning {
@@ -2486,7 +2494,8 @@ mod collection_identity_tests {
                 ..SourceTuning::from_config(None)
             };
             let overrides = ColumnOverrides::default();
-            let request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides);
+            let base = crate::sql::Statement::in_test("SELECT * FROM t");
+            let request = ExportRequest::unwrapped(&base, &tuning, &overrides);
             [
                 run.export(&request, &mut Rows::default()).map(drop),
                 run.key_ceiling("t", None, limit_s).map(drop),
@@ -2524,7 +2533,8 @@ mod collection_identity_tests {
             cursor_column: None,
             last_run_at: None,
         };
-        let request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides)
+        let whole = crate::sql::Statement::in_test("SELECT * FROM t");
+        let request = ExportRequest::unwrapped(&whole, &tuning, &overrides)
             .with_cursor(Some(&from))
             .with_upper_bound(Some(&ceil))
             .with_page_limit(10);
