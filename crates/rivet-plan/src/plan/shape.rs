@@ -24,6 +24,7 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "single_pass_of",
     "collection_incarnation",
     "found_tables",
+    "days_not_checked",
     "strategy",
     "destination",
     "quality",
