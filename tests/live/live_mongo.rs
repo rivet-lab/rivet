@@ -460,6 +460,12 @@ fn mongo_pages_over_a_repeated_id_deliver_every_document() {
     let as_double = doc! { "$set": { "_id": { "$toDouble": "$_id" } } };
     let twins = doc! { "$unionWith": { "coll": "t", "pipeline": [as_double] } };
     view("equal", "t", vec![twins]);
+    let letters = doc! { "$arrayElemAt": [["d", "a", "A", "b", "B", "c", "C", "e"], "$_id"] };
+    let letters = vec![doc! { "$project": { "_id": letters } }];
+    let english = doc! { "locale": "en", "strength": 2 };
+    let cased =
+        doc! { "create": "cased", "viewOn": "t", "pipeline": letters, "collation": english };
+    m.run_command_on(&db, cased).expect("create a view");
 
     for name in ["unwound", "doubled", "timed", "one_each", "filtered"] {
         for pages in ["page_size: 4", "page_size: 1"] {
@@ -467,9 +473,12 @@ fn mongo_pages_over_a_repeated_id_deliver_every_document() {
         }
         batch(&db, name).run_ok();
     }
-    let said = batch(&db, "equal").mongo("page_size: 4").run_expect_fail();
-    assert!(said.contains("RIVET_SOURCE_KEYSET_KEY_UNORDERED"), "{said}");
-    batch(&db, "equal").run_ok();
+    batch(&db, "equal").mongo("page_size: 4").run_ok();
+    for name in ["equal", "cased"] {
+        let said = batch(&db, name).mongo("page_size: 3").run_expect_fail();
+        assert!(said.contains("RIVET_SOURCE_KEYSET_KEY_UNORDERED"), "{said}");
+        batch(&db, name).run_ok();
+    }
 }
 
 /// A collection sharded by another field than `_id` holds one `_id` on two shards, and its pages deliver both documents.

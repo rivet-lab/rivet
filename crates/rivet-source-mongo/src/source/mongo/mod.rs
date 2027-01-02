@@ -2,8 +2,8 @@
 
 use crate::answer::Answer;
 use crate::error::codes;
-use crate::scalar::{to_i64, to_u32, whole_i64};
-use crate::source::mongo::broken_text::{Reader, readable};
+use crate::scalar::{to_i64, whole_i64};
+use crate::source::mongo::broken_text::Reader;
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::{Arc, Weak};
@@ -27,6 +27,7 @@ use crate::source::catalog::{Catalog, HoldsNull, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::mongo::document_text::Row;
 use crate::source::mongo::id_types::CollectionRead;
+use crate::source::mongo::pages::{Built, Pages, Told};
 use crate::source::{BatchSink, CursorEdge, ExportRequest, KeySampler, Source};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
@@ -41,6 +42,7 @@ mod engine_types;
 mod errors;
 mod init;
 mod interface;
+mod pages;
 mod preflight;
 pub(crate) use document_text::DocumentText;
 pub use interface::MongoEngine;
@@ -434,8 +436,10 @@ pub(crate) struct MongoSource {
     started_as: std::collections::HashMap<String, Vec<u8>>,
     /// The collections whose last listing this source confirmed and no read has used since.
     confirmed: std::collections::HashSet<String>,
-    /// Whether a `mongos` answers, once asked.
-    routed: std::cell::OnceCell<bool>,
+    /// What the server says of itself, once asked.
+    told: std::cell::OnceCell<Told>,
+    /// What each relation whose `_id` may repeat is built of, once asked.
+    built: std::collections::HashMap<String, Built>,
     /// The limit of a count asked outside an export (0 = no limit).
     question_timeout_s: u64,
 }
@@ -465,7 +469,8 @@ impl MongoSource {
             question_timeout_s: 0,
             started_as: std::collections::HashMap::new(),
             confirmed: std::collections::HashSet::new(),
-            routed: std::cell::OnceCell::new(),
+            told: std::cell::OnceCell::new(),
+            built: std::collections::HashMap::new(),
         })
     }
 
@@ -540,9 +545,15 @@ impl MongoSource {
         if let Some((lo, hi)) = &span
             && !self.vetted.contains_key(collection)
             && !self.has_uuid(collection)
+            && self.hides_built_ids()
         {
-            self.refuse_an_unfound_id(collection, hi, limit_s)?;
-            self.refuse_an_unfound_source(collection, lo, limit_s)?;
+            let built = self.built_of(collection)?;
+            if built.sets {
+                self.refuse_an_unfound_id(collection, hi, limit_s)?;
+            }
+            if built.sets && built.unites {
+                self.refuse_an_unfound_source(collection, lo, limit_s)?;
+            }
         }
         self.vetted.insert(collection.to_string(), span);
         Ok(())
@@ -550,7 +561,7 @@ impl MongoSource {
 
     /// Whether `collection` can give one `_id` in several documents: only the unique index of an unsharded collection rules it out. A view and a time series collection are listed without a UUID, and behind a `mongos` the index holds one shard alone.
     fn ids_may_repeat(&self, collection: &str) -> bool {
-        let one_index = self.has_uuid(collection) && !self.behind_mongos();
+        let one_index = self.has_uuid(collection) && !self.told().mongos;
         seeded!("mongo-repeated-ids-paged", false, !one_index)
     }
 
@@ -586,7 +597,7 @@ impl MongoSource {
         limit_s: u64,
     ) -> Result<()> {
         let from = doc! { "_id": { "$gte": lo.get("_id").cloned().unwrap_or(Bson::Null) } };
-        if seeded!("mongo-unfound-id-paged", true, false) || !self.unites_sources(collection)? {
+        if seeded!("mongo-unfound-id-paged", true, false) {
             return Ok(());
         }
         let every = || self.count_matching(collection, doc! {}, limit_s);
@@ -602,25 +613,27 @@ impl MongoSource {
         ))
     }
 
-    /// Whether `relation` is a view that takes documents from several sources, or one over such a view; an account that may not list collections cannot tell.
-    fn unites_sources(&self, relation: &str) -> Result<bool> {
-        let Some(listed) = list_collection(&self.session, relation)? else {
-            return Ok(true);
-        };
-        let view = listed
-            .first()
-            .and_then(|row| row.get_document("options").ok());
-        let Some((view, under)) = view.and_then(|view| Some((view, view.get_str("viewOn").ok()?)))
-        else {
-            return Ok(false);
-        };
-        let stages = view.get_array("pipeline").map_or(&[][..], Vec::as_slice);
-        let unites = |stage: &Bson| {
-            stage
-                .as_document()
-                .is_some_and(|s| s.contains_key("$unionWith"))
-        };
-        Ok(stages.iter().any(unites) || self.unites_sources(under)?)
+    /// What the views under `relation` are built of, asked once an export; an account that may not list collections cannot tell, so all of it may be there.
+    fn built_of(&mut self, relation: &str) -> Result<Built> {
+        if let Some(built) = self.built.get(relation) {
+            return Ok(*built);
+        }
+        let mut built = Built::default();
+        let mut left = vec![relation.to_string()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(name) = left.pop() {
+            let Some(listed) = list_collection(&self.session, &name)? else {
+                built = Built::UNTOLD;
+                break;
+            };
+            let under = listed.iter().flat_map(|row| built.take(row));
+            left.extend(under.filter(|name| seen.insert(name.clone())));
+            if !self.hides_built_ids() {
+                break;
+            }
+        }
+        self.built.insert(relation.to_string(), built);
+        Ok(built)
     }
 
     /// The documents of `collection` that `filter` leaves, counted by the server.
@@ -670,13 +683,18 @@ impl MongoSource {
         db.collection(collection)
     }
 
-    /// Whether a `mongos` answers, or the server does not say; asked once.
-    fn behind_mongos(&self) -> bool {
-        *self.routed.get_or_init(|| {
+    /// What the server says of itself, asked once; one that does not say may be either.
+    fn told(&self) -> Told {
+        *self.told.get_or_init(|| {
             let (client, db) = (self.session.client(), self.session.db());
             let told = self.session.block_on(cdc::server_identity(client, db));
-            told.map_or(true, |hello| cdc::is_mongos(&hello))
+            told.map_or(Told::UNTOLD, |hello| Told::of(&hello))
         })
+    }
+
+    /// Whether the server is one that finds no document by an `_id` a view builds by `$set`: a defect of MongoDB before 7.0.
+    fn hides_built_ids(&self) -> bool {
+        self.told().before_7
     }
 
     /// Refuse a page of `collection` that took `taken` documents of its last `_id` where the server holds more that are equal to it, as `1` and `1.0` are: the next page seeks past them.
@@ -690,14 +708,48 @@ impl MongoSource {
         if sharing <= taken {
             return Ok(());
         }
-        crate::rivet_bail!(
-            codes::SOURCE_KEYSET_KEY_UNORDERED,
-            "'{collection}' gives `_id` values that MongoDB holds equal to {} and that differ in \
-             type or spelling: a page seeks past all of them, so some would be skipped. Remove \
-             `page_size`, `resume` and `parallel` to read it with a single cursor, or give each \
-             document of the view an `_id` of its own.",
-            last.clone().into_relaxed_extjson()
-        );
+        Err(pages::split(collection, last))
+    }
+
+    /// Read the pages `read` asks for into `out`, each to the last document of the `_id` it ends on, and give the last `_id`.
+    fn read_whole_ids(
+        &mut self,
+        read: &Pages<'_>,
+        page: usize,
+        after: Option<Bson>,
+        out: &mut Documents<'_>,
+    ) -> Result<Option<Bson>> {
+        let (mut after, mut last) = (after, None);
+        loop {
+            let left = page - out.total;
+            let end = self
+                .session
+                .block_on(read.groups(after.as_ref(), left, out))?;
+            last = end.last.or(last);
+            let Some(id) = &last else {
+                return Ok(None);
+            };
+            if end.inside {
+                let found = self.session.block_on(read.group(id, out))?;
+                if found == 0 {
+                    self.refuse_an_unfound_id(
+                        read.name,
+                        &doc! { "_id": id.clone() },
+                        read.limit_s,
+                    )?;
+                }
+                if out.total < page {
+                    after.clone_from(&last);
+                    continue;
+                }
+            }
+            if let Some(next) = &end.next
+                && id_types::may_be_one(id, next, self.built_of(read.name)?.collated)
+            {
+                self.refuse_a_split_id(read.name, (id, end.taken), read.limit_s)?;
+            }
+            return Ok(last);
+        }
     }
 
     /// The blob mappings of `read`, the flat `_id` labelled as of many types beside its type, else by the BSON types its collection holds, when the `_id` is not overridden, and the span that takes: the `known` one or one asked now.
@@ -1289,25 +1341,6 @@ fn opened(
     db.collection_with_options(name, options)
 }
 
-/// `find` as a page of `page` documents by `_id`, which the server ends, or the reader where the page `goes_on` to the last document of an `_id`.
-fn one_page(
-    find: mongodb::action::Find<'_, RawDocumentBuf>,
-    order: i32,
-    page: usize,
-    goes_on: bool,
-) -> mongodb::action::Find<'_, RawDocumentBuf> {
-    let find = find.sort(doc! { "_id": order });
-    if !goes_on {
-        return find.limit(to_i64(page));
-    }
-    find.batch_size(first_batch(page)).allow_disk_use(true)
-}
-
-/// The documents a page of `page` that goes on past its end asks for at once: the one that ends it comes with them.
-fn first_batch(page: usize) -> u32 {
-    to_u32(page).min(FIRST_BATCH_DOCS) + 1
-}
-
 /// How a read pages by `_id`: its row limit, the operator its cursor is compared by and the sort order; an edge read takes one document.
 fn paged_as(
     page_limit: Option<usize>,
@@ -1411,17 +1444,11 @@ impl Source for MongoSource {
         let schema = blob_schema(&mappings)?;
         sink.on_schema(schema.clone())?;
 
-        let coll = opened(&db, coll_name, self.snapshot);
-        let text = self.text;
-        let no_cursor_timeout =
-            sets_no_cursor_timeout(self.no_cursor_timeout, self.started_as.get(coll_name));
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
 
         let (page_limit, past, order) = paged_as(request.page_limit, request.edge);
         let token = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
         let after_id = token.map(decode_id_cursor).transpose()?;
-        let last_id = request.upper_bound.map(decode_id_cursor).transpose()?;
-
         let limit_s = request.tuning.statement_timeout_s;
         match page_limit {
             Some(_) => self.vet_pages(coll_name, span, limit_s)?,
@@ -1429,60 +1456,41 @@ impl Source for MongoSource {
             None => self.warn_if_heterogeneous_id(coll_name, span),
         }
 
-        let ends_past =
+        let whole_ids =
             page_limit.filter(|_| request.edge.is_none() && self.ids_may_repeat(coll_name));
-        let (total, last_read) = self.session.block_on(async {
-            let filter = id_filter(past, after_id.as_ref(), last_id.as_ref());
-            let mut find = match page_limit {
-                None => coll.find(filter).batch_size(FIRST_BATCH_DOCS),
-                Some(page) => one_page(coll.find(filter), order, page, ends_past.is_some()),
-            };
-            if no_cursor_timeout {
-                find = find.no_cursor_timeout(true);
+        let pages = Pages {
+            coll: opened(&db, coll_name, self.snapshot),
+            name: coll_name,
+            text: self.text,
+            typed: read.typed,
+            by: (past, order),
+            upper: request.upper_bound.map(decode_id_cursor).transpose()?,
+            limit_s,
+            no_cursor_timeout: sets_no_cursor_timeout(
+                self.no_cursor_timeout,
+                self.started_as.get(coll_name),
+            ),
+        };
+        let mut out = Documents {
+            schema,
+            most: batch_rows,
+            held: Held::default(),
+            total: 0,
+            pace: AdaptiveBatchController::new(request.tuning, batch_rows),
+            sink,
+        };
+        let last = match whole_ids {
+            Some(page) => self.read_whole_ids(&pages, page, after_id, &mut out)?,
+            None => {
+                let all = pages.all(after_id.as_ref(), page_limit, &mut out);
+                self.session.block_on(all)?
             }
-            if let Some(limit) = server_limit(limit_s) {
-                find = find.max_time(limit);
-            }
-            let mut cursor = find.await.within(limit_s)?;
-            let mut out = Documents {
-                schema,
-                most: batch_rows,
-                held: Held::default(),
-                total: 0,
-                pace: AdaptiveBatchController::new(request.tuning, batch_rows),
-                sink,
-            };
-            let mut max_id: Option<Bson> = None;
-            let mut taken = 0;
-            while let Some(raw) = cursor.try_next().await.within(limit_s)? {
-                let read_row = || Ok((stored_id(&raw)?, text.render(&raw)?));
-                let (id, document) = readable(&raw, Reader::Collection(coll_name), read_row())?;
-                let same = id == max_id;
-                if !same && ends_past.is_some_and(|page| out.total >= page) {
-                    break;
-                }
-                taken = if same { taken + 1 } else { 1 };
-                let row = Row {
-                    id: id_to_string(id.as_ref()),
-                    id_type: read.typed.then(|| id_types::type_alias(id.as_ref())),
-                    document,
-                };
-                if page_limit.is_some() {
-                    max_id = id;
-                }
-                out.take(row)?;
-            }
-            out.emit()?;
-            if let Some(id) = &max_id {
-                out.sink.set_source_cursor(encode_id_cursor(id)?);
-            }
-            Ok::<_, anyhow::Error>((out.total, max_id.map(|id| (id, taken))))
-        })?;
-        if let Some((last, taken)) = &last_read
-            && ends_past.is_some_and(|page| total >= page)
-        {
-            self.refuse_a_split_id(coll_name, (last, *taken), limit_s)?;
+        };
+        out.emit()?;
+        if let Some(id) = last.filter(|_| page_limit.is_some()) {
+            out.sink.set_source_cursor(encode_id_cursor(&id)?);
         }
+        let total = out.total;
 
         seeded!(
             "mongo-empty-read-after-drop",
@@ -1931,7 +1939,10 @@ mod tests {
             })),
             Some(5)
         );
-        assert_eq!(b(&Bson::ObjectId(ObjectId::new())), Some(6));
+        assert_eq!(
+            b(&Bson::ObjectId(mongodb::bson::oid::ObjectId::new())),
+            Some(6)
+        );
         assert_eq!(b(&Bson::Boolean(true)), Some(7));
         assert_eq!(b(&Bson::DateTime(DateTime::from_millis(0))), Some(8));
         assert_eq!(
@@ -2649,54 +2660,82 @@ mod collection_identity_tests {
         assert_eq!(rows, 2);
     }
 
-    /// A find by `_id` on `fake` gives `held` documents up to its limit, and every other find all it holds now.
-    fn finds_by_id(fake: &FakeMongo, held: usize) {
+    /// Lets `fake` answer a find by its filter, sort and limit, numbers of two types held equal, and by `$eq` only what `hidden` leaves; gives the count of the finds by `$eq`.
+    fn finds_by_id(fake: &FakeMongo, hidden: bool) -> Arc<std::sync::Mutex<usize>> {
         let all = fake.shelf.lock().unwrap().docs.clone();
+        let asked_by_id = Arc::new(std::sync::Mutex::new(0));
+        let count = asked_by_id.clone();
+        let number = |id: &Bson| id.as_f64().or(id.as_i32().map(f64::from)).unwrap();
         fake.shelf.lock().unwrap().on_find = Some(Box::new(move |shelf, asked| {
-            let filter = asked.get_document("filter");
-            let by_id = filter.and_then(|f| f.get_document("_id"));
-            let up_to = asked
-                .get_i64("limit")
-                .map_or(held, |n| usize::try_from(n).unwrap());
-            shelf.docs = match by_id.is_ok_and(|id| id.contains_key("$eq")) {
-                true => vec![doc! { "_id": 2 }; held.min(up_to)],
-                false => all.clone(),
+            let by_id = asked
+                .get_document("filter")
+                .and_then(|f| f.get_document("_id"));
+            let bound = |op: &str| by_id.as_ref().ok().and_then(|id| id.get(op)).map(number);
+            let (same, past) = (bound("$eq"), bound("$gt"));
+            *count.lock().unwrap() += usize::from(same.is_some());
+            let id = |doc: &Document| number(doc.get("_id").unwrap());
+            let gives = |doc: &&Document| {
+                same.is_none_or(|n| !hidden && id(doc).total_cmp(&n).is_eq())
+                    && past.is_none_or(|n| id(doc) > n)
             };
+            let up_to = asked.get("limit").and_then(Bson::as_i64).unwrap_or(99);
+            let mut found: Vec<_> = all.iter().filter(gives).cloned().collect();
+            if asked
+                .get_document("sort")
+                .is_ok_and(|s| s.get_i32("_id") == Ok(-1))
+            {
+                found.reverse();
+            }
+            found.truncate(usize::try_from(up_to).unwrap());
+            shelf.docs = found;
         }));
+        asked_by_id
     }
 
     /// A view is not paged where the server does not find by its `_id` a document it gives; one that is gone stops nothing, nor does a collection.
     #[test]
     fn a_view_whose_ids_the_server_does_not_find_is_not_paged() {
-        let asked = |view: bool, hi: i32| {
+        let asked = |view: bool, hi: i32, stage: &str, wire: i32| {
             let fake = FakeMongo::serving(&FIRST, documents(3));
-            fake.shelf.lock().unwrap().view = view;
-            finds_by_id(&fake, 0);
+            {
+                let mut shelf = fake.shelf.lock().unwrap();
+                (shelf.view, shelf.wire) = (view, wire);
+                shelf.stages = vec![doc! { stage: { "_id": { "k": "$a" } } }];
+            }
+            finds_by_id(&fake, true);
             let mut source = source(&fake);
             source.confirm_collection("t").unwrap();
             let span = Some((doc! { "_id": 0 }, doc! { "_id": hi }));
             source.vet_pages("t", Some(span), 0)
         };
-        let refused = asked(true, 2);
-        assert_eq!(code(refused), Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
-        asked(true, 9).expect("the document is gone");
-        asked(false, 2).expect("a collection is not asked");
+        for stage in ["$set", "$addFields"] {
+            let refused = asked(true, 2, stage, 17);
+            assert_eq!(code(refused), Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
+        }
+        asked(true, 9, "$set", 17).expect("the document is gone");
+        asked(false, 2, "$set", 17).expect("a collection is not asked");
+        asked(true, 2, "$project", 17).expect("the server finds such an `_id`");
+        asked(true, 2, "$set", 21).expect("MongoDB 7.0 is not asked");
     }
 
     /// A view that unites sources is not paged where two counts by `_id` both find fewer documents than it gives; one short count is a write between the two, and a view of one source is not counted.
     #[test]
     fn a_view_with_a_source_the_server_does_not_find_by_id_is_not_paged() {
-        let union = || vec![doc! { "$match": {} }, doc! { "$unionWith": "b" }];
-        for (stages, counts, refused) in [
-            (union(), [3, 1, 1, 3], true),
-            (union(), [3, 2, 3, 3], false),
-            (union(), [3, 3, 1, 3], false),
-            (vec![doc! { "$match": {} }], [3, 1, 1, 3], false),
+        let set = doc! { "$set": { "_id": { "k": "$a" } } };
+        let union = || vec![doc! { "$unionWith": { "coll": "b", "pipeline": [set.clone()] } }];
+        for (stages, wire, counts, refused) in [
+            (union(), 17, [3, 1, 1, 3], true),
+            (union(), 17, [3, 2, 3, 3], false),
+            (union(), 17, [3, 3, 1, 3], false),
+            (union(), 21, [3, 1, 1, 3], false),
+            (vec![set.clone()], 17, [3, 1, 1, 3], false),
+            (vec![doc! { "$unionWith": "base" }], 17, [3, 1, 1, 3], false),
         ] {
             let fake = FakeMongo::serving(&[], vec![doc! { "_id": 1 }]);
             {
                 let mut shelf = fake.shelf.lock().unwrap();
                 (shelf.view, shelf.stages, shelf.counts) = (true, stages, counts.into());
+                shelf.wire = wire;
             }
             let mut source = source(&fake);
             source.confirm_collection("t").unwrap();
@@ -2707,28 +2746,79 @@ mod collection_identity_tests {
         }
     }
 
-    /// A page of a view goes on to the last document of the `_id` it ends on and no further; so does a page through a `mongos`; a page of another collection is limited by the server.
+    /// A page of a view, or through a `mongos`, goes on to the last document of the `_id` it ends on and no further, and only a page that ends inside one is asked for it; a page of another collection ends at its limit. Ids that differ and are equal to the server stop a page that ends between them.
     #[test]
     fn a_page_of_a_view_ends_after_the_last_document_of_an_id() {
-        let ids = |ids: &[i32]| ids.iter().map(|i| doc! { "_id": *i }).collect::<Vec<_>>();
-        let paged = |(view, mongos): (bool, bool), docs: Vec<Document>, limit, held: usize| {
-            let fake = FakeMongo::serving(&FIRST, docs);
-            fake.shelf.lock().unwrap().view = view;
-            fake.shelf.lock().unwrap().mongos = mongos;
-            finds_by_id(&fake, held);
-            let (outcome, rows) = read(&mut source(&fake), Some(limit));
-            (outcome.map_err(|e| crate::error::error_code(&e)), rows)
+        let paged = |(view, mongos): (bool, bool), docs: &[Document], page, batch: usize| {
+            let fake = FakeMongo::serving(&FIRST, docs.to_vec());
+            (
+                fake.shelf.lock().unwrap().view,
+                fake.shelf.lock().unwrap().mongos,
+            ) = (view, mongos);
+            let by_id = finds_by_id(&fake, false);
+            let tuning = SourceTuning {
+                batch_size: batch,
+                batch_size_memory_mb: None,
+                ..SourceTuning::from_config(None)
+            };
+            let (outcome, rows) = read_tuned(&mut source(&fake), Some(page), &tuning);
+            let by_id = *by_id.lock().unwrap();
+            (
+                outcome.map_err(|e| crate::error::error_code(&e)),
+                rows,
+                by_id,
+            )
         };
-        let docs = ids(&[1, 2, 2, 2, 3, 3]);
-        assert_eq!(paged((false, true), docs.clone(), 2, 3), (Ok(()), 4));
-        assert_eq!(paged((true, false), docs.clone(), 2, 3), (Ok(()), 4));
-        assert_eq!(paged((true, false), docs.clone(), 4, 3), (Ok(()), 4));
-        assert_eq!(paged((true, false), docs.clone(), 7, 1), (Ok(()), 6));
-        assert_eq!(paged((false, false), docs.clone(), 2, 9), (Ok(()), 6));
+        let (view, routed, plain) = ((true, false), (false, true), (false, false));
+        let docs = [1, 2, 2, 2, 3, 3].map(|id| doc! { "_id": id });
+        assert_eq!(paged(routed, &docs, 2, 99), (Ok(()), 4, 1));
+        assert_eq!(paged(view, &docs, 2, 99), (Ok(()), 4, 1));
+        assert_eq!(paged(view, &docs, 4, 99), (Ok(()), 4, 0));
+        assert_eq!(paged(view, &docs, 1, 99), (Ok(()), 1, 0));
+        assert_eq!(paged(view, &docs, 7, 99), (Ok(()), 6, 0));
+        assert_eq!(
+            paged(view, &docs, 7, 2),
+            (Ok(()), 6, 1),
+            "a group over a batch"
+        );
+        assert_eq!(paged(plain, &docs, 2, 99), (Ok(()), 2, 0));
+
         let refused = Err(Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
-        assert_eq!(paged((true, false), docs, 2, 4), (refused, 4));
-        let batches = [2, 100_000_000].map(crate::source::mongo::first_batch);
-        assert_eq!(batches, [3, crate::source::mongo::FIRST_BATCH_DOCS + 1]);
+        let twins = [doc! { "_id": 1 }, doc! { "_id": 1.0 }, doc! { "_id": 2 }];
+        assert_eq!(paged(view, &twins, 1, 99), (refused, 0, 1));
+        assert_eq!(paged(view, &twins, 2, 99), (Ok(()), 2, 0));
+        let inside = [doc! { "_id": 1 }, doc! { "_id": 1 }, doc! { "_id": 1.0 }];
+        assert_eq!(paged(view, &inside, 1, 99).0, refused);
+        assert_eq!(paged(view, &inside, 1, 99).2, 1);
+    }
+
+    /// Two ids are one to the server only where their types, or a collation, allow it.
+    #[test]
+    fn two_ids_may_be_one_to_the_server() {
+        use crate::source::mongo::id_types::may_be_one;
+        let one = |a: Bson, b: Bson| may_be_one(&a, &b, false);
+        let text = |s: &str| Bson::String(s.to_string());
+        let decimal = |s: &str| Bson::Decimal128(s.parse().unwrap());
+        assert!(one(Bson::Int32(1), Bson::Double(1.0)) && one(Bson::Int64(1), decimal("1.0")));
+        assert!(one(Bson::Null, Bson::Undefined));
+        assert!(one(text("a"), Bson::Symbol("a".into())));
+        assert!(may_be_one(&text("a"), &text("A"), true));
+        assert!(one(doc! { "k": [1] }.into(), doc! { "k": [1.0] }.into()));
+        let past_a_double = [9_007_199_254_740_992, 9_007_199_254_740_993].map(Bson::Int64);
+        let [a, b] = past_a_double;
+        assert!(!one(a, b));
+        assert!(!one(Bson::Int32(1), Bson::Int32(2)) && !one(Bson::Int32(1), Bson::Double(1.5)));
+        assert!(!one(text("a"), text("A")) && !one(text("1"), Bson::Int32(1)));
+        assert!(!one(
+            Bson::ObjectId(mongodb::bson::oid::ObjectId::new()),
+            Bson::ObjectId(mongodb::bson::oid::ObjectId::new())
+        ));
+        assert!(!one(doc! { "k": 1 }.into(), doc! { "j": 1 }.into()));
+        assert!(!one(doc! { "k": 1 }.into(), doc! { "k": 1, "j": 1 }.into()));
+        assert!(!one(
+            vec![Bson::Int32(1)].into(),
+            vec![Bson::Int32(2)].into()
+        ));
     }
 
     /// The `_id` token a cursor, a floor or a ceiling carries.

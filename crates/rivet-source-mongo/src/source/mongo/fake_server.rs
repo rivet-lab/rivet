@@ -29,6 +29,8 @@ pub(super) struct Shelf {
     pub counts: std::collections::VecDeque<i64>,
     /// Whether it says it is a `mongos`.
     pub mongos: bool,
+    /// The wire version it speaks.
+    pub wire: i32,
     pub finds: usize,
     pub on_find: Option<OnFind>,
     pub cut_find: bool,
@@ -106,7 +108,7 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
             let mut hello = doc! {
                 "ismaster": true, "isWritablePrimary": true, "helloOk": true,
                 "maxBsonObjectSize": 16_777_216, "maxMessageSizeBytes": 48_000_000,
-                "maxWriteBatchSize": 100_000, "minWireVersion": 0, "maxWireVersion": 17, "ok": 1.0,
+                "maxWriteBatchSize": 100_000, "minWireVersion": 0, "maxWireVersion": shelf.wire, "ok": 1.0,
             };
             hello.extend(
                 shelf
@@ -257,6 +259,7 @@ impl FakeMongo {
         let shelf = Arc::new(Mutex::new(Shelf {
             uuid: Some(uuid.to_vec()),
             docs,
+            wire: 17,
             ..Shelf::default()
         }));
         let accepting = shelf.clone();
