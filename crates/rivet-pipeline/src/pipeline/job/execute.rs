@@ -206,13 +206,6 @@ fn run_batch_runner(
     }
 }
 
-/// Removes the `running` marker written under `opened` when nothing replaced it.
-fn retire_an_outlived_marker(plan: &ResolvedRunPlan, left_alone: bool, opened: &str, ended: &str) {
-    if marker_outlived_its_run(left_alone, opened, ended) {
-        finalize::retire_running_marker(plan, opened);
-    }
-}
-
 /// A failed read: its records are finalized and its error keeps its own code.
 fn failed_read(
     e: anyhow::Error,
@@ -429,7 +422,6 @@ pub(super) fn execute_resolved_plan(
     let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
     let harm = HarmBracket::open_on(meta.get());
-
     let run = &tail.run;
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
@@ -445,7 +437,6 @@ pub(super) fn execute_resolved_plan(
         .and_then(|()| changed_columns::ask_of_added(plan, meta.engines(), &mut summary));
 
     meter.record_on(plan, &mut summary);
-
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
     let failed = result.is_err();
     settle_summary_status(plan, &mut summary, tail.kind, &result);
@@ -468,7 +459,9 @@ pub(super) fn execute_resolved_plan(
         (result, data_complete),
     );
     let finalized = published.finalized;
-    retire_an_outlived_marker(plan, finalized.left_alone, &ledger_run_id, &summary.run_id);
+    if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
+        finalize::retire_running_marker(plan, &ledger_run_id);
+    }
     let delivery = validate_then_publish_marker(
         meta.warehouses(),
         plan,

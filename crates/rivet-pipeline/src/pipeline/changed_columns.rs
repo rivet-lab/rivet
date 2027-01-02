@@ -219,7 +219,9 @@ pub(super) fn settle(
         gone: was.gone_by(&columns, &moves),
         columns: Some(columns),
     };
-    say_renamed(plan, &summary.earlier_rows.renamed);
+    for line in renamed_lines(plan, &summary.earlier_rows.renamed) {
+        log::info!("{line}");
+    }
     Ok(())
 }
 
@@ -404,15 +406,16 @@ fn warn_of_unknown_values(plan: &ResolvedRunPlan, unknown: &[String], summary: &
     warn(plan, message, summary);
 }
 
-/// Say which columns `rivet load` gives a new name.
-fn say_renamed(plan: &ResolvedRunPlan, renamed: &[ColumnRename]) {
-    for ColumnRename { from, to, .. } in renamed {
-        log::info!(
+/// The log line of each column `rivet load` gives a new name.
+fn renamed_lines(plan: &ResolvedRunPlan, renamed: &[ColumnRename]) -> Vec<String> {
+    let line = |ColumnRename { from, to, .. }: &ColumnRename| {
+        format!(
             "export '{}': column `{from}` is now `{to}`; the manifest says so and `rivet load` \
              renames it in the warehouse",
             plan.export_name
-        );
-    }
+        )
+    };
+    renamed.iter().map(line).collect()
 }
 
 /// Take the columns the export has now as the ones its delivered rows hold, on the operator's word: what was kept, `None` when no name stands for another column.
@@ -459,14 +462,17 @@ mod tests {
     use crate::journal::RunEvent;
     use crate::pipeline::TEST_ENGINES;
     use crate::pipeline::changed_columns::{
-        EarlierRows, accept_columns, ask_of_added, hold_for_the_next, numbered_columns,
-        refuse_replaced, settle, values_of, ways_out,
+        EarlierRows, accept, accept_columns, ask_of_added, gone_key, hold_for_the_next,
+        numbered_columns, refuse_replaced, renamed_lines, settle, values_of, ways_out,
     };
+    use crate::pipeline::connecting_engine::Connecting;
     use crate::pipeline::schema_drift::baselines_of;
     use crate::pipeline::summary::RunSummary;
     use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
     use crate::source::catalog::Filled;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::source::cdc::value::RivetValue;
+    use crate::source::engine_interface::Engines;
     use crate::state::{SchemaColumn, StateStore};
     use crate::types::{RivetType, SourceColumn, TypeMapping};
 
@@ -719,25 +725,40 @@ mod tests {
     #[test]
     fn a_whole_pass_stopped_halfway_goes_on_with_its_own_columns() {
         let plan = plan();
-        let state = delivered_through(
-            &plan,
-            &[("id", 1), ("b", 2), ("c", 3)],
-            &[&[("id", 1), ("c", 3)]],
-        );
         let key = plan.progress_key();
-        state
-            .cursors()
-            .reset(&key.export_name, &key.source)
-            .unwrap();
         let now = open(&[("id", 1), ("b", 4), ("c", 5)]);
-        let mut first = RunSummary::new(&plan);
-        settle(&plan, &state, &now, &mut first).unwrap();
-        let before = first.pending_baselines.in_force(&state, &plan.export_name);
-        assert_eq!(names(&before.unwrap()), ["id", "c"]);
-        state.cursors().set_resume_run_id(&key, "r1").unwrap();
-        refuse_replaced(&plan, &state, &now).unwrap();
         let changed = open(&[("id", 1), ("b", 6), ("c", 5)]);
-        assert!(refuse_replaced(&plan, &state, &changed).is_err());
+        let cases: [(&[&[(&str, i64)]], &[&str]); 2] = [
+            (&[], &["id", "b", "c"]),
+            (&[&[("id", 1), ("c", 3)]], &["id", "c"]),
+        ];
+        for (then, earlier) in cases {
+            let state = delivered_through(&plan, &[("id", 1), ("b", 2), ("c", 3)], then);
+            state
+                .cursors()
+                .reset(&key.export_name, &key.source)
+                .unwrap();
+            let mut first = RunSummary::new(&plan);
+            settle(&plan, &state, &now, &mut first).unwrap();
+            let before = first.pending_baselines.in_force(&state, &plan.export_name);
+            assert_eq!(names(&before.unwrap()), earlier);
+            state.cursors().set_resume_run_id(&key, "r1").unwrap();
+            refuse_replaced(&plan, &state, &now).unwrap();
+            assert!(refuse_replaced(&plan, &state, &changed).is_err());
+        }
+    }
+
+    /// Columns dropped one after another are all remembered, under a name of the export's own.
+    #[test]
+    fn every_column_gone_from_the_table_is_remembered() {
+        let plan = plan();
+        let was = [("id", 1), ("b", 2), ("c", 3)];
+        let state = delivered_through(&plan, &was, &[&[("id", 1), ("c", 3)], &[("id", 1)]]);
+        for back in ["b", "c"] {
+            let now = open(&[("id", 1), (back, 4)]);
+            assert!(refuse_replaced(&plan, &state, &now).is_err(), "{back}");
+        }
+        assert_eq!(gone_key("orders"), "orders#gone");
     }
 
     /// The columns of a view are made anew with it, so they are not compared, while the ones of a table the source found are.
@@ -861,5 +882,59 @@ mod tests {
         assert!(kept.contains("column(s) `a` as they are now"), "{kept}");
         refuse_replaced(&plan, &state, &now).unwrap();
         assert_eq!(accept_columns(&plan, &state, &now).unwrap(), None);
+    }
+
+    /// A server whose table has the columns `id`, `a` with a new number, and the added `d`, which is 7 in every older row.
+    const SERVER: Connecting = Connecting(|| {
+        let catalog = ScriptedCatalog::default()
+            .mapping(open(&[("id", 1), ("a", 3), ("d", 4)]))
+            .filled(&[("d", Some(RivetValue::Int(7)))]);
+        ScriptedSource::over(catalog)
+    });
+    const SERVED: Engines = Engines {
+        of: |_| &SERVER,
+        all: || &[&SERVER],
+    };
+
+    /// The operator's word is taken for the columns the server has now, and no server is asked for an export that reads its table anew.
+    #[test]
+    fn accepting_asks_the_server_for_the_columns_of_now() {
+        let plan = plan();
+        let state = delivered(&plan, &[("id", 1), ("a", 2)]);
+        let kept = accept(&plan, &state, SERVED).unwrap().unwrap();
+        assert!(kept.contains("column(s) `a` as they are now"), "{kept}");
+        assert_eq!(accept(&plan, &state, SERVED).unwrap(), None);
+        let full = ResolvedRunPlan {
+            strategy: ExtractionStrategy::Snapshot,
+            ..plan
+        };
+        assert_eq!(accept(&full, &state, TEST_ENGINES).unwrap(), None);
+    }
+
+    /// The value the server tells for an added column is stated for the load.
+    #[test]
+    fn a_told_value_is_stated_for_the_load() {
+        let plan = plan();
+        let state = delivered(&plan, &[("id", 1), ("a", 3)]);
+        let now = open(&[("id", 1), ("a", 3), ("d", 4)]);
+        let mut summary = RunSummary::new(&plan);
+        settle(&plan, &state, &now, &mut summary).unwrap();
+        summary.manifest_parts.push(part());
+        summary.open_mappings = Some(now);
+        ask_of_added(&plan, SERVED, &mut summary).unwrap();
+        let [stated] = &summary.earlier_rows.filled[..] else {
+            panic!("one value: {:?}", summary.earlier_rows)
+        };
+        let value = (stated.column.as_str(), &stated.value);
+        assert_eq!(value, ("d", &crate::types::FillValue::Text("7".into())));
+    }
+
+    /// The log names both names of a column the load renames.
+    #[test]
+    fn a_stated_rename_is_told_by_both_names() {
+        let renamed = settled(&[("id", 1), ("a", 2)], &[("id", 1), ("c", 2)]).unwrap();
+        let lines = renamed_lines(&plan(), &renamed.earlier_rows.renamed);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("column `a` is now `c`"), "{lines:?}");
     }
 }

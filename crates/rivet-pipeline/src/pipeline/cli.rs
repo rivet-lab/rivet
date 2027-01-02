@@ -564,8 +564,10 @@ fn accept_table_as_it_is(
 ) -> Result<Option<String>> {
     let columns = changed_columns::accept(plan, state, engines)?;
     let newest = refilled::accept_the_newest_row(state, plan, key, engines)?;
-    let kept: Vec<String> = columns.into_iter().chain(newest).collect();
-    Ok((!kept.is_empty()).then(|| kept.join("; ")))
+    Ok(columns
+        .into_iter()
+        .chain(newest)
+        .reduce(|a, b| format!("{a}; {b}")))
 }
 
 /// The source key `rivet state accept` re-binds progress to, refused when the config's source does not resolve.
