@@ -996,7 +996,7 @@ fn altered_tables_of_one_run_share_one_read_of_the_log(e: SqlEngine) {
         if at_once {
             rig.rebuilt(|rig| rig.top_line("parallel_exports: true"));
         }
-        let mut runs = || {
+        let runs = || {
             [false, true].map(|altered| {
                 for table in [&table, &other].into_iter().filter(|_| altered) {
                     e.exec(&format!("ALTER TABLE {table} ENGINE = InnoDB"));
