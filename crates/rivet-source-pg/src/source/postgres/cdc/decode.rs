@@ -238,7 +238,11 @@ pub(in crate::source::postgres) fn lost_value_steps(
     format!(
         "Log the whole old row with every later change: \
          `ALTER TABLE {schema}.{table} REPLICA IDENTITY FULL;`. This change is in the log already \
-         and stays without the value, so then take it from the table. {}",
+         and stays without the value, so then take it from the table. To read only this table \
+         again, take it out of this export and give it an export of its own, with a name, a \
+         destination, a checkpoint and a slot no other export has, and `cdc.initial: snapshot`; \
+         if a warehouse load consumes it, truncate its `<table>__changes` table before the next \
+         load. The other tables go on. Or read the whole stream again. {}",
         rebaseline_steps(slot)
     )
 }
