@@ -10,6 +10,7 @@ Not part of the release gate. See dev/soak/README.md for what each check proves 
 from __future__ import annotations
 
 from contextlib import ExitStack, closing, contextmanager
+import abc
 import argparse
 import json
 import os
@@ -30,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Callable
+from typing import Callable, ClassVar
 
 if __package__:
     from . import cdc_stand, registry, shell
@@ -63,51 +64,67 @@ def parse_duration(text: str) -> float:
 
 # ══ engines ════════════════════════════════════════════════════════════════════
 @dataclass
-class Engine:
-    """One source engine: how to write to it, read it back, and probe its log retention."""
+class Engine(abc.ABC):
+    """One source engine: how to write to it, read it back, and probe its log retention.
 
-    name: str
+    `quiet` keeps a client from printing row counts, `national` prefixes a Unicode literal, `tick` is the finest step of a
+    stored timestamp, and `pins_log` says that the reader's position holds the server's log.
+    """
+
+    engine: ClassVar[str]
     container: str
     url: str  # what rivet connects to (the CDC stand; batch and CDC share it)
-    init_table: str
-    sql: bool = True
-    incremental: bool = True
-    proxy: tuple[str, int, str] | None = None  # (toxiproxy name, listen port, upstream) for --chaos net
-    proxy_url: str | None = None
-    proxy_owned: bool = False  # the harness creates (and deletes) the proxy
+
+    init_table: ClassVar[str] = TABLE
+    sql: ClassVar[bool] = True
+    incremental: ClassVar[bool] = True
+    proxy: ClassVar[tuple[str, int, str] | None] = None  # (toxiproxy name, listen port, upstream) for --chaos net
+    proxy_owned: ClassVar[bool] = False  # the harness creates (and deletes) the proxy
+    quiet: ClassVar[str] = ""
+    national: ClassVar[str] = ""
+    schema: ClassVar[str] = ""
+    begin: ClassVar[str] = ""
+    tick: ClassVar[timedelta] = timedelta(microseconds=1)
+    pins_log: ClassVar[bool] = False
+
+    def __post_init__(self) -> None:
+        """Adjust the stand's URL to what this soak connects to."""
+
+    @property
+    def name(self) -> str:
+        """The name the command line takes."""
+        return registry.short(self.engine)
+
+    @property
+    def proxy_url(self) -> str | None:
+        """The source's URL through its proxy."""
+        return _port(self.url, self.proxy[1]) if self.proxy else None
 
     # ── plumbing ──
     def cli(self, script: str, *, timeout: float = 300) -> shell.Proc:
         """Run a SQL script through the container's CLI on stdin, stopping at the first error."""
-        c = self.container
-        if self.name == "pg":
-            argv = ["psql", "-U", "rivet", "-d", "rivet", "-v", "ON_ERROR_STOP=1", "-qtA", "-f", "-"]
-        elif self.name == "mysql":
-            argv = shell.mysql_client("rivet", "-N", "-B")
-        elif self.name == "mssql":
-            argv = [cdc_stand.SQLCMD, "-C", "-S", "localhost", "-U", "sa", "-P", SA_PW, "-d", "rivet",
-                    "-b", "-f", "65001", "-h", "-1", "-W"]
-        else:
-            raise ValueError(self.name)
-        return shell.docker_exec(c, *argv, stdin=script, timeout=timeout)
+        return shell.docker_exec(self.container, *self.client(), stdin=script, timeout=timeout)
+
+    def client(self) -> list[str]:
+        """The argv of the SQL client inside the container."""
+        raise ValueError(f"{self.name} has no SQL client")
 
     def query(self, q: str) -> str:
         """One query's output, stripped; raises on failure."""
-        if self.name == "mssql":
-            q = "SET NOCOUNT ON; " + q
+        q = self.quiet + q
         return self.cli(q.rstrip(";") + ";\n", timeout=120).check(f"{self.name}: {q[:60]}").stdout.strip()
 
     def lit(self, s: str) -> str:
-        """A string literal, quote-escaped, national on SQL Server."""
-        return ("N" if self.name == "mssql" else "") + "'" + s.replace("'", "''") + "'"
+        """A string literal, quote-escaped."""
+        return self.national + "'" + s.replace("'", "''") + "'"
 
     def qualified(self) -> str:
         """The table name as the engine's SQL spells it."""
-        return f"dbo.{TABLE}" if self.name == "mssql" else TABLE
+        return self.schema + TABLE
 
     def dialect(self) -> dict:
         """The registry's row of the engine this source runs."""
-        return registry.dialect(registry.engine_named(self.name))
+        return registry.dialect(self.engine)
 
     def ddl(self) -> str:
         """CREATE TABLE for the soak table in the engine's dialect."""
@@ -118,11 +135,7 @@ class Engine:
     def tx(self, stmts: list[str]) -> str:
         """Wrap statements in ONE transaction, in the engine's dialect."""
         body = "\n".join(stmts)
-        if self.name == "pg":
-            return f"BEGIN;\n{body}\nCOMMIT;\n"
-        if self.name == "mysql":
-            return f"START TRANSACTION;\n{body}\nCOMMIT;\n"
-        return f"SET NOCOUNT ON; SET XACT_ABORT ON; BEGIN TRAN;\n{body}\nCOMMIT;\n"
+        return f"{self.begin}\n{body}\nCOMMIT;\n"
 
     # ── lifecycle ──
     def up(self) -> str | None:
@@ -145,17 +158,7 @@ class Engine:
     def cdc_ready(self) -> str | None:
         """None when the engine can do CDC, else the SKIP reason."""
         try:
-            if self.name == "pg":
-                v = self.query("SHOW wal_level")
-                return None if v == "logical" else f"wal_level={v!r} (need logical)"
-            if self.name == "mysql":
-                v = self.query("SELECT @@binlog_format")
-                return None if v == "ROW" else f"binlog_format={v!r} (need ROW)"
-            if self.name == "mssql":
-                v = self.query("SELECT status_desc FROM sys.dm_server_services WHERE servicename LIKE 'SQL Server Agent%'")
-                return None if "Running" in v else f"SQL Server Agent is {v!r} (the capture job IS the Agent)"
-            primary = self.mongo().admin.command("hello").get("isWritablePrimary")
-            return None if primary else "not a replica-set primary (change streams need one)"
+            return self.lacks()
         except Exception as e:  # noqa: BLE001
             return f"CDC readiness probe failed: {str(e)[:200]}"
 
@@ -164,7 +167,7 @@ class Engine:
         if not hasattr(self, "_client"):
             import pymongo
 
-            self._client = pymongo.MongoClient(_MONGO_URL,
+            self._client = pymongo.MongoClient(self.url,
                                                serverSelectionTimeoutMS=5000, tz_aware=False)
         return self._client
 
@@ -184,21 +187,7 @@ class Engine:
     def drop_all(self, slot: str | None, ci: str | None) -> None:
         """Drop the table plus its slot / capture instance; best effort, never raises."""
         try:
-            if self.name == "pg":
-                if slot:
-                    self.cli(f"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "
-                             f"WHERE slot_name='{slot}' AND NOT active;")
-                self.cli(f"DROP TABLE IF EXISTS {TABLE};")
-            elif self.name == "mysql":
-                self.cli(f"DROP TABLE IF EXISTS {TABLE};")
-            elif self.name == "mssql":
-                # Disable BEFORE drop: a dropped table orphans its change table and the next enable fails (22926).
-                self.cli("IF EXISTS (SELECT 1 FROM cdc.change_tables WHERE capture_instance='dbo_soak_load') "
-                         "EXEC sys.sp_cdc_disable_table @source_schema=N'dbo', @source_name=N'soak_load', "
-                         "@capture_instance=N'dbo_soak_load';")
-                self.cli(f"IF OBJECT_ID('dbo.{TABLE}','U') IS NOT NULL DROP TABLE dbo.{TABLE};")
-            else:
-                self.coll().drop()
+            self.drop(slot)
         except Exception as e:  # noqa: BLE001
             shell.warn(f"{self.name}: teardown step failed: {e}")
 
@@ -209,16 +198,8 @@ class Engine:
             self.mongo()["rivet"].create_collection(TABLE)
             return
         self.cli(self.ddl() + ";\n").check(f"{self.name}: CREATE TABLE")
-        if self.name == "mssql" and cdc:
-            self.cli("IF (SELECT is_cdc_enabled FROM sys.databases WHERE name='rivet')=0 EXEC sys.sp_cdc_enable_db;")
-            self.cli("EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'soak_load', "
-                     "@role_name=NULL, @capture_instance=N'dbo_soak_load';").check("mssql: sp_cdc_enable_table")
-            # rivet's preflight reads fn_cdc_get_min_lsn, so "enabled" is not "ready" until it is non-zero.
-            ok = shell.wait_until(lambda: self.query(
-                "SELECT CASE WHEN sys.fn_cdc_get_min_lsn('dbo_soak_load') > 0x00 THEN 1 ELSE 0 END") == "1",
-                tries=60, delay=1.0)
-            if not ok:
-                raise shell.Fail("mssql: capture instance dbo_soak_load never became ready")
+        if cdc:
+            self.capture()
 
     def count(self) -> int:
         """Current row count of the soak table."""
@@ -240,23 +221,27 @@ class Engine:
             return self.coll().count_documents({"_id": i}) > 0
         return self.query(f"SELECT COUNT(*) FROM {self.qualified()} WHERE id={i}").split()[-1] == "1"
 
+    @abc.abstractmethod
+    def lacks(self) -> str | None:
+        """What the server lacks for a change stream, or None."""
+
+    @abc.abstractmethod
+    def drop(self, slot: str | None) -> None:
+        """Drop the table and what its change stream left on the server."""
+
+    def capture(self) -> None:
+        """Start the capture of the new table, where the engine needs that."""
+
+    @abc.abstractmethod
     def retention(self, slot: str | None) -> dict:
         """One sample of source log retention (what the reader may be pinning)."""
-        if self.name == "pg":
-            v = self.query(f"SELECT COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)::bigint, -1) "
-                           f"FROM pg_replication_slots WHERE slot_name='{slot}'")
-            return {"slot_lag_bytes": int(v) if v.lstrip("-").isdigit() else None}
-        if self.name == "mysql":
-            out = self.query("SHOW BINARY LOGS")
-            sizes = [int(r.split()[1]) for r in out.splitlines() if len(r.split()) >= 2 and r.split()[1].isdigit()]
-            return {"binlog_files": len(sizes), "binlog_bytes": sum(sizes)}
-        if self.name == "mssql":
-            v = self.query("SELECT COUNT_BIG(*) FROM cdc.dbo_soak_load_CT")
-            return {"change_table_rows": int(v.split()[-1])}
-        oplog = self.mongo()["local"]["oplog.rs"]
-        first = oplog.find({}, {"ts": 1}).sort("$natural", 1).limit(1).next()["ts"]
-        last = oplog.find({}, {"ts": 1}).sort("$natural", -1).limit(1).next()["ts"]
-        return {"oplog_window_s": last.time - first.time}
+
+    def settle(self, er: "EngineRun") -> None:
+        """Wait until every committed change can be read."""
+
+    @abc.abstractmethod
+    def attach(self, con) -> str:
+        """Open the source in a DuckDB session; the name of its table there."""
 
     # ── writes ──
     def commit(self, ops: list[dict]) -> None:
@@ -311,6 +296,187 @@ def _mongo_doc(o: dict, dec) -> dict:
     return {"_id": o["id"], "version": o["v"], "updated_at": ts, "amount": dec(o["amount"]), "payload": o["payload"]}
 
 
+class PgEngine(Engine):
+    """PostgreSQL, whose slot pins the log for its reader."""
+
+    engine, init_table = "postgres", f"public.{TABLE}"
+    proxy, proxy_owned = ("soak_pg_cdc", 15433, "postgres-cdc:5432"), True
+    begin = "BEGIN;"
+    pins_log = True
+
+    def client(self) -> list[str]:
+        """`psql`."""
+        return ["psql", "-U", "rivet", "-d", "rivet", "-v", "ON_ERROR_STOP=1", "-qtA", "-f", "-"]
+
+    def lacks(self) -> str | None:
+        """Logical WAL."""
+        v = self.query("SHOW wal_level")
+        return None if v == "logical" else f"wal_level={v!r} (need logical)"
+
+    def drop(self, slot: str | None) -> None:
+        """The slot, then the table."""
+        if slot:
+            self.cli(f"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "
+                     f"WHERE slot_name='{slot}' AND NOT active;")
+        self.cli(f"DROP TABLE IF EXISTS {TABLE};")
+
+    def retention(self, slot: str | None) -> dict:
+        """The WAL behind the slot."""
+        v = self.query(f"SELECT COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)::bigint, -1) "
+                       f"FROM pg_replication_slots WHERE slot_name='{slot}'")
+        return {"slot_lag_bytes": int(v) if v.lstrip("-").isdigit() else None}
+
+    def attach(self, con) -> str:
+        """DuckDB's postgres extension."""
+        con.sql("INSTALL postgres; LOAD postgres;")
+        con.sql(f"ATTACH '{self.url}' AS src (TYPE postgres, READ_ONLY)")
+        return "src.public.soak_load"
+
+
+class MyEngine(Engine):
+    """MySQL."""
+
+    engine = "mysql"
+    proxy = ("mysql_cdc_gremlin", 13307, "mysql-cdc:3306")
+    begin = "START TRANSACTION;"
+
+    def client(self) -> list[str]:
+        """The `mysql` client."""
+        return shell.mysql_client("rivet", "-N", "-B")
+
+    def lacks(self) -> str | None:
+        """A row binlog."""
+        v = self.query("SELECT @@binlog_format")
+        return None if v == "ROW" else f"binlog_format={v!r} (need ROW)"
+
+    def drop(self, slot: str | None) -> None:
+        """The table."""
+        self.cli(f"DROP TABLE IF EXISTS {TABLE};")
+
+    def retention(self, slot: str | None) -> dict:
+        """The binlog files the server keeps."""
+        out = self.query("SHOW BINARY LOGS")
+        sizes = [int(r.split()[1]) for r in out.splitlines() if len(r.split()) >= 2 and r.split()[1].isdigit()]
+        return {"binlog_files": len(sizes), "binlog_bytes": sum(sizes)}
+
+    def attach(self, con) -> str:
+        """DuckDB's mysql extension."""
+        con.sql("INSTALL mysql; LOAD mysql;")
+        u = urlparse(self.url)
+        con.sql(f"ATTACH 'host={u.hostname} port={u.port} user={u.username} password={u.password} "
+                f"database={u.path.lstrip('/')}' AS src (TYPE mysql, READ_ONLY)")
+        return "src.soak_load"
+
+
+class MsEngine(Engine):
+    """SQL Server, whose Agent copies the changes after the commit."""
+
+    engine, init_table = "mssql", f"dbo.{TABLE}"
+    quiet = "SET NOCOUNT ON; "
+    national = "N"
+    schema = "dbo."
+    begin = "SET NOCOUNT ON; SET XACT_ABORT ON; BEGIN TRAN;"
+
+    def client(self) -> list[str]:
+        """`sqlcmd`, in UTF-8."""
+        return [cdc_stand.SQLCMD, "-C", "-S", "localhost", "-U", "sa", "-P", SA_PW, "-d", "rivet",
+                "-b", "-f", "65001", "-h", "-1", "-W"]
+
+    def lacks(self) -> str | None:
+        """A running Agent."""
+        v = self.query("SELECT status_desc FROM sys.dm_server_services WHERE servicename LIKE 'SQL Server Agent%'")
+        return None if "Running" in v else f"SQL Server Agent is {v!r} (the capture job IS the Agent)"
+
+    def drop(self, slot: str | None) -> None:
+        """The capture first: a dropped table orphans its change table and the next enable fails (22926)."""
+        self.cli("IF EXISTS (SELECT 1 FROM cdc.change_tables WHERE capture_instance='dbo_soak_load') "
+                 "EXEC sys.sp_cdc_disable_table @source_schema=N'dbo', @source_name=N'soak_load', "
+                 "@capture_instance=N'dbo_soak_load';")
+        self.cli(f"IF OBJECT_ID('dbo.{TABLE}','U') IS NOT NULL DROP TABLE dbo.{TABLE};")
+
+    def capture(self) -> None:
+        """Enable the capture and wait for its first LSN: rivet's preflight reads it, so "enabled" is not yet "ready"."""
+        self.cli("IF (SELECT is_cdc_enabled FROM sys.databases WHERE name='rivet')=0 EXEC sys.sp_cdc_enable_db;")
+        self.cli("EXEC sys.sp_cdc_enable_table @source_schema=N'dbo', @source_name=N'soak_load', "
+                 "@role_name=NULL, @capture_instance=N'dbo_soak_load';").check("mssql: sp_cdc_enable_table")
+        ok = shell.wait_until(lambda: self.query(
+            "SELECT CASE WHEN sys.fn_cdc_get_min_lsn('dbo_soak_load') > 0x00 THEN 1 ELSE 0 END") == "1",
+            tries=60, delay=1.0)
+        if not ok:
+            raise shell.Fail("mssql: capture instance dbo_soak_load never became ready")
+
+    def retention(self, slot: str | None) -> dict:
+        """The rows of the change table."""
+        v = self.query("SELECT COUNT_BIG(*) FROM cdc.dbo_soak_load_CT")
+        return {"change_table_rows": int(v.split()[-1])}
+
+    def settle(self, er: "EngineRun") -> None:
+        """Wait until the change table holds every journal op (ins+del+2*upd)."""
+        import duckdb
+
+        with duckdb.connect() as con:
+            i, u, dl = con.sql(
+                f"SELECT count(*) FILTER (WHERE op='i'), count(*) FILTER (WHERE op='u'), count(*) FILTER (WHERE op='d') "
+                f"FROM {journal_rel(er.journal)}").fetchone()
+        want = i + dl + 2 * u
+        ok = shell.wait_until(lambda: self.retention(None)["change_table_rows"] >= want, tries=150, delay=2.0)
+        if not ok:
+            got = self.retention(None)["change_table_rows"]
+            er.checks["cdc"].append(Check("mssql.agent_caught_up", "WARN",
+                                          f"change table holds {got} of {want} rows after 300 s — final drain is partial"))
+
+    def attach(self, con) -> str:
+        """DuckDB's mssql community extension."""
+        con.sql("INSTALL mssql FROM community; LOAD mssql;")
+        u = urlparse(self.url)
+        con.sql(f"ATTACH 'Server={u.hostname},{u.port};Database={u.path.lstrip('/')};UID={u.username};"
+                f"PWD={u.password};TrustServerCertificate=true' "
+                "AS src (TYPE mssql, READ_ONLY)")
+        return "src.dbo.soak_load"
+
+
+class MongoEngine(Engine):
+    """MongoDB; its dates are milliseconds."""
+
+    engine = "mongo"
+    sql = incremental = False
+    tick = timedelta(milliseconds=1)
+
+    def __post_init__(self) -> None:
+        """Name the soak's database in the URL."""
+        self.url = self.url.replace("/?", "/rivet?")
+
+    def lacks(self) -> str | None:
+        """A replica-set primary."""
+        primary = self.mongo().admin.command("hello").get("isWritablePrimary")
+        return None if primary else "not a replica-set primary (change streams need one)"
+
+    def drop(self, slot: str | None) -> None:
+        """The collection."""
+        self.coll().drop()
+
+    def retention(self, slot: str | None) -> dict:
+        """The span of the oplog."""
+        oplog = self.mongo()["local"]["oplog.rs"]
+        first = oplog.find({}, {"ts": 1}).sort("$natural", 1).limit(1).next()["ts"]
+        last = oplog.find({}, {"ts": 1}).sort("$natural", -1).limit(1).next()["ts"]
+        return {"oplog_window_s": last.time - first.time}
+
+    def attach(self, con) -> str:
+        """The documents pymongo reads, as an Arrow table."""
+        import pyarrow as pa
+
+        docs = list(self.coll().find({}))
+        con.register("mongo_src", pa.table({
+            "id": pa.array([int(x["_id"]) for x in docs], pa.int64()),
+            "version": pa.array([int(x["version"]) for x in docs], pa.int64()),
+            "updated_at": pa.array([x["updated_at"] for x in docs], pa.timestamp("us")),
+            "amount": pa.array([str(x["amount"]) for x in docs], pa.string()),
+            "payload": pa.array([x["payload"] for x in docs], pa.string()),
+        }))
+        return "mongo_src"
+
+
 def _src(name: str) -> tuple[str, str]:
     """(container, url) of a stand source, from the compose-generated stand view."""
     x = registry.stand_source(name)
@@ -323,16 +489,10 @@ def _port(url: str, port: int) -> str:
     return u._replace(netloc=f"{u.username}:{u.password}@127.0.0.1:{port}").geturl()
 
 
-_MONGO_C, _MONGO_URL = _src("mongo-rs")
-
-#: A new engine (e.g. `oracle`, batch first) is one entry here plus its row under `dialects` in dev/stand/registry.yaml.
-ENGINES: dict[str, Engine] = {}
-ENGINES["pg"] = Engine("pg", *_src("postgres-cdc"), "public.soak_load", proxy=("soak_pg_cdc", 15433, "postgres-cdc:5432"),
-                 proxy_url=_port(_src("postgres-cdc")[1], 15433), proxy_owned=True)
-ENGINES["mysql"] = Engine("mysql", *_src("mysql-cdc"), "soak_load", proxy=("mysql_cdc_gremlin", 13307, "mysql-cdc:3306"),
-                    proxy_url=_port(_src("mysql-cdc")[1], 13307))
-ENGINES["mssql"] = Engine("mssql", *_src("mssql-cdc"), "dbo.soak_load")
-ENGINES["mongo"] = Engine("mongo", _MONGO_C, _MONGO_URL.replace("/?", "/rivet?"), "soak_load", sql=False, incremental=False)
+#: A new engine (e.g. `oracle`, batch first) is one class above, its name here and its row under `dialects` in dev/stand/registry.yaml.
+ENGINES: dict[str, Engine] = {
+    registry.short(one.engine): one(*_src(registry.cdc_services()[one.engine])) for one in (PgEngine, MyEngine, MsEngine, MongoEngine)
+}
 
 
 # ══ the load writer + ground-truth journal ═════════════════════════════════════
@@ -360,9 +520,8 @@ class Writer(threading.Thread):
     def _ts(self) -> str:
         """A strictly increasing UTC timestamp at the engine's precision."""
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        if self.eng.name == "mongo":  # BSON dates are milliseconds
-            now = now.replace(microsecond=now.microsecond // 1000 * 1000)
-        step = timedelta(milliseconds=1) if self.eng.name == "mongo" else timedelta(microseconds=1)
+        step = self.eng.tick
+        now -= timedelta(microseconds=now.microsecond) % step
         self.last_ts = max(now, self.last_ts + step)
         return self.last_ts.strftime("%Y-%m-%d %H:%M:%S.%f")
 
@@ -702,36 +861,7 @@ def check_cdc_gap(eng: Engine, d: Path, journal: Path, cutoff: float | None, red
 
 def source_rel(con, eng: Engine) -> str:
     """ATTACH the source in the same DuckDB session (pymongo export for Mongo) and return the canonical relation."""
-    if eng.name == "pg":
-        con.sql("INSTALL postgres; LOAD postgres;")
-        con.sql(f"ATTACH '{eng.url}' AS src (TYPE postgres, READ_ONLY)")
-        t = "src.public.soak_load"
-    elif eng.name == "mysql":
-        con.sql("INSTALL mysql; LOAD mysql;")
-        u = urlparse(eng.url)
-        con.sql(f"ATTACH 'host={u.hostname} port={u.port} user={u.username} password={u.password} "
-                f"database={u.path.lstrip('/')}' AS src (TYPE mysql, READ_ONLY)")
-        t = "src.soak_load"
-    elif eng.name == "mssql":
-        con.sql("INSTALL mssql FROM community; LOAD mssql;")
-        u = urlparse(eng.url)
-        con.sql(f"ATTACH 'Server={u.hostname},{u.port};Database={u.path.lstrip('/')};UID={u.username};"
-                f"PWD={u.password};TrustServerCertificate=true' "
-                "AS src (TYPE mssql, READ_ONLY)")
-        t = "src.dbo.soak_load"
-    else:
-        import pyarrow as pa
-
-        docs = list(eng.coll().find({}))
-        tbl = pa.table({
-            "id": pa.array([int(x["_id"]) for x in docs], pa.int64()),
-            "version": pa.array([int(x["version"]) for x in docs], pa.int64()),
-            "updated_at": pa.array([x["updated_at"] for x in docs], pa.timestamp("us")),
-            "amount": pa.array([str(x["amount"]) for x in docs], pa.string()),
-            "payload": pa.array([x["payload"] for x in docs], pa.string()),
-        })
-        con.register("mongo_src", tbl)
-        t = "mongo_src"
+    t = eng.attach(con)
     con.sql(f"CREATE TEMP TABLE s AS SELECT id::BIGINT id, \"version\"::BIGINT ver, updated_at::TIMESTAMP updated_at, "
             f"amount::DECIMAL(18,2) amount, payload::VARCHAR payload FROM {t}")
     return "s"
@@ -952,7 +1082,7 @@ def retention_check(eng: Engine, samples: list[dict]) -> Check:
     """PostgreSQL's slot is consume-retention: a lag whose last-quarter MINIMUM exceeds 2x the first-quarter peak (and 64 MiB) is a pinned log."""
     key = eng.dialect()["retention"]
     vals = [s[key] for s in samples if s.get(key) is not None and s[key] >= 0]
-    if eng.name != "pg":
+    if not eng.pins_log:
         return Check(f"retention.{key}", "INFO", f"{len(vals)} samples, first {vals[:1]}, last {vals[-1:]}, "
                      "reader-independent retention: rivet cannot pin it")
     if len(vals) < 8:
@@ -1300,8 +1430,7 @@ class Soak:
         """Final drain (after the Agent catches up on SQL Server), then the end-of-run CDC oracles."""
         if "cdc" not in er.dirs:
             return
-        if er.eng.name == "mssql":
-            self.wait_mssql_agent(er)
+        er.eng.settle(er)
         c = self.final_run(er, "final-cdc", er.dirs["cdc"], self.cdc_env())
         self.sample(er)
         if self.a.red == "corrupt-source":
@@ -1321,21 +1450,6 @@ class Soak:
         elif "batch" in self.modes and not er.eng.incremental:
             er.checks["batch"].append(Check("incremental", "SKIP",
                                             "not applicable: rivet's MongoDB source is full-only; snapshots only"))
-
-    def wait_mssql_agent(self, er: EngineRun) -> None:
-        """SQL Server capture is asynchronous: wait until the change table holds every journal op (ins+del+2*upd)."""
-        import duckdb
-
-        with duckdb.connect() as con:
-            i, u, dl = con.sql(
-                f"SELECT count(*) FILTER (WHERE op='i'), count(*) FILTER (WHERE op='u'), count(*) FILTER (WHERE op='d') "
-                f"FROM {journal_rel(er.journal)}").fetchone()
-        want = i + dl + 2 * u
-        ok = shell.wait_until(lambda: er.eng.retention(None)["change_table_rows"] >= want, tries=150, delay=2.0)
-        if not ok:
-            got = er.eng.retention(None)["change_table_rows"]
-            er.checks["cdc"].append(Check("mssql.agent_caught_up", "WARN",
-                                          f"change table holds {got} of {want} rows after 300 s — final drain is partial"))
 
     def teardown(self) -> None:
         """Drop every table, slot, capture instance and proxy the soak created."""
