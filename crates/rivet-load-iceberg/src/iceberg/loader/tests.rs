@@ -49,7 +49,9 @@ fn a_table_tells_its_columns() {
     loader.materialize("t", &[], &files, Some(3)).unwrap();
     assert_eq!(loader.column_names("t").unwrap(), ["id"]);
     assert!(loader.column_names("t__changes").unwrap().is_empty());
-    assert!(loader.same_column("id", "ID") && !loader.same_column("id", "v"));
+    assert!(
+        loader.warehouse().same_column("id", "ID") && !loader.warehouse().same_column("id", "v")
+    );
 }
 
 #[test]

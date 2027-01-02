@@ -53,7 +53,7 @@ pub(crate) fn refuse_columns_of_one_name(
     if seeded!("load-takes-two-columns-of-one-name", true, false) {
         return Ok(());
     }
-    let same = |a: &str, b: &str| loader.same_column(a, b);
+    let same = |a: &str, b: &str| loader.warehouse().same_column(a, b);
     let mut pair = one_name(&planned(plan), &same);
     for (_, run) in runs {
         if pair.is_some() {

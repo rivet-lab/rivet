@@ -57,7 +57,7 @@ fn lost_from(
         return Ok(Vec::new());
     }
     let is_held = |e: &Expected| {
-        let any = |h: &String| e.names.iter().any(|n| loader.same_column(h, n));
+        let any = |h: &String| e.names.iter().any(|n| loader.warehouse().same_column(h, n));
         held.iter().any(any)
     };
     let lost = expected.into_iter().filter(|e| !is_held(e)).map(|e| e.now);

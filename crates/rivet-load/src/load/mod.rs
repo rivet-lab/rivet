@@ -196,11 +196,6 @@ pub trait TargetLoader {
     /// The names of the columns of `table`; none when it is absent or no table.
     fn column_names(&self, table: &str) -> Result<Vec<String>>;
 
-    /// Whether the warehouse takes both for one column.
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        self.warehouse().same_column(a, b)
-    }
-
     /// Row count of `table`.
     fn row_count(&self, table: &str) -> Result<u64>;
 
@@ -1210,8 +1205,11 @@ fn told_of_the_older_rows(
         return Ok(0);
     }
     let held = loader.column_names(table)?;
-    let lacks =
-        |s: &&&TargetColumnSpec| !held.iter().any(|h| loader.same_column(h, &s.column_name));
+    let lacks = |s: &&&TargetColumnSpec| {
+        !held
+            .iter()
+            .any(|h| loader.warehouse().same_column(h, &s.column_name))
+    };
     u64::try_from(told.iter().filter(lacks).count())
         .or_code(&crate::error::codes::INTERNAL_LOAD_INVARIANT)
 }

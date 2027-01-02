@@ -1835,7 +1835,7 @@ mod load_ledger_tests {
                     plan.specs[0].column_name = "doc".into();
                     plan.specs[0].target_type = ty.clone().into();
                     stage_incremental_run(&dir, "r-1", "2026-08-22T00:00:00Z", None);
-                    let mut fake = crate::load_tests::fake_loader(1).that_folds_column_names();
+                    let mut fake = crate::load_tests::fake_loader(1);
                     fake.held.types = vec![load::HeldType {
                         table: at.into(),
                         column: "DOC".into(),
@@ -2643,8 +2643,8 @@ mod load_ledger_tests {
             ["L1", "L2"].map(|id| {
                 let fake = crate::load_tests::fake_loader(1);
                 let fake = match folds {
-                    true => fake.that_folds_column_names(),
-                    false => fake,
+                    true => fake,
+                    false => fake.speaking(&crate::clickhouse::ClickHouse),
                 };
                 cycle(&dir, &state, &plan, id, fake)
             })

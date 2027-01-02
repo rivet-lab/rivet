@@ -2398,7 +2398,10 @@ mod tests {
         let stand = Stand::scripted(&[("AS COLUMN_", 0, answer, "")]);
         let loader = stand.loader();
         assert_eq!(loader.column_names("orders").unwrap(), ["ID", "V"]);
-        assert!(loader.same_column("ID", "id") && !loader.same_column("ID", "V"));
+        assert!(
+            loader.warehouse().same_column("ID", "id")
+                && !loader.warehouse().same_column("ID", "V")
+        );
         let sql = loader.build_column_names_sql("orders");
         for part in [
             "C.TABLE_SCHEMA = UPPER('SC') AND C.TABLE_NAME = UPPER('orders')",
