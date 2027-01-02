@@ -42,6 +42,7 @@ fn expand_one(
     out: &mut Vec<ExportConfig>,
 ) -> Result<()> {
     let mut src = engines.create_source(source)?;
+    src.limit_statements(crate::plan::build::question_limits(source, export))?;
     let projected =
         crate::plan::build::project_table_read(Some(src.as_mut()), engines.of, source, export)?;
     let base_query = projected

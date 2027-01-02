@@ -125,7 +125,8 @@ const INSERT_PIN: usize = 1345; // ratchet-pin: statement-insert (review 2027-02
 // 735 -> 731 (2027-01-01): the two MySQL CDC tests of JSON documents make their tables through the scenario rig.
 // 731 -> 728 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
 // 728 -> 716 (2027-01-01): ADR-0043 H14 step 5, the batch, CDC and load cells make their tables from its one spec.
-const DROP_PIN: usize = 716; // ratchet-pin: statement-drop (review 2027-02-01)
+// 716 -> 715 (2027-01-01): the undeclared fine-timestamp cell keeps one table for its run.
+const DROP_PIN: usize = 715; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.

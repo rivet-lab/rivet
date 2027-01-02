@@ -339,8 +339,8 @@ and `BIT` (its bytes are compared with the digits of the cursor), a SQL Server
 not sort it by (text declared a date or a number, binary declared `uuid`, and outside SQL Server
 text declared `uuid`), a column delivered as text (the one exception is an Oracle `NUMBER`, delivered as
 exact `decimal_plain` text), and a SQL Server `datetime2`/`datetimeoffset` finer
-than a microsecond declared `timestamp` / `timestamp_tz` (the default delivers it
-in nanoseconds, and a nanosecond key is admitted). On Oracle the catalog decides, not the delivered
+than a microsecond, which is delivered in microseconds unless `columns:` declares it
+`timestamp_ns` / `timestamp_tz_ns` (a nanosecond key is admitted). On Oracle the catalog decides, not the delivered
 type: a bare `NUMBER` and an integer `NUMBER(p)` key a seek; a `NUMBER` with a
 scale (`NUMBER(12,2)`, `NUMBER(5,-2)`, `NUMBER(*,2)`, `NUMBER(38,39)`), a `FLOAT`
 and a `TIMESTAMP(7)` to `TIMESTAMP(9)` are refused as a single key whatever

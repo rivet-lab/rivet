@@ -627,6 +627,11 @@ def mysql_tinyint1_unsigned(native: dict, described: list) -> dict:
 
 #: SQL Server renders of a column declared `text`, which deliver the server's own text where the ledger's render of the native type would not.
 MSSQL_TEXT_RENDER = {"DATETIME": "CONVERT(varchar(23), {c}, 121)"}
+#: The types whose every digit a `text` or nanosecond declaration delivers; the ledger's own render cuts them to the delivered microsecond.
+MSSQL_FINE_RENDER = {
+    "DATETIME2": "CONVERT(varchar(max), {c}, 121)",
+    "DATETIMEOFFSET": "CONVERT(varchar(max), CAST(SWITCHOFFSET({c}, '+00:00') AS DATETIME2(7)), 121)",
+}
 #: SQL Server types whose declared type carries a fractional-second scale the oracle reads from the catalog (scale 7 is the ledger's bare spelling).
 MSSQL_SCALED_TYPES = ("datetime2", "datetimeoffset", "time")
 
@@ -637,9 +642,16 @@ def mssql_server_cast_text(native: str) -> bool:
 
 
 def _mssql_column_renders(native: dict, renders: dict, overrides: dict) -> dict:
-    """`{column: server-side render}` of the columns the ledger renders, a column declared `text` over a native type of MSSQL_TEXT_RENDER read as the server's own text."""
-    text = {c.upper() for c, t in overrides.items() if override_duck(t or "") == "VARCHAR"}
-    return {c: r for c, n in native.items() if (r := MSSQL_TEXT_RENDER.get(n) if c.upper() in text and n in MSSQL_TEXT_RENDER else renders.get(n))}
+    """`{column: server-side render}` of the columns the ledger renders, a column declared `text` over a native type of MSSQL_TEXT_RENDER read as the server's own text, and one declared `text` or at nanoseconds over a type of MSSQL_FINE_RENDER with every digit."""
+    declared = {c.upper(): override_duck(t or "") for c, t in overrides.items()}
+
+    def render(c: str, n: str) -> str | None:
+        """The render of column `c` of native type `n` under its declaration."""
+        duck = declared.get(c.upper())
+        exact = MSSQL_TEXT_RENDER.get(n) if duck == "VARCHAR" else None
+        return exact or (MSSQL_FINE_RENDER.get(n) if duck in ("VARCHAR", "TIMESTAMP_NS") else None) or renders.get(n)
+
+    return {c: r for c, n in native.items() if (r := render(c, n))}
 
 
 def _mssql_query_projection(query: str, native: dict, col_renders: dict) -> tuple[str, dict] | None:
@@ -678,7 +690,8 @@ class Side(PerEngine):
     `config` holds the scanner settings that make its read faithful, `dotted` says that a dot in a table's name ends
     its schema, `names_key` that a query naming columns of one table takes the table's key, and `scanned` that DuckDB
     reads it, so the ledger's DuckDB render applies to its side. `typed` says that its columns have declared types to
-    grade and `exact` names the columns compared as exact text. `unheld` and `found` are what a begin image says of a
+    grade, `exact` names the columns compared as exact text and `fine` the native types a warehouse may hold as a
+    count of nanoseconds. `unheld` and `found` are what a begin image says of a
     stream that holds no anchor yet, and of one found holding an anchor no seen run recorded.
     """
 
@@ -688,6 +701,7 @@ class Side(PerEngine):
     scanned = True
     typed = True
     exact: frozenset[str] = frozenset()
+    fine: frozenset[str] = frozenset()
     unheld = "begin"
     found: str | None = None
 
@@ -892,6 +906,7 @@ class SqlServerSide(Side):
 
     engine = "mssql"
     names_key = True
+    fine = frozenset(MSSQL_FINE_RENDER)
     unheld = "owe_all"
 
     def read(self, ora, spec: dict, renders: dict, schema: str | None, leaf: str, table: str, query: str | None, only: list[str]) -> tuple[str, list[str], dict]:
@@ -2693,7 +2708,7 @@ def grade_load(spec: dict) -> dict:
             if side.verbatim(n) or (TEXT_NATIVE.match(n) and c not in duck and c not in canons and c not in numbers)
         ) | side.exact
         src = side.loaded(ora, src, wh_types, partial)
-        ns_counts = frozenset(c for c, r in row_of.items() if store.counts_ns and str(r.get("delivery")).startswith("Timestamp(ns"))
+        ns_counts = frozenset(c for c, n in native.items() if store.counts_ns and n in side.fine)
         f = compare(ora, src, "wh", bits, numbers, defects, duck, canons, side.scanned, verbatim, key, ns_counts=ns_counts)
         f["pairs"] = store.typed_pairs(ora, fq, f["pairs"])
         delivered = {d: t for _, _, d, t in f.get("pairs", [])}
@@ -3282,6 +3297,11 @@ def _mssql_query_projection_self_test() -> None:
     dt = {"v": "DATETIME", "w": "DATETIME"}
     got = _mssql_column_renders(dt, renders, {"V": "text", "w": "timestamp"})
     assert got == {"v": MSSQL_TEXT_RENDER["DATETIME"], "w": renders["DATETIME"]}, f"only the column declared text is read as the server's text: {got}"
+    cut = {"DATETIME2": "cut2({c})", "DATETIMEOFFSET": "cuto({c})"}
+    fine = {"a": "DATETIME2", "b": "DATETIME2", "c": "DATETIME2", "d": "DATETIMEOFFSET", "e": "DATETIMEOFFSET"}
+    got = _mssql_column_renders(fine, cut, {"b": "timestamp", "C": "timestamp_ns", "d": "timestamp_tz_ns"})
+    want = {"a": cut["DATETIME2"], "b": cut["DATETIME2"], "c": MSSQL_FINE_RENDER["DATETIME2"], "d": MSSQL_FINE_RENDER["DATETIMEOFFSET"], "e": cut["DATETIMEOFFSET"]}
+    assert got == want, f"only a nanosecond or text declaration is read with every digit: {got}"
 
 
 def _mssql_scaled_native_self_test() -> None:

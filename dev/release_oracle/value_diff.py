@@ -558,6 +558,11 @@ def mssql_nanosecond_columns(ora, table: str) -> frozenset:
     return frozenset(r[0] for r in ora.db.sql(f"SELECT * FROM mssql_scan('ms', '{inner}')").fetchall())
 
 
+def int64_columns(ora, rel: str) -> frozenset:
+    """The BIGINT columns of a relation: where BigQuery holds a nanosecond instant, a declared `timestamp_ns`."""
+    return frozenset(r[0] for r in ora.db.sql(f"DESCRIBE SELECT * FROM {rel}").fetchall() if r[1] == "BIGINT")
+
+
 def mysql_bit_columns(ora, database: str, table: str) -> frozenset:
     """The BIT(n) columns of a MySQL table attached as `my`, from its own catalog."""
     inner = (
@@ -958,7 +963,9 @@ def compare_to_bigquery(
     source = Source.of(engine)
     attach, prefix = source.attach(url)
     with Oracle(bigquery=True, bq_dataset=dataset, **attach) as ora:
-        return source.rows(ora, url, prefix, table, f"bq.{dataset}.{warehouse_table or table}", nanos=source.nanos(ora, table))
+        dest = f"bq.{dataset}.{warehouse_table or table}"
+        nanos = source.nanos(ora, table)
+        return source.rows(ora, url, prefix, table, dest, nanos=nanos and nanos & int64_columns(ora, dest))
 
 
 def compare_rows_to_parquet(
@@ -1061,6 +1068,8 @@ def _self_test() -> None:
 
     assert not graded(seventh), "the exact INT64 nanoseconds of a datetime2(7) are the source instant"
     assert graded(seventh - 300), "a dropped 7th digit is a difference"
+    with_types = _SevenDigitSource(t, seventh)
+    assert int64_columns(with_types, "bq.d.m") == {"id"}, "only a BIGINT column holds a nanosecond count"
     nums = frozenset({"v"})
     for spec in NUMERIC_SPECIALS:
         assert not diff_rows([{"id": 1, "v": spec}], [{"id": 1, "v": spec}], numerics=nums)

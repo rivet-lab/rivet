@@ -546,6 +546,8 @@ impl Projection {
 pub struct OracleSource {
     conn: Connection,
     described: crate::source::catalog::LastDescribed<(Projection, Vec<Metadata>)>,
+    /// The limit of a question asked outside an export (0 = no limit).
+    question_timeout_s: u64,
 }
 
 /// The described columns finer than a microsecond by name.
@@ -587,6 +589,7 @@ impl OracleSource {
         Ok(Self {
             described: Default::default(),
             conn: connect(url, tls)?,
+            question_timeout_s: 0,
         })
     }
 
@@ -845,8 +848,14 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
 }
 
 impl OracleSource {
-    /// The first cell of `sql`'s first row.
+    /// The first cell of `sql`'s first row, within the limit of a question.
     fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
+        let asked = crate::sql::Statement::spelled_by_owner(sql);
+        self.query_scalar_within(&asked, self.question_timeout_s)
+    }
+
+    /// The first cell of `sql`'s first row, under the call timeout the connection has.
+    fn first_cell(&mut self, sql: &str) -> Result<Option<String>> {
         let sql = self.projected(sql)?.sql;
         let mut cursor = self.conn.query(&sql, &[]).ora()?;
         match cursor.next() {
@@ -1391,8 +1400,9 @@ impl Catalog for OracleSource {
 }
 
 impl Source for OracleSource {
-    /// Nothing to limit: Oracle describes a query without running it, and a read waits for no table lock.
-    fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
+    /// Only the time of a question is limited: a read waits for no table lock.
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
+        self.question_timeout_s = limits.question_timeout_s;
         Ok(())
     }
 
@@ -1403,6 +1413,7 @@ impl Source for OracleSource {
     }
 
     fn renew(&mut self, ask: bool) -> bool {
+        self.question_timeout_s = 0;
         !ask || self.conn.ping().is_ok()
     }
 
@@ -1444,14 +1455,15 @@ impl Source for OracleSource {
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         if statement_timeout_s == 0 {
-            return self.scalar_read(sql);
+            return self.first_cell(sql);
         }
         let budget = std::time::Duration::from_secs(statement_timeout_s);
         self.conn.set_call_timeout(Some(budget)).ora()?;
         let started = std::time::Instant::now();
-        let read = self.scalar_read(sql).map_err(|e| {
+        let read = self.first_cell(sql).map_err(|e| {
             if budget_spent(started.elapsed(), budget) {
-                crate::source::StatementDurationTimeout::oracle(statement_timeout_s).into()
+                let stop = crate::source::StatementDurationTimeout::oracle(statement_timeout_s);
+                crate::source::StatementDurationTimeout::of_a_question(stop.into())
             } else {
                 e
             }

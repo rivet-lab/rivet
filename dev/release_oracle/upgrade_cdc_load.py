@@ -23,7 +23,7 @@ from pathlib import Path
 from ..pytools import registry, stand_lock
 from .core import Ledger, SkipCause, Proc, mysql_client, rivet_bin, run, run_lanes, server_of
 from .rig_oracle import release_version
-from .upgrade_matrix import UNIT_REMEDY, settle_unit, unit_recorded
+from .upgrade_matrix import settle_unit, unit_asked
 
 SCEN = "upgrade_continuity"
 CDC_TABLES = 3
@@ -455,7 +455,7 @@ def cdc_load_leg(led: Ledger, prev: Path, root: Path, engine: str, url: str, tz:
         with src:
             env = {"RIVET_UPG_URL": src.rivet_url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": "", **src.env}
 
-            unit = UNIT_REMEDY["stream"] if not init_this and unit_recorded(engine, release_version(str(prev))) else None
+            unit = None if init_this else unit_asked(engine, "stream", release_version(str(prev)))
             declared: dict[str, str] = {}
 
             def step(binary: Path, *args: str) -> Proc:
