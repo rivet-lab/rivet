@@ -102,9 +102,6 @@ fn read_evidence(
     }
     ev.marker = read(dest.head(SUCCESS_FILENAME).map(|m| m.is_some()), &mut cause);
     ev.manifest = read(read_manifest(dest.as_ref()), &mut cause);
-    if let Read::Done(Some(m)) = &ev.manifest {
-        ev.part_ranges = page_ranges(state, m);
-    }
     let target = if cursor {
         state
             .runs()
@@ -128,10 +125,18 @@ fn read_evidence(
             }
         }
     }
-    if let Read::Done(Some(copy)) = &ev.last_delivery {
-        ev.part_ranges.extend(page_ranges(state, copy));
+    let paged = [&ev.manifest, &ev.last_delivery].map(|read| match read {
+        Read::Done(Some(m)) => page_ranges(state, m),
+        Read::Done(None) | Read::Failed(_) => Ok(BTreeMap::new()),
+    });
+    for ranges in paged.into_iter().chain([chunk_part_ranges(state, scope)]) {
+        match ranges {
+            Ok(ranges) => ev.part_ranges.extend(ranges),
+            Err(e) => {
+                state_error.get_or_insert(e);
+            }
+        }
     }
-    ev.part_ranges.extend(chunk_part_ranges(state, scope));
     ev.listing = read(dest.list_prefix(""), &mut cause);
     (ev, cause, state_error)
 }
@@ -284,20 +289,17 @@ pub(crate) fn holds_nothing(dest: &DestinationConfig) -> Result<bool> {
 }
 
 /// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
-fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRange> {
-    let pages = state
-        .parts()
-        .page_cursor_highs(&m.run_id)
-        .unwrap_or_default();
+fn page_ranges(state: &StateStore, m: &RunManifest) -> Result<BTreeMap<String, PartRange>> {
+    let pages = state.parts().page_cursor_highs(&m.run_id)?;
     if pages.iter().all(|(_, hi)| hi.is_none()) {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     }
     let mut lo = m
         .source
         .extraction
         .as_ref()
         .and_then(|x| x.cursor_low.clone());
-    pages
+    Ok(pages
         .into_iter()
         .map(|(file, hi)| {
             let range = PartRange::Part {
@@ -307,18 +309,19 @@ fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRang
             lo = hi;
             (file, range)
         })
-        .collect()
+        .collect())
 }
 
 /// The recorded key range of each part the newest chunk run wrote.
-fn chunk_part_ranges(state: &StateStore, scope: RunScope<'_>) -> BTreeMap<String, PartRange> {
-    let Ok(Some((run_id, ..))) = state.chunk_runs().get_latest_chunk_run(scope) else {
-        return BTreeMap::new();
+fn chunk_part_ranges(
+    state: &StateStore,
+    scope: RunScope<'_>,
+) -> Result<BTreeMap<String, PartRange>> {
+    let Some((run_id, ..)) = state.chunk_runs().get_latest_chunk_run(scope)? else {
+        return Ok(BTreeMap::new());
     };
-    state
-        .chunk_tasks()
-        .list_chunk_tasks_for_run(&run_id)
-        .unwrap_or_default()
+    let tasks = state.chunk_tasks().list_chunk_tasks_for_run(&run_id)?;
+    Ok(tasks
         .into_iter()
         .filter_map(|t| {
             let file = t.file_name?;
@@ -330,7 +333,7 @@ fn chunk_part_ranges(state: &StateStore, scope: RunScope<'_>) -> BTreeMap<String
                 },
             ))
         })
-        .collect()
+        .collect())
 }
 
 /// The refusal `--resume` raises for `export`, naming the verdict's evidence and the remedy (R4, R6).
@@ -548,7 +551,7 @@ mod tests {
     fn the_chunk_part_ranges_are_those_of_the_newest_chunk_runs_completed_parts() {
         let state = StateStore::open_in_memory().unwrap();
         let scope = RunScope::new("orders", "pg://a/db");
-        assert!(chunk_part_ranges(&state, scope).is_empty());
+        assert!(chunk_part_ranges(&state, scope).unwrap().is_empty());
         state
             .chunk_runs()
             .create_chunk_run("c1", "orders", "ph", 3)
@@ -572,6 +575,6 @@ mod tests {
                 hi: Some("10".into()),
             },
         )]);
-        assert_eq!(chunk_part_ranges(&state, scope), expected);
+        assert_eq!(chunk_part_ranges(&state, scope).unwrap(), expected);
     }
 }

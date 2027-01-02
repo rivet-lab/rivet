@@ -47,6 +47,7 @@ macro_rules! test_ensure {
 mod absent;
 mod connect;
 mod group;
+mod guard;
 pub(crate) mod retry;
 #[cfg(any(test, feature = "testkit"))]
 mod server_said;
@@ -451,7 +452,8 @@ impl Refused {
     }
 }
 
-pub use crate::lenient::best_effort;
+pub use crate::error::guard::{Outage, or_unguarded};
+pub use crate::lenient::{best_effort, or_without};
 pub use anyhow::{Code, Coded, ErrorKind, Retry};
 
 /// Typed marker carrying a **stable error code** (`RIVET_CONFIG_*` /

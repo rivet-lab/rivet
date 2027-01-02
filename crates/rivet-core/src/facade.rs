@@ -34,12 +34,12 @@ pub mod error {
     pub use crate::error::{
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
         Driver, ErrorKind, ExitClass, FailureGroup, Finding, JobLeft, JobWaitTimeout,
-        ManifestInconsistency, NO_DRIVER, PreclassifiedExit, Refused, Result, Retry, Said,
+        ManifestInconsistency, NO_DRIVER, Outage, PreclassifiedExit, Refused, Result, Retry, Said,
         StatementDurationTimeout, Surface, absent_object, best_effort, classify_exit, code_of,
         coded, coded_driver, coded_flat, coded_from, coded_io, coded_over, codes_markdown,
         connect_failure, error_code, failed_connect_of, failure_group, findings, is_config_fault,
-        named_code, recoded, registered_code, representative_failure_idx, rule_of, states_code,
-        store_connect_failure, values_unread_note, worst_typed_failure_idx,
+        named_code, or_unguarded, or_without, recoded, registered_code, representative_failure_idx,
+        rule_of, states_code, store_connect_failure, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, server_said, test_error};
@@ -143,9 +143,9 @@ pub mod error {
         pub use crate::error::retry::{
             Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
             TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_driver, classify_error,
-            classify_io_kind, classify_wire_io, final_number, is_transient, is_transient_status,
-            is_value_conversion, opendal_error, should_back_off, should_retry, spent,
-            store_verdict, transient, wait_before,
+            classify_io_kind, classify_wire_io, final_number, is_outage, is_transient,
+            is_transient_status, is_value_conversion, opendal_error, should_back_off, should_retry,
+            spent, store_verdict, transient, wait_before,
         };
     }
 }

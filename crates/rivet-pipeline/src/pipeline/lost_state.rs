@@ -1,6 +1,6 @@
 //! An export the state database knows nothing of, over a destination that still holds what it delivered.
 
-use crate::error::Result;
+use crate::error::{Outage, Result};
 use crate::pipeline::finalize;
 use crate::plan::ResolvedRunPlan;
 use crate::state::{ProgressKey, StateStore};
@@ -14,8 +14,9 @@ struct Delivered {
 }
 
 /// The newest successful run of `plan`'s export that left a cursor in a manifest at its destination.
-fn newest_delivery(plan: &ResolvedRunPlan) -> Option<Delivered> {
-    finalize::success_manifests(&plan.destination, &plan.export_name)
+fn newest_delivery(plan: &ResolvedRunPlan) -> Result<Option<Delivered>> {
+    let found = finalize::success_manifests(&plan.destination, &plan.export_name)?;
+    Ok(found
         .into_iter()
         .filter_map(|m| {
             let extraction = m.source.extraction?;
@@ -26,13 +27,14 @@ fn newest_delivery(plan: &ResolvedRunPlan) -> Option<Delivered> {
                 finished_at: m.finished_at,
             })
         })
-        .max_by(|a, b| a.finished_at.cmp(&b.finished_at))
+        .max_by(|a, b| a.finished_at.cmp(&b.finished_at)))
 }
 
-/// What the destination holds of an export that continues from a stored cursor and that `state` has no record of, neither a delivery nor the run that made it; `None` for the state database is one that does not exist.
+/// What the destination holds of an export that continues from a stored cursor and that `state` has no record of, neither a delivery nor the run that made it; `None` for the state database is one that does not exist, and `read` decides what an unreadable destination means.
 fn unrecorded_delivery(
     state: Option<&StateStore>,
     plan: &ResolvedRunPlan,
+    read: impl FnOnce(Result<Option<Delivered>>) -> Result<Option<Delivered>>,
 ) -> Result<Option<Delivered>> {
     if !plan.strategy.continues_stored_cursor() {
         return Ok(None);
@@ -42,7 +44,7 @@ fn unrecorded_delivery(
     {
         return Ok(None);
     }
-    let Some(was) = newest_delivery(plan) else {
+    let Some(was) = read(newest_delivery(plan))? else {
         return Ok(None);
     };
     let knows_the_run = state.map_or(Ok(None), |s| s.runs().run_status_of(&was.run_id))?;
@@ -94,13 +96,21 @@ fn accepts_the_manifest(plan: &ResolvedRunPlan, loaded: bool) -> bool {
     plan.catalog_query.is_none() && !loaded
 }
 
-/// Refuse to read a table from the start when its export's manifest says it was delivered up to a cursor the state database knows nothing of.
+/// Refuse to read a table from the start when its export's manifest says it was delivered up to a cursor the state database knows nothing of; `outage` is for a destination that does not answer.
 pub(super) fn refuse_lost_state(
     state: Option<&StateStore>,
     plan: &ResolvedRunPlan,
     loaded: bool,
+    outage: Outage,
 ) -> Result<()> {
-    match unrecorded_delivery(state, plan)?
+    let read = |found| {
+        let what = format!(
+            "export '{}': the state database has no record of it, and looking for an earlier delivery at the destination",
+            plan.export_name
+        );
+        crate::error::or_unguarded(&what, found, outage).map(Option::flatten)
+    };
+    match unrecorded_delivery(state, plan, read)?
         .filter(|_| seeded!("lost-state-reads-from-the-start", false, true))
     {
         Some(was) => Err(lost_error(plan, &was, loaded)),
@@ -115,7 +125,7 @@ pub(super) fn accept_from_the_manifest(
     key: &ProgressKey,
     loaded: bool,
 ) -> Result<Option<String>> {
-    let Some(was) = unrecorded_delivery(Some(state), plan)? else {
+    let Some(was) = unrecorded_delivery(Some(state), plan, |found| found)? else {
         return Ok(None);
     };
     if !accepts_the_manifest(plan, loaded) {
@@ -144,7 +154,9 @@ pub(super) fn accept_from_the_manifest(
 
 #[cfg(test)]
 mod tests {
+    use crate::error::Outage;
     use crate::pipeline::lost_state::{accept_from_the_manifest, refuse_lost_state};
+    use crate::pipeline::single::refuse_past_the_manifest;
     use crate::plan::ResolvedRunPlan;
     use crate::state::{ProgressKey, StateStore};
 
@@ -194,7 +206,7 @@ mod tests {
 
     /// The text of the refusal of `plan` over `state`, checked for its code and exit; `None` when it passes.
     fn said(state: Option<&StateStore>, plan: &ResolvedRunPlan, loaded: bool) -> Option<String> {
-        let e = refuse_lost_state(state, plan, loaded).err()?;
+        let e = refuse_lost_state(state, plan, loaded, Outage::Stops).err()?;
         assert_eq!(
             crate::error::error_code(&e),
             Some("RIVET_STATE_PROGRESS_LOST")
@@ -224,6 +236,71 @@ mod tests {
                 assert!(said.contains(want), "{want}\n{said}");
             }
         }
+    }
+
+    /// A bucket that answers every request with `status`, and the plan that delivers to it.
+    fn bucket_answering(
+        kind: crate::config::DestinationType,
+        status: u16,
+    ) -> (crate::test_stub::http::Stand, ResolvedRunPlan) {
+        let stand = crate::test_stub::http::Stand::start(move |_, _| (status, String::new()));
+        let mut plan = plan(std::path::Path::new("unused"));
+        plan.destination = crate::config::DestinationConfig {
+            destination_type: kind,
+            bucket: Some("b".into()),
+            region: Some("us-east-1".into()),
+            allow_anonymous: true,
+            endpoint: Some(stand.endpoint().into()),
+            ..Default::default()
+        };
+        (stand, plan)
+    }
+
+    #[test]
+    fn a_destination_that_may_not_be_read_is_told_and_one_that_fails_for_now_stops_the_run() {
+        use crate::config::DestinationType::{Gcs, S3};
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let ask = |plan: &ResolvedRunPlan, outage| {
+            [
+                refuse_lost_state(Some(&state()), plan, false, outage),
+                refuse_past_the_manifest(plan, Some("40".into()), outage),
+            ]
+        };
+        for (kind, export) in [(Gcs, "orders_unread_gcs"), (S3, "orders_unread_s3")] {
+            let told = || captured_warnings_mentioning(export).len();
+            let (_closed, mut plan) = bucket_answering(kind, 403);
+            plan.export_name = export.into();
+            assert!(ask(&plan, Outage::Stops).iter().all(Result::is_ok));
+            assert_eq!(told(), 2, "{export}");
+            let accept = accept_from_the_manifest(&state(), &plan, &plan.progress_key(), false);
+            assert!(accept.is_err(), "nothing is accepted unread");
+
+            let (_busy, mut plan) = bucket_answering(kind, 503);
+            plan.export_name = export.into();
+            assert!(ask(&plan, Outage::Stops).iter().all(Result::is_err));
+            assert_eq!(told(), 2, "{export}");
+            assert!(ask(&plan, Outage::IsTold).iter().all(Result::is_ok));
+            assert_eq!(told(), 4, "{export}");
+        }
+    }
+
+    /// One damaged manifest hides neither the others nor itself.
+    #[test]
+    fn a_damaged_manifest_beside_a_readable_one_is_passed_over_and_alone_it_is_told() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("manifest-r0.json"), "{").unwrap();
+        let mut plan = plan(dir.path());
+        plan.export_name = "orders_damaged".into();
+        let told = || captured_warnings_mentioning("orders_damaged").len();
+        assert_eq!(said(Some(&state()), &plan, false), None);
+        assert_eq!(told(), 1);
+        let at = ("orders_damaged", "success", "1");
+        manifest(dir.path(), "manifest-r1.json", at, Some("40"));
+        assert!(said(Some(&state()), &plan, false).is_some());
+        assert_eq!(told(), 2);
     }
 
     #[test]

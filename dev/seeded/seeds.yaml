@@ -5784,6 +5784,22 @@ seeds:
         cells: ["lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
       oracle:
         cells: [a_full_state_disk_stops_the_run_as_retryable_oracle, "lib:a_state_that_knows_the_run_of_the_manifest_is_not_lost"]
+  - name: guard-passes-over-an-outage
+    class: "a run whose destination does not answer the question of an earlier delivery reads that as none: after a lost state database it delivers every row again, and a cursor past the delivered rows is not noticed"
+    history: "2027-01-02 - audit of dropped errors: an unlistable prefix after a lost state database, 1,000 rows delivered twice with exit 0 on main cbae4b95"
+    scope: source
+    switch: guard-passes-over-an-outage
+    engines:
+      postgres:
+        cells: ["lib:a_guard_that_cannot_be_asked_stops_a_run_on_an_outage_and_is_told_otherwise", "lib:a_destination_that_may_not_be_read_is_told_and_one_that_fails_for_now_stops_the_run"]
+      mysql:
+        cells: ["lib:a_guard_that_cannot_be_asked_stops_a_run_on_an_outage_and_is_told_otherwise", "lib:a_destination_that_may_not_be_read_is_told_and_one_that_fails_for_now_stops_the_run"]
+      mssql:
+        cells: ["lib:a_guard_that_cannot_be_asked_stops_a_run_on_an_outage_and_is_told_otherwise", "lib:a_destination_that_may_not_be_read_is_told_and_one_that_fails_for_now_stops_the_run"]
+      mongo:
+        cells: ["lib:a_guard_that_cannot_be_asked_stops_a_run_on_an_outage_and_is_told_otherwise", "lib:a_destination_that_may_not_be_read_is_told_and_one_that_fails_for_now_stops_the_run"]
+      oracle:
+        cells: ["lib:a_guard_that_cannot_be_asked_stops_a_run_on_an_outage_and_is_told_otherwise", "lib:a_destination_that_may_not_be_read_is_told_and_one_that_fails_for_now_stops_the_run"]
   - name: closed-state-session-stays-closed
     class: "a session the PostgreSQL state server closed (a restart, a failover, an idle timeout) is never opened again: the run delivers and exits 5, records no end, and every later first run of an incremental export does the same"
     history: "2026-12-31 - state walk for 0.36: the state sessions of a live first run ended with pg_terminate_backend on main b0496e4fe and on 0.34.0"

@@ -288,7 +288,7 @@ fn planned_ranges(
 ) -> Result<Option<Planned>> {
     let (scope, key) = (plan.source.state_key(), kp.cursor_identity());
     let resume_run_id: Option<String> = if kp.checkpoint {
-        progress.resume_run_id().ok().flatten()
+        progress.resume_run_id()?
     } else {
         None
     };

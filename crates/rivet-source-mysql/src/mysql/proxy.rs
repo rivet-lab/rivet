@@ -113,9 +113,10 @@ pub(super) fn detect_proxy_on_conn<C: Queryable>(conn: &mut C) -> MysqlProxyKind
 
 /// `version_comment` and `proxy_version` in one `SHOW GLOBAL VARIABLES` by name (no `@@`, no `LIKE` scan).
 fn proxy_globals<C: Queryable>(conn: &mut C) -> (Option<String>, Option<String>) {
-    let rows: Vec<(String, String)> = conn
-        .query("SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version_comment', 'proxy_version')")
-        .unwrap_or_default();
+    let asked = conn
+        .query("SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version_comment', 'proxy_version')");
+    let rows: Vec<(String, String)> =
+        crate::error::or_without("asking whether a proxy answers", asked).unwrap_or_default();
     let value = |name: &str| {
         rows.iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))

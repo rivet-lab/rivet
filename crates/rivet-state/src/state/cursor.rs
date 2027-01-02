@@ -117,7 +117,13 @@ pub fn incarnation_of_tables(tables: &[FoundTable]) -> Option<String> {
 /// The tables `incarnation` lists: `None` for a collection's, empty for a list that cannot be read.
 fn tables_of(incarnation: &str) -> Option<Vec<FoundTable>> {
     let list = incarnation.strip_prefix(FOUND)?;
-    Some(serde_json::from_str(list).unwrap_or_default())
+    Some(
+        crate::error::or_without(
+            "reading the stored list of tables",
+            serde_json::from_str(list),
+        )
+        .unwrap_or_default(),
+    )
 }
 
 /// A table that was dropped and created again under the name progress was written reading, with the catalog's two numbers of it.

@@ -1316,10 +1316,12 @@ impl crate::source::Source for PostgresSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let mut told = self
-            .text_row(SERVER_CONTEXT_SQL)
-            .unwrap_or_default()
-            .into_iter();
+        let mut told = crate::error::or_without(
+            "reading the server settings",
+            self.text_row(SERVER_CONTEXT_SQL),
+        )
+        .unwrap_or_default()
+        .into_iter();
         let mut next = || told.next().flatten();
         let (version, stmt_timeout, idle_timeout, time_zone, max_conns) =
             (next(), next(), next(), next(), next());

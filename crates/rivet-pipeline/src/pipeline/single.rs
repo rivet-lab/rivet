@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::error::codes::STATE_BACKEND_FAILED;
-use crate::error::{Result, registered_code};
+use crate::error::{Outage, Result, registered_code};
 use crate::journal::RunEvent;
 use crate::pipeline::BatchRunner;
 use crate::pipeline::RunSummary;
@@ -393,7 +393,7 @@ pub(super) fn refuse_a_cursor_past_the_manifest(
     plan: &ResolvedRunPlan,
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
-    refuse_past_the_manifest(plan, continued_cursor(progress)?)
+    refuse_past_the_manifest(plan, continued_cursor(progress)?, Outage::Stops)
 }
 
 /// The stored cursor a clean run of `progress` goes on from, `None` when it continues an interrupted run or none is stored.
@@ -406,16 +406,24 @@ pub(super) fn continued_cursor(
     Ok(progress.cursor()?.last_cursor_value)
 }
 
-/// Refuse to go on from `stored` when it is past what the destination's last success manifest names.
+/// Refuse to go on from `stored` when it is past what the destination's last success manifest names; `outage` is for a destination that does not answer.
 pub(super) fn refuse_past_the_manifest(
     plan: &ResolvedRunPlan,
     stored: Option<String>,
+    outage: Outage,
 ) -> Result<()> {
     let Some(stored) = stored else {
         return Ok(());
     };
     let export = &plan.export_name;
-    let Some(high) = finalize::last_success_cursor_high(&plan.destination, export) else {
+    let Some(high) = crate::error::or_unguarded(
+        &format!(
+            "export '{export}': comparing its stored cursor with the manifest at the destination"
+        ),
+        finalize::last_success_cursor_high(&plan.destination, export),
+        outage,
+    )?
+    .flatten() else {
         return Ok(());
     };
     if cursor_is_past(&stored, &high) != Some(true) {
@@ -1057,7 +1065,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            last_success_cursor_high(&dest, "orders"),
+            last_success_cursor_high(&dest, "orders").unwrap(),
             None,
             "no manifest"
         );
@@ -1083,24 +1091,26 @@ mod tests {
         };
         write("success", "orders", Some("40"));
         assert_eq!(
-            last_success_cursor_high(&dest, "orders").as_deref(),
+            last_success_cursor_high(&dest, "orders")
+                .unwrap()
+                .as_deref(),
             Some("40")
         );
         write("failed", "orders", Some("40"));
         assert_eq!(
-            last_success_cursor_high(&dest, "orders"),
+            last_success_cursor_high(&dest, "orders").unwrap(),
             None,
             "not a success"
         );
         write("success", "other", Some("40"));
         assert_eq!(
-            last_success_cursor_high(&dest, "orders"),
+            last_success_cursor_high(&dest, "orders").unwrap(),
             None,
             "another export's"
         );
         write("success", "orders", None);
         assert_eq!(
-            last_success_cursor_high(&dest, "orders"),
+            last_success_cursor_high(&dest, "orders").unwrap(),
             None,
             "no cursor recorded"
         );

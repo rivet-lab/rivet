@@ -1039,7 +1039,8 @@ pub fn assert_setup_hint(hint: &'static str) {
     let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs")
         .join(path);
-    let doc = std::fs::read_to_string(page).unwrap_or_default();
+    let doc = crate::error::or_without("reading a page", std::fs::read_to_string(page))
+        .unwrap_or_default();
     assert!(
         doc.lines()
             .any(|l| l.starts_with('#') && l.contains(section)),

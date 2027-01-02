@@ -235,6 +235,18 @@ pub fn is_transient(err: &anyhow::Error) -> bool {
     classify_error(err).is_transient()
 }
 
+/// Whether `err` is a server that did not answer for now: worth another attempt, or an object store's after the last of them.
+pub fn is_outage(err: &anyhow::Error) -> bool {
+    is_transient(err)
+        || err.chain().find_map(opendal_error).is_some_and(|e| {
+            let unanswered = [
+                opendal::ErrorKind::Unexpected,
+                opendal::ErrorKind::RateLimited,
+            ];
+            e.is_persistent() && unanswered.contains(&e.kind())
+        })
+}
+
 /// The shortest wait between polls or retries of an HTTP request.
 pub(crate) const POLL_MIN: std::time::Duration = std::time::Duration::from_millis(200);
 /// The longest wait between polls or retries of an HTTP request.

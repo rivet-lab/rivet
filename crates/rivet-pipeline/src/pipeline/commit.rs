@@ -73,7 +73,7 @@ pub(in crate::pipeline) fn logged_part(
         part_id,
         path: logged.file_name,
         rows: logged.row_count,
-        size_bytes: u64::try_from(logged.bytes).unwrap_or_default(),
+        size_bytes: crate::scalar::count_u64(logged.bytes),
         content_fingerprint,
         content_md5,
         status: crate::manifest::PartStatus::Committed,

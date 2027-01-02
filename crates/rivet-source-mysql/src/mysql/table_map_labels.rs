@@ -128,14 +128,17 @@ fn enum_set_columns(tme: &TableMapEvent<'_>, names: &[String]) -> Vec<EnumSetCol
             _ => {}
         }
     }
-    let charsets: Vec<Option<u16>> = OptionalMetaExtractor::new(tme.iter_optional_meta())
-        .map(|x| {
-            x.iter_enum_and_set_charset()
-                .take(kinds.len())
-                .map(|c| c.ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let charsets: Vec<Option<u16>> = crate::error::or_without(
+        "reading the character sets of a table map",
+        OptionalMetaExtractor::new(tme.iter_optional_meta()),
+    )
+    .map(|x| {
+        x.iter_enum_and_set_charset()
+            .take(kinds.len())
+            .map(|c| c.ok())
+            .collect()
+    })
+    .unwrap_or_default();
     let (mut next_enum, mut next_set) = (0, 0);
     kinds
         .iter()

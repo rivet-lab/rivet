@@ -166,7 +166,7 @@ fn row_image_with(
         let read = ask(sql);
         seeded!(
             "cdc-open-check-error-read-as-no",
-            Ok(read.as_ref().map(Clone::clone).unwrap_or_default()),
+            Ok(read.iter().flatten().cloned().collect()),
             read
         )
     };

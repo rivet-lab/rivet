@@ -1443,16 +1443,16 @@ impl crate::Source for MysqlSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let rows: Vec<(String, String)> = self
-            .ask(|conn| {
-                let limits = self.session.limits().for_questions();
-                let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
-                guard.conn().query(
+        let asked = self.ask(|conn| {
+            let limits = self.session.limits().for_questions();
+            let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
+            guard.conn().query(
                 "SHOW GLOBAL VARIABLES WHERE Variable_name IN ('version', 'max_execution_time', \
                  'sql_mode', 'time_zone', 'wait_timeout', 'max_connections')",
             ).my()
-            })
-            .unwrap_or_default();
+        });
+        let rows: Vec<(String, String)> =
+            crate::error::or_without("reading the server settings", asked).unwrap_or_default();
         let var = |name: &str| {
             rows.iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(name))

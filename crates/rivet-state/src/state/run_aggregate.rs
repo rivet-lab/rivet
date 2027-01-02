@@ -110,8 +110,11 @@ impl Metrics<'_> {
              LIMIT ?1";
         let limit = to_i64(limit);
         self.store.db.query(sql, &[limit.into()], |r| {
-            let per_export: Vec<RunAggregateEntry> =
-                serde_json::from_str(&r.text(13)).unwrap_or_default();
+            let per_export: Vec<RunAggregateEntry> = crate::error::or_without(
+                "reading the exports of a recorded run",
+                serde_json::from_str(&r.text(13)),
+            )
+            .unwrap_or_default();
             let total_bytes_read = per_export.iter().map(|e| e.bytes_read).sum();
             RunAggregate {
                 run_aggregate_id: r.text(0),

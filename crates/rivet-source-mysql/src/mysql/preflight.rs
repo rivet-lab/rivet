@@ -3,6 +3,7 @@
 use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::error::codes;
+use crate::error::or_without;
 use crate::mysql::errors::MYSQL;
 use crate::mysql::{MysqlSessionGuard, MysqlSource};
 use crate::scalar::to_i64;
@@ -103,14 +104,15 @@ fn key_range(
     let range_query = format!(
         "SELECT CAST(min({expr}) AS CHAR), CAST(max({expr}) AS CHAR) FROM ({base}) AS _rivet"
     );
-    conn.query_first(&range_query).unwrap_or_default()
+    or_without("reading the key range", conn.query_first(&range_query)).flatten()
 }
 
 /// How the server says it reads the query, and whether that uses an index.
 fn access_path(conn: &mut mysql::PooledConn, query: &str) -> (Option<String>, bool) {
     use mysql::prelude::Queryable;
     let explain_query = format!("EXPLAIN {query}");
-    let rows: Vec<mysql::Row> = conn.query(&explain_query).unwrap_or_default();
+    let rows: Vec<mysql::Row> =
+        or_without("explaining the query", conn.query(&explain_query)).unwrap_or_default();
     if let Some(row) = rows.first() {
         let access_type = mysql_row_get_string(row, "type");
         let key = mysql_row_get_string(row, "key");
@@ -168,7 +170,8 @@ fn facts_mysql(
 
     let row_estimate = {
         let explain_query = format!("EXPLAIN {}", effective_query);
-        let rows: Vec<mysql::Row> = conn.query(&explain_query).unwrap_or_default();
+        let rows: Vec<mysql::Row> =
+            or_without("explaining the query", conn.query(&explain_query)).unwrap_or_default();
         rows.first().and_then(|r| {
             let val: Option<mysql::Value> = r.get("rows");
             match val {

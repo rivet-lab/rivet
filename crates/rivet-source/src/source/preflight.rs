@@ -1,5 +1,6 @@
 //! What a preflight probe asks one engine about an export, and the facts it answers with; the verdict over them is `rivet-plan`'s.
 
+use crate::scalar::to_f64;
 use std::path::Path;
 
 use crate::config::{
@@ -63,12 +64,7 @@ pub fn restore_or_recover() -> String {
 
 /// `bytes` as MiB with one decimal.
 pub fn mib(bytes: i64) -> String {
-    let high = f64::from(i32::try_from(bytes >> 32).unwrap_or_default());
-    let low = f64::from(u32::try_from(bytes & 0xFFFF_FFFF).unwrap_or_default());
-    format!(
-        "{:.1} MiB",
-        (high * 4_294_967_296.0 + low) / (1024.0 * 1024.0)
-    )
+    format!("{:.1} MiB", to_f64(bytes) / (1024.0 * 1024.0))
 }
 
 /// An engine's advisory for an account that extracts but may not read its harm metrics.

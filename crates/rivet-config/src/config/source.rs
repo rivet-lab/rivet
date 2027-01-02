@@ -410,7 +410,8 @@ impl SourceConfig {
 
     /// The state key of what reads from here (cursor, crash anchor).
     pub fn state_key(&self) -> String {
-        self.try_state_key().unwrap_or_default()
+        crate::error::or_without("naming the source of the progress", self.try_state_key())
+            .unwrap_or_default()
     }
 
     /// [`Self::state_key`], or why this config names no source.

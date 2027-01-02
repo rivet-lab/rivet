@@ -156,10 +156,17 @@ fn list_split_prefix(
         if !crate::manifest::census::is_copy_key(&meta.key) {
             continue;
         }
-        if let Ok(bytes) = dest.read(&meta.key)
-            && let Ok(m) = serde_json::from_slice::<RunManifest>(&bytes)
-        {
-            out.push((meta.key, m));
+        let bytes = match dest.read(&meta.key) {
+            Ok(bytes) => bytes,
+            Err(_) if matches!(dest.head(&meta.key), Ok(None)) => continue,
+            Err(e) => return Err(e.context(format!("reading `{}` failed", meta.key))),
+        };
+        match serde_json::from_slice::<RunManifest>(&bytes) {
+            Ok(m) => out.push((meta.key, m)),
+            Err(e) => log::warn!(
+                "apply --pool --split: `{}` is no manifest and is passed over: {e}",
+                meta.key
+            ),
         }
     }
     Ok(out)
@@ -210,9 +217,13 @@ pub(crate) fn stamp_ceased_units(
 pub(crate) fn completed_units_tile(
     dest_config: &crate::config::DestinationConfig,
     family: &str,
-) -> bool {
-    let keyed = list_split_prefix(dest_config, family).unwrap_or_default();
-    let census = crate::manifest::census::ManifestCensus::new(&keyed);
+) -> Result<bool> {
+    Ok(tiles(&list_split_prefix(dest_config, family)?, family))
+}
+
+/// Whether the windows of the newest completed units of `family` among `keyed` cover the key space with no gap.
+fn tiles(keyed: &[(String, crate::manifest::RunManifest)], family: &str) -> bool {
+    let census = crate::manifest::census::ManifestCensus::new(keyed);
     let mut latest: BTreeMap<usize, &crate::manifest::RunManifest> = Default::default();
     for run in census.completed_split_units(family) {
         let m = run.manifest;
@@ -259,8 +270,8 @@ pub(crate) fn completed_units_tile(
 pub(crate) fn completed_units_in_prefix(
     dest_config: &crate::config::DestinationConfig,
     family: &str,
-) -> std::collections::BTreeMap<String, crate::manifest::RunManifest> {
-    let keyed = list_split_prefix(dest_config, family).unwrap_or_default();
+) -> Result<std::collections::BTreeMap<String, crate::manifest::RunManifest>> {
+    let keyed = list_split_prefix(dest_config, family)?;
     let census = crate::manifest::census::ManifestCensus::new(&keyed);
     let began =
         |m: &crate::manifest::RunManifest| chrono::DateTime::parse_from_rfc3339(&m.started_at).ok();
@@ -269,7 +280,7 @@ pub(crate) fn completed_units_in_prefix(
             run.manifest.export_name == done.export_name && began(run.manifest) > began(done)
         })
     };
-    census
+    Ok(census
         .completed(family)
         .into_iter()
         .map(|run| run.manifest)
@@ -281,7 +292,7 @@ pub(crate) fn completed_units_in_prefix(
             )
         })
         .map(|done| (done.export_name.clone(), done.clone()))
-        .collect()
+        .collect())
 }
 
 /// Reconstruct the split into the EXACT partition a PRIOR run used, from the windows its units persisted in the shared prefix.
@@ -308,7 +319,7 @@ pub(crate) fn reconstruct_units_from_prefix(
         crate::error::coded_over(
             crate::error::codes::DEST_PREFIX_UNLISTABLE,
             format!(
-                "apply --pool --split --resume: cannot LIST the split prefix to reconstruct \
+                "apply --pool --split --resume: cannot list and read the manifests of the split prefix to reconstruct \
              the prior partition ({e:#}) — refusing to re-sample fresh boundaries over an \
              unreadable prefix (that is how a resume silently gaps). Retry when the \
              destination is reachable."
@@ -544,9 +555,10 @@ pub(crate) fn skip_completed(
     effective: &mut Vec<ExportConfig>,
     force: bool,
     state: &crate::state::StateStore,
-) -> Vec<crate::manifest::RunManifest> {
+) -> Result<Vec<crate::manifest::RunManifest>> {
     let mut completed_units = realized
         .map(|r| completed_units_in_prefix(&r.dest, &r.family))
+        .transpose()?
         .unwrap_or_default();
     let mut units = effective.iter().filter(|e| e.split.is_some());
     if force && units.all(|u| completed_units.contains_key(&u.name)) {
@@ -571,7 +583,7 @@ pub(crate) fn skip_completed(
             crate::pipeline::finalize::needs_run(config, e, (true, force), "apply --pool", state)
         }
     });
-    skipped
+    Ok(skipped)
 }
 
 /// The quality measurements the units of `realized` in `effective` share, with the units `done` earlier.
@@ -946,7 +958,8 @@ mod tests {
                 &mut effective,
                 force,
                 &crate::state::StateStore::open_in_memory().unwrap(),
-            );
+            )
+            .unwrap();
             let left: Vec<_> = effective.into_iter().map(|e| e.name).collect();
             (left, done.len())
         };
@@ -1016,7 +1029,7 @@ mod tests {
             "2026-08-21T00:01:00Z",
         );
         write("a1", "orders#1", Some("m"), None, "2026-08-21T00:01:00Z");
-        assert!(!completed_units_tile(&dest, "orders"));
+        assert!(!completed_units_tile(&dest, "orders").unwrap());
 
         for f in std::fs::read_dir(dir.path()).unwrap().flatten() {
             std::fs::remove_file(f.path()).unwrap();
@@ -1037,7 +1050,7 @@ mod tests {
         );
         write("b1", "orders#1", Some("m"), None, "2026-08-21T00:05:00Z");
         assert!(
-            completed_units_tile(&dest, "orders"),
+            completed_units_tile(&dest, "orders").unwrap(),
             "the NEWER #0 (hi=m) tiles with #1 (lo=m); picking the older breaks it"
         );
 
@@ -1060,7 +1073,7 @@ mod tests {
         );
         write("b1", "orders#1", Some("m"), None, "2026-08-21T00:05:00Z");
         assert!(
-            completed_units_tile(&dest, "orders"),
+            completed_units_tile(&dest, "orders").unwrap(),
             "the NEWER #0 tiles whichever copy the listing returns first"
         );
     }
@@ -1106,7 +1119,7 @@ mod tests {
                 write(format!("{}{ord:02}", ["a", "b"][slot]), ord, hi, fin);
             }
         }
-        assert!(completed_units_tile(&dest, "orders"));
+        assert!(completed_units_tile(&dest, "orders").unwrap());
     }
 
     fn write_family_unit(
@@ -1162,7 +1175,7 @@ mod tests {
             "2026-08-21T00:01:00Z",
         );
         assert!(
-            !completed_units_tile(&dest, "orders"),
+            !completed_units_tile(&dest, "orders").unwrap(),
             "orders#1 never ran; the foreign other#1 must not stand in for it"
         );
     }
@@ -1197,9 +1210,45 @@ mod tests {
             "2026-08-21T00:09:00Z",
         );
         assert!(
-            completed_units_tile(&dest, "orders"),
+            completed_units_tile(&dest, "orders").unwrap(),
             "the foreign other#0 finished later but is not a unit of orders"
         );
+    }
+
+    /// A unit whose manifest the store holds and does not give stops the resume: read as unfinished, its rows would be delivered twice.
+    #[test]
+    fn a_unit_manifest_that_is_not_read_stops_the_resume() {
+        use crate::test_stub::http::Stand;
+        let key = "manifest-a0.json";
+        let stand = Stand::start(move |request, _| {
+            match (
+                request.path.ends_with("/o"),
+                request.query.contains("alt=media"),
+            ) {
+                (true, _) => (
+                    200,
+                    format!(
+                        r#"{{"items":[{{"name":"{key}","size":"9","updated":"2026-01-01T00:00:00Z"}}]}}"#
+                    ),
+                ),
+                (false, true) => (403, String::new()),
+                (false, false) => (200, r#"{"size":"9"}"#.to_string()),
+            }
+        });
+        let dest = crate::config::DestinationConfig {
+            destination_type: crate::config::DestinationType::Gcs,
+            bucket: Some("b".into()),
+            allow_anonymous: true,
+            endpoint: Some(stand.endpoint().into()),
+            ..Default::default()
+        };
+        for stop in [
+            completed_units_in_prefix(&dest, "orders").map(drop),
+            completed_units_tile(&dest, "orders").map(drop),
+        ] {
+            let said = format!("{:#}", stop.unwrap_err());
+            assert!(said.contains(key), "{said}");
+        }
     }
 
     /// The resume skip set holds the successes of this family only.
@@ -1224,6 +1273,7 @@ mod tests {
             "2026-08-21T00:09:00Z",
         );
         let done: Vec<String> = completed_units_in_prefix(&dest, "orders")
+            .unwrap()
             .into_keys()
             .collect();
         assert_eq!(done, vec!["orders#0".to_string()]);
@@ -1292,7 +1342,7 @@ mod tests {
             let path = dir.path().join(format!("manifest-{run}.json"));
             std::fs::write(path, serde_json::to_vec(&m).unwrap()).unwrap();
         }
-        let done = completed_units_in_prefix(&local_dest(dir.path()), "orders");
+        let done = completed_units_in_prefix(&local_dest(dir.path()), "orders").unwrap();
         let done: Vec<_> = done.values().map(|m| m.run_id.as_str()).collect();
         assert_eq!(done, ["b2", "a3"]);
     }

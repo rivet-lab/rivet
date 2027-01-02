@@ -1177,7 +1177,7 @@ fn every_live_cdc_test_asserts_an_outcome() {
         if !n.ends_with(".rs") || files.contains(&path) {
             continue;
         }
-        let text = fs::read_to_string(e.path()).unwrap_or_default();
+        let text = fs::read_to_string(e.path()).expect("read a source file");
         if capture_markers::cdc_shaped(&text) {
             files.push(path);
         }

@@ -419,7 +419,11 @@ impl Loads<'_> {
                 target: TargetTable::new(r.text(9), r.text(2)),
                 warehouse: r.text(3),
                 mode: r.text(4),
-                source_run_ids: serde_json::from_str(&r.text(5)).unwrap_or_default(),
+                source_run_ids: crate::error::or_without(
+                    "reading the runs of a recorded load",
+                    serde_json::from_str(&r.text(5)),
+                )
+                .unwrap_or_default(),
                 rows_loaded: r.i64(6),
                 status: r.text(7),
                 finished_at: r.text(8),

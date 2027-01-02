@@ -1262,9 +1262,11 @@ impl crate::load::target::Warehouse for Snowflake {
     }
 
     fn server_key(&self, address: &str) -> String {
-        crate::config::snowflake_account::Account::parse(address)
-            .map(|a| a.name().to_string())
-            .unwrap_or_default()
+        crate::error::or_without(
+            "reading the account name",
+            crate::config::snowflake_account::Account::parse(address),
+        )
+        .map_or_else(String::new, |a| a.name().to_string())
     }
 
     fn reads_from(&self, dest: crate::config::DestinationType) -> bool {

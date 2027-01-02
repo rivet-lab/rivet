@@ -4486,7 +4486,7 @@ mod load_ledger_tests {
                     .map(|e| e.file_name().to_string_lossy().into_owned())
                     .collect()
             })
-            .unwrap_or_default();
+            .expect("read the folder");
         names.sort();
         names
     }

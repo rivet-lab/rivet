@@ -229,7 +229,8 @@ fn hash_before(batch: &RecordBatch) -> Vec<i64> {
                 buf.extend_from_slice(b"\x00");
             } else {
                 // allocates a String per non-null cell
-                let s = arrow::util::display::array_value_to_string(array, row).unwrap_or_default();
+                let s = arrow::util::display::array_value_to_string(array, row)
+                    .expect("a displayable value");
                 buf.extend_from_slice(s.as_bytes());
             }
             buf.push(b'\x1f');

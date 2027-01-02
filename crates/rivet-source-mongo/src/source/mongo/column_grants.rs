@@ -116,7 +116,7 @@ fn exposed_by(db: &str, base: &str, listed: &[Document]) -> Result<(String, Vec<
             ),
         ));
     };
-    let view = only.get_str("name").unwrap_or_default().to_string();
+    let view = crate::source::mongo::cdc::text_at(only, "name").to_string();
     let bare = !view.contains('.')
         && crate::sql::strip_select_star_from(&format!("SELECT * FROM {view}")) == Some(&view);
     if !bare {
@@ -187,7 +187,8 @@ pub(crate) fn readable_columns_of_view(
 /// Whether the privileges `auth` lists let the account read `db.collection`, and by which actions.
 pub(crate) fn privileges_reaching(auth: &Document, db: &str, collection: &str) -> Vec<String> {
     let privileges = auth
-        .get_array("authenticatedUserPrivileges")
+        .get("authenticatedUserPrivileges")
+        .and_then(Bson::as_array)
         .cloned()
         .unwrap_or_default();
     let mut reaching: Vec<String> = Vec::new();
@@ -263,7 +264,11 @@ fn auth_info(session: &MongoSession) -> Result<Document> {
             anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MONGO, e)
                 .context("reading the privileges of the MongoDB connection failed")
         })?;
-    Ok(reply.get_document("authInfo").cloned().unwrap_or_default())
+    Ok(reply
+        .get("authInfo")
+        .and_then(Bson::as_document)
+        .cloned()
+        .unwrap_or_default())
 }
 
 /// What a batch read of `base` may read: the view's fields, once the account is shown to reach only the view.

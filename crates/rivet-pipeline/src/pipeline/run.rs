@@ -1237,7 +1237,7 @@ fn units_done_before(
     if !per_unit_skip_applies(ctx.split, ctx.resume) {
         return Ok(Some(Vec::new()));
     }
-    let done = split::skip_completed(ctx.config, realized, effective, force, ctx.state);
+    let done = split::skip_completed(ctx.config, realized, effective, force, ctx.state)?;
     if !effective.is_empty() {
         return Ok(Some(done));
     }

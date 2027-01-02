@@ -1,7 +1,7 @@
 //! The refusals stored progress gives a batch export, asked in one order by `run`, `check`, `doctor` and `plan`.
 
 use crate::config::Config;
-use crate::error::Result;
+use crate::error::{Outage, Result};
 use crate::pipeline::incarnation;
 use crate::pipeline::lost_state;
 use crate::pipeline::refilled;
@@ -23,7 +23,7 @@ impl<'s> AdmittedProgress<'s> {
         plan: &ResolvedRunPlan,
         claim: ProgressClaim<'s>,
     ) -> Result<Self> {
-        admit(state, config, plan, claim.key())?;
+        admit(state, config, plan, claim.key(), Outage::Stops)?;
         Ok(Self { claim })
     }
 }
@@ -42,12 +42,13 @@ fn admit(
     config: Option<&Config>,
     plan: &ResolvedRunPlan,
     key: &ProgressKey,
+    outage: Outage,
 ) -> Result<()> {
     if let Some(config) = config {
         renamed::refuse_renamed_export(config, state, key)?;
     }
     let loaded = config.is_some_and(|c| c.load.is_some());
-    lost_state::refuse_lost_state(Some(state), plan, loaded)
+    lost_state::refuse_lost_state(Some(state), plan, loaded, outage)
 }
 
 /// A planned export that met every refusal of its run over stored progress; only [`Rehearsed::of`] makes one.
@@ -84,7 +85,7 @@ fn refuse_what_run_refuses(
         return Ok(());
     }
     let Some(state) = state else {
-        return lost_state::refuse_lost_state(None, plan, config.load.is_some());
+        return lost_state::refuse_lost_state(None, plan, config.load.is_some(), Outage::IsTold);
     };
     let Some(src) = src else {
         return rehearse(state, config, plan, config_path);
@@ -107,7 +108,7 @@ fn rehearse(
     }
     let key = plan.progress_key();
     state.progress().rehearse_a_claim(key.clone(), |_| Ok(()))?;
-    admit(state, Some(config), plan, &key)?;
+    admit(state, Some(config), plan, &key, Outage::IsTold)?;
     let stored = state.progress().rehearse_a_claim(key.clone(), |progress| {
         if plan.strategy.needs_cursor_state() {
             progress.cursor()?;
@@ -115,7 +116,7 @@ fn rehearse(
         crate::pipeline::single::continued_cursor(progress)
     })?;
     if seeded!("check-skips-the-manifest-cursor", false, true) {
-        crate::pipeline::single::refuse_past_the_manifest(plan, stored)?;
+        crate::pipeline::single::refuse_past_the_manifest(plan, stored, Outage::IsTold)?;
     }
     if seeded!("check-skips-the-interrupted-run", true, false) {
         return Ok(());

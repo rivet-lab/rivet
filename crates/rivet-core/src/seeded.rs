@@ -5,10 +5,10 @@ pub fn on(name: &str) -> bool {
     static ACTIVE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     ACTIVE
         .get_or_init(|| {
-            crate::host_env::EnvVar::Seed
+            let named = crate::host_env::EnvVar::Seed
                 .var()
-                .map(|v| v.split(',').map(str::to_owned).collect())
-                .unwrap_or_default()
+                .unwrap_or_else(|_| String::new());
+            named.split(',').map(str::to_owned).collect()
         })
         .iter()
         .any(|n| n == name)

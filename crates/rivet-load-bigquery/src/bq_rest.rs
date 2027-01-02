@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::config::DestinationCredential;
 use crate::error::retry::MAX_TRANSIENT_RETRIES;
-use crate::error::retry::{is_transient_status, should_back_off, wait_before};
+use crate::error::retry::{is_transient, is_transient_status, should_back_off, wait_before};
 use crate::gcp_auth::{self, BlockingAdcTokenSource};
 
 /// BigQuery's JSON API root.
@@ -159,7 +159,7 @@ impl BigQueryApi {
         match resp.status().as_u16() {
             404 => Ok(Dataset::Missing),
             403 => {
-                let body = resp.text().unwrap_or_default();
+                let body = body_of(resp, "datasets.get")?;
                 match api_error_reasons(&body).iter().any(|r| r == "accessDenied") {
                     true => Ok(seeded!(
                         "check-reads-denied-as-missing",
@@ -383,7 +383,10 @@ impl BigQueryApi {
             let sent = self.authorized(self.http.post(&url))?.json(body).send();
             match sent {
                 Ok(resp) => match insert_outcome(resp.status().as_u16()) {
-                    InsertOutcome::Answered => return Self::read_json(resp, "jobs.insert"),
+                    InsertOutcome::Answered => match Self::read_json(resp, "jobs.insert") {
+                        Err(e) if is_transient(&e) => last = e,
+                        told => return told,
+                    },
                     InsertOutcome::AlreadyExists => return self.fetch_inserted(job_id),
                     InsertOutcome::Transient => {
                         last = transient_reply(resp.status().as_u16());
@@ -522,7 +525,7 @@ impl BigQueryApi {
     /// Turn a response into JSON, mapping a non-2xx into the API's own message.
     fn read_json(resp: reqwest::blocking::Response, what: &str) -> Result<Value> {
         let status = resp.status().as_u16();
-        let body = resp.text().unwrap_or_default();
+        let body = body_of(resp, what)?;
         if !(200..300).contains(&status) {
             return Err(api_refusal(status, &body, what));
         }
@@ -639,9 +642,17 @@ impl RowPolicyReader<'_> {
     }
 }
 
+/// The whole text of an answer to `what`; one cut off on the way is an error that may pass.
+fn body_of(resp: reqwest::blocking::Response, what: &str) -> Result<String> {
+    resp.text().map_err(|e| {
+        anyhow::Error::surfaced(&codes::LOAD_WAREHOUSE_UNAVAILABLE, e)
+            .context(format!("the answer of BigQuery to {what} was cut off"))
+    })
+}
+
 /// A 403 of `what` as [`RowPolicies::Denied`] when it refuses the credential; any other 403 (a quota) is an error.
 fn denied(resp: reqwest::blocking::Response, what: &str) -> Result<RowPolicies> {
-    let body = resp.text().unwrap_or_default();
+    let body = body_of(resp, what)?;
     let detail = api_error_detail(403, &body);
     match api_error_reasons(&body).iter().any(|r| r == "accessDenied") {
         true => Ok(RowPolicies::Denied(format!("{what}: {detail}"))),
@@ -1787,6 +1798,46 @@ mod tests {
         assert!(!is_table(&json!({"type": "EXTERNAL"})));
         assert!(!is_table(&json!({})));
         assert!(!is_table(&json!({"type": 1})));
+    }
+
+    /// An answer cut off on the way is no empty one: the insert is asked again under its own job id, and a read says so.
+    #[test]
+    fn an_answer_cut_off_on_the_way_is_asked_again_or_told() {
+        use std::io::{Read, Write};
+        let listener = crate::test_stub::bind();
+        let addr = listener.local_addr().expect("the stub's address");
+        std::thread::spawn(move || {
+            let whole = r#"{"jobReference":{"jobId":"j"}}"#;
+            for (nth, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.expect("a connection");
+                let mut buf = [0u8; 8192];
+                assert!(stream.read(&mut buf).expect("the request") > 0);
+                let sent = whole.get(..if nth == 1 { whole.len() } else { 5 });
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    whole.len(),
+                    sent.expect("a cut of the text"),
+                )
+                .expect("the answer");
+            }
+        });
+        let api = BigQueryApi {
+            project: "p".into(),
+            location: None,
+            dataset: None,
+            dataset_location: std::sync::OnceLock::new(),
+            endpoint: format!("http://{addr}"),
+            http: crate::http::test_client(),
+            auth: Auth::Static(Secret::new("t")),
+            journal: Default::default(),
+        };
+        let told = api.insert_job("j", &json!({})).expect("asked again");
+        assert_eq!(told["jobReference"]["jobId"], "j");
+        let url = format!("http://{addr}/tables");
+        let cut = api.get_json(&url, "tables.get").unwrap_err();
+        assert!(format!("{cut:#}").contains("was cut off"), "{cut:#}");
+        assert_eq!(crate::error::classify_exit(&cut), 2);
     }
 
     /// A job that never finishes ends the WAIT, not the process.

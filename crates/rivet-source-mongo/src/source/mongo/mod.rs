@@ -228,10 +228,11 @@ type KeptHeartbeat = Arc<std::sync::Mutex<Heartbeat>>;
 
 /// What the heartbeats told until now; every session of the client may ask.
 fn told_so_far(heartbeat: &KeptHeartbeat) -> Heartbeat {
-    heartbeat
-        .lock()
-        .map(|kept| kept.clone())
-        .unwrap_or_default()
+    crate::error::or_without(
+        "reading the last heartbeat",
+        heartbeat.lock().map(|kept| kept.clone()),
+    )
+    .unwrap_or_default()
 }
 
 /// A handler that keeps in `slot` what the heartbeats told.
@@ -2599,7 +2600,11 @@ mod collection_identity_tests {
         let filters = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&filters);
         fake.shelf.lock().unwrap().on_find = Some(Box::new(move |_, find| {
-            let filter = find.get_document("filter").cloned().unwrap_or_default();
+            let filter = find
+                .get("filter")
+                .and_then(Bson::as_document)
+                .cloned()
+                .unwrap_or_default();
             seen.lock().unwrap().push(filter);
         }));
         let (tuning, overrides) = (SourceTuning::from_config(None), ColumnOverrides::default());

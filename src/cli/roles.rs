@@ -219,9 +219,7 @@ pub(crate) fn registry_json() -> serde_json::Value {
 /// The text `rivet schema cli` prints: the Markdown reference, or the role registry with `--json`.
 pub(crate) fn schema_cli_text(json: bool) -> String {
     if json {
-        let mut text = serde_json::to_string_pretty(&registry_json()).unwrap_or_default();
-        text.push('\n');
-        text
+        format!("{:#}\n", registry_json())
     } else {
         clap_markdown::help_markdown::<Cli>()
     }

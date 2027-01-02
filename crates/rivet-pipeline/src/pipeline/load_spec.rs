@@ -258,7 +258,11 @@ pub(crate) fn refuse_unchecked_unit(
         return Ok(());
     }
     let mut recorded = recorded_units(source, export_name, vec![None], state, overrides)?;
-    let written = std::fs::read_to_string(config_path).unwrap_or_default();
+    let written = crate::error::or_without(
+        "reading the config of the plan",
+        std::fs::read_to_string(config_path),
+    )
+    .unwrap_or_default();
     let unset = crate::config::unset_vars(&written);
     recorded.retain(|r| !feeds_no_kept_table(warehouses, &written, &unset, export_name, r.unit));
     if recorded.is_empty() {

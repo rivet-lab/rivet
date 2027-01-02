@@ -203,9 +203,12 @@ pub(super) fn recall_windowed_probe(
     let guesses = if last_delivered(state, plan, &stored) {
         Vec::new()
     } else {
-        src.catalog()
-            .type_mappings(&plan.base_query, &plan.column_overrides)
-            .unwrap_or_default()
+        crate::error::or_without(
+            "asking the types of the bare query",
+            src.catalog()
+                .type_mappings(&plan.base_query, &plan.column_overrides),
+        )
+        .unwrap_or_default()
     };
     for m in mappings {
         let held = stored.iter().find(|c| c.name == m.column_name);

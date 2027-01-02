@@ -66,9 +66,8 @@ pub fn shared_client() -> reqwest::Result<reqwest::Client> {
 /// A blocking client for a test, set up as the product's are.
 #[cfg(any(test, feature = "testkit"))]
 pub fn test_client() -> reqwest::blocking::Client {
-    blocking_client(Vec::new())
-        .and_then(reqwest::blocking::ClientBuilder::build)
-        .unwrap_or_default()
+    let built = blocking_client(Vec::new()).and_then(reqwest::blocking::ClientBuilder::build);
+    crate::lenient::or_without("building a test client", built).unwrap_or_default()
 }
 
 #[cfg(test)]

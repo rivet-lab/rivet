@@ -1175,7 +1175,11 @@ impl Source for MssqlSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let told = self.scalar_read(SERVER_CONTEXT_SQL).unwrap_or_default();
+        let told = crate::error::or_without(
+            "reading the server settings",
+            self.scalar_read(SERVER_CONTEXT_SQL),
+        )
+        .flatten();
         Some(settings_told(told.as_deref().unwrap_or_default()).to_string())
     }
 }

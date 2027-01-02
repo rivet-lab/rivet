@@ -151,7 +151,10 @@ fn step(from: &Spelled<'_>, to: &Spelled<'_>) -> Option<Step> {
     if from.local && from.kind != to.kind && (zoned(from.kind) || zoned(to.kind)) {
         return Some(Step::Refuse);
     }
-    let labels = || parse_enum_labels(to.text).unwrap_or_default();
+    let labels = || {
+        crate::error::or_without("reading the labels of a column", parse_enum_labels(to.text))
+            .unwrap_or_default()
+    };
     match (from.kind, to.kind) {
         (K::Datetime | K::Timestamp, K::Datetime | K::Timestamp) | (K::Time, K::Time) => {
             (from.n > to.n).then_some(Step::Fraction(to.n))

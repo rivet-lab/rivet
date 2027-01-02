@@ -8,7 +8,7 @@ use crate::source::mongo::id_types;
 use anyhow::OrCode as _;
 use futures_util::TryStreamExt as _;
 use mongodb::action::Action;
-use mongodb::bson::{Document, doc};
+use mongodb::bson::{Bson, Document, doc};
 use mongodb::change_stream::ChangeStream as DriverStream;
 use mongodb::change_stream::event::OperationType;
 use mongodb::options::{FullDocumentBeforeChangeType, FullDocumentType};
@@ -1047,12 +1047,12 @@ fn absent_collections<'a>(
 /// Why no change event ever names the object of a `listCollections` row, as what it is and what to do instead; `None` for a collection.
 fn never_named(listed: &Document) -> Option<(String, String)> {
     const BATCH: &str = "export it with `mode: full`";
-    let kind = listed.get_str("type").unwrap_or_default();
+    let kind = text_at(listed, "type");
     if kind == "view" {
         let under = listed
-            .get_document("options")
-            .and_then(|o| o.get_str("viewOn"))
-            .unwrap_or_default();
+            .get("options")
+            .and_then(Bson::as_document)
+            .map_or("", |o| text_at(o, "viewOn"));
         return Some((
             format!("a view: a change is logged under the collection, `{under}`, never the view"),
             format!("Set `table:` to `{under}`, or {BATCH}"),
@@ -1074,7 +1074,12 @@ fn never_named(listed: &Document) -> Option<(String, String)> {
 
 /// The name of a `listCollections` row.
 fn name_of(listed: &Document) -> &str {
-    listed.get_str("name").unwrap_or_default()
+    text_at(listed, "name")
+}
+
+/// The text at `key` of a server's row, empty where it holds none.
+pub(super) fn text_at<'a>(row: &'a Document, key: &str) -> &'a str {
+    row.get(key).and_then(Bson::as_str).unwrap_or_default()
 }
 
 /// The collections the database lists; `None` for a login that may not list them.

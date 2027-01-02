@@ -410,10 +410,11 @@ impl SnowflakeApi {
             if let Some(b) = body {
                 req = req.json(b);
             }
-            match req.send() {
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let text = resp.text().unwrap_or_default();
+            let answer = req
+                .send()
+                .and_then(|resp| Ok((resp.status().as_u16(), resp.text()?)));
+            match answer {
+                Ok((status, text)) => {
                     if status == 401 && !renewed {
                         renewed = true;
                         self.signer.forget();
@@ -767,7 +768,7 @@ pub(crate) mod stand {
         }
     }
 
-    fn read_request(stream: &mut std::net::TcpStream) -> Option<Seen> {
+    pub(crate) fn read_request(stream: &mut std::net::TcpStream) -> Option<Seen> {
         let mut reader = BufReader::new(stream.try_clone().ok()?);
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
@@ -1245,6 +1246,37 @@ mod tests {
         let said = waited(ends((403, "{}"), running).0);
         assert!(said.contains("the cancellation was refused"), "{said}");
         assert!(said.contains("may still be RUNNING"), "{said}");
+    }
+
+    /// An answer cut off on the way is asked for again under the same request id, never read as an empty one.
+    #[test]
+    fn an_answer_cut_off_on_the_way_is_asked_for_again() {
+        use std::io::Write;
+        let listener = crate::test_stub::bind();
+        let addr = listener.local_addr().expect("the stub's address");
+        let (asked, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let whole = count_result(1);
+            for (nth, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.expect("a connection");
+                asked
+                    .send(crate::snowflake_rest::stand::read_request(&mut stream))
+                    .expect("the test waits");
+                let sent = whole.get(..if nth == 0 { 5 } else { whole.len() });
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    whole.len(),
+                    sent.expect("a cut of the text"),
+                )
+                .expect("the answer");
+            }
+        });
+        let mut api = Stand::start(|_, _| (200, String::new())).api();
+        api.endpoint = format!("http://{addr}");
+        api.run("SELECT 1").unwrap();
+        let ids: Vec<_> = seen.try_iter().flatten().map(|r| request_id(&r)).collect();
+        assert!(matches!(&ids[..], [a, b] if a == b), "{ids:?}");
     }
 
     #[test]

@@ -144,8 +144,11 @@ impl Uploads {
 
     /// The store's refusal of `what` as an error that names the rights it takes.
     fn refused(&self, what: &str, status: u16, body: &Buffer) -> anyhow::Error {
-        let said: Refusal =
-            quick_xml::de::from_str(&String::from_utf8_lossy(&body.to_vec())).unwrap_or_default();
+        let said: Refusal = crate::error::or_without(
+            "reading the store's refusal",
+            quick_xml::de::from_str(&String::from_utf8_lossy(&body.to_vec())),
+        )
+        .unwrap_or_default();
         crate::error::coded(
             codes::DEST_REQUEST_FAILED,
             format!(

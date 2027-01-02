@@ -53,12 +53,23 @@ pub(crate) fn key_of(uri: &str) -> Result<String> {
     Ok(key.to_string())
 }
 
+/// The body of a metadata file, which is read whatever its size.
+pub(crate) fn whole(body: std::result::Result<Vec<u8>, u64>) -> Result<Vec<u8>> {
+    body.map_err(|size| {
+        crate::error::coded(
+            codes::LOAD_MANIFEST_INCONSISTENT,
+            format!("an Iceberg metadata file of {size} bytes is too large to read"),
+        )
+    })
+}
+
 impl Place<'_> {
     /// The bodies at `keys`; a missing one is passed over when `partly`, and refused otherwise.
     pub(crate) fn bodies(&self, keys: &HashSet<String>, partly: bool) -> Result<Vec<Vec<u8>>> {
         let keys: Vec<String> = keys.iter().cloned().collect();
-        let read = |_: &str, body: std::result::Result<Vec<u8>, u64>| Ok(body.unwrap_or_default());
-        let bodies = self.store.read_each_within(&keys, u64::MAX, read)?;
+        let bodies = self
+            .store
+            .read_each_within(&keys, u64::MAX, |_, body| whole(body))?;
         if !partly && bodies.len() != keys.len() {
             rivet_bail!(
                 codes::LOAD_MANIFEST_INCONSISTENT,

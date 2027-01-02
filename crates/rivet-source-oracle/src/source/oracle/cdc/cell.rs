@@ -340,8 +340,7 @@ fn stamp_fields(text: &str) -> Option<StampFields> {
 impl StampFields {
     /// The text a batch export delivers for these fields.
     fn text(self) -> RivetValue {
-        let clock =
-            |unit: i64, of: i64| u32::try_from(self.second_of_day / unit % of).unwrap_or_default();
+        let clock = |unit: i64, of: i64| crate::scalar::to_u32(self.second_of_day / unit % of);
         RivetValue::Bytes(
             crate::types::oracle_fields_text(
                 self.year,

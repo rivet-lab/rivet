@@ -3,6 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::export;
 use crate::config::quantity::Knob;
+use crate::error::or_without;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -289,7 +290,11 @@ pub fn effective_columns(
     all: &[ExportConfig],
 ) -> std::collections::BTreeMap<String, String> {
     let mut merged = std::collections::BTreeMap::new();
-    for (table, recipe) in resolve_backfill(export, all).unwrap_or_default() {
+    let paired = or_without(
+        "pairing a captured table with its baseline export",
+        resolve_backfill(export, all),
+    );
+    for (table, recipe) in paired.unwrap_or_default() {
         for (k, v) in recipe.columns.iter().filter(|(k, _)| !k.contains('.')) {
             merged.insert(format!("{}.{k}", bare(&table)), v.clone());
         }
@@ -320,7 +325,13 @@ pub(crate) fn backfill_recipe_names(exports: &[ExportConfig]) -> std::collection
     exports
         .iter()
         .filter(|e| e.mode == ExportMode::Cdc)
-        .flat_map(|cdc| resolve_backfill(cdc, exports).unwrap_or_default())
+        .filter_map(|cdc| {
+            or_without(
+                "pairing a captured table with its baseline export",
+                resolve_backfill(cdc, exports),
+            )
+        })
+        .flatten()
         .map(|(_, recipe)| recipe.name.clone())
         .collect()
 }

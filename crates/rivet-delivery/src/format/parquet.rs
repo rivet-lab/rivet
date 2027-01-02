@@ -1,4 +1,5 @@
 use crate::error::codes;
+use crate::error::or_without;
 use crate::scalar::to_u64;
 use anyhow::OrCode as _;
 use std::io::Write;
@@ -42,7 +43,8 @@ impl ParquetFormat {
             CompressionType::Snappy => Compression::SNAPPY,
             CompressionType::Gzip => {
                 let level = self.compression_level.unwrap_or(6);
-                Compression::GZIP(GzipLevel::try_new(level).unwrap_or_default())
+                let level = or_without("taking the gzip level", GzipLevel::try_new(level));
+                Compression::GZIP(level.unwrap_or_default())
             }
             CompressionType::Lz4 => Compression::LZ4_RAW,
             CompressionType::None => Compression::UNCOMPRESSED,

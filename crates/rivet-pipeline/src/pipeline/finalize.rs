@@ -6,7 +6,6 @@ use crate::error::codes;
 use crate::pipeline::commit;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::prefix_gate;
-use crate::pipeline::validate_manifest;
 use crate::pipeline::{changed_columns, schema_drift};
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
@@ -129,7 +128,7 @@ fn apply_quality_gate(
     let Some(qc) = &plan.quality else {
         return Ok(());
     };
-    let issues = measured.issues_for(qc, usize::try_from(rows).unwrap_or_default());
+    let issues = measured.issues_for(qc, crate::scalar::count_usize(rows));
     let mut fails = Vec::new();
     for issue in &issues {
         let level = match issue.severity {
@@ -945,7 +944,7 @@ pub(crate) fn repair_missing_split_marker(
     if destination_has_success(&expanded) {
         return Ok(());
     }
-    if !crate::pipeline::split::completed_units_tile(dest_config, family) {
+    if !crate::pipeline::split::completed_units_tile(dest_config, family)? {
         log::warn!(
             "apply --pool --split: prefix _SUCCESS for '{family}' is missing, but the \
              completed unit windows do NOT tile one partition (mixed split generations, \
@@ -1007,47 +1006,67 @@ pub(crate) fn destination_has_success(dest: &crate::config::DestinationConfig) -
     matches!(d.head(SUCCESS_FILENAME), Ok(Some(_)))
 }
 
+/// The manifest `key` at `dest`, or `None` when the prefix holds none.
+fn manifest_held(
+    dest: &dyn crate::destination::Destination,
+    key: &str,
+) -> Result<Option<crate::manifest::RunManifest>> {
+    use crate::pipeline::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
+    let bytes = match read_capped(dest, key, MANIFEST_MAX_BYTES) {
+        Ok(bytes) => bytes,
+        Err(e) if crate::error::registered_code(&e) == Some(codes::DEST_OBJECT_NOT_FOUND) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    serde_json::from_slice(&bytes)
+        .or_code(&codes::DEST_CONTROL_ARTIFACT_INVALID)
+        .map(Some)
+}
+
 /// The `cursor_high` of the success manifest `export` left at `dest`.
 pub(super) fn last_success_cursor_high(
     dest: &crate::config::DestinationConfig,
     export: &str,
-) -> Option<String> {
-    use crate::manifest::{MANIFEST_FILENAME, ManifestStatus, RunManifest};
-    let d = crate::destination::create_destination(dest).ok()?;
+) -> Result<Option<String>> {
+    use crate::manifest::{MANIFEST_FILENAME, ManifestStatus};
+    let d = crate::destination::create_destination(dest)?;
     if !d.capabilities().commit_protocol.leaves_objects_at_rest() {
-        return None;
+        return Ok(None);
     }
-    let bytes = validate_manifest::read_capped(
-        &*d,
-        MANIFEST_FILENAME,
-        validate_manifest::MANIFEST_MAX_BYTES,
-    )
-    .ok()?;
-    let m: RunManifest = serde_json::from_slice(&bytes).ok()?;
-    (m.status == ManifestStatus::Success && m.export_name == export)
-        .then_some(m.source.extraction?.cursor_high?)
+    Ok(manifest_held(&*d, MANIFEST_FILENAME)?
+        .filter(|m| m.status == ManifestStatus::Success && m.export_name == export)
+        .and_then(|m| m.source.extraction?.cursor_high))
 }
 
-/// Every manifest of a successful run of `export` at `dest`; none when it cannot be read or keeps no objects.
+/// Every manifest of a successful run of `export` at `dest`; none where it keeps no objects, an error when none was found and something was not read.
 pub(super) fn success_manifests(
     dest: &crate::config::DestinationConfig,
     export: &str,
-) -> Vec<crate::manifest::RunManifest> {
-    use crate::manifest::{ManifestStatus, RunManifest};
-    use crate::pipeline::validate_manifest::{MANIFEST_MAX_BYTES, read_capped};
-    let Ok(d) = crate::destination::create_destination(dest) else {
-        return Vec::new();
-    };
+) -> Result<Vec<crate::manifest::RunManifest>> {
+    use crate::manifest::ManifestStatus;
+    let d = crate::destination::create_destination(dest)?;
     if !d.capabilities().commit_protocol.leaves_objects_at_rest() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    crate::manifest::manifest_keys(&*d)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|key| read_capped(&*d, key, MANIFEST_MAX_BYTES).ok())
-        .filter_map(|bytes| serde_json::from_slice::<RunManifest>(&bytes).ok())
-        .filter(|m| m.status == ManifestStatus::Success && m.export_name == export)
-        .collect()
+    let (mut found, mut unread) = (Vec::new(), None);
+    for key in crate::manifest::manifest_keys(&*d)? {
+        match manifest_held(&*d, &key) {
+            Ok(held) => found.extend(
+                held.filter(|m| m.status == ManifestStatus::Success && m.export_name == export),
+            ),
+            Err(e) if crate::error::retry::is_outage(&e) => return Err(e),
+            Err(e) => unread = Some(e.context(format!("reading `{key}` failed"))),
+        }
+    }
+    match unread {
+        Some(e) if found.is_empty() => Err(e),
+        Some(e) => {
+            log::warn!("export '{export}': {e:#}; the other manifests there are read");
+            Ok(found)
+        }
+        None => Ok(found),
+    }
 }
 
 /// Whether a prior `manifest.json` names a completed run with parts; unparseable counts as yes.
@@ -1067,7 +1086,11 @@ fn the_run_removes_what_it_describes(plan: &ResolvedRunPlan, bytes: &[u8]) -> bo
     m.export_name == plan.export_name
         && !publishes(m.status)
         && reads_the_rows_of(plan, &m.run_id, windowed)
-        && success_manifests(&plan.destination, &plan.export_name).is_empty()
+        && crate::error::or_without(
+            "looking for an earlier success at the destination",
+            success_manifests(&plan.destination, &plan.export_name),
+        )
+        .is_some_and(|found| found.is_empty())
 }
 
 /// The operator-facing body of the rerun-accumulation warning.

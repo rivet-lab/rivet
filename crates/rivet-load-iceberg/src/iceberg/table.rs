@@ -8,7 +8,7 @@ use roaring::RoaringTreemap;
 use crate::error::codes;
 use crate::iceberg::avro::{Entry, ManifestFile, read_manifest, read_manifest_list};
 use crate::iceberg::commit::{Change, Commit, Previous, REMOVED, Stamp, commit, metadata_key};
-use crate::iceberg::expire::key_of;
+use crate::iceberg::expire::{key_of, whole};
 use crate::iceberg::metadata::{Snapshot, TableMetadata};
 use crate::iceberg::vector::rows_of;
 use crate::load::GcsStore;
@@ -150,7 +150,7 @@ impl Place<'_> {
         let keys = keys.collect::<Result<Vec<_>>>()?;
         let bodies = self
             .store
-            .read_each_within(&keys, u64::MAX, |_, body| Ok(body.unwrap_or_default()))?;
+            .read_each_within(&keys, u64::MAX, |_, body| whole(body))?;
         if bodies.len() != manifests.len() {
             rivet_bail!(
                 codes::LOAD_MANIFEST_INCONSISTENT,
@@ -296,9 +296,7 @@ impl Place<'_> {
         let text = version.to_string();
         let held =
             self.store
-                .read_each_within(std::slice::from_ref(&key), u64::MAX, |_, body| {
-                    Ok(body.unwrap_or_default())
-                })?;
+                .read_each_within(std::slice::from_ref(&key), u64::MAX, |_, body| whole(body))?;
         match held.first() {
             Some(body) if body == text.as_bytes() => Ok(()),
             Some(_) | None => self.store.put(&key, text.as_bytes()),

@@ -680,6 +680,17 @@ fn note_time_window(export: &crate::config::ExportConfig) {
     }
 }
 
+/// What `done` gives, or nothing where it failed and its text is kept in `refusal`, which holds the first.
+fn or_refused<T: Default>(done: Result<T>, refusal: &mut Option<String>) -> T {
+    match done {
+        Ok(value) => value,
+        Err(e) => {
+            refusal.get_or_insert_with(|| format!("{e:#}"));
+            T::default()
+        }
+    }
+}
+
 /// The [`LoadPlan`] of one export's type report.
 fn build_plan_of(
     cfg: &crate::config::Config,
@@ -717,8 +728,8 @@ fn build_plan_of(
     let fold = fold_lookalike_columns(&export.name, warehouse, &mut specs, |file, latin| {
         rename_note(cfg.source.source_type, export, source_table, (file, latin))
     });
-    let mut refusal = fold.as_ref().err().map(|e| format!("{e:#}"));
-    let (renames, mut rename_warnings) = fold.unwrap_or_default();
+    let mut refusal = None;
+    let (renames, mut rename_warnings) = or_refused(fold, &mut refusal);
 
     push_meta_columns(export, load, &mut specs)?;
 
@@ -746,11 +757,9 @@ fn build_plan_of(
     }
     let partition =
         resolve_partition(&export.name, &eff_load, mode, &specs, fit, targets.as_ref())?;
-    refusal = refusal.or_else(|| {
-        refuse_renamed_shape_column(&export.name, &renames, partition.as_ref(), &cluster_by)
-            .err()
-            .map(|e| format!("{e:#}"))
-    });
+    let shaped =
+        refuse_renamed_shape_column(&export.name, &renames, partition.as_ref(), &cluster_by);
+    or_refused(shaped, &mut refusal);
     let clustering = match eff_load.cluster_by {
         KeyColumns::Auto => Clustering::Auto(cluster_by),
         KeyColumns::None | KeyColumns::Columns(_) => Clustering::Written(cluster_by),
