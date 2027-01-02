@@ -9358,7 +9358,7 @@ define_scenarios! {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
         id: "refusal_load_column_unit_changed",
-        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round",
+        what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round, or a PostgreSQL array recorded as text is now a list",
         codes: &[codes::LOAD_COLUMN_UNIT_CHANGED],
         body: Body::External(External { file: "tests/live/live_load_unit_upgrade.rs", test: "mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery" }),
     };
