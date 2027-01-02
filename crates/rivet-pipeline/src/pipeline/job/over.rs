@@ -139,8 +139,9 @@ pub(super) fn close_a_delivered_run(
             schema_fingerprint: None,
         },
     };
-    state.metrics().keep_range(&run, &range)?;
-    state.runs().finish_run(&run, "success", &now)?;
+    state
+        .runs()
+        .finish_run_over(&run, "success", &now, &range)?;
     state.keyset_ranges().clear_keyset_ranges(export, &source)?;
     state.cursors().clear_resume_run_id(export, &source)
 }

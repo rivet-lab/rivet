@@ -172,8 +172,12 @@ pub struct History<'a> {
 impl History<'_> {
     /// The runs whose parts have to be at the destination still, oldest first, wherever each delivered: not those `rivet load` recorded as loaded, nor those a later read from the first key or a later baseline superseded.
     pub fn due_runs(&self) -> Result<Vec<DueRun>> {
-        let baselines = self.baselines()?;
-        let due: Vec<DueRun> = standing(self.delivered()?)
+        let standing = standing(self.delivered()?);
+        let baselines = match standing.iter().any(|r| r.start() == Start::Stream) {
+            true => self.baselines()?,
+            false => Vec::new(),
+        };
+        let due: Vec<DueRun> = standing
             .into_iter()
             .filter(|r| !r.loaded && !r.read_again())
             .filter_map(|mut r| {
@@ -380,15 +384,15 @@ mod tests {
                 content_md5: "",
             })
             .unwrap();
-        if let Some((low, high)) = range {
-            let range = ReadRange {
-                low: Some(low),
-                high: Some(high),
-                schema_fingerprint: None,
-            };
-            s.metrics().keep_range(&run, &range).unwrap();
-        }
-        s.runs().finish_run(&run, "success", &at).unwrap();
+        let (low, high) = range.unzip();
+        let range = ReadRange {
+            low,
+            high,
+            schema_fingerprint: None,
+        };
+        s.runs()
+            .finish_run_over(&run, "success", &at, &range)
+            .unwrap();
         s.runs().interrupt_dead_runs("orders", SOURCE, &at).unwrap();
     }
 

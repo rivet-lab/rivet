@@ -165,23 +165,6 @@ impl Metrics<'_> {
         Ok(())
     }
 
-    /// Keep the range run `run_id` read on its row, before the run is closed: a process that dies ahead of its final metrics leaves no other record of it. A range stored already stays.
-    pub fn keep_range(&self, run_id: &str, range: &ReadRange<'_>) -> Result<()> {
-        self.store.db.execute(
-            "UPDATE export_metrics SET cursor_min = ?2, cursor_max = ?3, \
-             schema_fingerprint = COALESCE(?4, schema_fingerprint) \
-             WHERE status <> 'success' AND cursor_max IS NULL \
-             AND id = (SELECT MAX(id) FROM export_metrics WHERE run_id = ?1)",
-            &[
-                run_id.into(),
-                range.low.into(),
-                range.high.into(),
-                range.schema_fingerprint.into(),
-            ],
-        )?;
-        Ok(())
-    }
-
     /// Insert one fully-populated `export_metrics` row (all v1 + v9 columns).
     pub fn record_metric_full(&self, m: &MetricRow) -> Result<()> {
         self.clear_running_metric(&m.run_id)?;
