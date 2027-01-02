@@ -116,7 +116,6 @@ impl Tap {
 
     /// Put the changed statements into `bytes`, record them, and answer how many of them go upstream.
     fn take(&self, bytes: &mut [u8]) -> usize {
-        self.requests.fetch_add(1, SeqCst);
         for (said, instead) in self
             .reworded
             .lock()
@@ -306,13 +305,15 @@ impl TcpForward {
                 let Ok(server) = TcpStream::connect(upstream) else {
                     continue;
                 };
+                let answered = Arc::new(AtomicBool::new(true));
                 relay(
                     client.try_clone().expect("clone"),
                     server.try_clone().expect("clone"),
                     Some(tap.clone()),
                     None,
+                    answered.clone(),
                 );
-                relay(server, client, None, Some(gate.clone()));
+                relay(server, client, None, Some(gate.clone()), answered);
             }
         });
         TcpForward {
@@ -363,7 +364,7 @@ impl TcpForward {
         self.sent.lock().expect("sent bytes").len()
     }
 
-    /// The pieces clients sent upstream so far, one for each short request.
+    /// How often a client asked the upstream so far: what it sends before the next answer is one request, in however many pieces it comes.
     pub fn requests(&self) -> usize {
         self.requests.load(SeqCst)
     }
@@ -443,8 +444,14 @@ impl Drop for TcpForward {
     }
 }
 
-/// Copy `from` into `to` on its own thread as `gate` lets it, recording what it carries into `tap`, then close both directions; past the gate's budget the rest is dropped and the connection closed.
-fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Tap>, gate: Option<Arc<Answers>>) {
+/// Copy `from` into `to` on its own thread as `gate` lets it, recording what it carries into `tap`, then close both directions; past the gate's budget the rest is dropped and the connection closed. `answered`, which both relays of a connection share, tells whether the server spoke last.
+fn relay(
+    mut from: TcpStream,
+    mut to: TcpStream,
+    tap: Option<Tap>,
+    gate: Option<Arc<Answers>>,
+    answered: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 16384];
         let mut carried = 0;
@@ -454,10 +461,13 @@ fn relay(mut from: TcpStream, mut to: TcpStream, tap: Option<Tap>, gate: Option<
                 pass = gate.grant(carried, n);
                 carried += pass;
                 gate.wait_for(carried);
+                answered.store(true, SeqCst);
             }
             if let Some(tap) = &tap {
                 if n > 0 {
                     tap.wait_its_turn();
+                    let asks = answered.swap(false, SeqCst);
+                    tap.requests.fetch_add(usize::from(asks), SeqCst);
                 }
                 pass = tap.take(&mut buf[..n]);
             }
@@ -551,6 +561,7 @@ impl StoreFront {
                     client.try_clone().expect("clone"),
                     None,
                     None,
+                    Arc::default(),
                 );
                 let (denies, refused, written) = (denies.clone(), refused.clone(), written.clone());
                 std::thread::spawn(move || {

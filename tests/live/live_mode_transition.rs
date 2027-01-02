@@ -582,7 +582,9 @@ fn incremental_query_param_value_changes_between_runs(e: SqlEngine) {
 
     let rig = staged_for(
         e,
-        e.rig(&table).query(&written),
+        e.rig(&table)
+            .query(&written)
+            .source_url(&e.url_that_reads_the_log()),
         &INCREMENTAL_ID,
         dest.path(),
     );

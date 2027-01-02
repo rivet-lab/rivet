@@ -142,12 +142,12 @@ fn table() -> Vec<Case> {
         case(
             "datetime2 (no catalog hint)",
             of(ColumnType::Datetime2, None),
-            "timestamp(microsecond) | Timestamp(µs) | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
+            "timestamp(microsecond) | Timestamp(µs) | native | lossy | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "datetimeoffsetn (datetimeoffset)",
             of(ColumnType::DatetimeOffsetn, None),
-            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | exact | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),string",
+            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | lossy | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "bigvarbin (varbinary)",
@@ -227,12 +227,12 @@ fn table() -> Vec<Case> {
         case(
             "datetime2(7) (catalog hint)",
             of(ColumnType::Datetime2, Some(&fine())),
-            "timestamp(nanosecond) | Timestamp(ns) | native | exact | reads timestamp(nanosecond)",
+            "timestamp(microsecond) | Timestamp(µs) | native | lossy | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp(nanosecond),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "datetimeoffset(7) (catalog hint)",
             of(ColumnType::DatetimeOffsetn, Some(&fine())),
-            "timestamp_tz(nanosecond,UTC) | Timestamp(ns, \"UTC\") | native | exact | reads timestamp_tz(nanosecond,UTC)",
+            "timestamp_tz(microsecond,UTC) | Timestamp(µs, \"UTC\") | native | lossy | reads timestamp(microsecond),timestamp_tz(microsecond,UTC),timestamp_tz(nanosecond,UTC),string",
         ),
         case(
             "time(7) (catalog hint)",

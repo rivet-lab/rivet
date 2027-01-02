@@ -53,7 +53,7 @@ impl LocalDestination {
 const STAGE_ATTEMPTS: usize = 3;
 
 /// Take the exclusive lock that marks a staging file's writer alive; `false` when another holder has it.
-fn try_lock_exclusive(file: &std::fs::File) -> std::io::Result<bool> {
+pub(super) fn try_lock_exclusive(file: &std::fs::File) -> std::io::Result<bool> {
     match file.try_lock() {
         Ok(()) => Ok(true),
         Err(std::fs::TryLockError::WouldBlock) => Ok(false),
@@ -62,14 +62,14 @@ fn try_lock_exclusive(file: &std::fs::File) -> std::io::Result<bool> {
 }
 
 /// Release the lock explicitly, so a descriptor inherited by a child cannot keep it.
-fn unlock(file: &std::fs::File) {
+pub(super) fn unlock(file: &std::fs::File) {
     if let Err(e) = file.unlock() {
         log::warn!(target: "rivet::destination::local", "could not release a staging file lock: {e}");
     }
 }
 
 /// Remove a staging file this process created; a file that is already gone is removed.
-fn remove_staging(path: &Path) {
+pub(super) fn remove_staging(path: &Path) {
     if let Err(e) = std::fs::remove_file(path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -92,7 +92,7 @@ fn is_unlinked(file: &std::fs::File) -> std::io::Result<bool> {
 }
 
 /// Take the writer's lock on a fresh staging file; `true` only when this writer holds it and no sweep unlinked the file.
-fn lock_live(file: &std::fs::File) -> std::io::Result<bool> {
+pub(super) fn lock_live(file: &std::fs::File) -> std::io::Result<bool> {
     Ok(try_lock_exclusive(file)? && !is_unlinked(file)?)
 }
 
@@ -192,7 +192,7 @@ fn sweep_dead_staging(dir: &Path) {
 }
 
 /// Sweep `dir` once per process, before the first write into it.
-fn sweep_once(dir: &Path) {
+pub(super) fn sweep_once(dir: &Path) {
     static SWEPT: std::sync::Mutex<Option<std::collections::BTreeSet<PathBuf>>> =
         std::sync::Mutex::new(None);
     let first = SWEPT
@@ -206,7 +206,7 @@ fn sweep_once(dir: &Path) {
 }
 
 /// The staging file name for one write of `file_name`.
-fn staging_name(file_name: &str) -> String {
+pub(super) fn staging_name(file_name: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     static STARTUP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();

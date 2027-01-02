@@ -156,6 +156,27 @@ fn a_column_keeps_its_id() {
     );
 }
 
+/// A column named in another letter case is the same column: it keeps its id and takes the newest name, and the mapping lists every spelling the files hold.
+#[test]
+fn a_column_named_in_another_case_is_the_same_column() {
+    let named = |name| files_of(&[("id", DataType::Int64), (name, DataType::Utf8)]);
+    let c1 = put(None, How::Append, &named("c"), &[file("1", 1)], 1).unwrap();
+    let c2 = put(Some(&c1), How::Append, &named("C"), &[file("2", 1)], 2).unwrap();
+    let names = |c: &Commit| columns(c).into_iter().map(|(n, id, _)| (n, id));
+    let told: Vec<_> = names(&c2).collect();
+    assert_eq!(told, [("id".to_string(), 1), ("C".to_string(), 2)]);
+    let mapping = &c2.table.properties["schema.name-mapping.default"];
+    assert!(
+        mapping.contains(r#"{"field-id":2,"names":["C","c"]}"#),
+        "{mapping}"
+    );
+    let other = files_of(&[("id", DataType::Int64)]);
+    let c3 = put(Some(&c2), How::Append, &other, &[file("3", 1)], 3).unwrap();
+    assert_eq!(names(&c3).count(), 2, "a column the new files lack stays");
+    let mapping = &c3.table.properties["schema.name-mapping.default"];
+    assert!(mapping.contains(r#""names":["C","c"]"#), "{mapping}");
+}
+
 /// An append that would make a column unreadable is refused; a replace takes the new type.
 #[test]
 fn a_type_iceberg_cannot_promote_is_refused_on_append_only() {

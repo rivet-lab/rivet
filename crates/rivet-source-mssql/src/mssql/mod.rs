@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
+use chrono::Timelike as _;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::runtime::Runtime;
 use tokio_util::compat::Compat;
@@ -40,6 +41,7 @@ use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBat
 use crate::source::catalog::{Catalog, Declared, HoldsNull, declared_nullability, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::engine_interface::SourceLink;
+use crate::source::keyset_key::{UuidKey, uuid_keys};
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
 use crate::sql::TableName;
@@ -67,16 +69,25 @@ pub struct MssqlSource {
     proxy_kind: MssqlProxyKind,
     /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
     lock_timeout_applied: bool,
-    /// The limit on the statements that describe an export's query (0 = none), from [`Source::limit_statements`].
-    statement_timeout_s: u64,
+    /// The limits [`Source::limit_statements`] put on the statements outside an export.
+    limits: crate::tuning::StatementLimits,
     /// Whether an incremental read switched this session to `SNAPSHOT`, so `Drop` resets it.
     snapshot_applied: bool,
     /// Whether the locking-read warning was already emitted on this connection.
     locking_read_warned: bool,
     /// Whether this login may read the server's DMVs, asked once; see [`MssqlSource::server_counters_readable`].
     server_counters: Option<bool>,
-    /// Catalog hints read once per relation on this connection, kept only when every lookup succeeded.
+    /// What the server said about the columns of this export.
+    told_once: ToldOnce,
+}
+
+/// What the server said about the columns of an export, asked once over its pages.
+#[derive(Default)]
+struct ToldOnce {
+    /// Catalog hints by relation, kept only when every lookup succeeded.
     catalog_hints: HashMap<String, Arc<arrow_convert::CatalogHints>>,
+    /// The answers about uuid text keys, by question.
+    uuid_answers: HashMap<String, Option<String>>,
 }
 
 /// How an incremental read can see one transaction-consistent state on this database.
@@ -333,11 +344,11 @@ impl MssqlSource {
             config,
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
-            statement_timeout_s: 0,
+            limits: Default::default(),
             snapshot_applied: false,
             locking_read_warned: false,
             server_counters: None,
-            catalog_hints: HashMap::new(),
+            told_once: ToldOnce::default(),
         };
         src.scalar_read("SELECT 1")?;
         let (rt, client) = src.session()?;
@@ -409,12 +420,13 @@ impl MssqlSource {
         self.snapshot_applied = false;
     }
 
-    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 leaves it as it is.
+    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 takes back the one it was given.
     fn apply_lock_timeout(&mut self, seconds: u64) -> Result<()> {
-        if seconds == 0 {
-            return Ok(());
-        }
-        let set = format!("SET LOCK_TIMEOUT {}", seconds * 1000);
+        let set = match (seconds, self.lock_timeout_applied) {
+            (0, false) => return Ok(()),
+            (0, true) => "SET LOCK_TIMEOUT -1".to_string(),
+            _ => format!("SET LOCK_TIMEOUT {}", seconds * 1000),
+        };
         let (rt, client) = self.session()?;
         rt.block_on(session_set(client, &set)).map_err(|e| {
             crate::error::coded_driver(
@@ -424,7 +436,7 @@ impl MssqlSource {
                 e,
             )
         })?;
-        self.lock_timeout_applied = true;
+        self.lock_timeout_applied = seconds > 0;
         Ok(())
     }
 
@@ -490,9 +502,29 @@ impl MssqlSource {
         }
     }
 
-    /// The first value `sql` answers with, as text.
+    /// The server's answer to `sql`, a question about a uuid text key, asked once in an export.
+    fn uuid_answer(&mut self, sql: &str) -> Result<Option<String>> {
+        if let Some(known) = self.told_once.uuid_answers.get(sql) {
+            return Ok(known.clone());
+        }
+        let answer = self.scalar_read(sql)?;
+        self.told_once
+            .uuid_answers
+            .insert(sql.to_string(), answer.clone());
+        Ok(answer)
+    }
+
+    /// The first value `sql` answers with, as text, within the limit of a question.
     fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
-        self.answer_within(0, async |client| scalar_on(client, sql).await)
+        self.scalar_within(sql, self.limits.question_timeout_s)
+    }
+
+    /// The first value `sql` answers with, as text, within `statement_timeout_s` (0 = no limit).
+    fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
+        self.answer_within(statement_timeout_s, async |client| {
+            scalar_on(client, sql).await
+        })
+        .map_err(crate::source::StatementDurationTimeout::of_a_question)
     }
 
     /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
@@ -501,7 +533,7 @@ impl MssqlSource {
         if catalog_types_every_column(table.is_some(), query) {
             return table;
         }
-        if let Some(hints) = self.catalog_hints.get(query) {
+        if let Some(hints) = self.told_once.catalog_hints.get(query) {
             return Some(Arc::clone(hints));
         }
         let described = match self.described_result_columns(query) {
@@ -514,7 +546,8 @@ impl MssqlSource {
         };
         let decimals = table.map(|t| t.decimals.clone()).unwrap_or_default();
         let hints = Arc::new(arrow_convert::CatalogHints::described(decimals, &described));
-        self.catalog_hints
+        self.told_once
+            .catalog_hints
             .insert(query.to_string(), Arc::clone(&hints));
         Some(hints)
     }
@@ -558,14 +591,16 @@ impl MssqlSource {
         let cached = seeded!(
             "mssql-catalog-hints-per-chunk",
             None,
-            self.catalog_hints.get(&table)
+            self.told_once.catalog_hints.get(&table)
         );
         if let Some(hints) = cached {
             return Some(Arc::clone(hints));
         }
         if let Some(hints) = self.table_hints_at_once(&table) {
             let hints = Arc::new(hints);
-            self.catalog_hints.insert(table, Arc::clone(&hints));
+            self.told_once
+                .catalog_hints
+                .insert(table, Arc::clone(&hints));
             return Some(hints);
         }
         let mut complete = true;
@@ -617,7 +652,9 @@ impl MssqlSource {
             complete,
         });
         if seeded!("mssql-catalog-hints-failed-lookup-cached", true, complete) {
-            self.catalog_hints.insert(table, Arc::clone(&hints));
+            self.told_once
+                .catalog_hints
+                .insert(table, Arc::clone(&hints));
         }
         Some(hints)
     }
@@ -804,7 +841,7 @@ impl Catalog for MssqlSource {
         let catalog_hints = self.mssql_catalog_hints_opt(query);
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
-        self.answer_within(self.statement_timeout_s, async |client| {
+        self.answer_within(self.limits.statement_timeout_s, async |client| {
             let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
@@ -848,7 +885,8 @@ impl Catalog for MssqlSource {
              FROM sys.indexes i \
              JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
              JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
-             WHERE i.is_primary_key = 1 AND i.object_id = {}",
+             WHERE i.is_primary_key = 1 AND {} AND i.object_id = {}",
+            seeded!("unheld-key-told-as-a-key", "1 = 1", "i.is_disabled = 0"),
             object_id(table)
         );
         Ok(crate::source::split_key_list(self.scalar_read(&sql)?))
@@ -1009,8 +1047,8 @@ impl Source for MssqlSource {
     }
 
     fn renew(&mut self, ask: bool) -> bool {
-        self.statement_timeout_s = 0;
-        self.catalog_hints.clear();
+        self.limits = Default::default();
+        self.told_once = ToldOnce::default();
         self.locking_read_warned = false;
         match self.undo().or(ask.then_some("SELECT 1")) {
             Some(question) => self.told(question),
@@ -1052,6 +1090,7 @@ impl Source for MssqlSource {
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
         let catalog_hints = self.mssql_catalog_hints_opt(hint_query);
+        let uuid_keys = uuid_keys(SqlEngine::Mssql, request, |sql| self.uuid_answer(sql))?;
 
         let snapshot_read = request.incremental.is_some()
             && self.prepare_incremental_isolation(request.edge.is_none())?;
@@ -1072,7 +1111,7 @@ impl Source for MssqlSource {
             })?;
         }
 
-        let read = BatchRead::of(request, catalog_hints, sink);
+        let read = BatchRead::of((request, uuid_keys), catalog_hints, sink);
         let (rt, client) = self.session()?;
         match rows_into(rt, client, &sql, time_limit(statement_timeout_s), read) {
             RowsEnd::Answered(answer) => self.finished(statement_timeout_s, answer)?,
@@ -1109,13 +1148,11 @@ impl Source for MssqlSource {
         sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
-        self.answer_within(statement_timeout_s, async |client| {
-            scalar_on(client, sql).await
-        })
+        self.scalar_within(sql, statement_timeout_s)
     }
 
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
-        self.statement_timeout_s = limits.statement_timeout_s;
+        self.limits = limits;
         self.apply_lock_timeout(limits.lock_timeout_s)
     }
 
@@ -1477,6 +1514,7 @@ fn query_failed(e: tiberius::error::Error) -> anyhow::Error {
 /// The rows of one export on their way to its sink.
 struct BatchRead<'r, 's> {
     request: &'r ExportRequest<'r>,
+    uuid_keys: Vec<UuidKey>,
     hints: Option<Arc<arrow_convert::CatalogHints>>,
     sink: &'s mut dyn BatchSink,
     ctl: AdaptiveBatchController,
@@ -1485,18 +1523,21 @@ struct BatchRead<'r, 's> {
     schema: Option<SchemaRef>,
     /// The first batch is held by its row count, because a column's type is read from its values.
     types_wait: bool,
+    /// A batch of this read ended on a cursor value finer than its column delivers.
+    cursor_is_cut: bool,
 }
 
 impl<'r, 's> BatchRead<'r, 's> {
     /// Nothing read yet.
     fn of(
-        request: &'r ExportRequest<'r>,
+        (request, uuid_keys): (&'r ExportRequest<'r>, Vec<UuidKey>),
         hints: Option<Arc<arrow_convert::CatalogHints>>,
         sink: &'s mut dyn BatchSink,
     ) -> Self {
         let ctl = AdaptiveBatchController::new(request.tuning, request.tuning.batch_size.max(1));
         Self {
             request,
+            uuid_keys,
             hints,
             sink,
             columns: Vec::new(),
@@ -1504,6 +1545,7 @@ impl<'r, 's> BatchRead<'r, 's> {
             ctl,
             schema: None,
             types_wait: false,
+            cursor_is_cut: false,
         }
     }
 
@@ -1565,28 +1607,70 @@ impl<'r, 's> BatchRead<'r, 's> {
 
     /// The held rows as one batch in the sink.
     fn emit(&mut self) -> Result<Option<FirstBatch>> {
-        emit_mssql_batch(
+        let first = emit_mssql_batch(
+            (self.request, &self.uuid_keys),
             &self.columns,
-            self.request.column_overrides,
             self.hints.as_deref(),
             &mut self.schema,
             self.held.rows(),
             self.sink,
-            self.request.tuning.max_value_bytes(),
-        )
+        )?;
+        self.tell_cut_cursor()?;
+        Ok(first)
     }
+
+    /// Tell the sink the cursor with the digits its microsecond column cuts, for every batch from the first that cuts one.
+    fn tell_cut_cursor(&mut self) -> Result<()> {
+        let (Some(walks), Some(schema)) = (self.request.incremental, &self.schema) else {
+            return Ok(());
+        };
+        if seeded!(
+            "fine-cursor-cut-with-its-column",
+            true,
+            !self.request.key_rest.is_empty()
+        ) {
+            return Ok(());
+        }
+        let column = walks.column_for_storage_extract();
+        let overrides = self.request.column_overrides;
+        let last = arrow_convert::last_instant(schema, self.held.rows(), column, overrides)?;
+        if let Some(dt) = last {
+            self.cursor_is_cut |= dt.nanosecond() % 1_000 != 0;
+            if self.cursor_is_cut {
+                let text = crate::types::iso_timestamp_nanos(dt, false);
+                self.sink.set_source_cursor(text);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Refuses uuid text in the `keys` of `rows` that the server does not sort as the uuid.
+fn refuse_unsorted_uuids(
+    schema: &SchemaRef,
+    keys: &[UuidKey],
+    rows: &[tiberius::Row],
+) -> Result<()> {
+    for (key, at) in keys.iter().filter_map(|k| Some((k, k.place(schema)?))) {
+        for row in rows {
+            if let Ok(Some(text)) = row.try_get::<&str, _>(at) {
+                key.refuse_unsorted(text.trim_end_matches(' ').as_bytes())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Emit one Arrow batch from `rows`, building (and emitting) the schema on the first call and reusing it thereafter.
 fn emit_mssql_batch(
+    (request, uuid_keys): (&ExportRequest<'_>, &[UuidKey]),
     columns: &[tiberius::Column],
-    overrides: &ColumnOverrides,
     hints: Option<&arrow_convert::CatalogHints>,
     schema: &mut Option<SchemaRef>,
     rows: &[tiberius::Row],
     sink: &mut dyn BatchSink,
-    max_value_bytes: Option<usize>,
 ) -> Result<Option<FirstBatch>> {
+    let overrides = request.column_overrides;
     let schema_ref = match schema {
         Some(s) => s.clone(),
         None => {
@@ -1599,10 +1683,11 @@ fn emit_mssql_batch(
         }
     };
     if !rows.is_empty() {
+        refuse_unsorted_uuids(&schema_ref, uuid_keys, rows)?;
         let batch = arrow_convert::mssql_rows_to_record_batch(
             &schema_ref,
             rows,
-            max_value_bytes,
+            request.tuning.max_value_bytes(),
             overrides,
         )?;
         let first = FirstBatch::of(&batch);
@@ -1653,7 +1738,13 @@ fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
             chrono::NaiveDateTime::from_sql(cell)
                 .ok()
                 .flatten()
-                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S%.f").to_string())
+                .map(|dt| crate::types::iso_timestamp_nanos(dt, false))
+        }
+        ColumnData::DateTimeOffset(Some(v))
+            if seeded!("mssql-bound-in-its-own-offset", false, true) =>
+        {
+            let utc = tiberius::time::DateTimeOffset::new(v.datetime2(), 0);
+            arrow_convert::cell_text(&ColumnData::DateTimeOffset(Some(utc)))
         }
         other => seeded!(
             "mssql-scalar-text-debug-dump",
@@ -1984,6 +2075,121 @@ mod tests {
     use crate::error::Result;
     use crate::mssql::{declared_sql, is_set, rows_of_the_relation, time_limit, within};
 
+    /// Keeps the cursors a read tells its sink.
+    #[derive(Default)]
+    struct ToldCursors(Vec<String>);
+
+    impl crate::source::BatchSink for ToldCursors {
+        fn on_schema(&mut self, _: arrow::datatypes::SchemaRef) -> Result<()> {
+            Ok(())
+        }
+        fn on_batch(&mut self, _: &arrow::record_batch::RecordBatch) -> Result<()> {
+            Ok(())
+        }
+        fn set_source_cursor(&mut self, token: String) {
+            self.0.push(token);
+        }
+        fn note_nulled(&mut self, _: &str, _: u64) {}
+    }
+
+    /// The cursors an incremental read over `ticks` (100 ns steps past midnight, one batch each) of a `datetime2` tells, its column declared `declared`.
+    fn cursors_told(
+        ticks: &[Option<u64>],
+        declared: Option<crate::types::TimeUnit>,
+        key_rest: &[String],
+    ) -> Vec<String> {
+        use tiberius::time::{Date, DateTime2, Time};
+        use tiberius::{Column, ColumnData, ColumnType, Row};
+        let walks = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "at".into(),
+            fallback_column: None,
+            mode: Default::default(),
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let overrides = declared
+            .map(|unit| {
+                let timezone = None;
+                (
+                    "at".to_string(),
+                    crate::types::RivetType::Timestamp { unit, timezone },
+                )
+            })
+            .into_iter()
+            .collect();
+        let query = crate::sql::Statement::in_test("SELECT at FROM t");
+        let mut request = crate::source::ExportRequest::unwrapped(&query, &tuning, &overrides)
+            .with_incremental(Some(&walks));
+        request.key_rest = key_rest;
+        let mut told = ToldCursors::default();
+        let mut read = crate::mssql::BatchRead::of((&request, Vec::new()), None, &mut told);
+        read.describe(vec![Column::new("at".into(), ColumnType::Datetime2)])
+            .unwrap();
+        for t in ticks {
+            let at = t.map(|t| DateTime2::new(Date::new(730_119), Time::new(t, 7)));
+            let row = Row::builder()
+                .column("at", ColumnType::Datetime2, ColumnData::DateTime2(at))
+                .build();
+            read.push(row).unwrap();
+            read.emit().unwrap();
+            read.held.clear();
+        }
+        told.0
+    }
+
+    /// A cursor cut by its microsecond column is told with every digit, from the batch that cuts one to the last.
+    #[test]
+    fn a_cut_cursor_is_told_with_the_digits_of_the_server() {
+        use crate::types::TimeUnit::{Microsecond, Nanosecond};
+        let at = |fraction: &str| format!("2000-01-01T00:00:00.{fraction}");
+        let ticks = [Some(10), Some(21), Some(30), None];
+        let cut = [at("000002100"), at("000003000")];
+        assert_eq!(cursors_told(&ticks, None, &[]), cut);
+        assert_eq!(cursors_told(&ticks, Some(Microsecond), &[]), cut);
+        assert!(cursors_told(&ticks, Some(Nanosecond), &[]).is_empty());
+        assert!(cursors_told(&ticks, None, &["id".to_string()]).is_empty());
+        assert!(cursors_told(&[Some(10), Some(20)], None, &[]).is_empty());
+    }
+
+    /// A row whose uuid cursor the server sorts apart from the uuid is refused; the spaces a CHAR is filled with are not part of its text.
+    #[test]
+    fn a_uuid_cursor_in_upper_case_stops_a_case_sensitive_read() {
+        use arrow::datatypes::{DataType, Field, Schema};
+        use tiberius::{ColumnData, ColumnType, Row};
+        let plan = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "k".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let declared = [("k".to_string(), crate::types::RivetType::Uuid)].into();
+        let asked = crate::sql::Statement::in_test("q");
+        let request = crate::source::ExportRequest {
+            incremental: Some(&plan),
+            ..crate::source::ExportRequest::unwrapped(&asked, &tuning, &declared)
+        };
+        let no = |_: &str| Ok(Some("no".to_string()));
+        let keys = crate::source::keyset_key::uuid_keys(
+            crate::sql::dialect::SqlEngine::Mssql,
+            &request,
+            no,
+        );
+        let field = Field::new("k", DataType::FixedSizeBinary(16), true);
+        let schema = std::sync::Arc::new(Schema::new(vec![field]));
+        let read = |text: String| {
+            let text = ColumnData::String(Some(text.into()));
+            let rows = [Row::builder()
+                .column("k", ColumnType::NVarchar, text)
+                .build()];
+            crate::mssql::refuse_unsorted_uuids(&schema, keys.as_ref().unwrap(), &rows)
+        };
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert!(read(format!("{id}    ")).is_ok());
+        let err = read(id.to_uppercase()).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
     #[test]
     fn a_flag_is_set_only_by_a_one() {
         assert_eq!([Some(1), Some(0), None].map(is_set), [true, false, false]);
@@ -2150,21 +2356,21 @@ mod tests {
             (ColumnData::Date(Some(Date::new(693_595))), "1900-01-01"),
             (
                 ColumnData::DateTime2(Some(dt2(693_595, 452_961_234_567, 7))),
-                "1900-01-01 12:34:56.123456700",
+                "1900-01-01T12:34:56.123456700",
             ),
             (
                 ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
                     dt2(693_595, 36_000_000_000, 6),
                     330,
                 ))),
-                "1900-01-01 15:30:00.000000 +05:30",
+                "1900-01-01 10:00:00.000000 +00:00",
             ),
             (
                 ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
                     dt2(693_595, 123_456, 6),
                     -480,
                 ))),
-                "1899-12-31 16:00:00.123456 -08:00",
+                "1900-01-01 00:00:00.123456 +00:00",
             ),
             (ColumnData::Time(Some(Time::new(1_500, 3))), "00:00:01.500"),
             (ColumnData::Binary(Some(vec![0xDE, 0xAD].into())), "dead"),

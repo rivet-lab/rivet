@@ -4,8 +4,8 @@ use crate::error::codes;
 use crate::scalar::to_u32;
 use anyhow::{Context as _, OrCode as _};
 
-use crate::destination::Destination;
-use crate::error::Result;
+use crate::destination::{Destination, ScratchFile};
+use crate::error::{CodedError, FailureGroup, Result};
 use crate::journal::PlanSnapshot;
 use crate::manifest::{
     ColumnChecksum, MANIFEST_FILENAME, ManifestDestination, ManifestPart, ManifestSource,
@@ -238,6 +238,29 @@ pub(crate) fn record_committed_part_with_fingerprint(
     }
 }
 
+/// Why a file of the run's end is not at its prefix: the operator text, and the cause the history files it under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lack {
+    text: String,
+    group: Option<FailureGroup>,
+}
+
+impl Lack {
+    /// `text` about the failure `e`.
+    pub(crate) fn by(text: String, e: &anyhow::Error) -> Self {
+        let group = crate::error::failure_group(e);
+        Self { text, group }
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for Lack {
+    fn from(text: &str) -> Self {
+        let text = text.to_string();
+        Self { text, group: None }
+    }
+}
+
 /// Whether the prefix-level `_SUCCESS` stands beside a delivered manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Marker {
@@ -252,7 +275,7 @@ pub enum Marker {
     /// The body a `--validate` run publishes once its verdict passes.
     Held(String),
     /// `manifest.json` landed, and the run copy or `_SUCCESS` did not; the operator text says what the prefix holds.
-    Missing(String),
+    Missing(Lack),
 }
 
 /// The one verdict on what a run's manifest write left at the prefix; every reader of "was it delivered" asks this.
@@ -261,7 +284,7 @@ pub enum Delivery {
     /// The manifest the run owed landed, so the data is consumable; its `_SUCCESS` may be [`Marker::Missing`].
     Delivered { marker: Marker },
     /// The manifest did not land: the prefix holds parts no manifest names.
-    NotDelivered { why: String },
+    NotDelivered { why: Lack },
 }
 
 impl Delivery {
@@ -321,7 +344,7 @@ impl Delivery {
         match self {
             Self::Delivered {
                 marker: Marker::Missing(why),
-            } => Some(why),
+            } => Some(&why.text),
             Self::Delivered {
                 marker:
                     Marker::Written
@@ -337,19 +360,18 @@ impl Delivery {
     /// The text of a run whose manifest did not land.
     pub fn not_delivered(&self) -> Option<&str> {
         match self {
-            Self::NotDelivered { why } => Some(why),
+            Self::NotDelivered { why } => Some(&why.text),
             Self::Delivered { .. } => None,
         }
     }
 
-    /// The coded stop of a run whose manifest or `_SUCCESS` did not land, else Ok.
-    pub fn stop(&self) -> Result<()> {
-        use crate::error::coded;
+    /// Why the manifest or `_SUCCESS` did not land, when one did not.
+    fn lack(&self) -> Option<&Lack> {
         match self {
-            Self::NotDelivered { why } => Err(coded(codes::DEST_MANIFEST_NOT_WRITTEN, why.clone())),
-            Self::Delivered {
+            Self::NotDelivered { why }
+            | Self::Delivered {
                 marker: Marker::Missing(why),
-            } => Err(coded(codes::DEST_SUCCESS_MARKER_NOT_WRITTEN, why.clone())),
+            } => Some(why),
             Self::Delivered {
                 marker:
                     Marker::Written
@@ -357,8 +379,26 @@ impl Delivery {
                     | Marker::Streaming
                     | Marker::Withheld
                     | Marker::Held(_),
-            } => Ok(()),
+            } => None,
         }
+    }
+
+    /// The cause the history files the missing manifest or `_SUCCESS` under.
+    pub(crate) fn failure(&self) -> Option<FailureGroup> {
+        self.lack()?.group
+    }
+
+    /// The coded stop of a run whose manifest or `_SUCCESS` did not land, else Ok.
+    pub fn stop(&self) -> Result<()> {
+        let Some(why) = self.lack() else {
+            return Ok(());
+        };
+        let code = match self.delivered() {
+            true => codes::DEST_SUCCESS_MARKER_NOT_WRITTEN,
+            false => codes::DEST_MANIFEST_NOT_WRITTEN,
+        };
+        let stop = CodedError::new(code, why.text.clone()).in_group(why.group);
+        Err(anyhow::Error::new(stop))
     }
 
     /// A held `_SUCCESS` published (`pass`) or withheld by the verdict, with whether the bytes read back are the body; the one place a held marker is written.
@@ -386,7 +426,7 @@ impl Delivery {
             return (self, None);
         };
         let published = open().and_then(|dest| {
-            publish_marker(&*dest, &body, &tempfile::NamedTempFile::new)?;
+            publish_marker(&*dest, &body, &ScratchFile::new)?;
             Ok(dest.read(SUCCESS_FILENAME)? == body.as_bytes())
         });
         match published {
@@ -434,14 +474,14 @@ pub fn write_manifest_as(
     manifest: &RunManifest,
     how: Commit,
 ) -> Result<Delivery> {
-    write_manifest_staged(dest, manifest, how, &tempfile::NamedTempFile::new)
+    write_manifest_staged(dest, manifest, how, &ScratchFile::new)
 }
 
 /// Opens the temp file a body is staged in before it is written.
-type NewStagingFile<'a> = &'a dyn Fn() -> std::io::Result<tempfile::NamedTempFile>;
+type NewStagingFile<'a> = &'a dyn Fn() -> std::io::Result<ScratchFile>;
 
 /// Stage `bytes` in a temp file from `new_file`.
-fn stage(new_file: NewStagingFile<'_>, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+fn stage(new_file: NewStagingFile<'_>, bytes: &[u8]) -> std::io::Result<ScratchFile> {
     let tmp = new_file()?;
     std::fs::write(tmp.path(), bytes)?;
     Ok(tmp)
@@ -536,11 +576,12 @@ fn publish_marker(dest: &dyn Destination, body: &str, staging: NewStagingFile<'_
 pub(crate) const RERUN_REMEDY: &str = "A rerun into this prefix is safe and writes the marker";
 
 /// What the prefix holds when a write after `manifest.json` failed: `lead` says what failed, `remedy` what the operator does.
-pub(crate) fn marker_missing_text(lead: &str, remedy: &str, e: &anyhow::Error) -> String {
-    format!(
+pub(crate) fn marker_missing_text(lead: &str, remedy: &str, e: &anyhow::Error) -> Lack {
+    let text = format!(
         "{lead}; the data is delivered: manifest.json names its durable parts and `rivet load` reads them. \
          {remedy}: {e:#}"
-    )
+    );
+    Lack::by(text, e)
 }
 
 /// The line a run records when its delivery is whole but for `_SUCCESS`; an empty `why` is the lead it is found by.
@@ -567,7 +608,7 @@ pub(crate) fn seal_manifest_bytes(dest: &dyn Destination, manifest_bytes: &[u8])
     publish_marker(
         dest,
         &success_marker_body(manifest_bytes),
-        &tempfile::NamedTempFile::new,
+        &ScratchFile::new,
     )
 }
 
@@ -776,7 +817,7 @@ mod tests {
         let staging = || {
             opened.set(opened.get() + 1);
             match opened.get() {
-                1 => tempfile::NamedTempFile::new(),
+                1 => crate::destination::ScratchFile::new(),
                 _ => Err(std::io::Error::other("no space left on the temp dir")),
             }
         };

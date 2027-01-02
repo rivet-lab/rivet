@@ -525,6 +525,10 @@ mod tests {
             ),
         ] {
             let state = after_a_run_over(&plan, "shop\u{1e}1");
+            let first = ScriptedCatalog::default().schemas(&["shop\u{1e}1"]);
+            let opened = bound_to_schemas(&plan, &mut ScriptedSource::over(first), &state);
+            let opened = opened.unwrap().unwrap().progress_key();
+            state.cursors().set_resume_run_id(&opened, "r1").unwrap();
             let now = ScriptedCatalog::default().schemas(&["shop\u{1e}2"]);
             let mut src = ScriptedSource::over(now.same(told.clone()));
             let bound = bound_to_schemas(&plan, &mut src, &state).unwrap().unwrap();
@@ -544,6 +548,9 @@ mod tests {
                 "{what}: a run that only began records nothing"
             );
             if let Ok(claimed) = claimed {
+                let run = state.cursors().set_resume_run_id(claimed.key(), "r1");
+                run.unwrap();
+                assert_eq!(stored(), "1", "{what}: a run that goes on records no look");
                 claimed.keep_last_look().unwrap();
                 assert_eq!(stored(), "2", "{what}: the run that ended records its look");
             }

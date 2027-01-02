@@ -86,6 +86,15 @@ pub(crate) fn extract_key_tuple(
     serde_json::to_string(&values).ok()
 }
 
+/// `date` as ISO text, a year past 9999 without the sign chrono puts before it, which a server reads as a zone.
+fn iso_date(date: chrono::NaiveDate) -> String {
+    seeded!(
+        "seek-literal-signs-a-far-year",
+        date.to_string(),
+        date.to_string().trim_start_matches('+').to_string()
+    )
+}
+
 /// A date or timestamp before year 1 in the era text `source` reads back; `None` for a year from 1 or a source that reads none.
 fn bc_year_text(
     source: SourceType,
@@ -113,7 +122,7 @@ fn instant_text(source: SourceType, dt: chrono::NaiveDateTime, fraction_digits: 
         None,
         bc_year_text(source, dt.date(), Some(&clock))
     )
-    .unwrap_or_else(|| format!("{}T{clock}", dt.date()))
+    .unwrap_or_else(|| format!("{}T{clock}", iso_date(dt.date())))
 }
 
 /// The number at `row` of an array of `T`, as its type prints it.
@@ -128,6 +137,17 @@ where
     Some(array.as_primitive_opt::<T>()?.value(row).to_string())
 }
 
+/// The 16-bit number at `row` in the text `source` compares a key of that width with.
+fn small_number_text(
+    array: &arrow::array::ArrayRef,
+    row: usize,
+    source: SourceType,
+) -> Option<String> {
+    let text = number_text::<arrow::datatypes::Int16Type>(array, row)?;
+    let zero = SqlEngine::try_from(source).map_or("0", SqlEngine::zero_key);
+    Some(if text == "0" { zero.into() } else { text })
+}
+
 /// The value at `last_row` of a cursor-typed array as a normalized string in the form `source` reads back; `None` for an unsupported type.
 fn render_cursor_value(
     array: &arrow::array::ArrayRef,
@@ -136,7 +156,7 @@ fn render_cursor_value(
 ) -> Option<String> {
     #[expect(clippy::wildcard_enum_match_arm)]
     match array.data_type() {
-        DataType::Int16 => number_text::<arrow::datatypes::Int16Type>(array, last_row),
+        DataType::Int16 => small_number_text(array, last_row, source),
         DataType::Int32 => number_text::<arrow::datatypes::Int32Type>(array, last_row),
         DataType::Int64 => number_text::<arrow::datatypes::Int64Type>(array, last_row),
         DataType::UInt64 => number_text::<arrow::datatypes::UInt64Type>(array, last_row),
@@ -205,7 +225,7 @@ fn render_cursor_value(
                     None,
                     bc_year_text(source, date, None)
                 )
-                .unwrap_or_else(|| date.to_string()),
+                .unwrap_or_else(|| iso_date(date)),
             )
         }
         DataType::FixedSizeBinary(16) => {
@@ -247,8 +267,7 @@ mod tests {
     use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
 
-    use crate::plan::cursor_admission::cursor_renders;
-    use crate::source::keyset_key::samples;
+    use crate::source::keyset_key::{cursor_renders, samples};
 
     /// `cursor_renders` holds for a delivered type exactly when the renderer reads a value of it.
     #[test]
@@ -427,6 +446,22 @@ mod tests {
         );
     }
 
+    /// A YEAR of zero, which MySQL reads as 2000 when it is written `0`.
+    #[test]
+    fn a_zero_key_is_written_as_its_engine_reads_it() {
+        let schema = Arc::new(Schema::new(vec![Field::new("y", DataType::Int16, false)]));
+        for (value, source, want) in [
+            (0, SourceType::Mysql, "0000"),
+            (1901, SourceType::Mysql, "1901"),
+            (0, SourceType::Postgres, "0"),
+        ] {
+            let column = Arc::new(Int16Array::from(vec![value]));
+            let batch = RecordBatch::try_new(schema.clone(), vec![column]).unwrap();
+            let got = extract_last_cursor_value(&batch, "y", &schema, source);
+            assert_eq!(got.as_deref(), Some(want), "{value} {source:?}");
+        }
+    }
+
     #[test]
     fn cursor_unsigned_integers_field_bug() {
         let big = u64::MAX - 5;
@@ -585,6 +620,16 @@ mod tests {
             render_micros(SourceType::Postgres, -1, 4, 26, 456).unwrap(),
             "0002-04-26 01:02:03.000456 BC"
         );
+    }
+
+    /// A year past 9999 renders without a sign, the form PostgreSQL reads back.
+    #[test]
+    fn a_year_past_9999_renders_without_a_sign() {
+        let pg = SourceType::Postgres;
+        let far = render_date(pg, days_of(12026, 1, 1));
+        assert_eq!(far.as_deref(), Some("12026-01-01"));
+        let far = render_micros(pg, 12026, 1, 1, 5);
+        assert_eq!(far.as_deref(), Some("12026-01-01T01:02:03.000005"));
     }
 
     /// Every other date and timestamp, and a BC one on any engine but PostgreSQL, renders exactly as it did before the dialect was a parameter.
@@ -816,8 +861,6 @@ mod tests {
             } = matched
             {
                 source == SourceType::Oracle
-            } else if let RivetType::Enum = matched {
-                source == SourceType::Mysql
             } else {
                 false
             }
