@@ -844,8 +844,9 @@ impl OracleSource {
         sink: &mut dyn BatchSink,
     ) -> Result<()> {
         let projection = self.projected(request.query)?;
+        let projected = crate::sql::Statement::spelled_by_owner(&*projection.sql);
         let reprojected = ExportRequest {
-            query: &projection.sql,
+            query: &projected,
             ..*request
         };
         let built: BuiltQuery =
@@ -1204,7 +1205,7 @@ fn schema_answer(mut ask: impl FnMut(&str) -> Result<TextRows>) -> Result<Option
 impl Catalog for OracleSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         let (projection, metas) = self.fetched(query)?;
@@ -1219,7 +1220,7 @@ impl Catalog for OracleSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -1239,7 +1240,11 @@ impl Catalog for OracleSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>> {
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         let described = |source: &mut Self| -> Result<Option<bool>> {
             let (projection, metas) = match source.described.take(query) {
                 Some(fetched) => fetched,
@@ -1280,13 +1285,16 @@ impl Catalog for OracleSource {
             .collect())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(finer_timestamps(&self.describe(query)?))
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         if cursor.is_none() {
@@ -1396,13 +1404,13 @@ impl Source for OracleSource {
         result.and(reset)
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
         self.scalar_read(sql)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         if statement_timeout_s == 0 {
@@ -1429,7 +1437,7 @@ impl Source for OracleSource {
 
     /// Foreign redo-write pressure for the governor.
     fn sample_governor_pressure(&mut self) -> Option<u64> {
-        self.query_scalar("SELECT value FROM v$sysstat WHERE name = 'redo log space requests'")
+        self.scalar_read("SELECT value FROM v$sysstat WHERE name = 'redo log space requests'")
             .ok()
             .flatten()
             .and_then(|s| s.parse::<u64>().ok())
@@ -1438,7 +1446,7 @@ impl Source for OracleSource {
     fn server_context(&mut self) -> Option<String> {
         let version = self.conn.version().ok()?;
         let banner = self
-            .query_scalar("SELECT banner_full FROM v$version WHERE ROWNUM = 1")
+            .scalar_read("SELECT banner_full FROM v$version WHERE ROWNUM = 1")
             .ok()
             .flatten();
         Some(
@@ -1534,7 +1542,7 @@ fn introspect_oracle_on(
 ) -> Result<crate::source::TableIntrospection> {
     let (owner, table) = crate::sql::oracle_catalog_preds(qualified_table);
     let row_estimate = src
-        .query_scalar(&format!(
+        .scalar_read(&format!(
             "SELECT NVL(num_rows, 0) FROM all_tables WHERE owner = {owner} AND table_name = {table}"
         ))?
         .and_then(|s| s.parse::<i64>().ok())
@@ -1545,7 +1553,7 @@ fn introspect_oracle_on(
          WHERE tc.owner = {owner} AND tc.table_name = {table} AND {int_pred} ORDER BY tc.column_id"
     ))?;
     let single_int_pk = src
-        .query_scalar(&format!(
+        .scalar_read(&format!(
             "SELECT MIN(cc.column_name) FROM all_constraints c \
              JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
              JOIN all_tab_columns tc ON tc.owner = cc.owner AND tc.table_name = cc.table_name \
@@ -1705,7 +1713,8 @@ mod tests {
                 .map(|t| (column.to_string(), t))
                 .into_iter()
                 .collect();
-            let mut request = oracle::ExportRequest::unwrapped("q", &tuning, &overrides);
+            let asked = crate::sql::Statement::in_test("q");
+            let mut request = oracle::ExportRequest::unwrapped(&asked, &tuning, &overrides);
             request.incremental = Some(&plan);
             SeekKey::of(&request, &dates)
         };
@@ -1725,7 +1734,8 @@ mod tests {
         assert_eq!(key("N", SingleColumn, None), SeekKey::Other);
         assert_eq!(key("D", Coalesce, None), SeekKey::Other);
         let none = std::iter::empty().collect();
-        let whole = oracle::ExportRequest::unwrapped("q", &tuning, &none);
+        let asked = crate::sql::Statement::in_test("q");
+        let whole = oracle::ExportRequest::unwrapped(&asked, &tuning, &none);
         assert_eq!(SeekKey::of(&whole, &dates), SeekKey::Other);
     }
 
