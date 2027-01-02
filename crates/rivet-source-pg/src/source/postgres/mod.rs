@@ -1,6 +1,7 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
+mod broken_text;
 mod captured_facts;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -42,7 +43,7 @@ use crate::config::TlsConfig;
 pub use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{
     PgTxnGuard, TXN_FORMATS, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
-    text_row_within, text_rows,
+    text_row_within, text_rows, unchecked_text,
 };
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
@@ -896,18 +897,20 @@ impl Batches<'_> {
     }
 }
 
-/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows.
+/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows; `asked` counts the rows asked for.
 fn pg_run_export(
     client: &mut Client,
     built_sql: &str,
     request: &crate::source::ExportRequest<'_>,
     sink: &mut dyn crate::source::BatchSink,
     digits: Digits,
+    asked: &mut usize,
 ) -> Result<(usize, bool)> {
     let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let mut txn = client.transaction().pg()?;
     txn.batch_execute(&format!(
-        "{TXN_FORMATS}{NO_PARALLEL_PLAN}{}",
+        "{TXN_FORMATS}{}{NO_PARALLEL_PLAN}{}",
+        unchecked_text(),
         set_local_limits(tuning.limits())
     ))
     .pg()?;
@@ -942,6 +945,7 @@ fn pg_run_export(
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
+        *asked += requested;
         let mut portion_rows = 0;
         let mut rows = txn.query_portal_raw(&portal, portion(requested)).pg()?;
         while let Some(row) = rows.next().pg()? {
@@ -1185,9 +1189,20 @@ impl crate::source::Source for PostgresSource {
         };
         self.read_untold = true;
 
-        let (total_rows, had_schema) =
-            pg_run_export(&mut self.client, &built.sql, request, sink, digits)
-                .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
+        let mut asked = 0;
+        let (total_rows, had_schema) = pg_run_export(
+            &mut self.client,
+            &built.sql,
+            request,
+            sink,
+            digits,
+            &mut asked,
+        )
+        .map_err(|e| {
+            let (sql, limits) = (one_statement(&built.sql), request.tuning.limits());
+            broken_text::named(&mut self.client, sql, limits, asked, e)
+        })
+        .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
 
         if empty_result_needs_schema(had_schema) {
             sink.on_schema(Arc::new(Schema::empty()))?;
@@ -1641,6 +1656,7 @@ mod tests {
                 ),
                 &mut Seen::default(),
                 postgres::Digits::Asked(None),
+                &mut 0,
             )
             .map_err(|e| postgres::timed_out(e, seconds))
             .unwrap_err();
@@ -1792,6 +1808,7 @@ mod tests {
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         )
         .unwrap();
         drop(client);
@@ -1877,6 +1894,7 @@ mod tests {
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         );
         assert_eq!(read.unwrap(), (2_000, true));
         drop(client);

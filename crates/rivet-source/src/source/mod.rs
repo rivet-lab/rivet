@@ -1,3 +1,4 @@
+pub(crate) mod at_fault;
 pub(crate) mod batch_controller;
 pub(crate) mod catalog;
 pub(crate) mod cdc;
