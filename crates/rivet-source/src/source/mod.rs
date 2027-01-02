@@ -25,7 +25,8 @@ use arrow::record_batch::RecordBatch;
 
 use crate::config::SourceConfig;
 use crate::error::Result;
-use crate::sql::TableName;
+pub use crate::sql::CursorEdge;
+use crate::sql::{Statement, TableName};
 use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, CursorState, TypeMapping};
 use cursor_plan::IncrementalCursorPlan;
@@ -139,7 +140,7 @@ impl TableIntrospection {
         source: crate::config::SourceType,
         src: &mut dyn Source,
         table: TableName<'_>,
-        base: &str,
+        base: &Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<()> {
         self.primary_key = catalog::primary_key_or_empty(src.catalog(), table)?;
@@ -218,9 +219,9 @@ pub type Judge<'a> = &'a dyn Fn(Described<'_>) -> Result<()>;
 #[derive(Clone, Copy)]
 pub struct ExportRequest<'a> {
     /// Already-materialized SQL (after `resolve_query`).
-    pub query: &'a str,
+    pub query: &'a Statement,
     /// The *unwrapped* base query to resolve catalog-dependent type hints from (PostgreSQL `NUMERIC` precision/scale, which the wire protocol omits.
-    pub catalog_hint_query: Option<&'a str>,
+    pub catalog_hint_query: Option<&'a Statement>,
     pub incremental: Option<&'a IncrementalCursorPlan>,
     pub cursor: Option<&'a CursorState>,
     pub tuning: &'a SourceTuning,
@@ -242,19 +243,10 @@ pub struct ExportRequest<'a> {
     pub judge: Option<Judge<'a>>,
 }
 
-/// The one row a request with [`ExportRequest::edge`] reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CursorEdge {
-    /// A row at or past the request's cursor, whatever its settle window.
-    AtOrPastCursor,
-    /// The row with the newest cursor value that has settled.
-    Newest,
-}
-
 impl<'a> ExportRequest<'a> {
     /// A request whose `query` is already the **unwrapped base** form, so catalog type hints resolve directly from it.
     pub fn unwrapped(
-        query: &'a str,
+        query: &'a Statement,
         tuning: &'a SourceTuning,
         column_overrides: &'a ColumnOverrides,
     ) -> Self {
@@ -277,8 +269,8 @@ impl<'a> ExportRequest<'a> {
 
     /// A request whose `query` is a `SELECT … FROM (<base>) …` **wrapper** that hides the source table (chunked / time-window).
     pub fn wrapped(
-        query: &'a str,
-        base: &'a str,
+        query: &'a Statement,
+        base: &'a Statement,
         tuning: &'a SourceTuning,
         column_overrides: &'a ColumnOverrides,
     ) -> Self {
@@ -316,7 +308,7 @@ impl<'a> ExportRequest<'a> {
     }
 
     /// Resolve catalog type hints from `query` when given.
-    pub fn with_catalog_hint_query(mut self, query: Option<&'a str>) -> Self {
+    pub fn with_catalog_hint_query(mut self, query: Option<&'a Statement>) -> Self {
         if let Some(q) = query {
             self.catalog_hint_query = Some(q);
         }
@@ -406,12 +398,12 @@ pub trait Source: Send + std::any::Any {
     /// The engine's own sampler of its key space; `None` where SQL seeks sample it.
     fn key_sampler(&mut self) -> Option<&mut dyn KeySampler>;
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
+    fn query_scalar(&mut self, sql: &Statement) -> Result<Option<String>>;
 
     /// [`Source::query_scalar`] cancelled after `statement_timeout_s` seconds (0 = no limit) with the engine's typed statement-timeout error.
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>>;
 
@@ -719,7 +711,7 @@ pub fn refuse_override_wire_mismatch(
     src: &mut dyn Source,
     source_type: crate::config::SourceType,
     relation: Option<&str>,
-    base_query: &str,
+    base_query: &Statement,
     column_overrides: &ColumnOverrides,
 ) -> Result<()> {
     if column_overrides.is_empty() {
@@ -735,7 +727,7 @@ pub fn refuse_override_wire_mismatch(
         return Ok(());
     };
     let key = probe_order(src, relation);
-    let probe = query::first_row_probe_sql(dialect, base_query, &key);
+    let probe = crate::sql::first_row_sql(dialect, base_query, &key);
     let tuning = SourceTuning::from_config(None);
     let request = ExportRequest::wrapped(&probe, base_query, &tuning, column_overrides);
     let err = match src.export(&request, &mut FirstBatchProbe) {
@@ -1274,9 +1266,7 @@ mod override_probe_tests {
     use crate::config::SourceType;
     use crate::error::{CodedError, Result, codes};
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-    use crate::source::{
-        ProbeDone, query, refuse_override_wire_mismatch, refuse_unbuildable_override,
-    };
+    use crate::source::{ProbeDone, refuse_override_wire_mismatch, refuse_unbuildable_override};
     use crate::types::{ColumnOverrides, RivetType};
     use arrow::datatypes::Schema;
     use arrow::record_batch::RecordBatch;
@@ -1304,7 +1294,7 @@ mod override_probe_tests {
             let mut probed = seen.lock().unwrap();
             probed.seen.push((
                 request.query.to_string(),
-                request.catalog_hint_query.map(str::to_string),
+                request.catalog_hint_query.map(ToString::to_string),
             ));
             if let Some(code) = fail {
                 return Err(anyhow::Error::new(CodedError::new(code, "scripted")));
@@ -1328,7 +1318,7 @@ mod override_probe_tests {
             &mut src,
             SourceType::Postgres,
             None,
-            "SELECT 1",
+            &crate::sql::Statement::in_test("SELECT 1"),
             &overrides(),
         )
         .unwrap_err();
@@ -1345,7 +1335,7 @@ mod override_probe_tests {
             &mut src,
             SourceType::Postgres,
             None,
-            "SELECT 1",
+            &crate::sql::Statement::in_test("SELECT 1"),
             &overrides(),
         )
         .unwrap_err();
@@ -1362,7 +1352,7 @@ mod override_probe_tests {
             &mut src,
             SourceType::Postgres,
             None,
-            "SELECT 1",
+            &crate::sql::Statement::in_test("SELECT 1"),
             &overrides(),
         )
         .unwrap();
@@ -1375,18 +1365,14 @@ mod override_probe_tests {
             &mut src,
             SourceType::Postgres,
             None,
-            "SELECT 1",
+            &crate::sql::Statement::in_test("SELECT 1"),
             &overrides(),
         )
         .unwrap();
         assert_eq!(
             watch.lock().unwrap().seen,
             vec![(
-                query::first_row_probe_sql(
-                    crate::sql::dialect::SqlEngine::Postgres,
-                    "SELECT 1",
-                    &[]
-                ),
+                "SELECT * FROM (SELECT 1) rivet_probe LIMIT 1".to_string(),
                 Some("SELECT 1".to_string())
             )]
         );
@@ -1411,8 +1397,14 @@ mod override_probe_tests {
                 Ok(())
             });
             let on = Some("app.t");
-            refuse_override_wire_mismatch(&mut src, SourceType::Postgres, on, "q", &overrides())
-                .unwrap();
+            refuse_override_wire_mismatch(
+                &mut src,
+                SourceType::Postgres,
+                on,
+                &crate::sql::Statement::in_test("q"),
+                &overrides(),
+            )
+            .unwrap();
             assert_eq!(
                 *sent.lock().unwrap(),
                 [format!("SELECT * FROM (q) rivet_probe{order} LIMIT 1")]
@@ -1427,12 +1419,18 @@ mod override_probe_tests {
             &mut src,
             SourceType::Postgres,
             None,
-            "SELECT 1",
+            &crate::sql::Statement::in_test("SELECT 1"),
             &ColumnOverrides::new(),
         )
         .unwrap();
-        refuse_override_wire_mismatch(&mut src, SourceType::Mongo, None, "{}", &overrides())
-            .unwrap();
+        refuse_override_wire_mismatch(
+            &mut src,
+            SourceType::Mongo,
+            None,
+            &crate::sql::Statement::in_test("{}"),
+            &overrides(),
+        )
+        .unwrap();
         assert_eq!(watch.lock().unwrap().seen.len(), 0);
     }
 
@@ -1440,9 +1438,14 @@ mod override_probe_tests {
     fn the_tables_refusal_stops_check_on_every_engine_before_any_row_is_read() {
         for engine in [SourceType::Postgres, SourceType::Mongo] {
             let (mut src, watch) = scripted(None, Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH));
-            let err =
-                refuse_override_wire_mismatch(&mut src, engine, None, "SELECT 1", &overrides())
-                    .unwrap_err();
+            let err = refuse_override_wire_mismatch(
+                &mut src,
+                engine,
+                None,
+                &crate::sql::Statement::in_test("SELECT 1"),
+                &overrides(),
+            )
+            .unwrap_err();
             assert_eq!(
                 crate::error::code_of(&err).map(|c| c.id),
                 Some(codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id)
@@ -1458,7 +1461,7 @@ mod override_probe_tests {
             &mut src,
             SourceType::Postgres,
             None,
-            "SELECT 1",
+            &crate::sql::Statement::in_test("SELECT 1"),
             &overrides(),
         )
         .unwrap();
@@ -1550,7 +1553,7 @@ mod composite_key_read_tests {
             SourceType::Postgres,
             &mut src,
             crate::sql::TableName::written("public.t"),
-            "SELECT * FROM public.t",
+            &crate::sql::Statement::in_test("SELECT * FROM public.t"),
             &ColumnOverrides::default(),
         );
         (intro, res, src.catalog.seen_queries.clone())
@@ -1704,7 +1707,8 @@ mod read_export_tests {
     fn read(failure: fn() -> anyhow::Error, sink_fails: &'static str) -> anyhow::Error {
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let overrides = ColumnOverrides::new();
-        let request = ExportRequest::unwrapped("SELECT a FROM t", &tuning, &overrides);
+        let asked = crate::sql::Statement::in_test("SELECT a FROM t");
+        let request = ExportRequest::unwrapped(&asked, &tuning, &overrides);
         let mut src = ScriptedSource::default().export_with(move |_, sink| {
             sink.on_schema(Arc::new(Schema::empty()))?;
             sink.on_batch(&RecordBatch::new_empty(Arc::new(Schema::empty())))?;
@@ -1756,7 +1760,8 @@ mod read_export_tests {
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let overrides = ColumnOverrides::new();
         let judge = |_: Described<'_>| Err(test_anyhow!("no baseline"));
-        let request = ExportRequest::unwrapped("SELECT a FROM t", &tuning, &overrides);
+        let asked = crate::sql::Statement::in_test("SELECT a FROM t");
+        let request = ExportRequest::unwrapped(&asked, &tuning, &overrides);
         let mut src = ScriptedSource::default().exports_nothing();
         let err = read_export(&mut src, &request.judged_by(&judge), &mut Sink("")).unwrap_err();
         assert_eq!(format!("{err:#}"), "no baseline");

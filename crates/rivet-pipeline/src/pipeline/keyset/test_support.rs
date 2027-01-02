@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::pipeline::keyset::density::PROBE_ROWS;
 use crate::source::catalog::scripted::ScriptedSource;
 use crate::sql::dialect::SqlEngine;
-use crate::sql::first_rows;
+use crate::sql::first_rows_clause;
 
 /// An indexed key column that answers only first-row seeks, refusing a count or an offset skip.
 pub(super) struct Indexed {
@@ -137,7 +137,7 @@ impl Indexed {
         if let Some(inner) = sql.strip_prefix("SELECT COUNT(*) FROM (") {
             let inner = inner.rsplit_once(") ").unwrap().0;
             let head = inner
-                .strip_suffix(&format!(" {}", first_rows(self.st, PROBE_ROWS)))
+                .strip_suffix(&format!(" {}", first_rows_clause(self.st, PROBE_ROWS)))
                 .unwrap_or_else(|| panic!("not a bounded count: {sql}"));
             let n = self
                 .hits(head)
@@ -155,7 +155,7 @@ impl Indexed {
                 (h.strip_suffix(" LIMIT 1").unwrap_or(h), n)
             }
             None => (
-                sql.strip_suffix(&format!(" {}", first_rows(self.st, 1)))
+                sql.strip_suffix(&format!(" {}", first_rows_clause(self.st, 1)))
                     .unwrap_or_else(|| panic!("not a first-row seek: {sql}")),
                 0,
             ),
