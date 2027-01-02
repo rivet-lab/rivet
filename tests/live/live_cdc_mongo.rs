@@ -1,6 +1,7 @@
 //! Live CDC coverage for the MongoDB change-stream engine.
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 
 /// A `mode: cdc` Rig (until_current + checkpoint) over `table` in a fresh db.
@@ -205,9 +206,12 @@ fn roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor() {
 
     let rig = cdc(&db, "t");
     rig.run_ok();
-    assert!(rig.checkpoint().exists(), "run pins a checkpoint");
+    assert!(
+        position::kept(&rig.checkpoint()).is_some(),
+        "run pins a checkpoint"
+    );
 
-    std::fs::write(rig.checkpoint(), b"{ not valid json at all").unwrap();
+    position::keep(&rig.checkpoint(), "{ not valid json at all");
     m.upsert_set("t", 1, "v", "a");
 
     let stderr = rig.run_expect_fail();
@@ -218,10 +222,10 @@ fn roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor() {
     );
 
     for (file, why) in [
-        (&b"{ not valid json at all"[..], "is corrupt or truncated"),
-        (&b"{}"[..], "the run refuses this file"),
+        ("{ not valid json at all", "is corrupt or truncated"),
+        ("{}", "the run refuses this position"),
     ] {
-        std::fs::write(rig.checkpoint(), file).unwrap();
+        position::keep(&rig.checkpoint(), file);
         let doc = rig.cli(&["doctor", "--json"]);
         let report: serde_json::Value =
             serde_json::from_slice(&doc.stdout).expect("doctor --json output");
@@ -242,7 +246,7 @@ fn roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor() {
         );
         assert_eq!(
             check["hint"],
-            format!("restore the file, or: {REBASELINE_REMEDY}"),
+            format!("restore it, or: {REBASELINE_REMEDY}"),
             "doctor's remedy is the run's own"
         );
     }
@@ -382,14 +386,14 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
 
     let rig = cdc(&db, "orders");
     rig.run_ok();
-    let ckpt_after_pin = std::fs::read(rig.checkpoint()).unwrap();
+    let ckpt_after_pin = position::kept(&rig.checkpoint()).expect("a kept position");
 
     for i in 0..20 {
         m.upsert_set("audit", i, "v", "log");
     }
 
     rig.run_ok();
-    let ckpt_after_run = std::fs::read(rig.checkpoint()).unwrap();
+    let ckpt_after_run = position::kept(&rig.checkpoint()).expect("a kept position");
 
     assert_ne!(
         ckpt_after_pin, ckpt_after_run,
@@ -799,7 +803,7 @@ fn mongo_cdc_refuses_a_configured_collection_that_does_not_exist() {
 
     let kept = tempfile::tempdir().unwrap();
     let stored = kept.path().join("stored.ckpt");
-    std::fs::copy(rig.checkpoint(), &stored).unwrap();
+    std::fs::write(&stored, position::kept(&rig.checkpoint()).unwrap()).unwrap();
     let typo = cdc(&db, "typo").checkpoint_path(stored);
     typo.refused_before_the_run(false, &[], absent);
     assert_refused(&typo.run(), absent);
@@ -835,7 +839,10 @@ fn mongo_cdc_cli_writes_a_faithful_csv_of_the_document_column() {
         std::time::Duration::from_secs(60),
     );
     assert!(anchor.is_some(), "the anchoring run did not terminate");
-    assert!(ckpt.is_file(), "run 1 wrote no checkpoint to resume from");
+    assert!(
+        position::kept(&ckpt).is_some(),
+        "run 1 wrote no checkpoint to resume from"
+    );
 
     m.insert_many(
         "docs",

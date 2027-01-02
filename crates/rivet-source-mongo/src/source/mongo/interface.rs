@@ -1,11 +1,11 @@
 //! The MongoDB answers to the engine interface.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::PositionStore;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
@@ -123,7 +123,7 @@ impl EngineInterface for MongoEngine {
     }
 
     fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        let position = at.checkpoint.map(Position::load).transpose()?.flatten();
+        let position = at.checkpoint.map(|kept| kept.load()).transpose()?.flatten();
         position.map_or(Ok(()), |position| {
             cdc::refuse_a_removed_capture(at.source.url, at.source.tls, &position, at.tables)
         })
@@ -141,14 +141,12 @@ impl EngineInterface for MongoEngine {
     ) -> Result<Box<dyn ChangeStream>> {
         let url = source.url;
         let opts = &cfg.opts;
-        if let Some(p) = cfg.checkpoint.as_deref() {
-            Position::load(std::path::Path::new(p))?;
-        }
+        cfg.position().map(|kept| kept.load()).transpose()?;
         Ok(Box::new(
             cdc::MongoChangeStream::open(
                 url,
                 cfg.tls.as_ref(),
-                cfg.checkpoint.as_deref(),
+                cfg.position(),
                 opts.mongo
                     .as_ref()
                     .map_or_else(mongo::DocumentText::default, mongo::DocumentText::of),
@@ -186,7 +184,7 @@ impl EngineInterface for MongoEngine {
 
     fn recorded_cdc_key_types(
         &self,
-        checkpoint: Option<&Path>,
+        checkpoint: &dyn PositionStore,
         keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
         Ok(Box::new(KnownIdTypes {

@@ -2,6 +2,7 @@
 
 use crate::error::codes;
 use crate::mssql::errors::{MSSQL, Ms as _, text_refused};
+use crate::source::cdc::PositionStore;
 use anyhow::OrCode as _;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
@@ -588,7 +589,7 @@ pub(crate) fn resume_from_checkpoint(
                 format!(
                     "checkpoint '{path}' parses as JSON but carries no 'lsn' — refusing to treat \
                      it as absent, which would re-read and re-deliver the ENTIRE retained change \
-                     table from fn_cdc_get_min_lsn under a successful exit. Restore the file, or: {}",
+                     table from fn_cdc_get_min_lsn under a successful exit. Restore it, or: {}",
                     crate::source::cdc::checkpoint_identity::RECOVER
                 ),
             )
@@ -1879,7 +1880,7 @@ const ANCHOR_SQL: &str = "DECLARE @max binary(10) = sys.fn_cdc_get_max_lsn(); \
 pub(crate) fn pin_checkpoint_at_max_lsn(
     source: SourceLink<'_>,
     capture_instance: &str,
-    ckpt: &std::path::Path,
+    ckpt: &dyn PositionStore,
 ) -> Result<()> {
     let mut src = MssqlSource::lent(source)?;
     let probe = src.cdc_health(None)?;
@@ -1908,11 +1909,10 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
             ),
         )
     })?;
-    with_identity(
+    ckpt.save(&with_identity(
         &Position::new(serde_json::json!({ "lsn": anchor })),
         identity.as_ref(),
-    )
-    .save(ckpt)
+    ))
 }
 
 /// A server-rendered LSN (`0x…`) as the bare lowercase hex a checkpoint stores.
@@ -2213,7 +2213,7 @@ mod tests {
             );
             assert!(
                 err.ends_with(&format!(
-                    "Restore the file, or: {}",
+                    "Restore it, or: {}",
                     crate::source::cdc::checkpoint_identity::RECOVER
                 )),
                 "the remedy must be anchor FIRST, then re-snapshot: {err}"
@@ -3092,6 +3092,7 @@ mod engine_interface_tests {
             config_dir: std::path::PathBuf::from("."),
             url: "sqlserver://sa:x@127.0.0.1:1/rivet".into(),
             checkpoint: None,
+            checkpoint_file: None,
             drain: DrainMode::BoundedAtOpen,
             tls: None,
             opts: CdcOpts::of(crate::config::SourceType::Mssql, Vec::new()),

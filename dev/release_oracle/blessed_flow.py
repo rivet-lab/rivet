@@ -1049,12 +1049,13 @@ def _run_chain(led: Ledger, cell: Cell, url: str, state_url: str, work: Path,
         return
 
     if cell.pipeline == "cdc":
-        ck = work / "cdc.ckpt"
-        # A CDC run that captured but wrote no checkpoint resumes from a NEWER
+        kept = _state_sql(cell, work, state_url, "SELECT COUNT(*) FROM cdc_position "
+                          f"WHERE position IS NOT NULL AND (config LIKE '{work.resolve()}/%' OR config NOT LIKE '/%')")
+        # A CDC run that captured but kept no position resumes from a NEWER
         # position next cycle and silently skips everything between — the
         # anchor, not the capture, is what makes the second run correct.
-        if not _stage(led, cell, tag, "artifacts:checkpoint", ck.is_file(),
-                      f"checkpoint={ck.is_file()} bytes={ck.stat().st_size if ck.is_file() else 0}"):
+        if not _stage(led, cell, tag, "artifacts:checkpoint", kept == 1,
+                      f"positions kept in the state for the configs of this cell: {kept}"):
             _unreached(led, cell, tag, "artifacts")
             return
 

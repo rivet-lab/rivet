@@ -26,6 +26,7 @@ use mysql::prelude::Queryable;
 
 use crate::common::MysqlCdcTable as Table;
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::read_all_parts;
 use crate::common::*;
 
@@ -506,7 +507,7 @@ fn doctor_sees_the_fault_states_the_gremlins_create() {
     // Fault state: a checkpoint pointing at a PURGED binlog file — the
     // stalled/expired-resume condition the retention gremlins create.
     let ckpt = d.path().join("cdc.ckpt");
-    std::fs::write(&ckpt, r#"{"file":"binlog.000000","pos":4}"#).unwrap();
+    position::keep(&ckpt, r#"{"file":"binlog.000000","pos":4}"#);
     // (binlog.000000 never exists — MySQL numbering starts at 000001 — so
     // this is the purged-past-retention state regardless of instance age;
     // the first attempt used 000001 and doctor CORRECTLY reported it healthy,
@@ -538,7 +539,7 @@ fn doctor_sees_the_fault_states_the_gremlins_create() {
 
     // And the healthy baseline: with a fresh checkpoint doctor is green again
     // (the sensor has no stuck-at-fail failure mode).
-    std::fs::remove_file(&ckpt).unwrap();
+    position::lose(&ckpt);
     let doc = rig.cli(&["doctor", "--json"]);
     let j: serde_json::Value = serde_json::from_slice(&doc.stdout).expect("doctor --json parses");
     assert_eq!(j["all_ok"], true, "healthy state must read green: {j}");
@@ -901,7 +902,7 @@ fn cdc_corrupt_checkpoint_fails_loudly_never_reanchors() {
         ("wrong_engine", "{\"lsn\":\"0/1A2B3C4D\"}"),
         ("empty", ""),
     ] {
-        std::fs::write(&ckpt, body).unwrap();
+        position::keep(&ckpt, body);
         let res = rig.cli(&["run"]);
         assert!(
             !res.status.success(),
@@ -1369,7 +1370,7 @@ fn cdc_replication_grant_revoked_mid_life_fails_loud_and_resumes_after_regrant()
         .dest_path(out.clone());
     let cfg = rig.config_path();
     run_ok(&cfg); // pin under full rights
-    let ckpt_before = std::fs::read_to_string(&ckpt).unwrap();
+    let ckpt_before = position::kept(&ckpt).expect("a kept position");
 
     // The DBA takes the grants away; a change lands.
     root.query_drop(format!(
@@ -1390,7 +1391,7 @@ fn cdc_replication_grant_revoked_mid_life_fails_loud_and_resumes_after_regrant()
         "the failure must point at the grants: {err}"
     );
     assert_eq!(
-        std::fs::read_to_string(&ckpt).unwrap(),
+        position::kept(&ckpt).expect("a kept position"),
         ckpt_before,
         "a failed run must not move the checkpoint"
     );
@@ -1451,7 +1452,7 @@ fn cdc_destination_disk_full_is_loud_and_lossless() {
             .config_in(d.path())
     };
     run_ok(&mk_cfg(&out_tiny)); // pin
-    let ckpt_before = std::fs::read_to_string(&ckpt).unwrap();
+    let ckpt_before = position::kept(&ckpt).expect("a kept position");
 
     // ~2.4 MB of INCOMPRESSIBLE payload (zstd flattens repeats — the first
     // probe of this scenario "passed" because 8 MB of 'x' fit in 200 KB).
@@ -1485,7 +1486,7 @@ fn cdc_destination_disk_full_is_loud_and_lossless() {
         "the failure must name the full disk: {err}"
     );
     assert_eq!(
-        std::fs::read_to_string(&ckpt).unwrap(),
+        position::kept(&ckpt).expect("a kept position"),
         ckpt_before,
         "a failed run must not move the checkpoint"
     );

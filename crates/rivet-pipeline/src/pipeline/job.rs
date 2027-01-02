@@ -37,6 +37,7 @@ use crate::pipeline::{
 };
 use crate::plan::{ResolvedRunPlan, validate_plan};
 use crate::state::{LoadLease, StateStore};
+use rivet_load::facade::cdc_position::SeenRows;
 use std::path::Path;
 
 /// Does this export bypass the batch plan/strategy machinery for the dedicated CDC runner?
@@ -62,7 +63,7 @@ pub(super) fn run_export_job(
             config,
             export,
             state,
-            config_dir,
+            config_path,
             opts.params,
             &overrides,
         )
@@ -95,7 +96,7 @@ pub(super) fn run_export_job(
             config,
             export,
             state,
-            config_dir,
+            config_path,
             opts.params,
             &summary,
         );
@@ -172,21 +173,8 @@ fn run_cdc_job(
             },
         )
     };
-    if let Err(e) = cdc_job::claim_checkpoint(config_path, export) {
-        let summary = synthetic_failed_summary(&export.name, &e);
-        return (Err(e), summary);
-    }
-    let unrecorded = cdc_position::Unrecorded::of(config, export, state);
+    let seen = SeenRows::of_a_run();
     let asked = sessions.asked_by_a_stream();
-    let mut meta = sessions.open(&config.source).ok();
-    let first_run = cdc_release::FirstRun::of(
-        opts.engines,
-        config,
-        export,
-        state,
-        config_path,
-        meta.as_deref_mut(),
-    );
     let stream = Stream {
         engines: opts.engines,
         warehouses: opts.warehouses,
@@ -194,7 +182,11 @@ fn run_cdc_job(
         export,
         config_path,
         kept: &asked,
+        seen: Some(&seen),
     };
+    let unrecorded = cdc_position::Unrecorded::of(stream, state);
+    let mut meta = sessions.open(&config.source).ok();
+    let first_run = cdc_release::FirstRun::of(stream, state, meta.as_deref_mut());
     let asker = Asker::of_run(opts);
     let admitted = AdmittedStream::of(stream, Some(state), meta.as_deref_mut(), asker)
         .and_then(|admitted| admitted.begin(state).map(|pending| (admitted, pending)));
@@ -230,7 +222,7 @@ fn run_cdc_job(
             meta,
             run_lease.as_ref(),
         );
-        cdc_job::record_file_anchor(config, export, state, config_path, &outcome.0);
+        cdc_position::record_the_anchor(stream, state, &outcome.0);
         admitted.keep(state, &outcome.0);
         outcome
     });

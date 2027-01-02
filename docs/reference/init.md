@@ -137,14 +137,20 @@ keeps `rivet_<table>` and `server_id: 4271` and says beside each that it is one 
 CDC export of a table is named `<table>_cdc` and writes to `exports/<table>_cdc/`, beside the
 batch export of the table, never inside it.
 
-The checkpoint and the CDC destination are named after the file too (since 0.32.2): `-o
+The checkpoint line and the CDC destination are named after the file too (since 0.32.2): `-o
 rivet.yaml` writes `checkpoint: ./cdc/rivet_<table>.ckpt` (`./cdc/rivet_<schema>_cdc.ckpt` for a
 whole-schema stream) and the destination `./output/rivet/<table>_cdc/` (`exports/rivet/<table>_cdc/`
-in a bucket, `rivet/cdc/` / `./output/rivet/cdc/` for a whole-schema stream). init refuses
-`RIVET_INIT_CDC_NAME_TAKEN` (exit 5), writing nothing, when that checkpoint already exists or another
-config in the directory names the same checkpoint or destination: write the config under another
-`-o` name. A run records which config and export own a checkpoint (`<checkpoint>.owner`) and refuses
-`RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5) for another config while the owner still names it. `rivet cdc --checkpoint` records itself the same way (`{"config":"","export":"rivet cdc"}`) and is refused a checkpoint an export owns, and an export a checkpoint a `rivet cdc` command holds, before either reads a change; delete `<checkpoint>.owner` to hand a finished command's position to an export.
+in a bucket, `rivet/cdc/` / `./output/rivet/cdc/` for a whole-schema stream). The line names the position
+of the stream in the [state database](state.md#the-position-of-a-cdc-stream-v45); no file is made there. init
+refuses `RIVET_INIT_CDC_NAME_TAKEN` (exit 5), writing nothing, when a checkpoint file of an older release is
+there or another config in the directory names the same checkpoint or destination: write the config under
+another `-o` name.
+
+`rivet cdc --checkpoint <file>` keeps its position in that file and records itself as its owner
+(`<file>.owner`). It is refused the file of an export, and an export the file a `rivet cdc` command
+holds, before either reads a change, `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5); delete
+`<file>.owner` to hand a finished command's position to an export that names the file in
+`cdc.checkpoint`: its next run moves the position into the state.
 
 ## Flags (summary)
 

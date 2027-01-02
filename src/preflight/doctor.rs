@@ -254,7 +254,7 @@ pub fn doctor(config_path: &str, json: bool, run_plan: RunPlanProbe<'_>) -> Resu
         destination_checks(&config, json, &mut checks, &mut transient)?;
     all_ok &= stores_ok;
 
-    let (cdc_checks, cdc_probe) = cdc_health::collect(&config, config_dir);
+    let (cdc_checks, cdc_probe) = cdc_health::collect(&config, config_path);
     transient = transient.or(cdc_probe.filter(|(_, class)| class.is_transient()));
     for c in cdc_checks {
         if !c.ok {
@@ -1574,7 +1574,8 @@ exports:
         let config_path = dir.path().join("rivet.yaml");
         std::fs::write(&config_path, yaml).unwrap();
         let config = Config::load(config_path.to_str().unwrap()).expect("the config loads");
-        let (cdc, probe) = crate::preflight::cdc_health::collect(&config, dir.path());
+        let (cdc, probe) =
+            crate::preflight::cdc_health::collect(&config, config_path.to_str().unwrap());
         assert!(probe.is_none_or(|(_, class)| !class.is_transient()));
         assert!(
             cdc.iter().any(|c| !c.ok && c.detail.is_some()),

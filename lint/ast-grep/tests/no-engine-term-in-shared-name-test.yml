@@ -1,7 +1,7 @@
 id: no-engine-term-in-shared-name
 valid:
   - 'fn record(&self, position: &Position) {}'
-  - 'fn f() -> &str { "SELECT lsn FROM cdc_slot_position" }'
+  - 'fn f() -> &str { "SELECT lsn FROM cdc_position" }'
   - 'fn describe(scnt: u8, disclosing: u8) {}'
   - |
     #[cfg(test)]

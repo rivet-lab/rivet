@@ -358,8 +358,8 @@ defects:
     postgres: { caught_by: ["two_cdc_configs_of_one_cluster_name_their_own_stream_objects"] }
     mysql: { caught_by: ["two_cdc_configs_of_one_cluster_name_their_own_stream_objects"] }
     mssql: { na: "a SQL Server stream is named by its capture instance, which init reads from the catalog (one per table, shared by design)" }
-    oracle: { na: "LogMiner keeps no server-side object per reader; the position is the config's own checkpoint" }
-    mongo: { na: "a MongoDB change stream has no server-side slot or replica id; its position is the config's own checkpoint" }
+    oracle: { na: "LogMiner keeps no server-side object per reader; the position is a row of the state database per export" }
+    mongo: { na: "a MongoDB change stream has no server-side slot or replica id; its position is a row of the state database per export" }
 
   - id: cdc-checkpoint-read-by-two-configs
     what: "a CDC run continues from a checkpoint another config still reads, so two streams on one position each skip the changes the other read, exit 0"
@@ -387,27 +387,27 @@ defects:
 
   - id: pg-foreign-advance-unseen-without-a-checkpoint
     what: "a PostgreSQL CDC export without a checkpoint continues from a slot another config consumed past the last position rivet confirmed, so the changes in between are missing with exit 0"
-    postgres: { caught_by: ["a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined", "two_postgres_streams_on_one_slot_reach_clickhouse_whole_once_each_has_its_own", "lib:a_slot_past_the_position_in_the_state_is_refused_where_no_checkpoint_file_answers"] }
-    mysql: { na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
-    mssql: { na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint" }
-    oracle: { na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load" }
-    mongo: { na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
+    postgres: { caught_by: ["a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined", "two_postgres_streams_on_one_slot_reach_clickhouse_whole_once_each_has_its_own", "lib:a_slot_past_the_kept_position_is_refused_with_the_way_on"] }
+    mysql: { na: "the MySQL binlog is not consumed by a reader: a second config reads the same events from its own position" }
+    mssql: { na: "SQL Server change tables are not consumed by a reader: a second config reads the same rows from its own position" }
+    oracle: { na: "LogMiner reads archived logs no reader consumes: a second config reads the same changes from its own position" }
+    mongo: { na: "a MongoDB change stream is not consumed by a reader: a second config reads the same events from its own position" }
 
   - id: pg-slot-advanced-before-its-record
     what: "rivet advances a PostgreSQL slot before it records the position, so a stop in between leaves its own advance looking like another reader's and the stream is refused"
     postgres: { caught_by: ["lib:a_slot_is_recorded_before_it_is_advanced"] }
-    mysql: { na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
-    mssql: { na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint" }
-    oracle: { na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load" }
-    mongo: { na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
+    mysql: { na: "the MySQL binlog is not consumed by a reader: a second config reads the same events from its own position" }
+    mssql: { na: "SQL Server change tables are not consumed by a reader: a second config reads the same rows from its own position" }
+    oracle: { na: "LogMiner reads archived logs no reader consumes: a second config reads the same changes from its own position" }
+    mongo: { na: "a MongoDB change stream is not consumed by a reader: a second config reads the same events from its own position" }
 
   - id: pg-rebaseline-refused-for-the-old-position
     what: "a run that takes every baseline anew is refused for the position the state DB kept, so the printed remedy never ends the refusal"
     postgres: { caught_by: ["a_slot_another_config_advanced_is_refused_without_a_checkpoint_until_the_stream_is_rebaselined"] }
-    mysql: { na: "the MySQL binlog is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
-    mssql: { na: "SQL Server change tables are not consumed by a reader; nothing to record beside the checkpoint" }
-    oracle: { na: "LogMiner reads archived logs no reader consumes, and CDC without a checkpoint is refused at config load" }
-    mongo: { na: "a MongoDB change stream is not consumed by a reader, and CDC without a checkpoint is refused at config load" }
+    mysql: { na: "the MySQL binlog is not consumed by a reader: a second config reads the same events from its own position" }
+    mssql: { na: "SQL Server change tables are not consumed by a reader: a second config reads the same rows from its own position" }
+    oracle: { na: "LogMiner reads archived logs no reader consumes: a second config reads the same changes from its own position" }
+    mongo: { na: "a MongoDB change stream is not consumed by a reader: a second config reads the same events from its own position" }
 
   - id: pg-anchor-moved-under-a-half-taken-baseline
     what: "a PostgreSQL slot is moved to the present over the parts of a baseline that broke off, so a delete made since of a row they hold is lost"
@@ -442,9 +442,9 @@ defects:
     mongo: { na: "the seeded probe is the PostgreSQL slot proof and no replication slot exists on mongo; the engine count stays graded by mongo_cdc_steady_state_run_opens_no_extra_source_connection, green with the seed (2026-11-14)" }
 
   - id: cdc-lost-file-anchor-reanchors
-    what: "a file-anchored CDC stream whose checkpoint file is gone anchors at the current position with a warning and exit 0, skipping every change committed since the lost position"
+    what: "a CDC stream whose server holds no position for it, and whose own position is gone (the state DB lost its row, or the checkpoint file of an earlier release is gone), anchors at the current position with a warning and exit 0, skipping every change committed since the lost position"
     postgres: { na: "the slot is the anchor on the server; a missing slot is refused by the PriorRun guard" }
-    mysql: { caught_by: ["mysql_lost_checkpoint_on_a_changes_only_stream_is_refused_not_reanchored", "mysql_state_reset_lifts_a_lost_checkpoint_refusal", "lib:a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not"] }
+    mysql: { caught_by: ["mysql_lost_checkpoint_on_a_changes_only_stream_is_refused_not_reanchored", "mysql_state_reset_lifts_a_lost_checkpoint_refusal", "lib:a_position_that_is_gone_is_refused_on_every_trace_an_earlier_run_left"] }
     mssql: { caught_by: ["mssql_lost_checkpoint_is_refused_not_reanchored"] }
     oracle: { caught_by: ["oracle_cdc_lost_checkpoint_is_refused_not_reanchored"] }
     mongo: { caught_by: ["mongo_lost_checkpoint_is_refused_not_reanchored"] }
@@ -538,6 +538,70 @@ defects:
     mssql: { na: "the drained position is the open-time bound, taken only when it is past the cursor (drained_frontier); a run reads forward once" }
     oracle: { na: "the drained position is the frontier pinned at the open, taken only when it is past the cursor (frontier_is_due); nothing read later replaces it" }
     mongo: { na: "one forward read of the change stream; the token saved is that of the last event the sink flushed" }
+
+  - id: log-end-read-before-the-peek-lowers-the-release-target
+    what: "a commit lands between the question for the end of the log and the PostgreSQL peek; the run then releases and saves that older end over the commit it delivered, and every later run stops with a false RIVET_SOURCE_CDC_LOG_GAP"
+    postgres: { caught_by: ["a_cdc_commit_past_the_log_end_asked_for_is_where_the_next_run_goes_on", "lib:the_end_of_the_log_is_released_once_after_the_last_commit"] }
+    mysql: { na: "the position saved is that of the last commit taken; the log's end is read once, at the open, and only when it is in a later file than the last commit (frontier)" }
+    mssql: { na: "the end of the capture tables becomes the position only when it is past the cursor (drained_frontier)" }
+    oracle: { na: "the frontier pinned at the open becomes the position only when it is past the cursor (frontier_is_due); nothing read later replaces it" }
+    mongo: { na: "the token of the end of the stream comes with the batch the server answers, never from a question asked before the read" }
+
+  - id: a-kept-cdc-position-goes-back
+    what: "a CDC run saves a position that stands before the one it kept in the same log, so the next run reads delivered changes again or is refused over its own slot"
+    postgres: { caught_by: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"] }
+    mysql: { caught_by: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"] }
+    mssql: { caught_by: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"] }
+    oracle: { caught_by: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"] }
+    mongo: { caught_by: ["lib:a_kept_position_never_goes_back", "lib:a_position_is_kept_in_the_state_and_in_no_file"] }
+
+  - id: cdc-position-taken-from-another-stream
+    what: "a new CDC stream goes on from the position of another one that nothing reads any more, whatever tables and slot that one read, so a healthy stream is refused over a log it never needed or delivers rows from before its start"
+    postgres: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
+    mysql: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
+    mssql: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
+    oracle: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
+    mongo: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
+
+  - id: cdc-checkpoint-file-of-another-host-ignored
+    what: "hosts share one folder with a SQLite state and keep a checkpoint file each on a disk of their own: the upgrade moves the file of the first, and the file of the next is renamed unread, so that host skips what the first read past it, exit 0"
+    postgres: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_postgres"] }
+    mysql: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_mysql"] }
+    mssql: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_mssql"] }
+    oracle: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_oracle"] }
+    mongo: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_mongo"] }
+
+  - id: cdc-checkpoint-kept-by-another-config-taken
+    what: "two configs in one folder name one checkpoint and the first has moved its position into the state: the second goes on from it over its own tables, so each skips what the other read, exit 0"
+    postgres: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
+    mysql: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
+    mssql: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
+    oracle: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
+    mongo: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
+
+  - id: cdc-checkpoint-variable-not-told-apart
+    what: "one config whose cdc.checkpoint takes a variable, a file for each value: the first run of a new value is taken for the old one moved elsewhere and starts where that one stopped, so on SQL Server it never gets the changes captured before, exit 0"
+    postgres: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
+    mysql: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
+    mssql: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
+    oracle: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
+    mongo: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
+
+  - id: cdc-idle-first-run-keeps-no-position
+    what: "a CDC stream that goes on from the row of another one and finds no change in its first run writes no row of its own, so its next run goes on from wherever the other stands by then and never delivers what that one read between, exit 0"
+    postgres: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
+    mysql: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
+    mssql: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
+    oracle: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
+    mongo: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
+
+  - id: cdc-frontier-passes-an-undelivered-change
+    what: "a drained CDC stream saves the end of the log as its position though a change it handed out was not taken to the end of its transaction, so the change is never delivered"
+    postgres: { caught_by: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"] }
+    mysql: { caught_by: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"] }
+    mssql: { caught_by: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"] }
+    oracle: { caught_by: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"] }
+    mongo: { caught_by: ["lib:a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole"] }
 
   - id: bounded-standby-refused-after-the-baseline
     what: "the pre-baseline prerequisite check asks without the run's drain mode, so a refusal that depends on it comes after the anchor and the baseline"

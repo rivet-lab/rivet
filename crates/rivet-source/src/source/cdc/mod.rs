@@ -7,8 +7,10 @@ use crate::error::codes;
 use crate::scalar::to_usize;
 use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
+pub use position_store::{CheckpointFile, KeptPosition, PositionStore, never_back};
 pub(crate) mod identity;
 pub(crate) mod partition_guard;
+pub(crate) mod position_store;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
 pub(crate) mod sink {
     pub(crate) use crate::source::cdc::identity::table_matches;
@@ -150,7 +152,7 @@ impl ChangeOp {
 /// The prior-run evidence a caller checked before a missing server-side anchor is refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PriorRun {
-    /// The checkpoint file holds a position.
+    /// A position of the stream is kept.
     pub checkpoint: bool,
     /// A table's snapshot is recorded done (state DB `cdc_snapshot` row or `snapshot/_SUCCESS`).
     pub snapshot: bool,
@@ -178,21 +180,6 @@ impl Position {
         &self.0
     }
 
-    /// A position its engine writes as one text.
-    pub fn of_text(text: impl Into<String>) -> Self {
-        Self::new(Json::String(text.into()))
-    }
-
-    /// The text of a position its engine writes as one.
-    pub fn text(&self) -> Result<&str> {
-        self.0.as_str().ok_or_else(|| {
-            crate::error::coded(
-                codes::INTERNAL_SOURCE_INVARIANT,
-                format!("a slot position is not one text: {}", self.0),
-            )
-        })
-    }
-
     /// Load a persisted checkpoint, or `None` on first run (absent).
     pub fn load(path: &Path) -> Result<Option<Self>> {
         match std::fs::read_to_string(path) {
@@ -201,7 +188,7 @@ impl Position {
                 Err(e) => Err(checkpoint_identity::checkpoint_invalid(format!(
                     "checkpoint '{}' is corrupt or truncated (not valid JSON: {e}) — refusing to \
                      silently treat it as absent and re-anchor CDC at 'current', which would \
-                     permanently skip every change since the last checkpoint. Restore the file, \
+                     permanently skip every change since the last checkpoint. Restore it, \
                      or{}",
                     path.display(),
                     seeded!(
@@ -575,7 +562,7 @@ pub(crate) fn ndjson_line(ev: &ChangeEvent) -> serde_json::Value {
 /// `rivet cdc` driver.
 pub fn run(
     stream: &mut dyn ChangeStream,
-    checkpoint: Option<PathBuf>,
+    checkpoint: Option<&dyn PositionStore>,
     tables: Vec<String>,
     max_events: Option<usize>,
 ) -> Result<()> {
@@ -590,7 +577,7 @@ pub fn run(
         return Err(open_partial_image_refusal(stream.engine(), &why));
     }
     let eng = stream.engine();
-    let mut drain = Drain::new(stream, &tables, checkpoint.as_deref(), max_events);
+    let mut drain = Drain::new(stream, &tables, checkpoint, max_events);
     let printed = emit_ndjson(&mut drain, eng, &tables);
     let acked = seeded!("stdout-drain-never-acks", Ok(()), drain.ack());
     printed?;
@@ -694,8 +681,6 @@ pub struct CdcOpts {
     pub declared_text: DeclaredText,
     /// The `-c` and `-e` that name this stream's export to a printed rivet command; `None` for `rivet cdc`, which has no config.
     pub export_args: Option<String>,
-    /// Where a PostgreSQL stream keeps the position it confirmed on its slot; `None` for `rivet cdc`, which has no state.
-    pub position: Option<crate::source::engine_interface::KeptSlotPosition>,
 }
 
 impl CdcOpts {
@@ -713,22 +698,12 @@ impl CdcOpts {
             resolved_grants: None,
             declared_text: DeclaredText::default(),
             export_args: None,
-            position: None,
         }
     }
 
     /// These options for the export that `args` name to a rivet command.
     pub fn of_export(mut self, args: String) -> Self {
         self.export_args = Some(args);
-        self
-    }
-
-    /// These options with the slot's confirmed position kept in `position`.
-    pub fn keeping(
-        mut self,
-        position: Option<crate::source::engine_interface::KeptSlotPosition>,
-    ) -> Self {
-        self.position = position;
         self
     }
 }
@@ -782,9 +757,11 @@ pub fn max_tx_bytes() -> usize {
 /// Connection + resume parameters for `rivet cdc`, across engines.
 pub struct CdcConfig {
     pub url: crate::secret::Secret,
-    /// MySQL checkpoint file (PG resumes via the slot; SQL Server via its LSN; MongoDB via the resume token).
-    pub checkpoint: Option<PathBuf>,
-    /// The CONFIG's directory — the anchor for every relative path this run resolves (checkpoint already arrives resolved.
+    /// Where the stream keeps its position; `None` for `rivet cdc` without `--checkpoint`.
+    pub checkpoint: Option<KeptPosition>,
+    /// The file `cdc.checkpoint` or `--checkpoint` names, resolved: rivet spills beside it.
+    pub checkpoint_file: Option<PathBuf>,
+    /// The CONFIG's directory — the anchor for every relative path this run resolves.
     pub config_dir: PathBuf,
     /// How this capture run ends — see [`DrainMode`], the canonical home of the termination contract.
     pub drain: DrainMode,
@@ -792,6 +769,20 @@ pub struct CdcConfig {
     pub tls: Option<crate::config::TlsConfig>,
     /// The engine and what the run asks of it.
     pub opts: CdcOpts,
+}
+
+impl CdcConfig {
+    /// The store of the stream's position, as an engine asks it.
+    pub fn position(&self) -> Option<&dyn PositionStore> {
+        self.checkpoint
+            .as_ref()
+            .map(|kept| -> &dyn PositionStore { kept })
+    }
+
+    /// The spill directory of this run, `None` when spilling is off.
+    pub fn spill_dir(&self) -> Option<PathBuf> {
+        spill_dir_unless_off(self.checkpoint_file.as_deref(), &self.config_dir)
+    }
 }
 
 /// The sink's ACK CADENCE, handed to a poll adapter to size one peek.
@@ -845,18 +836,18 @@ pub fn source_type_from_url(url: &str) -> Result<crate::config::SourceType> {
     Ok(t)
 }
 
-/// Ensure the checkpoint-file anchor of `engine` exists: a stored position is kept, a missing one with prior-run evidence is refused, and otherwise `pin` writes the server's current position.
+/// Ensure the anchor of `engine` is kept in `checkpoint`: a stored position is kept, a missing one with prior-run evidence is refused, and otherwise `pin` writes the server's current position.
 pub fn ensure_checkpoint_anchor(
     engine: SourceType,
-    checkpoint: Option<&Path>,
+    checkpoint: Option<&dyn PositionStore>,
     prior: PriorRun,
-    pin: impl FnOnce(&Path) -> Result<()>,
+    pin: impl FnOnce(&dyn PositionStore) -> Result<()>,
 ) -> Result<()> {
     let ckpt = checkpoint.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
             format!(
-                "{} cdc: an anchor needs cdc.checkpoint (no server-side anchor exists)",
+                "{} cdc: an anchor needs a place to be kept in (no server-side anchor exists)",
                 engine.label()
             ),
         )
@@ -867,15 +858,19 @@ pub fn ensure_checkpoint_anchor(
     }
 }
 
-/// The position `ckpt` holds, `None` on a first run; refused when the file is gone while a run before left evidence.
-pub fn resumes_from(engine: SourceType, ckpt: &Path, prior: PriorRun) -> Result<Option<Position>> {
-    let position = Position::load(ckpt)?;
+/// The position `ckpt` holds, `None` on a first run; refused when it is gone while a run before left evidence.
+pub fn resumes_from(
+    engine: SourceType,
+    ckpt: &dyn PositionStore,
+    prior: PriorRun,
+) -> Result<Option<Position>> {
+    let position = ckpt.load()?;
     if position.is_none() && prior.any() {
         return Err(checkpoint_identity::checkpoint_invalid(format!(
             "{} cdc: checkpoint '{}' is missing but prior-run evidence exists — \
-             restore the checkpoint file, or: {}",
+             restore it, or: {}",
             engine.label(),
-            ckpt.display(),
+            ckpt.place(),
             checkpoint_identity::RECOVER
         )));
     }
@@ -943,7 +938,7 @@ fn spill_dir_for(
 }
 
 /// The spill directory of an engine that spills unless told not to: the named one, else rivet's own.
-pub fn spill_dir_unless_off(
+fn spill_dir_unless_off(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
@@ -979,7 +974,7 @@ pub fn create_change_stream(
 ) -> Result<Box<dyn ChangeStream>> {
     let url = cfg.url.expose();
     crate::source::require_url_has_host(url)?;
-    if let Some(dir) = spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir) {
+    if let Some(dir) = cfg.spill_dir() {
         spill::sweep_dead_spills_now(&dir);
     }
     let asked = cfg.opts.engine;
@@ -2434,6 +2429,7 @@ mod engine_identity {
         let cfg = CdcConfig {
             url: "mysql://h/d".into(),
             checkpoint: None,
+            checkpoint_file: None,
             config_dir: std::path::PathBuf::from("."),
             drain,
             tls: None,
@@ -2487,6 +2483,7 @@ mod engine_identity {
 #[cfg(test)]
 mod tests {
     use crate::source::cdc;
+    use crate::source::cdc::CheckpointFile;
     use crate::source::cdc::value;
 
     /// A stream that stops at a delete is warned of with the engine's reason, and any other is not.
@@ -2606,7 +2603,13 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let ckpt = dir.path().join("ck");
-        run(&mut stream, Some(ckpt.clone()), Vec::new(), Some(2)).expect("run");
+        run(
+            &mut stream,
+            Some(&CheckpointFile(ckpt.clone())),
+            Vec::new(),
+            Some(2),
+        )
+        .expect("run");
 
         assert!(
             ckpt.exists(),
@@ -2680,7 +2683,7 @@ mod tests {
                 "checkpoint '{}' is corrupt or truncated (not valid JSON: key must be a string \
                  at line 1 column 2) — refusing to silently treat it as absent and re-anchor \
                  CDC at 'current', which would permanently skip every change since the last \
-                 checkpoint. Restore the file, or: {}",
+                 checkpoint. Restore it, or: {}",
                 path.display(),
                 checkpoint_identity::RECOVER
             )
@@ -2747,7 +2750,7 @@ mod tests {
     #[test]
     fn ensure_anchor_missing_checkpoint_with_evidence_fails_loudly() {
         let d = tempfile::tempdir().unwrap();
-        let missing = d.path().join("nonexistent.ckpt");
+        let missing = CheckpointFile(d.path().join("nonexistent.ckpt"));
         for engine in [
             SourceType::Mysql,
             SourceType::Mssql,
@@ -2790,7 +2793,7 @@ mod tests {
                 checkpoint,
                 snapshot,
             };
-            resumes_from(SourceType::Mysql, &ckpt, prior)
+            resumes_from(SourceType::Mysql, &CheckpointFile(ckpt.clone()), prior)
         };
         assert!(asked(false).unwrap().is_none());
         assert!(asked(true).is_err());
@@ -3101,7 +3104,12 @@ mod tests {
                 images: images.to_vec().into(),
                 frontier,
             };
-            let out = cdc::run(&mut s, Some(ck.clone()), vec!["orders".into()], max);
+            let out = cdc::run(
+                &mut s,
+                Some(&cdc::CheckpointFile(ck.clone())),
+                vec!["orders".into()],
+                max,
+            );
             let at = Position::load(&ck)
                 .unwrap()
                 .map(|p| p.json()["lsn"].clone());
@@ -3268,7 +3276,12 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let ck = dir.path().join("ck.json");
             let mut s = Imaged(vec![ev].into(), cdc::RowImage::Whole);
-            let out = cdc::run(&mut s, Some(ck.clone()), vec!["orders".into()], None);
+            let out = cdc::run(
+                &mut s,
+                Some(&cdc::CheckpointFile(ck.clone())),
+                vec!["orders".into()],
+                None,
+            );
             (out, ck.exists(), s.0.len())
         };
         let (out, ckpt, left) = drive(update_with_before(1, None));
@@ -3306,8 +3319,13 @@ mod tests {
             vec![named_update("orders", "0/1", 1)].into(),
             cdc::RowImage::Whole,
         );
-        let err = cdc::run(&mut s, Some(ck.clone()), vec!["orders".into()], None)
-            .expect_err("a partial image must stop the run");
+        let err = cdc::run(
+            &mut s,
+            Some(&cdc::CheckpointFile(ck.clone())),
+            vec!["orders".into()],
+            None,
+        )
+        .expect_err("a partial image must stop the run");
         let text = format!("{err:#}");
         assert!(
             text.contains("a row image carries 1 value(s) under 4 column name(s)")

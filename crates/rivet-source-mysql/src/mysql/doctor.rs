@@ -2,7 +2,7 @@
 
 use crate::mysql::cdc;
 use crate::mysql::errors::My as _;
-use std::path::Path;
+use crate::source::preflight::PositionOf;
 
 use mysql::prelude::Queryable;
 
@@ -31,10 +31,16 @@ impl EngineDoctor for crate::mysql::MysqlEngine {
         config: &Config,
         url: &str,
         exports: &[&ExportConfig],
-        config_dir: &Path,
+        position_of: PositionOf<'_>,
         checks: &mut Vec<DoctorCheck>,
     ) -> Result<()> {
-        mysql_checks(url, config.source.tls.as_ref(), exports, config_dir, checks)
+        mysql_checks(
+            url,
+            config.source.tls.as_ref(),
+            exports,
+            position_of,
+            checks,
+        )
     }
 }
 
@@ -105,39 +111,21 @@ fn mysql_binlog_config_verdict(vars: &[(String, String)]) -> DoctorCheck {
     )
 }
 
-enum MysqlCkpt {
-    /// `cdc.checkpoint` not configured at all — every bounded run re-anchors to "now" and changes between runs are skipped.
-    NoPathConfigured,
-    /// Path configured, file not written yet (no run has happened).
-    NotYetWritten,
-    Loaded {
-        file: String,
-        pos: u64,
-    },
-}
-
-/// Verdict for one export's checkpoint vs the server's retained binlogs.
-fn mysql_ckpt_verdict(export: &str, ckpt: MysqlCkpt, logs: &[(String, u64)]) -> DoctorCheck {
+/// Verdict for the binlog file and offset `at` which one export goes on from vs the server's retained binlogs; `None` before its first run.
+fn mysql_ckpt_verdict(
+    export: &str,
+    at: Option<(String, u64)>,
+    logs: &[(String, u64)],
+) -> DoctorCheck {
     let name = format!("CDC checkpoint (export '{export}')");
-    match ckpt {
-        MysqlCkpt::NoPathConfigured => DoctorCheck::new(
-            name,
-            false,
-            Some(
-                "no `cdc.checkpoint` configured — MySQL has no server-side anchor, so every \
-                 bounded run re-anchors to the current position and changes between runs are \
-                 silently skipped"
-                    .into(),
-            ),
-            Some("set cdc.checkpoint to a persistent path".into()),
-        ),
-        MysqlCkpt::NotYetWritten => DoctorCheck::new(
+    match at {
+        None => DoctorCheck::new(
             name,
             true,
             Some("no checkpoint yet — the first run pins the open position".into()),
             None,
         ),
-        MysqlCkpt::Loaded { file, pos } => {
+        Some((file, pos)) => {
             let retained = logs.iter().skip_while(|(f, _)| *f != file);
             let sizes: Vec<i64> = retained.map(|(_, size)| size.cast_signed()).collect();
             let Some((own, newer)) = sizes.split_first() else {
@@ -169,7 +157,7 @@ fn mysql_checks(
     url: &str,
     tls: Option<&TlsConfig>,
     exports: &[&ExportConfig],
-    config_dir: &Path,
+    position_of: PositionOf<'_>,
     checks: &mut Vec<DoctorCheck>,
 ) -> Result<()> {
     let mut conn = crate::mysql::connect_session(url, tls)?;
@@ -197,34 +185,23 @@ fn mysql_checks(
         .collect();
 
     for e in exports {
-        let ckpt = match e.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) {
-            None => MysqlCkpt::NoPathConfigured,
-            Some(raw) => {
-                let p = &crate::source::cdc::resolve_checkpoint(raw, config_dir);
-                match crate::source::cdc::Position::load(p)? {
-                    None => MysqlCkpt::NotYetWritten,
-                    Some(pos) => {
-                        match cdc::MysqlChangeStream::resume_from_checkpoint(
-                            Some(&pos),
-                            &p.display().to_string(),
-                        ) {
-                            Ok(Some((file, at))) => MysqlCkpt::Loaded { file, pos: at },
-                            Ok(None) => MysqlCkpt::NotYetWritten,
-                            Err(why) => {
-                                checks.push(DoctorCheck::new(
-                                    format!("CDC checkpoint (export '{}')", e.name),
-                                    false,
-                                    Some(why.to_string()),
-                                    Some(restore_or_recover()),
-                                ));
-                                continue;
-                            }
-                        }
-                    }
-                }
+        let kept = position_of(e);
+        let at = match cdc::MysqlChangeStream::resume_from_checkpoint(
+            kept.load()?.as_ref(),
+            &kept.place(),
+        ) {
+            Ok(at) => at,
+            Err(why) => {
+                checks.push(DoctorCheck::new(
+                    format!("CDC checkpoint (export '{}')", e.name),
+                    false,
+                    Some(why.to_string()),
+                    Some(restore_or_recover()),
+                ));
+                continue;
             }
         };
-        checks.push(mysql_ckpt_verdict(&e.name, ckpt, &logs));
+        checks.push(mysql_ckpt_verdict(&e.name, at, &logs));
     }
     Ok(())
 }
@@ -233,9 +210,9 @@ fn mysql_checks(
 mod tests {
     use crate::config::{Config, ExportConfig};
     use crate::mysql::doctor::{
-        MysqlCkpt, binlog_disabled, mysql_binlog_config_verdict, mysql_checks, mysql_ckpt_verdict,
+        binlog_disabled, mysql_binlog_config_verdict, mysql_checks, mysql_ckpt_verdict,
     };
-    use std::path::Path;
+    use crate::source::cdc::{CheckpointFile, PositionStore};
 
     fn vars(format: &str, image: &str) -> Vec<(String, String)> {
         vec![
@@ -304,28 +281,15 @@ mod tests {
     }
 
     #[test]
-    fn mysql_missing_checkpoint_config_fails_purged_file_fails_with_1236() {
+    fn mysql_a_purged_file_fails_with_1236() {
         let logs = vec![
             ("binlog.000003".to_string(), 1000u64),
             ("binlog.000004".to_string(), 500u64),
         ];
-        let none = mysql_ckpt_verdict("orders", MysqlCkpt::NoPathConfigured, &logs);
-        assert!(
-            !none.ok,
-            "a config-driven cdc export without a checkpoint skips changes between runs"
-        );
-
-        let fresh = mysql_ckpt_verdict("orders", MysqlCkpt::NotYetWritten, &logs);
+        let fresh = mysql_ckpt_verdict("orders", None, &logs);
         assert!(fresh.ok);
 
-        let purged = mysql_ckpt_verdict(
-            "orders",
-            MysqlCkpt::Loaded {
-                file: "binlog.000001".into(),
-                pos: 4,
-            },
-            &logs,
-        );
+        let purged = mysql_ckpt_verdict("orders", Some(("binlog.000001".into(), 4)), &logs);
         assert!(!purged.ok);
         assert!(purged.detail.unwrap().contains("1236"));
     }
@@ -337,14 +301,7 @@ mod tests {
             ("binlog.000004".to_string(), 3u64 << 20),
             ("binlog.000005".to_string(), 2u64 << 20),
         ];
-        let c = mysql_ckpt_verdict(
-            "orders",
-            MysqlCkpt::Loaded {
-                file: "binlog.000003".into(),
-                pos: 4 << 20,
-            },
-            &logs,
-        );
+        let c = mysql_ckpt_verdict("orders", Some(("binlog.000003".into(), 4 << 20)), &logs);
         assert!(c.ok);
         assert_eq!(
             c.detail.as_deref(),
@@ -367,7 +324,9 @@ mod tests {
             "mysql://u:p@127.0.0.1:1/db",
             None,
             &exports,
-            Path::new("."),
+            &|_: &ExportConfig| -> Box<dyn PositionStore> {
+                Box::new(CheckpointFile("./t.ckpt".into()))
+            },
             &mut checks,
         );
         let why = format!("{:#}", out.expect_err("a dead port must be an error"));

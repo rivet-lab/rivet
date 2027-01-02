@@ -30,8 +30,6 @@ pub enum Stage {
     KilledRanges,
     /// A stream delivered its baseline, and the source has changed.
     Streamed,
-    /// [`Stage::Streamed`] on an engine whose stream reads a slot its server keeps.
-    StreamedOffASlot,
 }
 
 impl Stage {
@@ -43,7 +41,6 @@ impl Stage {
             Stage::KilledChunks => "after the kill of a range-chunked run with a checkpoint",
             Stage::KilledRanges => "after the kill of a parallel keyset run",
             Stage::Streamed => "between two runs of a change stream with a baseline",
-            Stage::StreamedOffASlot => "between two runs of a change stream that reads a slot",
         }
     }
 
@@ -52,7 +49,6 @@ impl Stage {
         let paged = matches!(self, Stage::KilledChunks | Stage::KilledRanges);
         let mut all = SourceType::ALL.to_vec();
         all.retain(|&kind| !paged || kind != SourceType::Mongo);
-        all.retain(|kind| self != Stage::StreamedOffASlot || kind.pins_log_for_reader());
         all
     }
 
@@ -60,7 +56,7 @@ impl Stage {
     pub const fn needs(self) -> &'static [Capability] {
         match self {
             Stage::KilledChunks | Stage::KilledRanges => &[Capability::Mode(ExportMode::Chunked)],
-            Stage::Continued | Stage::Together | Stage::Streamed | Stage::StreamedOffASlot => &[],
+            Stage::Continued | Stage::Together | Stage::Streamed => &[],
         }
     }
 }
@@ -115,8 +111,7 @@ impl StateTable {
             "run_aggregate" => Lost::After(Stage::Together),
             "run_shape" => Lost::After(Stage::KilledChunks),
             "keyset_range" => Lost::After(Stage::KilledRanges),
-            "cdc_snapshot" => Lost::After(Stage::Streamed),
-            "cdc_slot_position" => Lost::After(Stage::StreamedOffASlot),
+            "cdc_snapshot" | "cdc_position" => Lost::After(Stage::Streamed),
             "chunk_run" => Lost::Row(Scenario::SabotageCorruptChunkRunDeleted),
             "chunk_task" => Lost::Row(Scenario::SabotageCorruptChunkTasksDeleted),
             "load_run" | "loaded_source_run" => Lost::Row(Scenario::SabotageFirstLedgerRowLostFull),
@@ -127,15 +122,22 @@ impl StateTable {
         })
     }
 
-    /// Whether the next run is refused until the state is put back; over every other table it delivers.
-    pub fn stops_the_run(self) -> bool {
-        self.0 == "schema_version"
+    /// Whether the next run on `kind` is refused until the state is put back; over every other table it delivers.
+    pub fn stops_the_run(self, kind: SourceType) -> bool {
+        match self.0 {
+            "schema_version" => true,
+            "cdc_position" => !kind.pins_log_for_reader(),
+            _ => false,
+        }
     }
 
     /// The table's row and what it promises after `stage`.
     pub fn row(self, stage: Stage) -> (String, String) {
-        let ends = if self.stops_the_run() {
+        let stops = |kind: &SourceType| self.stops_the_run(*kind);
+        let ends = if SourceType::ALL.iter().all(stops) {
             "every run is refused by code until the state is put back, and then delivers the source"
+        } else if SourceType::ALL.iter().any(stops) {
+            "every run is refused by code until the state is put back, and then delivers the source; where the server holds the log for its reader the next run delivers it"
         } else {
             "the next run delivers the source"
         };

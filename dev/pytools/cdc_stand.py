@@ -765,11 +765,10 @@ def _cfg_text(engine: str, ckpt: Path, out: Path) -> str:
 
 
 def write_cfg(engine: str, work: Path) -> Path:
-    """Write `$WORK/<engine>.yaml` and clear that engine's output + checkpoint.
+    """Write `$WORK/<engine>.yaml` and clear that engine's output and the checkpoint file of an older release.
 
-    Clearing them here is what makes the anchor run meaningful: a stale
-    checkpoint would resume mid-backlog and a stale output dir would be counted
-    as drained rows.
+    A stale output dir would be counted as drained rows. The position the state
+    keeps is cleared by `setup_engine`, whose anchor run pins a new one.
     """
     cfg, ckpt, out = work / f"{engine}.yaml", work / f"{engine}.ckpt", work / f"{engine}.out"
     shell.rm_rf(out)
@@ -792,6 +791,7 @@ def setup_engine(engine: str, work: Path, rivet: Path) -> Path:
     """
     perf_of(engine).create()
     cfg = write_cfg(engine, work)
+    shell.run([str(rivet), "state", "reset", "-c", str(cfg), "-e", "pf"], cwd=ROOT, timeout=None)
     # The anchor run is allowed to fail (nothing to capture yet on some engines);
     # what it must not do is abort the matrix.
     shell.run([str(rivet), "run", "-c", str(cfg)], cwd=ROOT, timeout=None)

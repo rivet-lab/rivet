@@ -135,6 +135,8 @@ mod live_cdc_oracle;
 #[cfg(feature = "oracle")]
 #[path = "live/live_cdc_oracledb.rs"]
 mod live_cdc_oracledb;
+#[path = "live/live_cdc_position.rs"]
+mod live_cdc_position;
 #[path = "live/live_cdc_property.rs"]
 mod live_cdc_property;
 #[path = "live/live_cdc_replica.rs"]

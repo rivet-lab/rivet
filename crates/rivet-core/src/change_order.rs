@@ -92,6 +92,8 @@ pub struct Row {
     pub name: &'static str,
     sniff: Sniff,
     pub parts: &'static [Part],
+    /// The fields that name the log a position stands in; positions of two logs have no order.
+    log: &'static [&'static str],
     pub(crate) clickhouse: Option<ChArm>,
 }
 
@@ -141,6 +143,7 @@ pub const MYSQL: Row = Row {
     name: "MySql",
     sniff: Sniff::StrWithKey("file", "pos"),
     parts: &[FILE, POS],
+    log: &["server_uuid"],
     clickhouse: Some(ChArm {
         when: ChWhen::HasField("file"),
         pack: ChPack::Pair(FILE, POS),
@@ -153,6 +156,7 @@ pub const ORACLE: Row = Row {
     name: "Oracle",
     sniff: Sniff::Str("commit_scn"),
     parts: &[COMMIT_SCN],
+    log: &["dbid", "resetlogs_change", "con_dbid", "pdb_incarnation"],
     clickhouse: Some(ChArm {
         when: ChWhen::HasField("commit_scn"),
         pack: ChPack::Single(COMMIT_SCN),
@@ -165,6 +169,7 @@ pub const MONGO: Row = Row {
     name: "Mongo",
     sniff: Sniff::Str("_data"),
     parts: &[MONGO_STAMP_CT, MONGO_STAMP_ORD, MONGO_DATA],
+    log: &[],
     clickhouse: Some(ChArm {
         when: ChWhen::HasField("ct"),
         pack: ChPack::Pair(MONGO_CT, MONGO_ORD),
@@ -182,6 +187,7 @@ pub const POSTGRES: Row = Row {
     name: "Postgres",
     sniff: Sniff::StrContaining("lsn", '/'),
     parts: &[PG_LSN],
+    log: &[],
     clickhouse: Some(ChArm {
         when: ChWhen::Contains("lsn", "/"),
         pack: ChPack::Single(PG_LSN),
@@ -194,6 +200,7 @@ pub const SQL_SERVER: Row = Row {
     name: "SqlServer",
     sniff: Sniff::Str("lsn"),
     parts: &[MSSQL_LSN],
+    log: &[],
     clickhouse: Some(ChArm {
         when: ChWhen::Otherwise,
         pack: ChPack::Single(MSSQL_LSN),
@@ -222,7 +229,23 @@ fn pg_lsn(lsn: &str) -> Option<u64> {
 
 /// The position's order key, matching its shape to a row; `None` when no row reads it.
 pub fn key(v: &Json) -> Option<Key> {
-    ROWS.iter().find(|r| r.sniff.matches(v))?.key(v)
+    row_of(v)?.key(v)
+}
+
+/// The first row that reads the shape of `v`.
+fn row_of(v: &Json) -> Option<&'static Row> {
+    ROWS.into_iter().find(|r| r.sniff.matches(v))
+}
+
+/// Whether `to` stands before `kept` in one log; `false` for positions of two logs and for one no row reads.
+pub fn stands_before(to: &Json, kept: &Json) -> bool {
+    let (Some(row), Some(same)) = (row_of(to), row_of(kept)) else {
+        return false;
+    };
+    let one_log = row.log.iter().all(|f| to.get(f) == kept.get(f));
+    row.name == same.name
+        && one_log
+        && matches!((row.log_key(to), row.log_key(kept)), (Some(to), Some(kept)) if to < kept)
 }
 
 impl Sniff {
@@ -251,6 +274,13 @@ impl Row {
             .map(|p| p.kind.value(v.get(p.field)))
             .collect::<Option<Vec<_>>>()
             .map(Key)
+    }
+
+    /// The place of a position in its log: its order without the stamps, which a position read from no row lacks.
+    fn log_key(&self, v: &Json) -> Option<Key> {
+        let parts = self.parts.iter().filter(|p| p.kind != PartKind::Stamp);
+        let values = parts.map(|p| p.kind.value(v.get(p.field)));
+        values.collect::<Option<Vec<_>>>().map(Key)
     }
 
     /// The raw text of one of this row's text parts, as the bounded drains compare it.
@@ -458,7 +488,7 @@ mod tests {
     use crate::change_order::{
         ChArm, ChPack, ChWhen, Dialect, Key, MONGO, MONGO_LEGACY_REFUSAL, MYSQL, ORACLE, POSTGRES,
         Part, PartKind, ROWS, Row, SQL_SERVER, Val, binlog_ordinal, clickhouse_legacy_refusal,
-        clickhouse_version_expr, key,
+        clickhouse_version_expr, key, stands_before,
     };
     use serde_json::Value as Json;
 
@@ -786,5 +816,60 @@ mod tests {
             PartKind::Stamp.clickhouse("ct"),
             PartKind::Number.clickhouse("ct")
         );
+    }
+
+    #[test]
+    fn a_position_stands_before_a_later_one_of_its_own_log_only() {
+        let before = |to: &str, kept: &str| {
+            let json = |s| serde_json::from_str::<Json>(s).unwrap();
+            stands_before(&json(to), &json(kept))
+        };
+        for (earlier, later) in [
+            (r#"{"lsn":"0/FF"}"#, r#"{"lsn":"1/0","confirmed":true}"#),
+            (
+                r#"{"lsn":"0000002a01"}"#,
+                r#"{"lsn":"0000002a02","pinned":true}"#,
+            ),
+            (
+                r#"{"file":"b.999999","pos":900,"server_uuid":"u"}"#,
+                r#"{"file":"b.1000000","pos":4,"server_uuid":"u"}"#,
+            ),
+            (r#"{"file":"b.1","pos":900}"#, r#"{"file":"b.1","pos":901}"#),
+            (
+                r#"{"commit_scn":"99","dbid":"1"}"#,
+                r#"{"commit_scn":"100","dbid":"1"}"#,
+            ),
+            (
+                r#"{"_data":"8264AA","ct":7,"ord":0}"#,
+                r#"{"_data":"8264AB"}"#,
+            ),
+            (
+                r#"{"_data":"8264AA"}"#,
+                r#"{"_data":"8264AB","ct":7,"ord":0}"#,
+            ),
+        ] {
+            assert!(before(earlier, later), "{earlier} before {later}");
+            assert!(!before(later, earlier), "{later} before {earlier}");
+            assert!(!before(later, later), "{later} before itself");
+        }
+        for (to, kept) in [
+            (
+                r#"{"file":"b.1","pos":4,"server_uuid":"u"}"#,
+                r#"{"file":"b.2","pos":4,"server_uuid":"v"}"#,
+            ),
+            (
+                r#"{"file":"b.1","pos":4,"server_uuid":"u"}"#,
+                r#"{"file":"b.2","pos":4}"#,
+            ),
+            (
+                r#"{"commit_scn":"9","resetlogs_change":"1"}"#,
+                r#"{"commit_scn":"10","resetlogs_change":"2"}"#,
+            ),
+            (r#"{"lsn":"0/1"}"#, r#"{"lsn":"0000002a02"}"#),
+            (r#"{"lsn":"0/1"}"#, r#"{"lsn":"zz/2"}"#),
+            (r#"{"x":1}"#, r#"{"x":2}"#),
+        ] {
+            assert!(!before(to, kept), "{to} has no order to {kept}");
+        }
     }
 }

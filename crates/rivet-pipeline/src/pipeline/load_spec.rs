@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
 use crate::load::target::Warehouses;
 use crate::pipeline::summary::RunSummary;
+use crate::plan::type_probe::ConfigAt;
 use crate::source::engine_interface::NothingKept;
 use crate::state::{LoadSpecColumn, StateStore};
 use crate::types::{ColumnOverrides, RivetType, TimeUnit, TypeMapping};
@@ -86,7 +86,7 @@ pub(crate) fn refuse_recorded_unit(
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
-    config_dir: &Path,
+    config_path: &str,
     params: Option<&BTreeMap<String, String>>,
     overrides: &ColumnOverrides,
 ) -> Result<()> {
@@ -113,7 +113,10 @@ pub(crate) fn refuse_recorded_unit(
         config,
         export,
         overrides,
-        config_dir,
+        ConfigAt {
+            path: config_path,
+            state: Some(state),
+        },
         params,
         &NothingKept,
     )?;
@@ -359,7 +362,7 @@ pub(super) fn record_after_run(
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
-    config_dir: &Path,
+    config_path: &str,
     params: Option<&BTreeMap<String, String>>,
     summary: &RunSummary,
 ) {
@@ -382,7 +385,7 @@ pub(super) fn record_after_run(
             config,
             export,
             state,
-            config_dir,
+            config_path,
             params,
             &summary.run_id,
         ),
@@ -460,7 +463,7 @@ fn capture_and_record(
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
-    config_dir: &Path,
+    config_path: &str,
     params: Option<&BTreeMap<String, String>>,
     run_id: &str,
 ) -> Result<()> {
@@ -470,7 +473,10 @@ fn capture_and_record(
         config,
         export,
         &overrides,
-        config_dir,
+        ConfigAt {
+            path: config_path,
+            state: Some(state),
+        },
         params,
         &NothingKept,
     )?;
@@ -510,7 +516,6 @@ pub(crate) mod tests {
     use crate::pipeline::summary::RunSummary;
     use crate::state::{LoadSpecColumn, StateStore};
     use crate::types::{ColumnOverrides, RivetType, SourceColumn, TimeUnit, TypeMapping};
-    use std::path::Path;
 
     /// A finished run records the columns and key it resolved as the load spec of (export, table, source).
     #[test]
@@ -540,7 +545,7 @@ pub(crate) mod tests {
                 &config,
                 &config.exports[0],
                 &state,
-                Path::new("."),
+                "rivet.yaml",
                 None,
                 &summary,
             );
@@ -589,7 +594,7 @@ pub(crate) mod tests {
                 &config,
                 &config.exports[0],
                 &state,
-                Path::new("."),
+                "rivet.yaml",
                 None,
                 &summary,
             );
@@ -631,7 +636,7 @@ pub(crate) mod tests {
                 &config,
                 unit,
                 &state,
-                Path::new("."),
+                "rivet.yaml",
                 None,
                 &summary,
             );
@@ -659,7 +664,7 @@ pub(crate) mod tests {
                 &config,
                 &unit,
                 &state,
-                Path::new("."),
+                "rivet.yaml",
                 None,
                 &declared_overrides(&config, &unit).unwrap(),
             );
@@ -726,7 +731,7 @@ pub(crate) mod tests {
                 &config,
                 &config.exports[0],
                 &state,
-                Path::new("."),
+                "rivet.yaml",
                 None,
                 &summary,
             );
@@ -787,7 +792,7 @@ pub(crate) mod tests {
             config,
             export,
             &state,
-            Path::new("."),
+            "rivet.yaml",
             None,
             &overrides,
         )

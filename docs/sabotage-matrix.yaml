@@ -143,10 +143,13 @@ scenarios:
     oracle: { test: lost_cdc_snapshot_oracle }
     mongo: { test: lost_cdc_snapshot_mongo }
 
-  - id: lost_cdc_slot_position
-    what: "every row of the state table `cdc_slot_position` lost between two runs of a change stream that reads a slot: the next run delivers the source"
-    only: postgres
-    postgres: { test: lost_cdc_slot_position_postgres }
+  - id: lost_cdc_position
+    what: "every row of the state table `cdc_position` lost between two runs of a change stream with a baseline: every run is refused by code until the state is put back, and then delivers the source; where the server holds the log for its reader the next run delivers it"
+    postgres: { test: lost_cdc_position_postgres }
+    mysql: { test: lost_cdc_position_mysql }
+    mssql: { test: lost_cdc_position_mssql }
+    oracle: { test: lost_cdc_position_oracle }
+    mongo: { test: lost_cdc_position_mongo }
 
   - id: lost_export_load_spec
     what: "every row of the state table `export_load_spec` lost between two runs of an export with a cursor: the next run delivers the source"
@@ -1635,6 +1638,78 @@ scenarios:
     mssql: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_mssql }
     oracle: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_oracle }
     mongo: { test: a_run_whose_end_is_not_stored_does_not_exit_zero_mongo }
+
+  - id: cdc_position_upgrade_and_back
+    what: "the previous release keeps a CDC position in its checkpoint file, this build takes it into the state (SQLite, and a PostgreSQL database of the cell's own) and renames the file: every change is delivered once; with the copy of the SQLite state put back the previous release goes on from the file named back and delivers again what came after, and on PostgreSQL from the slot once its older position is reset"
+    postgres: { test: a_position_survives_the_upgrade_and_the_way_back_postgres }
+    mysql: { test: a_position_survives_the_upgrade_and_the_way_back_mysql }
+    mssql: { test: a_position_survives_the_upgrade_and_the_way_back_mssql }
+    oracle: { test: a_position_survives_the_upgrade_and_the_way_back_oracle }
+    mongo: { test: a_position_survives_the_upgrade_and_the_way_back_mongo }
+
+  - id: cdc_position_move_stopped_halfway
+    what: "a run stopped between the write of a CDC position into the state and the rename of its checkpoint file, so an older file stands beside the newer row: the next run goes on from the row, delivers every change once and renames the file"
+    postgres: { test: a_stop_while_the_position_is_moved_costs_nothing_postgres }
+    mysql: { test: a_stop_while_the_position_is_moved_costs_nothing_mysql }
+    mssql: { test: a_stop_while_the_position_is_moved_costs_nothing_mssql }
+    oracle: { test: a_stop_while_the_position_is_moved_costs_nothing_oracle }
+    mongo: { test: a_stop_while_the_position_is_moved_costs_nothing_mongo }
+
+  - id: cdc_position_of_an_edited_stream
+    what: "the export name, the destination and then the server address of a CDC export edited in its config, a change written before each edited run, then the edits taken back: the stream goes on from where it stands, each change delivered once"
+    postgres: { test: an_edited_stream_goes_on_from_its_position_postgres }
+    mysql: { test: an_edited_stream_goes_on_from_its_position_mysql }
+    mssql: { test: an_edited_stream_goes_on_from_its_position_mssql }
+    oracle: { test: an_edited_stream_goes_on_from_its_position_oracle }
+    mongo: { test: an_edited_stream_goes_on_from_its_position_mongo }
+
+  - id: cdc_position_of_a_dead_neighbour
+    what: "a new CDC stream on the server, the state and the written destination of a stream whose config was deleted: it starts at its own beginning, is refused over nothing and delivers each of its changes once"
+    postgres: { test: a_new_stream_beside_a_dead_one_starts_on_its_own_postgres }
+    mysql: { test: a_new_stream_beside_a_dead_one_starts_on_its_own_mysql }
+    mssql: { test: a_new_stream_beside_a_dead_one_starts_on_its_own_mssql }
+    oracle: { test: a_new_stream_beside_a_dead_one_starts_on_its_own_oracle }
+    mongo: { test: a_new_stream_beside_a_dead_one_starts_on_its_own_mongo }
+
+  - id: cdc_position_of_a_checkpoint_variable
+    what: "one CDC config whose cdc.checkpoint takes one variable and whose place takes that one and another that is new in each run: each value of the first gets each change once, over all its places"
+    postgres: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_postgres }
+    mysql: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_mysql }
+    mssql: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_mssql }
+    oracle: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_oracle }
+    mongo: { test: a_variable_of_the_checkpoint_keeps_its_values_apart_mongo }
+
+  - id: cdc_position_of_a_value_that_comes_back
+    what: "a CDC destination takes a variable whose values come back, as the days of a week do, and `cdc.checkpoint` does not: each value goes on from the last one and repeats nothing"
+    postgres: { test: a_value_that_comes_back_goes_on_from_the_last_postgres }
+    mysql: { test: a_value_that_comes_back_goes_on_from_the_last_mysql }
+    mssql: { test: a_value_that_comes_back_goes_on_from_the_last_mssql }
+    oracle: { test: a_value_that_comes_back_goes_on_from_the_last_oracle }
+    mongo: { test: a_value_that_comes_back_goes_on_from_the_last_mongo }
+
+  - id: cdc_position_of_hosts_that_share_a_state
+    what: "a CDC config run on a second host with an empty disk over the PostgreSQL state of the first, in turns, then over another place: the one stream is delivered once, and the other place is refused (RIVET_SOURCE_CDC_CHECKPOINT_SHARED, exit 5) until its export has a name of its own"
+    postgres: { test: any_host_goes_on_from_the_position_in_the_state_postgres }
+    mysql: { test: any_host_goes_on_from_the_position_in_the_state_mysql }
+    mssql: { test: any_host_goes_on_from_the_position_in_the_state_mssql }
+    oracle: { test: any_host_goes_on_from_the_position_in_the_state_oracle }
+    mongo: { test: any_host_goes_on_from_the_position_in_the_state_mongo }
+
+  - id: takeaway_state_refuses_a_cdc_position
+    what: "the state refuses the position of a CDC run (a trigger on its table, SQLite and PostgreSQL) after its parts are written: the run fails, and the next one delivers every change"
+    postgres: { test: a_position_that_is_not_stored_fails_the_run_and_loses_nothing_postgres }
+    mysql: { test: a_position_that_is_not_stored_fails_the_run_and_loses_nothing_mysql }
+    mssql: { test: a_position_that_is_not_stored_fails_the_run_and_loses_nothing_mssql }
+    oracle: { test: a_position_that_is_not_stored_fails_the_run_and_loses_nothing_oracle }
+    mongo: { test: a_position_that_is_not_stored_fails_the_run_and_loses_nothing_mongo }
+
+  - id: takeaway_state_file_of_a_cdc_stream
+    what: "the SQLite state deleted under a changes-only CDC stream: refused twice by the manifests it left until `rivet state reset` accepts the gap, and PostgreSQL goes on from its slot with nothing lost"
+    postgres: { test: a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_postgres }
+    mysql: { test: a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_mysql }
+    mssql: { test: a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_mssql }
+    oracle: { test: a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_oracle }
+    mongo: { test: a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot_mongo }
 
   - id: takeaway_postgres_state_silent
     what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source"

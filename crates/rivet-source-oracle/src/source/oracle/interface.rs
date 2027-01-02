@@ -1,16 +1,16 @@
 //! The Oracle answers to the engine interface.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::PositionStore;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
-    resumes_from, spill_dir_unless_off, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor, resumes_from,
+    with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
@@ -141,23 +141,18 @@ impl EngineInterface for OracleEngine {
     ) -> Result<Box<dyn ChangeStream>> {
         let url = source.url;
         let opts = &cfg.opts;
-        if let Some(p) = cfg.checkpoint.as_deref() {
-            Position::load(p)?;
-        }
+        cfg.position().map(|kept| kept.load()).transpose()?;
         Ok(Box::new(
             cdc::OracleChangeStream::open(
                 url,
                 cfg.tls.as_ref(),
-                cfg.checkpoint.as_deref(),
+                cfg.checkpoint.clone(),
                 &opts.configured_tables,
                 opts.resolved_grants.clone(),
             )
             .map(|s| {
                 s.reading_declared_text(&opts.declared_text)
-                    .spilling_to(spill_dir_unless_off(
-                        cfg.checkpoint.as_deref(),
-                        &cfg.config_dir,
-                    ))
+                    .spilling_to(cfg.spill_dir())
             })
             .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
         ))
@@ -181,7 +176,7 @@ impl EngineInterface for OracleEngine {
     }
     fn recorded_cdc_key_types(
         &self,
-        _checkpoint: Option<&Path>,
+        _checkpoint: &dyn PositionStore,
         _keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
         Ok(Box::new(NoKeyTypes))

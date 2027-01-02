@@ -6,15 +6,15 @@ use crate::source::cdc;
 use anyhow::OrCode as _;
 
 /// The re-baseline remedy every CDC data-loss message ends with, in the order the product runs it.
-pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpoint \
-     file if there is one; move every file out of the export's destination (for a `tables:` \
-     export, every table's directory under it): the parts there still hold rows the source may \
-     no longer have, and each table's snapshot/_SUCCESS marker goes with them; delete the \
-     export's `cdc_snapshot` rows (one per table) from the state DB; give the export \
-     `cdc.initial: snapshot` if it has none; and if a warehouse load consumes this stream, \
-     truncate its `<table>__changes` table before the next load. That run anchors FIRST and \
-     re-reads every table after, so nothing falls between the two. A separate `mode: full` \
-     export does not re-baseline the stream.";
+pub const RECOVER: &str = "Re-baseline the stream in one run: run `rivet state reset` for the \
+     export (for `rivet cdc`, delete its checkpoint file instead); move every file out of the \
+     export's destination (for a `tables:` export, every table's directory under it): the parts \
+     there still hold rows the source may no longer have, and each table's snapshot/_SUCCESS \
+     marker goes with them; delete the export's `cdc_snapshot` rows (one per table) from the state \
+     DB; give the export `cdc.initial: snapshot` if it has none; and if a warehouse load consumes \
+     this stream, truncate its `<table>__changes` table before the next load. That run anchors \
+     FIRST and re-reads every table after, so nothing falls between the two. A separate \
+     `mode: full` export does not re-baseline the stream.";
 
 /// A refusal of `code` whose text is `why`.
 fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
@@ -34,20 +34,14 @@ pub fn checkpoint_invalid(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_CHECKPOINT_INVALID, why)
 }
 
-/// Refuse a lost checkpoint file the state DB recorded: `SOURCE_CDC_CHECKPOINT_INVALID`, exit 5.
-pub fn lost_file_anchor(
-    engine: &str,
-    checkpoint: &std::path::Path,
-    config: &str,
-    export: &str,
-) -> anyhow::Error {
+/// Refuse a stream whose position is gone while `evidence` says an earlier run kept one: `SOURCE_CDC_CHECKPOINT_INVALID`, exit 5.
+pub fn lost_position(engine: &str, evidence: &str, config: &str, export: &str) -> anyhow::Error {
     checkpoint_invalid(format!(
-        "{engine} cdc: checkpoint '{}' is missing, but the state DB records that export '{export}' \
-         wrote it on an earlier run — anchoring at the current position would silently skip every \
-         change committed since. Restore the checkpoint file from the volume or worker that held \
-         it; or, to accept the loss of those changes and anchor at the current position, run \
-         `rivet state reset -c {config} -e {export}`; or: {RECOVER}",
-        checkpoint.display()
+        "{engine} cdc: the state DB keeps no position of export '{export}', but {evidence} — \
+         anchoring at the current position would silently skip every change committed since. Put \
+         back the state DB that run wrote (the `.rivet_state.db` beside the config, or the one \
+         `RIVET_STATE_URL` names); or, to accept the loss of those changes and anchor at the \
+         current position, run `rivet state reset -c {config} -e {export}`; or: {RECOVER}"
     ))
 }
 
@@ -88,6 +82,11 @@ impl CheckpointOwner {
             config: String::new(),
             export: "rivet cdc".to_string(),
         }
+    }
+
+    /// The path of the config, empty for a command.
+    pub fn config(&self) -> &str {
+        &self.config
     }
 
     fn is_command(&self) -> bool {
@@ -133,6 +132,14 @@ pub fn canonical_place(p: &std::path::Path) -> std::path::PathBuf {
 pub fn owner_of(ckpt: &std::path::Path) -> Option<CheckpointOwner> {
     let text = std::fs::read_to_string(owner_path(ckpt)).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// Remove the owner record beside the checkpoint at `ckpt`, which nothing reads any more.
+pub fn drop_owner(ckpt: &std::path::Path) {
+    crate::error::best_effort(
+        "removing the owner record of a checkpoint",
+        std::fs::remove_file(owner_path(ckpt)),
+    );
 }
 
 /// Whether the stream `owner` records still reads the checkpoint `ckpt`.
@@ -257,7 +264,8 @@ mod tests {
     fn the_rebaseline_remedy_names_the_steps_the_product_runs() {
         assert_eq!(
             RECOVER,
-            "Re-baseline the stream in one run: delete the checkpoint file if there is one; move \
+            "Re-baseline the stream in one run: run `rivet state reset` for the export \
+             (for `rivet cdc`, delete its checkpoint file instead); move \
              every file out of the export's destination (for a `tables:` export, every table's \
              directory under it): the parts there still hold rows the source may no longer have, \
              and each table's snapshot/_SUCCESS marker goes with them; delete the export's \

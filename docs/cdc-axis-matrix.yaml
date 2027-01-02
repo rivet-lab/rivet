@@ -26,7 +26,7 @@ scenarios:
     mongo: { test: cdc_axis_initial_mongo }
 
   - id: checkpoint
-    what: "the run starts where the file says: an earlier file put back delivers the change made since it again (PostgreSQL, where the slot holds the position: with the file present a dropped slot is refused)"
+    what: "the run starts where the file an earlier release left says, and moves it into the state: an earlier position in it delivers the change made since it again (PostgreSQL, where the slot holds the changes: with the file present a dropped slot is refused)"
     postgres: { test: cdc_axis_checkpoint_postgres }
     mysql: { test: cdc_axis_checkpoint_mysql }
     mssql: { test: cdc_axis_checkpoint_mssql }

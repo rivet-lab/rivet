@@ -2,7 +2,6 @@
 
 use crate::error::Result;
 use crate::source::catalog::ColumnAlter;
-use crate::source::cdc::Position;
 use crate::source::engine_interface::CdcAnchor;
 use crate::source::oracle::cdc::logs::{
     missing_redo, prove_not_reused, register_logs, spend_remine,
@@ -21,10 +20,10 @@ pub(in crate::source::oracle) fn logged_alters(
     at: &CdcAnchor<'_>,
     table: TableName<'_>,
 ) -> Result<Vec<ColumnAlter>> {
-    let Some(path) = at.checkpoint else {
+    let Some(kept) = at.checkpoint else {
         return Ok(Vec::new());
     };
-    let Some(saved) = Position::load(path)? else {
+    let Some(saved) = kept.load()? else {
         return Ok(Vec::new());
     };
     let conn = connect(at.source.url, at.source.tls)?;
@@ -32,7 +31,7 @@ pub(in crate::source::oracle) fn logged_alters(
     let owner = scalar(&conn, &format!("SELECT {owner} FROM dual"))?.unwrap_or_default();
     let (_, con_name, con_dbid) = container(&conn)?;
     let identity = root_identity(&conn, con_name, con_dbid)?;
-    let from = resumed_from(&saved, path, &identity)?;
+    let from = resumed_from(&saved, kept, &identity)?;
     let now = pin_frontier(&conn, from.low_water)?;
     if from.commit_scn >= now.commit_scn {
         return Ok(Vec::new());

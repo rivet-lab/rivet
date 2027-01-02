@@ -354,6 +354,7 @@ pub(crate) fn diff(
         (Ok(b), Ok(a)) => found.extend(state_changes(b, a)),
         (Err(why), _) | (_, Err(why)) => blind.push(format!("state not compared: {why}")),
     }
+    let found = without_migrated_rows(without_moved_positions(found, &before.checkpoints));
     if !after.unscoped.is_empty() {
         blind.push(format!(
             "shared Postgres state tables without `export_name` not compared: {}",
@@ -361,6 +362,78 @@ pub(crate) fn diff(
         ));
     }
     (found, blind)
+}
+
+/// `found` without the rows a schema migration rewrote: one row removed and one added that differ only in the columns the older release does not have, or a slot position carried into `cdc_position`.
+fn without_migrated_rows(found: Vec<Finding>) -> Vec<Finding> {
+    type Row = serde_json::Map<String, serde_json::Value>;
+    let rows = |sign: &str| -> Vec<(usize, String, Row)> {
+        let of = |(i, f): (usize, &Finding)| {
+            let (table, row) = f.what.split_once(sign)?;
+            Some((i, table.to_string(), serde_json::from_str(row).ok()?))
+        };
+        found.iter().enumerate().filter_map(of).collect()
+    };
+    let same =
+        |was: &Row, now: &Row, keys: &[&str]| keys.iter().all(|k| was.get(*k) == now.get(*k));
+    let carried = |was: &Row, now: &Row| {
+        let position = now["position"]
+            .as_str()
+            .and_then(|p| serde_json::from_str::<Row>(p).ok());
+        now["config"].is_null()
+            && same(was, now, &["export_name", "source", "destination"])
+            && position.is_some_and(|p| p.get("lsn") == was.get("lsn"))
+    };
+    let (gone, new) = (rows(" - "), rows(" + "));
+    let mut migrated = BTreeSet::new();
+    for (i, from, was) in &gone {
+        let keys: Vec<&str> = was.keys().map(String::as_str).collect();
+        let to = new
+            .iter()
+            .find(|(_, into, now)| match (from.as_str(), into.as_str()) {
+                ("cdc_slot_position", "cdc_position") => carried(was, now),
+                _ => from == into && now.len() > was.len() && same(was, now, &keys),
+            });
+        if let Some((j, ..)) = to {
+            migrated.extend([*i, *j]);
+        }
+    }
+    let kept = found
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !migrated.contains(i));
+    kept.map(|(_, f)| f).collect()
+}
+
+/// `found` without what says where a CDC stream stands as it stood before: a checkpoint file of `files` moved into the state with its position, and a row that holds no position.
+fn without_moved_positions(found: Vec<Finding>, files: &BTreeMap<PathBuf, Print>) -> Vec<Finding> {
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+    let moved: BTreeMap<String, Option<serde_json::Value>> = files
+        .keys()
+        .filter_map(|file| {
+            let text =
+                std::fs::read_to_string(format!("{}.moved-to-state", file.display())).ok()?;
+            Some((format!("{} removed", file.display()), json(&text)))
+        })
+        .collect();
+    let stands = |f: &Finding| {
+        let row = f.what.strip_prefix("cdc_position ");
+        let signed = row.and_then(|row| row.split_once(' '));
+        signed.is_some_and(|(sign, row)| {
+            json(row).is_some_and(|row| match row["position"].as_str() {
+                Some(text) if sign == "+" => moved
+                    .values()
+                    .flatten()
+                    .any(|m| Some(m) == json(text).as_ref()),
+                Some(_) => false,
+                None => true,
+            })
+        })
+    };
+    found
+        .into_iter()
+        .filter(|f| !(moved.contains_key(&f.what) || stands(f)))
+        .collect()
 }
 
 /// `p` as the destination root `root` holds it, each directory named like the export `export` shown as `{export}`: the same text on every run.
@@ -431,7 +504,9 @@ fn file_changes(
             && p.parent()
                 .and_then(|d| after.get(&d.join("manifest.json")))
                 .is_some_and(|m| m.2 == Tag::FailedManifest);
-        let kind = if withdrawn {
+        let kind = if checkpoint {
+            Leftover::CdcCheckpoint
+        } else if withdrawn {
             Leftover::FailedManifest
         } else {
             Leftover::ChangedFile
@@ -1485,6 +1560,64 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, Leftover::FailureRecord);
         assert!(found[0].what.contains("(was: "), "{}", found[0].what);
+    }
+
+    /// A moved file, its row and a row without a position leave the stream where it was; another position, a file lost without a move and a position removed do not.
+    #[test]
+    fn a_position_moved_out_of_its_file_is_no_leftover_and_a_new_one_is() {
+        use super::{Tag, without_moved_positions};
+        let dir = tempfile::tempdir().unwrap();
+        let (file, lost) = (dir.path().join("a.ckpt"), dir.path().join("b.ckpt"));
+        std::fs::write(dir.path().join("a.ckpt.moved-to-state"), r#"{"pos": 4}"#).unwrap();
+        let files = BTreeMap::from([&file, &lost].map(|f| (f.clone(), (1, 1, Tag::Other))));
+        let finding = |what: String| Finding {
+            kind: Leftover::CdcCheckpoint,
+            export: None,
+            what,
+        };
+        let row = |sign: &str, position: serde_json::Value| {
+            let row = serde_json::json!({"export_name": "e", "position": position});
+            finding(format!("cdc_position {sign} {row}"))
+        };
+        let same = [
+            finding(format!("{} removed", file.display())),
+            row("+", r#"{"pos":4}"#.into()),
+            row("+", serde_json::Value::Null),
+            row("-", serde_json::Value::Null),
+        ];
+        let left = [
+            finding(format!("{} removed", lost.display())),
+            row("+", r#"{"pos":5}"#.into()),
+            row("-", r#"{"pos":4}"#.into()),
+        ];
+        let all = [same.to_vec(), left.to_vec()].concat();
+        assert_eq!(without_moved_positions(all, &files), left);
+    }
+
+    #[test]
+    fn a_row_a_migration_rewrote_is_no_leftover_and_one_the_run_moved_is() {
+        let finding = |what: &str| Finding {
+            kind: Leftover::ResumePoint,
+            export: None,
+            what: what.into(),
+        };
+        let migrated = [
+            r#"export_progression - {"export_name":"e","cursor":"2"}"#,
+            r#"export_progression + {"export_name":"e","cursor":"2","source":""}"#,
+            r#"cdc_slot_position - {"export_name":"e","source":"s","destination":"d","slot":"x","lsn":"0/5"}"#,
+            r#"cdc_position + {"export_name":"e","source":"s","destination":"d","config":null,"position":"{\"lsn\":\"0/5\"}"}"#,
+        ]
+        .map(finding);
+        let moved = [
+            r#"export_progression - {"export_name":"f","cursor":"2"}"#,
+            r#"export_progression + {"export_name":"f","cursor":"3","source":""}"#,
+            r#"cdc_slot_position - {"export_name":"f","source":"s","destination":"d","slot":"x","lsn":"0/5"}"#,
+            r#"cdc_position + {"export_name":"f","source":"s","destination":"d","config":null,"position":"{\"lsn\":\"0/6\"}"}"#,
+            r#"export_schema - {"export_name":"g"}"#,
+        ]
+        .map(finding);
+        let all = [migrated.to_vec(), moved.to_vec()].concat();
+        assert_eq!(super::without_migrated_rows(all), moved);
     }
 
     #[test]

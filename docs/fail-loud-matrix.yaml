@@ -697,11 +697,11 @@ scenarios:
     varies: none
     cell: { test: an_unrecognised_resume_token_checkpoint_is_refused_by_code }
 
-  - id: a_corrupt_cdc_checkpoint_is_refused_by_code__a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not
+  - id: a_corrupt_cdc_checkpoint_is_refused_by_code__a_position_that_is_gone_is_refused_on_every_trace_an_earlier_run_left
     what: "the condition of row `a_corrupt_cdc_checkpoint_is_refused_by_code`, graded by this body."
     code: [RIVET_SOURCE_CDC_CHECKPOINT_INVALID]
     varies: none
-    cell: { test: a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not }
+    cell: { test: a_position_that_is_gone_is_refused_on_every_trace_an_earlier_run_left }
 
   - id: a_planner_probe_that_cannot_be_read_is_refused
     what: "a planner probe bound that cannot be rendered on a non-empty table is refused by code"

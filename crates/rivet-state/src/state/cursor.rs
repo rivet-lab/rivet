@@ -1011,7 +1011,7 @@ impl Cursors<'_> {
         let sql = [
             "export_state",
             "export_progression",
-            "cdc_slot_position",
+            "cdc_position",
             "chunk_run",
             "export_metrics",
             "run_status",
@@ -1056,13 +1056,6 @@ impl Cursors<'_> {
                     &format!(
                         "DELETE FROM export_progression WHERE export_name IN ({marks}) \
                          AND source IN (?1, '')"
-                    ),
-                    &params,
-                )?;
-                self.store.db.execute(
-                    &format!(
-                        "DELETE FROM cdc_slot_position \
-                         WHERE source = ?1 AND export_name IN ({marks})"
                     ),
                     &params,
                 )?;

@@ -1,6 +1,7 @@
 //! MongoDB CDC in BigQuery and Snowflake is ranked by `(ct, ord)` then `_data`: crafted logs whose resume tokens disagree with the stream order, graded against the source.
 
 use crate::common::need::{MongoRs, MongoShard, needs};
+use crate::common::position;
 use crate::common::*;
 
 enum Wh {
@@ -426,7 +427,7 @@ fn re_snapshot_cell(wh: Wh, label: &str) {
     let streamed: Vec<(i64, i64)> = vec![(1, 8), (2, 7), (3, 7)];
     assert_eq!(wh.live_pairs(&coll), streamed);
     m.upsert_set(&coll, 1, "v", "9");
-    std::fs::remove_file(rig.checkpoint()).expect("the checkpoint the first run wrote");
+    position::lose(&rig.checkpoint());
     wh.delete_objects();
     assert!(
         clear_cdc_snapshot(&rig.config_path(), rig.export_name(), &wh.staged_at()) > 0,

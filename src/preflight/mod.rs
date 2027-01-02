@@ -1,5 +1,6 @@
 use crate::error::codes;
 use crate::plan::analysis;
+use crate::plan::type_probe::ConfigAt;
 use crate::source::engine_interface::KeptConnections;
 use anyhow::OrCode as _;
 pub(crate) mod cdc_health;
@@ -179,7 +180,7 @@ fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bo
 fn refuse_source_decided_exports(
     config: &Config,
     exports: &[&ExportConfig],
-    config_dir: &std::path::Path,
+    at: ConfigAt<'_>,
     params: Option<&std::collections::BTreeMap<String, String>>,
     strategies: &PlannedStrategies,
     admit_load: type_report::AdmitLoad,
@@ -194,13 +195,12 @@ fn refuse_source_decided_exports(
                 config,
                 export,
                 &column_overrides,
-                config_dir,
+                at.dir(),
                 params,
                 kept,
             )?;
         }
-        let units =
-            type_report::load_units(config, export, &column_overrides, config_dir, params, kept)?;
+        let units = type_report::load_units(config, export, &column_overrides, at, params, kept)?;
         captured.push((*export, units));
     }
     type_report::refuse_unloadable_shape(config, captured, admit_load)
@@ -285,17 +285,17 @@ pub fn check(
 
     probe_destinations(&exports)?;
 
-    let config_dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    refuse_source_decided_exports(
-        &config, &exports, config_dir, params, strategies, admit_load, kept,
-    )?;
+    let state = crate::state::StateStore::open_if_present(config_path)?;
+    let at = ConfigAt {
+        path: config_path,
+        state: state.as_ref(),
+    };
+    refuse_source_decided_exports(&config, &exports, at, params, strategies, admit_load, kept)?;
 
     let clean = !show_type_report
         || type_report_is_clean(
             &config,
-            config_dir,
+            at,
             &exports,
             &diag_by_export,
             TypeReportAsk {
@@ -355,7 +355,7 @@ struct TypeReportAsk<'a> {
 /// Print the type report of `exports`; false when a report could not be built or a target takes a column badly.
 fn type_report_is_clean(
     config: &Config,
-    config_dir: &std::path::Path,
+    at: ConfigAt<'_>,
     exports: &[&ExportConfig],
     diag_by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
     ask: TypeReportAsk<'_>,
@@ -391,7 +391,7 @@ fn type_report_is_clean(
             &policy,
             type_report::ReportContext {
                 target: eff_target,
-                config_dir,
+                at,
                 params,
                 on_unresolved: type_report::OnUnresolvedCapture::Degrade,
                 kept,
@@ -1861,7 +1861,10 @@ exports:
         .unwrap();
         let [overridden, plain, later] =
             [&config.exports[0], &config.exports[1], &config.exports[2]];
-        let dir = std::path::Path::new(".");
+        let at = crate::plan::type_probe::ConfigAt {
+            path: "rivet.yaml",
+            state: None,
+        };
         let run = |exports: &[&ExportConfig], planned: &[&str]| {
             let strategies: crate::preflight::PlannedStrategies = planned
                 .iter()
@@ -1870,7 +1873,7 @@ exports:
             crate::preflight::refuse_source_decided_exports(
                 &config,
                 exports,
-                dir,
+                at,
                 None,
                 &strategies,
                 crate::targets::admit_load_shape,

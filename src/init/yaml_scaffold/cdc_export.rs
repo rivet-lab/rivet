@@ -43,7 +43,7 @@ pub(super) fn cdc_export_lines(
         "    format: parquet".to_string(),
         "    cdc:".to_string(),
         format!(
-            "      checkpoint: ./cdc/{}.ckpt  # resume position; keep it (semantics of \
+            "      checkpoint: ./cdc/{}.ckpt  # names the resume position in the state DB; keep the line (semantics of \
 omitting differ per engine — see cdc.md)",
             stemmed(dest.cdc_name_stem.as_deref(), ident)
         ),

@@ -1,6 +1,7 @@
 //! **Layer: Execution** — MongoDB CDC via change streams.
 
 use crate::error::codes;
+use crate::source::cdc::PositionStore;
 use crate::source::mongo;
 use crate::source::mongo::column_grants;
 use crate::source::mongo::errors::{MONGO, Mongo as _};
@@ -798,7 +799,7 @@ impl MongoChangeStream {
     pub(crate) fn open(
         url: &str,
         tls: Option<&TlsConfig>,
-        checkpoint: Option<&std::path::Path>,
+        checkpoint: Option<&dyn PositionStore>,
         text: DocumentText,
         mode: DrainMode,
         configured_tables: &[String],
@@ -808,7 +809,7 @@ impl MongoChangeStream {
         let until_current = mode.is_bounded();
         let session = MongoSession::connect(url, tls)?;
         let db_name = session.db().to_string();
-        let loaded = checkpoint.map(Position::load).transpose()?.flatten();
+        let loaded = checkpoint.map(|kept| kept.load()).transpose()?.flatten();
         let is_fresh = loaded.is_none();
         let from = opens_from(&session, &db_name, loaded.as_ref())?;
         let clock = loaded
@@ -889,7 +890,7 @@ impl MongoChangeStream {
             && let Some(token) = this.stream.driver.resume_token().or(from)
         {
             let pos = encode_resume_token(&token, (0, 0))?;
-            this.checkpoint_of(&pos).save(ckpt)?;
+            ckpt.save(&this.checkpoint_of(&pos))?;
             log::warn!(target: "rivet::source::mongo::cdc",
                 "mongodb cdc: no checkpoint at `{}` — anchoring the resume token at the \
                  CURRENT oplog position, so anything written before now is NOT captured. \
@@ -898,7 +899,7 @@ impl MongoChangeStream {
                  resolved against the CONFIG FILE's directory, so the path above is \
                  where rivet looked, and the changes since it was written are gone from \
                  this stream. {}",
-                ckpt.display(),
+                ckpt.place(),
                 crate::source::cdc::checkpoint_identity::RECOVER
             );
         }
@@ -1011,7 +1012,7 @@ fn open_bound(
 pub(crate) fn pin_checkpoint_at_current(
     url: &str,
     tls: Option<&TlsConfig>,
-    checkpoint: &std::path::Path,
+    checkpoint: &dyn PositionStore,
 ) -> Result<()> {
     MongoChangeStream::open(
         url,
@@ -2264,7 +2265,12 @@ mod error_code_tests {
         let dir = tempfile::tempdir().unwrap();
         let ckpt = dir.path().join("o.ckpt");
         let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
-        cdc::pin_checkpoint_at_current(url, None, &ckpt).unwrap_err();
+        cdc::pin_checkpoint_at_current(
+            url,
+            None,
+            &crate::source::cdc::CheckpointFile(ckpt.clone()),
+        )
+        .unwrap_err();
         assert!(!ckpt.exists());
     }
 }
@@ -2569,7 +2575,7 @@ mod engine_interface_tests {
 
 #[cfg(test)]
 mod stream_answer_tests {
-    use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
+    use crate::source::cdc::{ChangeStream, CheckpointFile, DrainMode, PositionStore, RowImage};
     use crate::source::mongo::DocumentText;
     use crate::source::mongo::cdc::{
         MongoChangeStream, OpenBound, Reading, never_named, read_to, refuse_absent_captures,
@@ -2595,10 +2601,11 @@ mod stream_answer_tests {
         fake: &FakeMongo,
         checkpoint: Option<&std::path::Path>,
     ) -> crate::error::Result<MongoChangeStream> {
+        let checkpoint = checkpoint.map(|at| CheckpointFile(at.into()));
         MongoChangeStream::open(
             &fake.url("shop"),
             None,
-            checkpoint,
+            checkpoint.as_ref().map(|at| -> &dyn PositionStore { at }),
             DocumentText::default(),
             DrainMode::Continuous,
             &["t".to_string()],
@@ -2641,7 +2648,12 @@ mod stream_answer_tests {
         };
         let record = |owed: &[&str]| {
             let owed: Vec<String> = owed.iter().map(ToString::to_string).collect();
-            crate::source::mongo::id_types::record_owed(&fake.url("shop"), None, &ckpt, &owed)
+            crate::source::mongo::id_types::record_owed(
+                &fake.url("shop"),
+                None,
+                &CheckpointFile(ckpt.clone()),
+                &owed,
+            )
         };
         record(&["t"]).unwrap();
         assert_eq!(held(&ckpt), None, "no checkpoint to record in");
@@ -2712,7 +2724,7 @@ mod stream_answer_tests {
             .into();
         }
         let dir = tempfile::tempdir().unwrap();
-        let checkpoint = dir.path().join("ck");
+        let checkpoint = crate::source::cdc::CheckpointFile(dir.path().join("ck"));
         let mut stream = MongoChangeStream::open(
             &fake.url("shop"),
             None,
@@ -2740,7 +2752,7 @@ mod stream_answer_tests {
         }
         drain.close().unwrap();
         assert_eq!(handed, [before], "the change past the open is left");
-        let saved = crate::source::cdc::Position::load(&checkpoint).unwrap();
+        let saved = crate::source::cdc::PositionStore::load(&checkpoint).unwrap();
         assert_eq!(saved.unwrap().json()["_data"], before);
     }
 
@@ -2797,7 +2809,7 @@ mod stream_answer_tests {
             let opened = MongoChangeStream::open(
                 &fake.url("shop"),
                 None,
-                Some(&ckpt),
+                Some(&CheckpointFile(ckpt.clone())),
                 DocumentText::default(),
                 DrainMode::Continuous,
                 &[],

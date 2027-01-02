@@ -363,7 +363,7 @@ impl TwoHolders {
                 .also_export(&format!("{name}_{side}"), "SELECT 1 AS x")
         };
         Self {
-            my: shape(Rig::mysql_cdc(&name), "my"),
+            my: shape(Rig::mysql_cdc(&name).relative_checkpoint("cdc.ckpt"), "my"),
             pg: shape(Rig::pg_cdc(&name, &slot), "pg"),
             name,
             _guards: vec![Box::new(pg_table), Box::new(slot_guard), Box::new(my_table)],

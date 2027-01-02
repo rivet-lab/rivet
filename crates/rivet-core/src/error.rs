@@ -1091,9 +1091,9 @@ pub(crate) mod codes {
         );
         pub const SOURCE_CDC_FOREIGN_CHECKPOINT: Code = refusal(
             "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT",
-            "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
+            "re-baseline the stream: run `rivet state reset` for the export (for `rivet cdc`, delete its checkpoint file), empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
-        /// The CDC checkpoint file could not be read or written.
+        /// A CDC checkpoint file could not be read or written.
         pub const SOURCE_CDC_CHECKPOINT_NOT_STORED: Code = environment(
             "RIVET_SOURCE_CDC_CHECKPOINT_NOT_STORED",
             Retry::ByCause,
@@ -1102,15 +1102,15 @@ pub(crate) mod codes {
         /// A CDC checkpoint is the one another stream (another config's export, or a `rivet cdc` command) still reads.
         pub const SOURCE_CDC_CHECKPOINT_SHARED: Code = refusal(
             "RIVET_SOURCE_CDC_CHECKPOINT_SHARED",
-            "give the export a `cdc.checkpoint` (or the `rivet cdc` command a `--checkpoint`) of its own and keep the shared file, the other stream's position; with `cdc.initial: snapshot` an export's first run re-reads every table",
+            "give the export a name of its own (or a `cdc.checkpoint`, as the message names; the `rivet cdc` command a `--checkpoint`), and keep the other stream's position; with `cdc.initial: snapshot` an export's first run re-reads every table",
         );
         pub const SOURCE_CDC_CHECKPOINT_INVALID: Code = refusal(
             "RIVET_SOURCE_CDC_CHECKPOINT_INVALID",
-            "restore the checkpoint file, or re-baseline the stream: delete it, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
+            "put back the state DB (for `rivet cdc`, the checkpoint file), or re-baseline the stream: run `rivet state reset` for the export (for `rivet cdc`, delete its checkpoint file), empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
         pub const SOURCE_CDC_LOG_GAP: Code = refusal(
             "RIVET_SOURCE_CDC_LOG_GAP",
-            "restore the missing log, or re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
+            "restore the missing log, or re-baseline the stream: run `rivet state reset` for the export (for `rivet cdc`, delete its checkpoint file), empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
         /// The redo log changed under every attempt to mine it (Oracle).
         pub const SOURCE_CDC_LOG_SET_CHANGED: Code = environment(
@@ -1121,21 +1121,21 @@ pub(crate) mod codes {
         /// A captured table was TRUNCATEd: its removed rows have no change events to retract them downstream.
         pub const SOURCE_CDC_TRUNCATED: Code = refusal(
             "RIVET_SOURCE_CDC_TRUNCATED",
-            "re-baseline the stream: delete the checkpoint (PostgreSQL: first advance the slot past the truncate), empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
+            "re-baseline the stream: run `rivet state reset` for the export (for `rivet cdc`, delete its checkpoint file), on PostgreSQL first advance the slot past the truncate, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
         pub const SOURCE_CDC_UNDECODABLE: Code = refusal(
             "RIVET_SOURCE_CDC_UNDECODABLE",
-            "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
+            "re-baseline the stream: run `rivet state reset` for the export (for `rivet cdc`, delete its checkpoint file), empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
         /// A column is new, renamed, replaced or rewritten, and rows the log has no change for hold values of it.
         pub const SOURCE_CDC_COLUMN_NOT_LOGGED: Code = refusal(
             "RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED",
-            "re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run; or keep what the rows not changed since hold with `rivet state accept`",
+            "re-baseline the stream: run `rivet state reset` for the export (for `rivet cdc`, delete its checkpoint file), empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run; or keep what the rows not changed since hold with `rivet state accept`",
         );
         /// A captured cell holding a value the CDC decoder has no faithful reading for.
         pub const SOURCE_CDC_CELL_UNSUPPORTED: Code = refusal(
             "RIVET_SOURCE_CDC_CELL_UNSUPPORTED",
-            "leave the column out of the capture (SQL Server: @captured_column_list), then re-baseline the stream: delete the checkpoint, empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
+            "leave the column out of the capture (SQL Server: @captured_column_list), then re-baseline the stream: run `rivet state reset` for the export (for `rivet cdc`, delete its checkpoint file), empty the export's destination, clear its `cdc_snapshot` rows, give it `cdc.initial: snapshot`, then re-run",
         );
         pub const SOURCE_CDC_PREREQUISITE: Code = environment(
             "RIVET_SOURCE_CDC_PREREQUISITE",
@@ -1146,7 +1146,7 @@ pub(crate) mod codes {
         pub const SOURCE_CDC_ANCHOR_NOT_RELEASED: Code = environment(
             "RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED",
             Retry::ByCause,
-            "remove the slot, checkpoint file or `export_state` row the warning names, or leave it for the next run of the export to reuse",
+            "remove the slot or the state record the warning names, or leave it for the next run of the export to reuse",
         );
         /// A source value the column's Arrow type has no faithful reading for (PG `infinity`, `24:00:00`).
         pub const SOURCE_VALUE_UNREPRESENTABLE: Code = refusal(
@@ -1531,7 +1531,7 @@ pub(crate) mod codes {
         /// A staged CDC part whose positions an older rivet wrote without the order the warehouse versions rows by.
         pub const LOAD_CDC_POSITION_UNORDERABLE: Code = refusal(
             "RIVET_LOAD_CDC_POSITION_UNORDERABLE",
-            "re-baseline the stream as the message names (it starts with deleting the checkpoint), then run and load again; nothing was written",
+            "re-baseline the stream as the message names (it starts with `rivet state reset` for the export), then run and load again; nothing was written",
         );
         /// Another `rivet load` or `rivet compact` holds the table's lease.
         pub const LOAD_TABLE_BUSY: Code = busy(

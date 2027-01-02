@@ -24,6 +24,7 @@ use rivet_core::facade::test_num as num;
 mod oracle;
 mod parquet;
 mod pg;
+pub mod position;
 mod refusal;
 mod registry;
 mod rig;
@@ -132,8 +133,8 @@ pub fn pg_state_url() -> Option<String> {
 }
 
 /// The re-baseline remedy every CDC data-loss message prints.
-pub const REBASELINE_REMEDY: &str = "Re-baseline the stream in one run: delete the checkpoint \
-     file if there is one; move every file out of the export's destination (for a `tables:` \
+pub const REBASELINE_REMEDY: &str = "Re-baseline the stream in one run: run `rivet state \
+     reset` for the export (for `rivet cdc`, delete its checkpoint file instead); move every file out of the export's destination (for a `tables:` \
      export, every table's directory under it): the parts there still hold rows the source may \
      no longer have, and each table's snapshot/_SUCCESS marker goes with them; delete the \
      export's `cdc_snapshot` rows (one per table) from the state DB; give the export \
@@ -141,15 +142,6 @@ pub const REBASELINE_REMEDY: &str = "Re-baseline the stream in one run: delete t
      truncate its `<table>__changes` table before the next load. That run anchors FIRST and \
      re-reads every table after, so nothing falls between the two. A separate `mode: full` \
      export does not re-baseline the stream.";
-
-/// Edit the JSON checkpoint at `ckpt` in place.
-pub fn rewrite_checkpoint(ckpt: &std::path::Path, edit: impl FnOnce(&mut serde_json::Value)) {
-    let mut v: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(ckpt).expect("a checkpoint to edit"))
-            .expect("a JSON checkpoint");
-    edit(&mut v);
-    std::fs::write(ckpt, v.to_string()).expect("write the edited checkpoint");
-}
 
 /// Follow [`REBASELINE_REMEDY`] on a rig with a local destination, step by step as printed.
 pub fn follow_rebaseline_remedy(rig: &mut Rig, has_baseline: bool) {
@@ -159,7 +151,12 @@ pub fn follow_rebaseline_remedy(rig: &mut Rig, has_baseline: bool) {
 
 /// The steps of [`REBASELINE_REMEDY`] as printed, up to the run.
 pub fn apply_rebaseline_remedy(rig: &mut Rig, has_baseline: bool) {
-    let _ = std::fs::remove_file(rig.checkpoint());
+    let reset = rig.cli(&["state", "reset", "--export", rig.export_name()]);
+    assert!(
+        reset.status.success(),
+        "`rivet state reset` runs:\n{}",
+        String::from_utf8_lossy(&reset.stderr)
+    );
     let out = rig.out_dir();
     std::fs::rename(&out, out.with_extension("pre-rebaseline"))
         .expect("move the destination's files aside");
@@ -200,7 +197,7 @@ fn assert_lost_checkpoint_refusal(rig: &Rig, says: &[&str]) {
 /// Phrases of the refusal proven by the state DB's anchor record.
 fn lost_anchor_phrases(rig: &Rig) -> Vec<String> {
     vec![
-        "is missing, but the state DB records that export".to_string(),
+        "the state DB keeps no position of export".to_string(),
         format!("`rivet state reset -c {}", rig.config_path().display()),
     ]
 }
@@ -217,16 +214,17 @@ pub fn assert_a_lost_checkpoint_is_refused_not_reanchored(s: &mut CdcScenario, b
     s.settle();
     s.rig.run_ok();
     let delivered = files_under(&s.rig.out_dir());
-    std::fs::remove_file(s.rig.checkpoint()).expect("the checkpoint the run wrote");
+    position::lose(&s.rig.checkpoint());
     s.insert(2);
     s.settle();
     assert_lost_checkpoint_refusal(&s.rig, &says);
     s.insert(3);
     s.settle();
     assert_lost_checkpoint_refusal(&s.rig, &says);
-    assert!(
-        !s.rig.checkpoint().exists(),
-        "a refused run leaves no checkpoint behind"
+    assert_eq!(
+        position::kept(&s.rig.checkpoint()),
+        None,
+        "a refused run keeps no position"
     );
     assert_eq!(
         files_under(&s.rig.out_dir()),
@@ -243,7 +241,7 @@ pub fn assert_state_reset_lifts_a_lost_checkpoint_refusal(s: &mut CdcScenario) {
     s.insert(1);
     s.settle();
     s.rig.run_ok();
-    std::fs::remove_file(s.rig.checkpoint()).expect("the checkpoint the run wrote");
+    position::lose(&s.rig.checkpoint());
     assert_lost_checkpoint_refusal(&s.rig, &says);
     let reset = s
         .rig

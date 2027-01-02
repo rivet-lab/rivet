@@ -2,13 +2,14 @@
 
 use crate::config::{MongoConfig, SourceType, TlsConfig};
 use crate::source::catalog::scripted::ScriptedSource;
-use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound, ReadableColumns};
+use crate::source::cdc::{
+    CdcConfig, ChangeStream, DrainMode, PeekBound, PositionStore, ReadableColumns,
+};
 use crate::source::engine_interface::{
     CdcAnchor, ColumnGrants, EngineInterface, ReadsNothing, SourceLink, UnresolvedCapture,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 use std::collections::HashMap;
-use std::path::Path;
 
 const NOTHING: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
 
@@ -130,7 +131,7 @@ impl EngineInterface for Connecting {
 
     fn recorded_cdc_key_types(
         &self,
-        checkpoint: Option<&Path>,
+        checkpoint: &dyn PositionStore,
         keyed: &[String],
     ) -> crate::error::Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>> {
         NOTHING.recorded_cdc_key_types(checkpoint, keyed)

@@ -168,11 +168,12 @@ fn keyed_cdc(
 
 const DEAD_MONGO: &str = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
 
-/// Write the checkpoint `./o.ckpt` of `dir` holding `json`.
-fn write_ckpt(dir: &std::path::Path, json: serde_json::Value) {
-    crate::source::cdc::Position::new(json)
-        .save(&dir.join("o.ckpt"))
+/// A position file in `dir` holding `json`.
+fn kept(dir: &std::path::Path, json: serde_json::Value) -> crate::source::cdc::CheckpointFile {
+    let file = crate::source::cdc::CheckpointFile(dir.join("o.ckpt"));
+    crate::source::cdc::PositionStore::save(&file, &crate::source::cdc::Position::new(json))
         .unwrap();
+    file
 }
 
 /// The source of a keyed MongoDB export is asked for a second `_id` type, except for a table whose baseline is owed; a keyless export is never asked.
@@ -180,9 +181,9 @@ fn write_ckpt(dir: &std::path::Path, json: serde_json::Value) {
 fn a_keyed_mongo_table_with_a_baseline_is_asked_for_a_second_id_type() {
     let dir = tempfile::tempdir().unwrap();
     let (config, export) = keyed_cdc(dir.path(), "mongo", DEAD_MONGO, "pk: [_id]");
-    write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0]}}));
+    let at = kept(dir.path(), serde_json::json!({"idt": {"orders": [0]}}));
     let ask = |config: &_, export: &_, owed: &[String]| {
-        refuse_mixed_id_types(ENGINES, config, export, dir.path(), owed)
+        refuse_mixed_id_types(ENGINES, config, export, &at, owed)
     };
     let err = ask(&config, &export, &[]).unwrap_err();
     assert_eq!(
@@ -205,8 +206,8 @@ fn a_keyed_export_of_another_engine_is_not_asked_for_id_types() {
         "mysql://u:p@127.0.0.1:1/app",
         "pk: [id]",
     );
-    write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
-    refuse_mixed_id_types(ENGINES, &config, &export, dir.path(), &[]).unwrap();
+    let at = kept(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
+    refuse_mixed_id_types(ENGINES, &config, &export, &at, &[]).unwrap();
 }
 
 /// A postgres `mode: cdc` config over `orders` with `cdc_lines` under `cdc:`, writing to `out`.

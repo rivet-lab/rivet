@@ -65,21 +65,15 @@ fn endpoints_in(
     Ok((source, target))
 }
 
-/// What the operator does after a copy: the state to name from now on, the way back, the checkpoint files.
-pub fn done_note(
-    source: &Path,
-    target: &crate::secret::Secret,
-    report: &CopyReport,
-    checkpoints: &[std::path::PathBuf],
-) -> String {
+/// What the operator does after a copy: the state to name from now on, the way back.
+pub fn done_note(source: &Path, target: &crate::secret::Secret, report: &CopyReport) -> String {
     let rows: u64 = report.tables.iter().map(|(_, n)| n).sum();
     let shown = seeded!(
         "state-url-query-password-unmasked",
         crate::redact::redact_url_passwords(target.expose()),
         crate::redact::redact_secrets(target.expose())
     );
-    let mut note =
-        format!(
+    format!(
         "copied {} table(s), {rows} row(s), from `{}` to the PostgreSQL state {}.\n\
          Run every command of this config with RIVET_STATE_URL={} from now on. The SQLite file \
          is unchanged: it is the way back, and it no longer follows the runs.{}",
@@ -89,22 +83,15 @@ pub fn done_note(
             .display(),
         shown,
         shown,
-        report.mark.as_ref().map_or_else(String::new, |mark| format!(
-            " While `{}` stands beside it, a command that would use the file is refused; to go \
+        report
+            .mark
+            .as_ref()
+            .map_or_else(String::new, |mark| format!(
+                " While `{}` stands beside it, a command that would use the file is refused; to go \
              back to the file, unset RIVET_STATE_URL and delete that mark.",
-            mark.display()
-        )),
-    );
-    if !checkpoints.is_empty() {
-        note.push_str(
-            "\nA CDC checkpoint is a file, not a state row: it stays where the config names it, \
-             and the next run reads it there:",
-        );
-        for c in checkpoints {
-            note.push_str(&format!("\n  {}", c.display()));
-        }
-    }
-    note
+                mark.display()
+            )),
+    )
 }
 
 /// Copy the SQLite state at `source` into the PostgreSQL state at `target_url`, which must hold no rows.
@@ -532,7 +519,6 @@ mod tests {
                 std::path::Path::new("/c/.rivet_state.db"),
                 &target.into(),
                 &report,
-                &[],
             );
             assert!(
                 !note.contains("Qp7ZkSecret") && !note.contains("Un7Secret"),

@@ -204,7 +204,7 @@ exports:
     mode: cdc
     format: parquet
     cdc:
-      checkpoint: "./orders.ckpt"   # resume anchor (persisted resume token)
+      checkpoint: "./orders.ckpt"   # names the stream's position in the state DB
       initial: snapshot             # copy pre-existing docs first, then stream
       until_current: true           # bounded: drain the backlog, then exit
     destination:
@@ -243,8 +243,8 @@ $ rivet run -c cdc.yaml
 
 The **snapshot leg** copies the 3 pre-existing documents (they predate the change
 stream, so the stream alone would miss them). The **CDC leg** then drains to
-"now" — 0 changes — and, because `until_current: true`, exits. The checkpoint now
-holds the resume token.
+"now" — 0 changes — and, because `until_current: true`, exits. The state database
+now holds the resume token.
 
 ### 4. Some changes happen
 
@@ -282,7 +282,7 @@ Each change row carries three metadata columns:
 ### Scheduling
 
 Run the same command on an interval (cron, systemd timer, Airflow). Each run
-resumes from the checkpoint and drains to current. Because part files are named
+resumes from the position in the state database and drains to current. Because part files are named
 from the millisecond `run_id`, consecutive runs into the same destination prefix
 **never overwrite** each other.
 
@@ -563,11 +563,11 @@ warehouse and re-baseline the stream as the message says: the new baseline carri
 types. Or load the collection with `mode: full` under a
 `destination.prefix` of its own (a whole-table pass runs no merge).
 
-The checkpoint records the `_id` types delivered per collection (key `idt`); a
-checkpoint without it reads as none and gains it with its next save. A checkpoint that
+The stored position records the `_id` types delivered per collection (key `idt`); a
+position without it reads as none and gains it with its next save. A position that
 records more than one type belongs to a stream that delivers `_id_type`, which an
 older rivet refuses to run. An export with no `load:` block, or with `pk: none`,
-delivers what it did before, and its checkpoint records the types too (key `idu`).
+delivers what it did before, and its position records the types too (key `idu`).
 
 **A key set after unkeyed runs.** Rows delivered with no `load:` block or under
 `pk: none` carry no `_id_type`. If they hold more than one `_id` type and the config
@@ -701,12 +701,12 @@ Deliberately **N/A** (not gaps):
   remove). Unlike SQL engines, Mongo gives **every** event a distinct `__pos`
   even inside one transaction, so `__seq` is always `0`.
   A ClickHouse load orders by `(ct, ord)`: the change log's version is
-  `((ct << 64) | ord) << 128` (ADR-0035 CH7). `ord` is kept in the checkpoint
+  `((ct << 64) | ord) << 128` (ADR-0035 CH7). `ord` is kept in the state
   with the resume token, so a run that stops between two events of one
   transaction (`max_events`, a crash) continues the count. A `__pos` written
   before `ct` existed (a part from an older rivet) is refused by the ClickHouse
   load before it writes anything (`RIVET_LOAD_CDC_POSITION_UNORDERABLE`, exit 5):
-  delete the checkpoint, move the export's parts and `cdc_snapshot` rows aside,
+  run `rivet state reset` for the export, move its parts and `cdc_snapshot` rows aside,
   and run again, as the message prints.
 - **A collection dropped, or created again, while a run reads it stops the run.** A read of
   a dropped collection returns no documents and no error, so rivet lists the collections

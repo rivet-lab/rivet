@@ -79,8 +79,7 @@ impl PartLog<'_> {
             content_fingerprint,
             content_md5,
         } = p;
-        self.forget_part(run_id, file_name)?;
-        self.record_file(FilePart {
+        let earlier = self.insert(FilePart {
             run_id,
             export_name,
             file_name,
@@ -92,21 +91,31 @@ impl PartLog<'_> {
             content_fingerprint,
             content_md5,
         })?;
+        if earlier != 0 {
+            self.keep_the_last_row(run_id, file_name)?;
+        }
         self.store
             .metrics()
             .project_running_aggregate(run_id, export_name, mode, format)
     }
 
-    /// Drop any prior row for this run's part, so re-recording replaces rather than accumulates.
-    fn forget_part(&self, run_id: &str, file_name: &str) -> Result<()> {
+    /// Drop every row of this run's part but the last, so re-recording replaces rather than accumulates.
+    fn keep_the_last_row(&self, run_id: &str, file_name: &str) -> Result<()> {
         self.store.db.execute(
-            "DELETE FROM file_log WHERE run_id = ?1 AND file_name = ?2",
+            "DELETE FROM file_log WHERE run_id = ?1 AND file_name = ?2
+             AND id < (SELECT MAX(id) FROM file_log WHERE run_id = ?1 AND file_name = ?2)",
             &[run_id.into(), file_name.into()],
         )?;
         Ok(())
     }
 
+    /// Add a row for one file.
     pub fn record_file(&self, p: FilePart<'_>) -> Result<()> {
+        self.insert(p).map(drop)
+    }
+
+    /// Add a row for one file; how many the run already had under its name.
+    fn insert(&self, p: FilePart<'_>) -> Result<i64> {
         let FilePart {
             run_id,
             export_name,
@@ -119,9 +128,11 @@ impl PartLog<'_> {
             content_fingerprint,
             content_md5,
         } = p;
-        self.store.db.execute(
+        let earlier = self.store.db.query_opt(
             "INSERT INTO file_log (run_id, export_name, file_name, row_count, bytes, format, compression, created_at, cursor_high, content_fingerprint, content_md5) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             RETURNING (SELECT COUNT(*) FROM file_log o \
+                        WHERE o.run_id = ?1 AND o.file_name = ?3 AND o.id < file_log.id)",
             &[
                 run_id.into(),
                 export_name.into(),
@@ -135,8 +146,9 @@ impl PartLog<'_> {
                 recorded(content_fingerprint).into(),
                 recorded(content_md5).into(),
             ],
+            |r| r.i64(0),
         )?;
-        Ok(())
+        Ok(earlier.unwrap_or_default())
     }
 
     pub fn get_files(&self, export_name: Option<&str>, limit: usize) -> Result<Vec<FileRecord>> {
@@ -229,9 +241,11 @@ impl PartLog<'_> {
     /// Forget the named parts of `run_id`, so a resume that reads their rows again does not declare them too.
     pub fn forget_parts(&self, run_id: &str, file_names: &[String]) -> Result<()> {
         self.store.db.transaction(|| {
-            file_names
-                .iter()
-                .try_for_each(|name| self.forget_part(run_id, name))
+            file_names.iter().try_for_each(|name| {
+                let part = [run_id.into(), name.as_str().into()];
+                let gone = "DELETE FROM file_log WHERE run_id = ?1 AND file_name = ?2";
+                self.store.db.execute(gone, &part).map(drop)
+            })
         })
     }
 
@@ -340,6 +354,36 @@ mod tests {
 
     use crate::state::StateStore;
     use crate::state::file_log::{DurablePart, FilePart};
+
+    /// On both backends a part recorded again tells of its earlier row, which goes, and no other row does.
+    #[test]
+    fn a_part_recorded_again_is_one_row() {
+        let run = format!("again_{}", std::process::id());
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        for s in &stores {
+            let part = |name, rows| FilePart {
+                run_id: &run,
+                export_name: "e",
+                file_name: name,
+                rows,
+                bytes: 1,
+                format: "parquet",
+                compression: None,
+                cursor_high: None,
+                content_fingerprint: "",
+                content_md5: "",
+            };
+            let log = s.parts();
+            assert_eq!(log.insert(part("a", 1)).unwrap(), 0);
+            assert_eq!(log.insert(part("b", 2)).unwrap(), 0);
+            assert_eq!(log.insert(part("a", 3)).unwrap(), 1);
+            log.keep_the_last_row(&run, "a").unwrap();
+            let files = log.list_files_for_run(&run).unwrap();
+            let rows: Vec<i64> = files.iter().map(|f| f.row_count).collect();
+            assert_eq!(rows, [2, 3]);
+        }
+    }
 
     /// A page that rotated into parts and crashed before its last one is not committed.
     #[test]

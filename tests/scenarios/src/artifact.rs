@@ -64,7 +64,7 @@ define_artifact_class! {
     ManifestsNonSuccess => "manifests_non_success", "manifest-<run_id>.json with any other status. These are never deleted by gc, so a scenario that leaves one must say so — one such file used to make every later run unloadable.";
     SuccessMarker => "success_marker", "_SUCCESS at the prefix (1 or 0).";
     CanonicalManifest => "canonical_manifest", "manifest.json — the last-writer-wins pointer.";
-    CheckpointFile => "checkpoint_file", "the CDC checkpoint sidecar (1 or 0).";
+    CheckpointFile => "checkpoint_file", "the CDC checkpoint file (1 or 0). A config's stream keeps its position in the state, so none is left.";
 }
 
 /// How many artifacts of one class a scenario must leave.
@@ -219,7 +219,7 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         needs: CDC,
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
-            (ArtifactClass::CheckpointFile, Expected::Exactly(1)),
+            (ArtifactClass::CheckpointFile, Expected::Empty),
             (ArtifactClass::ManifestsSuccess, Expected::AtLeast(2)),
             (ArtifactClass::ManifestsNonSuccess, Expected::Empty),
         ],
@@ -230,7 +230,7 @@ pub const SCENARIOS: &[ArtifactScenario] = &[
         needs: CDC,
         expect: &[
             (ArtifactClass::RunStatusRunning, Expected::Empty),
-            (ArtifactClass::CheckpointFile, Expected::Exactly(1)),
+            (ArtifactClass::CheckpointFile, Expected::Empty),
             (ArtifactClass::ManifestsSuccess, Expected::AtLeast(2)),
         ],
     },

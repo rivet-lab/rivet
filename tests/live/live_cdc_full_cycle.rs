@@ -14,6 +14,7 @@
 //! `docs/cdc-full-cycle.md`.
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 
 /// Everything a command printed.
@@ -561,8 +562,7 @@ impl SharedSlot {
             assert_eq!(out.status.code(), Some(5), "{args:?}: {said}");
             assert!(
                 said.contains("RIVET_SOURCE_CDC_LOG_GAP")
-                    && said.contains("another reader consumed")
-                    && said.contains("recorded in the state DB"),
+                    && said.contains("another reader consumed"),
                 "{args:?}: {said}"
             );
         }
@@ -692,8 +692,7 @@ fn an_upgraded_stream_whose_old_release_advanced_its_slot_past_the_checkpoint_co
             )
             .unwrap()
             .get(0);
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
+        let saved: serde_json::Value = position::kept_json(&ckpt);
         (slot_at, saved["lsn"].as_str().unwrap().to_string())
     };
     let (slot_at, saved) = lsn(&mut c);
@@ -714,8 +713,7 @@ fn an_upgraded_stream_whose_old_release_advanced_its_slot_past_the_checkpoint_co
         said.contains(&format!("is confirmed at {slot_at}, past {saved}")),
         "one warning names both positions:\n{said}"
     );
-    let rewritten: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
+    let rewritten: serde_json::Value = position::kept_json(&ckpt);
     assert_eq!(rewritten["confirmed_first"], true, "{rewritten}");
     c.batch_execute(&format!("INSERT INTO {tbl} VALUES (3, 3)"))
         .unwrap();
@@ -740,21 +738,15 @@ fn an_upgraded_stream_whose_old_release_advanced_its_slot_past_the_checkpoint_co
     }
 }
 
-/// The first release that reads a `pgoutput` slot; an older one refuses it.
-const READS_PGOUTPUT_FROM: [u64; 3] = [0, 35, 0];
-
-/// The way back: on a `test_decoding` slot, a checkpoint this binary wrote (marked `confirmed_first`) is
-/// read by the released previous version (`RIVET_PREV_RELEASE_BIN`), which continues the stream from it
-/// into the same destination: the rig oracle grades that destination against the source. Then
-/// `rivet state move-slot` moves the slot to `pgoutput`: held back while a change older than the
-/// publication is unread, and the stream continues with every change delivered once, by the previous
-/// release too when it reads `pgoutput`.
+/// A `test_decoding` slot the released previous version (`RIVET_PREV_RELEASE_BIN`) reads, taken over by this
+/// one on the same config: `rivet state move-slot` moves it to `pgoutput`, held back while a change older than
+/// the publication is unread, and the stream continues with every change delivered once.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc postgres-cdc + RIVET_PREV_RELEASE_BIN"]
-fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
+fn a_text_slot_of_the_previous_release_is_moved_with_every_change_once() {
     let postgres_cdc = needs::<PostgresCdc>();
-    let tbl = unique_name("rivet_pg_wayback");
-    let slot = unique_name("rivet_wayback_slot");
+    let tbl = unique_name("rivet_pg_textslot");
+    let slot = unique_name("rivet_textslot_slot");
     let _slot = Slot::new(slot.clone());
     let mut c = postgres::Client::connect(&postgres_cdc.url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
@@ -763,60 +755,22 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
     .expect("table");
     let _t = PgTable::adopt_on(&postgres_cdc.url(), tbl.clone());
     text_slot(&mut c, &slot);
-    let ckpts = tempfile::tempdir().unwrap();
-    let ckpt = ckpts.path().join("cdc.ckpt");
-    let out = tempfile::tempdir().unwrap();
-    let rig = Rig::pg_cdc(&tbl, &slot)
-        .checkpoint_path(ckpt.clone())
-        .dest_path(out.path().join("new"));
-    rig.run_ok();
-    c.batch_execute(&format!("INSERT INTO {tbl} VALUES (1, 1)"))
-        .unwrap();
-    rig.run_ok();
-    let written: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
-    assert_eq!(written["confirmed_first"], true, "{written}");
-    // The previous release on a state of its own (it cannot open this one's newer schema).
-    let back = tempfile::tempdir().unwrap();
-    let Some(old) = Rig::pg_cdc(&tbl, &slot)
-        .checkpoint_path(ckpt.clone())
-        .config_dir(back.path().to_path_buf())
-        .dest_path(out.path().join("new"))
-        .as_previous_release()
-    else {
+    let rig = Rig::pg_cdc(&tbl, &slot).relative_checkpoint("cdc.ckpt");
+    let Some(old) = rig.as_previous_release() else {
         return;
     };
+    let _ = rig.config_path();
     let write = |c: &mut postgres::Client, id: i64| {
         c.batch_execute(&format!("INSERT INTO {tbl} VALUES ({id}, {id})"))
             .unwrap();
     };
+    old.run_ok();
+    write(&mut c, 1);
+    old.run_ok();
     write(&mut c, 2);
-    let ran = old.run_args(&[]);
-    assert!(
-        ran.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ran.stderr)
-    );
-    let continued: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
-    let slot_at: String = c
-        .query_one(
-            "SELECT confirmed_flush_lsn::text FROM pg_replication_slots WHERE slot_name = $1",
-            &[&slot],
-        )
-        .unwrap()
-        .get(0);
-    assert_ne!(
-        continued["lsn"], written["lsn"],
-        "it read the change after the checkpoint"
-    );
-    assert_eq!(
-        continued["lsn"].as_str(),
-        Some(slot_at.as_str()),
-        "and acked it"
-    );
-    write(&mut c, 3);
     let move_slot = || rig.cli(&["state", "move-slot", "--export", rig.export_name()]);
+    rig.run_ok();
+    write(&mut c, 3);
     let early = move_slot();
     assert_refused(&early, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
     let mut last = 3;
@@ -831,18 +785,9 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
     rig.run_ok();
     last += 1;
     write(&mut c, last);
-    let ran = old.run_args(&[]);
-    if old.release_version() < READS_PGOUTPUT_FROM {
-        assert_refused(&ran, Refused::by_code("RIVET_SOURCE_CDC_PREREQUISITE", 1));
-        rig.run_ok();
-    } else {
-        assert!(
-            ran.status.success(),
-            "{}",
-            String::from_utf8_lossy(&ran.stderr)
-        );
-    }
-    let mut ids = ids_of(&read_all_parts(&out.path().join("new")));
+    rig.run_ok();
+    let kind = rivet::config::SourceType::Postgres;
+    let mut ids = crate::live_cdc_axis::delivered(kind, &rig.out_dir());
     ids.sort_unstable();
     assert_eq!(ids, (1..=last).collect::<Vec<i64>>());
 }

@@ -1,12 +1,12 @@
 //! The `_id` BSON types a keyed MongoDB CDC collection has delivered, persisted in the checkpoint.
 
+use crate::source::cdc::{Position, PositionStore};
 use crate::source::mongo::errors::Mongo as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use mongodb::bson::{Bson, Document, RawDocumentBuf, doc};
 
 use crate::error::Result;
-use crate::source::cdc::Position;
 use crate::source::mongo::broken_text::{Reader, document};
 use crate::source::mongo::{MongoSession, id_bracket};
 use crate::types::{RivetType, TypeFidelity, TypeMapping};
@@ -335,14 +335,12 @@ pub(crate) fn id_span_on(
     })
 }
 
-/// The persisted set of a checkpoint file; an absent file holds none.
-pub fn persisted(checkpoint: Option<&std::path::Path>) -> Result<IdTypes> {
-    Ok(match checkpoint {
-        Some(p) => Position::load(p)?
-            .map(|pos| IdTypes::from_checkpoint(pos.json()))
-            .unwrap_or_default(),
-        None => IdTypes::default(),
-    })
+/// The persisted set of the position in `checkpoint`; a stream without one has seen none.
+pub fn persisted(checkpoint: &dyn PositionStore) -> Result<IdTypes> {
+    let position = checkpoint.load()?;
+    Ok(position
+        .map(|pos| IdTypes::from_checkpoint(pos.json()))
+        .unwrap_or_default())
 }
 
 /// Admit one change's `_id` into `types`: one of a keyed collection may be refused, one of another is recorded.
@@ -413,20 +411,22 @@ pub(crate) fn note_unkeyed(
     known
 }
 
-/// Record in the `checkpoint` file the types each of the `owed` collections, whose baseline is taken next, holds now.
+/// Record in `checkpoint` the types each of the `owed` collections, whose baseline is taken next, holds now.
 pub(super) fn record_owed(
     url: &str,
     tls: Option<&crate::config::TlsConfig>,
-    checkpoint: &std::path::Path,
+    checkpoint: &dyn PositionStore,
     owed: &[String],
 ) -> Result<()> {
-    let Some(position) = Position::load(checkpoint)?.filter(|_| !owed.is_empty()) else {
+    let Some(position) = checkpoint.load()?.filter(|_| !owed.is_empty()) else {
         return Ok(());
     };
     let known = IdTypes::from_checkpoint(position.json());
     let session = MongoSession::connect(url, tls)?;
     let now = guard_keyed(known, owed, true, |c| id_span_on(&session, c))?;
-    Position::new(now.stamp_checkpoint(position.json().clone())).save(checkpoint)
+    checkpoint.save(&Position::new(
+        now.stamp_checkpoint(position.json().clone()),
+    ))
 }
 
 #[cfg(test)]

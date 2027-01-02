@@ -1,6 +1,7 @@
 //! Every flag of the `rivet cdc` command on every engine that reads it (docs/cdc-cli-surface-matrix.yaml).
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use rivet::config::SourceType;
 use rivet_scenarios::cdc_flag::{CdcCommand, CdcFlag};
@@ -199,7 +200,7 @@ fn a_dropped_slot_is_refused_by_the_checkpoint(d: &mut Driver) {
     assert_eq!(cdc_id_ops(&host), vec![(1, "insert".to_string())]);
     let ckpt = d.scn.rig.checkpoint();
     assert!(
-        ckpt.is_file(),
+        position::kept(&ckpt).is_some(),
         "`--checkpoint` must write the file it names: {}",
         ckpt.display()
     );
@@ -209,7 +210,7 @@ fn a_dropped_slot_is_refused_by_the_checkpoint(d: &mut Driver) {
     d.scn.insert(2);
     let err = d.refused(&sink);
     assert!(
-        err.contains("is missing but the checkpoint file holds a position from a prior run"),
+        err.contains("is missing but a position from a prior run is on record"),
         "a dropped slot with a checkpoint file must be refused, not re-anchored past id 2:\n{err}"
     );
     assert_eq!(

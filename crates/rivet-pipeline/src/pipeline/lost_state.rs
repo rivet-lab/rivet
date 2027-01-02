@@ -15,7 +15,7 @@ struct Delivered {
 
 /// The newest successful run of `plan`'s export that left a cursor in a manifest at its destination.
 fn newest_delivery(plan: &ResolvedRunPlan) -> Option<Delivered> {
-    finalize::success_manifests(&plan.destination, &plan.export_name)
+    finalize::success_manifests(&plan.destination, |m| m.export_name == plan.export_name)
         .into_iter()
         .filter_map(|m| {
             let extraction = m.source.extraction?;

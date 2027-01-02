@@ -90,7 +90,7 @@ pub(super) fn baseline_landed(result: &Result<()>) -> bool {
 pub(super) fn stop_around_baseline(
     stream: Stream<'_>,
     state: &StateStore,
-    first_run: Option<cdc_release::FirstRun>,
+    first_run: Option<cdc_release::FirstRun<'_>>,
     e: anyhow::Error,
 ) -> (Result<()>, RunSummary) {
     let summary = cdc_job::refused_run(stream, state, &e);

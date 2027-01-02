@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 use rivet::config::SourceType;
@@ -1045,7 +1046,7 @@ fn binlog_now() -> (String, u64) {
 /// The `(file, pos)` the rig's checkpoint file holds.
 fn checkpoint_at(rig: &Rig) -> (String, u64) {
     let json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(rig.checkpoint()).expect("the checkpoint"))
+        serde_json::from_str(&position::kept(&rig.checkpoint()).expect("a kept position"))
             .expect("checkpoint json");
     (
         json["file"].as_str().expect("file").to_string(),

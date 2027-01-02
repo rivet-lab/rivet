@@ -114,6 +114,10 @@ const LAYERS: &[(&str, &str)] = &[
         "one unit's type report from resolved mappings, and the load spec report",
     ),
     (
+        "cdc_position",
+        "the position of a change stream as the state keeps it",
+    ),
+    (
         "key_admission",
         "admission of a keyed load's key and order columns by the type they land as",
     ),

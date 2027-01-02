@@ -1,9 +1,12 @@
 use crate::config::dial::postgres::POSTGRES;
 use lite::Lite as _;
+use row::OpenUnit;
 use rusqlite::Connection;
+use std::sync::{Arc, Mutex};
 
 use crate::error::Result;
 
+mod cdc_position_store;
 mod cdc_snapshot_store;
 mod checkpoint;
 pub(crate) mod copy;
@@ -37,9 +40,9 @@ mod run_shape;
 mod run_status_store;
 mod schema;
 mod shape;
-mod slot_position_store;
 mod write_turn;
 
+pub use cdc_position_store::{CdcPositionRow, CdcPositions, CdcReader, CdcRows, CdcStream};
 pub use cdc_snapshot_store::BaselineLog;
 pub use checkpoint::ChunkRuns;
 pub use checkpoint::ChunkTasks;
@@ -80,7 +83,6 @@ pub use schema::{
     CatalogMark, PendingBaselines, SchemaChange, SchemaColumn, arrow_schema_to_columns,
     schema_change_between, schema_fingerprint,
 };
-pub use slot_position_store::{SlotPositions, SlotStream};
 
 const STATE_DB_NAME: &str = ".rivet_state.db";
 
@@ -168,7 +170,8 @@ fn state_url_tls(url: &str) -> Result<Option<crate::config::TlsConfig>> {
 /// Internal storage for the active database connection.
 pub(super) enum StateConn {
     Sqlite(rusqlite::Connection),
-    Postgres(Box<pg_session::PgSession>),
+    /// One session, however many handles of this process share it.
+    Postgres(Arc<Mutex<pg_session::PgSession>>),
 }
 
 crate::engine::enum_with_variant_names! {
@@ -423,8 +426,8 @@ pub(super) struct Db {
     pub(super) conn: StateConn,
     /// Serialisable reference for reconnection (parallel chunk workers).
     pub(super) state_ref: StateRef,
-    /// Whether a [`Db::transaction`] is open on `conn`.
-    pub(super) in_tx: std::cell::Cell<bool>,
+    /// Whether a [`Db::transaction`] is open on `conn`, for every handle that shares it.
+    pub(super) in_tx: OpenUnit,
 }
 
 impl StateStore {
@@ -532,6 +535,20 @@ impl StateStore {
         Ok(format!("sqlite {}", path.display()))
     }
 
+    /// Another handle of this store that outlives it: over the same session of a PostgreSQL state, over a connection of its own to a SQLite file.
+    pub fn another_handle(&self) -> Result<Self> {
+        let StateConn::Postgres(session) = &self.db.conn else {
+            return Self::open_at_ref(self.state_ref());
+        };
+        Ok(Self {
+            db: Db {
+                conn: StateConn::Postgres(Arc::clone(session)),
+                state_ref: self.state_ref().clone(),
+                in_tx: self.db.in_tx.clone(),
+            },
+        })
+    }
+
     /// Reopen the store a [`StateRef`] points at.
     pub fn open_at_ref(state_ref: &StateRef) -> Result<Self> {
         match state_ref {
@@ -589,7 +606,7 @@ impl StateStore {
         session.ask(false, migrate_pg)??;
         Ok(Self {
             db: Db {
-                conn: StateConn::Postgres(Box::new(session)),
+                conn: StateConn::Postgres(Arc::new(Mutex::new(session))),
                 state_ref: StateRef::Postgres(url.into()),
                 in_tx: Default::default(),
             },
@@ -626,9 +643,9 @@ impl StateStore {
         BaselineLog { store: self }
     }
 
-    /// What the store knows of the replication slots its change streams read.
-    pub fn slot_positions(&self) -> SlotPositions<'_> {
-        SlotPositions { store: self }
+    /// What the store knows of the log positions its change streams read up to.
+    pub fn cdc_positions(&self) -> CdcPositions<'_> {
+        CdcPositions { store: self }
     }
 
     /// The runs of chunked exports.
@@ -721,13 +738,10 @@ impl StateStore {
         Ok(Some((before, size()?)))
     }
 
-    /// Run raw SQL on an in-memory store, to put it in a state no product path reaches.
+    /// Run raw SQL on the store, to put it in a state no product path reaches.
     #[cfg(any(test, feature = "testkit"))]
     pub fn exec_for_test(&self, sql: &str) {
-        if let StateConn::Sqlite(c) = &self.db.conn {
-            c.execute_batch(sql)
-                .unwrap_or_else(|e| test_panic!("{e:?}"));
-        }
+        self.db.batch(sql).unwrap_or_else(|e| test_panic!("{e:?}"));
     }
 
     /// Open a SQLite store at an explicit file path (tests that need a file-backed store another connection can reopen).

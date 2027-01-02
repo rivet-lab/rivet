@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use crate::live_cdc_column_grants_mssql::GrantLogin;
 use rivet::config::SourceType;
@@ -498,7 +499,7 @@ fn mssql_cdc_resume_past_retention_errors_not_a_silent_gap() {
     wait_for_capture(&ci, 1);
 
     let ckpt = d.path().join("cdc.ckpt");
-    std::fs::write(&ckpt, r#"{"lsn":"00000000000000000001"}"#).unwrap();
+    position::keep(&ckpt, r#"{"lsn":"00000000000000000001"}"#);
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let res = mssql_cdc_rig(&table, &ci, &ckpt, &out).run();
@@ -616,8 +617,7 @@ fn mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap() {
     ];
     let ckpt = d.path().join("cdc.ckpt");
     let lsn = || -> String {
-        let j: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
+        let j: serde_json::Value = position::kept_json(&ckpt);
         j["lsn"].as_str().unwrap().to_ascii_lowercase()
     };
     let run = |n: &str| {
@@ -721,9 +721,9 @@ fn mssql_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
     let out1 = d.path().join("out1");
     std::fs::create_dir_all(&out1).unwrap();
     mssql_cdc_rig(&table, &ci, &ckpt, &out1).run_ok();
-    assert!(ckpt.exists(), "run 1 pins a checkpoint");
+    assert!(position::kept(&ckpt).is_some(), "run 1 pins a checkpoint");
 
-    std::fs::write(&ckpt, b"{ not valid json").unwrap();
+    position::keep(&ckpt, "{ not valid json");
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (2,20)"));
     wait_for_capture(&ci, 2);
 
@@ -1251,21 +1251,16 @@ fn mssql_cdc_checkpoint_without_an_lsn_must_refuse_not_silently_reread_everythin
          assertion below vacuous"
     );
 
-    let before: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
+    let before: serde_json::Value = position::kept_json(&ckpt);
     assert!(
         before.get("lsn").and_then(|v| v.as_str()).is_some(),
         "the fixture is inert: leg 1 wrote no `lsn` to key off. Got {before}"
     );
-    std::fs::write(
-        &ckpt,
-        serde_json::to_string(&serde_json::json!({
-            "lsn_renamed_by_a_future_version": before.get("lsn").unwrap(),
-            "pinned": false,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let renamed = serde_json::json!({
+        "lsn_renamed_by_a_future_version": before.get("lsn").unwrap(),
+        "pinned": false,
+    });
+    position::keep(&ckpt, &renamed.to_string());
 
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (4,40)"));
     wait_for_capture(&ci, 4);
@@ -1842,7 +1837,7 @@ fn roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume() {
 /// The OTHER half of the snapshot-done OR.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn mssql_cdc_a_marker_only_snapshot_survives_a_fresh_state_db() {
+fn mssql_cdc_a_marker_only_snapshot_survives_a_state_without_its_record() {
     let (_mssql_cdc, _duckdb) = needs::<(InTurn<MssqlCdc>, DuckDb)>();
     let d = tempfile::tempdir().unwrap();
     let table = unique_name("rivet_cdc_marker");
@@ -1880,12 +1875,7 @@ fn mssql_cdc_a_marker_only_snapshot_survives_a_fresh_state_db() {
         "fixture: the snapshot leg must leave its completion marker"
     );
 
-    let state_db = rig.config_path().parent().unwrap().join(".rivet_state.db");
-    assert!(
-        state_db.is_file(),
-        "fixture: the rig's state DB must exist where this test deletes it"
-    );
-    std::fs::remove_file(&state_db).unwrap();
+    rig.edit_state("DELETE FROM cdc_snapshot WHERE export_name = '{export}'", 1);
 
     rig.run_ok();
     let after: std::collections::BTreeSet<String> = files_with_extension(&snap, "parquet")
@@ -1894,7 +1884,7 @@ fn mssql_cdc_a_marker_only_snapshot_survives_a_fresh_state_db() {
         .collect();
     assert_eq!(
         after, baseline,
-        "a fresh state DB with the marker intact must NOT re-snapshot — new part \
+        "a state without the record and with the marker intact must NOT re-snapshot — new part \
          names here mean a duplicated baseline appended under status: success"
     );
     assert_eq!(
@@ -2012,7 +2002,7 @@ fn mssql_checkpoint_from_another_database_is_refused() {
     );
     mssql_exec_on(OTHER, &format!("INSERT INTO dbo.{table} VALUES (3, 30)"));
     wait_on(OTHER, &format!("SELECT COUNT(*) FROM cdc.{ci}_CT"), 1);
-    let before = std::fs::read(a.checkpoint()).unwrap();
+    let before = position::kept(&a.checkpoint()).expect("a kept position");
     let b = Rig::mssql_cdc(&table, &ci)
         .source_url(&format!(
             "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:{OTHER}/rivet"
@@ -2033,7 +2023,7 @@ fn mssql_checkpoint_from_another_database_is_refused() {
         "a checkpoint from another server's database must be refused:\n{said}"
     );
     assert_eq!(
-        std::fs::read(a.checkpoint()).unwrap(),
+        position::kept(&a.checkpoint()).expect("a kept position"),
         before,
         "the refused run must leave the checkpoint untouched"
     );
@@ -2299,8 +2289,7 @@ fn anchored_before_the_capture_job_reached_the_instance(alone: &Sole<MssqlCdc>) 
         r.cdc("initial: snapshot").cdc("until_current: true")
     });
     s.rig.run_ok();
-    let ckpt: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(s.rig.checkpoint()).unwrap()).unwrap();
+    let ckpt: serde_json::Value = position::kept_json(&s.rig.checkpoint());
     assert_eq!(
         mssql_cdc_query_i64(&format!(
             "SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance = N'dbo_{}' \
@@ -2376,11 +2365,10 @@ fn mssql_a_legacy_pinned_anchor_below_the_instance_start_is_refused_until_rebase
     });
     s.rig.run_ok();
     let ckpt = s.rig.checkpoint();
-    let mut j: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
+    let mut j: serde_json::Value = position::kept_json(&ckpt);
     j["lsn"] = "00000000000000000001".into();
     j["pinned"] = true.into();
-    std::fs::write(&ckpt, j.to_string()).unwrap();
+    position::keep(&ckpt, &j.to_string());
     s.insert(1);
     s.settle();
     assert_log_gap_refusal(&s);
@@ -2548,8 +2536,7 @@ fn delivered_bytes(batch: &arrow::record_batch::RecordBatch, col: &str) -> Optio
 
 /// The LSN a CDC checkpoint file holds.
 fn checkpoint_lsn(ckpt: &std::path::Path) -> String {
-    let j: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(ckpt).unwrap()).unwrap();
+    let j: serde_json::Value = position::kept_json(ckpt);
     j["lsn"].as_str().unwrap().to_ascii_lowercase()
 }
 

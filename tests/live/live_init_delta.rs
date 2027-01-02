@@ -21,6 +21,7 @@
 //! baseline, and its first `rivet compact` refused a base never loaded.
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use crate::live_init_refusals;
 
@@ -1021,23 +1022,9 @@ fn rebaseline_keeps_the_base(
          (101, 'h101', FALSE), (102, 'h102', FALSE), (103, 'h103', TRUE)"
     ));
     let before = bq.read_bq_count(table);
-    // The remedy, in its order: the checkpoint, the destination, the snapshot rows.
-    if let Some(ckpt) = generated
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("checkpoint:"))
-    {
-        let path = dir.join(
-            ckpt.split('#')
-                .next()
-                .unwrap_or(ckpt)
-                .trim()
-                .trim_matches('"'),
-        );
-        if path.exists() {
-            std::fs::remove_file(&path).expect("delete the checkpoint, as the remedy says");
-        }
-    }
+    // The remedy, in its order: the position, the destination, the snapshot rows.
     let export = scaffolded_export(generated);
+    rivet_ok_in(dir, &["state", "reset", "-c", cfg, "--export", &export], db);
     ConfigGcsPrefixes::of(generated).wipe();
     let state =
         rusqlite::Connection::open(dir.join(".rivet_state.db")).expect("the config's state");
@@ -1515,10 +1502,10 @@ fn two_configs_oracle() -> TwoConfigSource {
     (src, Box::new(t), &["--schema", "RIVET"])
 }
 
-/// Two configs that already share one checkpoint (the 0.32.1 `init -o` pair: own destination and
-/// stream objects, one `./cdc/<table>.ckpt`), the checkpoint written before 0.32.2 so it has no
-/// owner record: the first run on this binary claims it, the other config is refused by code on
-/// every run before it reads a change, and the first keeps delivering.
+/// Two configs of an older release that name one checkpoint file, each with its own destination and
+/// stream objects: while the file is there the config that does not own it is refused by code before it
+/// reads a change, also once the owner's run took the position into the state; with a checkpoint of its own
+/// it is a stream of its own, and each config delivers the source whole.
 fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
     (src, _guard, extra): TwoConfigSource,
 ) {
@@ -1553,6 +1540,7 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
         .find(|l| l.trim().starts_with("checkpoint:"))
         .expect("a CDC scaffold names its checkpoint")
         .to_string();
+    let ckpt_file = ckpt_line.split_whitespace().nth(1).expect("a path");
     let mut b = a.replace("path: ./output/", "path: ./prod-output/");
     let slots: Vec<Slot> = match a.split("slot: ").nth(1) {
         Some(rest) => {
@@ -1591,22 +1579,23 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
         }
         _ => {
             eprintln!(
-                "RIVET_PREV_RELEASE_BIN unset: the checkpoint is written by this binary and its \
-                 owner record removed, the shape a 0.32.1 run leaves"
+                "RIVET_PREV_RELEASE_BIN unset: this binary wrote the position, and the test puts it \
+                 into the file as an older release leaves it"
             );
             rivet_ok_in(dir.path(), &["run", "-c", "a.yaml"], &db);
-            let owners: Vec<_> = files_under(dir.path())
-                .into_iter()
-                .filter(|f| f.to_string_lossy().ends_with(".ckpt.owner"))
-                .collect();
-            for owner in owners {
-                std::fs::remove_file(owner).unwrap();
-            }
+            let file = dir.path().join(ckpt_file);
+            position::back_to_a_file_of(
+                &file,
+                std::path::Path::new(&a_cfg),
+                &scaffolded_export(&a),
+            );
         }
     }
     (src.apply)(&[Op::Ins(3)]);
-    rivet_ok_in(dir.path(), &["run", "-c", "a.yaml"], &db);
     for attempt in 1..=2 {
+        if attempt == 2 {
+            rivet_ok_in(dir.path(), &["run", "-c", "a.yaml"], &db);
+        }
         let out = run_rivet_in_dir(dir.path(), &["run", "-c", "b.yaml"], &db);
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(5), "attempt {attempt}:\n{said}");
@@ -1615,23 +1604,33 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
             "attempt {attempt}:\n{said}"
         );
     }
-    (src.apply)(&[Op::Ins(4)]);
-    rivet_ok_in(dir.path(), &["run", "-c", "a.yaml"], &db);
     assert!(
         !dir.path().join("prod-output").exists(),
         "the refused config wrote nothing"
     );
-    let place = scaffolded_path(dir.path(), &a);
-    let dirs: std::collections::BTreeSet<std::path::PathBuf> = files_under(&place)
+    let b = b.replace(&ckpt_line, "      checkpoint: ./b.ckpt");
+    std::fs::write(dir.path().join("b.yaml"), &b).unwrap();
+    rivet_ok_in(dir.path(), &["run", "-c", "b.yaml"], &db);
+    (src.apply)(&[Op::Ins(4)]);
+    for (config, text) in [("a.yaml", &a), ("b.yaml", &b)] {
+        rivet_ok_in(dir.path(), &["run", "-c", config], &db);
+        let place = scaffolded_path(dir.path(), text);
+        let dirs: std::collections::BTreeSet<std::path::PathBuf> = files_under(&place)
+            .into_iter()
+            .filter(|f| f.extension().is_some_and(|x| x == "parquet"))
+            .filter_map(|f| f.parent().map(std::path::Path::to_path_buf))
+            .collect();
+        let ids: std::collections::BTreeSet<i64> = dirs.iter().flat_map(|d| ids_in(d)).collect();
+        assert_eq!(ids, (1..=4).collect(), "{config} delivers the source whole");
+    }
+    let left: Vec<_> = files_under(dir.path())
         .into_iter()
-        .filter(|f| f.extension().is_some_and(|x| x == "parquet"))
-        .filter_map(|f| f.parent().map(std::path::Path::to_path_buf))
+        .filter(|f| f.extension().is_some_and(|x| x == "ckpt" || x == "owner"))
         .collect();
-    let ids: std::collections::BTreeSet<i64> = dirs.iter().flat_map(|d| ids_in(d)).collect();
     assert_eq!(
-        ids,
-        (1..=4).collect(),
-        "the claiming config kept delivering"
+        left,
+        Vec::<std::path::PathBuf>::new(),
+        "no position file is left"
     );
     drop(slots);
 }

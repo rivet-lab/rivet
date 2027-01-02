@@ -16,7 +16,7 @@ use crate::state::{ProgressKey, StateStore};
 pub(super) struct CapturedNumbers {
     key: ProgressKey,
     destination: String,
-    /// Whether the server holds the position of this stream, so no checkpoint file records its capture.
+    /// Whether the server holds the position of this stream, so the run that delivers does not record its capture.
     pinned: bool,
     now: BTreeMap<String, String>,
     /// The marks of the columns of each table whose baseline this run takes.
@@ -129,7 +129,7 @@ impl CapturedNumbers {
         })
     }
 
-    /// Record the numbers after a run that succeeded, and the capture itself where no checkpoint file does.
+    /// Record the numbers after a run that succeeded, and the capture itself where the server holds the position.
     pub(super) fn keep(&self, state: &StateStore, outcome: &Result<()>) {
         if outcome.is_err() || self.now.is_empty() {
             return;

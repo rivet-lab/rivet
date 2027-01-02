@@ -137,7 +137,7 @@ pub fn run_apply_command(
     plan.resolve_destination(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
-    let config = admitted_config(opts.assembly(), &artifact, &state, plan_dir, &plan)?;
+    let config = admitted_config(opts.assembly(), &artifact, &state, &plan)?;
     let (result, summary) = crate::pipeline::run_export_job_with_chunk_source(
         opts.assembly(),
         &plan,
@@ -297,7 +297,6 @@ fn admitted_config(
     assembly: crate::pipeline::Assembly,
     artifact: &PlanArtifact,
     state: &StateStore,
-    plan_dir: &Path,
     plan: &ResolvedRunPlan,
 ) -> Result<Option<crate::config::Config>> {
     let Some(path) = artifact.config_path.as_deref() else {
@@ -312,7 +311,7 @@ fn admitted_config(
                 .find(|e| e.name == artifact.export_name)
             {
                 load_spec::refuse_recorded_unit(
-                    assembly, &config, export, state, plan_dir, None, overrides,
+                    assembly, &config, export, state, path, None, overrides,
                 )?;
             }
             Ok(Some(config))
@@ -437,8 +436,7 @@ fn record_applied(
         .iter()
         .find(|e| e.name == artifact.export_name);
     if let Some((path, export)) = artifact.config_path.as_deref().zip(planned) {
-        let dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
-        record_after_run(engines, config, export, state, dir, None, summary);
+        record_after_run(engines, config, export, state, path, None, summary);
     }
 }
 
@@ -579,15 +577,9 @@ mod tests {
         artifact.config_path = Some(path.to_string_lossy().into_owned());
         let state = StateStore::open_in_memory().unwrap();
         assert!(
-            admitted_config(
-                crate::pipeline::TEST_ASSEMBLY,
-                &artifact,
-                &state,
-                dir.path(),
-                &plan
-            )
-            .unwrap()
-            .is_none()
+            admitted_config(crate::pipeline::TEST_ASSEMBLY, &artifact, &state, &plan)
+                .unwrap()
+                .is_none()
         );
         let columns = [crate::state::LoadSpecColumn {
             name: "at".into(),
@@ -606,25 +598,13 @@ mod tests {
             .load_specs()
             .record_load_spec(&artifact.export_name, None, &key, &columns, None, "run-1")
             .unwrap();
-        admitted_config(
-            crate::pipeline::TEST_ASSEMBLY,
-            &artifact,
-            &state,
-            dir.path(),
-            &plan,
-        )
-        .expect_err("a kept table: the source is read");
+        admitted_config(crate::pipeline::TEST_ASSEMBLY, &artifact, &state, &plan)
+            .expect_err("a kept table: the source is read");
         std::fs::write(&path, yaml).unwrap();
         assert!(
-            admitted_config(
-                crate::pipeline::TEST_ASSEMBLY,
-                &artifact,
-                &state,
-                dir.path(),
-                &plan
-            )
-            .unwrap()
-            .is_none()
+            admitted_config(crate::pipeline::TEST_ASSEMBLY, &artifact, &state, &plan)
+                .unwrap()
+                .is_none()
         );
     }
 
@@ -638,14 +618,8 @@ mod tests {
         let mut artifact = fresh_artifact();
         artifact.config_path = Some(path.to_string_lossy().into_owned());
         let plan = unreachable_plan();
-        admitted_config(
-            crate::pipeline::TEST_ASSEMBLY,
-            &artifact,
-            &state,
-            dir.path(),
-            &plan,
-        )
-        .expect_err("the source is read");
+        admitted_config(crate::pipeline::TEST_ASSEMBLY, &artifact, &state, &plan)
+            .expect_err("the source is read");
     }
 
     fn unreachable_plan() -> ResolvedRunPlan {

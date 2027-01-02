@@ -117,7 +117,7 @@ const CASES: &[(&str, Expect, Expect, Expect, Expect, Expect)] = &[
         Test("fn oracle_cdc_log_gone_before_the_first_changes_run_is_refused"),
     ),
     (
-        // #99: distinct from vanished_anchor_loud — the checkpoint FILE itself is
+        // #99: distinct from vanished_anchor_loud — the stored position itself is
         // corrupt/truncated (not valid JSON), not a valid checkpoint whose
         // server-side anchor vanished. `.ok().flatten()` swallowed it into "no
         // checkpoint" → re-anchor at 'current' → silent gap. Every engine loads
@@ -239,14 +239,11 @@ const CASES: &[(&str, Expect, Expect, Expect, Expect, Expect)] = &[
     ),
     (
         "gremlin_checkpoint_write_failure",
-        Test("fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless"),
-        NA(
-            "checkpoint save is the shared Position::save path; PG's primary \
-            anchor is the slot (server-side)",
-        ),
-        NA("same shared Position::save path; pinned once on MySQL"),
-        NA("same shared Position::save path (Mongo persists the token there too)"),
-        NA("same shared Position::save path; pinned once on MySQL"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
+        Test("fn a_position_that_is_not_stored_fails_the_run_and_loses_nothing"),
     ),
     (
         "concurrent_writers_mbt",
@@ -343,6 +340,8 @@ fn every_cdc_engine_covers_every_conformance_case() {
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/live_cdc_golden.rs")).unwrap());
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/live_cdc_oracle.rs")).unwrap());
     mysql_pg.push_str(&fs::read_to_string(root.join("tests/live/live_cdc_mbt.rs")).unwrap());
+    let position = fs::read_to_string(root.join("tests/live/live_cdc_position.rs")).unwrap();
+    let axis = axis + &position;
     mysql_pg.push_str(&parity);
     mysql_pg.push_str(&axis);
     let mssql =
@@ -454,8 +453,6 @@ fn derived_capture_marker_set_is_pinned() {
         "run_nudged(",
         "run_ok(",
         "run_ok_capture(",
-        // `Rig::run_ok_capture_known_defect` — one run with a known defect excused.
-        "run_ok_capture_known_defect(",
         "run_rivet(",
         "run_rivet_args_bounded(",
         "run_rivet_args_bounded_env(",
@@ -981,7 +978,8 @@ fn oracle_class_census_is_pinned() {
 // 213 -> 215 (2027-01-01): the SQL Server and Oracle cells of a captured text with no UTF-8 form compare the re-baselined table with DuckDB.
 // 215 -> 216 (2027-01-01): the PostgreSQL cell of a captured text that is not UTF-8 is graded against the source by DuckDB and by the source's own row count.
 // 216 -> 217 (2027-01-02): the cell of a stream whose relative path moved reads the parts with DuckDB.
-const PIN_INDEPENDENT: usize = 217; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 217 -> 263 (2027-01-02): the cells of the position the state keeps, one body per case on five engines, read the delivered ids with DuckDB.
+const PIN_INDEPENDENT: usize = 263; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.
@@ -1068,7 +1066,8 @@ const PIN_SELF_COUNTER: usize = 6; // ratchet-pin: cdc-census-self-counter (revi
 // 118 -> 116 (2026-12-25): the hand cells of `rivet cdc` are generated and run through one body.
 // 115 -> 114 (2026-12-25): the crash points of a stream are swept by the cdc-axis cells on every engine, not by a hand test on MySQL.
 // 114 -> 107 (2026-12-31): the per-engine CDC cells are generated and run through shared bodies.
-const PIN_PRESENCE: usize = 107; // ratchet-pin: cdc-census-presence (review 2027-02-01)
+// 107 -> 106 (2027-01-01): a failed store of the position is a cell of every engine that reads the delivered ids, not a hand cell of MySQL.
+const PIN_PRESENCE: usize = 106; // ratchet-pin: cdc-census-presence (review 2027-02-01)
 
 /// TIER 2 (harness audit, 2026-08-29): a test whose NAME makes a
 /// COMPLETENESS claim must carry a class-(a) INDEPENDENT oracle — not merely
@@ -1403,10 +1402,8 @@ fn every_live_cdc_test_asserts_an_outcome() {
                 // a setup WRITE (`write_checkpoint(.., &rig.checkpoint())`),
                 // so a test could satisfy the gate without reading anything
                 // back (r2 bughunt find).
-                || chunk.contains("fs::read(rig.checkpoint())")
-                || chunk.contains("read_to_string(rig.checkpoint())")
-                || chunk.contains("fs::read(&ckpt")
-                || chunk.contains("read_to_string(&ckpt");
+                || chunk.contains("position::kept(")
+                || chunk.contains("position::kept_json(");
             if runs_capture && !asserts_outcome {
                 naked.push(format!("{file}::{name}"));
             }

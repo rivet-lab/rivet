@@ -8,6 +8,7 @@
 //! a CDC stream that cannot continue goes through `Rig::refuses_twice_and_walks_out`.
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use crate::live_cdc_schema_drift::accepts_what_no_log_tells;
 use rivet::config::SourceType;
@@ -1971,24 +1972,31 @@ fn rebaseline<'a>(has_baseline: bool) -> Remedy<'a> {
     })
 }
 
-/// What an operator does first: the checkpoint file goes, and nothing else.
+/// What an operator may try first: the kept position goes, and nothing else.
 fn deletes_only_the_checkpoint(then: Then<'_>) -> Remedy<'_> {
-    Remedy::wrong("deletes the checkpoint file and nothing else", then, |r| {
-        let _ = std::fs::remove_file(r.checkpoint());
+    Remedy::wrong("deletes the kept position and nothing else", then, |r| {
+        position::discard(&r.checkpoint());
+        if r.cdc_source_url().starts_with("postgres") {
+            r.rebuilt(|rig| {
+                rig.a_failed_run_may_leave(
+                    &[Leftover::CdcCheckpoint],
+                    "the slot still holds the lost position, and a run records it before it reads",
+                )
+            });
+        }
     })
 }
 
 /// A stream with a baseline (`initial: snapshot`) and one drained change, then a checkpoint that is not JSON; returns the bytes it held.
-fn with_a_corrupt_checkpoint(mut s: CdcScenario) -> (CdcScenario, Vec<u8>) {
+fn with_a_corrupt_checkpoint(mut s: CdcScenario) -> (CdcScenario, String) {
     s.insert(1);
     s.settle();
     s.rig.run_ok();
     s.insert(2);
     s.settle();
     s.rig.run_ok();
-    let good =
-        std::fs::read(s.rig.checkpoint()).expect("fixture: the baseline run wrote a checkpoint");
-    std::fs::write(s.rig.checkpoint(), b"{not json").expect("corrupt the checkpoint");
+    let good = position::kept(&s.rig.checkpoint()).expect("a kept position");
+    position::keep(&s.rig.checkpoint(), "{not json");
     (s, good)
 }
 
@@ -2228,7 +2236,7 @@ fn rows_gone_unlogged_are_refused_by_code(
     )
 }
 
-/// Both reports, RESULTS 13: a corrupt checkpoint is refused as `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), every cycle; restoring the file or the re-baseline delivers the source, and deleting the file alone ends as `delete_alone`.
+/// Both reports, RESULTS 13: a corrupt checkpoint is refused as `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), every cycle; restoring it or the re-baseline delivers the source, and deleting it alone ends as `delete_alone`.
 fn corrupt_checkpoint_is_refused_by_code(stream: impl Fn() -> CdcScenario, delete_alone: Then<'_>) {
     let refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
     let (mut s, _) = with_a_corrupt_checkpoint(stream());
@@ -2236,8 +2244,8 @@ fn corrupt_checkpoint_is_refused_by_code(stream: impl Fn() -> CdcScenario, delet
     s.rig
         .refuses_twice_and_walks_out(&["run"], &[], refused, given_up);
     let (mut s, good) = with_a_corrupt_checkpoint(stream());
-    let restored = Remedy::new("Restore the file", Then::DeliversTheSource, move |r| {
-        std::fs::write(r.checkpoint(), &good).expect("restore the checkpoint")
+    let restored = Remedy::new("Restore it", Then::DeliversTheSource, move |r| {
+        position::keep(&r.checkpoint(), &good)
     });
     s.rig
         .refuses_twice_then(&["run"], &[], refused, vec![restored]);
@@ -2824,7 +2832,7 @@ fn stream_with_column(
     }
 }
 
-/// Run `other.yaml`, written beside the config of `rig`: the same stream and checkpoint under an export, a destination and (PostgreSQL) a slot of its own.
+/// Run `other.yaml`, written beside the config of `rig`, and leave its position in the checkpoint file both name, as a release before 0.36 does: the same stream under an export, a destination and (PostgreSQL) a slot of its own.
 pub(crate) fn another_config_reads_the_checkpoint(rig: &Rig) -> Option<Slot> {
     let config = rig.config_path();
     let dir = config.parent().expect("the rig's directory").to_path_buf();
@@ -2860,6 +2868,11 @@ pub(crate) fn another_config_reads_the_checkpoint(rig: &Rig) -> Option<Slot> {
         first.status.success(),
         "the other config reads first:\n{}",
         String::from_utf8_lossy(&first.stderr)
+    );
+    position::back_to_a_file_of(
+        &rig.checkpoint(),
+        &dir.join("other.yaml"),
+        &format!("{name}_other"),
     );
     slot
 }
@@ -2898,8 +2911,9 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType)
     )));
     let shared = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5);
     assert_refused(&s.rig.run(), shared);
+    let recorded = "SELECT COUNT(*) FROM export_metrics WHERE export_name = '{export}' AND status = 'failed' AND mode = 'cdc'";
     assert_eq!(
-        refusals_recorded(&s.rig),
+        s.rig.state_count(recorded),
         1,
         "the refused stream is recorded"
     );
@@ -2907,7 +2921,7 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out(kind: SourceType)
         .refuses_twice_and_walks_out(&["run"], &[], shared, remedies);
 }
 
-/// `rivet cdc` over the checkpoint a `mode: cdc` export owns is refused `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5) before it reads or acks a change, the checkpoint untouched, the file present or gone; the export then delivers every change.
+/// `rivet cdc` over the checkpoint a `mode: cdc` export owns is refused `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5) before it reads or acks a change, the checkpoint untouched, as long as the export did not move it into the state; the export then delivers every change.
 fn cdc_command_is_refused_an_export_checkpoint(mut s: CdcScenario) {
     s.insert(1);
     s.settle();
@@ -2915,7 +2929,9 @@ fn cdc_command_is_refused_an_export_checkpoint(mut s: CdcScenario) {
     s.insert(2);
     s.settle();
     let ckpt = s.rig.checkpoint();
-    let held = std::fs::read(&ckpt).expect("the export wrote its checkpoint");
+    position::back_to_a_file(&ckpt);
+    s.rig.config_path();
+    let held = position::kept(&ckpt).expect("a kept position");
     let refused = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5);
     for _ in 0..2 {
         let out = s.rig.cli_cdc_raw(true, &[]);
@@ -2926,15 +2942,16 @@ fn cdc_command_is_refused_an_export_checkpoint(mut s: CdcScenario) {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(
-            std::fs::read(&ckpt).expect("the checkpoint stays"),
+            position::kept(&ckpt).expect("a kept position"),
             held,
             "the refused command left the export's position alone"
         );
     }
     s.rig.run_ok();
-    std::fs::remove_file(&ckpt).expect("lose the checkpoint file");
-    assert_refused(&s.rig.cli_cdc_raw(true, &[]), refused);
-    assert!(!ckpt.exists(), "the refusal does not recreate the file");
+    assert!(
+        !ckpt.exists(),
+        "the export moved its position into the state"
+    );
 }
 
 /// The operator-contract row `rivet_cdc_command_on_an_export_checkpoint` on the source `kind`.
@@ -3440,7 +3457,7 @@ fn both_outputs_drain(files: &Rig, printed: &Rig, changes: usize) {
 
 /// A continuous run of `open` over a table with one waiting change and then silence, while `elsewhere` keeps writing to another table, ends by itself, writes that change and moves its checkpoint. The position it moved to.
 fn a_continuous_run_ends_over_a_silent_table(open: &Rig, mut elsewhere: impl FnMut()) -> String {
-    let at = || std::fs::read_to_string(open.checkpoint()).expect("a checkpoint");
+    let at = || position::kept(&open.checkpoint()).expect("a kept position");
     let parts = || {
         crate::common::files_under(&open.out_dir())
             .iter()
@@ -3469,7 +3486,7 @@ fn a_continuous_run_ends_over_a_silent_table(open: &Rig, mut elsewhere: impl FnM
 
 /// A reader pinned where a continuous run ended prints the one change written after it.
 fn resumes_with_one_change(reader: Rig) {
-    let position = std::fs::read_to_string(reader.checkpoint()).unwrap();
+    let position = position::kept(&reader.checkpoint()).expect("a kept position");
     assert_eq!(reader.cli_cdc_ndjson(true).len(), 1, "after {position}");
 }
 
@@ -5676,7 +5693,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mysql() {
             Then::DeliversTheSource,
             |r| {
                 assert!(
-                    !r.checkpoint().exists(),
+                    position::kept(&r.checkpoint()).is_none(),
                     "a first CDC run refused after its anchor left its checkpoint"
                 );
                 let rows = r.state_count(
@@ -5714,7 +5731,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_mssql() {
             Then::DeliversTheSource,
             |r| {
                 assert!(
-                    !r.checkpoint().exists(),
+                    position::kept(&r.checkpoint()).is_none(),
                     "a first CDC run refused after its anchor left its checkpoint"
                 );
                 let rows = r.state_count(
@@ -5754,7 +5771,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_on_oracle() {
             Then::DeliversTheSource,
             |r| {
                 assert!(
-                    !r.checkpoint().exists(),
+                    position::kept(&r.checkpoint()).is_none(),
                     "a first CDC run refused after its anchor left its checkpoint"
                 );
                 let rows = r.state_count(
@@ -5807,7 +5824,7 @@ fn a_refused_cdc_run_leaves_no_checkpoint_on_mssql() {
             "Re-enable the table with the full column list",
             Then::DeliversTheSource,
             |r| {
-                assert!(!r.checkpoint().exists(), "a refused run left its checkpoint");
+                assert!(position::kept(&r.checkpoint()).is_none(), "a refused run left its checkpoint");
                 mssql_cdc_exec(&format!(
                     "EXEC sys.sp_cdc_disable_table @source_schema=N'dbo', @source_name=N'{table}', @capture_instance=N'{ci}'; \
                      DELETE FROM dbo.{table}"
@@ -5835,7 +5852,7 @@ fn a_refused_cdc_run_leaves_no_checkpoint_on_mongo() {
         Refused::by_code(CDC_PREREQUISITE, 1),
         vec![Remedy::new("replica set", Then::DeliversTheSource, |r| {
             assert!(
-                !r.checkpoint().exists(),
+                position::kept(&r.checkpoint()).is_none(),
                 "a refused run left its checkpoint"
             );
             r.rebuilt(|r| r.source_url(&MongoTest::url(port, &db)));
@@ -5859,7 +5876,7 @@ fn a_refused_cdc_run_leaves_no_checkpoint_on_oracle() {
             Then::DeliversTheSource,
             move |r| {
                 assert_eq!(
-                    std::fs::metadata(r.checkpoint()).map(|m| m.len()).ok(),
+                    position::kept(&r.checkpoint()),
                     None,
                     "a first CDC run refused for its prerequisite left its checkpoint"
                 );
@@ -6193,7 +6210,7 @@ fn a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo() {
             text(&out)
         );
         assert_eq!(
-            std::fs::read(rig.checkpoint()).ok(),
+            position::kept(&rig.checkpoint()),
             None,
             "cycle {cycle}: the refused stream left no checkpoint"
         );
@@ -7029,7 +7046,7 @@ fn a_checkpoint_names_no_server(s: &mut CdcScenario, fields_without_a_server: &[
     s.rig.run_ok();
     s.insert(2);
     s.rig.run_ok();
-    let text = std::fs::read_to_string(s.rig.checkpoint()).expect("the checkpoint file");
+    let text = position::kept(&s.rig.checkpoint()).expect("a kept position");
     let checkpoint: serde_json::Value = serde_json::from_str(&text).expect("a JSON checkpoint");
     let fields: Vec<&str> = checkpoint
         .as_object()
@@ -7061,7 +7078,7 @@ fn a_checkpoint_of_another_server_is_refused_or_names_no_server(kind: SourceType
     s.rig.run_ok();
     s.insert(3);
     s.settle();
-    rewrite_checkpoint(&s.rig.checkpoint(), |v| v[field] = foreign.into());
+    position::edit(&s.rig.checkpoint(), |v| v[field] = foreign.into());
     s.rig.refuses_twice_and_walks_out(
         &["run"],
         &[],
@@ -7080,7 +7097,7 @@ fn a_checkpoint_of_another_server_is_refused_or_names_no_server(kind: SourceType
 fn a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle() {
     let _oracle = needs::<InTurn<Oracle>>();
     let s = oracle_stream_with_a_change_waiting("oc_ogap", |r| r);
-    rewrite_checkpoint(&s.rig.checkpoint(), |v| v["low_water"] = "1".into());
+    position::edit(&s.rig.checkpoint(), |v| v["low_water"] = "1".into());
     oracle_walk_out_of(s, "RIVET_SOURCE_CDC_LOG_GAP");
 }
 
@@ -7188,7 +7205,10 @@ fn cdc_stdout_refuses_a_partial_image_mysql(image: &str, set: &str) {
         "the whole images before the partial one are the source rows"
     );
     let ckpt = s.rig.checkpoint();
-    assert!(ckpt.exists(), "the anchor wrote a checkpoint");
+    assert!(
+        position::kept(&ckpt).is_some(),
+        "the anchor wrote a checkpoint"
+    );
     let mut writer = mysql::Conn::new(
         mysql::Opts::from_url(&mysql_cdc_url().replace("rivet:rivet@", "root:rivet@")).unwrap(),
     )
@@ -7211,11 +7231,11 @@ fn cdc_stdout_refuses_a_partial_image_mysql(image: &str, set: &str) {
         assert!(
             said.contains("a PARTIAL image")
                 && said.contains("binlog_row_image = FULL")
-                && said.contains("Re-baseline the stream in one run: delete the checkpoint file"),
+                && said.contains("Re-baseline the stream in one run: run `rivet state reset`"),
             "{image} {set}: the refusal names the cause and the re-baseline:\n{said}"
         );
         assert!(
-            ckpt.exists(),
+            position::kept(&ckpt).is_some(),
             "{image} {set}: the refused run keeps the checkpoint, and the repeat is refused the same way"
         );
     }
@@ -7227,7 +7247,7 @@ fn cdc_stdout_refuses_a_partial_image_mysql(image: &str, set: &str) {
             "UPDATE {table} SET a = 'a1', b = 'b1', c = 'c1' WHERE id = 1"
         ))
         .unwrap();
-    std::fs::remove_file(&ckpt).expect("the remedy deletes the checkpoint");
+    position::lose(&ckpt);
     assert_eq!(
         s.rig.cli_cdc_ndjson(true).len(),
         0,
@@ -7303,7 +7323,10 @@ fn cdc_to_stdout_refuses_a_table_without_all_column_logging_on_oracle() {
             !stdout.lines().any(|l| l.trim_start().starts_with('{')),
             "cycle {cycle}: a refused stream prints no change line:\n{stdout}"
         );
-        assert!(!rig.checkpoint().exists(), "cycle {cycle}: no checkpoint");
+        assert!(
+            position::kept(&rig.checkpoint()).is_none(),
+            "cycle {cycle}: no checkpoint"
+        );
     }
 }
 
@@ -7415,7 +7438,10 @@ fn cdc_files_refuse_a_partial_image_mysql(
         );
     }
     let ckpt = s.rig.checkpoint();
-    assert!(ckpt.exists(), "{what}: the anchor wrote a checkpoint");
+    assert!(
+        position::kept(&ckpt).is_some(),
+        "{what}: the anchor wrote a checkpoint"
+    );
     let mut writer = mysql::Conn::new(
         mysql::Opts::from_url(&mysql_cdc_url().replace("rivet:rivet@", "root:rivet@")).unwrap(),
     )
@@ -7444,7 +7470,7 @@ fn cdc_files_refuse_a_partial_image_mysql(
             "{what}: a refused image delivers none of its values ({marker})"
         );
         assert!(
-            ckpt.exists(),
+            position::kept(&ckpt).is_some(),
             "{what}: the refused run keeps the checkpoint, so the repeat is refused the same way"
         );
     }
@@ -7458,7 +7484,7 @@ fn cdc_files_refuse_a_partial_image_mysql(
         .unwrap();
     match surface {
         FileSurface::CdcOutputCsv => {
-            std::fs::remove_file(&ckpt).expect("the remedy deletes the checkpoint");
+            position::lose(&ckpt);
             ok(drain(&s), &format!("{what}: the re-baseline run"));
         }
         FileSurface::RunModeCdc => follow_rebaseline_remedy(&mut s.rig, false),

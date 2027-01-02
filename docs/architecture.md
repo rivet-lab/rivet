@@ -133,8 +133,8 @@ the batch path. Each adapter yields a canonical `ChangeEvent` (op, schema,
 table, before/after image, resume position); the CDC sink writes the
 after-image typed, prefixed with the meta columns `__op` / `__pos` / `__seq`
 (`__seq` is the total intra-transaction change order for correct current-state
-dedup). Resume is per-engine — PostgreSQL slot, MySQL binlog checkpoint file,
-SQL Server from-LSN, MongoDB resume token — and each is at-least-once.
+dedup). Resume is per-engine — PostgreSQL slot, MySQL binlog position,
+SQL Server from-LSN, MongoDB resume token, the last three kept in the state DB — and each is at-least-once.
 
 ---
 

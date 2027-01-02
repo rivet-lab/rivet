@@ -370,6 +370,16 @@ impl StateDb {
         self.allow_writes("lost_end", "export_metrics");
     }
 
+    /// Make the state refuse every position a CDC stream keeps after its first.
+    pub fn refuse_positions(&self) {
+        self.fail_writes("lost_position", "update", "cdc_position", "1 = 1");
+    }
+
+    /// Undo [`StateDb::refuse_positions`].
+    pub fn take_positions(&self) {
+        self.allow_writes("lost_position", "cdc_position");
+    }
+
     /// Install the trigger `name`, which fails every `write` (`insert`, `update`) of a row of the state table `table` that `when` holds for.
     fn fail_writes(&self, name: &str, write: &str, table: &str, when: &str) {
         match self.backend() {

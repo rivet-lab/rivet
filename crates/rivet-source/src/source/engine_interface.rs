@@ -1,7 +1,6 @@
 //! The engine interface: every question shared source code asks of one engine, answered once per engine by a type in that engine's module.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
@@ -9,7 +8,8 @@ use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, ReadableColumns,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PositionStore, PriorRun,
+    ReadableColumns,
 };
 use crate::source::init::InitEngine;
 use crate::source::preflight::{ExportProbe, ProbedSource};
@@ -206,10 +206,10 @@ pub trait EngineInterface: Sync {
     /// The captured tables of `export` whose change keys this engine guards against mixed key types.
     fn cdc_keyed_tables(&self, config: &Config, export: &ExportConfig) -> Vec<String>;
 
-    /// The key types the `checkpoint` file records for the `keyed` tables.
+    /// The key types the position in `checkpoint` records for the `keyed` tables.
     fn recorded_cdc_key_types(
         &self,
-        checkpoint: Option<&Path>,
+        checkpoint: &dyn PositionStore,
         keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>>;
 
@@ -302,38 +302,7 @@ impl RecordedKeyTypes for NoKeyTypes {
     }
 }
 
-/// The last position rivet confirmed on a stream's slot, kept beside the export's checkpoint and read where that file holds none.
-pub trait SlotPosition {
-    /// The positions rivet recorded, in no order, the furthest being the last; empty when none is recorded or the stream starts anew.
-    fn confirmed(&self) -> Result<Vec<Position>>;
-
-    /// Record `position`, asked before the slot is moved to it.
-    fn record(&self, position: &Position) -> Result<()>;
-}
-
-impl<T: SlotPosition + ?Sized> SlotPosition for std::sync::Mutex<T> {
-    fn confirmed(&self) -> Result<Vec<Position>> {
-        self.lock().unwrap_or_else(|p| p.into_inner()).confirmed()
-    }
-
-    fn record(&self, position: &Position) -> Result<()> {
-        self.lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .record(position)
-    }
-}
-
-/// The [`SlotPosition`] an open stream keeps for as long as it reads.
-#[derive(Clone)]
-pub struct KeptSlotPosition(pub std::sync::Arc<dyn SlotPosition + Send + Sync>);
-
-impl std::fmt::Debug for KeptSlotPosition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("KeptSlotPosition")
-    }
-}
-
-/// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the checkpoint file and the prior-run evidence.
+/// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the kept position and the prior-run evidence.
 pub struct CdcAnchor<'a> {
     pub source: SourceLink<'a>,
     pub slot: &'a str,
@@ -342,9 +311,8 @@ pub struct CdcAnchor<'a> {
     /// The tables the stream captures.
     pub tables: &'a [String],
     pub capture_instance: Option<&'a str>,
-    pub checkpoint: Option<&'a Path>,
-    /// What rivet confirmed on the slot before; `None` when no state is kept.
-    pub position: Option<&'a dyn SlotPosition>,
+    /// Where the stream keeps its position.
+    pub checkpoint: Option<&'a dyn PositionStore>,
     pub prior: PriorRun,
     /// The tables whose change keys are guarded and whose baseline is owed: the key types each holds now are recorded with the anchor.
     pub keys_owed: &'a [String],
@@ -567,13 +535,13 @@ impl EngineInterface for ReadsNothing {
         }
     }
 
-    /// The `keyed` tables the `checkpoint` file names in quotes are typed.
+    /// The `keyed` tables the position in `checkpoint` names in quotes are typed.
     fn recorded_cdc_key_types(
         &self,
-        checkpoint: Option<&Path>,
+        checkpoint: &dyn PositionStore,
         keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
-        let held = checkpoint.and_then(|p| std::fs::read_to_string(p).ok());
+        let held = checkpoint.load()?.map(|p| p.json().to_string());
         let held = held.unwrap_or_default();
         Ok(Box::new(NamedKeyTypes {
             held,

@@ -38,7 +38,7 @@ source, use the config-driven `rivet run` path with a `source.tls:` block (see
 | flag | meaning |
 | ------ | --------- |
 | `--server-id` | replica id for the binlog connection (MySQL). **Must be unique** — distinct from the source and every real replica. Default `4271`. |
-| `--checkpoint PATH` | persist/resume the log position. **Omission semantics differ per engine**: MySQL and MongoDB tail from the current position without checkpointing; PostgreSQL anchors server-side at the slot regardless (omission disarms the slot-loss hard error and, on this command, the check that no other reader moved the slot, which a `rivet run` export without a checkpoint keeps in the state DB); SQL Server with no checkpoint re-reads the **entire retained change table on every run**. Keep it set. A checkpoint belongs to one stream: `rivet cdc` over a checkpoint a `mode: cdc` export owns (or another `rivet cdc` stream's record names) is refused `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5) before it reads or acks a change. On the **first** checkpointed MySQL run the open position is persisted immediately (the client-side analogue of PostgreSQL's slot pinning at creation), so an idle first run still anchors the resume position — without it, changes landing between two idle scheduler cycles would be skipped. |
+| `--checkpoint PATH` | persist/resume the log position. **Omission semantics differ per engine**: MySQL and MongoDB tail from the current position without checkpointing; PostgreSQL anchors server-side at the slot regardless (omission disarms the slot-loss hard error and the check that no other reader moved the slot); SQL Server with no checkpoint re-reads the **entire retained change table on every run**. Keep it set. It is the one place a stream keeps its position in a file: a `mode: cdc` export keeps it in the [state database](state.md#the-position-of-a-cdc-stream-v45). A checkpoint belongs to one stream: `rivet cdc` over a checkpoint a `mode: cdc` export owns (or another `rivet cdc` stream's record names) is refused `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5) before it reads or acks a change. On the **first** checkpointed MySQL run the open position is persisted immediately (the client-side analogue of PostgreSQL's slot pinning at creation), so an idle first run still anchors the resume position — without it, changes landing between two idle scheduler cycles would be skipped. |
 | `--table NAME` | only emit this table (repeatable for NDJSON; **exactly one** required for `--output`, whose schema is resolved from the source). |
 | `--output DIR` | write typed Parquet/CSV files instead of NDJSON. |
 | `--max-events N` | stop after N changes; without it the default bounded run drains to the log end as of open and exits (stream until interrupted only with `--stream`). The checkpoint is saved at transaction-commit boundaries (never mid-transaction), so an interrupted run resumes from the last fully committed transaction — re-reading, never skipping, a partially processed one. **MongoDB is different**: every change of a transaction carries its own resume token, so the run stops at exactly N, inside a transaction too, and the next run delivers the rest of it. |
@@ -75,7 +75,7 @@ exports:
     mode: cdc
     format: parquet
     cdc:
-      checkpoint: /var/lib/rivet/orders.ckpt
+      checkpoint: /var/lib/rivet/orders.ckpt   # names the position in the state DB; no file is made
       until_current: true        # drain to now and exit — for a scheduler
       # per-engine, all optional:
       server_id: 4271            # MySQL replica id
@@ -94,7 +94,7 @@ A `mode: cdc` export reuses the export's `table`, `destination`, and `format`; t
 
 **`initial: snapshot` — the safe switch, enforced by construction.** On the
 first run (no anchor yet) rivet performs, in order: ① create the resume anchor
-(PostgreSQL slot / MySQL binlog checkpoint / SQL Server max-LSN checkpoint),
+(the PostgreSQL slot; on the other engines the log's current position, kept in the state DB),
 ② run a full batch snapshot of each table into
 `<destination>[/<table>]/snapshot/` (its own parts + `manifest.json` +
 `_SUCCESS`), ③ drain the change stream. Because the anchor predates the
@@ -102,11 +102,12 @@ snapshot read, a change landing mid-snapshot appears in **both** the snapshot
 and the stream — an overlap the PK + `__op` dedupe absorbs, never a gap.
 Subsequent runs skip the snapshot because the state DB records it as done (`cdc_snapshot` — the authoritative signal; the `snapshot/_SUCCESS` marker remains a legacy co-signal, so re-snapshotting requires clearing BOTH; a snapshot whose run did not pass `--validate` is recorded in neither, so the next run takes it again) and go straight to draining;
 a run that crashes mid-snapshot re-snapshots on retry (the anchor stays put, so
-nothing is lost). A first run that ends in an error before anything was delivered (no baseline done, no part written) releases the anchor it created: it drops the PostgreSQL slot, deletes the checkpoint file and forgets the captured-tables record, so the next run starts the stream clean; a slot or checkpoint that existed before the run is never dropped. A PostgreSQL slot that existed is moved to the present before the baseline when the stream starts over (no checkpoint, no baseline taken or half-taken, no file at the destination): the changes it held are older than the rows the baseline reads, and replayed after it they would put older values back. The move waits for the transactions open at that moment, as the creation of a slot does. A first run whose baseline wrote a part and then stopped (its `manifest.json` could not be written, a later chunk failed, it did not pass `--validate`) keeps the anchor and says so, so the next run takes the table again and captures every change made since, a delete included. A kept PostgreSQL slot holds WAL until a run succeeds; to give the export up, run the command the warning prints. If the release itself fails the run keeps its exit code and prints `RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED` with the object and the command that removes it. Once any snapshot completed, a MISSING server-side anchor
+nothing is lost). A first run that ends in an error before anything was delivered (no baseline done, no part written) releases the anchor it created: it drops the PostgreSQL slot and forgets the position and the captured-tables record, so the next run starts the stream clean; a slot or position that existed before the run is never dropped. A PostgreSQL slot that existed is moved to the present before the baseline when the stream starts over (no position, no baseline taken or half-taken, no file at the destination): the changes it held are older than the rows the baseline reads, and replayed after it they would put older values back. The move waits for the transactions open at that moment, as the creation of a slot does. A first run whose baseline wrote a part and then stopped (its `manifest.json` could not be written, a later chunk failed, it did not pass `--validate`) keeps the anchor and says so, so the next run takes the table again and captures every change made since, a delete included. A kept PostgreSQL slot holds WAL until a run succeeds; to give the export up, run the command the warning prints. If the release itself fails the run keeps its exit code and prints `RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED` with the object and the command that removes it. Once any snapshot completed, a MISSING server-side anchor
 (a dropped PostgreSQL slot) is a loud error, never a silent re-anchor — see
 "A vanished slot" below. Load order downstream: the snapshot prefix as the base table,
-then MERGE the CDC parts. MySQL / SQL Server require `cdc.checkpoint:` with
-`initial: snapshot` (it is the anchor); PostgreSQL anchors in the slot.
+then MERGE the CDC parts. Every engine but PostgreSQL, which anchors in the slot, requires
+`cdc.checkpoint:` with `initial: snapshot`: it names the anchor in the
+[state database](state.md#the-position-of-a-cdc-stream-v45).
 
 ```yaml
   - name: orders_cdc
@@ -181,7 +182,7 @@ both describe the first run's baseline, so config load refuses the pair.
 **Multiple CDC exports: each owns its stream resources.** A PostgreSQL slot has
 ONE consumer (a shared slot is advanced past changes the other export never
 read), a MySQL `server_id` has ONE connection (the server kills the older one),
-and a checkpoint file has ONE writer. Config validation rejects two `mode: cdc`
+and a checkpoint names ONE position. Config validation rejects two `mode: cdc`
 exports that resolve to the same slot / `server_id` / checkpoint — **including
 the defaults** (`rivet_slot`, `4271`): a multi-table CDC config must set them
 explicitly per export:
@@ -203,7 +204,7 @@ exports:
 **Or multiplex: several tables through ONE stream (`tables:`).** N single-table
 exports cost N slots — and PostgreSQL decodes the WAL once **per slot** (MySQL:
 N binlog connections). One export with `tables:` rides a single slot/connection
-and a single checkpoint, and routes each table's changes to its own sub-prefix
+and a single position, and routes each table's changes to its own sub-prefix
 (`<destination>/<table>/`, each with its own parts + `manifest.json` +
 `_SUCCESS` — exactly like N exports, minus the N−1 slots):
 
@@ -219,7 +220,7 @@ exports:
 
 The resume position is a property of the *stream*, so the at-least-once
 sequence generalises: every table's buffered part is flushed **before** the one
-checkpoint/ack advances — a crash mid-roll re-reads for all tables rather than
+position/ack advances — a crash mid-roll re-reads for all tables rather than
 losing any one of them.
 
 **`columns:` overrides on a multi-table export** support two key shapes: a bare
@@ -249,8 +250,8 @@ conserves). SQL Server has no such stream: CDC is enabled **per table**
 (`cdc.fn_cdc_get_all_changes_<instance>`) — there is no server-wide "all changes"
 surface to tap, so capture is inherently per-table. Use **one export per table**
 there, each with its own `capture_instance`; sharing a `capture_instance` between
-exports is safe (the change-table poll is read-only and resume state lives in the
-per-export checkpoint), and per-table exports never collide (no slot / `server_id`
+exports is safe (the change-table poll is read-only and each export keeps its own
+position), and per-table exports never collide (no slot / `server_id`
 — the change tables are populated by one shared capture Agent regardless of how
 many readers).
 
@@ -503,7 +504,7 @@ Limits:
 - Why a name match is enough, where the stream cannot read a statement: a captured name is built of ASCII letters, digits, `_` and `.` (the stream's open refuses any other); every client character set MySQL allows (it refuses `ucs2`, `utf16`, `utf16le` and `utf32`) writes ASCII as the same ASCII bytes; a comment cannot split an identifier (`ord/**/ers` is two words); an identifier has no escape that spells a letter another way (a doubled backtick is a different name); and DDL run from a procedure or `EXECUTE` is logged with its own text, naming what it changes. A statement that changes a captured table therefore carries its name as bytes, and the match finds it.
 - Where the server folds case (`lower_case_table_names` 1 or 2, read when the stream opens) the name in a statement can be spelled with characters that are not the ASCII letters of the configured name: the server folds the Kelvin sign (`U+212A`) to `k` and `U+0130` to `i`. So under a folding server a name matches when it matches under ASCII case folding with a non-ASCII unit allowed to stand for one `k` or one `i` and for no other letter (a unit is a byte of `0x80` or more, with one ASCII byte after it when the client character set writes the character with two or more bytes; one letter may be spelled by up to four such units). The argument: the server folds one character to at most one ASCII character, and the characters it folds are the ones the MySQL 8.0.46 and 8.4.13 collation corpus lists in its `folds` header (`U+0130` to `i`, `U+212A` to `k`); every non-ASCII character of an allowed client character set starts with a byte of `0x80` or more; ASCII never folds to a non-ASCII character. The rule over-matches (`ship` also matches `sh<non-ASCII>p` when that was never folded to `i`), and an over-match is an accepted over-stop, not a delivered loss; text in another script (Chinese, Cyrillic) cannot stand for a letter other than `k` or `i`, so a name that holds any other letter is never matched by it. With `lower_case_table_names = 0` the rule is the exact ASCII-case-insensitive byte match above, as before. The match runs on the bytes the statement was logged with, so it holds whatever the client character set, and a spelling the server folds (`TRUNCATE TABLE shop.KINDS`, or the Kelvin sign for `k`) is refused with `RIVET_SOURCE_CDC_UNDECODABLE` (exit 5) like any other statement that names the table (`RIVET_SOURCE_CDC_TRUNCATED` is the code of a `TRUNCATE` or `DROP` spelled exactly as the configured name). Without `columns_from: grants` the statement is read, not matched by bytes, and a statement is matched to its table by the exact fold of the server: on a folding server the ASCII letters of the name match in either case, and `U+0130` and `U+212A` match `i` and `k` only in the spelling the client character set gives them (`C4B0` and `E284AA` in utf8mb3, utf8mb4 and binary, `81309032` and `8136BF32` in gb18030, `8FAAC4` and nothing for `k` in ujis and eucjpms, `DD` and nothing for `k` in latin5; no other character set can spell them). A name that holds no letter the fold changes is compared exactly, so a table whose name only resembles a captured one (another script, an accented letter) is not stopped on. On `lower_case_table_names` = 0 the compare is exact, as before.
 - Without `columns_from: grants`, and under it, more statements that remove or move the rows of a captured table without a row event stop the stream before them with `RIVET_SOURCE_CDC_TRUNCATED` (exit 5; the re-baseline the message ends with is the remedy): `DROP DATABASE` or `DROP SCHEMA` of a database that holds a captured table (message: ``database `X`, which holds a captured table, was DROPped``), and `ALTER TABLE ... TRUNCATE PARTITION`, `DROP PARTITION` or `EXCHANGE PARTITION` of a captured table, an `EXCHANGE PARTITION` that swaps one in, or `DISCARD TABLESPACE` or `IMPORT TABLESPACE` of a captured table or of its partitions (message: ``captured table `shop.kinds` had a partition truncated, dropped or exchanged, or its tablespace discarded or imported``). MySQL logs none of them as row events, so every row they take out would stay live in the destination. Before this change they passed without a stop when `columns_from: grants` was off. `ANALYZE`, `OPTIMIZE`, `REBUILD` and `REORGANIZE PARTITION` change no row and continue. A table of the same name in another database is not the captured one, also when `table:` holds the bare name, and its statements continue. A `TRUNCATE`, `DROP TABLE` or statement-format write that the server resolves to a captured table through its case fold (`TRUNCATE TABLE SHOP.KINDS` on `lower_case_table_names` = 1) stops the same way; before this change it passed.
-- `DROP DATABASE` of a database that holds a captured table is refused when the next run starts, or by the grants re-read, with `RIVET_SOURCE_COLUMNS_UNREADABLE` (exit 1), as before: a table that is gone cannot be told from one whose columns were revoked, and the message asks for a `GRANT SELECT` that cannot be given on a table that does not exist. To get past it, re-create the table, `GRANT SELECT` on the columns the export needs, and re-baseline the stream (delete the checkpoint and the export's `cdc_snapshot` rows, move the destination files out, as the message of the other stops prints), or drop the table from the export.
+- `DROP DATABASE` of a database that holds a captured table is refused when the next run starts, or by the grants re-read, with `RIVET_SOURCE_COLUMNS_UNREADABLE` (exit 1), as before: a table that is gone cannot be told from one whose columns were revoked, and the message asks for a `GRANT SELECT` that cannot be given on a table that does not exist. To get past it, re-create the table, `GRANT SELECT` on the columns the export needs, and re-baseline the stream (`rivet state reset`, delete the export's `cdc_snapshot` rows, move the destination files out, as the message of the other stops prints), or drop the table from the export.
 - A grant change not written to the binlog (`sql_log_bin = 0`, a direct `mysql.*` edit without `FLUSH PRIVILEGES`) takes effect on the next run only.
 
 #### PostgreSQL - column grants (`source.columns_from: grants`)
@@ -785,7 +786,7 @@ exports:
 Limits:
 
 - The login needs `GRANT SELECT ON SCHEMA::cdc` to read `cdc.captured_columns`; without it the policy cannot read the instance and refuses with the setup statement.
-- A checkpoint taken on the old (wider) instance cannot resume on the new one: its LSN is below the new instance's minimum and the run stops with `RIVET_SOURCE_CDC_LOG_GAP`. [Re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) with `cdc.initial: snapshot` and a fresh checkpoint.
+- A checkpoint taken on the old (wider) instance cannot resume on the new one: its LSN is below the new instance's minimum and the run stops with `RIVET_SOURCE_CDC_LOG_GAP`. [Re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) with `cdc.initial: snapshot`.
 - A grant change while a run is open is seen when rivet reads each batch of the change table, not when it happens: the run is refused with `RIVET_SOURCE_CDC_GRANTS_CHANGED` (exit 2) naming what changed, nothing of that batch is delivered, and the next run reads the grants as they are then (a revoked column makes the instance wider than the grants and that run is refused as above). A `REVOKE` undone before the next batch read is not seen. A denied read inside a run ends with the server's error (`RIVET_SOURCE_QUERY_FAILED`).
 - `rivet check` needs `VIEW DATABASE PERFORMANCE STATE` for its row-size probe on any account, with or without the policy.
 
@@ -909,11 +910,9 @@ whose `recovery_fork_guid` changed (a `RESTORE` rewound the log). Recover with a
 A checkpoint written before rivet recorded the identity resumes with a warning.
 
 **PostgreSQL — the slot does not survive a failover.** The slot is the resume position, and
-it lives on the server it was created on, so a promoted standby has none. With
-`cdc.checkpoint:` set, rivet refuses to continue there (`slot … is missing but prior-run
-evidence exists`) and writes nothing. **Without a checkpoint it creates a new slot with a
-warning, and the changes written between the failover and that run are lost** — set
-`cdc.checkpoint:` on any stream that may fail over. Following a failover (failover slots,
+it lives on the server it was created on, so a promoted standby has none. rivet
+refuses to continue there (`slot … is missing but a position from a prior run is on record`) and
+writes nothing, as long as the state DB is the one the stream ran with. Following a failover (failover slots,
 PostgreSQL 17+) is not implemented.
 
 **MongoDB — the stream follows a member switch.** The resume token lives in the replica
@@ -1126,7 +1125,7 @@ capture instance with fewer columns than its table, with or without `--table`), 
 printed or written as positional values, by `--output`, `mode: cdc` and stdout alike: the
 drain stops with `RIVET_SOURCE_CDC_PREREQUISITE` (exit 1) before that line or row and the
 checkpoint does not move past it, so a repeat is refused the same way. On MySQL the refusal of
-a change already in the binlog prints the re-baseline steps, the same ones `--output` and `mode: cdc` print (`Re-baseline the stream in one run:`). For `rivet cdc` alone the short form is enough: delete the checkpoint file and drain once. `rivet run` with `mode: cdc` follows every printed step, because deleting the checkpoint file alone is refused with `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5). The
+a change already in the binlog prints the re-baseline steps, the same ones `--output` and `mode: cdc` print (`Re-baseline the stream in one run:`). For `rivet cdc` alone the short form is enough: delete the checkpoint file and drain once. `rivet run` with `mode: cdc` follows every printed step: `rivet state reset` alone anchors at the current position and skips the changes since the stored one. The
 refusal at open prints the setting to change instead: for a global `MINIMAL` or `NOBLOB`,
 to set `binlog_row_image = FULL` and re-run; for an SQL Server capture instance that omits
 a column, to re-enable the table with the full column list (`Re-enable the table with the
@@ -1200,7 +1199,7 @@ the open part as they arrive, in portions of 5,000 rows or 16 MiB per table, and
 the part is uploaded only when it is complete, so a transaction is still one part
 and the position still moves only after its COMMIT. While the adapter waits
 for that COMMIT (SQL Server: for the end of a poll) it keeps the first portion in memory and the rest in a file under
-`.rivet-spill` beside the checkpoint (`<config dir>/.rivet/spill` without one);
+`<config dir>/.rivet/spill` (`.rivet-spill` beside the file when `cdc.checkpoint` or `--checkpoint` names one);
 the file is readable by its owner only and is deleted when the transaction has
 been read back. Every record in it carries a checksum: a record the disk changed
 stops the run (`RIVET_INTERNAL_SPILL`, exit 6) with the position unmoved, and a
@@ -1309,12 +1308,12 @@ paths, never a silent NULL.
 
 For the full operational failure playbook — every symptom, what rivet does, how to recover, how to prevent — see [cdc-failure-modes.md](cdc-failure-modes.md).
 
-**A vanished slot is a loud error, not a silent restart.** When a resume
-checkpoint exists but the slot is gone (dropped by an operator, or invalidated
+**A vanished slot is a loud error, not a silent restart.** When the state DB holds
+a position of the stream but the slot is gone (dropped by an operator, or invalidated
 and removed), rivet refuses to re-create it — a fresh slot would anchor at the
 *current* position and silently skip everything since the drop. The run fails
-with the [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) steps; delete the checkpoint file alone only when you explicitly
-accept a fresh anchor and the gap. Without a checkpoint or a completed baseline,
+with the [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) steps; run `rivet state reset` alone only when you explicitly
+accept a fresh anchor and the gap. Without a position or a completed baseline on record,
 rivet cannot tell a dropped slot from a first run: it creates the slot and warns
 with the same steps.
 
@@ -1538,29 +1537,34 @@ needs its own stream objects and its own state, or the two configs consume each 
 
 - **PostgreSQL**: its own `slot:` (`rivet init --mode cdc -o <file>` names it after the file). The
   slot is consume-on-read: a second config reading the same slot takes the changes the first one
-  has not read yet. rivet records the last position it confirmed before it advances the slot, in
-  the `checkpoint:` file and in the state DB, and a run whose slot another reader moved past that
+  has not read yet. rivet records the last position it confirmed in the state DB before it advances
+  the slot, and a run whose slot another reader moved past that
   position is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5, "another reader consumed the changes
-  between them"): the changes are gone from this stream, so re-baseline it as the text says. The
-  file answers when it holds a position, the state DB otherwise. Three cases to know without a
-  `checkpoint:` file:
+  between them"): the changes are gone from this stream, so re-baseline it as the text says. Four
+  cases to know:
   - You moved the slot yourself, or you accept the loss: `rivet state reset -c <config> -e <export>`,
     and the next run goes on from where the slot stands.
+  - rivet 0.35.0 read the stream with `until_current: false`: it could save an older position after the
+    slot had moved. When the largest `__pos` of the last delivered files is where the slot is confirmed,
+    nothing was lost, and the same `rivet state reset` lets the stream go on with no new baseline.
   - The state DB was lost or replaced: rivet has nothing to compare, and records where the slot
     stands on that run.
   - Two machines take turns on one slot, each with a state DB of its own: the one that waited is
     refused. Give both one state (`RIVET_STATE_URL`).
-- **MySQL**: its own `server_id:` (two readers with one id evict each other's binlog connection)
-  and its own `checkpoint:`; the binlog itself is not consumed by a reader, so a second config loses
+- **MySQL**: its own `server_id:` (two readers with one id evict each other's binlog connection);
+  the binlog itself is not consumed by a reader, so a second config loses
   nothing from it.
-- **Every engine**: its own `checkpoint:` path and its own state (a state DB of its own, or a config
-  directory of its own for the SQLite file).
+- **Every engine**: its own state (a state DB of its own, or a config directory of its own for the
+  SQLite file), or on a shared state an export name of its own. A second config with the name, the source and the
+  `checkpoint:` line of the first that captures other tables or delivers elsewhere is refused,
+  `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5)
+  ([whose position it is](state.md#the-position-of-a-cdc-stream-v45)).
 
 ### Recovery, in one line
 
-Re-run to resume from the last checkpoint (the common case). If the run reports the
+Re-run to resume from the last position (the common case). If the run reports the
 position is unrecoverable (PostgreSQL slot invalidated, MySQL binlog purged, SQL
-Server retention exceeded), **[re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream**: delete the checkpoint, move every
+Server retention exceeded), **[re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream**: run `rivet state reset` for the export, move every
 file out of the export's destination, delete its `cdc_snapshot` rows, give it
 `cdc.initial: snapshot` if it has none, and re-run. That run anchors first and re-reads the table after, so the stream overlaps the
 snapshot (duplicates, which the load deduplicates) instead of leaving the changes in

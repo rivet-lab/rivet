@@ -279,7 +279,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, mpsc};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
     /// What the stub server does with a statement that holds the word.
@@ -486,11 +486,11 @@ mod tests {
     /// A state on the stub server at `url`.
     fn state_at(url: &str) -> crate::state::Db {
         crate::state::Db {
-            conn: crate::state::StateConn::Postgres(Box::new(
+            conn: crate::state::StateConn::Postgres(Arc::new(Mutex::new(
                 PgSession::open_with(url, PATIENCE).unwrap(),
-            )),
+            ))),
             state_ref: crate::state::StateRef::Postgres(url.into()),
-            in_tx: Cell::default(),
+            in_tx: Default::default(),
         }
     }
 
@@ -542,5 +542,23 @@ mod tests {
         assert_eq!(dialled.load(Ordering::SeqCst), 2);
         db.batch("SELECT 1").unwrap();
         assert_eq!(dialled.load(Ordering::SeqCst), 3);
+    }
+
+    /// A second handle of a store asks over the first one's session, and is inside the unit of work the first began.
+    #[test]
+    fn a_second_handle_opens_no_connection() {
+        let (url, dialled, _) = stub();
+        let store = crate::state::StateStore { db: state_at(&url) };
+        let other = store.another_handle().unwrap();
+        other.db.batch("SELECT 1").unwrap();
+        assert_eq!(dialled.load(Ordering::SeqCst), 1);
+        let cut = store.db.transaction(|| {
+            store.db.batch("close").unwrap_err();
+            other.db.batch("SELECT 1")
+        });
+        assert_eq!(refusal(&cut.unwrap_err()), RETRYABLE);
+        drop(store);
+        other.db.batch("SELECT 1").unwrap();
+        assert_eq!(dialled.load(Ordering::SeqCst), 2);
     }
 }

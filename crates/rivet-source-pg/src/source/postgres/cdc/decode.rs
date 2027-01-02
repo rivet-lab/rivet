@@ -245,7 +245,7 @@ fn rebaseline_steps(slot: &str) -> String {
         String::new(),
         format!(
             "first drop its slot (`SELECT pg_drop_replication_slot('{slot}')` on the source): \
-             a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
+             a PostgreSQL stream resumes from its slot, and a \
              re-baseline that keeps the slot reads the same log from the same position and \
              refuses again; then "
         )
@@ -264,8 +264,8 @@ fn rebaseline_steps(slot: &str) -> String {
          those rows again first."
     );
     format!(
-        "Re-baseline the stream in this order: {drop_slot}delete the checkpoint file \
-         if there is one, move every file out of the export's destination, delete the export's `cdc_snapshot` rows, {truncate}give it \
+        "Re-baseline the stream in this order: {drop_slot}run `rivet state reset` for the \
+         export, move every file out of the export's destination, delete the export's `cdc_snapshot` rows, {truncate}give it \
          `cdc.initial: snapshot`, and re-run. The new baseline reads the table as it is now, \
          under the column's current type.{late}"
     )
@@ -873,9 +873,9 @@ mod tests {
             changes between. \
             Re-baseline the stream in this \
             order: first drop its slot (`SELECT pg_drop_replication_slot('the_slot')` on the \
-            source): a PostgreSQL stream resumes from its slot, not from a checkpoint file, and a \
+            source): a PostgreSQL stream resumes from its slot, and a \
             re-baseline that keeps the slot reads the same log from the same position and \
-            refuses again; then delete the checkpoint file if there is one, move every file out \
+            refuses again; then run `rivet state reset` for the export, move every file out \
             of the export's destination, delete the export's `cdc_snapshot` rows, truncate its `<table>__changes` table if a warehouse \
             load consumes the stream, give it `cdc.initial: snapshot`, and re-run. The new \
             baseline reads the table as it is now, under the column's current type. If a \
@@ -1121,9 +1121,9 @@ mod tests {
                 && why.contains(
                     "first drop its slot (`SELECT pg_drop_replication_slot('s1')` on the source)"
                 )
-                && why.contains("resumes from its slot, not from a checkpoint file")
+                && why.contains("resumes from its slot, and a re-baseline")
                 && why.contains(
-                    "refuses again; then delete the checkpoint file if there is one, move every \
+                    "refuses again; then run `rivet state reset` for the export, move every \
                      file out of the export's destination"
                 )
                 && why.contains("delete the export's `cdc_snapshot` rows")

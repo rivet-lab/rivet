@@ -104,19 +104,21 @@ fn cli_cdc(dir: &Path, e: &Engine, ckpt: &str) -> (i32, String) {
     rivet(dir, &args)
 }
 
-/// A checkpoint a `mode: cdc` export owns is refused to `rivet cdc` by code, before the source is dialled; the file lost does not change it.
+/// Leave the owner record release 0.35 wrote beside the checkpoint file `o.ckpt` of export `export`.
+fn owned_by(dir: &Path, config: &str, export: &str) {
+    let config = std::fs::canonicalize(dir.join(config)).unwrap();
+    let owner = serde_json::json!({"config": config.display().to_string(), "export": export});
+    std::fs::write(dir.join("o.ckpt.owner"), owner.to_string()).unwrap();
+}
+
+/// A checkpoint a `mode: cdc` export owned before its position moved is refused to `rivet cdc` by code, before the source is dialled; the file lost does not change it.
 #[test]
 fn rivet_cdc_is_refused_a_checkpoint_an_export_owns_on_every_engine() {
     let mut bad = Vec::new();
     for e in engines() {
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), "a.yaml", &e, "orders_a", "./o.ckpt");
-        let (_, ran) = rivet(dir.path(), &["run", "-c", "a.yaml"]);
-        assert!(
-            dir.path().join("o.ckpt.owner").exists(),
-            "{}: the run claims its checkpoint:\n{ran}",
-            e.ty
-        );
+        owned_by(dir.path(), "a.yaml", "orders_a");
         for lost in [false, true] {
             if lost {
                 std::fs::write(dir.path().join("o.ckpt"), "{}").unwrap();
@@ -133,10 +135,10 @@ fn rivet_cdc_is_refused_a_checkpoint_an_export_owns_on_every_engine() {
             }
         }
     }
-    assert!(
-        bad.is_empty(),
-        "`rivet cdc` must be refused an export's checkpoint by code:\n{}",
-        bad.join("\n")
+    assert_eq!(
+        bad,
+        Vec::<String>::new(),
+        "`rivet cdc` must be refused an export's checkpoint by code"
     );
 }
 
@@ -158,7 +160,7 @@ fn an_export_refused_an_exports_checkpoint_keeps_its_text() {
     for (f, n) in [("a.yaml", "orders_a"), ("b.yaml", "orders_b")] {
         write_config(dir.path(), f, e, n, "./o.ckpt");
     }
-    rivet(dir.path(), &["run", "-c", "a.yaml"]);
+    owned_by(dir.path(), "a.yaml", "orders_a");
     let (rc, err) = rivet(dir.path(), &["run", "-c", "b.yaml"]);
     let want = export_to_export_text("./o.ckpt", &root.join("a.yaml"), &root.join("b.yaml"));
     assert!(

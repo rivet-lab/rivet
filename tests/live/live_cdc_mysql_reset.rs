@@ -1,6 +1,7 @@
 //! Live MySQL CDC cells that `RESET MASTER` their own server: `docker compose --profile cdc up -d mysql-reset`.
 
 use crate::common::need::{Alone, MysqlReset, needs};
+use crate::common::position;
 use crate::common::*;
 use mysql::prelude::Queryable;
 
@@ -39,7 +40,7 @@ fn a_checkpoint_whose_binlog_name_returns_after_reset_master_is_refused() {
             root.query_drop("FLUSH BINARY LOGS").expect("flush");
             rig.run_ok();
         }
-        let ckpt = std::fs::read_to_string(rig.checkpoint()).expect("checkpoint");
+        let ckpt = position::kept(&rig.checkpoint()).expect("a kept position");
         let file = serde_json::from_str::<serde_json::Value>(&ckpt).expect("json")["file"]
             .as_str()
             .expect("file")
@@ -66,7 +67,7 @@ fn a_checkpoint_whose_binlog_name_returns_after_reset_master_is_refused() {
             "the refusal is coded: {stderr}"
         );
         assert_eq!(
-            std::fs::read_to_string(rig.checkpoint()).expect("checkpoint"),
+            position::kept(&rig.checkpoint()).expect("a kept position"),
             ckpt,
             "a refused resume leaves the checkpoint where it was"
         );
@@ -84,15 +85,13 @@ fn a_checkpoint_without_a_commit_fingerprint_resumes_with_a_warning() {
     root.query_drop(format!("INSERT INTO {tbl} VALUES (1, 1), (2, 2)"))
         .expect("insert");
     rig.run_ok();
-    let mut ckpt: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(rig.checkpoint()).expect("checkpoint"))
-            .expect("json");
+    let mut ckpt: serde_json::Value = position::kept_json(&rig.checkpoint());
     assert!(
         ckpt["commit"]["xid"].is_u64(),
         "a checkpoint at a commit records its fingerprint: {ckpt}"
     );
     ckpt.as_object_mut().expect("object").remove("commit");
-    std::fs::write(rig.checkpoint(), ckpt.to_string()).expect("write old-shape checkpoint");
+    position::keep(&rig.checkpoint(), &ckpt.to_string());
     root.query_drop(format!("INSERT INTO {tbl} VALUES (3, 3)"))
         .expect("insert");
     let said = rig.run_ok_capture();
@@ -115,10 +114,7 @@ fn a_fingerprint_on_an_event_whose_text_is_not_utf8_is_refused_by_code() {
     rig.run_ok();
     root.query_drop(format!("ALTER TABLE {tbl} ADD COLUMN b VARBINARY(4)"))
         .expect("alter");
-    let file: String = serde_json::from_str::<serde_json::Value>(
-        &std::fs::read_to_string(rig.checkpoint()).expect("checkpoint"),
-    )
-    .expect("json")["file"]
+    let file: String = position::kept_json(&rig.checkpoint())["file"]
         .as_str()
         .expect("file")
         .to_string();
@@ -133,12 +129,10 @@ fn a_fingerprint_on_an_event_whose_text_is_not_utf8_is_refused_by_code() {
         .into_iter()
         .find(|e| e.kind == "Query" && std::str::from_utf8(&e.info).is_err())
         .expect("the statement is logged with its raw bytes");
-    let mut ckpt: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(rig.checkpoint()).expect("checkpoint"))
-            .expect("json");
+    let mut ckpt: serde_json::Value = position::kept_json(&rig.checkpoint());
     ckpt["pos"] = serde_json::json!(logged.end);
     ckpt["commit"] = serde_json::json!({"at": logged.at, "xid": 1});
-    std::fs::write(rig.checkpoint(), ckpt.to_string()).expect("write checkpoint");
+    position::keep(&rig.checkpoint(), &ckpt.to_string());
     let out = rig.run_with_envs(&[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(

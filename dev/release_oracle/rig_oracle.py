@@ -37,14 +37,14 @@ stream's previous graded run ended (the oracle's own record; rivet's `cursor_low
 them when a snapshot leg exists or `initial: snapshot` is declared, else every row changed
 between source images the oracle took before the stream's previous successful run and
 before this one, plus the keys the stream touched. A stream's first successful run is graded
-from its ANCHOR (recorded before a run while the stream's slot or checkpoint did not exist
+from its ANCHOR (recorded before a run while the stream's slot or position did not exist
 yet: that run's own image, all of SQL Server's capture instance; a PostgreSQL slot found
 existing adds the keys its pending changes name); a stream anchored before any run the
 oracle saw is `partial`, never a plain pass; a keyless CDC relation is a SKIP. MongoDB is
 read through pymongo: `_id` and the whole `document`, both sides in canonical extended JSON (an
 int64 counts as its integer: a relaxed `document` cannot tell it from an int32). Oracle is read through python-oracledb (DuckDB has
-no scanner), so its TYPE check sees text and grades a NUMBER from its catalog type. The CDC
-checkpoint of PostgreSQL, MySQL and SQL Server is graded against the server's own position by
+no scanner), so its TYPE check sees text and grades a NUMBER from its catalog type. The stored
+CDC position of PostgreSQL, MySQL and SQL Server is graded against the server's own position by
 `cdc_position` (not behind this run's events, not ahead of the server, the engine's own
 acknowledgement); Oracle's and Mongo's is not.
 """
@@ -731,9 +731,9 @@ class Side(PerEngine):
         """What a stream has captured, where that is not the base table."""
         return None
 
-    def anchor_held(self, ora, slot: str | None, checkpoint: str | None) -> bool | None:
-        """Whether the stream holds its anchor before this run; `None` when nothing names one."""
-        return os.path.isfile(checkpoint) if checkpoint else None
+    def anchor_held(self, ora, slot: str | None, kept: bool | None) -> bool | None:
+        """Whether the stream holds its anchor before this run, `kept` where the state keeps its position; `None` when nothing names one."""
+        return kept
 
     def bits(self, native: dict) -> frozenset[str]:
         """The columns read as the bytes of an unsigned integer."""
@@ -816,7 +816,7 @@ class PostgresSide(Side):
         url = urlunsplit(parts._replace(query=urlencode(q, quote_via=lambda s, *_: quote(s, safe=""))))
         return source_attach(self.engine, url)[0]
 
-    def anchor_held(self, ora, slot: str | None, checkpoint: str | None) -> bool | None:
+    def anchor_held(self, ora, slot: str | None, kept: bool | None) -> bool | None:
         """The slot is the anchor."""
         return slot_exists(ora, slot) if slot else None
 
@@ -1793,14 +1793,15 @@ def anchor_action(engine: str, held: bool | None, recorded: bool) -> str | None:
 
 
 def record_anchor(ora, spec: dict, begin: str, key: list[str]) -> str | None:
-    """Record the stream's anchor at `spec["anchor"]` per `anchor_action`: held is whether the slot (PostgreSQL) or the checkpoint file exists before this run."""
+    """Record the stream's anchor at `spec["anchor"]` per `anchor_action`: held is whether the slot (PostgreSQL) or the stored position exists before this run."""
     import shutil
 
     anchor, keys = spec.get("anchor"), spec.get("anchor_keys")
     if not anchor:
         return None
-    engine, slot, ckpt = spec["engine"], spec.get("slot"), spec.get("checkpoint")
-    held = Side.of(engine).anchor_held(ora, slot, ckpt)
+    engine, slot = spec["engine"], spec.get("slot")
+    kept = spec.get("position") is not None if spec.get("checkpoint") else None
+    held = Side.of(engine).anchor_held(ora, slot, kept)
     act = anchor_action(engine, held, image_state(anchor) is not None)
     if act is None:
         return None
@@ -3901,22 +3902,18 @@ class _ServerMem(_Mem):
 
 
 def _position_self_test() -> None:
-    """The checkpoint is graded against the server: behind this run's events, ahead of the head, the engine's own refusals, a missing file."""
-    import tempfile
+    """The stored position is graded against the server: behind this run's events, ahead of the head, the engine's own refusals, none kept."""
     from unittest import mock
 
     def grade_at(engine: str, ckpt: dict | None, events: dict | None, answers: dict, **spec) -> tuple[list[str], list[str]]:
-        """(findings, partial) of `position_findings` over a checkpoint file holding `ckpt` and one delivered event at `events`."""
-        with tempfile.TemporaryDirectory() as d, _ServerMem(answers) as ora:
-            path = os.path.join(d, "ck.json")
-            if ckpt is not None:
-                with open(path, "w") as f:
-                    json.dump(ckpt, f)
+        """(findings, partial) of `position_findings` over the kept position `ckpt` and one delivered event at `events`."""
+        with _ServerMem(answers) as ora:
+            kept = {"checkpoint": "the state", "position": None if ckpt is None else json.dumps(ckpt)}
             if events is not None:
                 ora.db.sql(f"CREATE TABLE ev_new AS SELECT {pos_order(engine)} AS __ord FROM (SELECT {_lit(json.dumps(events))} AS __pos)")
             partial: list[str] = []
             with mock.patch.object(cdc_position, "mysql_binary_logs", lambda _url: logs):
-                return position_findings(ora, {"engine": engine, "checkpoint": path, "url": "u", **spec}, "ev_new" if events is not None else None, pos_order(engine), partial), partial
+                return position_findings(ora, {"engine": engine, **kept, "url": "u", **spec}, "ev_new" if events is not None else None, pos_order(engine), partial), partial
 
     pg = {"pg_current_wal_insert_lsn": [("0/5000000",)], "pg_replication_slots": [("0/4000000",)]}
     ck = {"lsn": "0/4000000", "confirmed_first": True}
@@ -3928,8 +3925,8 @@ def _position_self_test() -> None:
     assert len(found) == 1 and "ahead of the server" in found[0], found
     found, part = grade_at("postgres", {"lsn": "0/2000000"}, None, pg, slot="s")
     assert found == [] and "confirmed_first" in part[0], "an unmarked checkpoint is a named partial, not a finding"
-    assert grade_at("postgres", None, {"lsn": "0/3000000"}, pg, slot="s")[0][0].startswith("CHECKPOINT: the run delivered events but"), "no file after events"
-    assert grade_at("postgres", None, None, pg, slot="s") == ([], []), "no file and no events owes nothing"
+    assert grade_at("postgres", None, {"lsn": "0/3000000"}, pg, slot="s")[0][0].startswith("CHECKPOINT: the run delivered events but"), "no position after events"
+    assert grade_at("postgres", None, None, pg, slot="s") == ([], []), "no position and no events owes nothing"
     assert position_findings(None, {"engine": "oracle", "checkpoint": "x"}, None, "", []) == [], "an engine without a reader is not graded"
 
     logs = [("binlog.000001", 500), ("binlog.000002", 300)]

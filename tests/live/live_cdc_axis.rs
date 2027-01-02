@@ -1,6 +1,7 @@
 //! Every field of the `cdc:` block and every crash point of a CDC run, on every engine that has it (docs/cdc-axis-matrix.yaml).
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 use rivet::config::SourceType;
@@ -130,15 +131,20 @@ fn the_records_match_the_disk(rig: &Rig, crashed: Option<(&str, &str)>) -> BTree
     disk.difference(&listed).cloned().collect()
 }
 
-/// The ids the manifests under `dir` declare, each as often as it was delivered.
-pub(crate) fn delivered(kind: SourceType, dir: &Path) -> Vec<i64> {
-    let (key, value) = if kind == SourceType::Mongo {
+/// The names the parts of a stream of `kind` give the two columns of an `(id, v)` table.
+pub(crate) fn id_and_value(kind: SourceType) -> (&'static str, &'static str) {
+    if kind == SourceType::Mongo {
         ("_id", "document.v")
     } else if kind == SourceType::Oracle {
         ("ID", "V")
     } else {
         ("id", "v")
-    };
+    }
+}
+
+/// The ids the manifests under `dir` declare, each as often as it was delivered.
+pub(crate) fn delivered(kind: SourceType, dir: &Path) -> Vec<i64> {
+    let (key, value) = id_and_value(kind);
     let pairs = Warehouse::declared_pairs(dir, key, value, false);
     let own = pairs.iter().all(|(id, v)| id == v);
     assert!(own, "every row was written as (id, id): {pairs:?}");
@@ -205,41 +211,38 @@ fn a_baseline_then_the_delta(kind: SourceType, label: &str, shape: &dyn Fn(Rig) 
     assert_eq!(legs(), [vec![1, 2], vec![3]], "an idle run adds nothing");
 }
 
-/// An earlier position file delivers the change made since it again; PostgreSQL, whose slot holds the position, refuses a dropped slot while the file is there.
+/// The file `checkpoint:` names, left by a release before 0.36, decides where the next run starts and is then moved away: an earlier position delivers the change made since it again; PostgreSQL, whose slot holds the changes, refuses a dropped slot while the file says one was read.
 fn the_position_file_decides_the_start(kind: SourceType) {
     let mut scn = stream(kind, "axis_ckpt", 0, &|rig| rig);
     let (out, file) = (scn.rig.out_dir(), scn.rig.checkpoint());
+    let moved = std::path::PathBuf::from(format!("{}.moved-to-state", file.display()));
     scn.rig.run_ok();
     scn.insert(1);
     scn.settle();
     scn.rig.run_ok();
-    let earlier = std::fs::read(&file).expect("a run writes the position file");
+    let earlier = position::kept(&file).expect("a run keeps its position");
     scn.insert(2);
     scn.settle();
     scn.rig.run_ok();
     assert_eq!(delivered(kind, &out), vec![1, 2]);
-    if kind == SourceType::Postgres {
+    assert!(!file.exists(), "a run writes no position file");
+    position::back_to_a_file(&file);
+    let again = if kind == SourceType::Postgres {
         let slot = field(&scn.rig, "slot");
         scn.sql(&format!("SELECT pg_drop_replication_slot('{slot}')"));
         let said = scn.rig.run_expect_fail();
         assert!(
-            said.contains("is missing but the checkpoint file holds"),
+            said.contains("is missing but a position from a prior run is on record"),
             "{said}"
         );
-        assert_eq!(
-            delivered(kind, &out),
-            vec![1, 2],
-            "the refused run delivers nothing"
-        );
-        return;
-    }
-    std::fs::write(&file, earlier).expect("put the earlier file back");
-    scn.rig.run_ok();
-    assert_eq!(
-        delivered(kind, &out),
-        vec![1, 2, 2],
-        "read again from the earlier position"
-    );
+        vec![1, 2]
+    } else {
+        std::fs::write(&file, earlier).expect("put the earlier position in the file");
+        scn.rig.run_ok();
+        vec![1, 2, 2]
+    };
+    assert_eq!(delivered(kind, &out), again, "what was read again");
+    assert!(moved.exists() && !file.exists(), "the state keeps it now");
 }
 
 /// Whether `probe` came true within a minute.
@@ -443,7 +446,7 @@ fn the_own_fields_name_the_stream(kind: SourceType) {
     }
 }
 
-/// PostgreSQL: a slot made after the named publication, so that no neighbour writes between them; another slot does not hold the pending change; the named publication is read with the default one gone, and named when it is gone itself.
+/// PostgreSQL: a slot made after the named publication, so that no neighbour writes between them; a run on a slot that does not exist is refused; the named publication is read with the default one gone, and named when it is gone itself.
 fn the_named_slot_and_publication_are_read() {
     let kind = SourceType::Postgres;
     let named = unique_name("axis_pub");
@@ -465,11 +468,12 @@ fn the_named_slot_and_publication_are_read() {
     let other = unique_name("axis_other_slot");
     let _other = Slot::new(other.clone());
     scn.rig.replace_cdc_line("slot:", &format!("slot: {other}"));
-    scn.rig.run_ok();
-    assert_eq!(
-        delivered(kind, &out),
-        Vec::<i64>::new(),
-        "a new slot starts here"
+    let said = scn.rig.run_expect_fail();
+    assert!(
+        said.contains(&format!(
+            "slot '{other}' is missing but a position from a prior run is on record"
+        )),
+        "{said}"
     );
     scn.rig.replace_cdc_line("slot:", &format!("slot: {own}"));
     scn.rig.run_ok();
@@ -623,7 +627,7 @@ fn a_crash_at(kind: SourceType, hook: CdcHook) {
     assert_eq!(statuses, ["success", "interrupted", "success"]);
 }
 
-/// A stream of `kind` that keeps its position where the engine keeps it by default: PostgreSQL in its slot alone, SQL Server in none before it delivers, the others in a file.
+/// A stream of `kind` that keeps its position where the engine keeps it by default: in the state, under the `checkpoint:` line of its config where the engine asks for one.
 fn own_position(
     kind: SourceType,
     label: &str,
@@ -674,10 +678,9 @@ fn the_rows_before_the_stream_come_first(kind: SourceType) {
     );
 }
 
-/// The SCN of the redo a run from the Oracle position in the file `at` reads first.
+/// The SCN of the redo a run from the kept Oracle position of the stream `at` names reads first.
 fn redo_from(at: &Path) -> u64 {
-    let text = std::fs::read_to_string(at).expect("a position");
-    let position: serde_json::Value = serde_json::from_str(&text).expect("a JSON position");
+    let position = position::kept_json(at);
     let scn = position["low_water"].as_str().expect("low_water");
     scn.parse().expect("an SCN")
 }
@@ -710,14 +713,15 @@ fn a_resumed_stream_delivers_only_the_new_changes(kind: SourceType) {
     assert_eq!(ops_under(kind, &out), ops(&[(1, "update"), (3, "insert")]));
 }
 
-/// A first run with nothing to read keeps the position it opened at, so the change made after it is delivered.
+/// A first run with nothing to read keeps the position it opened at (SQL Server keeps none before it delivers: its capture instance says where it starts), so the change made after it is delivered.
 fn an_idle_first_run_keeps_its_position(kind: SourceType) {
     needs_stream::<()>(kind);
     let mut scn = own_position(kind, "idle_first", 0, &|rig| rig);
     scn.rig.run_ok();
     assert_eq!(ops_under(kind, &scn.rig.out_dir()), [], "nothing to read");
-    let in_a_file = !matches!(kind, SourceType::Postgres | SourceType::Mssql);
-    assert_eq!(scn.rig.checkpoint().exists(), in_a_file, "a position kept");
+    let none_yet = kind == SourceType::Mssql;
+    let kept = position::kept(&scn.rig.checkpoint());
+    assert_eq!(kept.is_none(), none_yet, "the position: {kept:?}");
     scn.insert(1);
     scn.settle();
     let out = scn.rig.resume_into_fresh_dest();
@@ -752,7 +756,9 @@ fn a_crash_before_the_ack_is_read_again(kind: SourceType) {
 /// A run stalled past its lease with a part written and not declared. Where another run delivered its changes meanwhile it stops with the lost lease, declares nothing, leaves no file and keeps the position; where nobody took the lease (`alone`) it goes on. An idle run then adds nothing.
 fn a_stream_stalled_past_its_lease(kind: SourceType, alone: bool) {
     needs_stream::<PostgresState>(kind);
-    let mut scn = stream(kind, "lost_lease", 0, &|rig| rig.cdc("rollover: 1"));
+    let mut scn = own_position(kind, "lost_lease", 0, &|rig| {
+        rig.cdc("rollover: 1").relative_checkpoint("cdc.ckpt")
+    });
     let db = ScratchStateDb::new("cdc_lease_lost");
     let url = db.url();
     let state = [("RIVET_STATE_URL", url.as_str())];
@@ -1039,22 +1045,16 @@ fn the_rebaseline_remedy_delivers_what_was_lost(kind: SourceType) {
         SourceType::Postgres => {
             scn.insert(1);
             scn.rig.run_ok();
-            scn.lose_the_unread_log();
+            let cause = scn.lose_the_unread_log();
             scn.insert(2);
-            let said = scn.rig.run_ok_capture_known_defect(
-                "undelivered rows",
-                "known defect: a PostgreSQL slot dropped under a stream with no checkpoint or baseline \
-                 is re-created with only a warning, so the row written in the gap is lost until the \
-                 warning's re-baseline runs",
-            );
-            let made = format!("pg cdc: creating replication slot '{}'", scn.slot());
-            assert!(said.contains(&made), "{said}");
+            let said = scn.rig.run_expect_fail();
+            assert!(said.contains(cause), "{said}");
             assert!(said.contains(REBASELINE_REMEDY), "{said}");
         }
         SourceType::Mysql => {
             scn.insert(1);
             scn.rig.run_ok();
-            std::fs::remove_file(scn.rig.checkpoint()).expect("the checkpoint the run wrote");
+            position::lose(&scn.rig.checkpoint());
             scn.insert(2);
             let said = scn.rig.run_expect_fail();
             let cause = "is missing but prior-run evidence exists";

@@ -1,12 +1,12 @@
 //! The drain of a change stream: the one reader both CDC outputs share.
 
-use std::path::Path;
 use std::time::Instant;
 
 use crate::config::{CDC_SILENT_STOP, SourceType};
 use crate::error::Result;
 use crate::source::cdc::{
-    ChangeEvent, ChangeStream, Position, RowImage, TxnSeq, open_partial_image_refusal,
+    ChangeEvent, ChangeStream, Position, PositionStore, RowImage, TxnSeq,
+    open_partial_image_refusal,
 };
 
 /// What a drain's read found.
@@ -25,7 +25,7 @@ pub enum Read {
 pub enum DrainEnd {
     /// The stream had nothing more to hand out, and every commit it handed out is acknowledged.
     Drained,
-    /// Changes may be left: the event cap stopped the drain, or a commit is not acknowledged yet.
+    /// Changes may be left: the event cap stopped the drain, a commit is not acknowledged yet, or a change was read whose transaction was not taken to its end.
     Short,
 }
 
@@ -80,20 +80,40 @@ impl EventCap {
 /// Whether the run may still move the position of its stream, asked before each move.
 type Permit<'s> = &'s dyn Fn() -> Result<()>;
 
+/// Where a drain keeps its position, when it keeps one, and whether it may still move it.
+struct Keeper<'s> {
+    store: Option<&'s dyn PositionStore>,
+    permit: Option<Permit<'s>>,
+}
+
+impl Keeper<'_> {
+    /// The refusal of the run's permit, when it has one.
+    fn permitted(&self) -> Result<()> {
+        self.permit.map_or(Ok(()), |ask| ask())
+    }
+
+    /// Keep `position` while that is permitted.
+    fn save(&self, position: &Position) -> Result<()> {
+        self.permitted()?;
+        self.store.map_or(Ok(()), |at| at.save(position))
+    }
+}
+
 /// A change stream under drain: the only caller of its read, and the keeper of what was delivered and acknowledged.
 pub struct Drain<'s> {
     stream: &'s mut dyn ChangeStream,
     /// The configured tables; none configured means every table.
     tables: &'s [String],
-    checkpoint: Option<&'s Path>,
+    keeper: Keeper<'s>,
     seq: TxnSeq,
     silence: Silence,
     /// Whether the pass under way handed out a change.
     yielded: bool,
     last_commit: Option<Position>,
     unacked: bool,
+    /// Whether a change was read past the last commit taken.
+    open: bool,
     cap: EventCap,
-    permit: Option<Permit<'s>>,
 }
 
 impl<'s> Drain<'s> {
@@ -101,36 +121,34 @@ impl<'s> Drain<'s> {
     pub fn new(
         stream: &'s mut dyn ChangeStream,
         tables: &'s [String],
-        checkpoint: Option<&'s Path>,
+        checkpoint: Option<&'s dyn PositionStore>,
         max_events: Option<usize>,
     ) -> Self {
         Self {
             stream,
             tables,
-            checkpoint,
+            keeper: Keeper {
+                store: checkpoint,
+                permit: None,
+            },
             seq: TxnSeq::default(),
             silence: Silence::default(),
             yielded: false,
             last_commit: None,
             unacked: false,
+            open: false,
             cap: EventCap {
                 max: max_events,
                 delivered: 0,
                 hit: false,
             },
-            permit: None,
         }
     }
 
     /// This drain, stopped by the error of `permit` before the position moves.
     pub fn while_permitted(mut self, permit: Permit<'s>) -> Self {
-        self.permit = Some(permit);
+        self.keeper.permit = Some(permit);
         self
-    }
-
-    /// The refusal of the run's permit, when it has one.
-    fn permitted(&self) -> Result<()> {
-        self.permit.map_or(Ok(()), |ask| ask())
     }
 
     /// The next change, or why there is none; a stream that waits for more is read on until it is silent for too long.
@@ -139,6 +157,7 @@ impl<'s> Drain<'s> {
             Some(mut ev) => {
                 self.yielded |= seeded!("cdc-drain-pass-count-pinned-at-zero", false, true);
                 self.seq.stamp(&mut ev);
+                self.open = seeded!("cdc-frontier-passes-an-undelivered-change", false, true);
                 Ok(Read::Change(Box::new(ev)))
             }
             None if std::mem::take(&mut self.yielded) => Ok(Read::PassOver),
@@ -150,7 +169,7 @@ impl<'s> Drain<'s> {
     fn next_while_heard(&mut self) -> Result<Option<ChangeEvent>> {
         loop {
             if !self.yielded {
-                self.permitted()?;
+                self.keeper.permitted()?;
             }
             if let Some(ev) = self.stream.next_change() {
                 let ev = ev?;
@@ -179,6 +198,7 @@ impl<'s> Drain<'s> {
     pub fn commit(&mut self, position: Position) {
         self.last_commit = Some(position);
         self.unacked = true;
+        self.open = false;
     }
 
     /// Count `changes` against the event cap.
@@ -207,21 +227,19 @@ impl<'s> Drain<'s> {
         self.unacked
     }
 
-    /// Write the commit at `position` to the checkpoint file, when the drain has one.
+    /// Write the commit at `position` where the drain keeps its position, when it keeps one.
     pub fn save(&self, position: &Position) -> Result<()> {
-        self.permitted()?;
-        self.checkpoint
-            .map_or(Ok(()), |at| self.stream.checkpoint_of(position).save(at))
+        self.keeper.save(&self.stream.checkpoint_of(position))
     }
 
-    /// Write the last commit taken to the checkpoint file.
+    /// Keep the last commit taken.
     pub fn save_last(&self) -> Result<()> {
         self.last_commit.as_ref().map_or(Ok(()), |p| self.save(p))
     }
 
     /// Tell the source that everything up to the last commit taken is delivered.
     pub fn ack(&mut self) -> Result<()> {
-        self.permitted()?;
+        self.keeper.permitted()?;
         if let Some(p) = &self.last_commit {
             self.stream.ack(p)?;
         }
@@ -237,7 +255,7 @@ impl<'s> Drain<'s> {
         ) {
             return Err(open_partial_image_refusal(self.stream.engine(), &why));
         }
-        if self.cap.hit || self.unacked {
+        if self.cap.hit || self.unacked || self.open {
             return Ok(DrainEnd::Short);
         }
         if let Some(frontier) = self.stream.drained_frontier() {
@@ -251,12 +269,12 @@ impl<'s> Drain<'s> {
 mod tests {
     use crate::config::SourceType;
     use crate::error::Result;
+    use crate::source::cdc::CheckpointFile;
     use crate::source::cdc::drain::{Drain, DrainEnd, Read, Silence};
     use crate::source::cdc::{
         ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, RowImage, Waiting,
     };
     use std::collections::VecDeque;
-    use std::path::Path;
     use std::time::Instant;
 
     /// A stream that hands out its script, `None` being a pause, and remembers what it was told.
@@ -354,8 +372,8 @@ mod tests {
     }
 
     /// The position a checkpoint file holds, `None` without a file.
-    fn saved(at: &Path) -> Option<i64> {
-        let text = std::fs::read_to_string(at).ok()?;
+    fn saved(at: &CheckpointFile) -> Option<i64> {
+        let text = std::fs::read_to_string(&at.0).ok()?;
         serde_json::from_str::<serde_json::Value>(&text).unwrap()["lsn"].as_i64()
     }
 
@@ -387,7 +405,7 @@ mod tests {
     #[test]
     fn the_last_commit_taken_is_saved_and_acknowledged() {
         let dir = tempfile::tempdir().unwrap();
-        let ck = dir.path().join("ck");
+        let ck = CheckpointFile(dir.path().join("ck"));
         let mut s = stream(&[]);
         let mut drain = Drain::new(&mut s, &[], Some(&ck), None);
         assert!(!drain.owes_an_ack());
@@ -424,12 +442,19 @@ mod tests {
     #[test]
     fn a_closed_drain_checkpoints_the_frontier_only_when_it_is_whole() {
         let dir = tempfile::tempdir().unwrap();
-        let ck = dir.path().join("ck");
+        let ck = CheckpointFile(dir.path().join("ck"));
         let mut s = stream(&[]);
         let mut owing = Drain::new(&mut s, &[], Some(&ck), None);
         owing.commit(at(1));
         assert_eq!(owing.close().unwrap(), DrainEnd::Short);
         assert_eq!(saved(&ck), None);
+        let mut cut = stream(&[Some((1, true)), Some((2, false))]);
+        let mut cut = Drain::new(&mut cut, &[], Some(&ck), None);
+        for _ in 0..2 {
+            assert!(matches!(cut.read().unwrap(), Read::Change(_)));
+        }
+        assert_eq!(cut.close().unwrap(), DrainEnd::Short);
+        assert_eq!(saved(&ck), None, "a change was read and not taken");
         let whole = Drain::new(&mut s, &[], Some(&ck), None);
         assert_eq!(whole.close().unwrap(), DrainEnd::Drained);
         assert_eq!(saved(&ck), Some(99));
@@ -444,7 +469,7 @@ mod tests {
     #[test]
     fn a_refused_permit_keeps_the_position_where_it_is() {
         let dir = tempfile::tempdir().unwrap();
-        let ck = dir.path().join("ck");
+        let ck = CheckpointFile(dir.path().join("ck"));
         let held = std::cell::Cell::new(true);
         let permit = || match held.get() {
             true => Ok(()),
@@ -461,12 +486,13 @@ mod tests {
         assert!(drain.read().is_err());
         assert_eq!(saved(&ck), None);
         held.set(true);
+        drain.commit(at(2));
         drain.save_last().unwrap();
         drain.ack().unwrap();
         held.set(false);
         assert!(drain.close().is_err(), "the frontier is a position too");
-        assert_eq!(saved(&ck), Some(1));
-        assert_eq!(s.acked, [at(1).json().clone()]);
+        assert_eq!(saved(&ck), Some(2));
+        assert_eq!(s.acked, [at(2).json().clone()]);
     }
 
     /// The time `s` seconds ago.
@@ -502,7 +528,7 @@ mod tests {
     #[test]
     fn a_waiting_stream_is_read_on_and_ends_once_it_was_silent_for_too_long() {
         let dir = tempfile::tempdir().unwrap();
-        let ck = dir.path().join("ck");
+        let ck = CheckpointFile(dir.path().join("ck"));
         let own = ["s.other".to_string()];
         let mut s = stream(&[None, Some((1, true)), None, Some((2, true)), None]);
         s.up = Some(false);
@@ -514,6 +540,8 @@ mod tests {
         drain.silence.since = ago(60);
         assert!(matches!(drain.read().unwrap(), Read::PassOver));
         assert!(matches!(drain.read().unwrap(), Read::End));
+        drain.commit(at(2));
+        drain.ack().unwrap();
         assert_eq!(drain.close().unwrap(), DrainEnd::Drained);
         assert_eq!((s.up, saved(&ck)), (None, Some(99)));
         let mut s = stream(&[None, Some((1, true))]);

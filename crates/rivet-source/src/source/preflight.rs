@@ -1,12 +1,11 @@
 //! What a preflight probe asks one engine about an export, and the facts it answers with; the verdict over them is `rivet-plan`'s.
 
-use std::path::Path;
-
 use crate::config::{
     Config, ExportConfig, ExportMode, IncrementalCursorMode, MongoConfig, TlsConfig,
 };
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::cdc::PositionStore;
 use crate::source::engine_interface::SourceLink;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{Statement, quote_ident};
@@ -56,7 +55,7 @@ impl DoctorCheck {
 /// The hint for a checkpoint the run refuses: restore it, or recover in the order that loses nothing.
 pub fn restore_or_recover() -> String {
     format!(
-        "restore the file, or: {}",
+        "restore it, or: {}",
         crate::source::cdc::checkpoint_identity::RECOVER
     )
 }
@@ -80,6 +79,9 @@ pub struct HarmNote {
     pub text: &'static str,
 }
 
+/// Where the stream of each export keeps its position.
+pub type PositionOf<'a> = &'a dyn Fn(&ExportConfig) -> Box<dyn PositionStore + 'a>;
+
 /// What `rivet doctor` asks one engine; the engine assembly hands it out by `SourceType`.
 pub trait EngineDoctor: Sync {
     /// Prove the account at a resolved `url` can connect and be asked something.
@@ -93,13 +95,13 @@ pub trait EngineDoctor: Sync {
     /// The harm-metrics advisory of this engine; `None` on an engine that has none.
     fn harm_permission_note(&self) -> Option<HarmNote>;
 
-    /// Push the checks of `exports`, this engine's change-data-capture exports, onto `checks`; those pushed before an error stay.
+    /// Push the checks of `exports`, this engine's change-data-capture exports, onto `checks`, each with its position read from `position_of`; those pushed before an error stay.
     fn cdc_health_checks(
         &self,
         config: &Config,
         url: &str,
         exports: &[&ExportConfig],
-        config_dir: &Path,
+        position_of: PositionOf<'_>,
         checks: &mut Vec<DoctorCheck>,
     ) -> Result<()>;
 }
@@ -347,7 +349,7 @@ mod tests {
     #[test]
     fn restore_or_recover_offers_the_restore_before_the_recovery_order() {
         assert_eq!(
-            restore_or_recover().strip_prefix("restore the file, or: "),
+            restore_or_recover().strip_prefix("restore it, or: "),
             Some(crate::source::cdc::checkpoint_identity::RECOVER)
         );
     }

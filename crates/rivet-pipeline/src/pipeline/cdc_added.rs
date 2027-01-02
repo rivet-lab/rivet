@@ -544,17 +544,27 @@ const RAN_BEFORE: PriorRun = PriorRun {
 };
 
 /// The refusal of a captured table the log says was removed, as `check` gives it, else `later`.
-pub(super) fn removed_or(stream: Stream<'_>, later: anyhow::Error) -> anyhow::Error {
-    let removed = at_the_anchor(stream, RAN_BEFORE, None, |engine, at| {
+pub(super) fn removed_or(
+    stream: Stream<'_>,
+    state: &StateStore,
+    later: anyhow::Error,
+) -> anyhow::Error {
+    let position = stream.position(Some(state));
+    let removed = at_the_anchor(stream, RAN_BEFORE, &position, |engine, at| {
         engine.refuse_a_removed_cdc_table(at)
     });
     removed.err().unwrap_or(later)
 }
 
 /// The statements that altered the columns of `relation` after the position `stream` saved.
-pub(super) fn logged_alters(stream: Stream<'_>, relation: &str) -> Result<Vec<ColumnAlter>> {
+pub(super) fn logged_alters(
+    stream: Stream<'_>,
+    state: &StateStore,
+    relation: &str,
+) -> Result<Vec<ColumnAlter>> {
+    let position = stream.position(Some(state));
     let mut alters = Vec::new();
-    at_the_anchor(stream, RAN_BEFORE, None, |engine, at| {
+    at_the_anchor(stream, RAN_BEFORE, &position, |engine, at| {
         alters = engine.logged_alters(at, TableName::written(relation))?;
         Ok(())
     })?;
@@ -605,7 +615,7 @@ fn look_ahead(
             config,
             relation: &target.read,
             overrides: &of_table,
-            alters: &|| logged_alters(stream, &target.read),
+            alters: &|| logged_alters(stream, state, &target.read),
             types: open.types(),
             warehouse: stream.warehouses.of_config(config),
             marks: None,
@@ -797,6 +807,7 @@ mod tests {
         ahead().unwrap();
         let later = removed_or(
             stream,
+            &state,
             anyhow::Error::uncoded(std::io::Error::other("late")),
         );
         assert_eq!(later.to_string(), "the test engine reads nothing");

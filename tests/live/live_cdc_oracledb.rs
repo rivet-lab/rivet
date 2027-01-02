@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use crate::live_cdc::{
     SPILL_CRASH_ROWS, assert_spilled_transaction_whole_once, crash_with_a_spilled_tail,
@@ -78,7 +79,7 @@ fn oracle_cdc_an_int_override_on_a_number_past_int32_fails_by_column_not_null() 
     rig(&t, &ckpt, &d.path().join("anchor"))
         .export_line(over)
         .run_ok();
-    let anchored = std::fs::read(&ckpt).unwrap();
+    let anchored = position::kept(&ckpt).expect("a kept position");
     ora_exec(&format!("INSERT INTO {} VALUES (1, 5000000000)", t.name()));
 
     let batch = Rig::oracle_batch(t.name())
@@ -97,7 +98,7 @@ fn oracle_cdc_an_int_override_on_a_number_past_int32_fails_by_column_not_null() 
         "CDC must refuse naming the column, its type and the value: {err}\nbatch: {batch}"
     );
     assert_eq!(
-        std::fs::read(&ckpt).unwrap(),
+        position::kept(&ckpt).expect("a kept position"),
         anchored,
         "a refused flush must not advance the checkpoint past the row"
     );
@@ -115,7 +116,7 @@ fn oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it() {
     rig(&t, &ckpt, &d.path().join("anchor"))
         .export_line(over)
         .run_ok();
-    let anchored = std::fs::read(&ckpt).unwrap();
+    let anchored = position::kept(&ckpt).expect("a kept position");
     ora_exec(&format!(
         "INSERT INTO {} VALUES (1, TO_DATE('2024-03-15 13:14:00', 'YYYY-MM-DD HH24:MI:SS'))",
         t.name()
@@ -131,7 +132,7 @@ fn oracle_cdc_a_date_override_refuses_a_time_of_day_not_drops_it() {
         "CDC must refuse naming the column and the dropped time: {err}"
     );
     assert_eq!(
-        std::fs::read(&ckpt).unwrap(),
+        position::kept(&ckpt).expect("a kept position"),
         anchored,
         "a refused flush must not advance the checkpoint past the row"
     );
@@ -499,8 +500,7 @@ fn oracle_cdc_anchor_under_concurrent_commits_never_records_low_water_zero() {
         .map(|i| {
             let ckpt = d.path().join(format!("cdc{i}.ckpt"));
             rig(&t, &ckpt, &d.path().join(format!("out{i}"))).run_ok();
-            let v: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&ckpt).unwrap()).unwrap();
+            let v: serde_json::Value = position::kept_json(&ckpt);
             v["low_water"].as_str().unwrap().to_string()
         })
         .collect();
@@ -527,7 +527,7 @@ fn oracle_cdc_a_0_30_low_water_zero_checkpoint_is_refused_precisely_not_as_lost(
     let t = cdc_table("ora_clw0", "id NUMBER(18) PRIMARY KEY");
     let ckpt = d.path().join("cdc.ckpt");
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    rewrite_checkpoint(&ckpt, |v| v["low_water"] = "0".into());
+    position::edit(&ckpt, |v| v["low_water"] = "0".into());
     ora_exec(&format!("INSERT INTO {} VALUES (1)", t.name()));
     let rig = rig(&t, &ckpt, &d.path().join("out"));
     let doctor = rig.cli(&["doctor"]);
@@ -830,7 +830,7 @@ fn oracle_cdc_a_change_older_than_an_alter_is_refused_by_code() {
     let ckpt = d.path().join("cdc.ckpt");
     let anchor = rig(&t, &ckpt, &d.path().join("anchor"));
     anchor.run_ok();
-    let anchored = std::fs::read(&ckpt).unwrap();
+    let anchored = position::kept(&ckpt).expect("a kept position");
     ora_exec(&format!("INSERT INTO {} VALUES (1, 10)", t.name()));
     ora_exec(&format!("ALTER TABLE {} ADD (w NUMBER(18))", t.name()));
     let out = d.path().join("out");
@@ -845,7 +845,7 @@ fn oracle_cdc_a_change_older_than_an_alter_is_refused_by_code() {
         "a refused window delivers nothing"
     );
     assert_eq!(
-        std::fs::read(&ckpt).unwrap(),
+        position::kept(&ckpt).expect("a kept position"),
         anchored,
         "the checkpoint must not advance past the refused change"
     );
@@ -1246,7 +1246,7 @@ fn oracle_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
     let d = tempfile::tempdir().unwrap();
     let t = cdc_table("ora_cbad", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
-    std::fs::write(&ckpt, "{\"low_water\": \"12").unwrap();
+    position::keep(&ckpt, "{\"low_water\": \"12");
     let err = rig(&t, &ckpt, &d.path().join("out")).run_expect_fail();
     assert!(err.contains("corrupt or truncated"), "{err}");
     assert!(
@@ -1264,7 +1264,7 @@ fn oracle_cdc_checkpoint_from_another_database_is_refused() {
     let t = cdc_table("ora_cdbid", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     let ckpt = d.path().join("cdc.ckpt");
     rig(&t, &ckpt, &d.path().join("anchor")).run_ok();
-    rewrite_checkpoint(&ckpt, |v| v["dbid"] = "1".into());
+    position::edit(&ckpt, |v| v["dbid"] = "1".into());
     let err = rig(&t, &ckpt, &d.path().join("out")).run_expect_fail();
     assert!(err.contains("written against another database"), "{err}");
 }
@@ -1289,7 +1289,7 @@ fn oracle_cdc_checkpoint_from_before_a_pdb_rewind_is_refused() {
     s.insert(1);
     s.rig.run_ok();
     s.insert(2);
-    rewrite_checkpoint(&s.rig.checkpoint(), |v| {
+    position::edit(&s.rig.checkpoint(), |v| {
         let at: u64 = v["pdb_incarnation"].as_str().unwrap().parse().unwrap();
         v["pdb_incarnation"] = (at + 1).to_string().into();
     });
@@ -1429,7 +1429,7 @@ fn oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack() {
         "{err}"
     );
     assert!(
-        !ckpt.exists(),
+        position::kept(&ckpt).is_none(),
         "no anchor is written for a config that cannot run"
     );
 }
@@ -1697,7 +1697,9 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_read() {
-    use rivet::source::cdc::{CdcConfig, CdcOpts, DrainMode, PeekBound, create_change_stream};
+    use rivet::source::cdc::{
+        CdcConfig, CdcOpts, DrainMode, KeptPosition, PeekBound, create_change_stream,
+    };
     use rivet::source::engine_interface::{NothingKept, SourceLink};
     use rivet_core::facade::test_stub::warn_log::{
         captured_warnings_mentioning, install_warn_capture,
@@ -1708,7 +1710,7 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
     let s = graded("ora_reused", "id NUMBER(18) PRIMARY KEY, v NUMBER(18)");
     s.rig.run_ok();
     let ckpt = d.path().join("cdc.ckpt");
-    std::fs::copy(s.rig.checkpoint(), &ckpt).unwrap();
+    std::fs::write(&ckpt, position::kept(&s.rig.checkpoint()).unwrap()).unwrap();
     for id in 1..=3 {
         put(&s.table, id, id);
     }
@@ -1728,7 +1730,8 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
     let cfg = CdcConfig {
         config_dir: d.path().to_path_buf(),
         url: url.into(),
-        checkpoint: Some(ckpt),
+        checkpoint: Some(KeptPosition::in_file(ckpt.clone())),
+        checkpoint_file: Some(ckpt),
         drain: DrainMode::BoundedAtOpen,
         tls: None,
         opts,

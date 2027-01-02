@@ -435,7 +435,6 @@ impl Rig {
         }
         let old = std::mem::replace(self, state.builder.builder_copy());
         self.oracle_xfailed.set(old.oracle_xfailed.replace(true));
-        *self.past_renders.borrow_mut() = old.past_renders.take();
     }
 
     /// `check`, `doctor` and, for a batch export, `plan` refuse as `want` what the run would refuse.

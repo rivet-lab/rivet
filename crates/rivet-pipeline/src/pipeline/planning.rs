@@ -290,7 +290,7 @@ pub fn plan_and_admit(
             _rehearsed: r,
         })
     })
-    .and_then(|p| refuse_recorded_unit(crate::pipeline::Assembly { engines, warehouses }, state, config, export, config_dir, params).map(|()| p))
+    .and_then(|p| refuse_recorded_unit(crate::pipeline::Assembly { engines, warehouses }, state, config, export, config_path, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
@@ -337,7 +337,7 @@ fn refuse_recorded_unit(
     state: Option<&StateStore>,
     config: &Config,
     export: &ExportConfig,
-    config_dir: &Path,
+    config_path: &str,
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<()> {
     let Some(state) = state else {
@@ -345,7 +345,13 @@ fn refuse_recorded_unit(
     };
     let overrides = load_spec::declared_overrides(config, export)?;
     load_spec::refuse_recorded_unit(
-        assembly, config, export, state, config_dir, params, &overrides,
+        assembly,
+        config,
+        export,
+        state,
+        config_path,
+        params,
+        &overrides,
     )
 }
 
@@ -487,6 +493,7 @@ pub fn plan_run_over(
             export,
             config_path,
             kept: sessions,
+            seen: None,
         };
         if let Some(Err(e)) = state
             .as_ref()
@@ -497,12 +504,10 @@ pub fn plan_run_over(
             continue;
         }
         let admitted = AdmittedStream::of(stream, state.as_ref(), shared, Asker::Rehearsal)
-            .and_then(|admitted| admitted.rehearse(state.as_ref()))
-            .and_then(|legs| {
-                refuse_recorded_unit(assembly, state.as_ref(), config, export, config_dir, params)
-                    .map(|()| legs)
-            });
+            .and_then(|admitted| admitted.rehearse(state.as_ref()));
         let admitted = admitted.and_then(|legs| {
+            let kept = state.as_ref();
+            refuse_recorded_unit(assembly, kept, config, export, config_path, params)?;
             if let Ok(s) = src.as_deref_mut() {
                 refuse_stream_columns(s, config, export, config_dir, params)?;
             }
@@ -716,7 +721,7 @@ mod tests {
                 state,
                 &config,
                 &config.exports[0],
-                Path::new("."),
+                "rivet.yaml",
                 None,
             )
         };

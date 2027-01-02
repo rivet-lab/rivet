@@ -2024,14 +2024,14 @@ define_scenarios! {
             test: "an_unrecognised_resume_token_checkpoint_is_refused_by_code",
         }),
     };
-    ACorruptCdcCheckpointIsRefusedByCodeARecordedFileAnchorThatIsGoneIsRefusedAndAFirstRunIsNot => {
+    ACorruptCdcCheckpointIsRefusedByCodeAPositionThatIsGoneIsRefusedOnEveryTraceAnEarlierRunLeft => {
         matrix: FailLoud,
-        id: "a_corrupt_cdc_checkpoint_is_refused_by_code__a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not",
+        id: "a_corrupt_cdc_checkpoint_is_refused_by_code__a_position_that_is_gone_is_refused_on_every_trace_an_earlier_run_left",
         what: "the condition of row `a_corrupt_cdc_checkpoint_is_refused_by_code`, graded by this body.",
         codes: &[codes::SOURCE_CDC_CHECKPOINT_INVALID],
         body: Body::External(External {
-            file: "crates/rivet-pipeline/src/pipeline/cdc_job.rs",
-            test: "a_recorded_file_anchor_that_is_gone_is_refused_and_a_first_run_is_not",
+            file: "crates/rivet-pipeline/src/pipeline/cdc_position.rs",
+            test: "a_position_that_is_gone_is_refused_on_every_trace_an_earlier_run_left",
         }),
     };
     APlannerProbeThatCannotBeReadIsRefused => {
@@ -3869,11 +3869,11 @@ define_scenarios! {
     CdcFailoverToAnotherMemberPostgres => {
         matrix: Cdc,
         id: "cdc_failover_to_another_member_postgres",
-        what: "PostgreSQL failover, the SAME config pointed at another member of the cluster: with `cdc.checkpoint` the missing slot is refused and no part is written. Two strict known defects beside it: without a checkpoint a new slot is created with only a warning and the rows written during the switch are not captured (a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch); following the failover is not implemented (pg_cdc_follows_a_failover_to_the_standby).",
+        what: "PostgreSQL failover, the SAME config pointed at another member of the cluster: the missing slot is refused and no part is written. A strict known defect beside it: following the failover is not implemented (pg_cdc_follows_a_failover_to_the_standby).",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc.rs",
-            test: "a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot",
+            test: "a_pg_failover_to_the_standby_is_refused_not_resumed_on_a_new_slot",
         }),
     };
     CdcFailoverToAnotherMemberOracle => {
@@ -9927,6 +9927,69 @@ define_scenarios! {
         what: "the state refuses the row a run ends with: the run delivers the source and does not exit 0, and the next run does",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_state_full.rs", body: "a_run_whose_end_is_not_stored_does_not_exit_zero", stem: "a_run_whose_end_is_not_stored_does_not_exit_zero" }),
+    };
+    SabotageCdcPositionUpgradeAndBack => {
+        matrix: Sabotage,
+        id: "cdc_position_upgrade_and_back",
+        what: "the previous release keeps a CDC position in its checkpoint file, this build takes it into the state (SQLite, and a PostgreSQL database of the cell's own) and renames the file: every change is delivered once; with the copy of the SQLite state put back the previous release goes on from the file named back and delivers again what came after, and on PostgreSQL from the slot once its older position is reset",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_position_survives_the_upgrade_and_the_way_back", stem: "a_position_survives_the_upgrade_and_the_way_back" }),
+    };
+    SabotageCdcPositionMoveStopped => {
+        matrix: Sabotage,
+        id: "cdc_position_move_stopped_halfway",
+        what: "a run stopped between the write of a CDC position into the state and the rename of its checkpoint file, so an older file stands beside the newer row: the next run goes on from the row, delivers every change once and renames the file",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_stop_while_the_position_is_moved_costs_nothing", stem: "a_stop_while_the_position_is_moved_costs_nothing" }),
+    };
+    SabotageCdcPositionStreamEdited => {
+        matrix: Sabotage,
+        id: "cdc_position_of_an_edited_stream",
+        what: "the export name, the destination and then the server address of a CDC export edited in its config, a change written before each edited run, then the edits taken back: the stream goes on from where it stands, each change delivered once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "an_edited_stream_goes_on_from_its_position", stem: "an_edited_stream_goes_on_from_its_position" }),
+    };
+    SabotageCdcPositionDeadNeighbour => {
+        matrix: Sabotage,
+        id: "cdc_position_of_a_dead_neighbour",
+        what: "a new CDC stream on the server, the state and the written destination of a stream whose config was deleted: it starts at its own beginning, is refused over nothing and delivers each of its changes once",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_new_stream_beside_a_dead_one_starts_on_its_own", stem: "a_new_stream_beside_a_dead_one_starts_on_its_own" }),
+    };
+    SabotageCdcPositionOfACheckpointVariable => {
+        matrix: Sabotage,
+        id: "cdc_position_of_a_checkpoint_variable",
+        what: "one CDC config whose cdc.checkpoint takes one variable and whose place takes that one and another that is new in each run: each value of the first gets each change once, over all its places",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_variable_of_the_checkpoint_keeps_its_values_apart", stem: "a_variable_of_the_checkpoint_keeps_its_values_apart" }),
+    };
+    SabotageCdcPositionOfAValueThatComesBack => {
+        matrix: Sabotage,
+        id: "cdc_position_of_a_value_that_comes_back",
+        what: "a CDC destination takes a variable whose values come back, as the days of a week do, and `cdc.checkpoint` does not: each value goes on from the last one and repeats nothing",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_value_that_comes_back_goes_on_from_the_last", stem: "a_value_that_comes_back_goes_on_from_the_last" }),
+    };
+    SabotageCdcPositionOfHostsThatShareAState => {
+        matrix: Sabotage,
+        id: "cdc_position_of_hosts_that_share_a_state",
+        what: "a CDC config run on a second host with an empty disk over the PostgreSQL state of the first, in turns, then over another place: the one stream is delivered once, and the other place is refused (RIVET_SOURCE_CDC_CHECKPOINT_SHARED, exit 5) until its export has a name of its own",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "any_host_goes_on_from_the_position_in_the_state", stem: "any_host_goes_on_from_the_position_in_the_state" }),
+    };
+    SabotageCdcPositionNotStored => {
+        matrix: Sabotage,
+        id: "takeaway_state_refuses_a_cdc_position",
+        what: "the state refuses the position of a CDC run (a trigger on its table, SQLite and PostgreSQL) after its parts are written: the run fails, and the next one delivers every change",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_position_that_is_not_stored_fails_the_run_and_loses_nothing", stem: "a_position_that_is_not_stored_fails_the_run_and_loses_nothing" }),
+    };
+    SabotageCdcPositionStateGone => {
+        matrix: Sabotage,
+        id: "takeaway_state_file_of_a_cdc_stream",
+        what: "the SQLite state deleted under a changes-only CDC stream: refused twice by the manifests it left until `rivet state reset` accepts the gap, and PostgreSQL goes on from its slot with nothing lost",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot", stem: "a_stream_whose_state_is_gone_stops_or_goes_on_from_its_slot" }),
     };
     SabotageStateServerSilent => {
         matrix: Sabotage,

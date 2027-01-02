@@ -691,9 +691,9 @@ impl EngineCapabilities for SourceType {
             SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
                 Answer::Refused(Refusal::new(
                     codes::CONFIG_MODE_SETTING_INVALID,
-                    "this engine has no server-side resume anchor, so without the checkpoint file \
-                     each run re-anchors at the current position and silently loses every change \
-                     between runs.",
+                    "this engine keeps no position for its reader, and the line names the one rivet \
+                     keeps in the state DB. Write `checkpoint: ./<name>.ckpt` under `cdc:`; no file \
+                     is made there.",
                 ))
             }
         }
@@ -705,10 +705,10 @@ impl EngineCapabilities for SourceType {
             SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
                 Answer::Refused(Refusal::new(
                     codes::CONFIG_MODE_SETTING_INVALID,
-                    "this engine has no server-side anchor, so the checkpoint file is the anchor: \
-                     the baseline is only safe because the anchor precedes it, and without it \
-                     each run re-anchors at the current log position and silently skips every \
-                     change since the last one",
+                    "this engine keeps no position for its reader, so the one rivet stores before \
+                     the baseline is what the changes after it are read from, and the line names \
+                     it in the state DB. Write `checkpoint: ./<name>.ckpt` under `cdc:`; no file is \
+                     made there",
                 ))
             }
         }

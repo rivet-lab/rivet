@@ -612,7 +612,7 @@ guarantees:
   - id: a_corrupt_checkpoint_fails_loud
     stated:
       - file: docs/reference/cdc-failure-modes.md
-        sentence: "**Fails loud** (`RIVET_SOURCE_CDC_CHECKPOINT_INVALID`, exit 5) on garbage / truncated / empty checkpoints (invalid JSON; never a silent re-anchor)."
+        sentence: "**Fails loud** (`RIVET_SOURCE_CDC_CHECKPOINT_INVALID`, exit 5), never a silent re-anchor: on a position that is not valid JSON or that the engine cannot interpret"
     held_by:
       postgres: { test: pg_cdc_corrupt_checkpoint_fails_loud_not_silently_absent, asserts: "a corrupt checkpoint must fail the run, not be read as absent and re-anchor" }
       mysql: { test: cdc_corrupt_checkpoint_fails_loud_not_silently_absent, asserts: "a corrupt checkpoint must fail the run, not silently re-anchor and skip changes" }
@@ -709,11 +709,11 @@ guarantees:
       - file: docs/reference/cdc.md
         sentence: "**SQL Server — the checkpoint follows a failover, and nothing else.**"
       - file: docs/reference/cdc.md
-        sentence: "With `cdc.checkpoint:` set, rivet refuses to continue there"
+        sentence: "so a promoted standby has none. rivet refuses to continue there"
     engines: { only: [postgres, mysql, mssql, mongo], why: "the docs state nothing about an Oracle failover" }
     held_by:
       mssql: { test: mssql_checkpoint_follows_a_failover_to_the_secondary, asserts: "a replica shares the primary's log, so its checkpoint must resume there" }
-      postgres: { test: a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot, asserts: "is missing but the checkpoint file holds a position" }
+      postgres: { test: a_pg_failover_to_the_standby_is_refused_not_resumed_on_a_new_slot, asserts: "is missing but a position from a prior run is on record" }
       mysql: { test: a_failover_to_another_cluster_member_is_refused_not_resumed_at_foreign_coordinates, asserts: "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT" }
       mongo: { test: mongo_cdc_follows_a_failover_to_another_replica_set_member, asserts: "across the failover every change is captured exactly once, none skipped" }
 

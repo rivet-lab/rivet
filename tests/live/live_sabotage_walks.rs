@@ -36,7 +36,7 @@ fn at(kind: SourceType, stage: Stage, act: impl FnOnce(&Rig, RangeInclusive<i64>
             rig.crash_as_the_last_keyset_range_commits();
             act(&rig, 1..=LIVE_ROWS);
         }
-        Stage::Streamed | Stage::StreamedOffASlot => {
+        Stage::Streamed => {
             needs_stream::<()>(kind);
             let baseline = |rig: Rig, _: &str| rig.cdc("initial: snapshot");
             let mut scn = CdcScenario::seeded(kind, "sab_lost", 10, &baseline);
@@ -67,7 +67,11 @@ fn a_state_table_loses_its_rows(kind: SourceType, table: StateTable) {
         let out = rig.delivers_or_refuses(&["run"], &[]);
         eprintln!("sabotage: {kind:?} without {name}: {out:?}");
         let refused = out != Survived::Delivered;
-        assert_eq!(refused, table.stops_the_run(), "without {name}: {out:?}");
+        assert_eq!(
+            refused,
+            table.stops_the_run(kind),
+            "without {name}: {out:?}"
+        );
         if refused {
             std::fs::copy(&kept, state_file(rig)).expect("put the state back");
         }
@@ -718,9 +722,38 @@ fn lost_cdc_snapshot_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn lost_cdc_slot_position_postgres() {
+fn lost_cdc_position_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    a_state_table_loses_its_rows(SourceType::Postgres, StateTable::named("cdc_slot_position"))
+    a_state_table_loses_its_rows(SourceType::Postgres, StateTable::named("cdc_position"))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn lost_cdc_position_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_state_table_loses_its_rows(SourceType::Mysql, StateTable::named("cdc_position"))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn lost_cdc_position_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_state_table_loses_its_rows(SourceType::Mssql, StateTable::named("cdc_position"))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn lost_cdc_position_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_state_table_loses_its_rows(SourceType::Oracle, StateTable::named("cdc_position"))
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn lost_cdc_position_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_state_table_loses_its_rows(SourceType::Mongo, StateTable::named("cdc_position"))
 }
 
 #[test]

@@ -218,7 +218,7 @@ pub(crate) fn classify_mysql_routing(
              byte-exact, so every change would be dropped while the checkpoint advanced past it: \
              a run reporting success with 0 rows. Capture the base table(s) the view reads \
              instead. If a run already did this, the changes are NOT lost — MySQL binlog \
-             retention does not depend on the reader, so deleting the checkpoint re-reads them."
+             retention does not depend on the reader, so a re-baseline brings them in."
         )),
     }
 }
@@ -348,7 +348,7 @@ mod tests {
         assert!(
             why.contains("NOT lost"),
             "MySQL binlog retention is reader-independent, so this IS recoverable by \
-             deleting the checkpoint — saying so is the difference between a config \
+             a re-baseline — saying so is the difference between a config \
              fix and a re-snapshot the operator does not need: {why}"
         );
         assert!(matches!(

@@ -392,6 +392,15 @@ impl StateDb {
         }
     }
 
+    /// Whether no rivet made its tables in this PostgreSQL database yet; a SQLite file is made with them.
+    pub fn is_new(&self) -> bool {
+        let sql = "SELECT to_regclass('rivet_schema_version')::text";
+        self.backend() == StateBackend::Postgres
+            && self
+                .row(sql, &[])
+                .is_none_or(|row| row.get::<Option<String>>(0).is_none())
+    }
+
     /// The highest state schema version this state holds.
     pub fn schema_version(&self) -> i64 {
         let table = match self.backend() {

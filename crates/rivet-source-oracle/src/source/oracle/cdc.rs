@@ -13,6 +13,8 @@ pub(crate) mod tables;
 
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
+use crate::source::cdc::KeptPosition;
+use crate::source::cdc::PositionStore;
 use crate::source::cdc::sorted_log::{SortedLog, SortedRows};
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
@@ -40,7 +42,7 @@ use crate::source::oracle::cdc::tables::{
 use crate::source::oracle::ddl::DdlReader;
 use crate::source::oracle::{Ora, connect};
 use oracledb::{Connection, Cursor, Row};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// A column's text in one image: `None` when the change does not carry it, `Some(None)` for NULL.
@@ -109,7 +111,7 @@ struct Window {
 /// Where the stream keeps its position, and the database that position belongs to.
 struct Anchor {
     identity: OraIdentity,
-    checkpoint: PathBuf,
+    checkpoint: KeptPosition,
 }
 
 /// What was handed out and is not acknowledged yet.
@@ -166,7 +168,7 @@ impl OracleChangeStream {
     pub(crate) fn open(
         url: &str,
         tls: Option<&TlsConfig>,
-        checkpoint: Option<&Path>,
+        checkpoint: Option<KeptPosition>,
         tables: &[String],
         grants: Option<Grants>,
     ) -> Result<Self> {
@@ -196,10 +198,19 @@ impl OracleChangeStream {
         let low_water = low_water_here(&conn)?;
         let identity = root_identity(&conn, con_name, con_dbid)?;
         let frontier = pin_frontier(&conn, low_water)?;
-        let from = match Position::load(checkpoint)? {
-            Some(pos) => resumed_from(&pos, checkpoint, &identity)?,
+        let from = match checkpoint.load()? {
+            Some(pos) => resumed_from(&pos, &checkpoint, &identity)?,
             None => {
-                with_identity(&frontier.position(), &identity).save(checkpoint)?;
+                log::warn!(target: "rivet::source::oracle::cdc",
+                    "oracle cdc: {} holds no position yet — anchoring at the CURRENT SCN ({}), so \
+                     anything written before now is NOT captured. On a first run that is expected. \
+                     If this stream ran before, its position was lost, and the changes since it was \
+                     written are gone from this stream. {}",
+                    checkpoint.place(),
+                    frontier.commit_scn,
+                    crate::source::cdc::checkpoint_identity::RECOVER
+                );
+                checkpoint.save(&with_identity(&frontier.position(), &identity))?;
                 frontier
             }
         };
@@ -220,7 +231,7 @@ impl OracleChangeStream {
             },
             anchor: Anchor {
                 identity,
-                checkpoint: checkpoint.to_path_buf(),
+                checkpoint,
             },
             group: Group::default(),
             owed: Owed::default(),
@@ -484,8 +495,10 @@ impl OracleChangeStream {
                 self.window.from,
             )
         {
-            with_identity(&self.window.frontier.position(), &self.anchor.identity)
-                .save(&self.anchor.checkpoint)?;
+            self.anchor.checkpoint.save(&with_identity(
+                &self.window.frontier.position(),
+                &self.anchor.identity,
+            ))?;
             self.window.from = self.window.frontier;
         }
         Ok(())
@@ -719,6 +732,7 @@ mod test_support;
 
 #[cfg(test)]
 mod tests {
+    use crate::source::cdc::KeptPosition;
     use crate::source::cdc::value::RivetValue;
     use crate::source::cdc::{
         CdcConfig, CdcOpts, ChangeEvent, ChangeOp, DrainMode, PeekBound, Position,
@@ -813,7 +827,8 @@ mod tests {
             let cfg = CdcConfig {
                 config_dir: std::path::PathBuf::from("."),
                 url: "oracle://u:p@127.0.0.1:1/FREEPDB1".into(),
-                checkpoint: Some(ckpt.clone()),
+                checkpoint: Some(KeptPosition::in_file(ckpt.clone())),
+                checkpoint_file: None,
                 drain,
                 tls: None,
                 opts: CdcOpts::of(crate::config::SourceType::Oracle, Vec::new()),

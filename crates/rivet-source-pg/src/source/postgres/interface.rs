@@ -1,7 +1,6 @@
 //! The PostgreSQL answers to the engine interface.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
@@ -9,17 +8,15 @@ use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, PriorRun, spill_dir_unless_off,
-    with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, PositionStore, PriorRun, with_setup_hint,
 };
 use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SlotPosition,
-    SourceLink, UnresolvedCapture,
+    CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
+    UnresolvedCapture,
 };
 use crate::source::postgres;
 use crate::source::postgres::cdc;
 use crate::source::postgres::cdc::PG_CDC_HINT;
-use crate::source::postgres::cdc::checkpoint::Confirmed;
 use crate::source::postgres::column_grants;
 use crate::source::postgres::init;
 use crate::source::postgres::pgoutput_stream;
@@ -112,7 +109,7 @@ impl EngineInterface for PostgresEngine {
             DrainMode::Continuous,
             &[],
             None,
-            Confirmed::from(anchor),
+            anchor.checkpoint,
             None,
         )?;
         if seeded!(
@@ -120,18 +117,13 @@ impl EngineInterface for PostgresEngine {
             false,
             anchor.anew
         ) {
-            cdc::window::skip_to_now(&mut stream, anchor.position)?;
+            cdc::window::skip_to_now(&mut stream, anchor.checkpoint)?;
         }
         Ok(())
     }
 
     fn refuse_a_lost_cdc_position(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        cdc::checkpoint::refuse_a_lost_position(
-            at.source,
-            slot_of(at),
-            at.prior,
-            Confirmed::from(at),
-        )
+        cdc::checkpoint::refuse_a_lost_position(at.source, slot_of(at), at.prior, at.checkpoint)
     }
 
     fn logged_alters(
@@ -173,19 +165,13 @@ impl EngineInterface for PostgresEngine {
                 peek,
                 cfg.drain,
                 &opts.configured_tables,
-                spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
-                Confirmed {
-                    checkpoint: cfg.checkpoint.as_deref(),
-                    position: opts
-                        .position
-                        .as_ref()
-                        .map(|p| -> &dyn SlotPosition { &*p.0 }),
-                },
+                cfg.spill_dir().as_deref(),
+                cfg.position(),
                 opts.resolved_grants.clone(),
             )
             .map(|s| {
                 s.reading_declared_text(opts.declared_text.clone())
-                    .recording_in(opts.position.clone())
+                    .recording_in(cfg.checkpoint.clone())
             })
             .map_err(|e| with_setup_hint(e, PG_CDC_HINT))?,
         ))
@@ -209,7 +195,7 @@ impl EngineInterface for PostgresEngine {
     }
     fn recorded_cdc_key_types(
         &self,
-        _checkpoint: Option<&Path>,
+        _checkpoint: &dyn PositionStore,
         _keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
         Ok(Box::new(NoKeyTypes))
@@ -257,10 +243,8 @@ impl EngineInterface for PostgresEngine {
 
 /// What a PostgreSQL stream finds already recorded for this run: a checkpoint or not.
 fn prior_run(cfg: &CdcConfig) -> Result<PriorRun> {
-    let checkpoint = match cfg.checkpoint.as_deref() {
-        Some(p) => Position::load(p)?.is_some(),
-        None => false,
-    };
+    let kept = cfg.position().map(|kept| kept.load()).transpose()?;
+    let checkpoint = kept.flatten().is_some();
     Ok(PriorRun {
         checkpoint,
         snapshot: false,

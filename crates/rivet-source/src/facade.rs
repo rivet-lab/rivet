@@ -38,23 +38,23 @@ pub mod source {
         pub use crate::source::cdc::drain::{Drain, Read};
         pub use crate::source::cdc::{
             CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream,
-            DeclaredText, DrainMode, OpenedKeys, PORTION, PeekBound, Position, PriorRun,
-            ReadableColumns, ResidentBytes, RowImage, TxnFramer, TxnSeq, Waiting,
-            create_change_stream, enrich_schema_and_table, ensure_checkpoint_anchor,
-            grants_moved_mid_resolve, log_unreadable, max_tx_bytes, max_tx_rows,
-            named_image_arity_mismatch, never_followed, open_partial_image_refusal,
-            partial_image_refusal, refuse_a_partial_image, refuse_by_override_table,
-            refuse_reserved_columns, resolve_cdc_columns, resolve_checkpoint, resumes_from,
-            retype_for_stream, run, schema_read_error, source_type_from_url, spill_dir_unless_off,
-            stopped_delete_warning, stream_override_refusal, table_absent, table_unreadable,
-            undeclared_key_column, validate_table_ident, with_setup_hint,
+            CheckpointFile, DeclaredText, DrainMode, KeptPosition, OpenedKeys, PORTION, PeekBound,
+            Position, PositionStore, PriorRun, ReadableColumns, ResidentBytes, RowImage, TxnFramer,
+            TxnSeq, Waiting, create_change_stream, enrich_schema_and_table,
+            ensure_checkpoint_anchor, grants_moved_mid_resolve, log_unreadable, max_tx_bytes,
+            max_tx_rows, named_image_arity_mismatch, never_back, never_followed,
+            open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
+            refuse_by_override_table, refuse_reserved_columns, resolve_cdc_columns,
+            resolve_checkpoint, resumes_from, retype_for_stream, run, schema_read_error,
+            source_type_from_url, stopped_delete_warning, stream_override_refusal, table_absent,
+            table_unreadable, undeclared_key_column, validate_table_ident, with_setup_hint,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::cdc::{assert_names_refused_port, assert_setup_hint};
         pub mod checkpoint_identity {
             pub use crate::source::cdc::checkpoint_identity::{
                 ALTER_BACK, CheckpointOwner, IdentityVerdict, RECOVER, canonical_place,
-                checkpoint_invalid, claim_checkpoint, log_gap, lost_file_anchor, owner_of,
+                checkpoint_invalid, claim_checkpoint, drop_owner, log_gap, lost_position, owner_of,
                 refuse_a_shared_checkpoint, truncated, undecodable,
             };
         }
@@ -107,8 +107,8 @@ pub mod source {
     pub mod engine_interface {
         pub use crate::source::engine_interface::{
             CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, Engines, KeptConnections,
-            KeptSlotPosition, NoKeyTypes, NothingKept, RecordedKeyTypes, ReplacedTable, SlotMove,
-            SlotPosition, SourceLink, UnresolvedCapture,
+            NoKeyTypes, NothingKept, RecordedKeyTypes, ReplacedTable, SlotMove, SourceLink,
+            UnresolvedCapture,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::engine_interface::{KeepsOne, ReadsNothing};
@@ -151,8 +151,8 @@ pub mod source {
     }
     pub mod preflight {
         pub use crate::source::preflight::{
-            DoctorCheck, EngineDoctor, ExportProbe, HarmNote, PreflightSchemaError, ProbeFacts,
-            ProbedSource, Reading, auto_pk_probe_target, auto_resolved_chunk_pk,
+            DoctorCheck, EngineDoctor, ExportProbe, HarmNote, PositionOf, PreflightSchemaError,
+            ProbeFacts, ProbedSource, Reading, auto_pk_probe_target, auto_resolved_chunk_pk,
             incremental_key_expr, index_probe_target, mib, preflight_base_table,
             preflight_range_col_resolved, resolve_preflight_base_query, restore_or_recover,
             whole_table_relation,

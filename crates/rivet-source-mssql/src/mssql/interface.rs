@@ -1,7 +1,6 @@
 //! The SQL Server answers to the engine interface.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
@@ -11,11 +10,12 @@ use crate::mssql::column_grants;
 use crate::mssql::init;
 use crate::mssql::preflight;
 use crate::source::Source;
+use crate::source::cdc::PositionStore;
 use crate::source::cdc::ReadableColumns;
 use crate::source::cdc::value::CellRules;
 use crate::source::cdc::{
-    CdcConfig, ChangeStream, DrainMode, PeekBound, Position, ensure_checkpoint_anchor,
-    resumes_from, spill_dir_unless_off, with_setup_hint,
+    CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor, resumes_from,
+    with_setup_hint,
 };
 use crate::source::engine_interface::{
     CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes, SourceLink,
@@ -119,7 +119,7 @@ impl EngineInterface for MssqlEngine {
             return Ok(());
         };
         let position = resumes_from(SourceType::Mssql, ckpt, at.prior)?;
-        let resume = cdc::resume_from_checkpoint(position.as_ref(), &ckpt.display().to_string())?;
+        let resume = cdc::resume_from_checkpoint(position.as_ref(), &ckpt.place())?;
         cdc::refuse_a_lost_position(at.source, ci, resume)
     }
 
@@ -147,10 +147,8 @@ impl EngineInterface for MssqlEngine {
     ) -> Result<Box<dyn ChangeStream>> {
         let opts = &cfg.opts;
         let ci = (opts.capture_instance.as_deref()).ok_or_else(no_capture_instance)?;
-        let resume = match cfg.checkpoint.as_deref() {
-            Some(p) => {
-                cdc::resume_from_checkpoint(Position::load(p)?.as_ref(), &p.display().to_string())?
-            }
+        let resume = match cfg.position() {
+            Some(kept) => cdc::resume_from_checkpoint(kept.load()?.as_ref(), &kept.place())?,
             None => cdc::resume_from_checkpoint(None, "")?,
         };
         Ok(Box::new(
@@ -161,7 +159,7 @@ impl EngineInterface for MssqlEngine {
                 peek,
                 cfg.drain,
                 &opts.configured_tables,
-                spill_dir_unless_off(cfg.checkpoint.as_deref(), &cfg.config_dir),
+                cfg.spill_dir(),
                 opts.resolved_grants.clone(),
             )
             .map(|s| s.reading_declared_text(opts.declared_text.clone()))
@@ -190,7 +188,7 @@ impl EngineInterface for MssqlEngine {
     }
     fn recorded_cdc_key_types(
         &self,
-        _checkpoint: Option<&Path>,
+        _checkpoint: &dyn PositionStore,
         _keyed: &[String],
     ) -> Result<Box<dyn RecordedKeyTypes>> {
         Ok(Box::new(NoKeyTypes))

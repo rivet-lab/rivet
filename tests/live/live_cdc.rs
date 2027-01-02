@@ -2,6 +2,7 @@
 
 use crate::common::MysqlCdcTable as Table;
 use crate::common::need::*;
+use crate::common::position;
 use crate::common::*;
 use crate::live_cdc_axis::delivered;
 use crate::live_cdc_batch_values::ungraded;
@@ -1271,14 +1272,14 @@ fn pg_initial_snapshot_vanished_slot_fails_loudly_not_recreates() {
     );
     let stderr = String::from_utf8_lossy(&res.stderr);
     let expected = format!(
-        "pg cdc: slot '{slot}' is missing but this export's snapshot is on record (the \
-         state DB's `cdc_snapshot` row or the destination's snapshot/_SUCCESS marker) — the slot \
+        "pg cdc: slot '{slot}' is missing but a position from a prior run is on record and \
+         this export's snapshot is on record (the state DB's `cdc_snapshot` row or the destination's snapshot/_SUCCESS marker) — the slot \
          was dropped or invalidated, and the changes since then are no longer in the log. \
          {REBASELINE_REMEDY}"
     );
     assert!(
         stderr.contains(&expected),
-        "the refusal must name the snapshot it found, and only that:\n{stderr}"
+        "the refusal must name the position and the snapshot it found:\n{stderr}"
     );
 }
 
@@ -1315,7 +1316,7 @@ fn pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table() {
     }
     let said = rig.run_expect_fail();
     assert!(
-        said.contains("is missing but this export's snapshot is on record")
+        said.contains("and this export's snapshot is on record")
             && said.contains(REBASELINE_REMEDY),
         "the refusal names the re-baseline remedy:\n{said}"
     );
@@ -1579,14 +1580,14 @@ fn pg_cdc_rollover_1_delivers_the_commits_behind_an_idle_runs_barrier() {
 pub(crate) fn missing_checkpoint_remedy_rebaselines(mut s: CdcScenario) -> CdcScenario {
     s.insert(1);
     s.rig.run_ok();
-    std::fs::remove_file(s.rig.checkpoint()).expect("the checkpoint the run wrote");
+    position::lose(&s.rig.checkpoint());
     s.insert(2);
     let want = Refused::by_code("RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
     let out = s.rig.run_args(&[]);
     assert_refused(&out, want);
     let said = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(
-        said.contains("is missing, but the state DB records that export")
+        said.contains("but it records that an earlier run wrote one")
             && said.contains("rivet state reset -c")
             && said.contains(REBASELINE_REMEDY),
         "the refusal names the state record and both remedies:\n{said}"
@@ -2281,7 +2282,10 @@ fn cdc_multi_table_stream_one_binlog_connection_and_resumes() {
     let cfg = rig.config_path();
 
     run_rivet_ok(&cfg);
-    assert!(ckpt.exists(), "idle first run pins the shared checkpoint");
+    assert!(
+        position::kept(&ckpt).is_some(),
+        "idle first run pins the shared checkpoint"
+    );
 
     c.query_drop(format!("INSERT INTO {ta} VALUES (1,10),(2,20)"))
         .unwrap();
@@ -2382,13 +2386,13 @@ fn mysql_cdc_checkpoint_past_the_end_of_the_binlog_is_a_log_gap() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let rig = Rig::mysql_cdc("users");
     rig.run_ok();
-    let saved = std::fs::read_to_string(rig.checkpoint()).unwrap();
+    let saved = position::kept(&rig.checkpoint()).expect("a kept position");
     let mut at: serde_json::Value = serde_json::from_str(&saved).unwrap();
     at["pos"] = serde_json::json!(4_000_000_000_u64);
-    std::fs::write(rig.checkpoint(), at.to_string()).unwrap();
+    position::keep(&rig.checkpoint(), &at.to_string());
     let out = rig.run();
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_CDC_LOG_GAP", 5));
-    let kept = std::fs::read_to_string(rig.checkpoint()).unwrap();
+    let kept = position::kept(&rig.checkpoint()).expect("a kept position");
     assert_eq!(kept, at.to_string(), "a refused run moves no checkpoint");
 }
 
@@ -2432,9 +2436,9 @@ fn cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
     let out1 = d.path().join("out1");
     std::fs::create_dir_all(&out1).unwrap();
     run_rivet_ok(&cdc_config(&d, &tbl, &ckpt, &out1));
-    assert!(ckpt.exists(), "run 1 pins a checkpoint");
+    assert!(position::kept(&ckpt).is_some(), "run 1 pins a checkpoint");
 
-    std::fs::write(&ckpt, b"{ not valid json at all").unwrap();
+    position::keep(&ckpt, "{ not valid json at all");
     c.query_drop(format!("INSERT INTO {tbl} VALUES (1, 100)"))
         .unwrap();
 
@@ -2471,19 +2475,22 @@ fn cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
     );
 }
 
-/// Over a checkpoint without this release's mark, `check`, `doctor` and `plan` pass and leave the file byte for byte.
+/// Over a checkpoint without this release's mark, `check`, `doctor` and `plan` pass and leave it byte for byte.
 fn a_read_only_command_leaves_an_old_checkpoint(rig: &Rig, ckpt: &std::path::Path) {
-    let mut saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(ckpt).unwrap()).unwrap();
+    let mut saved = position::kept_json(ckpt);
     let marked = saved.as_object_mut().unwrap().remove("confirmed_first");
     assert_eq!(marked, Some(true.into()), "fixture: this release marks it");
-    let old = serde_json::to_vec(&saved).unwrap();
-    std::fs::write(ckpt, &old).unwrap();
+    let old = saved.to_string();
+    position::keep(ckpt, &old);
     for command in ["check", "doctor", "plan"] {
         let out = rig.cli(&[command]);
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(!said.contains("CDC_LOG_GAP"), "{command}: {said}");
-        assert_eq!(std::fs::read(ckpt).unwrap(), old, "`{command}` wrote it");
+        assert_eq!(
+            position::kept(ckpt).expect("a kept position"),
+            old,
+            "`{command}` wrote it"
+        );
     }
 }
 
@@ -2520,7 +2527,7 @@ fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {
     let rig2 = rig_for(&out2);
     run_rivet_ok(&rig2.config_path());
     assert_eq!(manifest_rows(&out2), 1, "run 2 captured the change");
-    assert!(ckpt.exists(), "checkpoint persisted");
+    assert!(position::kept(&ckpt).is_some(), "checkpoint persisted");
     a_read_only_command_leaves_an_old_checkpoint(&rig2, &ckpt);
 
     c.execute("SELECT pg_drop_replication_slot($1)", &[&slot])
@@ -2538,9 +2545,11 @@ fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     let expected = format!(
-        "pg cdc: slot '{slot}' is missing but the checkpoint file holds a position from a prior \
-         run — the slot was dropped or invalidated, and the changes since then are no longer in \
-         the log. {REBASELINE_REMEDY}"
+        "pg cdc: slot '{slot}' is missing but a position from a prior run is on record \
+         — the slot was dropped or invalidated, and the changes since then are no longer in \
+         the log. To accept the loss of those changes and capture from now on, run `rivet \
+         state reset` for the export (for `rivet cdc`, delete its checkpoint file); or: \
+         {REBASELINE_REMEDY}"
     );
     assert!(
         stderr.contains(&expected),
@@ -2583,9 +2592,9 @@ fn pg_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
     let rig2 = rig_for(&out2);
     run_rivet_ok(&rig2.config_path());
     assert_eq!(manifest_rows(&out2), 1, "run 2 captures the change");
-    assert!(ckpt.exists(), "run 2 pins a checkpoint");
+    assert!(position::kept(&ckpt).is_some(), "run 2 pins a checkpoint");
 
-    std::fs::write(&ckpt, b"{ truncated").unwrap();
+    position::keep(&ckpt, "{ truncated");
     c.execute(&format!("INSERT INTO {tbl} VALUES (2,20)"), &[])
         .unwrap();
 
@@ -3744,16 +3753,7 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
         "the fixture's TRUNCATE must have emptied it"
     );
 
-    let rig = Rig::pg_cdc(&format!("public.{tbl}"), &slot)
-        .a_failed_run_may_leave(
-            &[
-                Leftover::OrphanPart,
-                Leftover::FileLog,
-                Leftover::CdcFlush,
-                Leftover::CdcCheckpoint,
-            ],
-            "the stream delivers the rows it read before the TRUNCATE it refuses",
-        )
+    let rig = refused_at_a_truncate(Rig::pg_cdc(&format!("public.{tbl}"), &slot))
         .source_url(cdc_db.url());
     let said = rig.run_expect_fail();
     assert!(
@@ -3800,16 +3800,7 @@ fn roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging() {
     c.execute(&format!("INSERT INTO {tbl} VALUES (9,90)"), &[])
         .unwrap();
     c.execute(&format!("TRUNCATE {other}, {tbl}"), &[]).unwrap();
-    let multi = Rig::pg_cdc(&format!("public.{tbl}"), &third_slot)
-        .a_failed_run_may_leave(
-            &[
-                Leftover::OrphanPart,
-                Leftover::FileLog,
-                Leftover::CdcFlush,
-                Leftover::CdcCheckpoint,
-            ],
-            "the stream delivers the rows it read before the TRUNCATE it refuses",
-        )
+    let multi = refused_at_a_truncate(Rig::pg_cdc(&format!("public.{tbl}"), &third_slot))
         .source_url(cdc_db.url());
     let said2 = multi.run_expect_fail();
     assert!(
@@ -4529,7 +4520,7 @@ fn run_on(rig: &Rig, url: &str) -> std::process::Output {
 }
 
 /// The capture before the switch, and the rows the standby holds after it.
-fn pg_failover(tag: &str, with_checkpoint: bool, mark: impl FnOnce(Rig) -> Rig) -> PgFailover {
+fn pg_failover(tag: &str) -> PgFailover {
     let mut p = postgres::Client::connect(PG_FAILOVER_PRIMARY, postgres::NoTls).unwrap();
     let mut sb = postgres::Client::connect(PG_FAILOVER_STANDBY, postgres::NoTls).unwrap();
     let tbl = unique_name(tag);
@@ -4543,14 +4534,9 @@ fn pg_failover(tag: &str, with_checkpoint: bool, mark: impl FnOnce(Rig) -> Rig) 
         Slot::on(PG_FAILOVER_PRIMARY, slot.clone()),
         Slot::on(PG_FAILOVER_STANDBY, slot.clone()),
     );
-    let mut rig = Rig::pg_cdc(&tbl, &slot)
+    let rig = Rig::pg_cdc(&tbl, &slot)
         .source_url_env(PG_FAILOVER_URL)
         .continuous();
-    if with_checkpoint {
-        let ckpt = rig.checkpoint();
-        rig = rig.checkpoint_path(ckpt);
-    }
-    let rig = mark(rig);
     let on_primary = |rig: &Rig| {
         let out = run_on(rig, PG_FAILOVER_PRIMARY);
         assert!(
@@ -4586,15 +4572,15 @@ fn pg_failover(tag: &str, with_checkpoint: bool, mark: impl FnOnce(Rig) -> Rig) 
 /// With a checkpoint, a failover to a server without the slot is refused.
 #[test]
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
-fn a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_new_slot() {
+fn a_pg_failover_to_the_standby_is_refused_not_resumed_on_a_new_slot() {
     let (_pg_cdc_primary, _pg_cdc_standby) = needs::<(PgCdcPrimary, PgCdcStandby)>();
-    let f = pg_failover("pg_fo_ckpt", true, |r| r);
+    let f = pg_failover("pg_fo_ckpt");
     let parts_before = read_all_parts(&f.rig.out_dir()).len();
     let out = run_on(&f.rig, PG_FAILOVER_STANDBY);
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success()
-            && said.contains("is missing but the checkpoint file holds a position"),
+            && said.contains("is missing but a position from a prior run is on record"),
         "the switch to a server without the slot is refused by name:\n{said}"
     );
     assert_eq!(
@@ -4604,39 +4590,13 @@ fn a_pg_failover_to_the_standby_with_a_checkpoint_is_refused_not_resumed_on_a_ne
     );
 }
 
-/// Strict known defect (graded by the rig oracle).
-#[test]
-#[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
-fn a_pg_failover_to_the_standby_without_a_checkpoint_loses_the_rows_written_during_the_switch() {
-    let (_pg_cdc_primary, _pg_cdc_standby) = needs::<(PgCdcPrimary, PgCdcStandby)>();
-    let f = pg_failover("pg_fo_nockpt", false, |r| {
-        r.oracle_known_defect(
-            "undelivered rows",
-            "known defect: a PostgreSQL CDC failover without `cdc.checkpoint` creates a new slot on the \
-             new server with only a warning, so the rows written during the switch are lost \
-             (PostgreSQL CDC failover step)",
-        )
-    });
-    let out = run_on(&f.rig, PG_FAILOVER_STANDBY);
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success() && said.contains("creating replication slot"),
-        "the run on the standby creates a new slot and warns:\n{said}"
-    );
-    assert_eq!(
-        op_ids(&read_all_parts(&f.rig.out_dir())),
-        vec![("insert".into(), 1), ("insert".into(), 2)],
-        "ids 3-4, written during the switch, are not captured"
-    );
-}
-
 /// Strict known defect (PostgreSQL CDC failover step).
 #[test]
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
 #[should_panic(expected = "rivet did not follow the failover")]
 fn pg_cdc_follows_a_failover_to_the_standby() {
     let (_pg_cdc_primary, _pg_cdc_standby) = needs::<(PgCdcPrimary, PgCdcStandby)>();
-    let f = pg_failover("pg_fo_follow", true, |r| r);
+    let f = pg_failover("pg_fo_follow");
     let out = run_on(&f.rig, PG_FAILOVER_STANDBY);
     assert!(
         out.status.success(),
@@ -4927,7 +4887,7 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_with_a_dated_destination_goes_on_from_what_the_state_kept_of_it() {
     let records = [
-        ("cdc_slot_position", "destination"),
+        ("cdc_position", "destination"),
         ("export_schema", "export_name"),
     ];
     a_dated_stream_goes_on(|_| None, &records);
@@ -4937,10 +4897,7 @@ fn a_stream_with_a_dated_destination_goes_on_from_what_the_state_kept_of_it() {
 #[test]
 #[ignore = "live: requires docker compose stand and RIVET_PREV_RELEASE_BIN"]
 fn a_dated_stream_of_the_previous_release_goes_on_after_the_upgrade() {
-    a_dated_stream_goes_on(
-        Rig::as_previous_release,
-        &[("cdc_slot_position", "destination")],
-    );
+    a_dated_stream_goes_on(Rig::as_previous_release, &[("cdc_position", "destination")]);
 }
 
 /// A PostgreSQL stream with a baseline under `{date}` delivers each change of three runs, the first one of the release `first` resolves, and the `records` (table, column) of the state name no day.
@@ -5673,7 +5630,7 @@ fn mysql_cdc_refuses_minimal_row_metadata_at_open() {
         "the recovery is anchor first, then snapshot: {said}"
     );
     assert!(
-        !ckpt.exists(),
+        position::kept(&ckpt).is_none(),
         "a refused first run must not pin an anchor inside a MINIMAL span"
     );
     assert_eq!(
@@ -5957,19 +5914,22 @@ fn roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal() {
     );
 }
 
+/// The stream of `rig`, which a TRUNCATE ends after it delivered what it had read.
+fn refused_at_a_truncate(rig: Rig) -> Rig {
+    rig.a_failed_run_may_leave(
+        &[
+            Leftover::OrphanPart,
+            Leftover::FileLog,
+            Leftover::CdcFlush,
+            Leftover::CdcCheckpoint,
+        ],
+        "the stream delivers the rows it read before the TRUNCATE it refuses",
+    )
+}
+
 /// A stream over `truncated` and `kept` that a TRUNCATE ends after it delivered what it had read.
 fn pg_rig_refused_at_a_truncate(slot: &str, truncated: &str, kept: &str) -> Rig {
-    Rig::pg_cdc(truncated, slot)
-        .a_failed_run_may_leave(
-            &[
-                Leftover::OrphanPart,
-                Leftover::FileLog,
-                Leftover::CdcFlush,
-                Leftover::CdcCheckpoint,
-            ],
-            "the stream delivers the rows it read before the TRUNCATE it refuses",
-        )
-        .tables(&[truncated, kept])
+    refused_at_a_truncate(Rig::pg_cdc(truncated, slot)).tables(&[truncated, kept])
 }
 
 /// The TRUNCATE refusal must not throw away what it has already read.
@@ -6051,7 +6011,7 @@ fn mysql_cdc_refuses_a_minimal_backlog_after_the_server_is_switched_to_full() {
         .source_url(&root_url)
         .checkpoint_path(ckpt.clone());
     rig.pin_binlog_here();
-    let anchored = std::fs::read_to_string(&ckpt).unwrap();
+    let anchored = position::kept(&ckpt).expect("a kept position");
     let file = serde_json::from_str::<serde_json::Value>(&anchored).unwrap()["file"]
         .as_str()
         .unwrap()
@@ -6097,7 +6057,7 @@ fn mysql_cdc_refuses_a_minimal_backlog_after_the_server_is_switched_to_full() {
         "{said}"
     );
     assert_eq!(
-        std::fs::read_to_string(&ckpt).unwrap(),
+        position::kept(&ckpt).expect("a kept position"),
         anchored,
         "the checkpoint must not advance past a refused event"
     );
@@ -6638,9 +6598,14 @@ fn a_relative_cdc_checkpoint_follows_the_config_not_the_working_directory() {
     };
 
     run_from(cwd_a.path());
+    position::back_to_a_file(&rig.checkpoint());
     c.query_drop(format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"))
         .expect("seed between runs");
     run_from(cwd_b.path());
+    assert!(
+        !rig.checkpoint().exists(),
+        "the file beside the config was moved into the state"
+    );
     c.query_drop(format!("INSERT INTO {tbl} VALUES (3,30)"))
         .expect("seed after");
     run_from(cwd_b.path());
@@ -6698,10 +6663,10 @@ fn a_relative_destination_of_a_stream_moved_by_the_upgrade_is_refused_until_the_
     assert!(!under_cwd.exists(), "nothing lands there again");
 }
 
-/// The re-anchor warning must name the place rivet actually looked.
+/// The warning of a first anchor names the place rivet actually looked.
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn the_reanchor_warning_names_the_config_relative_path_it_looked_at() {
+fn the_first_anchor_warning_names_the_place_it_looked_at() {
     let _mysql_cdc = needs::<MysqlCdc>();
     let mut c = conn();
     let tbl = unique_name("rivet_anchorwarn").to_lowercase();
@@ -6712,9 +6677,7 @@ fn the_reanchor_warning_names_the_config_relative_path_it_looked_at() {
     let _t = MysqlCdcTable(tbl.clone());
 
     let out = tempfile::tempdir().expect("out dir");
-    let rig = Rig::mysql_cdc(&tbl)
-        .relative_checkpoint("./anchorwarn.ckpt")
-        .dest_path(out.path().to_path_buf());
+    let rig = Rig::mysql_cdc(&tbl).dest_path(out.path().to_path_buf());
 
     let o = rig.run_args(&[]);
     let said = format!(
@@ -6724,22 +6687,14 @@ fn the_reanchor_warning_names_the_config_relative_path_it_looked_at() {
     );
     assert!(o.status.success(), "the anchor run must succeed:\n{said}");
     assert!(
-        said.contains("no checkpoint at"),
+        said.contains("in the state DB holds no position yet"),
         "a first run re-anchors at the current binlog position and MUST say so at \
          `warn` — silent here is what round 9 measured as three green runs \
          delivering [3] of [1,2,3]. Got:\n{said}"
     );
-    let expected = rig
-        .config_path()
-        .parent()
-        .expect("config dir")
-        .join("anchorwarn.ckpt");
     assert!(
-        said.contains(&expected.display().to_string()),
-        "the warning must name the path rivet LOOKED AT ({}), not a bare relative \
-         spelling — the operator reading it is deciding whether to re-snapshot. \
-         Got:\n{said}",
-        expected.display()
+        said.contains(&format!("export {} in the state DB", rig.export_name())),
+        "the warning names the place rivet looked at:\n{said}"
     );
     c.query_drop(format!("INSERT INTO {tbl} VALUES (5,50)"))
         .expect("seed after the anchor");
@@ -6753,13 +6708,6 @@ fn the_reanchor_warning_names_the_config_relative_path_it_looked_at() {
         [5].into_iter().collect::<std::collections::BTreeSet<i64>>(),
         "the run that emitted the warning must really have pinned an anchor — \
          everything after it is captured, and nothing before"
-    );
-    assert!(
-        said.contains("CONFIG FILE's directory") && !said.contains("process working directory"),
-        "the warning must explain the resolution that is in force. It said `resolved \
-         against the process working directory` until round 15 — true before round 9 \
-         and false since, which sends the operator to a directory the file was never \
-         written to. Got:\n{said}"
     );
 }
 
@@ -6885,8 +6833,7 @@ fn a_mysql_checkpoint_from_another_server_is_refused() {
         .parent()
         .expect("config dir")
         .join("srvid.ckpt");
-    let text = std::fs::read_to_string(&ckpt).expect("the anchor wrote a checkpoint");
-    let mut doc: serde_json::Value = serde_json::from_str(&text).expect("checkpoint json");
+    let mut doc = position::kept_json(&ckpt);
     let recorded = doc
         .get("server_uuid")
         .and_then(|v| v.as_str())
@@ -6899,7 +6846,7 @@ fn a_mysql_checkpoint_from_another_server_is_refused() {
     );
 
     doc["server_uuid"] = serde_json::json!("00000000-1111-2222-3333-444444444444");
-    std::fs::write(&ckpt, doc.to_string()).expect("forge the identity");
+    position::keep(&ckpt, &doc.to_string());
 
     c.query_drop(format!("INSERT INTO {tbl} VALUES (1,10)"))
         .expect("a change to resume into");
@@ -6945,10 +6892,7 @@ fn a_mysql_checkpoint_keeps_the_server_identity_after_a_captured_transaction() {
         .parent()
         .expect("config dir")
         .join("keep.ckpt");
-    let read = |label: &str| -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(&ckpt).expect(label)).expect("json")
-    };
-    let anchored = read("the anchor wrote a checkpoint");
+    let anchored = position::kept_json(&ckpt);
     let uuid = anchored["server_uuid"]
         .as_str()
         .unwrap_or_default()
@@ -6966,7 +6910,7 @@ fn a_mysql_checkpoint_keeps_the_server_identity_after_a_captured_transaction() {
         "inert fixture: nothing was captured, so no commit rewrote the checkpoint"
     );
 
-    let committed = read("the commit rewrote the checkpoint");
+    let committed = position::kept_json(&ckpt);
     assert_ne!(
         committed["pos"], anchored["pos"],
         "inert fixture: the position did not advance past the anchor"
@@ -7350,7 +7294,7 @@ fn doctor_grades_the_checkpoint_the_run_opens_not_one_relative_to_the_shell() {
         .expect("config dir")
         .join("doctor.ckpt");
     assert!(
-        ckpt.is_file(),
+        position::kept(&ckpt).is_some(),
         "the fixture is inert: run 1 wrote no checkpoint at {}, so both doctor \
          invocations below would agree on `not yet written` and prove nothing",
         ckpt.display()
@@ -7438,8 +7382,8 @@ fn an_existing_working_directory_checkpoint_is_not_stranded_by_the_new_resolutio
 
     run();
     let by_config = cfg.parent().expect("config dir").join("legacy.ckpt");
-    assert!(by_config.is_file(), "run 1 must have written a checkpoint");
-    rig.move_checkpoint(&by_config, &cwd.path().join("legacy.ckpt"), cwd.path());
+    position::back_to_a_file(&by_config);
+    std::fs::rename(&by_config, cwd.path().join("legacy.ckpt")).expect("move the file");
 
     c.query_drop(format!("INSERT INTO {tbl} VALUES (1,10),(2,20)"))
         .expect("seed between runs");
@@ -8039,7 +7983,7 @@ fn mysql_anchor_refuses_to_write_an_unverifiable_checkpoint() {
         "the refusal must say WHY the anchor was not written: {err}"
     );
     assert!(
-        !rig.checkpoint().exists(),
+        position::kept(&rig.checkpoint()).is_none(),
         "no checkpoint may exist — a half-anchor with an empty uuid is exactly \
          the artifact this refusal exists to prevent"
     );
@@ -8709,3 +8653,50 @@ fn cdc_table_removed_and_put_back_is_refused_until_rebaselined_mongo() {
 }
 
 // @generated end
+
+/// A commit between the question for the end of the log and the peek stands past that end: the run keeps the commit, and the next one goes on from it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_cdc_commit_past_the_log_end_asked_for_is_where_the_next_run_goes_on() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    needs_stream::<()>(SourceType::Postgres);
+    let mut scn = CdcScenario::seeded(SourceType::Postgres, "log_end", 0, &|rig, _| rig);
+    scn.rig.run_ok();
+    let (server, slot) = (scn.rig.cdc_source_url().to_string(), scn.rig.slot());
+    let (forward, via) = respelled_source(&server);
+    forward.reword(
+        "(CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() ELSE pg_current_wal_flush_lsn() END)",
+        &format!(
+            "(SELECT confirmed_flush_lsn FROM pg_replication_slots WHERE slot_name='{slot}')"
+        ),
+    );
+    scn.rig
+        .replace_cdc_line("until_current:", "until_current: false");
+    scn.rig.rebuilt(|rig| rig.source_url(&via));
+    let mut source = postgres::Client::connect(&server, postgres::NoTls).expect("the source");
+    for id in [1, 2] {
+        scn.insert(id);
+        scn.settle();
+        let committed: String = source
+            .query_one("SELECT pg_current_wal_insert_lsn()::text", &[])
+            .unwrap()
+            .get(0);
+        scn.rig.run_ok();
+        let released: bool = source
+            .query_one(
+                "SELECT confirmed_flush_lsn >= $1::text::pg_lsn FROM pg_replication_slots WHERE slot_name = $2",
+                &[&committed, &slot],
+            )
+            .unwrap()
+            .get(0);
+        assert!(released, "the slot stands past row {id}");
+    }
+    assert!(
+        forward.sent_count("confirmed_flush_lsn FROM pg_replication_slots WHERE") > 0,
+        "fixture: the server was asked the reworded question"
+    );
+    assert_eq!(
+        crate::live_cdc_axis::delivered(SourceType::Postgres, &scn.rig.out_dir()),
+        [1, 2]
+    );
+}
