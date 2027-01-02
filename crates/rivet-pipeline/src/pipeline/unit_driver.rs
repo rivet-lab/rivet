@@ -320,7 +320,7 @@ pub(super) fn read_chunk(
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::wrapped(&query, &plan.base_query, &tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref());
+            .with_catalog_hint_query(plan.catalog_query.as_ref());
     let sink = read_into_sink(src, plan, &request, Feed::Chunk(ticks))?;
     Ok(ReadChunk { sink, chunk })
 }
@@ -478,7 +478,7 @@ pub(crate) fn read_page(
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::unwrapped(&plan.base_query, &tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref())
+            .with_catalog_hint_query(plan.catalog_query.as_ref())
             .with_incremental(Some(spec.key_plan))
             .with_cursor(cursor_state.as_ref())
             .with_upper_bound(spec.upper)
@@ -523,7 +523,7 @@ pub(super) fn read_window(
                 &plan.tuning,
                 &plan.column_overrides,
             )
-            .with_catalog_hint_query(plan.catalog_query.as_deref());
+            .with_catalog_hint_query(plan.catalog_query.as_ref());
             return read(src, &request);
         }
         Window::Page { lo, hi } | Window::Run { lo, hi } => (lo.as_deref(), hi.as_str()),
@@ -545,7 +545,7 @@ pub(super) fn read_window(
     });
     let request =
         source::ExportRequest::unwrapped(&plan.base_query, &plan.tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref())
+            .with_catalog_hint_query(plan.catalog_query.as_ref())
             .with_incremental(plan.strategy.incremental_plan())
             .with_cursor(cursor.as_ref())
             .with_upper_bound(Some(hi));

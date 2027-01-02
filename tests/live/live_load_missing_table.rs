@@ -726,7 +726,7 @@ fn a_hand_widened_load_key_stops_a_stream_load(kind: SourceType) {
     assert_eq!(s.served_by(&db), s.source_keys(), "the round after it");
 }
 
-/// The PRIMARY KEY of the source table changes after an UPDATE, first between runs that wait for one load, then after a load: refused with the warehouse as it was, until the tables are dropped and a new baseline is loaded, and the source is served then and after the next round. SQL Server and MongoDB let no captured table change its key. The oracle folds the files by the column both keys hold, because an event written before the change does not follow the new key, and grades each load by the key the source declares. Fix cell of #2106 (mysql, oracle, postgres).
+/// The PRIMARY KEY of the source table changes after an UPDATE, first between runs that wait for one load, then after a load: refused with the warehouse as it was, until the tables are dropped and a new baseline is loaded, and the source is served then and after the next round. SQL Server and MongoDB let no captured table change its key. The oracle folds the files by the column both keys hold, because an event written before the change does not follow the new key, and grades each load by the key the source declares. Fix cell of #2106 (mysql, oracle, postgres). Fix cell of #2173.
 fn a_changed_source_key_stops_a_stream_load(kind: SourceType) {
     a_hand_widened_load_key_stops_a_stream_load(kind);
     let Some(mut s) = Served::stream_export::<()>(kind) else {
