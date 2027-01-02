@@ -728,6 +728,28 @@ impl ScratchStateSchema {
             self.name
         )
     }
+    /// End, once, the session that records a load as successful, under that write; the server takes the next session at once.
+    pub fn end_the_session_that_closes_a_load(&self) {
+        self.client()
+            .batch_execute(
+                "CREATE SEQUENCE closed_loads; \
+                 CREATE OR REPLACE FUNCTION closes_a_load() RETURNS trigger LANGUAGE plpgsql AS $$ \
+                 BEGIN IF nextval('closed_loads') = 1 THEN \
+                 PERFORM pg_terminate_backend(pg_backend_pid()); END IF; RETURN NEW; END $$; \
+                 CREATE OR REPLACE TRIGGER closes_a_load BEFORE UPDATE ON load_run FOR EACH ROW \
+                 WHEN (NEW.status = 'success') EXECUTE FUNCTION closes_a_load()",
+            )
+            .expect("arm the end of the session");
+    }
+
+    /// How often a load was recorded as successful since [`ScratchStateSchema::end_the_session_that_closes_a_load`].
+    pub fn loads_closed(&self) -> i64 {
+        self.client()
+            .query_one("SELECT last_value FROM closed_loads WHERE is_called", &[])
+            .expect("a load reached its closing record")
+            .get(0)
+    }
+
     /// A direct client on it.
     pub fn client(&self) -> postgres::Client {
         let mut c = postgres::Client::connect(STATE_ADMIN, postgres::NoTls).expect("state server");
