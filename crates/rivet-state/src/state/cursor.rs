@@ -754,7 +754,8 @@ impl Cursors<'_> {
     ) -> Result<Option<String>> {
         self.store.db.query_opt(
             "SELECT prefix FROM export_state WHERE export_name = ?1 AND prefix NOT IN ('', ?2) \
-             UNION SELECT source FROM chunk_run WHERE export_name = ?1 AND source <> ?2 \
+             UNION SELECT source FROM chunk_run WHERE export_name = ?1 AND source < ?2 \
+             UNION SELECT source FROM chunk_run WHERE export_name = ?1 AND source > ?2 \
              UNION SELECT source FROM keyset_range WHERE export_name = ?1 AND source <> ?2 \
              ORDER BY 1 LIMIT 1",
             &[export_name.into(), source.into()],
@@ -1158,7 +1159,9 @@ impl<'a> Progress<'a> {
                 "SELECT export_name, prefix, last_run_at FROM export_state \
                  WHERE export_name IN ({marks}) AND prefix NOT IN ('', ?1) \
                  UNION SELECT export_name, source, NULL FROM chunk_run \
-                 WHERE export_name IN ({marks}) AND source <> ?1 \
+                 WHERE export_name IN ({marks}) AND source < ?1 \
+                 UNION SELECT export_name, source, NULL FROM chunk_run \
+                 WHERE export_name IN ({marks}) AND source > ?1 \
                  UNION SELECT export_name, source, NULL FROM keyset_range \
                  WHERE export_name IN ({marks}) AND source <> ?1 \
                  ORDER BY 3 DESC NULLS LAST"
@@ -1534,7 +1537,8 @@ impl<'a> Progress<'a> {
             "UPDATE export_state SET resume_run_id = NULL, resume_owner = NULL \
              WHERE export_name = ?1 AND prefix IN (?2, '') \
              AND COALESCE(resume_owner, '') <> ?3 \
-             AND resume_run_id IN (SELECT run_id FROM run_status WHERE status = 'success')",
+             AND EXISTS (SELECT 1 FROM run_status r \
+                         WHERE r.run_id = export_state.resume_run_id AND r.status = 'success')",
             &[
                 key.export_name.as_str().into(),
                 key.source.as_str().into(),

@@ -10,7 +10,9 @@ use crate::manifest::{
 };
 use crate::pipeline::validate_manifest;
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
-use crate::state::{LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore, UnfinishedRuns};
+use crate::state::{
+    CleanedBy, LoadLease, OnLeaseLoss, RecordedRun, RunScope, StateStore, UnfinishedRuns,
+};
 
 /// Why a part of a dead run stays at the destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -426,6 +428,15 @@ const KEEP_A_DEAD_RUNS_PARTS: [&str; 2] = [
     crate::pipeline::cdc_job::MODE_LABEL,
 ];
 
+/// The day before the first one whose dead runs a run of `plan` reads again: a time window's own day, and every day for the other modes (see [`reads_the_rows_of`]).
+fn first_day_asked(plan: &ResolvedRunPlan) -> String {
+    if reads_a_dead_runs_rows_again(&plan.strategy) {
+        return String::new();
+    }
+    let day = plan.window_day.get();
+    day.pred_opt().unwrap_or(day).to_string()
+}
+
 /// The unfinished runs of `plan`'s export, read before this run's row closes them; a state that does not answer stops the run.
 pub(super) fn unfinished_runs(
     state: &StateStore,
@@ -434,7 +445,12 @@ pub(super) fn unfinished_runs(
     let source = plan.source.state_key();
     let scope = RunScope::new(&plan.export_name, &source);
     let runs = state.runs();
-    runs.unfinished_runs(scope, &plan.destination.uri())
+    let since = first_day_asked(plan);
+    let by = CleanedBy {
+        keeps_parts: &KEEP_A_DEAD_RUNS_PARTS,
+        since: &since,
+    };
+    runs.unfinished_runs(scope, &plan.destination.uri(), by)
         .map_err(|e| {
             crate::error::coded_over(
                 crate::error::codes::STATE_BACKEND_FAILED,
@@ -451,7 +467,7 @@ pub(super) fn unfinished_runs(
 fn dead_runs(found: &UnfinishedRuns) -> Vec<RecordedRun> {
     let mut dead: Vec<RecordedRun> = found.running().cloned().collect();
     if !seeded!("dead-run-closed-by-another-forgotten", true, false) {
-        let closed = found.nobody_cleaned_after(&KEEP_A_DEAD_RUNS_PARTS);
+        let closed = found.nobody_cleaned_after();
         dead.extend(closed.cloned());
     }
     dead
@@ -529,7 +545,7 @@ fn place_at(destination: &DestinationConfig, uri: &str) -> Option<DestinationCon
 /// The dead and failed runs `found` whose unfinished uploads no run has looked for since, by the place they wrote to; one that does not stop on a lost lease may still be uploading.
 fn uploaders(found: &UnfinishedRuns) -> BTreeMap<&str, Vec<&str>> {
     let mut by_place: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for run in found.running().chain(found.nobody_cleaned_after(&[])) {
+    for run in found.running().chain(found.nobody_delivered_after()) {
         if run.on_lease_loss != OnLeaseLoss::NotRecorded {
             let here = by_place.entry(&run.prefix).or_default();
             here.push(&run.run_id);
@@ -550,7 +566,10 @@ pub(super) fn abort_dead_uploads_of(
     scope: RunScope<'_>,
     destination: &DestinationConfig,
 ) {
-    match state.runs().unfinished_runs(scope, &destination.uri()) {
+    match state
+        .runs()
+        .unfinished_runs(scope, &destination.uri(), CleanedBy::default())
+    {
         Ok(found) => abort_dead_uploads(&found, scope.export, destination),
         Err(e) => log::warn!(
             "export '{}': the runs that may have left an unfinished upload could not be read: {e:#}",

@@ -289,12 +289,14 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let mut plan = chunked_plan_with_quality(None);
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
-        for (run, asked) in [("run_first", 1), ("run_second", 1), ("run_third", 2)] {
+        for run in ["run_first", "run_second", "run_third"] {
             let sent = crate::state::StateStore::sent_by(|| {
                 begin_batch_run(&state, &plan, "orders", run, None).expect("a writable state");
             });
-            let reads = sent.iter().filter(|q| q.starts_with("SELECT"));
-            assert_eq!(reads.count(), asked, "{run}: {sent:?}");
+            let reads = sent
+                .iter()
+                .filter(|q| q.starts_with("SELECT") || q.starts_with("WITH"));
+            assert_eq!(reads.count(), 1, "{run}: {sent:?}");
         }
     }
 

@@ -213,7 +213,12 @@ fn legacy_preversioned_db_is_migrated_and_preserves_existing_rows() {
                 run_at TEXT NOT NULL,
                 duration_ms INTEGER NOT NULL,
                 total_rows INTEGER NOT NULL,
-                status TEXT NOT NULL
+                peak_rss_mb INTEGER,
+                status TEXT NOT NULL,
+                error_message TEXT,
+                tuning_profile TEXT,
+                format TEXT,
+                mode TEXT
             );
             INSERT INTO export_state (export_name, last_cursor_value, last_run_at)
             VALUES ('legacy', 'v-from-old-binary', '2024-01-01T00:00:00Z');",

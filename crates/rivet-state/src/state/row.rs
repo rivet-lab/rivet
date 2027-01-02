@@ -308,6 +308,9 @@ impl crate::state::StateStore {
     }
 }
 
+/// How many rows [`Db::query_first`] asks for before it asks for all.
+const FIRST_ROWS: usize = 16;
+
 /// How long a repeated unit of work waits for a lock, in PostgreSQL's words.
 const GHOST_WAIT: &str = "5s";
 
@@ -391,6 +394,22 @@ impl Db {
         match self.in_tx.get() {
             true => self.writes.borrow_mut().push(sql.to_string()),
             false => self.kept.written(sql),
+        }
+    }
+
+    /// What `pick` takes from the first row of `sql` it accepts; the rows after the first [`FIRST_ROWS`] are read only when it accepted none of those.
+    pub(super) fn query_first<R, T>(
+        &self,
+        sql: &str,
+        params: &[StateParam],
+        map: impl Fn(&StateRow<'_>) -> R,
+        pick: impl Fn(R) -> Option<T>,
+    ) -> Result<Option<T>> {
+        let few = self.query(&format!("{sql} LIMIT {FIRST_ROWS}"), params, &map)?;
+        let all_read = few.len() < FIRST_ROWS;
+        match few.into_iter().find_map(&pick) {
+            None if !all_read => Ok(self.query(sql, params, map)?.into_iter().find_map(pick)),
+            found => Ok(found),
         }
     }
 

@@ -339,10 +339,9 @@ fn buffered_rows_are_gone(
     state: &StateStore,
     loader: &dyn load::TargetLoader,
 ) -> Result<bool> {
-    let delivered = state
+    Ok(state
         .loads()
-        .delivered_runs(&plan.table, &plan.gcs_prefix)?;
-    Ok(delivered.iter().any(|r| r.carried_rows)
+        .carried_before(&plan.table, &plan.gcs_prefix, &[])?
         && loader.object_kind(&format!("{}__changes", plan.table))? == load::ObjectKind::Absent)
 }
 

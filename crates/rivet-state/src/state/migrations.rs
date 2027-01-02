@@ -12,6 +12,32 @@ const SCHEMA_VERSION: i64 = match MIGRATIONS.last() {
     None => panic!("rivet has no state migration"),
 };
 
+/// The look-ups that keep what a run asks of the state as cheap after many runs as after one.
+macro_rules! history_indexes {
+    () => {
+        "CREATE INDEX IF NOT EXISTS idx_run_status_export ON run_status(export_name, started_at);
+        CREATE INDEX IF NOT EXISTS idx_run_status_at ON run_status(export_name, prefix, started_at);
+        CREATE INDEX IF NOT EXISTS idx_run_status_source ON run_status(export_name, source);
+        CREATE INDEX IF NOT EXISTS idx_run_status_open
+            ON run_status(status, export_name, prefix, started_at) WHERE status <> 'success';
+        CREATE INDEX IF NOT EXISTS idx_run_status_plan ON run_status(plan_id) WHERE plan_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_export_metrics_run ON export_metrics(run_id);
+        CREATE INDEX IF NOT EXISTS idx_export_metrics_running ON export_metrics(export_name) WHERE status = 'running';
+        CREATE INDEX IF NOT EXISTS idx_export_metrics_error
+            ON export_metrics(export_name, id) WHERE error_message IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_chunk_run_updated ON chunk_run(export_name, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_chunk_run_source ON chunk_run(export_name, source, status);
+        CREATE INDEX IF NOT EXISTS idx_load_run_at ON load_run(target_table, target_server, status);
+        CREATE INDEX IF NOT EXISTS idx_load_run_export ON load_run(export_name, rows_loaded);
+        CREATE INDEX IF NOT EXISTS idx_loaded_source_run_load ON loaded_source_run(load_id);
+        CREATE INDEX IF NOT EXISTS idx_loaded_source_run_at
+            ON loaded_source_run(target_table, target_server, loaded_at);
+        CREATE INDEX IF NOT EXISTS idx_loaded_source_run_ident
+            ON loaded_source_run(target_table, target_server, COALESCE(source_ident, ''));
+        DROP INDEX IF EXISTS idx_run_status_prefix;"
+    };
+}
+
 /// Each entry is `(version, sql)`.
 const MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -548,6 +574,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             FROM export_progression_v43;
         DROP TABLE export_progression_v43;",
     ),
+    (45, concat!(history_indexes!(), " ALTER TABLE export_metrics ADD COLUMN source_harm TEXT;")),
 ];
 
 /// PostgreSQL-compatible DDL.
@@ -1024,6 +1051,7 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         ALTER TABLE export_progression DROP CONSTRAINT IF EXISTS export_progression_pkey;
         ALTER TABLE export_progression ADD PRIMARY KEY (export_name, source);",
     ),
+    (45, concat!(history_indexes!(), " ALTER TABLE export_metrics ADD COLUMN IF NOT EXISTS source_harm TEXT;")),
 ];
 
 /// What the rows of one state table record.
@@ -1311,6 +1339,55 @@ fn copy_failed(what: &str, old: i64, schema: &str, e: &postgres::Error) -> anyho
     )
 }
 
+/// The statements that give the copies of `tables` in `schema` the keys and indexes of the originals, once the rows are in.
+fn pg_indexes_for_copy(
+    client: &mut postgres::Transaction<'_>,
+    tables: &[String],
+    schema: &str,
+) -> std::result::Result<Vec<String>, postgres::Error> {
+    let rows = client.query(
+        "SELECT CASE WHEN k.oid IS NOT NULL \
+                THEN format('ALTER TABLE %I.%I ADD CONSTRAINT %I %s', $2::text, t.relname, k.conname, \
+                            pg_get_constraintdef(k.oid)) \
+                ELSE format('CREATE %sINDEX %I ON %I.%I %s', \
+                            CASE WHEN x.indisunique THEN 'UNIQUE ' ELSE '' END, i.relname, $2::text, t.relname, \
+                            substr(pg_get_indexdef(x.indexrelid), \
+                                   strpos(pg_get_indexdef(x.indexrelid), ' USING ') + 1)) \
+                END \
+         FROM pg_index x \
+         JOIN pg_class i ON i.oid = x.indexrelid \
+         JOIN pg_class t ON t.oid = x.indrelid \
+         LEFT JOIN pg_constraint k ON k.conindid = x.indexrelid AND k.contype IN ('p', 'u') \
+         WHERE t.relnamespace = current_schema()::regnamespace AND t.relname::text = ANY($1::text[]) \
+         ORDER BY t.relname, i.relname",
+        &[&tables, &schema],
+    )?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+/// Hold the state tables `names` against writers until the migration ends, so that no run is delivered beside the copy and missing from it.
+fn lock_pg_tables(client: &mut postgres::Transaction<'_>, names: &[String]) -> Result<()> {
+    let tables: Vec<String> = client
+        .query(
+            "SELECT format('%I', tablename) FROM pg_tables \
+             WHERE schemaname = current_schema() AND tablename::text = ANY($1::text[]) ORDER BY 1",
+            &[&names],
+        )
+        .map_err(|e| crate::state::pg_failed("state(pg): list the state tables", &e))?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    if tables.is_empty() {
+        return Ok(());
+    }
+    client
+        .batch_execute(&format!(
+            "LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE",
+            tables.join(", ")
+        ))
+        .map_err(|e| crate::state::pg_failed("state(pg): hold the state for its migration", &e))
+}
+
 /// Copy every state table into [`pg_backup_schema`] inside the migration transaction; an existing copy is kept, a copy that cannot be written aborts the migration.
 fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i64) -> Result<()> {
     let schema = pg_backup_schema(client, old).map_err(|e| {
@@ -1363,9 +1440,14 @@ fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i
     let mut sql = format!("CREATE SCHEMA {schema};");
     for t in &tables {
         sql.push_str(&format!(
-            " CREATE TABLE {schema}.{t} (LIKE {t} INCLUDING ALL); \
+            " CREATE TABLE {schema}.{t} (LIKE {t} INCLUDING ALL EXCLUDING INDEXES); \
              INSERT INTO {schema}.{t} SELECT * FROM {t};"
         ));
+    }
+    for index in
+        pg_indexes_for_copy(client, &tables, &schema).map_err(|e| failed("list the indexes", &e))?
+    {
+        sql.push_str(&format!(" {index};"));
     }
     for (t, col, seq) in &serials {
         let own = format!("{schema}.{t}_{col}_seq");
@@ -1779,10 +1861,12 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
         .get(0);
 
     if needs_copy(current) {
+        lock_pg_tables(client, &["state_lease".to_string()])?;
         let held = crate::state::load_lease::pg_lease_held(client).map_err(|e| {
             leases_unreadable("the PostgreSQL state", &crate::state::pg_detail(&e), &e)
         })?;
         refuse_beside_a_live_lease(current, held)?;
+        lock_pg_tables(client, &pg_state_table_names())?;
         seeded!(
             "migration-without-a-way-back",
             Ok(()),
@@ -2619,7 +2703,12 @@ mod tests {
                 run_at TEXT NOT NULL,
                 duration_ms INTEGER NOT NULL,
                 total_rows INTEGER NOT NULL,
-                status TEXT NOT NULL
+                peak_rss_mb INTEGER,
+                status TEXT NOT NULL,
+                error_message TEXT,
+                tuning_profile TEXT,
+                format TEXT,
+                mode TEXT
             );",
         )
         .unwrap();

@@ -154,6 +154,8 @@ fn copy_into(
     for table in &tables {
         let rows = copy_table(from, &mut tx, table)?;
         report.tables.push((table.clone(), rows));
+        tx.batch_execute(&format!("ANALYZE {table}"))
+            .map_err(|e| pg_failed(&format!("analyze `{table}`"), &e))?;
     }
     tx.commit().map_err(|e| pg_failed("commit", &e))?;
     Ok(report)

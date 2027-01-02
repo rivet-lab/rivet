@@ -43,6 +43,7 @@ v41 sqlite d2c3b1cbfcdbbea3 pg v41 fcb47f4ac63992a2
 v42 sqlite a868945b5de07154 pg v42 4e56994ea607f209
 v43 sqlite 675ed34402797e56 pg v43 995c35bd339492e6
 v44 sqlite 6401b5d925fa2e58 pg v44 5673d2c2ab110fbb
+v45 sqlite 90ed8db844f922e2 pg v45 846f344b5d768ccc
 # schema
 index export_metrics_one_running_per_run on export_metrics: CREATE UNIQUE INDEX export_metrics_one_running_per_run
              ON export_metrics(run_id) WHERE status = 'running'
@@ -50,21 +51,39 @@ index idx_chunk_run_export_status on chunk_run: CREATE INDEX idx_chunk_run_expor
             ON chunk_run(export_name, status)
 index idx_chunk_run_one_inprogress on chunk_run: CREATE UNIQUE INDEX idx_chunk_run_one_inprogress
             ON chunk_run(export_name, COALESCE(source, '')) WHERE status='in_progress'
+index idx_chunk_run_source on chunk_run: CREATE INDEX idx_chunk_run_source ON chunk_run(export_name, source, status)
+index idx_chunk_run_updated on chunk_run: CREATE INDEX idx_chunk_run_updated ON chunk_run(export_name, updated_at)
 index idx_chunk_task_run_status on chunk_task: CREATE INDEX idx_chunk_task_run_status ON chunk_task(run_id, status)
 index idx_export_harm_run on export_harm: CREATE INDEX idx_export_harm_run ON export_harm(run_id)
+index idx_export_metrics_error on export_metrics: CREATE INDEX idx_export_metrics_error
+            ON export_metrics(export_name, id) WHERE error_message IS NOT NULL
 index idx_export_metrics_export on export_metrics: CREATE INDEX idx_export_metrics_export ON export_metrics(export_name, id DESC)
+index idx_export_metrics_run on export_metrics: CREATE INDEX idx_export_metrics_run ON export_metrics(run_id)
+index idx_export_metrics_running on export_metrics: CREATE INDEX idx_export_metrics_running ON export_metrics(export_name) WHERE status = 'running'
 index idx_file_log_export on file_log: CREATE INDEX idx_file_log_export ON file_log(export_name, id DESC)
 index idx_file_log_run on file_log: CREATE INDEX idx_file_log_run ON file_log(run_id, file_name)
 index idx_keyset_range_stream on keyset_range: CREATE UNIQUE INDEX idx_keyset_range_stream
             ON keyset_range(export_name, COALESCE(source, ''), range_index)
+index idx_load_run_at on load_run: CREATE INDEX idx_load_run_at ON load_run(target_table, target_server, status)
+index idx_load_run_export on load_run: CREATE INDEX idx_load_run_export ON load_run(export_name, rows_loaded)
 index idx_load_run_target on load_run: CREATE INDEX idx_load_run_target
             ON load_run(target_table, finished_at DESC)
 index idx_load_spec_version_unit on load_spec_version: CREATE INDEX idx_load_spec_version_unit ON load_spec_version(export_name, unit)
+index idx_loaded_source_run_at on loaded_source_run: CREATE INDEX idx_loaded_source_run_at
+            ON loaded_source_run(target_table, target_server, loaded_at)
+index idx_loaded_source_run_ident on loaded_source_run: CREATE INDEX idx_loaded_source_run_ident
+            ON loaded_source_run(target_table, target_server, COALESCE(source_ident, ''))
+index idx_loaded_source_run_load on loaded_source_run: CREATE INDEX idx_loaded_source_run_load ON loaded_source_run(load_id)
 index idx_run_aggregate_finished on run_aggregate: CREATE INDEX idx_run_aggregate_finished
             ON run_aggregate(finished_at DESC)
 index idx_run_journal_export on run_journal: CREATE INDEX idx_run_journal_export
             ON run_journal(export_name, finished_at DESC)
-index idx_run_status_prefix on run_status: CREATE INDEX idx_run_status_prefix ON run_status(prefix)
+index idx_run_status_at on run_status: CREATE INDEX idx_run_status_at ON run_status(export_name, prefix, started_at)
+index idx_run_status_export on run_status: CREATE INDEX idx_run_status_export ON run_status(export_name, started_at)
+index idx_run_status_open on run_status: CREATE INDEX idx_run_status_open
+            ON run_status(status, export_name, prefix, started_at) WHERE status <> 'success'
+index idx_run_status_plan on run_status: CREATE INDEX idx_run_status_plan ON run_status(plan_id) WHERE plan_id IS NOT NULL
+index idx_run_status_source on run_status: CREATE INDEX idx_run_status_source ON run_status(export_name, source)
 index idx_strategy_snapshot_export on strategy_snapshot: CREATE INDEX idx_strategy_snapshot_export
              ON strategy_snapshot(export_name, id DESC)
 index sqlite_autoindex_cdc_slot_position_1 on cdc_slot_position: 
@@ -169,7 +188,7 @@ table export_metrics on export_metrics: CREATE TABLE export_metrics (
             validated INTEGER,
             schema_changed INTEGER,
             run_id TEXT
-        , files_committed INTEGER, reconciled INTEGER, source_count INTEGER, quality_passed INTEGER, pg_temp_bytes_delta INTEGER, batch_size INTEGER, batch_size_memory_mb INTEGER, skip_reason TEXT, schema_fingerprint TEXT, chunk_size INTEGER, parallel INTEGER, source_type TEXT, destination_type TEXT, rivet_version TEXT, longest_chunk_ms INTEGER, chunk_key TEXT, error_class TEXT, cursor_min TEXT, cursor_max TEXT, key_descriptor_json TEXT, offending_value TEXT, server_context_json TEXT, bytes_read INTEGER)
+        , files_committed INTEGER, reconciled INTEGER, source_count INTEGER, quality_passed INTEGER, pg_temp_bytes_delta INTEGER, batch_size INTEGER, batch_size_memory_mb INTEGER, skip_reason TEXT, schema_fingerprint TEXT, chunk_size INTEGER, parallel INTEGER, source_type TEXT, destination_type TEXT, rivet_version TEXT, longest_chunk_ms INTEGER, chunk_key TEXT, error_class TEXT, cursor_min TEXT, cursor_max TEXT, key_descriptor_json TEXT, offending_value TEXT, server_context_json TEXT, bytes_read INTEGER, source_harm TEXT)
 table export_progression on export_progression: CREATE TABLE export_progression (
             export_name TEXT NOT NULL,
             source TEXT NOT NULL DEFAULT '',
@@ -326,6 +345,6 @@ chunk_task: id=2 | run_id="run-2" | chunk_index=1 | start_key="100" | end_key="1
 export_state: export_name="cdc_all" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-3" | cursor_column=NULL | stream="[\"public.a\",\"public.b\"]" | resume_owner="cdc" | source_schema="" | population="" | destination=NULL
 export_state: export_name="events" | prefix="postgres://db.host:5432/app" | last_cursor_value=NULL | last_run_at=<varies> | resume_run_id="run-2" | cursor_column=NULL | stream="" | resume_owner="chunked" | source_schema="" | population="" | destination=NULL
 export_state: export_name="orders" | prefix="postgres://db.host:5432/app" | last_cursor_value="2026-12-01 00:00:00" | last_run_at=<varies> | resume_run_id=NULL | cursor_column="updated_at" | stream="public.orders" | resume_owner=NULL | source_schema="public" | population="" | destination="{\"destination\":\"s3://b/runs/{date}/{export}/\",\"format\":\"parquet\"}"
-schema_version: version=44
+schema_version: version=45
 sqlite_sequence: name="chunk_task" | seq=2
 sqlite_sequence: name="load_spec_version" | seq=0

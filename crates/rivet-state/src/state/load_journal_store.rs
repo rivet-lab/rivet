@@ -54,6 +54,22 @@ pub(super) const RUNS_ASKED_TOGETHER: usize = 500;
 /// The rows of the table `?1` on the server `?2`, those that name no server yet included.
 const OF_TARGET: &str = "target_table = ?1 AND target_server IN (?2, '')";
 
+/// 1 where the query `rows` finds a row, else 0.
+fn found(rows: &str) -> String {
+    format!("CAST(CASE WHEN EXISTS ({rows}) THEN 1 ELSE 0 END AS BIGINT)")
+}
+
+/// The sources the loads of a target came from, one look-up each: `''` where a load named none.
+const SOURCES_OF_TARGET: &str = "WITH RECURSIVE told(server, source) AS ( \
+     SELECT at.server, (SELECT MIN(COALESCE(l.source_ident, '')) FROM loaded_source_run l \
+                        WHERE l.target_table = ?1 AND l.target_server = at.server) \
+     FROM (SELECT CAST(?2 AS TEXT) AS server UNION SELECT '') at \
+     UNION ALL \
+     SELECT told.server, (SELECT MIN(COALESCE(l.source_ident, '')) FROM loaded_source_run l \
+                          WHERE l.target_table = ?1 AND l.target_server = told.server \
+                          AND COALESCE(l.source_ident, '') > told.source) \
+     FROM told WHERE told.source IS NOT NULL)";
+
 /// One `rivet load` invocation's ledger record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadRecord {
@@ -247,14 +263,20 @@ impl Loads<'_> {
 
     /// Whether loads of `target`'s table are on record with no server named, and whether one into `target` is left as `writing`, in one answer.
     pub fn left_behind(&self, target: &TargetTable) -> Result<LeftBehind> {
+        let unnamed = |ledger: &str| {
+            found(&format!(
+                "SELECT 1 FROM {ledger} WHERE target_table = ?1 AND target_server = ''"
+            ))
+        };
+        let writing = found(&format!(
+            "SELECT 1 FROM load_run WHERE {OF_TARGET} AND status = '{}'",
+            LoadStatus::Writing.as_str()
+        ));
         let found = self.store.db.query_opt(
             &format!(
-                "SELECT COUNT(CASE WHEN target_server = '' THEN 1 END), \
-                        COUNT(CASE WHEN target_server IN (?2, '') AND status = '{}' THEN 1 END) \
-                 FROM (SELECT target_server, status FROM load_run WHERE target_table = ?1 \
-                       UNION ALL SELECT target_server, '' FROM loaded_source_run \
-                       WHERE target_table = ?1 AND target_server = '') of_table",
-                LoadStatus::Writing.as_str(),
+                "SELECT {} + {}, {writing}",
+                unnamed("load_run"),
+                unnamed("loaded_source_run")
             ),
             &target.params(),
             |r| LeftBehind {
@@ -285,9 +307,10 @@ impl Loads<'_> {
         )
     }
 
-    /// Whether `sql`, a count, finds a row.
-    fn any(&self, sql: &str, params: &[StateParam]) -> Result<bool> {
-        let found = self.store.db.query_opt(sql, params, |r| r.i64(0))?;
+    /// Whether `rows`, a query, finds a row; it is read no further than its first.
+    fn any(&self, rows: &str, params: &[StateParam]) -> Result<bool> {
+        let sql = format!("SELECT {}", found(rows));
+        let found = self.store.db.query_opt(&sql, params, |r| r.i64(0))?;
         Ok(found.unwrap_or(0) > 0)
     }
 
@@ -296,13 +319,13 @@ impl Loads<'_> {
         let sql = seeded!(
             "failed-first-load-owns-target",
             format!(
-                "SELECT COUNT(*) FROM (SELECT 1 AS x FROM load_run WHERE {OF_TARGET} \
+                "SELECT 1 FROM (SELECT 1 AS x FROM load_run WHERE {OF_TARGET} \
              AND (status IN ('failed','writing') OR (status = '{}' AND source_run_ids <> '[]')) \
              UNION ALL SELECT 1 AS x FROM loaded_source_run WHERE {OF_TARGET}) owned",
                 LoadStatus::Success.as_str(),
             ),
             format!(
-                "SELECT COUNT(*) FROM (SELECT 1 AS x FROM load_run WHERE {OF_TARGET} \
+                "SELECT 1 FROM (SELECT 1 AS x FROM load_run WHERE {OF_TARGET} \
              AND status = '{}' AND (source_run_ids <> '[]' OR rows_loaded > 0) \
              UNION ALL SELECT 1 AS x FROM loaded_source_run WHERE {OF_TARGET}) owned",
                 LoadStatus::Success.as_str(),
@@ -314,7 +337,7 @@ impl Loads<'_> {
     /// Whether a load into `target` is on record as started and never as finished.
     pub fn has_unfinished_load(&self, target: &TargetTable) -> Result<bool> {
         let sql = format!(
-            "SELECT COUNT(*) FROM load_run WHERE {OF_TARGET} AND mode <> 'compact' \
+            "SELECT 1 FROM load_run WHERE {OF_TARGET} AND mode <> 'compact' \
              AND status IN ('{}', '{}')",
             LoadStatus::Writing.as_str(),
             LoadStatus::Failed.as_str(),
@@ -342,11 +365,43 @@ impl Loads<'_> {
     /// Whether a `rivet compact` ever merged rows into `target`.
     pub fn has_merged_rows(&self, target: &TargetTable) -> Result<bool> {
         let sql = format!(
-            "SELECT COUNT(*) FROM load_run WHERE {OF_TARGET} AND mode = 'compact' \
+            "SELECT 1 FROM load_run WHERE {OF_TARGET} AND mode = 'compact' \
              AND status = '{}' AND rows_loaded > 0",
             LoadStatus::Success.as_str(),
         );
         self.any(&sql, &target.params())
+    }
+
+    /// Whether a run that [`Self::delivered_runs`] names, not one of `except`, carried a row.
+    pub fn carried_before(&self, table: &str, prefix: &str, except: &[&str]) -> Result<bool> {
+        if except.len() > RUNS_ASKED_TOGETHER {
+            let runs = self.delivered_runs(table, prefix)?;
+            return Ok(runs
+                .iter()
+                .any(|run| run.carried_rows && !except.contains(&run.run_id.as_str())));
+        }
+        let mut params: Vec<StateParam> = vec![table.into(), prefix.into()];
+        params.extend(except.iter().map(|run| StateParam::from(*run)));
+        let but: String = (3..)
+            .take(except.len())
+            .map(|n| format!(" AND l.source_run_id <> ?{n}"))
+            .collect();
+        let around = prefix_overlaps("s", "?2");
+        self.any(
+            &format!(
+                "SELECT 1 WHERE EXISTS (SELECT 1 FROM load_run r \
+                     CROSS JOIN loaded_source_run l CROSS JOIN run_status s \
+                     WHERE r.export_name = ?1 AND r.rows_loaded > 0 AND l.load_id = r.load_id{but} \
+                     AND s.run_id = l.source_run_id AND {around}) \
+                 OR EXISTS (SELECT 1 FROM load_run r CROSS JOIN loaded_source_run l \
+                     CROSS JOIN export_metrics m CROSS JOIN run_status s \
+                     WHERE r.export_name = ?1 AND l.load_id = r.load_id{but} \
+                     AND m.run_id = l.source_run_id AND m.status = 'success' \
+                     AND m.mode <> 'cdc' AND m.total_rows > 0 \
+                     AND s.run_id = l.source_run_id AND {around})"
+            ),
+            &params,
+        )
     }
 
     /// The runs staged at or around `prefix` that loads of `table` consumed, into whichever database each one named.
@@ -390,9 +445,9 @@ impl Loads<'_> {
         };
         let rows = self.store.db.query(
             &format!(
-                "SELECT source_run_id, '' FROM loaded_source_run WHERE {OF_TARGET} {of_runs} \
-                 UNION ALL SELECT '', COALESCE(source_ident, '') FROM loaded_source_run \
-                 WHERE {OF_TARGET} GROUP BY COALESCE(source_ident, '')"
+                "{SOURCES_OF_TARGET} \
+                 SELECT source_run_id, '' FROM loaded_source_run WHERE {OF_TARGET} {of_runs} \
+                 UNION ALL SELECT '', source FROM told WHERE source IS NOT NULL"
             ),
             &params,
             |r| (r.text(0), r.text(1)),
@@ -428,7 +483,7 @@ impl Loads<'_> {
     /// Whether a load recorded the extraction run `run_id` as loaded, into any table.
     pub fn is_loaded(&self, run_id: &str) -> Result<bool> {
         self.any(
-            "SELECT COUNT(*) FROM loaded_source_run WHERE source_run_id = ?1",
+            "SELECT 1 FROM loaded_source_run WHERE source_run_id = ?1",
             &[run_id.into()],
         )
     }
@@ -949,6 +1004,14 @@ mod tests {
             got,
             want.map(|(run, leg, rows)| (format!("{tag}-{run}"), leg, rows))
         );
+        let carried = |except: &[&str]| {
+            let ids: Vec<String> = except.iter().map(|run| format!("{tag}-{run}")).collect();
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            s.loads().carried_before(&table, &prefix, &ids).unwrap()
+        };
+        assert!(carried(&[]));
+        assert!(carried(&["base", "moved"]), "change carried rows");
+        assert!(!carried(&["base", "moved", "change"]), "idle carried none");
     }
 
     #[test]

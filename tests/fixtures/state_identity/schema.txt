@@ -26,6 +26,8 @@ table chunk_run
   sql CREATE TABLE chunk_run ( run_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, plan_hash TEXT NOT NULL, status TEXT NOT NULL, max_chunk_attempts INTEGER NOT NULL DEFAULT 3, created_at TEXT NOT NULL, updated_at TEXT NOT NULL , source TEXT)
   index idx_chunk_run_export_status unique=0 partial=0 on (export_name,status) sql CREATE INDEX idx_chunk_run_export_status ON chunk_run(export_name, status)
   index idx_chunk_run_one_inprogress unique=1 partial=1 on (export_name,<expr>) sql CREATE UNIQUE INDEX idx_chunk_run_one_inprogress ON chunk_run(export_name, COALESCE(source, '')) WHERE status='in_progress'
+  index idx_chunk_run_source unique=0 partial=0 on (export_name,source,status) sql CREATE INDEX idx_chunk_run_source ON chunk_run(export_name, source, status)
+  index idx_chunk_run_updated unique=0 partial=0 on (export_name,updated_at) sql CREATE INDEX idx_chunk_run_updated ON chunk_run(export_name, updated_at)
   index <auto pk> unique=1 partial=0 on (run_id) sql -
 table chunk_task
   column id INTEGER notnull=0 default=None pk=1
@@ -112,9 +114,13 @@ table export_metrics
   column offending_value TEXT notnull=0 default=None pk=0
   column server_context_json TEXT notnull=0 default=None pk=0
   column bytes_read INTEGER notnull=0 default=None pk=0
-  sql CREATE TABLE export_metrics ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, run_at TEXT NOT NULL, duration_ms INTEGER NOT NULL, total_rows INTEGER NOT NULL, peak_rss_mb INTEGER, status TEXT NOT NULL, error_message TEXT, tuning_profile TEXT, format TEXT, mode TEXT, files_produced INTEGER DEFAULT 0, bytes_written INTEGER DEFAULT 0, retries INTEGER DEFAULT 0, validated INTEGER, schema_changed INTEGER, run_id TEXT , files_committed INTEGER, reconciled INTEGER, source_count INTEGER, quality_passed INTEGER, pg_temp_bytes_delta INTEGER, batch_size INTEGER, batch_size_memory_mb INTEGER, skip_reason TEXT, schema_fingerprint TEXT, chunk_size INTEGER, parallel INTEGER, source_type TEXT, destination_type TEXT, rivet_version TEXT, longest_chunk_ms INTEGER, chunk_key TEXT, error_class TEXT, cursor_min TEXT, cursor_max TEXT, key_descriptor_json TEXT, offending_value TEXT, server_context_json TEXT, bytes_read INTEGER)
+  column source_harm TEXT notnull=0 default=None pk=0
+  sql CREATE TABLE export_metrics ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, run_at TEXT NOT NULL, duration_ms INTEGER NOT NULL, total_rows INTEGER NOT NULL, peak_rss_mb INTEGER, status TEXT NOT NULL, error_message TEXT, tuning_profile TEXT, format TEXT, mode TEXT, files_produced INTEGER DEFAULT 0, bytes_written INTEGER DEFAULT 0, retries INTEGER DEFAULT 0, validated INTEGER, schema_changed INTEGER, run_id TEXT , files_committed INTEGER, reconciled INTEGER, source_count INTEGER, quality_passed INTEGER, pg_temp_bytes_delta INTEGER, batch_size INTEGER, batch_size_memory_mb INTEGER, skip_reason TEXT, schema_fingerprint TEXT, chunk_size INTEGER, parallel INTEGER, source_type TEXT, destination_type TEXT, rivet_version TEXT, longest_chunk_ms INTEGER, chunk_key TEXT, error_class TEXT, cursor_min TEXT, cursor_max TEXT, key_descriptor_json TEXT, offending_value TEXT, server_context_json TEXT, bytes_read INTEGER, source_harm TEXT)
   index export_metrics_one_running_per_run unique=1 partial=1 on (run_id) sql CREATE UNIQUE INDEX export_metrics_one_running_per_run ON export_metrics(run_id) WHERE status = 'running'
+  index idx_export_metrics_error unique=0 partial=1 on (export_name,id) sql CREATE INDEX idx_export_metrics_error ON export_metrics(export_name, id) WHERE error_message IS NOT NULL
   index idx_export_metrics_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_export_metrics_export ON export_metrics(export_name, id DESC)
+  index idx_export_metrics_run unique=0 partial=0 on (run_id) sql CREATE INDEX idx_export_metrics_run ON export_metrics(run_id)
+  index idx_export_metrics_running unique=0 partial=1 on (export_name) sql CREATE INDEX idx_export_metrics_running ON export_metrics(export_name) WHERE status = 'running'
 table export_progression
   column export_name TEXT notnull=1 default=None pk=1
   column source TEXT notnull=1 default='' pk=2
@@ -198,6 +204,8 @@ table load_run
   column finished_at TEXT notnull=1 default=None pk=0
   column target_server TEXT notnull=1 default='' pk=0
   sql CREATE TABLE load_run ( load_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, target_table TEXT NOT NULL, warehouse TEXT NOT NULL, mode TEXT NOT NULL, source_run_ids TEXT NOT NULL, rows_loaded INTEGER NOT NULL, status TEXT NOT NULL, finished_at TEXT NOT NULL , target_server TEXT NOT NULL DEFAULT '')
+  index idx_load_run_at unique=0 partial=0 on (target_table,target_server,status) sql CREATE INDEX idx_load_run_at ON load_run(target_table, target_server, status)
+  index idx_load_run_export unique=0 partial=0 on (export_name,rows_loaded) sql CREATE INDEX idx_load_run_export ON load_run(export_name, rows_loaded)
   index idx_load_run_target unique=0 partial=0 on (target_table,finished_at) sql CREATE INDEX idx_load_run_target ON load_run(target_table, finished_at DESC)
   index <auto pk> unique=1 partial=0 on (load_id) sql -
 table load_spec_version
@@ -217,6 +225,9 @@ table loaded_source_run
   column loaded_at TEXT notnull=1 default=None pk=0
   column source_ident TEXT notnull=0 default=None pk=0
   sql CREATE TABLE loaded_source_run ( target_server TEXT NOT NULL DEFAULT '', target_table TEXT NOT NULL, source_run_id TEXT NOT NULL, load_id TEXT NOT NULL, loaded_at TEXT NOT NULL, source_ident TEXT, PRIMARY KEY (target_server, target_table, source_run_id) )
+  index idx_loaded_source_run_at unique=0 partial=0 on (target_table,target_server,loaded_at) sql CREATE INDEX idx_loaded_source_run_at ON loaded_source_run(target_table, target_server, loaded_at)
+  index idx_loaded_source_run_ident unique=0 partial=0 on (target_table,target_server,<expr>) sql CREATE INDEX idx_loaded_source_run_ident ON loaded_source_run(target_table, target_server, COALESCE(source_ident, ''))
+  index idx_loaded_source_run_load unique=0 partial=0 on (load_id) sql CREATE INDEX idx_loaded_source_run_load ON loaded_source_run(load_id)
   index <auto pk> unique=1 partial=0 on (target_server,target_table,source_run_id) sql -
 table run_aggregate
   column run_aggregate_id TEXT notnull=0 default=None pk=1
@@ -261,7 +272,11 @@ table run_status
   column plan_id TEXT notnull=0 default=None pk=0
   column stops_on_lost_lease INTEGER notnull=0 default=None pk=0
   sql CREATE TABLE run_status ( run_id TEXT PRIMARY KEY, export_name TEXT NOT NULL, prefix TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT , source TEXT, plan_id TEXT, stops_on_lost_lease INTEGER)
-  index idx_run_status_prefix unique=0 partial=0 on (prefix) sql CREATE INDEX idx_run_status_prefix ON run_status(prefix)
+  index idx_run_status_at unique=0 partial=0 on (export_name,prefix,started_at) sql CREATE INDEX idx_run_status_at ON run_status(export_name, prefix, started_at)
+  index idx_run_status_export unique=0 partial=0 on (export_name,started_at) sql CREATE INDEX idx_run_status_export ON run_status(export_name, started_at)
+  index idx_run_status_open unique=0 partial=1 on (status,export_name,prefix,started_at) sql CREATE INDEX idx_run_status_open ON run_status(status, export_name, prefix, started_at) WHERE status <> 'success'
+  index idx_run_status_plan unique=0 partial=1 on (plan_id) sql CREATE INDEX idx_run_status_plan ON run_status(plan_id) WHERE plan_id IS NOT NULL
+  index idx_run_status_source unique=0 partial=0 on (export_name,source) sql CREATE INDEX idx_run_status_source ON run_status(export_name, source)
   index <auto pk> unique=1 partial=0 on (run_id) sql -
 table schema_version
   column version INTEGER notnull=1 default=None pk=0
@@ -293,4 +308,4 @@ table strategy_snapshot
   column probe_w INTEGER notnull=0 default=None pk=0
   sql CREATE TABLE strategy_snapshot ( id INTEGER PRIMARY KEY AUTOINCREMENT, export_name TEXT NOT NULL, source_schema TEXT, source_table TEXT NOT NULL, row_estimate BIGINT, total_bytes BIGINT, avg_row_bytes BIGINT, chosen_mode TEXT NOT NULL, strategy_kind TEXT, key_column TEXT, chunk_size BIGINT, rivet_version TEXT NOT NULL, captured_at TEXT NOT NULL , catalog_rows INTEGER, density REAL, estimate_method TEXT, probe_k INTEGER, probe_w INTEGER)
   index idx_strategy_snapshot_export unique=0 partial=0 on (export_name,id) sql CREATE INDEX idx_strategy_snapshot_export ON strategy_snapshot(export_name, id DESC)
-schema_version 44
+schema_version 45

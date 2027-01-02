@@ -96,16 +96,21 @@ fn not_read_again(delivered: Vec<DeliveredRun>, runs: &[Keyed]) -> Vec<Delivered
         .collect()
 }
 
-/// Whether the warehouse lost the rows `earlier` runs delivered; a base is missed only where an export leg built one.
-pub(crate) fn rows_are_gone(base_and_buffer: bool, held: Held, earlier: &[DeliveredRun]) -> bool {
+/// Whether what the warehouse holds leaves room for lost rows, whatever the earlier runs delivered.
+fn may_be_gone(base_and_buffer: bool, held: Held) -> bool {
     let no_table = match held.table {
         ObjectKind::Absent => true,
         ObjectKind::View => !base_and_buffer,
         ObjectKind::Table | ObjectKind::Other => false,
     };
+    no_table && (base_and_buffer || held.changes == ObjectKind::Absent)
+}
+
+/// Whether the warehouse lost the rows `earlier` runs delivered; a base is missed only where an export leg built one.
+pub(crate) fn rows_are_gone(base_and_buffer: bool, held: Held, earlier: &[DeliveredRun]) -> bool {
     let had_a_base = base_and_buffer && earlier.iter().any(|r| r.export_leg);
     let no_other_home = had_a_base || held.changes == ObjectKind::Absent;
-    no_table && no_other_home && earlier.iter().any(|r| r.carried_rows)
+    may_be_gone(base_and_buffer, held) && no_other_home && earlier.iter().any(|r| r.carried_rows)
 }
 
 /// How an export loaded in `mode` delivers its whole table again.
@@ -256,9 +261,9 @@ pub fn refuse_missing_table(
         return Ok(None);
     }
     let loader = looks.loader;
-    let delivered = before_write(state.loads().delivered_runs(&plan.table, &plan.gcs_prefix))?;
-    let earlier = not_read_again(delivered, runs);
-    let on_record = earlier.iter().any(|r| r.carried_rows);
+    let loads = state.loads();
+    let read_now: Vec<&str> = runs.iter().map(|(_, m)| m.run_id.as_str()).collect();
+    let on_record = before_write(loads.carried_before(&plan.table, &plan.gcs_prefix, &read_now))?;
     let before = match on_record {
         true => EarlierRows::Missed,
         false => rows_before(plan.mode, runs, state)?,
@@ -291,6 +296,11 @@ pub fn refuse_missing_table(
             first_load_misses_earlier_rows(&loader.fqtn(&plan.table), plan.mode, &plan.export_name),
         ));
     }
+    let earlier = match may_be_gone(plan.layout.compacts(), held) {
+        true => before_write(loads.delivered_runs(&plan.table, &plan.gcs_prefix))?,
+        false => Vec::new(),
+    };
+    let earlier = not_read_again(earlier, runs);
     if seeded!(
         "load-into-a-missing-table",
         false,

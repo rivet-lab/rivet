@@ -77,8 +77,8 @@ pub use progression::{Boundary, ExportProgression};
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::{RunShape, source_table_field};
 pub use run_status_store::Runs;
+pub use run_status_store::{CleanedBy, OnLeaseLoss, RecordedRun, UnfinishedRuns};
 pub use run_status_store::{ContinuedRun, FinishOutcome, RunScope, RunsAt};
-pub use run_status_store::{OnLeaseLoss, RecordedRun, UnfinishedRuns};
 pub use schema::Schemas;
 #[allow(unused_imports)]
 pub use schema::{

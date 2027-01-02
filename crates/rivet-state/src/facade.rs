@@ -3,8 +3,8 @@
 pub mod state {
     pub use crate::state::{
         Accepted, BaselineLog, BaselineRecord, Boundary, CatalogMark, ChunkRuns, ChunkTaskInfo,
-        ChunkTasks, CommandState, ContinuedRun, Cursors, DeliveredRun, DurablePart, ExportMetric,
-        ExportProgression, FilePart, FileRecord, FinishOutcome, FoundTable, Journals,
+        ChunkTasks, CleanedBy, CommandState, ContinuedRun, Cursors, DeliveredRun, DurablePart,
+        ExportMetric, ExportProgression, FilePart, FileRecord, FinishOutcome, FoundTable, Journals,
         KeysetRangePart, KeysetRangeRow, KeysetRanges, Landing, Leases, LeftBehind, Lent,
         LoadLease, LoadRecord, LoadSpec, LoadSpecColumn, LoadSpecs, LoadStatus, LoadedBy,
         LoadedRuns, Loads, MetricRow, Metrics, NOTHING_DONE, OnLeaseLoss, PartLog,

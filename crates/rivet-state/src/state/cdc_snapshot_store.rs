@@ -200,14 +200,13 @@ impl BaselineLog<'_> {
             .db
             .query_opt(
                 &format!(
-                    "SELECT (SELECT COUNT(*) FROM cdc_snapshot WHERE export_name = ?1{snapshots}) \
-                          + (SELECT COUNT(*) FROM file_log WHERE export_name = ?1{files})"
+                    "SELECT 1 WHERE EXISTS (SELECT 1 FROM cdc_snapshot WHERE export_name = ?1{snapshots}) \
+                     OR EXISTS (SELECT 1 FROM file_log WHERE export_name = ?1{files})"
                 ),
                 &params,
-                |r| r.i64(0),
+                |_| (),
             )?
-            .unwrap_or(0)
-            > 0)
+            .is_some())
     }
 
     /// Forget the tables recorded for `key` into `destination`, leaving any other progress on the row, and a row a batch run wrote.
