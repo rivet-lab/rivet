@@ -3,6 +3,7 @@
 use crate::engine::SourceType;
 use crate::sql::lexis::Lexis;
 use crate::sql::statement::Statement;
+use chrono::Datelike;
 
 /// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
 pub const PROBE_BATCH_SIZE: usize = 500;
@@ -315,8 +316,9 @@ pub fn default_batch_rows(engine: SqlEngine) -> usize {
 
 /// How one engine spells a date and a timestamp literal so it parses them whatever the session's date settings are.
 struct TemporalForm {
-    date_format: &'static str,
-    timestamp_format: &'static str,
+    month_and_day: &'static str,
+    timestamp_month_and_day: &'static str,
+    clock: &'static str,
     date_keyword: &'static str,
     timestamp_keyword: &'static str,
 }
@@ -325,45 +327,77 @@ struct TemporalForm {
 fn temporal_form(engine: SqlEngine) -> TemporalForm {
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql => TemporalForm {
-            date_format: "%Y-%m-%d",
-            timestamp_format: "%Y-%m-%d %H:%M:%S",
+            month_and_day: "-%m-%d",
+            timestamp_month_and_day: "-%m-%d",
+            clock: " %H:%M:%S",
             date_keyword: "",
             timestamp_keyword: "",
         },
         SqlEngine::Mssql => TemporalForm {
-            date_format: "%Y%m%d",
-            timestamp_format: "%Y-%m-%dT%H:%M:%S",
+            month_and_day: "%m%d",
+            timestamp_month_and_day: "-%m-%d",
+            clock: "T%H:%M:%S",
             date_keyword: "",
             timestamp_keyword: "",
         },
         SqlEngine::Oracle => TemporalForm {
-            date_format: "%Y-%m-%d",
-            timestamp_format: "%Y-%m-%d %H:%M:%S",
+            month_and_day: "-%m-%d",
+            timestamp_month_and_day: "-%m-%d",
+            clock: " %H:%M:%S",
             date_keyword: "DATE ",
             timestamp_keyword: "TIMESTAMP ",
         },
     }
 }
 
-/// The `strftime` form of a date `engine` parses unambiguously inside a plain quoted literal.
-pub(crate) fn date_format(engine: SqlEngine) -> &'static str {
-    temporal_form(engine).date_format
+/// `date` with its month and day as `tail` writes them, and its year as `engine` counts it: no sign past 9999, and the year before year 1 is 1 BC.
+fn dated(engine: SqlEngine, date: chrono::NaiveDate, tail: &str) -> (String, &'static str) {
+    let (year, tail) = (date.year(), date.format(tail));
+    if seeded!("day-window-in-iso-years", true, false) {
+        return (format!("{}{tail}", date.format("%Y")), "");
+    }
+    if year > 0 {
+        return (format!("{year:04}{tail}"), "");
+    }
+    match before_year_one_suffix(engine) {
+        Some(era) => (format!("{:04}{tail}", 1 - year), era),
+        None => (format!("-{:04}{tail}", 1 - year), ""),
+    }
 }
 
 /// A date as a SQL literal `engine` parses regardless of session settings.
 pub(crate) fn date_literal(engine: SqlEngine, date: chrono::NaiveDate) -> String {
     let form = temporal_form(engine);
-    format!("{}'{}'", form.date_keyword, date.format(form.date_format))
+    let (day, era) = dated(engine, date, form.month_and_day);
+    format!("{}'{day}{era}'", form.date_keyword)
+}
+
+/// The last day a `smalldatetime` of SQL Server holds.
+const LAST_SMALL_DAY: (i32, u32, u32) = (2079, 6, 6);
+
+/// The literal a value of any date type of `engine` compares below `date` with, or `None` when no value reaches `date`.
+pub(crate) fn below_date_literal(engine: SqlEngine, date: chrono::NaiveDate) -> Option<String> {
+    let literal = date_literal(engine, date);
+    match engine {
+        SqlEngine::Postgres => Some(literal),
+        SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle
+            if date.year() > 9999 && seeded!("day-window-in-iso-years", false, true) =>
+        {
+            None
+        }
+        SqlEngine::Mssql if (date.year(), date.month(), date.day()) > LAST_SMALL_DAY => {
+            Some(format!("CAST({literal} AS datetime2)"))
+        }
+        SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle => Some(literal),
+    }
 }
 
 /// A timestamp as a SQL literal `engine` parses regardless of session settings.
 pub(crate) fn timestamp_literal(engine: SqlEngine, at: chrono::NaiveDateTime) -> String {
     let form = temporal_form(engine);
-    format!(
-        "{}'{}'",
-        form.timestamp_keyword,
-        at.format(form.timestamp_format)
-    )
+    let (day, era) = dated(engine, at.date(), form.timestamp_month_and_day);
+    let clock = at.format(form.clock);
+    format!("{}'{day}{clock}{era}'", form.timestamp_keyword)
 }
 
 /// Scan-free row estimate from catalog statistics for a validated `[schema.]table` ident, or `None` where the engine has no trustworthy one.

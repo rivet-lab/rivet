@@ -14944,3 +14944,20 @@ seeds:
         cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
+
+  - name: day-window-in-iso-years
+    class: "the bound of a day window is written with the signed year of ISO 8601, which no engine reads: past 9999-12-31 and before year 1 the run fails, and on Oracle a year BC is taken for the next one, so a partition delivers no row at exit 0"
+    history: "2027-01-01 - 96 of 148 cases on 0.35.0: both ends of every date type by chunk_by_days and partition_by on four engines"
+    scope: source
+    switch: day-window-in-iso-years
+    engines:
+      postgres:
+        cells: [stand_chunk_by_days_postgres, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
+      mysql:
+        cells: [stand_chunk_by_days_mysql, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
+      mssql:
+        cells: [stand_chunk_by_days_mssql, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
+      oracle:
+        cells: [stand_chunk_by_days_oracle, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
+      mongo:
+        na: "a MongoDB export has neither chunk_by_days nor partition_by: both are refused when the config loads"
