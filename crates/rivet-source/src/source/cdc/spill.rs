@@ -144,6 +144,19 @@ fn record_sum(place: usize, record: &[u8]) -> Result<[u8; 8]> {
     Ok(xxhash_rust::xxh3::xxh3_64_with_seed(record, place).to_be_bytes())
 }
 
+/// No spill log could be made in `dir`.
+fn create_refusal(dir: &std::path::Path, err: std::io::Error) -> anyhow::Error {
+    crate::error::coded_io(
+        crate::error::codes::SOURCE_CDC_SPILL_UNWRITABLE,
+        format!(
+            "cdc spill: cannot create a log in `{}`: {err}. Point RIVET_CDC_SPILL_DIR at a \
+             directory this user may write, or unset it to spill beside the checkpoint",
+            dir.display()
+        ),
+        err,
+    )
+}
+
 /// The spill log could not take another record.
 fn write_refusal(err: std::io::Error) -> anyhow::Error {
     crate::error::coded(
@@ -163,7 +176,7 @@ fn flush_refusal(err: std::io::Error) -> anyhow::Error {
 impl SpillFile {
     /// Create one in `dir`, named for the caller so a leaked file says who left it.
     pub(crate) fn create(dir: &std::path::Path, label: &str) -> Result<Self> {
-        std::fs::create_dir_all(dir).or_code(&codes::SOURCE_CDC_SPILL_UNWRITABLE)?;
+        std::fs::create_dir_all(dir).map_err(|e| create_refusal(dir, e))?;
         {
             static SWEPT: std::sync::Mutex<Option<std::collections::BTreeSet<PathBuf>>> =
                 std::sync::Mutex::new(None);
@@ -180,8 +193,7 @@ impl SpillFile {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("rivet-spill-{label}-{seq}-{}.bin", process_token()));
-        let file =
-            crate::private_file::create_new(&path).or_code(&codes::SOURCE_CDC_SPILL_UNWRITABLE)?;
+        let file = crate::private_file::create_new(&path).map_err(|e| create_refusal(dir, e))?;
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;

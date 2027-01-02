@@ -6,7 +6,7 @@ use crate::config::{ExportConfig, FormatType};
 use crate::types::{
     TypeFidelity,
     policy::{PolicyAction, PolicyViolation, TypePolicy},
-    target::{ExportTarget, TargetInput, TargetStatus, TargetType},
+    target::{ExportTarget, TargetStatus, TargetType},
 };
 
 /// One row in the type report (and the JSON output — roadmap §9).
@@ -81,6 +81,7 @@ pub fn report_from_mappings(
     export: &ExportConfig,
     table: Option<String>,
     mappings: Vec<crate::types::TypeMapping>,
+    declared: &crate::types::ColumnOverrides,
     policy: &TypePolicy,
     target: Option<ExportTarget>,
     finer_than_microsecond: &[String],
@@ -109,12 +110,13 @@ pub fn report_from_mappings(
     }
 
     let mut target_failures = false;
+    let specs = target.map(|t| t.resolve_declared(&mappings, declared));
     let rows = mappings
         .iter()
-        .map(|m| {
+        .enumerate()
+        .map(|(i, m)| {
             let (target_type, target_status, target_note, autoload_type, cast_sql) =
-                if let Some(tgt) = target {
-                    let spec = tgt.resolve_column(TargetInput::from(m));
+                if let Some(spec) = specs.as_ref().and_then(|s| s.get(i)).cloned() {
                     if spec.status == TargetStatus::Fail {
                         target_failures = true;
                     }
@@ -155,7 +157,9 @@ pub fn report_from_mappings(
         .collect();
 
     let sql_table = table.as_deref().unwrap_or(&export.name);
-    let recovery_sql = target.and_then(|t| t.recovery_sql(&t.resolve_table(&mappings), sql_table));
+    let recovery_sql = target
+        .zip(specs)
+        .and_then(|(t, specs)| t.recovery_sql(&specs, sql_table));
 
     ExportTypeReport {
         export: export.name.clone(),
@@ -460,10 +464,13 @@ pub fn load_type_reports(
                     if let Some(pk) = spec.primary_key {
                         keys.insert((export.name.clone(), unit.clone()), pk);
                     }
+                    let types =
+                        crate::config::declared_types(export, &config.exports, unit.as_deref())?;
                     out.push(report_from_mappings(
                         export,
                         unit,
                         mappings,
+                        &types,
                         &policy,
                         Some(target),
                         &finer,

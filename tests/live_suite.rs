@@ -493,3 +493,5 @@ mod live_state_session;
 mod live_stated_guarantees;
 #[path = "live/live_stop_class.rs"]
 mod live_stop_class;
+#[path = "live/live_way_out.rs"]
+mod live_way_out;
