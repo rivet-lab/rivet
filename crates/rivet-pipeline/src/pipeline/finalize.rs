@@ -1819,6 +1819,35 @@ pub(crate) mod tests {
         );
     }
 
+    /// What the older rows hold is in the manifest of the run that found it, and no key of it in any other.
+    #[test]
+    fn the_manifest_states_what_the_older_rows_hold() {
+        let written = |earlier| {
+            let dir = tempfile::tempdir().unwrap();
+            let plan = fin_plan(dir.path());
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            let mut summary = fin_summary(&plan, "success");
+            summary.earlier_rows = earlier;
+            finalize_manifest(&plan, "e", &state, &summary, "export");
+            let manifest = read_manifest(dir.path());
+            (manifest.filled_columns, manifest.renamed_columns)
+        };
+        let filled = vec![crate::manifest::ColumnFill {
+            column: "d".into(),
+            value: crate::types::FillValue::Text("7".into()),
+        }];
+        let renamed = vec![crate::manifest::ColumnRename {
+            from: "a".into(),
+            to: "c".into(),
+            parts_before: None,
+        }];
+        let mut earlier = crate::pipeline::changed_columns::EarlierRows::default();
+        assert_eq!(written(earlier.clone()), (None, None));
+        earlier.filled = filled.clone();
+        earlier.renamed = renamed.clone();
+        assert_eq!(written(earlier), (Some(filled), Some(renamed)));
+    }
+
     /// A manifest that cannot be written reaches the stop with the text that names the parts it leaves unnamed.
     #[test]
     fn a_manifest_write_that_fails_carries_its_text_to_the_stop() {
