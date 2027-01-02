@@ -145,26 +145,23 @@ pub(super) fn ledger_finish_owned_runs(
 ) {
     let finished_at = chrono::Utc::now().to_rfc3339();
     let (run_id, status) = (&summary.run_id, &summary.status);
-    let runs = state.runs();
     let range = ReadRange {
         low: summary.cursor_low.as_deref(),
         high: summary.cursor_high.as_deref(),
         schema_fingerprint: summary.schema_fingerprint.as_deref(),
     };
-    let closed = if opened_as == run_id {
-        runs.finish_run_over(run_id, status, &finished_at, &range)
-    } else {
-        seeded!(
-            "continued-run-recorded-twice",
-            runs.finish_run_over(run_id, status, &finished_at, &range)
-                .and_then(|()| runs.finish_run(opened_as, status, &finished_at)),
-            crate::state::ContinuedRun::new(state, run_id, opened_as).finish(
-                status,
-                &finished_at,
-                &range
-            )
+    let close = |opened_as| {
+        crate::state::ContinuedRun::new(state, run_id, opened_as).finish(
+            status,
+            &finished_at,
+            &range,
         )
     };
+    let closed = seeded!(
+        "continued-run-recorded-twice",
+        close(run_id).and_then(|()| state.runs().finish_run(opened_as, status, &finished_at)),
+        close(opened_as)
+    );
     if let Err(e) = closed {
         log::warn!(target: "rivet_pipeline::pipeline::job", "export '{export_name}': run-status finish failed: {e:#}");
     }

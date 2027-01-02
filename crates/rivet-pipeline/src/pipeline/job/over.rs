@@ -139,9 +139,7 @@ pub(super) fn close_a_delivered_run(
             schema_fingerprint: None,
         },
     };
-    state
-        .runs()
-        .finish_run_over(&run, "success", &now, &range)?;
+    crate::state::ContinuedRun::own(state, &run).finish("success", &now, &range)?;
     state.keyset_ranges().clear_keyset_ranges(export, &source)?;
     state.cursors().clear_resume_run_id(export, &source)
 }

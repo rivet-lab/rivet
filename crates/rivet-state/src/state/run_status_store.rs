@@ -200,7 +200,7 @@ impl<'a> RunsAt<'a> {
     }
 }
 
-/// The run an attempt goes on with in place of one of its own.
+/// The run an attempt ends: its own, or the one it went on with in its place.
 pub struct ContinuedRun<'a> {
     store: &'a StateStore,
     run_id: &'a str,
@@ -208,6 +208,11 @@ pub struct ContinuedRun<'a> {
 }
 
 impl<'a> ContinuedRun<'a> {
+    /// The run `run_id` of an attempt that opened it.
+    pub fn own(store: &'a StateStore, run_id: &'a str) -> Self {
+        Self::new(store, run_id, run_id)
+    }
+
     /// The run `run_id`, continued by the attempt opened as `opened_as`.
     pub fn new(store: &'a StateStore, run_id: &'a str, opened_as: &'a str) -> Self {
         Self {
@@ -217,11 +222,14 @@ impl<'a> ContinuedRun<'a> {
         }
     }
 
-    /// Close the run as [`Runs::finish_run_over`] does: the attempt's start moves to its row and the attempt's own row goes, so one delivery is one run.
+    /// End the run over the `range` it read; of a continued one the attempt's start moves to its row and the attempt's own row goes, so one delivery is one run.
     pub fn finish(&self, status: &str, finished_at: &str, range: &ReadRange<'_>) -> Result<()> {
+        if self.opened_as == self.run_id {
+            return self.close_over(status, finished_at, range);
+        }
         let (runs, db) = (self.store.runs(), &self.store.db);
         db.transaction(|| {
-            runs.finish_run_over(self.run_id, status, finished_at, range)?;
+            self.close_over(status, finished_at, range)?;
             db.execute(
                 "UPDATE run_status SET started_at = (SELECT a.started_at FROM run_status a WHERE a.run_id = ?2) \
                  WHERE run_id = ?1 AND EXISTS (SELECT 1 FROM run_status a WHERE a.run_id = ?2)",
@@ -233,6 +241,40 @@ impl<'a> ContinuedRun<'a> {
             )?;
             runs.finish_run(self.opened_as, status, finished_at)
         })
+    }
+
+    /// End the run's own row, and store `range` on its open metrics row in the same request, so a run that dies before its final metrics still tells how far it read.
+    fn close_over(&self, status: &str, finished_at: &str, range: &ReadRange<'_>) -> Result<()> {
+        const KEEP: &str = "UPDATE export_metrics SET cursor_min = ?2, cursor_max = ?3, \
+             schema_fingerprint = COALESCE(?4, schema_fingerprint) \
+             WHERE status <> 'success' AND cursor_max IS NULL \
+             AND id = (SELECT MAX(id) FROM export_metrics WHERE run_id = ?1)";
+        let kept = [
+            self.run_id.into(),
+            range.low.into(),
+            range.high.into(),
+            range.schema_fingerprint.into(),
+        ];
+        match &self.store.db.state_ref {
+            crate::state::StateRef::Postgres(_) => {
+                let closed = [status.into(), finished_at.into()];
+                let params: Vec<StateParam> = kept.into_iter().chain(closed).collect();
+                self.store.db.execute(
+                    &format!(
+                        "WITH kept AS ({KEEP}) \
+                         UPDATE run_status SET status = ?5, finished_at = ?6 WHERE run_id = ?1"
+                    ),
+                    &params,
+                )?;
+                Ok(())
+            }
+            crate::state::StateRef::Sqlite(_) => self.store.db.transaction(|| {
+                self.store.db.execute(KEEP, &kept)?;
+                self.store
+                    .runs()
+                    .finish_run(self.run_id, status, finished_at)
+            }),
+        }
     }
 }
 
@@ -289,44 +331,6 @@ impl Runs<'_> {
             &[run_id.into(), status.into(), finished_at.into()],
         )?;
         Ok(())
-    }
-
-    /// [`Self::finish_run`], and `range` stored on the run's open metrics row in the same request, so a run that dies before its final metrics still tells how far it read.
-    pub fn finish_run_over(
-        &self,
-        run_id: &str,
-        status: &str,
-        finished_at: &str,
-        range: &ReadRange<'_>,
-    ) -> Result<()> {
-        const KEEP: &str = "UPDATE export_metrics SET cursor_min = ?2, cursor_max = ?3, \
-             schema_fingerprint = COALESCE(?4, schema_fingerprint) \
-             WHERE status <> 'success' AND cursor_max IS NULL \
-             AND id = (SELECT MAX(id) FROM export_metrics WHERE run_id = ?1)";
-        let kept = [
-            run_id.into(),
-            range.low.into(),
-            range.high.into(),
-            range.schema_fingerprint.into(),
-        ];
-        match &self.store.db.state_ref {
-            crate::state::StateRef::Postgres(_) => {
-                let closed = [status.into(), finished_at.into()];
-                let params: Vec<StateParam> = kept.into_iter().chain(closed).collect();
-                self.store.db.execute(
-                    &format!(
-                        "WITH kept AS ({KEEP}) \
-                         UPDATE run_status SET status = ?5, finished_at = ?6 WHERE run_id = ?1"
-                    ),
-                    &params,
-                )?;
-                Ok(())
-            }
-            crate::state::StateRef::Sqlite(_) => self.store.db.transaction(|| {
-                self.store.db.execute(KEEP, &kept)?;
-                self.finish_run(run_id, status, finished_at)
-            }),
-        }
     }
 
     /// Is a LIVE extract writing `prefix`?
@@ -849,7 +853,8 @@ mod tests {
     use crate::state::StateStore;
     use crate::state::metrics::ReadRange;
     use crate::state::run_status_store::{
-        FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, RunsAt, live_on_prefix, prefix_overlaps,
+        ContinuedRun, FinishOutcome, OnLeaseLoss, RecordedRun, RunScope, RunsAt, live_on_prefix,
+        prefix_overlaps,
     };
     use std::collections::HashSet;
 
@@ -1447,8 +1452,8 @@ mod tests {
             schema_fingerprint: Some("f"),
         };
         for (low, high) in [("5", "9"), ("9", "12")] {
-            s.runs()
-                .finish_run_over(&a, "success", "2026-01-01T01:00:00Z", &range(low, high))
+            ContinuedRun::own(s, &a)
+                .finish("success", "2026-01-01T01:00:00Z", &range(low, high))
                 .unwrap();
         }
         let told = |run: &str| {
@@ -1466,20 +1471,16 @@ mod tests {
     }
 
     #[test]
-    fn a_run_is_closed_with_its_range_in_sqlite() {
+    fn a_run_is_closed_with_its_range_in_one_request() {
         assert_closed_with_its_range(&StateStore::open_in_memory().unwrap(), "lite");
-    }
-
-    #[test]
-    fn a_run_is_closed_with_its_range_in_one_request_to_postgres() {
         let Some(s) = StateStore::postgres_for_test() else {
             return;
         };
         let tag = format!("range{}", std::process::id());
         assert_closed_with_its_range(&s, &tag);
         let run = format!("{tag}-b");
-        s.runs()
-            .finish_run_over(&run, "failed", "t", &ReadRange::default())
+        ContinuedRun::own(&s, &run)
+            .finish("failed", "t", &ReadRange::default())
             .unwrap();
         let sql = "SELECT CAST(CASE WHEN r.xmin = m.xmin THEN 1 ELSE 0 END AS BIGINT) \
                    FROM run_status r JOIN export_metrics m ON m.run_id = r.run_id WHERE r.run_id = ?1";

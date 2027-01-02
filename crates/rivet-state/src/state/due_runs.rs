@@ -294,7 +294,9 @@ impl History<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::{DueRun, DurablePart, FilePart, MetricRow, ReadRange, RunScope, StateStore};
+    use crate::state::{
+        ContinuedRun, DueRun, DurablePart, FilePart, MetricRow, ReadRange, RunScope, StateStore,
+    };
 
     const SOURCE: &str = "postgres://h:5432/db";
     const URI: &str = "file:///out";
@@ -390,8 +392,8 @@ mod tests {
             high,
             schema_fingerprint: None,
         };
-        s.runs()
-            .finish_run_over(&run, "success", &at, &range)
+        ContinuedRun::own(s, &run)
+            .finish("success", &at, &range)
             .unwrap();
         s.runs().interrupt_dead_runs("orders", SOURCE, &at).unwrap();
     }
