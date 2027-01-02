@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 pub(crate) mod cdc;
 pub(crate) mod compact;
+pub(crate) mod held_types;
 pub(crate) mod key_change;
 pub(crate) mod ledger;
 pub(crate) mod lost_column;
@@ -189,6 +190,9 @@ pub trait TargetLoader {
     /// `(columns in table, how many of them are among names)`, compared case-insensitively.
     fn column_overlap(&self, table: &str, names: &[&str]) -> Result<(u64, u64)>;
 
+    /// The columns of the tables among `names`, each with its type, where [`target::Warehouse::type_clash`] tells that type from another; views and absent names are left out, and a target whose types never clash answers none.
+    fn held_types(&self, names: &[String]) -> Result<Vec<HeldType>>;
+
     /// The names of the columns of `table`; none when it is absent or no table.
     fn column_names(&self, table: &str) -> Result<Vec<String>>;
 
@@ -221,6 +225,14 @@ pub trait TargetLoader {
 
     /// The target's own merge of changes into `<table>`, when it keeps no change log.
     fn merges(&self) -> Option<&dyn merge::MergeControl>;
+}
+
+/// One column of a loaded table and its type in the warehouse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldType {
+    pub table: String,
+    pub column: String,
+    pub held: crate::types::target::TargetType,
 }
 
 /// Build the current-state view `<table>` over `<table>__changes` on `loader`.

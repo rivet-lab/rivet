@@ -1,10 +1,10 @@
 //! The settle window of a time cursor: its warnings and its check.
 
 use crate::error::Result;
-use crate::plan::ResolvedRunPlan;
+use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 
 /// A settle column must be a date/timestamp: the window compares it with the source clock.
-pub(crate) fn settle_columns_are_temporal(
+fn settle_columns_are_temporal(
     plan: &ResolvedRunPlan,
     mappings: Option<&[crate::types::TypeMapping]>,
 ) -> Result<()> {
@@ -32,6 +32,112 @@ pub(crate) fn settle_columns_are_temporal(
     Ok(())
 }
 
+/// The `time_column` of a window must hold what the window is compared with: days, or epoch seconds under `time_column_type: unix`.
+fn window_column_is_comparable(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Result<()> {
+    use crate::config::TimeColumnType;
+    use crate::types::RivetType as T;
+    let (
+        Some(mappings),
+        ExtractionStrategy::TimeWindow {
+            column,
+            column_type,
+            ..
+        },
+    ) = (mappings, &plan.strategy)
+    else {
+        return Ok(());
+    };
+    let Some(m) = mappings.iter().find(|m| m.column_name == *column) else {
+        return Ok(());
+    };
+    let temporal = matches!(m.rivet_type, T::Date | T::Timestamp { .. });
+    let (comparable, holds, remedy) = match column_type {
+        TimeColumnType::Timestamp => (
+            !matches!(
+                m.rivet_type,
+                T::Bool
+                    | T::Int16
+                    | T::Int32
+                    | T::Int64
+                    | T::UInt64
+                    | T::Float32
+                    | T::Float64
+                    | T::Decimal { .. }
+                    | T::Time { .. }
+                    | T::Interval
+            ),
+            "a date, a timestamp or an ISO text",
+            "name such a column, or set `time_column_type: unix` when it holds epoch seconds",
+        ),
+        TimeColumnType::Unix => (
+            !temporal && !matches!(m.rivet_type, T::Time { .. }),
+            "epoch seconds",
+            "remove `time_column_type: unix`, or name a column of epoch seconds",
+        ),
+    };
+    if comparable || seeded!("window-column-type-unchecked", true, false) {
+        return Ok(());
+    }
+    crate::rivet_bail!(
+        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+        "export '{}': time_column `{column}` is {}, and the window compares it with {holds}, so the \
+         run would export wrong rows or none; nothing was read or written. To go on, {remedy}",
+        plan.export_name,
+        m.source_native_type
+    )
+}
+
+/// Refuse to split an export into days by the column of `mapping`, whose type the server does not compare with a day.
+pub(crate) fn refuse_day_split(
+    export: &str,
+    source: crate::config::SourceType,
+    setting: &str,
+    mapping: &crate::types::TypeMapping,
+) -> Result<()> {
+    let Some(cause) = crate::source::keyset_key::day_split_refusal(source, mapping) else {
+        return Ok(());
+    };
+    crate::rivet_bail!(
+        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+        "export '{export}': {setting} `{}` {cause}, so its rows would fall outside every day; nothing \
+         was read or written. To go on, read it as a date through `query:` \
+         (`CAST(<column> AS DATE) AS <name>`) and name that column",
+        mapping.column_name
+    )
+}
+
+/// The `chunk_column` of a plan that splits by days is one the server compares with a day.
+fn day_chunks_are_comparable(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Result<()> {
+    let (Some(mappings), ExtractionStrategy::Chunked(chunked)) = (mappings, &plan.strategy) else {
+        return Ok(());
+    };
+    match mappings.iter().find(|m| m.column_name == chunked.column) {
+        Some(mapping) if chunked.by_days.is_some() => refuse_day_split(
+            &plan.export_name,
+            plan.source.source_type,
+            "chunk_column",
+            mapping,
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Every column the plan compares with time holds time: the settle columns, the `time_column` and the `chunk_column` of day chunks.
+pub(crate) fn time_columns_are_comparable(
+    plan: &ResolvedRunPlan,
+    mappings: Option<&[crate::types::TypeMapping]>,
+) -> Result<()> {
+    settle_columns_are_temporal(plan, mappings)?;
+    window_column_is_comparable(plan, mappings)?;
+    day_chunks_are_comparable(plan, mappings)
+}
+
 /// Print the unsettled-cursor warning once, then apply the settle-column gate.
 pub(crate) fn warn_then_check_settle(
     plan: &ResolvedRunPlan,
@@ -40,7 +146,7 @@ pub(crate) fn warn_then_check_settle(
     if let Some(w) = unsettled_cursor_warning(plan, mappings) {
         log::warn!(target: "rivet_pipeline::pipeline::job", "{w}");
     }
-    settle_columns_are_temporal(plan, mappings)
+    time_columns_are_comparable(plan, mappings)
 }
 
 /// The warning for a run that continues past a stored value and can so pass a row that appears late, or None.
@@ -112,10 +218,113 @@ fn unsettled_timestamp_warning(
 #[cfg(test)]
 mod tests {
     use crate::pipeline::job::settle::{
-        settle_columns_are_temporal, unsettled_cursor_warning, warn_then_check_settle,
+        settle_columns_are_temporal, time_columns_are_comparable, unsettled_cursor_warning,
+        warn_then_check_settle,
     };
     use crate::pipeline::job::test_support::chunked_plan_with_quality;
     use crate::plan::ExtractionStrategy;
+
+    /// A window compared with days takes a date, a timestamp or any type that can hold a text, one of epoch seconds takes none of them but a text; any other column, or none described, is left to its own check.
+    #[test]
+    fn a_time_column_the_window_cannot_compare_is_refused() {
+        use crate::config::TimeColumnType::{Timestamp, Unix};
+        use crate::types::TimeUnit::Microsecond;
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let mapping = |name: &str, native: &str, rivet_type: RivetType| {
+            TypeMapping::from_source(&SourceColumn::simple(name, native, false), rivet_type)
+        };
+        let types = [
+            ("date", RivetType::Date, true, false),
+            (
+                "timestamp",
+                RivetType::Timestamp {
+                    unit: Microsecond,
+                    timezone: None,
+                },
+                true,
+                false,
+            ),
+            ("text", RivetType::String, true, true),
+            ("bigint", RivetType::Int64, false, true),
+            ("bit", RivetType::UInt64, false, true),
+            ("enum", RivetType::Enum, true, true),
+            ("json", RivetType::Json, true, true),
+            (
+                "citext",
+                RivetType::Unsupported {
+                    native_type: "citext".into(),
+                    reason: "unmapped".into(),
+                },
+                true,
+                true,
+            ),
+            ("time", RivetType::Time { unit: Microsecond }, false, false),
+        ];
+        let mut plan = chunked_plan_with_quality(None);
+        for (native, rivet_type, days, seconds) in types {
+            let mappings = [mapping("at", native, rivet_type)];
+            for (column_type, comparable) in [(Timestamp, days), (Unix, seconds)] {
+                plan.strategy = ExtractionStrategy::TimeWindow {
+                    column: "at".into(),
+                    column_type,
+                    days_window: 7,
+                };
+                let got = time_columns_are_comparable(&plan, Some(&mappings));
+                if comparable {
+                    got.unwrap();
+                    continue;
+                }
+                let err = got.expect_err(native);
+                crate::error::assert_coded(&err, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
+                let text = err.to_string();
+                let named = format!("time_column `at` is {native}");
+                assert!(text.contains(&named), "{text}");
+                assert!(text.contains("`time_column_type: unix`"), "{text}");
+            }
+        }
+        assert!(time_columns_are_comparable(&plan, None).is_ok());
+        let other = [mapping("id", "time", RivetType::Date)];
+        assert!(time_columns_are_comparable(&plan, Some(&other)).is_ok());
+    }
+
+    /// Day chunks over a column sorted by its type first are refused, over another column or by another size they are not.
+    #[test]
+    fn day_chunks_over_a_variant_are_refused() {
+        use crate::config::SourceType::{Mssql, Mysql};
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        for (source, native, rivet_type, by_days, refused) in [
+            (Mssql, "ssvariant", RivetType::String, Some(1), true),
+            (Mssql, "ssvariant", RivetType::String, None, false),
+            (Mssql, "varchar", RivetType::String, Some(1), false),
+            (Mysql, "json", RivetType::Json, Some(1), false),
+        ] {
+            let mut plan = chunked_plan_with_quality(None);
+            plan.source.source_type = source;
+            plan.strategy = ExtractionStrategy::Chunked(crate::plan::ChunkedPlan {
+                column: "at".into(),
+                chunk_size: 10,
+                chunk_count: None,
+                parallel: 1,
+                by_days,
+                checkpoint: false,
+                max_attempts: 1,
+            });
+            let column = SourceColumn::simple("at", native, false);
+            let mappings = [TypeMapping::from_source(&column, rivet_type)];
+            let got = time_columns_are_comparable(&plan, Some(&mappings));
+            assert!(time_columns_are_comparable(&plan, None).is_ok());
+            if !refused {
+                got.unwrap();
+                continue;
+            }
+            let err = got.unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
+            assert!(
+                err.to_string()
+                    .contains("chunk_column `at` is a SQL_VARIANT")
+            );
+        }
+    }
 
     /// The no-settle warning names a date/time cursor in its pinned text, another cursor in the text of a late row, and stays silent under a set `settle`.
     #[test]

@@ -67,7 +67,7 @@ pub(crate) fn run_with_reconnect(
     progress: &crate::state::ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    config_path: &str,
+    (config_path, configured_as): (&str, &str),
     chunk_source: chunked::ChunkSource,
 ) -> Result<()> {
     let assembly = meta.assembly();
@@ -87,13 +87,8 @@ pub(crate) fn run_with_reconnect(
             0 => meta.lend_to_read(),
             _ => engines.create_source(&plan.source),
         };
-        let mut src = match opened {
-            Ok(mut s) => {
-                if let Some((collection, incarnation)) = pinned_by(plan) {
-                    s.pin_incarnation(collection, incarnation);
-                }
-                s
-            }
+        let mut src = match opened.and_then(|src| bound_to(plan, src)) {
+            Ok(s) => s,
             Err(e) => {
                 if should_fail_fast_on_connect(attempt, &e) {
                     return Err(cannot_reach(e, config_path));
@@ -133,10 +128,9 @@ pub(crate) fn run_with_reconnect(
                 return Ok(());
             }
             Err(e) => match decide_export_retry(
-                attempt,
-                plan.tuning.max_retries,
+                (attempt, plan.tuning.max_retries),
                 summary,
-                &plan.export_name,
+                (plan, configured_as),
                 &e,
             ) {
                 ExportRetry::Retry => last_err = Some(e),
@@ -191,11 +185,11 @@ pub(super) fn cannot_reach(e: anyhow::Error, config_path: &str) -> anyhow::Error
     ))
 }
 
+/// What the run does about `err` of its read: only a read of one query cannot tell which rows a delivered file left missing.
 fn decide_export_retry(
-    attempt: u32,
-    max_retries: u32,
+    (attempt, max_retries): (u32, u32),
     summary: &RunSummary,
-    export_name: &str,
+    (plan, configured_as): (&ResolvedRunPlan, &str),
     err: &anyhow::Error,
 ) -> ExportRetry {
     if attempt >= max_retries || !classify_error(err).is_transient() {
@@ -203,6 +197,10 @@ fn decide_export_retry(
     }
     let files_committed = summary.files_committed_here();
     if files_committed > 0 {
+        if plan.strategy.reads_in_units() && seeded!("unit-read-refused-as-duplicate", false, true)
+        {
+            return ExportRetry::BailOriginal;
+        }
         if seeded!(
             "state-failure-refused-as-duplicate",
             false,
@@ -213,10 +211,12 @@ fn decide_export_retry(
         return ExportRetry::BailDuplicateGuard(crate::error::coded(
             crate::error::codes::RUN_RETRY_WOULD_DUPLICATE,
             format!(
-                "export '{}': transient error after {} file(s) written to destination \
-                 — cannot safely retry (would duplicate rows). \
-                 Run `rivet reconcile` to verify state. Original error: {:#}",
-                export_name, files_committed, err
+                "export '{export}': transient error after {files_committed} file(s) written to \
+                 destination — this run does not read the source again (it would duplicate rows \
+                 under its own files). Run `rivet run -c <config> --export {configured_as}` again: it \
+                 delivers every row this run was to deliver, and the files this one wrote belong to \
+                 no delivery. Original error: {err:#}",
+                export = plan.export_name,
             ),
         ));
     }
@@ -271,7 +271,12 @@ fn fresh_source(
     engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
 ) -> Result<Box<dyn Source>> {
-    let mut src = engines.create_source(&plan.source)?;
+    bound_to(plan, engines.create_source(&plan.source)?)
+}
+
+/// `src` under the limits of `plan`, reading its collection under the UUID the plan is bound to.
+fn bound_to(plan: &ResolvedRunPlan, mut src: Box<dyn Source>) -> Result<Box<dyn Source>> {
+    src.limit_statements(plan.tuning.question_limits())?;
     if let Some((collection, incarnation)) = pinned_by(plan) {
         src.pin_incarnation(collection, incarnation);
     }
@@ -289,7 +294,11 @@ fn pinned_by(plan: &ResolvedRunPlan) -> Option<(&str, &str)> {
 /// The one query a non-chunked `plan` reads, refused for a source that has none.
 fn single_query(plan: &ResolvedRunPlan) -> Result<crate::sql::Statement> {
     plan.strategy
-        .resolve_query(&plan.base_query, plan.source.source_type)
+        .resolve_query(
+            &plan.base_query,
+            plan.source.source_type,
+            plan.window_day.get(),
+        )
         .ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_RUN_INVARIANT,
@@ -591,6 +600,32 @@ mod tests {
         (result, summary)
     }
 
+    /// A connection lost as it is given the limits of the read is opened again, like one that could not connect.
+    #[test]
+    fn a_connection_lost_before_the_read_is_retried() {
+        let mut plan = minimal_plan();
+        plan.tuning.max_retries = 1;
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let progress = state.progress().claim(plan.progress_key()).unwrap();
+        let mut lost = empty_source();
+        lost.limited = Box::new(|| {
+            let cut = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+            Err(anyhow::Error::uncoded(cut))
+        });
+        let mut summary = RunSummary::new(&plan);
+        single::run_with_reconnect(
+            &mut crate::pipeline::job::meta_conn::MetaConn::holding(&plan.source, lost),
+            (&state, TypesFrom::Question),
+            &progress,
+            &plan,
+            &mut summary,
+            ("c.yaml", "e"),
+            crate::pipeline::chunked::ChunkSource::Detect,
+        )
+        .expect_err("the test engine opens no second connection");
+        assert_eq!(summary.retries, 1);
+    }
+
     /// 0 rows: the runner succeeds and leaves the status to the dispatcher.
     #[test]
     fn a_retry_starts_from_the_pre_attempt_summary_but_keeps_journal_and_reconnects() {
@@ -770,8 +805,21 @@ mod tests {
         assert!(!a_unit_was_retried(2, 2));
         assert!(a_unit_was_retried(3, 0));
         assert!(a_unit_was_retried(3, 2));
-        let d = decide_export_retry(0, 3, &attempted(3, 0), "orders", &transient_err());
+        let d = decide_export_retry(
+            (0, 3),
+            &attempted(3, 0),
+            (&named("orders"), "orders"),
+            &transient_err(),
+        );
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
+    }
+
+    /// A plan of the export `name`.
+    fn named(name: &str) -> ResolvedRunPlan {
+        ResolvedRunPlan {
+            export_name: name.into(),
+            ..test_plan()
+        }
     }
 
     /// A summary of a run in its attempt `retries` that delivered `files_committed` parts.
@@ -801,14 +849,19 @@ mod tests {
 
     #[test]
     fn decide_retry_transient_with_budget_and_no_files_retries() {
-        let d = decide_export_retry(0, 3, &attempted(0, 0), "orders", &transient_err());
+        let d = decide_export_retry(
+            (0, 3),
+            &attempted(0, 0),
+            (&named("orders"), "orders"),
+            &transient_err(),
+        );
         assert!(matches!(d, ExportRetry::Retry), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_transient_after_files_committed_is_duplicate_guard() {
         let err = transient_err();
-        let d = decide_export_retry(1, 3, &attempted(1, 2), "orders", &err);
+        let d = decide_export_retry((1, 3), &attempted(1, 2), (&named("orders"), "orders"), &err);
         match d {
             ExportRetry::BailDuplicateGuard(synth) => {
                 let s = format!("{:#}", synth);
@@ -820,7 +873,10 @@ mod tests {
                     s.contains("would duplicate rows"),
                     "must explain the invariant being protected: {s}"
                 );
-                assert!(s.contains("rivet reconcile"), "must hint at recovery: {s}");
+                assert!(
+                    s.contains("Run `rivet run -c <config> --export orders` again"),
+                    "must name the way out: {s}"
+                );
                 assert!(
                     s.contains("connection reset"),
                     "must chain the original error: {s}"
@@ -832,22 +888,42 @@ mod tests {
         }
     }
 
+    /// A chunk or page that failed past its retries says what failed: the read knows which units are missing.
+    #[test]
+    fn a_unit_that_failed_after_files_keeps_its_own_error() {
+        let mut plan = named("orders");
+        plan.strategy = crate::plan::ExtractionStrategy::Chunked(crate::plan::ChunkedPlan {
+            column: "id".into(),
+            chunk_size: 10,
+            chunk_count: None,
+            parallel: 1,
+            by_days: None,
+            checkpoint: false,
+            max_attempts: 1,
+        });
+        let whose = (&plan, "orders");
+        let d = decide_export_retry((1, 3), &attempted(1, 2), whose, &transient_err());
+        assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
+        let d = decide_export_retry((0, 3), &attempted(0, 0), whose, &transient_err());
+        assert!(matches!(d, ExportRetry::Retry), "got: {d:?}");
+    }
+
     /// A state database that failed after a file is told by its own code, whose exit asks for the next run.
     #[test]
     fn a_state_failure_after_files_is_not_a_duplicate_to_look_into() {
         let full = std::io::Error::from(std::io::ErrorKind::TimedOut);
         let err = anyhow::Error::met(&STATE_BACKEND_FAILED, &crate::error::NO_DRIVER, full);
         assert!(crate::error::retry::classify_error(&err).is_transient());
-        let d = decide_export_retry(0, 3, &attempted(0, 2), "orders", &err);
+        let d = decide_export_retry((0, 3), &attempted(0, 2), (&named("orders"), "orders"), &err);
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
-        let d = decide_export_retry(0, 3, &attempted(0, 0), "orders", &err);
+        let d = decide_export_retry((0, 3), &attempted(0, 0), (&named("orders"), "orders"), &err);
         assert!(matches!(d, ExportRetry::Retry), "got: {d:?}");
     }
 
     #[test]
     fn duplicate_guard_is_typed_data_integrity_exit_3() {
         let err = transient_err();
-        let d = decide_export_retry(1, 3, &attempted(1, 2), "orders", &err);
+        let d = decide_export_retry((1, 3), &attempted(1, 2), (&named("orders"), "orders"), &err);
         let synth = match d {
             ExportRetry::BailDuplicateGuard(e) => e,
             other @ (ExportRetry::Retry | ExportRetry::BailOriginal) => {
@@ -855,6 +931,11 @@ mod tests {
             }
         };
         crate::error::assert_coded(&synth, "RIVET_RUN_RETRY_WOULD_DUPLICATE", 3);
+        let said = synth.to_string();
+        assert!(
+            said.contains("`rivet run -c <config> --export orders` again"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -866,31 +947,56 @@ mod tests {
                 &["column 'timeout_ms': 3 duplicate values"],
             ),
         );
-        let d = decide_export_retry(0, 3, &attempted(0, 0), "session_timeouts", &err);
+        let d = decide_export_retry(
+            (0, 3),
+            &attempted(0, 0),
+            (&named("session_timeouts"), "session_timeouts"),
+            &err,
+        );
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_transient_after_budget_exhausted_bails_original() {
-        let d = decide_export_retry(3, 3, &attempted(3, 0), "orders", &transient_err());
+        let d = decide_export_retry(
+            (3, 3),
+            &attempted(3, 0),
+            (&named("orders"), "orders"),
+            &transient_err(),
+        );
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_permanent_error_bails_immediately_regardless_of_budget() {
-        let d = decide_export_retry(0, 3, &attempted(0, 0), "orders", &permanent_err());
+        let d = decide_export_retry(
+            (0, 3),
+            &attempted(0, 0),
+            (&named("orders"), "orders"),
+            &permanent_err(),
+        );
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_permanent_error_after_files_does_not_synthesise_duplicate_guard() {
-        let d = decide_export_retry(0, 3, &attempted(0, 5), "orders", &permanent_err());
+        let d = decide_export_retry(
+            (0, 3),
+            &attempted(0, 5),
+            (&named("orders"), "orders"),
+            &permanent_err(),
+        );
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 
     #[test]
     fn decide_retry_zero_max_retries_never_retries() {
-        let d = decide_export_retry(0, 0, &attempted(0, 0), "orders", &transient_err());
+        let d = decide_export_retry(
+            (0, 0),
+            &attempted(0, 0),
+            (&named("orders"), "orders"),
+            &transient_err(),
+        );
         assert!(matches!(d, ExportRetry::BailOriginal), "got: {d:?}");
     }
 

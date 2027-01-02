@@ -609,6 +609,15 @@ mod tests {
             msg.starts_with("postgres: statement timeout after 10s (tuning.statement_timeout_s)"),
             "{msg}"
         );
+        let asked = StatementDurationTimeout::of_a_question(pg);
+        crate::error::assert_coded(&asked, "RIVET_SOURCE_STATEMENT_TIMEOUT", 1);
+        let msg = format!("{asked:#}");
+        assert!(
+            msg.starts_with("postgres: statement timeout after 10s")
+                && msg.contains("index the column")
+                && !msg.contains("mode: chunked"),
+            "{msg}"
+        );
     }
 
     #[test]
@@ -680,6 +689,7 @@ mod tests {
             },
             absent: |e| e.is::<std::fmt::Error>().then_some(AbsentObject::Database),
             refuses_value: |e| e.is::<std::fmt::Error>(),
+            ..anyhow::NO_DRIVER
         };
         let raised = || anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &LOUD, std::fmt::Error);
         let stop = recoded(&raised(), codes::RUN_UNITS_FAILED, "page 3");
