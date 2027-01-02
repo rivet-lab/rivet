@@ -1,5 +1,6 @@
 //! The parallel keyset runner: ranges read by workers, each on its own connection.
 
+use crate::access::RunSessions;
 use crate::error::Result;
 use crate::pipeline::chunked::attempt;
 use crate::pipeline::keyset::anchor::{reads_from_first_key, resume_anchor, without_a_misread_run};
@@ -45,7 +46,7 @@ fn sample_parallel_ranges(
 
 /// A connection to read a range on: an idle one that still answers over the export's query, or a fresh one that reads the relation under `incarnation`.
 fn range_source(
-    idle: &chunked::IdleSources,
+    idle: &chunked::IdleSources<'_>,
     plan: &ResolvedRunPlan,
     incarnation: Option<&str>,
 ) -> Result<Box<dyn Source>> {
@@ -58,16 +59,16 @@ fn range_source(
             return Ok(open);
         }
     }
-    fresh_range_source(idle.engines, plan, incarnation)
+    fresh_range_source(idle.sessions, plan, incarnation)
 }
 
 /// A new connection to read a range on, which reads the relation under `incarnation`.
 fn fresh_range_source(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &ResolvedRunPlan,
     incarnation: Option<&str>,
 ) -> Result<Box<dyn Source>> {
-    let mut fresh = plan.connect(engines)?;
+    let mut fresh = plan.connect(sessions)?;
     if let Some(incarnation) = seeded!("mongo-parallel-worker-pins-its-own-uuid", None, incarnation)
     {
         fresh.pin_incarnation(sampled_relation(plan)?, incarnation);
@@ -142,7 +143,7 @@ struct RangeWorker<'a> {
     fan: &'a fan_in::FanIn,
     first_key: &'a std::sync::Mutex<Option<String>>,
     max_keys: &'a std::sync::Mutex<Vec<Option<String>>>,
-    idle: &'a chunked::IdleSources,
+    idle: &'a chunked::IdleSources<'a>,
     tally: &'a attempt::RetryTally,
     /// What the run reads its relation as, for every connection a worker opens.
     incarnation: Option<&'a str>,
@@ -218,7 +219,7 @@ impl RangeWorker<'_> {
         if attempt::reuses_idle_connection(attempt) {
             range_source(self.idle, plan, self.incarnation)
         } else {
-            fresh_range_source(self.idle.engines, plan, self.incarnation)
+            fresh_range_source(self.idle.sessions, plan, self.incarnation)
         }
     }
 
@@ -355,7 +356,7 @@ struct RangeWork<'a> {
 
 /// Read the ranges of `work` on `kp.parallel` workers into `summary`.
 fn read_ranges(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &ResolvedRunPlan,
     kp: &KeysetPlan,
     summary: &mut RunSummary,
@@ -387,9 +388,9 @@ fn read_ranges(
 
     let semaphore = crate::resource::Semaphore::new(parallel.max(1));
     let slots = crate::resource::Semaphore::new(parallel.max(1));
-    let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
+    let governor = crate::pipeline::governor::GovernorHarness::arm(sessions, plan, parallel);
 
-    let idle = chunked::IdleSources::new(engines);
+    let idle = chunked::IdleSources::new(sessions);
     let tally = attempt::RetryTally::default();
     std::thread::scope(|scope| {
         governor.spawn_into(
@@ -462,7 +463,7 @@ fn read_ranges(
 
 /// Read a table in key ranges on several workers.
 pub(crate) fn run_keyset_parallel(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -520,7 +521,7 @@ pub(crate) fn run_keyset_parallel(
         max_keys,
         incarnation: incarnation.as_deref(),
     };
-    read_ranges(engines, plan, kp, summary, state, work)?;
+    read_ranges(sessions, plan, kp, summary, state, work)?;
 
     log::info!(
         target: "rivet_pipeline::pipeline::keyset", "export '{}': parallel keyset complete — {} range(s), {} parts, {} rows",
@@ -557,7 +558,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut plan = crate::pipeline::chunked::m8_plan(dir.path());
         plan.source.url = Some("postgresql://nobody@/x?host=/nowhere".into());
-        let idle = crate::pipeline::chunked::IdleSources::new(crate::pipeline::TEST_ENGINES);
+        let idle = crate::pipeline::chunked::IdleSources::new(crate::pipeline::test_sessions());
         idle.give(Box::new(
             ScriptedSource::default().scalar_with(|_| Ok(Some("0".into()))),
         ));

@@ -29,7 +29,6 @@ use crate::pipeline::job::snapshot_legs::{
     stop_around_baseline,
 };
 use crate::pipeline::job::status::synthetic_failed_summary;
-use crate::pipeline::sessions::RunSessions;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{
     RunOptions, cdc_job, cdc_position, cdc_release, chunked, load_spec, manifest_writer, planning,
@@ -53,9 +52,7 @@ pub(super) fn run_export_job(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
-    if let Some(sessions) = opts.sessions {
-        sessions.wait_no_more(1);
-    }
+    opts.sessions.wait_no_more(1);
     let recorded = load_spec::declared_overrides(config, export).and_then(|overrides| {
         load_spec::refuse_recorded_unit(
             opts.assembly(),
@@ -91,7 +88,7 @@ pub(super) fn run_export_job(
     );
     if delivered {
         load_spec::record_after_run(
-            opts.engines,
+            opts.sessions,
             config,
             export,
             state,
@@ -113,10 +110,10 @@ fn run_snapshot_legs(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> Vec<(Result<()>, RunSummary)> {
-    let engines = opts.engines;
+    let sessions = opts.sessions;
     if snapshot_legs_fan_out(opts.parallel_snapshots, pending.len()) {
         let _flags = run::RenderFlags::set(run::multi_export_mode(), Some(true));
-        let (harm, _) = run::RunHarmBracket::open(engines, &config.source);
+        let (harm, _) = run::RunHarmBracket::open(sessions, &config.source);
         let legs: Vec<&ExportConfig> = pending.iter().collect();
         let (outcomes, workers) = run::run_export_pool(config_path, &legs, |synth, own| {
             let outcome = run_export_job(config_path, config, synth, own, config_dir, opts);
@@ -152,8 +149,8 @@ fn run_cdc_job(
     state: &StateStore,
     config_dir: &Path,
     opts: &RunOptions<'_>,
-    sessions: &RunSessions,
 ) -> (Result<()>, RunSummary) {
+    let sessions = opts.sessions;
     if let Some(msg) =
         cdc_job::cdc_ignored_run_flags_warning(&export.name, opts.validate, opts.reconcile)
     {
@@ -180,7 +177,7 @@ fn run_cdc_job(
     let asked = sessions.asked_by_a_stream();
     let mut meta = sessions.open(&config.source).ok();
     let first_run = cdc_release::FirstRun::of(
-        opts.engines,
+        opts.sessions,
         config,
         export,
         state,
@@ -188,7 +185,7 @@ fn run_cdc_job(
         meta.as_deref_mut(),
     );
     let stream = Stream {
-        engines: opts.engines,
+        sessions,
         warehouses: opts.warehouses,
         config,
         export,
@@ -252,18 +249,8 @@ pub fn run_export_job_inner(
     config_dir: &Path,
     opts: &RunOptions<'_>,
 ) -> (Result<()>, RunSummary) {
-    let own = RunSessions::of_run(opts.assembly(), 0);
-    let sessions = opts.sessions.unwrap_or(&own);
     if dispatches_to_cdc_runner(export.mode) {
-        return run_cdc_job(
-            config_path,
-            config,
-            export,
-            state,
-            config_dir,
-            opts,
-            sessions,
-        );
+        return run_cdc_job(config_path, config, export, state, config_dir, opts);
     }
     let owned_export;
     let export = if crate::load::plan::resolved_layout(config, export, None).log_is_disposable()
@@ -276,7 +263,7 @@ pub fn run_export_job_inner(
     } else {
         export
     };
-    let mut meta = MetaConn::open(sessions, &config.source);
+    let mut meta = MetaConn::open(opts.assembly(), &config.source);
     let probe = if config.source.columns_from_grants() {
         match meta.require() {
             Ok(src) => Some(src),
@@ -289,7 +276,7 @@ pub fn run_export_job_inner(
         meta.get()
     };
     let planned = match planning::plan_batch_export(
-        opts.engines,
+        opts.sessions,
         probe.map(|s| -> &mut dyn crate::source::Source { s }),
         config,
         export,
@@ -342,7 +329,7 @@ pub fn run_export_job_inner(
 
 /// Execute a pre-resolved plan with a caller-supplied `ChunkSource`.
 pub(crate) fn run_export_job_with_chunk_source(
-    assembly: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly<'_>,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     chunk_source: chunked::ChunkSource,
@@ -373,8 +360,7 @@ pub(crate) fn run_export_job_with_chunk_source(
                 record_load_spec: config.is_some_and(|c| c.load.is_some()),
                 run: RunTail::default(),
             };
-            let sessions = RunSessions::of_run(assembly, 0);
-            execute_resolved_plan(plan, state, tail, MetaConn::open(&sessions, &plan.source))
+            execute_resolved_plan(plan, state, tail, MetaConn::open(assembly, &plan.source))
         }
     };
     let ends = refused::Ends {
@@ -420,10 +406,9 @@ mod tests {
             params: None,
             parallel_snapshots: false,
             strict: false,
-            engines: crate::pipeline::TEST_ENGINES,
-            warehouses: crate::pipeline::TEST_ASSEMBLY.warehouses,
+            sessions: crate::pipeline::test_sessions(),
+            warehouses: crate::pipeline::test_assembly().warehouses,
             split_quality: None,
-            sessions: None,
         };
         let export = &config.exports[0];
         let (result, summary) =
@@ -463,10 +448,9 @@ mod tests {
             params: None,
             parallel_snapshots: false,
             strict: false,
-            engines: crate::pipeline::TEST_ENGINES,
-            warehouses: crate::pipeline::TEST_ASSEMBLY.warehouses,
+            sessions: crate::pipeline::test_sessions(),
+            warehouses: crate::pipeline::test_assembly().warehouses,
             split_quality: None,
-            sessions: None,
         };
         let export = &config.exports[0];
         let (result, summary) =

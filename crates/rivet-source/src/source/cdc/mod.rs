@@ -1063,20 +1063,18 @@ enum ResolverSource<'s> {
 }
 
 impl CdcSchemaResolver<'static> {
-    /// Open the resolver's own connection to `engine` (Mongo resolves its fixed `_id` + `document` schema, like batch).
-    pub fn connect_as(
+    /// Resolve over `src`, which the resolver holds to its end.
+    pub fn over(
         engine: &'static dyn crate::source::engine_interface::EngineInterface,
-        denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
-        url: &str,
-        tls: Option<&crate::config::TlsConfig>,
-    ) -> Result<Self> {
-        let src = engine.connect(url, tls, None)?;
-        Ok(Self {
+        denials: crate::source::engine_interface::ColumnDenials,
+        src: Box<dyn crate::source::Source>,
+    ) -> Self {
+        Self {
             engine,
             denials,
             src: ResolverSource::Own(src),
             told: HashMap::new(),
-        })
+        }
     }
 }
 
@@ -1356,19 +1354,6 @@ pub fn enrich_schema_and_table(table: &str, default_db: Option<&str>) -> (String
             table.to_string(),
         ),
     }
-}
-
-/// Single-table convenience over [`CdcSchemaResolver`] (CLI path + tests).
-pub fn resolve_cdc_columns(
-    engine: &'static dyn crate::source::engine_interface::EngineInterface,
-    denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
-    url: &str,
-    table: &str,
-    tls: Option<&crate::config::TlsConfig>,
-    overrides: &crate::types::ColumnOverrides,
-) -> Result<Vec<crate::types::TypeMapping>> {
-    validate_table_ident(table)?;
-    CdcSchemaResolver::connect_as(engine, denials, url, tls)?.resolve(table, overrides, None)
 }
 
 /// The table name is interpolated into `SELECT * FROM {table}` for the schema probe.

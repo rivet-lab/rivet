@@ -1,5 +1,6 @@
 //! **Layer: Execution** — binds the progress of an export to what its source finds under the names it reads: a MongoDB collection's incarnation, the schemas of a SQL query's tables.
 
+use crate::access::RunSessions;
 use crate::config::capability::{EngineCapabilities as _, ProgressIdentity};
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -70,13 +71,13 @@ pub(crate) fn bound_to_schemas(
 
 /// [`bound_to_collection`] and [`bound_to_schemas`] for a command with no connection of its own.
 pub(crate) fn bound_to_source(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &ResolvedRunPlan,
 ) -> Result<Option<ResolvedRunPlan>> {
     if tables_to_bind(plan).is_empty() {
-        return bound_to_collection(engines, plan);
+        return bound_to_collection(sessions, plan);
     }
-    bound_to_schemas(plan, engines.create_source(&plan.source)?.as_mut())
+    sessions.ask(&plan.source, |src| bound_to_schemas(plan, src))
 }
 
 /// The plan a run was bound as (`None`: it had nothing to bind or got no answer), and how the asking went.
@@ -110,7 +111,7 @@ pub(super) fn bound_for_the_run(
     meta: &mut job::meta_conn::MetaConn<'_>,
     config_path: &str,
 ) -> Result<Bound> {
-    match bound_to_collection(meta.engines(), plan)? {
+    match bound_to_collection(meta.sessions(), plan)? {
         None => Ok(bound_over_the_run(plan, meta, config_path)),
         plan => Ok(Bound {
             plan,
@@ -217,14 +218,14 @@ fn with_incarnation(
 
 /// The plan with the collection UUID the database lists now, for a MongoDB plan that continues stored progress.
 pub(crate) fn bound_to_collection(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &ResolvedRunPlan,
 ) -> Result<Option<ResolvedRunPlan>> {
     let Some(collection) = collection_to_bind(plan) else {
         return Ok(None);
     };
     let url = plan.source.resolve_url()?;
-    let engine = (engines.of)(plan.source.source_type);
+    let engine = sessions.engine(plan.source.source_type);
     Ok(with_incarnation(
         plan,
         engine.collection_incarnation(url.expose(), plan.source.tls.as_ref(), collection)?,
@@ -234,12 +235,12 @@ pub(crate) fn bound_to_collection(
 #[cfg(test)]
 mod tests {
     use crate::journal::RunEvent;
-    use crate::pipeline::TEST_ENGINES as ENGINES;
     use crate::pipeline::incarnation::{
         Bound, NAMES_ASKED, asked_until_answered, bound_for_the_run, bound_over_the_run,
         bound_to_collection, bound_to_schemas, bound_to_source, collection_to_bind, tables_to_bind,
         with_incarnation,
     };
+    use crate::pipeline::test_sessions;
     use crate::plan::test_support::test_plan;
     use crate::plan::{ExtractionStrategy, KeysetPlan, ResolvedRunPlan};
     use crate::state::FoundTable;
@@ -248,11 +249,19 @@ mod tests {
     #[test]
     fn a_plan_with_nothing_to_bind_is_left_as_planned() {
         let sql = test_plan();
-        assert!(bound_to_collection(ENGINES, &sql).unwrap().is_none());
+        assert!(
+            bound_to_collection(test_sessions(), &sql)
+                .unwrap()
+                .is_none()
+        );
         let mut mongo = test_plan();
         mongo.source.source_type = crate::config::SourceType::Mongo;
         mongo.base_query = crate::sql::Statement::in_test("SELECT * FROM t");
-        assert!(bound_to_collection(ENGINES, &mongo).unwrap().is_none());
+        assert!(
+            bound_to_collection(test_sessions(), &mongo)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// A plan without an incarnation keys its progress exactly as before the incarnation existed.
@@ -317,18 +326,26 @@ mod tests {
         let mut sql = mongo_plan(keyset(true, true));
         sql.source.source_type = crate::config::SourceType::Postgres;
         assert_eq!(collection_to_bind(&sql), None);
-        assert!(bound_to_collection(ENGINES, &sql).unwrap().is_none());
+        assert!(
+            bound_to_collection(test_sessions(), &sql)
+                .unwrap()
+                .is_none()
+        );
         let mut filtered = mongo_plan(keyset(true, true));
         filtered.base_query = crate::sql::Statement::in_test("SELECT * FROM t WHERE x = 1");
         assert_eq!(collection_to_bind(&filtered), None);
-        assert!(bound_to_collection(ENGINES, &filtered).unwrap().is_none());
+        assert!(
+            bound_to_collection(test_sessions(), &filtered)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// A Mongo plan with progress goes to the database, so an unreachable one is an error and never an unbound plan.
     #[test]
     fn a_mongo_plan_with_progress_asks_the_database() {
-        assert!(bound_to_collection(ENGINES, &mongo_plan(keyset(true, false))).is_err());
-        assert!(bound_to_collection(ENGINES, &mongo_plan(keyset(false, true))).is_err());
+        assert!(bound_to_collection(test_sessions(), &mongo_plan(keyset(true, false))).is_err());
+        assert!(bound_to_collection(test_sessions(), &mongo_plan(keyset(false, true))).is_err());
     }
 
     /// The incarnation the database lists is the one the plan carries, and none listed leaves no plan.
@@ -428,13 +445,16 @@ mod tests {
     #[test]
     fn a_command_binds_through_a_connection_of_its_own() {
         let postgres = crate::config::SourceType::Postgres;
-        assert!(bound_to_source(ENGINES, &sql_plan(postgres, keyset(true, true))).is_err());
+        assert!(bound_to_source(test_sessions(), &sql_plan(postgres, keyset(true, true))).is_err());
         assert!(
-            bound_to_source(ENGINES, &sql_plan(postgres, ExtractionStrategy::Snapshot))
-                .unwrap()
-                .is_none()
+            bound_to_source(
+                test_sessions(),
+                &sql_plan(postgres, ExtractionStrategy::Snapshot)
+            )
+            .unwrap()
+            .is_none()
         );
-        assert!(bound_to_source(ENGINES, &mongo_plan(keyset(true, false))).is_err());
+        assert!(bound_to_source(test_sessions(), &mongo_plan(keyset(true, false))).is_err());
     }
 
     /// What `answers` make of a plan with `max_retries: 2` and no pause, and how many were asked for.

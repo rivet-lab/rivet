@@ -195,7 +195,9 @@ mod tests {
 
     /// The types of the test engine, which keeps a value only under the type it has.
     fn types() -> &'static dyn EngineTypes {
-        (crate::pipeline::TEST_ENGINES.of)(crate::config::SourceType::Mysql).types()
+        crate::pipeline::test_sessions()
+            .engine(crate::config::SourceType::Mysql)
+            .types()
     }
 
     /// Recorded columns as (name, number, type), stamped `stamp`; number 0 is a column without a mark.

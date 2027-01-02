@@ -1,5 +1,6 @@
 //! The retry policy of one unit of a run (a chunk, a page of a key range), shared by the runners that read several.
 
+use crate::access::Another;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -33,14 +34,14 @@ pub(in crate::pipeline) fn reuses_idle_connection(attempt: u32) -> bool {
 
 /// A source for `attempt`: an idle connection on the first, a fresh one on a retry.
 pub(in crate::pipeline) fn open_for_attempt(
-    idle: &chunked::IdleSources,
+    idle: &chunked::IdleSources<'_>,
     cfg: &crate::config::SourceConfig,
     attempt: u32,
 ) -> Result<Box<dyn crate::source::Source>> {
     if reuses_idle_connection(attempt) {
         idle.take(cfg)
     } else {
-        idle.engines.create_source(cfg)
+        idle.sessions.another(cfg, Another::Retry)
     }
 }
 

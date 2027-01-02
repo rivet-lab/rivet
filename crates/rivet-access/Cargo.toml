@@ -1,0 +1,30 @@
+[package]
+name = "rivet-cli-access"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/rivet-lab/rivet"
+description = "Rivet's access layer: the one owner of the connections a command opens to its source. Internal to rivet-cli, no stable API (ADR-0044)."
+
+[lib]
+name = "rivet_access"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+log = "0.4"
+rivet-config = { workspace = true }
+rivet-core = { workspace = true }
+rivet-source = { workspace = true }
+
+[dev-dependencies]
+rivet-source = { workspace = true, features = ["testkit"] }
+serde_yaml_ng = "0.10"
+
+[features]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-source/seeded"]
+testkit = ["rivet-source/testkit"]
+
+[lints]
+workspace = true

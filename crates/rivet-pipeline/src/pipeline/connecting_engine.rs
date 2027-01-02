@@ -4,7 +4,7 @@ use crate::config::{MongoConfig, SourceType, TlsConfig};
 use crate::source::catalog::scripted::ScriptedSource;
 use crate::source::cdc::{CdcConfig, ChangeStream, DrainMode, PeekBound, ReadableColumns};
 use crate::source::engine_interface::{
-    CdcAnchor, ColumnGrants, EngineInterface, ReadsNothing, SourceLink, UnresolvedCapture,
+    CdcAnchor, ColumnGrants, Dial, EngineInterface, ReadsNothing, SourceLink, UnresolvedCapture,
 };
 use crate::source::preflight::{ExportProbe, ProbedSource};
 use std::collections::HashMap;
@@ -14,6 +14,17 @@ const NOTHING: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType:
 
 /// The engine whose every connect takes the source its function makes.
 pub(crate) struct Connecting(pub(crate) fn() -> ScriptedSource);
+
+impl Dial for Connecting {
+    fn dial(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _mongo: Option<&MongoConfig>,
+    ) -> crate::error::Result<Box<dyn crate::source::Source>> {
+        Ok(Box::new((self.0)()))
+    }
+}
 
 impl EngineInterface for Connecting {
     fn source_type(&self) -> SourceType {
@@ -26,15 +37,6 @@ impl EngineInterface for Connecting {
 
     fn init(&self) -> crate::source::init::InitEngine {
         NOTHING.init()
-    }
-
-    fn connect(
-        &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
-        _mongo: Option<&MongoConfig>,
-    ) -> crate::error::Result<Box<dyn crate::source::Source>> {
-        Ok(Box::new((self.0)()))
     }
 
     fn server_stats(

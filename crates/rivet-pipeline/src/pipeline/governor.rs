@@ -1,5 +1,6 @@
 //! Shared runner-side wiring for the OPT-2 adaptive concurrency governor (#152).
 
+use crate::access::{Another, RunSessions};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -122,13 +123,9 @@ pub(crate) struct GovernorHarness {
 
 impl GovernorHarness {
     /// Arm the governor for `plan` at `parallel` slots.
-    pub(crate) fn arm(
-        engines: crate::source::engine_interface::Engines,
-        plan: &ResolvedRunPlan,
-        parallel: usize,
-    ) -> Self {
+    pub(crate) fn arm(sessions: &RunSessions, plan: &ResolvedRunPlan, parallel: usize) -> Self {
         let monitor: Option<Box<dyn Source>> = if should_arm(plan.tuning.adaptive, parallel) {
-            match engines.create_source(&plan.source) {
+            match sessions.another(&plan.source, Another::Sampler) {
                 Ok(s) => {
                     log::info!(
                         "export '{}': adaptive concurrency governor active (parallel 1..{parallel})",
@@ -581,7 +578,7 @@ mod tests {
     fn the_parallel_checkpoint_runner_arms_spawns_and_drains_the_governor() {
         let src = include_str!("chunked/parallel_checkpoint.rs");
         assert!(
-            src.contains("GovernorHarness::arm(meta.engines(), plan, parallel)"),
+            src.contains("GovernorHarness::arm(meta.sessions(), plan, parallel)"),
             "the resumable chunked runner must arm the governor — without it `adaptive: true` \
              is silent on the shape `rivet init` scaffolds"
         );

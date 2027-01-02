@@ -1,9 +1,8 @@
 //! The engine assembly (ADR-0044 rule 7): the one place a `SourceType` becomes the engine that answers for it.
 
-use crate::config::{MongoConfig, SourceConfig, SourceType, TlsConfig};
-use crate::error::Result;
-use crate::source::Source;
-use crate::source::engine_interface::{EngineInterface, Engines};
+use crate::access::RunSessions;
+use crate::config::SourceType;
+use crate::source::engine_interface::{Dial, EngineInterface, Engines};
 use crate::source::preflight::EngineDoctor;
 
 /// The engine that answers for `source_type`.
@@ -44,19 +43,23 @@ pub fn all() -> &'static [&'static dyn EngineInterface] {
 /// The engine assembly as the value shared code receives.
 pub const ENGINES: Engines = Engines { of, all };
 
-/// A reader of the source `config` names, its URL resolved.
-pub fn create_source(config: &SourceConfig) -> Result<Box<dyn Source>> {
-    ENGINES.create_source(config)
+/// The one owner of the source connections of a command (ADR-0044).
+pub fn sessions() -> RunSessions {
+    RunSessions::of_command(ENGINES, dialer)
 }
 
-/// Connect to a `source_type` source at a resolved `url`: every connection goes through its engine.
-pub fn connect(
-    source_type: SourceType,
-    url: &str,
-    tls: Option<&TlsConfig>,
-    mongo: Option<&MongoConfig>,
-) -> Result<Box<dyn Source>> {
-    of(source_type).connect(url, tls, mongo)
+/// What dials a `source_type` source: only [`sessions`] may hold it.
+fn dialer(source_type: SourceType) -> &'static dyn Dial {
+    match source_type {
+        SourceType::Postgres => &rivet_source_pg::facade::source::postgres::PostgresEngine,
+        SourceType::Mysql => &rivet_source_mysql::facade::mysql::MysqlEngine,
+        SourceType::Mssql => &rivet_source_mssql::facade::mssql::MssqlEngine,
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => &rivet_source_oracle::facade::source::oracle::OracleEngine,
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => &without_oracle::OracleFeatureMissing,
+        SourceType::Mongo => &rivet_source_mongo::facade::source::mongo::MongoEngine,
+    }
 }
 
 /// The Oracle engine of a build without the `oracle` feature; every build compiles it, so every test run grades its answers.
@@ -76,7 +79,7 @@ pub mod without_oracle {
         CdcConfig, ChangeStream, DrainMode, PeekBound, ensure_checkpoint_anchor,
     };
     use crate::source::engine_interface::{
-        CdcAnchor, CdcSlots, ColumnGrants, EngineInterface, NoKeyTypes, RecordedKeyTypes,
+        CdcAnchor, CdcSlots, ColumnGrants, Dial, EngineInterface, NoKeyTypes, RecordedKeyTypes,
         SourceLink, UnresolvedCapture,
     };
     use crate::source::init::InitEngine;
@@ -113,6 +116,17 @@ pub mod without_oracle {
         }
     }
 
+    impl Dial for OracleFeatureMissing {
+        fn dial(
+            &self,
+            _url: &str,
+            _tls: Option<&TlsConfig>,
+            _mongo: Option<&MongoConfig>,
+        ) -> Result<Box<dyn Source>> {
+            Err(oracle_feature_missing())
+        }
+    }
+
     impl EngineInterface for OracleFeatureMissing {
         fn source_type(&self) -> SourceType {
             SourceType::Oracle
@@ -124,15 +138,6 @@ pub mod without_oracle {
 
         fn init(&self) -> InitEngine {
             crate::source::init::oracle_without_driver()
-        }
-
-        fn connect(
-            &self,
-            _url: &str,
-            _tls: Option<&TlsConfig>,
-            _mongo: Option<&MongoConfig>,
-        ) -> Result<Box<dyn Source>> {
-            Err(oracle_feature_missing())
         }
 
         fn server_stats(&self, _source: SourceLink<'_>) -> Result<Box<dyn ServerStats>> {

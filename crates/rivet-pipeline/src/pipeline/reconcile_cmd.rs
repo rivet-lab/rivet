@@ -1,5 +1,6 @@
 //! `rivet reconcile` — partition/window reconciliation (Epic F).
 
+use crate::access::RunSessions;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -26,7 +27,7 @@ pub enum ReconcileOutputFormat {
 }
 
 pub fn run_reconcile_command(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config_path: &str,
     export_name: &str,
     params: Option<&BTreeMap<String, String>>,
@@ -39,15 +40,15 @@ pub fn run_reconcile_command(
 
     let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
-    let plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
-    let plan = incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
+    let plan = planning::build_plan_coded(sessions, &config, export, config_dir, params)?;
+    let plan = incarnation::bound_to_source(sessions, &plan)?.unwrap_or(plan);
 
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
 
     let report = match &plan.strategy {
         ExtractionStrategy::Chunked(_) => {
-            reconcile_chunked(engines, &plan, &state, export, config_path)?
+            reconcile_chunked(sessions, &plan, &state, export, config_path)?
         }
         ExtractionStrategy::TimeWindow { .. } => {
             crate::rivet_bail!(
@@ -95,22 +96,22 @@ fn enforce_reconcile_exit(summary: &ReconcileSummary) -> Result<()> {
 
 /// Run a reconcile pass against the latest chunk run and return the report.
 pub(crate) fn reconcile_chunked_fresh(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     config_path: &str,
 ) -> Result<ReconcileReport> {
-    reconcile_chunked_inner(engines, plan, state, config_path)
+    reconcile_chunked_inner(sessions, plan, state, config_path)
 }
 
 fn reconcile_chunked(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     _export: &ExportConfig,
     config_path: &str,
 ) -> Result<ReconcileReport> {
-    reconcile_chunked_inner(engines, plan, state, config_path)
+    reconcile_chunked_inner(sessions, plan, state, config_path)
 }
 
 /// The latest chunk run of `plan`, `None` when none is recorded.
@@ -149,7 +150,7 @@ pub(crate) fn latest_chunk_run_under_this_plan(
 }
 
 fn reconcile_chunked_inner(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     config_path: &str,
@@ -176,7 +177,7 @@ fn reconcile_chunked_inner(
         );
     }
 
-    let mut src = engines.create_source(&plan.source)?;
+    let mut src = sessions.open(&plan.source)?;
     let partitions = reconcile_chunked_tasks(plan, &tasks, |chunk_query| {
         let raw = src.query_scalar(&chunk_count_sql(plan.sql_engine()?, chunk_query))?;
         Ok(raw.and_then(|s| s.trim().parse::<i64>().ok()))
@@ -387,7 +388,7 @@ mod tests {
         )
         .unwrap();
         let err = run_reconcile_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             path.to_str().unwrap(),
             "absent",
             None,
@@ -609,7 +610,7 @@ mod tests {
     fn reconcile_without_a_recorded_chunk_run_is_refused_by_code() {
         let state = StateStore::open_in_memory().unwrap();
         let err = reconcile_chunked_inner(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             &chunked_plan(),
             &state,
             "rivet.yaml",
@@ -633,9 +634,13 @@ mod tests {
             .chunk_runs()
             .create_chunk_run("run_1", "orders", &stored, 3)
             .unwrap();
-        let err =
-            reconcile_chunked_inner(crate::pipeline::TEST_ENGINES, &plan, &state, "rivet.yaml")
-                .unwrap_err();
+        let err = reconcile_chunked_inner(
+            crate::pipeline::test_sessions(),
+            &plan,
+            &state,
+            "rivet.yaml",
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_CHUNK_PLAN_CHANGED", 5);
         let said = format!("{err:#}");
         for want in [
@@ -651,9 +656,13 @@ mod tests {
             .chunk_runs()
             .create_chunk_run("run_2", "orders", &same, 3)
             .unwrap();
-        let err =
-            reconcile_chunked_inner(crate::pipeline::TEST_ENGINES, &plan, &state, "rivet.yaml")
-                .unwrap_err();
+        let err = reconcile_chunked_inner(
+            crate::pipeline::test_sessions(),
+            &plan,
+            &state,
+            "rivet.yaml",
+        )
+        .unwrap_err();
         assert_ne!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_CHUNK_PLAN_CHANGED"),
@@ -677,9 +686,13 @@ mod tests {
             .chunk_runs()
             .open_chunk_run(&was.progress_key(), "run_1", &hash, 3, &[(1, 10)])
             .unwrap();
-        let err =
-            reconcile_chunked_inner(crate::pipeline::TEST_ENGINES, &plan, &state, "rivet.yaml")
-                .unwrap_err();
+        let err = reconcile_chunked_inner(
+            crate::pipeline::test_sessions(),
+            &plan,
+            &state,
+            "rivet.yaml",
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_RUN_SHAPE_CHANGED", 5);
         let said = format!("{err:#}");
         assert!(said.contains("`compression`"), "{said}");
@@ -692,9 +705,13 @@ mod tests {
             .chunk_runs()
             .open_chunk_run(&plan.progress_key(), "run_2", &hash, 3, &[(1, 10)])
             .unwrap();
-        let err =
-            reconcile_chunked_inner(crate::pipeline::TEST_ENGINES, &plan, &state, "rivet.yaml")
-                .unwrap_err();
+        let err = reconcile_chunked_inner(
+            crate::pipeline::test_sessions(),
+            &plan,
+            &state,
+            "rivet.yaml",
+        )
+        .unwrap_err();
         assert_ne!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_RUN_SHAPE_CHANGED"),

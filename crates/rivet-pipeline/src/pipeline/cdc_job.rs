@@ -1,5 +1,6 @@
 //! CDC export runner — the `mode: cdc` arm of `rivet run`.
 
+use crate::access::RunSessions;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::quantity::DEFAULT_COUNT;
 use crate::config::{Config, ExportConfig};
@@ -389,7 +390,7 @@ fn file_anchor_of(
 
 /// The key types the checkpoint of `export`, read beside `config_dir`, records for the `keyed` tables.
 pub(super) fn recorded_key_types(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
     config_dir: &std::path::Path,
@@ -398,23 +399,27 @@ pub(super) fn recorded_key_types(
     let checkpoint = (export.cdc.as_ref())
         .and_then(|c| c.checkpoint.as_deref())
         .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir));
-    (engines.of)(config.source.source_type).recorded_cdc_key_types(checkpoint.as_deref(), keyed)
+    sessions
+        .engine(config.source.source_type)
+        .recorded_cdc_key_types(checkpoint.as_deref(), keyed)
 }
 
 /// Refuse a run whose keyed tables already mix key types, before any snapshot writes; a table among the `owed` has its types recorded with its baseline instead.
 pub fn refuse_mixed_id_types(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
     config_dir: &std::path::Path,
     owed: &[String],
 ) -> Result<()> {
-    let mut keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
+    let mut keyed = sessions
+        .engine(config.source.source_type)
+        .cdc_keyed_tables(config, export);
     keyed.retain(|table| !owed.contains(table));
     if keyed.is_empty() {
         return Ok(());
     }
-    recorded_key_types(engines, config, export, config_dir, &keyed)?.refuse_mixed_on_source(
+    recorded_key_types(sessions, config, export, config_dir, &keyed)?.refuse_mixed_on_source(
         config.source.resolve_url()?.expose(),
         config.source.tls.as_ref(),
     )
@@ -485,7 +490,7 @@ pub(super) type RunGrants =
 /// Read the account's grants once for a `columns_from: grants` MySQL, PostgreSQL, SQL Server, Oracle or MongoDB CDC run.
 pub fn resolve_grants(stream: cdc_admission::Stream<'_>) -> Result<Option<RunGrants>> {
     let cdc_admission::Stream {
-        engines,
+        sessions,
         config,
         export,
         ..
@@ -501,7 +506,9 @@ pub fn resolve_grants(stream: cdc_admission::Stream<'_>) -> Result<Option<RunGra
     if seeded!("column-grants-boundary-unsaid", false, true) {
         log::info!(
             "{}",
-            (engines.of)(config.source.source_type).columns_from_grants_boundary()
+            sessions
+                .engine(config.source.source_type)
+                .columns_from_grants_boundary()
         );
     }
     let declared = tables
@@ -513,15 +520,17 @@ pub fn resolve_grants(stream: cdc_admission::Stream<'_>) -> Result<Option<RunGra
         })
         .collect();
     let secret = config.source.resolve_url()?;
-    let grants = (engines.of)(config.source.source_type).resolve_column_grants(
-        link(stream, secret.expose()),
-        &tables,
-        &declared,
-        export
-            .cdc
-            .as_ref()
-            .and_then(|c| c.capture_instance.as_deref()),
-    )?;
+    let grants = sessions
+        .engine(config.source.source_type)
+        .resolve_column_grants(
+            link(stream, secret.expose()),
+            &tables,
+            &declared,
+            export
+                .cdc
+                .as_ref()
+                .and_then(|c| c.capture_instance.as_deref()),
+        )?;
     if seeded!("column-grants-left-out-unsaid", false, true) {
         for said in tables.iter().filter_map(|t| grants.get(t)?.left_out(t)) {
             log::warn!("{said}");
@@ -572,19 +581,21 @@ pub(super) fn snapshot_targets(
     multi: bool,
 ) -> Result<Vec<SnapshotTarget>> {
     let cdc_admission::Stream {
-        engines,
+        sessions,
         config,
         export,
         ..
     } = stream;
     let url = config.source.resolve_url()?;
     let cdc = export.cdc.clone().unwrap_or_default();
-    let reads = (engines.of)(config.source.source_type).cdc_baseline_reads(
-        link(stream, url.expose()),
-        &export.name,
-        tables,
-        cdc.capture_instance.as_deref(),
-    )?;
+    let reads = sessions
+        .engine(config.source.source_type)
+        .cdc_baseline_reads(
+            link(stream, url.expose()),
+            &export.name,
+            tables,
+            cdc.capture_instance.as_deref(),
+        )?;
     Ok(tables
         .iter()
         .map(|t| {
@@ -638,7 +649,7 @@ pub(super) fn snapshot_leg(
 /// Refuse a source the capture open of `export` would refuse, asked by `run`, `check`, `plan` and `doctor` through this one function.
 pub(crate) fn refuse_unmet_prerequisites(stream: cdc_admission::Stream<'_>) -> Result<()> {
     let cdc_admission::Stream {
-        engines,
+        sessions,
         config,
         export,
         ..
@@ -646,17 +657,19 @@ pub(crate) fn refuse_unmet_prerequisites(stream: cdc_admission::Stream<'_>) -> R
     let cdc = export.cdc.clone().unwrap_or_default();
     let (tables, _) = cdc_tables(export)?;
     let url = config.source.resolve_url()?;
-    (engines.of)(config.source.source_type).refuse_unmet_cdc_prerequisites(
-        link(stream, url.expose()),
-        &tables,
-        seeded!(
-            "bounded-standby-refused-after-the-baseline",
-            DrainMode::Continuous,
-            DrainMode::from_until_current(cdc.until_current)
-        ),
-        cdc.capture_instance.as_deref(),
-        config.source.columns_from_grants(),
-    )
+    sessions
+        .engine(config.source.source_type)
+        .refuse_unmet_cdc_prerequisites(
+            link(stream, url.expose()),
+            &tables,
+            seeded!(
+                "bounded-standby-refused-after-the-baseline",
+                DrainMode::Continuous,
+                DrainMode::from_until_current(cdc.until_current)
+            ),
+            cdc.capture_instance.as_deref(),
+            config.source.columns_from_grants(),
+        )
 }
 
 /// Whether the baseline of `target` left its `_SUCCESS` marker.
@@ -688,7 +701,7 @@ pub(super) fn at_the_anchor<T>(
     ) -> Result<T>,
 ) -> Result<T> {
     let cdc_admission::Stream {
-        engines,
+        sessions,
         config,
         export,
         config_path,
@@ -699,7 +712,7 @@ pub(super) fn at_the_anchor<T>(
     let url = config.source.resolve_url()?;
     let checkpoint = checkpoint_of(config_path, export).map(|(ckpt, _)| ckpt);
     what(
-        (engines.of)(config.source.source_type),
+        sessions.engine(config.source.source_type),
         &crate::source::engine_interface::CdcAnchor {
             source: link(stream, url.expose()),
             slot: crate::config::cdc_slot(export),
@@ -837,7 +850,7 @@ pub(super) fn cdc_drift_key(export: &str, table: &str, multi: bool) -> String {
 
 /// The options of a CDC capture, from the config and the tables it routes.
 fn cdc_opts(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
     cdc: &crate::config::CdcExportConfig,
@@ -853,7 +866,7 @@ fn cdc_opts(
         publication: cdc.publication.clone(),
         capture_instance: cdc.capture_instance.clone(),
         mongo: config.source.mongo.clone(),
-        keyed_tables: (engines.of)(engine).cdc_keyed_tables(config, export),
+        keyed_tables: sessions.engine(engine).cdc_keyed_tables(config, export),
         resolved_grants,
         declared_text: crate::source::cdc::DeclaredText::of(&defaults.configured_tables, overrides),
         engine: defaults.engine,
@@ -940,9 +953,9 @@ fn warn_of_the_continuous_model(config: &Config) {
 #[allow(clippy::too_many_arguments)]
 fn run_cdc_inner(
     crate::pipeline::Assembly {
-        engines,
+        sessions,
         warehouses,
-    }: crate::pipeline::Assembly,
+    }: crate::pipeline::Assembly<'_>,
     config: &Config,
     export: &ExportConfig,
     run_id: &str,
@@ -955,7 +968,7 @@ fn run_cdc_inner(
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
     let stream = admitted.stream();
     let config_dir = dir_of(stream.config_path);
-    let kept = cdc_position::kept_by_a_stream(engines, config, stream.export, state);
+    let kept = cdc_position::kept_by_a_stream(sessions, config, stream.export, state);
     let (url, position) = match config.source.resolve_url().and_then(|url| Ok((url, kept?))) {
         Ok(kept) => kept,
         Err(e) => return (Vec::new(), Err(e)),
@@ -990,7 +1003,7 @@ fn run_cdc_inner(
             relation,
             overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
             alters: &|| crate::pipeline::cdc_added::logged_alters(stream, relation),
-            types: (engines.of)(config.source.source_type).types(),
+            types: sessions.engine(config.source.source_type).types(),
             warehouse: warehouses.of_config(config),
             marks,
         };
@@ -999,7 +1012,7 @@ fn run_cdc_inner(
             .map_err(|later| crate::pipeline::cdc_added::removed_or(stream, later))
     };
     let captured = run_capture(
-        engines,
+        sessions,
         CdcCapture {
             export_name: export.name.clone(),
             cdc_cfg: CdcConfig {
@@ -1012,7 +1025,7 @@ fn run_cdc_inner(
                 drain: DrainMode::from_until_current(cdc.until_current),
                 tls: config.source.tls.clone(),
                 opts: cdc_opts(
-                    engines,
+                    sessions,
                     config,
                     export,
                     &cdc,
@@ -1035,10 +1048,7 @@ fn run_cdc_inner(
             kept: stream.kept,
             schema_gate: Some(&schema_gate),
             refused_open: Some(&|e| admitted.first_refusal(Some(state), e)),
-            meta: meta.map_or(
-                CaptureMeta::Open((engines.of)(config.source.source_type)),
-                CaptureMeta::Lent,
-            ),
+            meta: meta.map_or(CaptureMeta::Open, CaptureMeta::Lent),
             policy: crate::types::policy::TypePolicy::from_strict(strict),
             hold: Hold::of(lease, &export.name),
         },
@@ -1356,7 +1366,7 @@ mod tests {
         let run = Asker::Run { validated: false };
         let asked = |export: &crate::config::ExportConfig, asker| {
             let stream = crate::pipeline::cdc_admission::Stream::alone(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config,
                 export,
                 &path,
@@ -1394,13 +1404,12 @@ mod tests {
             params: None,
             parallel_snapshots: false,
             strict: false,
-            engines: crate::pipeline::TEST_ENGINES,
-            warehouses: crate::pipeline::TEST_ASSEMBLY.warehouses,
+            sessions: crate::pipeline::test_sessions(),
+            warehouses: crate::pipeline::test_assembly().warehouses,
             split_quality: None,
-            sessions: None,
         };
         let stream = crate::pipeline::cdc_admission::Stream::alone(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &config,
             &export,
             &path,
@@ -1423,7 +1432,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let stopped = crate::error::coded(crate::error::codes::SOURCE_CDC_LOG_GAP, "gone");
         let stream =
-            cdc_admission::Stream::alone(crate::pipeline::TEST_ASSEMBLY, &config, &export, &path);
+            cdc_admission::Stream::alone(crate::pipeline::test_assembly(), &config, &export, &path);
         let summary = cdc_job::refused_run(stream, &state, &stopped);
         assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));
         let recorded = state
@@ -2296,7 +2305,7 @@ mod tests {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, false);
             let stream = crate::pipeline::cdc_admission::Stream::alone(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config,
                 &export,
                 "r.yaml",
@@ -2312,7 +2321,7 @@ mod tests {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, true);
             let stream = crate::pipeline::cdc_admission::Stream::alone(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &config,
                 &export,
                 "r.yaml",

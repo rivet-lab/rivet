@@ -11,6 +11,8 @@ mod resume_m8;
 pub(crate) use resume_m8::tests::m8_plan;
 mod sequential_checkpoint;
 
+use crate::access::Another;
+use crate::access::RunSessions;
 use detect::detect_and_generate_chunks;
 pub(in crate::pipeline) use exec::run_chunked_parallel;
 pub(crate) use exec::run_chunked_sequential;
@@ -251,17 +253,17 @@ pub(super) fn precomputed_ranges_need_the_drift_gate(ranges: &[(i64, i64)]) -> b
 }
 
 /// Idle source connections shared by one parallel chunked run, and the engine assembly that opens a fresh one.
-pub(super) struct IdleSources {
+pub(super) struct IdleSources<'a> {
     idle: std::sync::Mutex<Vec<Box<dyn crate::source::Source>>>,
-    pub(super) engines: crate::source::engine_interface::Engines,
+    pub(super) sessions: &'a RunSessions,
 }
 
-impl IdleSources {
-    /// No idle connection yet; fresh ones open through `engines`.
-    pub(super) fn new(engines: crate::source::engine_interface::Engines) -> Self {
+impl<'a> IdleSources<'a> {
+    /// No idle connection yet; fresh ones open through `sessions`.
+    pub(super) fn new(sessions: &'a RunSessions) -> Self {
         Self {
             idle: std::sync::Mutex::default(),
-            engines,
+            sessions,
         }
     }
 
@@ -272,7 +274,7 @@ impl IdleSources {
     ) -> Result<Box<dyn crate::source::Source>> {
         match self.idle() {
             Some(src) => Ok(src),
-            None => self.engines.create_source(cfg),
+            None => self.sessions.another(cfg, Another::Worker),
         }
     }
 
@@ -1630,7 +1632,7 @@ mod tests {
     fn a_connection_given_back_is_taken_again_without_a_new_dial() {
         let mut cfg = make_plan("orders").source;
         cfg.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
-        let idle = IdleSources::new(crate::pipeline::TEST_ENGINES);
+        let idle = IdleSources::new(crate::pipeline::test_sessions());
         assert!(idle.take(&cfg).is_err(), "nothing idle: the take must dial");
         idle.give(Box::new(keys_to_230()));
         let mut reused = idle.take(&cfg).expect("the idle connection, not a dial");

@@ -1,5 +1,6 @@
 //! **Layer: Execution** — stateless chunked execution paths.
 
+use crate::access::RunSessions;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::Result;
@@ -110,7 +111,7 @@ fn chunks_failed(export_name: &str, errs: &[String]) -> anyhow::Error {
 /// What the workers of one parallel chunked read share.
 struct ChunkWorkers<'r> {
     cp: &'r crate::plan::ChunkedPlan,
-    idle_sources: chunked::IdleSources,
+    idle_sources: chunked::IdleSources<'r>,
     fan: &'r crate::pipeline::fan_in::FanIn,
     fingerprint: std::sync::OnceLock<String>,
     destination: std::sync::Arc<Box<dyn crate::destination::Destination>>,
@@ -161,7 +162,7 @@ impl ChunkWorkers<'_> {
 }
 
 pub(in crate::pipeline) fn run_chunked_parallel(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     state: &StateStore,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -186,12 +187,12 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     let semaphore = resource::Semaphore::new(parallel);
     let pb = ChunkProgress::new(&plan.export_name, total_chunks);
 
-    let governor = crate::pipeline::governor::GovernorHarness::arm(engines, plan, parallel);
+    let governor = crate::pipeline::governor::GovernorHarness::arm(sessions, plan, parallel);
 
     let (destination, _ext) = crate::pipeline::frame::RunnerFrame::open_shared(plan)?;
     let shared = ChunkWorkers {
         cp,
-        idle_sources: chunked::IdleSources::new(engines),
+        idle_sources: chunked::IdleSources::new(sessions),
         fan: &fan,
         fingerprint: std::sync::OnceLock::new(),
         destination,
@@ -274,7 +275,7 @@ mod tests {
     /// The reader of a run over `src`.
     fn over(src: &mut Box<dyn crate::source::Source>) -> crate::pipeline::single::Reader<'_> {
         crate::pipeline::single::Reader {
-            assembly: crate::pipeline::TEST_ASSEMBLY,
+            assembly: crate::pipeline::test_assembly(),
             src,
             types: crate::pipeline::open_columns::TypesFrom::Question,
         }
@@ -454,7 +455,7 @@ mod tests {
         let mut summary = empty_summary(&plan);
         let state = StateStore::open_in_memory().unwrap();
         run_chunked_parallel(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             &state,
             &plan,
             &mut summary,
@@ -473,7 +474,7 @@ mod tests {
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         plan.tuning.max_retries = 0;
         let err = run_chunked_parallel(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             &StateStore::open_in_memory().unwrap(),
             &plan,
             &mut empty_summary(&plan),

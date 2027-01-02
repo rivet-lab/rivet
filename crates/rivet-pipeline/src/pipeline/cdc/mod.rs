@@ -3,6 +3,7 @@
 mod hold;
 pub(crate) mod sink;
 
+use crate::access::RunSessions;
 use crate::error::Result;
 pub use crate::pipeline::cdc::hold::Hold;
 use crate::source::catalog::{CapturedTable, ColumnMark};
@@ -88,25 +89,25 @@ impl CdcCapture<'_> {
     }
 }
 
-/// The connection schema resolution reads on: the run's metadata connection lent for the run, or one opened to `source.type`.
+/// The connection schema resolution reads on: the run's metadata connection lent for the run, or one of the command's.
 pub enum CaptureMeta<'a> {
     Lent(&'a mut (dyn crate::source::Source + 'static)),
-    Open(&'static dyn crate::source::engine_interface::EngineInterface),
+    Open,
 }
 
 /// The resolver of the `open` stream's schema on the connection `meta` names; every engine judges a denied read.
 pub fn schema_resolver<'s>(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     meta: CaptureMeta<'s>,
     open: &'static dyn crate::source::engine_interface::EngineInterface,
-    url: &crate::secret::Secret,
-    tls: Option<&crate::config::TlsConfig>,
+    (url, tls): (&crate::secret::Secret, Option<&crate::config::TlsConfig>),
 ) -> Result<CdcSchemaResolver<'s>> {
-    let all = (engines.all)();
+    let all = sessions.every_engine();
     match meta {
         CaptureMeta::Lent(src) => Ok(CdcSchemaResolver::lent(open, all, src)),
-        CaptureMeta::Open(interface) => {
-            CdcSchemaResolver::connect_as(interface, all, url.expose(), tls)
+        CaptureMeta::Open => {
+            let own = sessions.open_at(open.source_type(), url.expose(), tls)?;
+            Ok(CdcSchemaResolver::over(open, all, own))
         }
     }
 }
@@ -267,7 +268,7 @@ fn resolved_outputs<'a>(
 
 /// Open the change stream (with the engine's permission/TLS gate), resolve each table's typed schema, and drive the commit-seam file sink.
 pub fn run_capture(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     cap: CdcCapture<'_>,
     read_bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
@@ -275,7 +276,7 @@ pub fn run_capture(
     let tls = cap.cdc_cfg.tls.clone();
     let checkpoint = cap.cdc_cfg.checkpoint.clone();
     let engine = cap.cdc_cfg.opts.engine;
-    let open = (engines.of)(engine);
+    let open = sessions.engine(engine);
     let mut stream = match cap.opened(open) {
         Ok(s) => s,
         Err(e) => return (Vec::new(), Err(e)),
@@ -287,7 +288,7 @@ pub fn run_capture(
     if let Err(e) = admit_row_image(stream.as_mut(), &cap_tables, engine) {
         return (Vec::new(), Err(e));
     }
-    let mut resolver = match schema_resolver(engines, cap.meta, open, &url, tls.as_ref()) {
+    let mut resolver = match schema_resolver(sessions, cap.meta, open, (&url, tls.as_ref())) {
         Ok(r) => r,
         Err(e) => return (Vec::new(), Err(e)),
     };

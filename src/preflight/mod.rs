@@ -1,6 +1,6 @@
+use crate::access::RunSessions;
 use crate::error::codes;
 use crate::plan::analysis;
-use crate::source::engine_interface::KeptConnections;
 use anyhow::OrCode as _;
 pub(crate) mod cdc_health;
 mod doctor;
@@ -183,7 +183,7 @@ fn refuse_source_decided_exports(
     params: Option<&std::collections::BTreeMap<String, String>>,
     strategies: &PlannedStrategies,
     admit_load: type_report::AdmitLoad,
-    kept: &dyn KeptConnections,
+    sessions: &RunSessions,
 ) -> Result<()> {
     let mut captured = Vec::with_capacity(exports.len());
     for export in exports {
@@ -196,11 +196,17 @@ fn refuse_source_decided_exports(
                 &column_overrides,
                 config_dir,
                 params,
-                kept,
+                sessions,
             )?;
         }
-        let units =
-            type_report::load_units(config, export, &column_overrides, config_dir, params, kept)?;
+        let units = type_report::load_units(
+            config,
+            export,
+            &column_overrides,
+            config_dir,
+            params,
+            sessions,
+        )?;
         captured.push((*export, units));
     }
     type_report::refuse_unloadable_shape(config, captured, admit_load)
@@ -217,7 +223,7 @@ pub fn check(
     target: Option<ExportTarget>,
     strategies: &PlannedStrategies,
     admit_load: type_report::AdmitLoad,
-    kept: &dyn KeptConnections,
+    sessions: &RunSessions,
 ) -> Result<bool> {
     let config = Config::load_with_params(config_path, params)?;
 
@@ -246,12 +252,7 @@ pub fn check(
 
     let planned = exports_as_planned(&exports, strategies);
     let described: Vec<&ExportConfig> = planned.iter().collect();
-    let mut diagnostics = crate::plan::preflight::diagnose_exports(
-        crate::engines::ENGINES,
-        &config,
-        &described,
-        kept,
-    )?;
+    let mut diagnostics = crate::plan::preflight::diagnose_exports(sessions, &config, &described)?;
     overlay_history(&mut diagnostics, &described, &config, config_path);
     for (d, raw) in diagnostics.iter_mut().zip(&exports) {
         if let Some(note) = one_pass_note(raw, strategies.get(&raw.name)) {
@@ -289,7 +290,7 @@ pub fn check(
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
     refuse_source_decided_exports(
-        &config, &exports, config_dir, params, strategies, admit_load, kept,
+        &config, &exports, config_dir, params, strategies, admit_load, sessions,
     )?;
 
     let clean = !show_type_report
@@ -303,7 +304,7 @@ pub fn check(
                 strict,
                 json_output,
                 target,
-                kept,
+                sessions,
             },
         )?;
 
@@ -349,7 +350,7 @@ struct TypeReportAsk<'a> {
     strict: bool,
     json_output: bool,
     target: Option<ExportTarget>,
-    kept: &'a dyn KeptConnections,
+    sessions: &'a RunSessions,
 }
 
 /// Print the type report of `exports`; false when a report could not be built or a target takes a column badly.
@@ -365,7 +366,7 @@ fn type_report_is_clean(
         strict,
         json_output,
         target,
-        kept,
+        sessions,
     } = ask;
     let mut clean = true;
 
@@ -394,7 +395,7 @@ fn type_report_is_clean(
                 config_dir,
                 params,
                 on_unresolved: type_report::OnUnresolvedCapture::Degrade,
-                kept,
+                sessions,
             },
         ) {
             Ok(reports) => {
@@ -749,7 +750,7 @@ mod tests {
             None,
             &Default::default(),
             crate::targets::admit_load_shape,
-            &crate::source::engine_interface::NothingKept,
+            &crate::engines::sessions(),
         );
         crate::error::assert_coded(&checked.unwrap_err(), "RIVET_SOURCE_CONNECT_FAILED", 2);
     }
@@ -1874,7 +1875,7 @@ exports:
                 None,
                 &strategies,
                 crate::targets::admit_load_shape,
-                &crate::source::engine_interface::NothingKept,
+                &crate::engines::sessions(),
             )
         };
         let unadmitted = run(&[overridden], &[]).unwrap_err();

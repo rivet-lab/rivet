@@ -1,7 +1,7 @@
 //! Plans, states and sources shared by the tests of the job modules.
 
 use crate::config::{QualityConfig, SourceConfig};
-use crate::pipeline::job::meta_conn::{MetaConn, test_sessions};
+use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::job::progress::RunOutcome;
 use crate::pipeline::manifest_writer::Delivery;
 use crate::plan::test_support::test_plan;
@@ -130,7 +130,7 @@ pub(super) fn meta_holding(
     src: crate::source::catalog::scripted::ScriptedSource,
 ) -> MetaConn<'_> {
     MetaConn {
-        sessions: test_sessions(),
+        assembly: crate::pipeline::test_assembly(),
         cfg,
         src: Some(Box::new(src)),
         failed: None,

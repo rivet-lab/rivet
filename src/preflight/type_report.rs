@@ -6,13 +6,14 @@ pub use rivet_load::facade::type_report::{
 
 pub use crate::plan::type_probe::OnUnresolvedCapture;
 
+use crate::access::RunSessions;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::type_probe::{
     CapturedUnit, ReadAs, ReportUnit, SourceReach, capture_load_units, is_stream, on_source,
     probe_mappings, refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
 };
-use crate::source::engine_interface::{KeptConnections, SourceLink};
+use crate::source::engine_interface::SourceLink;
 use crate::types::{ColumnOverrides, policy::TypePolicy, target::ExportTarget};
 
 /// Refuses an export whose `columns:` overrides the run's converter refuses on the first row of a unit, on a connection it opens.
@@ -22,7 +23,7 @@ pub(crate) fn refuse_override_wire_mismatch(
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
     params: Option<&std::collections::BTreeMap<String, String>>,
-    kept: &dyn KeptConnections,
+    sessions: &RunSessions,
 ) -> Result<()> {
     if column_overrides.is_empty() {
         return Ok(());
@@ -31,8 +32,12 @@ pub(crate) fn refuse_override_wire_mismatch(
     let url = url.expose();
     let tls = config.source.tls.as_ref();
     let reach = SourceReach {
-        engines: crate::engines::of,
-        link: SourceLink { url, tls, kept },
+        sessions,
+        link: SourceLink {
+            url,
+            tls,
+            kept: sessions,
+        },
     };
     on_source(reach, config, |src| {
         refuse_override_wire_mismatch_on(src, config, export, column_overrides, config_dir, params)
@@ -45,7 +50,7 @@ pub struct ReportContext<'a> {
     pub config_dir: &'a std::path::Path,
     pub params: Option<&'a std::collections::BTreeMap<String, String>>,
     pub on_unresolved: OnUnresolvedCapture,
-    pub kept: &'a dyn KeptConnections,
+    pub sessions: &'a RunSessions,
 }
 
 /// Collect type mappings for one export from a live connection.
@@ -61,14 +66,18 @@ pub fn collect_reports(
         config_dir,
         params,
         on_unresolved,
-        kept,
+        sessions,
     } = ctx;
     let url = config.source.resolve_url()?;
     let url = url.expose();
     let tls = config.source.tls.as_ref();
     let reach = SourceReach {
-        engines: crate::engines::of,
-        link: SourceLink { url, tls, kept },
+        sessions,
+        link: SourceLink {
+            url,
+            tls,
+            kept: sessions,
+        },
     };
     let units = resolved_units(reach, config, export, config_dir, params, on_unresolved)?;
     on_source(reach, config, |src| {
@@ -126,19 +135,18 @@ pub(crate) fn load_units(
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
     params: Option<&std::collections::BTreeMap<String, String>>,
-    kept: &dyn KeptConnections,
+    sessions: &RunSessions,
 ) -> Result<Vec<CapturedUnit>> {
     if config.load.is_none() {
         return Ok(Vec::new());
     }
     capture_load_units(
-        crate::engines::of,
+        sessions,
         config,
         export,
         column_overrides,
         config_dir,
         params,
-        kept,
     )
 }
 
@@ -195,7 +203,6 @@ mod tests {
     use crate::plan::type_probe::report_units;
     use crate::preflight::type_report;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-    use crate::source::engine_interface::NothingKept;
     use crate::source::engine_interface::SourceLink;
 
     /// The per-table partition of one table of a stream is held to that table's own columns, in every warehouse, by the code and the words of the load.
@@ -526,7 +533,7 @@ exports:
             overrides,
             std::path::Path::new("."),
             None,
-            &NothingKept,
+            &crate::engines::sessions(),
         )
     }
 
@@ -549,7 +556,7 @@ exports:
             &ColumnOverrides::new(),
             std::path::Path::new("."),
             None,
-            &NothingKept,
+            &crate::engines::sessions(),
         );
         assert!(got.is_err(), "an unreachable source admits no load key");
     }
@@ -558,12 +565,13 @@ exports:
     #[test]
     fn a_report_of_an_unreachable_source_is_refused_not_empty() {
         let config = cfg_from(OVERRIDE_PROBE_CFG);
+        let sessions = crate::engines::sessions();
         let ctx = || ReportContext {
             target: None,
             config_dir: std::path::Path::new("."),
             params: None,
             on_unresolved: OnUnresolvedCapture::Fail,
-            kept: &NothingKept,
+            sessions: &sessions,
         };
         let overrides = ColumnOverrides::new();
         let policy = TypePolicy::default();
@@ -995,7 +1003,7 @@ exports:
 
     fn units_of(config: &Config, url: &str) -> Result<Vec<UnitRow>> {
         let reach = SourceReach {
-            engines: crate::engines::of,
+            sessions: &crate::engines::sessions(),
             link: SourceLink::alone(url, None),
         };
         let units = resolved_units(

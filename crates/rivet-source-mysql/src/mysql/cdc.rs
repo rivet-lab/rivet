@@ -1663,17 +1663,10 @@ mod tests {
     }
 
     #[test]
-    fn resolve_cdc_columns_rejects_a_non_identifier_table() {
+    fn the_schema_probe_rejects_a_non_identifier_table() {
         for bad in ["orders; DROP TABLE x", "orders WHERE 1=1", "a b", "o'r", ""] {
-            let err = resolve_cdc_columns(
-                &MysqlEngine,
-                &[],
-                "mysql://u:p@127.0.0.1:3306/db",
-                bad,
-                None,
-                &crate::types::ColumnOverrides::new(),
-            )
-            .expect_err(&format!("{bad:?} must be rejected"));
+            let err = crate::source::cdc::validate_table_ident(bad)
+                .expect_err(&format!("{bad:?} must be rejected"));
             assert!(
                 err.to_string().contains("plain [schema.]table identifier"),
                 "{bad:?} → {err}"

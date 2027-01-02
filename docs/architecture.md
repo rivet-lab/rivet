@@ -128,7 +128,7 @@ pub(crate) trait ChangeStream {
 All four engines implement it — `PgChangeStream` (logical replication slot),
 `MysqlChangeStream` (binlog), `MssqlChangeStream` (change tables / from-LSN),
 `MongoChangeStream` (change stream, requires a replica set). The factory
-`create_change_stream` dispatches by engine exactly as `create_source` does for
+`create_change_stream` dispatches by engine exactly as `RunSessions` dials for
 the batch path. Each adapter yields a canonical `ChangeEvent` (op, schema,
 table, before/after image, resume position); the CDC sink writes the
 after-image typed, prefixed with the meta columns `__op` / `__pos` / `__seq`
@@ -288,7 +288,7 @@ src/
 
   source/                 Database drivers, query shaping, pooler detection, CDC
     mod.rs                  Source / BatchSink traits; ExportRequest; TableIntrospection;
-                              create_source factory; warn_if_tls_disabled
+                              warn_if_tls_disabled
     batch_controller.rs     Shared batch-loop driver (fetch → sink → throttle) across engines
     postgres/               portal read in portions; PgTxnGuard (RAII); detect_pg_transaction_pooler
       mod.rs, arrow_convert.rs, from_parse.rs, cdc.rs (PgChangeStream — logical slot)

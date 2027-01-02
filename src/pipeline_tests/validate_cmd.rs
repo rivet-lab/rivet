@@ -54,7 +54,7 @@ fn stage_readable_delivery(prefix: &Path) {
 
 /// Grade the staged delivery of `orders` against a source answering `answer`, with the passed verdicts named in `names`.
 fn read_back(answer: &'static str, names: &[&str]) -> (Vec<ExportVerdict>, Vec<String>) {
-    let engines = crate::engines::ENGINES;
+    let sessions = crate::engines::sessions();
     let dir = tempfile::tempdir().unwrap();
     let prefix = dir.path().join("out");
     stage_readable_delivery(&prefix);
@@ -75,7 +75,7 @@ fn read_back(answer: &'static str, names: &[&str]) -> (Vec<ExportVerdict>, Vec<S
         .collect();
     let mut hard = Vec::new();
     grade_against_source(
-        engines,
+        &sessions,
         &cfg,
         dir.path(),
         &cfg.exports,

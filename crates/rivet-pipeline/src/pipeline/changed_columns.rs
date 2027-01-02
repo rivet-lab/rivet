@@ -1,5 +1,6 @@
 //! What became of the columns of a batch export that reads on from its stored progress: the rows it delivered before are not read again, so the run tells what they hold.
 
+use crate::access::RunSessions;
 use crate::error::{Result, coded, codes};
 use crate::journal::RunEvent;
 use crate::manifest::{ColumnFill, ColumnRename};
@@ -10,7 +11,6 @@ use crate::pipeline::summary::RunSummary;
 use crate::plan::ResolvedRunPlan;
 use crate::source::catalog::Filled;
 use crate::source::cdc::value::RivetValue;
-use crate::source::engine_interface::Engines;
 use crate::sql::TableName;
 use crate::state::{CatalogMark, SchemaColumn, StateStore};
 use crate::types::TypeMapping;
@@ -92,7 +92,7 @@ pub(super) fn refuse_replaced(
 pub(super) fn settle(
     plan: &ResolvedRunPlan,
     state: &StateStore,
-    engines: Engines,
+    sessions: &RunSessions,
     open: &[TypeMapping],
     summary: &mut RunSummary,
 ) -> Result<()> {
@@ -110,12 +110,13 @@ pub(super) fn settle(
     warn_of_likely_renames(plan, &moves, summary);
     let mut told = Vec::new();
     if !moves.added.is_empty() && !seeded!("batch-added-column-left-null", true, false) {
-        let mut source = engines.create_source(&plan.source)?;
-        told = source.catalog().held_by_older_rows(table, &moves.added)?;
+        told = sessions.ask(&plan.source, |source| {
+            source.catalog().held_by_older_rows(table, &moves.added)
+        })?;
     }
     let proven = surely_added(&was, &columns);
     let held = values_of(plan, told, proven, summary);
-    let rules = (engines.of)(plan.source.source_type).cdc_cell_rules();
+    let rules = sessions.engine(plan.source.source_type).cdc_cell_rules();
     let renamed = moves.renamed.iter().map(|(from, to)| ColumnRename {
         from: from.clone(),
         to: to.clone(),
@@ -287,18 +288,19 @@ fn renamed_lines(plan: &ResolvedRunPlan, renamed: &[ColumnRename]) -> Vec<String
 pub(super) fn accept(
     plan: &ResolvedRunPlan,
     state: &StateStore,
-    engines: Engines,
+    sessions: &RunSessions,
 ) -> Result<Option<String>> {
     if table_read_on(plan).is_none() {
         return Ok(None);
     }
-    let mut source = engines.create_source(&plan.source)?;
-    let open = crate::plan::type_probe::probe_mappings(
-        source.as_mut(),
-        crate::plan::type_probe::ReadAs::by(plan),
-        plan.typed_query(),
-        &plan.column_overrides,
-    )?;
+    let open = sessions.ask(&plan.source, |source| {
+        crate::plan::type_probe::probe_mappings(
+            source,
+            crate::plan::type_probe::ReadAs::by(plan),
+            plan.typed_query(),
+            &plan.column_overrides,
+        )
+    })?;
     accept_columns(plan, state, &open)
 }
 
@@ -329,7 +331,6 @@ fn accept_columns(
 #[cfg(test)]
 mod tests {
     use crate::journal::RunEvent;
-    use crate::pipeline::TEST_ENGINES;
     use crate::pipeline::changed_columns::{
         EarlierRows, accept, accept_columns, hold_for_the_next, numbered_columns, refuse_replaced,
         renamed_lines, settle, values_of,
@@ -337,6 +338,7 @@ mod tests {
     use crate::pipeline::connecting_engine::Connecting;
     use crate::pipeline::schema_drift::baselines_of;
     use crate::pipeline::summary::RunSummary;
+    use crate::pipeline::test_sessions;
     use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
     use crate::source::catalog::Filled;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
@@ -388,7 +390,7 @@ mod tests {
         let plan = plan();
         let mut summary = RunSummary::new(&plan);
         let state = delivered(&plan, was);
-        settle(&plan, &state, TEST_ENGINES, &open(now), &mut summary)?;
+        settle(&plan, &state, test_sessions(), &open(now), &mut summary)?;
         Ok(summary)
     }
 
@@ -435,7 +437,7 @@ mod tests {
             };
             refuse_replaced(&full, &state, &open(&now)).unwrap();
             let mut summary = RunSummary::new(&full);
-            settle(&full, &state, TEST_ENGINES, &open(&now), &mut summary).unwrap();
+            settle(&full, &state, test_sessions(), &open(&now), &mut summary).unwrap();
             assert!(summary.earlier_rows.columns.is_none());
         }
     }
@@ -452,7 +454,7 @@ mod tests {
             .unwrap();
         let mut summary = RunSummary::new(&plan);
         let now = open(&[("id", 1), ("a", 3)]);
-        settle(&plan, &state, TEST_ENGINES, &now, &mut summary).unwrap();
+        settle(&plan, &state, test_sessions(), &now, &mut summary).unwrap();
         let EarlierRows { columns, .. } = summary.earlier_rows;
         assert_eq!(names(&columns.unwrap()), ["id", "a"]);
     }
@@ -596,24 +598,28 @@ mod tests {
             .filled(&[("d", Some(RivetValue::Int(7)))]);
         ScriptedSource::over(catalog)
     });
-    const SERVED: Engines = Engines {
-        of: |_| &SERVER,
-        all: || &[&SERVER],
-    };
+    /// Sessions whose every connection goes to `SERVER`.
+    fn served() -> crate::access::RunSessions {
+        let engines = Engines {
+            of: |_| &SERVER,
+            all: || &[&SERVER],
+        };
+        crate::access::RunSessions::of_command(engines, |_| &SERVER)
+    }
 
     /// The operator's word is taken for the columns the server has now, and no server is asked for an export that reads its table anew.
     #[test]
     fn accepting_asks_the_server_for_the_columns_of_now() {
         let plan = plan();
         let state = delivered(&plan, &[("id", 1), ("a", 2)]);
-        let kept = accept(&plan, &state, SERVED).unwrap().unwrap();
+        let kept = accept(&plan, &state, &served()).unwrap().unwrap();
         assert!(kept.contains("column(s) `a` as they are now"), "{kept}");
-        assert_eq!(accept(&plan, &state, SERVED).unwrap(), None);
+        assert_eq!(accept(&plan, &state, &served()).unwrap(), None);
         let full = ResolvedRunPlan {
             strategy: ExtractionStrategy::Snapshot,
             ..plan
         };
-        assert_eq!(accept(&full, &state, TEST_ENGINES).unwrap(), None);
+        assert_eq!(accept(&full, &state, test_sessions()).unwrap(), None);
     }
 
     /// The value the server tells for an added column is stated for the load.
@@ -623,7 +629,7 @@ mod tests {
         let state = delivered(&plan, &[("id", 1), ("a", 3)]);
         let now = open(&[("id", 1), ("a", 3), ("d", 4)]);
         let mut summary = RunSummary::new(&plan);
-        settle(&plan, &state, SERVED, &now, &mut summary).unwrap();
+        settle(&plan, &state, &served(), &now, &mut summary).unwrap();
         let [stated] = &summary.earlier_rows.filled[..] else {
             panic!("one value: {:?}", summary.earlier_rows)
         };

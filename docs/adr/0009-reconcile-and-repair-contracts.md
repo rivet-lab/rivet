@@ -57,7 +57,7 @@
 |---|---|---|
 | No `chunk_run` for export | Bails (RC1) | Bails (RC1 via fresh reconcile) or error loading report |
 | Non-chunked export | Bails (RC4) | Bails (RR7) |
-| Source unreachable | Bails at first `query_scalar` | Bails at `source::create_source` before any chunk runs |
+| Source unreachable | Bails at first `query_scalar` | Bails at `RunSessions::open` before any chunk runs |
 | Partition count mismatch | Partition marked `mismatch`; verified not advanced (PG5) | Repair action generated; user decides to `--execute` |
 | Chunk task never completed | Partition marked `unknown`; verified not advanced | Repair action generated |
 | Unparseable chunk keys | Partition marked `unknown` (source count not attempted) | Skipped with note (RR6) |

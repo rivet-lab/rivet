@@ -1,12 +1,11 @@
 //! The type probe of one export: its resolver units and their mappings, read on an open source connection.
 
-use crate::config::{Config, ExportConfig, ExportMode, SourceType};
+use crate::access::RunSessions;
+use crate::config::{Config, ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::source;
 use crate::source::catalog::primary_key_of;
-use crate::source::engine_interface::{
-    EngineInterface, KeptConnections, RecordedKeyTypes, SourceLink, UnresolvedCapture,
-};
+use crate::source::engine_interface::{RecordedKeyTypes, SourceLink, UnresolvedCapture};
 use crate::sql::{Statement, TableName};
 use crate::types::ColumnOverrides;
 use crate::types::narrowing::downgrade_narrowing_overrides;
@@ -270,7 +269,7 @@ pub fn resolved_units(
     params: Option<&std::collections::BTreeMap<String, String>>,
     on_unresolved: OnUnresolvedCapture,
 ) -> Result<Vec<ReportUnit>> {
-    let SourceReach { engines, link } = reach;
+    let SourceReach { sessions, link } = reach;
     let mut units: Vec<ReportUnit> = report_units(export, config_dir, params)?
         .into_iter()
         .map(|(table, query)| ReportUnit {
@@ -282,8 +281,9 @@ pub fn resolved_units(
 
     if let Some(cdc) = &export.cdc
         && let Some(ci) = &cdc.capture_instance
-        && let Some(resolved) =
-            engines(config.source.source_type).capture_instance_relation(link, ci)
+        && let Some(resolved) = sessions
+            .engine(config.source.source_type)
+            .capture_instance_relation(link, ci)
     {
         let engine = config.source.source_type.key_name();
         let unresolved = match resolved {
@@ -344,7 +344,9 @@ pub fn resolved_units(
         {
             return Ok(units);
         }
-        let readable = engines(config.source.source_type).readable_columns(link, &tables)?;
+        let readable = sessions
+            .engine(config.source.source_type)
+            .readable_columns(link, &tables)?;
         for unit in &mut units {
             if let Some(r) = unit.relation.as_ref().and_then(|t| readable.get(t)) {
                 unit.query = r.select.clone();
@@ -357,7 +359,7 @@ pub fn resolved_units(
 
 /// The key types the checkpoint of a stream records, and whether there is one yet; `None` for an export that keeps none.
 fn delivered_key_types(
-    SourceReach { engines, .. }: SourceReach<'_>,
+    SourceReach { sessions, .. }: SourceReach<'_>,
     config: &Config,
     export: &ExportConfig,
     config_dir: &std::path::Path,
@@ -365,7 +367,7 @@ fn delivered_key_types(
     let Some(raw) = export.cdc.as_ref().and_then(|c| c.checkpoint.as_deref()) else {
         return Ok(None);
     };
-    let engine = engines(config.source.source_type);
+    let engine = sessions.engine(config.source.source_type);
     let checkpoint = crate::source::cdc::resolve_checkpoint(raw, config_dir);
     let keyed = engine.cdc_keyed_tables(config, export);
     let recorded = engine.recorded_cdc_key_types(Some(&checkpoint), &keyed)?;
@@ -403,24 +405,13 @@ pub fn on_source<T>(
     config: &Config,
     ask: impl FnOnce(&mut dyn source::Source) -> Result<T>,
 ) -> Result<T> {
-    let SourceReach { engines, link } = reach;
-    let mut src = match link.kept.take() {
-        Some(src) => src,
-        None => engines(config.source.source_type).connect(
-            link.url,
-            link.tls,
-            config.source.mongo.as_ref(),
-        )?,
-    };
-    let told = ask(src.as_mut())?;
-    link.kept.give(src);
-    Ok(told)
+    reach.sessions.ask(&config.source, ask)
 }
 
 /// Where a probe reaches its source: the engine assembly and the link to the source.
 #[derive(Clone, Copy)]
 pub struct SourceReach<'a> {
-    pub engines: fn(SourceType) -> &'static dyn EngineInterface,
+    pub sessions: &'a RunSessions,
     pub link: SourceLink<'a>,
 }
 
@@ -434,20 +425,23 @@ pub struct CapturedUnit {
 
 /// Capture from the source, at run time, everything `rivet load` later plans from without it.
 pub fn capture_load_units(
-    engines: fn(SourceType) -> &'static dyn EngineInterface,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
     config_dir: &std::path::Path,
     params: Option<&std::collections::BTreeMap<String, String>>,
-    kept: &dyn KeptConnections,
 ) -> Result<Vec<CapturedUnit>> {
     let url = config.source.resolve_url()?;
     let url = url.expose();
     let tls = config.source.tls.as_ref();
     let reach = SourceReach {
-        engines,
-        link: SourceLink { url, tls, kept },
+        sessions,
+        link: SourceLink {
+            url,
+            tls,
+            kept: sessions,
+        },
     };
     let units = resolved_units(
         reach,
@@ -504,47 +498,11 @@ fn captured_unit(
 mod tests {
     use crate::plan::type_probe;
 
-    /// A question is asked over the kept connection, which waits for the next one after an answer and not after a refusal.
-    #[test]
-    fn a_question_hands_its_connection_to_the_next() {
-        use crate::source::catalog::scripted::ScriptedSource;
-        use crate::source::engine_interface::{
-            KeepsOne, KeptConnections as _, ReadsNothing, SourceLink,
-        };
-        let config = crate::config::Config::from_yaml(
-            "source: { type: postgres, url: \"postgresql://u@127.0.0.1:1/d\" }\nexports:\n  - { name: e, table: t, mode: full, format: parquet, destination: { type: local, path: ./out } }\n",
-        )
-        .unwrap();
-        let kept = KeepsOne::default();
-        kept.give(Box::new(ScriptedSource::default()));
-        let reach = type_probe::SourceReach {
-            engines: |_| {
-                &ReadsNothing(crate::types::UnreadTypes(
-                    crate::config::SourceType::Postgres,
-                ))
-            },
-            link: SourceLink {
-                url: "postgresql://u@127.0.0.1:1/d",
-                tls: None,
-                kept: &kept,
-            },
-        };
-        for _ in 0..2 {
-            assert_eq!(type_probe::on_source(reach, &config, |_| Ok(7)).unwrap(), 7);
-        }
-        let refused = type_probe::on_source(reach, &config, |_| {
-            Err::<(), _>(rivet_core::test_anyhow!("refused"))
-        });
-        assert!(refused.is_err());
-        assert!(kept.take().is_none());
-    }
-
     /// The units of a CDC export are read with the type of their keys where its checkpoint records it, or where a first run would record it; a key takes the column that types it, and another mode is not asked.
     #[test]
     fn a_unit_is_read_with_the_type_of_its_keys_as_its_stream_delivers_it() {
-        use crate::config::SourceType;
         use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-        use crate::source::engine_interface::{ReadsNothing, SourceLink};
+        use crate::source::engine_interface::SourceLink;
         use crate::types::{RivetType, SourceColumn, TypeMapping, key_type_native};
         const TYPED: &str = "SELECT * FROM t WITH THE TYPE OF ITS KEY";
         let dir = tempfile::tempdir().unwrap();
@@ -554,8 +512,9 @@ mod tests {
             ))
             .unwrap()
         };
+        let sessions = crate::access::no_sessions();
         let reach = type_probe::SourceReach {
-            engines: |_| &ReadsNothing(crate::types::UnreadTypes(SourceType::Mongo)),
+            sessions: &sessions,
             link: SourceLink::alone(
                 "mongodb://u@127.0.0.1:1/d?serverSelectionTimeoutMS=300",
                 None,
@@ -597,9 +556,8 @@ mod tests {
     /// What a run records for the load names a key column by every type its stream delivered so far.
     #[test]
     fn a_captured_unit_names_its_key_by_what_the_stream_delivered() {
-        use crate::config::SourceType;
         use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
-        use crate::source::engine_interface::{KeepsOne, KeptConnections as _, ReadsNothing};
+
         use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
         let dir = tempfile::tempdir().unwrap();
         let config = crate::config::Config::from_yaml(
@@ -613,16 +571,15 @@ mod tests {
             let catalog = ScriptedCatalog::default()
                 .mapping(columns)
                 .key_with(|_| Ok(Some(vec!["k".to_string()])));
-            let kept = KeepsOne::default();
-            kept.give(Box::new(ScriptedSource::over(catalog)));
+            let sessions = crate::access::no_sessions().for_questions();
+            sessions.keep(Box::new(ScriptedSource::over(catalog)));
             let units = type_probe::capture_load_units(
-                |_| &ReadsNothing(crate::types::UnreadTypes(SourceType::Mongo)),
+                &sessions,
                 &config,
                 &config.exports[0],
                 &ColumnOverrides::default(),
                 dir.path(),
                 None,
-                &kept,
             );
             units.unwrap()[0].mappings[0].source_native_type.clone()
         };

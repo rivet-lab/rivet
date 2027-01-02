@@ -219,9 +219,9 @@ impl ResolvedRunPlan {
     /// A new connection to the source of this plan, whose every question keeps the plan's limits.
     pub fn connect(
         &self,
-        engines: crate::source::engine_interface::Engines,
+        sessions: &crate::access::RunSessions,
     ) -> crate::error::Result<Box<dyn crate::source::Source>> {
-        let mut src = engines.create_source(&self.source)?;
+        let mut src = sessions.open(&self.source)?;
         src.limit_statements(self.tuning.question_limits())?;
         Ok(src)
     }

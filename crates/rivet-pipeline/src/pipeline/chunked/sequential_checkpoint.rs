@@ -75,14 +75,14 @@ fn give_up(
 }
 
 /// What the chunks of one sequential read share.
-struct SequentialReads {
-    idle: chunked::IdleSources,
+struct SequentialReads<'a> {
+    idle: chunked::IdleSources<'a>,
     tally: attempt::RetryTally,
     pb: crate::pipeline::progress::ChunkProgressHandle,
     streamed_rows: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
-impl SequentialReads {
+impl SequentialReads<'_> {
     /// Read one chunk with its retries; what a failed attempt left goes to `debris`.
     fn read(
         &self,
@@ -170,7 +170,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
     let planned = state.chunk_tasks().count_chunk_tasks_total(&run_id)?;
     let pb = ChunkProgress::new(&plan.export_name, planned);
     let reads = SequentialReads {
-        idle: chunked::IdleSources::new(assembly.engines),
+        idle: chunked::IdleSources::new(assembly.sessions),
         tally: attempt::RetryTally::default(),
         pb: pb.handle(),
         streamed_rows: std::sync::atomic::AtomicI64::new(0).into(),

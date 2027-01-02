@@ -1005,7 +1005,7 @@ mod tests {
         let _ = reached::take();
         single::run_export(
             single::Reader {
-                assembly: crate::pipeline::TEST_ASSEMBLY,
+                assembly: crate::pipeline::test_assembly(),
                 src: &mut src,
                 types: TypesFrom::Question,
             },

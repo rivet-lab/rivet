@@ -1,54 +1,55 @@
 //! The preflight diagnosis of `rivet check` and `rivet plan`: the engine's facts about each export, judged by the shared verdict.
 
+use crate::access::RunSessions;
 use crate::config::{Config, ExportConfig, SourceConfig};
 use crate::error::Result;
 use crate::plan::analysis;
 use crate::plan::build::question_limits;
 use crate::plan::diagnostic::ExportDiagnostic;
 use crate::plan::type_probe;
-use crate::source::engine_interface::{
-    EngineInterface, Engines, KeptConnections, NothingKept, SourceLink,
-};
+use crate::source::engine_interface::{EngineInterface, SourceLink};
 use crate::source::preflight::{ExportProbe, ProbedSource};
 
 /// The diagnostic of a single export.
 pub fn get_export_diagnostic(
-    engines: Engines,
+    sessions: &RunSessions,
     config: &Config,
     export: &ExportConfig,
 ) -> Result<ExportDiagnostic> {
-    on_probe(engines, config, &NothingKept, |_, _, mut probe| {
-        diagnose(probe.as_mut(), &config.source, export)
+    on_probe(sessions, config, |_, _, mut probe| {
+        let diagnosed = diagnose(probe.as_mut(), &config.source, export)?;
+        if let Some(src) = probe.into_source() {
+            sessions.keep(src);
+        }
+        Ok(diagnosed)
     })
 }
 
-/// The diagnostics of the `exports` `rivet check` describes over the connections `kept`, their change streams' tables vetted after them.
+/// The diagnostics of the `exports` `rivet check` describes over the connections of `sessions`, their change streams' tables vetted after them.
 pub fn diagnose_exports(
-    engines: Engines,
+    sessions: &RunSessions,
     config: &Config,
     exports: &[&ExportConfig],
-    kept: &dyn KeptConnections,
 ) -> Result<Vec<ExportDiagnostic>> {
-    on_probe(engines, config, kept, |engine, source, probe| {
+    on_probe(sessions, config, |engine, source, probe| {
         diagnosed_then_vetted(engine, (source, &config.source), exports, probe)
     })
 }
 
 /// What `read` returns from the open probe of the source `config` names.
 fn on_probe<T>(
-    engines: Engines,
+    sessions: &RunSessions,
     config: &Config,
-    kept: &dyn KeptConnections,
     read: impl FnOnce(&dyn EngineInterface, ProbedSource<'_>, Box<dyn ExportProbe + '_>) -> Result<T>,
 ) -> Result<T> {
     let url = config.source.resolve_url()?;
     crate::source::warn_if_tls_disabled(&config.source);
-    let engine = (engines.of)(config.source.source_type);
+    let engine = sessions.engine(config.source.source_type);
     let source = ProbedSource {
         link: SourceLink {
             url: url.expose(),
             tls: config.source.tls.as_ref(),
-            kept,
+            kept: sessions,
         },
         mongo: config.source.mongo.as_ref(),
         grants: config.source.columns_from_grants(),
@@ -98,6 +99,7 @@ fn diagnosed_then_vetted(
 
 #[cfg(test)]
 mod tests {
+    use crate::access::no_sessions;
     use crate::config::{Config, ExportConfig, ExportMode, SourceConfig, SourceType};
     use crate::error::Result;
     use crate::plan::preflight::{
@@ -107,7 +109,7 @@ mod tests {
     use crate::source::engine_interface::KeptConnections;
     use crate::source::engine_interface::NothingKept;
     use crate::source::engine_interface::SourceLink;
-    use crate::source::engine_interface::{Engines, KeepsOne, ReadsNothing};
+    use crate::source::engine_interface::{KeepsOne, ReadsNothing};
     use crate::source::preflight::{ExportProbe, ProbeFacts, ProbedSource, Reading};
     use crate::tuning::StatementLimits;
 
@@ -218,18 +220,15 @@ mod tests {
     /// Both entry points open the probe of the engine the config names, so its refusal reaches the caller.
     #[test]
     fn a_probe_that_does_not_open_refuses_the_diagnosis() {
-        let engines = Engines {
-            of: |_| &ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres)),
-            all: || &[],
-        };
+        let sessions = no_sessions();
         let config = Config::from_yaml(
             "source: {type: postgres, url: \"postgresql://u@127.0.0.1:1/db\"}\nexports:\n  - {name: orders, table: orders, format: parquet, destination: {type: local, path: ./out}}\n",
         )
         .unwrap();
         let export = &config.exports[0];
         let refusals = [
-            diagnose_exports(engines, &config, &[export], &NothingKept).err(),
-            get_export_diagnostic(engines, &config, export).err(),
+            diagnose_exports(&sessions, &config, &[export]).err(),
+            get_export_diagnostic(&sessions, &config, export).err(),
         ];
         for refusal in refusals {
             let said = format!("{:#}", refusal.expect("the probe refuses to open"));

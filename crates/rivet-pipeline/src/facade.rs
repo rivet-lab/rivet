@@ -10,9 +10,6 @@ pub mod pipeline {
             plan_run, plan_run_over, stream_verdicts,
         };
     }
-    pub mod sessions {
-        pub use crate::pipeline::sessions::RunSessions;
-    }
     pub mod cdc {
         pub use crate::pipeline::cdc::{
             CaptureMeta, CaptureOutput, CdcCapture, Hold, run_capture, schema_resolver,

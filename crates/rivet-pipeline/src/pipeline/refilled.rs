@@ -1,5 +1,6 @@
 //! **Layer: Execution** — a stored cursor past every row its source holds: the table was emptied, refilled or lost its newest rows.
 
+use crate::access::RunSessions;
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
@@ -8,7 +9,6 @@ use crate::error::Result;
 use crate::pipeline::keyset;
 use crate::pipeline::sink;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
-use crate::source::engine_interface::Engines;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
 use crate::sql::{Projection, Statement};
 use crate::state::{ProgressKey, StateStore};
@@ -245,17 +245,14 @@ pub(super) fn accept_the_newest_row(
     state: &StateStore,
     plan: &ResolvedRunPlan,
     key: &ProgressKey,
-    engines: Engines,
+    sessions: &RunSessions,
 ) -> Result<Option<String>> {
     if cursor_plan(plan).is_none() {
         return Ok(None);
     }
-    accepted_newest_row(
-        state,
-        plan,
-        key,
-        engines.create_source(&plan.source)?.as_mut(),
-    )
+    sessions.ask(&plan.source, |src| {
+        accepted_newest_row(state, plan, key, src)
+    })
 }
 
 /// [`accept_the_newest_row`] on the connection `src`.

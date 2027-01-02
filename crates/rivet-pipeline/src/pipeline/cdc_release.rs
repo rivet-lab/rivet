@@ -1,12 +1,11 @@
 //! What a stream's first CDC run created is released when that run ends in a stop.
 
+use crate::access::RunSessions;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::cdc::Position;
-use crate::source::engine_interface::{
-    CdcAnchor, CdcSlots, Engines, ReplacedTable, SlotMove, SourceLink,
-};
+use crate::source::engine_interface::{CdcAnchor, CdcSlots, ReplacedTable, SlotMove, SourceLink};
 use crate::state::{ProgressKey, RunScope, SlotStream, StateStore};
 
 use crate::pipeline::cdc_position;
@@ -42,8 +41,8 @@ pub(super) struct EngineSlots<'a> {
 
 impl<'a> EngineSlots<'a> {
     /// The slots of the source `config` names, `None` where its engine keeps none.
-    pub(super) fn of(engines: Engines, config: &'a Config) -> Result<Option<Self>> {
-        let slots = (engines.of)(config.source.source_type).cdc_slots();
+    pub(super) fn of(sessions: &RunSessions, config: &'a Config) -> Result<Option<Self>> {
+        let slots = sessions.engine(config.source.source_type).cdc_slots();
         slots.map(|slots| Self::at(slots, config)).transpose()
     }
 
@@ -139,14 +138,14 @@ pub(super) struct FirstRun {
 impl FirstRun {
     /// The proof that `export` has never run: no record, no delivery, no checkpoint file, no slot.
     pub(super) fn of(
-        engines: Engines,
+        sessions: &RunSessions,
         config: &Config,
         export: &ExportConfig,
         state: &StateStore,
         config_path: &str,
         meta: Option<&mut (dyn Source + '_)>,
     ) -> Option<Self> {
-        let Some(slots) = (engines.of)(config.source.source_type).cdc_slots() else {
+        let Some(slots) = sessions.engine(config.source.source_type).cdc_slots() else {
             return Self::proven(config, export, state, config_path, None);
         };
         let held = HeldConnection(std::cell::RefCell::new(meta?));
@@ -379,7 +378,7 @@ mod tests {
         EngineSlots, FirstRun, NewSlot, SlotProbe, SlotServer, not_released_message, remove_file,
     };
     use crate::pipeline::summary::RunSummary;
-    use crate::pipeline::{TEST_ENGINES as ENGINES, cdc_position};
+    use crate::pipeline::{cdc_position, test_sessions};
     use crate::source::cdc::Position;
     use crate::source::engine_interface::CdcSlots;
     use crate::state::{ProgressKey, StateStore};
@@ -425,7 +424,7 @@ mod tests {
 
     /// The slots of the test engine that keeps some.
     fn pg_slots() -> &'static dyn CdcSlots {
-        let engine = (ENGINES.of)(SourceType::Postgres);
+        let engine = test_sessions().engine(SourceType::Postgres);
         engine.cdc_slots().expect("this engine keeps slots")
     }
 
@@ -691,7 +690,9 @@ mod tests {
             let (path, config, export) = config_with(dir.path(), name, source);
             let slots = FakeSlots::holding(&[]);
             let server: &dyn SlotProbe = &slots;
-            let kept = (ENGINES.of)(config.source.source_type).cdc_slots();
+            let kept = test_sessions()
+                .engine(config.source.source_type)
+                .cdc_slots();
             let first = FirstRun::proven(
                 &config,
                 &export,
@@ -765,12 +766,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, config, export) = config_with(dir.path(), "o", MYSQL_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
-        let first = FirstRun::of(ENGINES, &config, &export, &state, &path, None).unwrap();
+        let first = FirstRun::of(test_sessions(), &config, &export, &state, &path, None).unwrap();
         assert!(first.slot.is_none());
         assert_eq!(first.checkpoint, Some(dir.path().join("./cdc/o.ckpt")));
         assert_eq!(first.export, "o");
         write_checkpoint(dir.path());
-        assert!(FirstRun::of(ENGINES, &config, &export, &state, &path, None).is_none());
+        assert!(FirstRun::of(test_sessions(), &config, &export, &state, &path, None).is_none());
     }
 
     /// A source holding `slots` that counts how often it is asked about one, and fails when `broken`.
@@ -802,19 +803,44 @@ mod tests {
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
         let (mut source, asked) = held(&["another"], false);
-        let first =
-            FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut source)).unwrap();
+        let first = FirstRun::of(
+            test_sessions(),
+            &config,
+            &export,
+            &state,
+            &path,
+            Some(&mut source),
+        )
+        .unwrap();
         assert_eq!(
             first.slot.as_ref().map(|slot| slot.name.as_str()),
             Some("s_o")
         );
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         let (mut there, there_asked) = held(&["s_o"], false);
-        assert!(FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut there)).is_none());
+        assert!(
+            FirstRun::of(
+                test_sessions(),
+                &config,
+                &export,
+                &state,
+                &path,
+                Some(&mut there)
+            )
+            .is_none()
+        );
         assert_eq!(there_asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         let (mut broken, _) = held(&[], true);
         assert!(
-            FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut broken)).is_none()
+            FirstRun::of(
+                test_sessions(),
+                &config,
+                &export,
+                &state,
+                &path,
+                Some(&mut broken)
+            )
+            .is_none()
         );
     }
 
@@ -830,15 +856,30 @@ mod tests {
             .unwrap();
         let (mut source, asked) = held(&[], false);
         assert!(
-            FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut source)).is_none()
+            FirstRun::of(
+                test_sessions(),
+                &config,
+                &export,
+                &state,
+                &path,
+                Some(&mut source)
+            )
+            .is_none()
         );
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
         let other = tempfile::tempdir().unwrap();
         let (path, config, export) = config_with(other.path(), "o", MYSQL_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
         let (mut source, asked) = held(&[], false);
-        let first =
-            FirstRun::of(ENGINES, &config, &export, &state, &path, Some(&mut source)).unwrap();
+        let first = FirstRun::of(
+            test_sessions(),
+            &config,
+            &export,
+            &state,
+            &path,
+            Some(&mut source),
+        )
+        .unwrap();
         assert!(first.slot.is_none());
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
@@ -849,7 +890,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, config, export) = config_with(dir.path(), "o", PG_DOWN_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
-        assert!(FirstRun::of(ENGINES, &config, &export, &state, &path, None).is_none());
+        assert!(FirstRun::of(test_sessions(), &config, &export, &state, &path, None).is_none());
     }
 
     /// The server handle reports a server it cannot reach as an error, never as a slot that is there or gone.
@@ -871,7 +912,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (path, config, export) = config_with(dir.path(), "o", MYSQL_SOURCE);
             let state = StateStore::open_in_memory().unwrap();
-            let first = FirstRun::of(ENGINES, &config, &export, &state, &path, None).unwrap();
+            let first =
+                FirstRun::of(test_sessions(), &config, &export, &state, &path, None).unwrap();
             write_checkpoint(dir.path());
             let key = key_of(&config, &export);
             let dest = export.destination.state_key();

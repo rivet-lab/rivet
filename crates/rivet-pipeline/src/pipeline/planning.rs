@@ -1,5 +1,6 @@
 //! The decisions `run` takes before its first write, taken by `check`, `doctor` and `plan` through the same functions.
 
+use crate::access::RunSessions;
 use crate::pipeline::cdc;
 use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
 use crate::pipeline::cdc_job;
@@ -14,7 +15,6 @@ use std::path::Path;
 
 use crate::config::{Config, ExportConfig, ExportMode};
 use crate::error::Result;
-use crate::pipeline::sessions::RunSessions;
 use crate::plan::ResolvedRunPlan;
 use crate::plan::validate::Diagnostic;
 use crate::source::Source;
@@ -61,7 +61,7 @@ pub struct AdmittedExport {
 
 /// The batch plan of one export, with a missing relation coded and a rejected plan refused: the one build `run` executes.
 pub(crate) fn plan_batch_export(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     probe: Option<&mut dyn Source>,
     config: &Config,
     export: &ExportConfig,
@@ -74,7 +74,7 @@ pub(crate) fn plan_batch_export(
     }
     let plan = crate::plan::build::build_plan_on(
         probe,
-        engines.of,
+        sessions,
         config,
         export,
         config_dir,
@@ -220,18 +220,18 @@ fn refuse_uncuttable_chunks(src: &mut dyn Source, plan: &ResolvedRunPlan) -> Res
 
 /// The exports `config` runs for `export_name` with every `partition_by` expanded, as `run` selects them.
 pub(crate) fn select_exports(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &Config,
     export_name: Option<&str>,
     config_dir: &Path,
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<Vec<ExportConfig>> {
-    RunSet::select(config, export_name)?.in_process(engines, &config.source, config_dir, params)
+    RunSet::select(config, export_name)?.in_process(sessions, &config.source, config_dir, params)
 }
 
 /// The assemblies and the shared source connection (or why it failed) one export is planned and admitted against.
 pub struct Probe<'a> {
-    pub engines: crate::source::engine_interface::Engines,
+    pub sessions: &'a RunSessions,
     pub warehouses: crate::load::target::Warehouses,
     pub src: &'a mut std::result::Result<Box<dyn Source>, anyhow::Error>,
     /// Whether the windows of a chunked export are cut here; `rivet plan` cuts and seals them itself.
@@ -258,7 +258,7 @@ fn without_limits(src: &mut Result<Box<dyn Source>>) -> Result<Option<&mut dyn S
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
 pub fn plan_and_admit(
     Probe {
-        engines,
+        sessions,
         warehouses,
         src,
         cut_chunks,
@@ -272,7 +272,7 @@ pub fn plan_and_admit(
 ) -> Result<AdmittedExport> {
     let config_dir = crate::pipeline::cdc_job::dir_of(config_path);
     plan_batch_export(
-        engines,
+        sessions,
         connected(src),
         config,
         export,
@@ -290,7 +290,7 @@ pub fn plan_and_admit(
             _rehearsed: r,
         })
     })
-    .and_then(|p| refuse_recorded_unit(crate::pipeline::Assembly { engines, warehouses }, state, config, export, config_dir, params).map(|()| p))
+    .and_then(|p| refuse_recorded_unit(crate::pipeline::Assembly { sessions, warehouses }, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
@@ -316,7 +316,7 @@ pub fn plan_and_admit(
         if seeded!("dropped-table-under-a-cursor-miscoded", true, false) {
             return e;
         }
-        let grants = engines.grants_of(&config.source);
+        let grants = sessions.grants_of(&config.source);
         let grants = grants.filter(|_| seeded!("check-skips-the-revoked-column", false, true));
         let e = crate::source::column_grants::code_a_revoked_column(e, &export.name, grants, false);
         missing_relation_of(export)(e)
@@ -333,7 +333,7 @@ fn refuse_a_stream_prefix(plan: &ResolvedRunPlan) -> Result<()> {
 
 /// The recorded-unit refusal `run` meets, read from the state beside the config.
 fn refuse_recorded_unit(
-    assembly: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly<'_>,
     state: Option<&StateStore>,
     config: &Config,
     export: &ExportConfig,
@@ -408,7 +408,7 @@ fn rehearse_stream_prefixes(export: &ExportConfig) -> Result<()> {
 
 /// Every selected batch export, and with `whole_run` its chunk windows (`rivet plan` cuts them itself) and every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
 pub fn plan_run(
-    assembly: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly<'_>,
     config: &Config,
     config_path: &str,
     export_name: Option<&str>,
@@ -416,9 +416,8 @@ pub fn plan_run(
     flags: PlanFlags,
     whole_run: bool,
 ) -> Result<Vec<(String, Result<AdmittedExport>)>> {
-    let sessions = RunSessions::of_run(assembly, 0);
     plan_run_over(
-        &sessions,
+        assembly,
         config,
         config_path,
         export_name,
@@ -428,9 +427,9 @@ pub fn plan_run(
     )
 }
 
-/// [`plan_run`] over the connections of `sessions`, which keep the one it asked over.
+/// [`plan_run`] which keeps the connection it asked over.
 pub fn plan_run_over(
-    sessions: &RunSessions,
+    assembly: crate::pipeline::Assembly<'_>,
     config: &Config,
     config_path: &str,
     export_name: Option<&str>,
@@ -438,13 +437,12 @@ pub fn plan_run_over(
     flags: PlanFlags,
     whole_run: bool,
 ) -> Result<Vec<(String, Result<AdmittedExport>)>> {
-    let assembly = sessions.assembly();
     let crate::pipeline::Assembly {
-        engines,
+        sessions,
         warehouses,
     } = assembly;
     let config_dir = cdc_job::dir_of(config_path);
-    let exports = select_exports(engines, config, export_name, config_dir, params)?;
+    let exports = select_exports(sessions, config, export_name, config_dir, params)?;
     let state = seeded!(
         "setup-green-over-dead-state-postgres",
         StateStore::open_beside_if_present(config_dir)
@@ -461,7 +459,7 @@ pub fn plan_run_over(
         if export.mode != ExportMode::Cdc {
             let one = plan_and_admit(
                 Probe {
-                    engines,
+                    sessions,
                     warehouses,
                     src: &mut src,
                     cut_chunks: whole_run,
@@ -481,7 +479,7 @@ pub fn plan_run_over(
         }
         let shared = without_limits(&mut src)?;
         let stream = Stream {
-            engines,
+            sessions,
             warehouses,
             config,
             export,
@@ -513,7 +511,7 @@ pub fn plan_run_over(
                 for leg in legs {
                     let one = plan_and_admit(
                         Probe {
-                            engines,
+                            sessions,
                             warehouses,
                             src: &mut src,
                             cut_chunks: whole_run,
@@ -561,13 +559,13 @@ pub(crate) fn refuse_to_seal(plan: &ResolvedRunPlan) -> Result<()> {
 
 /// `build_plan` without the run's validate, reconcile or resume, its error coded as every caller codes it.
 pub(crate) fn build_plan_coded(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     config: &crate::config::Config,
     export: &crate::config::ExportConfig,
     config_dir: &std::path::Path,
     params: Option<&BTreeMap<String, String>>,
 ) -> crate::error::Result<crate::plan::ResolvedRunPlan> {
-    crate::plan::build_plan(engines.of, config, export, config_dir, params)
+    crate::plan::build_plan(sessions, config, export, config_dir, params)
         .map_err(missing_relation_of(export))
 }
 
@@ -629,12 +627,12 @@ pub mod test_support {
 mod tests {
     use crate::pipeline::planning::plan_run_over;
     use crate::pipeline::planning::test_support::*;
-    use crate::pipeline::sessions::RunSessions;
 
     /// A run's validate, reconcile, resume and strict switches each reach the plan flags, one at a time.
     #[test]
     fn plan_flags_of_a_run_carry_each_switch() {
-        let base = crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, true, false);
+        let base =
+            crate::pipeline::RunOptions::apply(crate::pipeline::test_assembly(), true, false);
         let flags = |opts: &crate::pipeline::RunOptions<'_>| {
             let f = PlanFlags::of_run(opts);
             (f.validate, f.reconcile, f.resume, f.strict)
@@ -712,7 +710,7 @@ mod tests {
         let (_, config, state) = crate::pipeline::load_spec::tests::kept_microseconds();
         let guard = |state| {
             refuse_recorded_unit(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 state,
                 &config,
                 &config.exports[0],
@@ -737,7 +735,7 @@ mod tests {
             };
             let export = &config.exports[0];
             let err = plan_batch_export(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::test_sessions(),
                 None,
                 &config,
                 export,
@@ -1124,7 +1122,7 @@ mod tests {
     /// The verdict of `orders` as `plan_run` plans it over the state beside the config in `dir`.
     fn verdict_of_orders(config: &Config, dir: &Path) -> Result<AdmittedExport> {
         let mut planned = plan_run(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             config,
             dir.join("rivet.yaml").to_str().unwrap(),
             None,
@@ -1145,11 +1143,15 @@ mod tests {
         let path = dir.path().join("rivet.yaml");
         let mut config = incremental_config(dir.path(), "updated_at", "out");
         config.source.columns_from = Some(crate::config::ColumnsFrom::Grants);
-        let sessions = RunSessions::of_questions(crate::pipeline::TEST_ASSEMBLY);
+        let sessions = crate::access::no_sessions().for_questions();
+        let assembly = crate::pipeline::Assembly {
+            sessions: &sessions,
+            ..crate::pipeline::test_assembly()
+        };
         let kept = crate::source::catalog::scripted::ScriptedSource::default();
         sessions.give(Box::new(kept.context("kept")));
         let (path, flags) = (path.to_str().unwrap(), PlanFlags::default());
-        let planned = plan_run_over(&sessions, &config, path, None, None, flags, false);
+        let planned = plan_run_over(assembly, &config, path, None, None, flags, false);
         assert!(planned.is_ok(), "no connection of its own is opened");
         let told = sessions.take().and_then(|mut src| src.server_context());
         assert_eq!(told.as_deref(), Some("kept"));
@@ -1163,7 +1165,7 @@ mod tests {
         let mut config = incremental_config(dir.path(), "updated_at", "out");
         let mut planned = |policy| {
             config.source.columns_from = policy;
-            let assembly = crate::pipeline::TEST_ASSEMBLY;
+            let assembly = crate::pipeline::test_assembly();
             let (path, flags) = (path.to_str().unwrap(), PlanFlags::default());
             plan_run(assembly, &config, path, None, None, flags, false).map(|all| all.len())
         };
@@ -1204,7 +1206,7 @@ mod tests {
 
         let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
         let key = crate::plan::build_plan(
-            crate::pipeline::TEST_ENGINES.of,
+            crate::pipeline::test_sessions(),
             &wrote,
             &wrote.exports[0],
             dir,
@@ -1252,7 +1254,7 @@ mod tests {
             "planning completed the legacy row"
         );
         let key = crate::plan::build_plan(
-            crate::pipeline::TEST_ENGINES.of,
+            crate::pipeline::test_sessions(),
             &config,
             &config.exports[0],
             dir,

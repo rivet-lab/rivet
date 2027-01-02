@@ -65,7 +65,7 @@ pub(crate) mod run;
 pub(crate) mod run_set;
 mod run_store;
 mod schema_drift;
-pub(crate) mod sessions;
+
 mod single;
 mod sink;
 mod slot_cmd;
@@ -127,61 +127,27 @@ pub mod for_tests {
 #[cfg(test)]
 pub(crate) mod connecting_engine;
 
-/// What the bin assembles and hands to the pipeline as a value (ADR-0044 rule 7): who answers for each source and for each warehouse.
+/// What the bin assembles and hands to the pipeline as a value (ADR-0044 rule 7): the sessions of its source, and who answers for each warehouse.
 #[derive(Debug, Clone, Copy)]
-pub struct Assembly {
-    pub engines: crate::source::engine_interface::Engines,
+pub struct Assembly<'a> {
+    /// The one owner of the command's source connections.
+    pub sessions: &'a crate::access::RunSessions,
     pub warehouses: crate::load::target::Warehouses,
 }
 
-/// Both assemblies of a pipeline unit test.
+/// Sessions of one unit test: every engine answers its identity, and refuses every read and every connection.
 #[cfg(test)]
-pub(crate) const TEST_ASSEMBLY: Assembly = Assembly {
-    engines: TEST_ENGINES,
-    warehouses: test_warehouse::TEST_WAREHOUSES,
-};
-
-/// The engine assembly of a pipeline unit test: every engine answers its identity and refuses every read.
-#[cfg(test)]
-pub(crate) const TEST_ENGINES: crate::source::engine_interface::Engines =
-    crate::source::engine_interface::Engines {
-        of: test_engine,
-        all: test_engines,
-    };
-
-/// The test engine that answers for `source_type`.
-#[cfg(test)]
-fn test_engine(
-    source_type: crate::config::SourceType,
-) -> &'static dyn crate::source::engine_interface::EngineInterface {
-    use crate::config::SourceType;
-    use crate::source::engine_interface::ReadsNothing;
-    static POSTGRES: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Postgres));
-    static MYSQL: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Mysql));
-    static MSSQL: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Mssql));
-    static ORACLE: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Oracle));
-    static MONGO: ReadsNothing = ReadsNothing(crate::types::UnreadTypes(SourceType::Mongo));
-    match source_type {
-        SourceType::Postgres => &POSTGRES,
-        SourceType::Mysql => &MYSQL,
-        SourceType::Mssql => &MSSQL,
-        SourceType::Oracle => &ORACLE,
-        SourceType::Mongo => &MONGO,
-    }
+pub(crate) fn test_sessions() -> &'static crate::access::RunSessions {
+    Box::leak(Box::new(crate::access::no_sessions()))
 }
 
-/// Every test engine, in `SourceType::ALL` order.
+/// The assembly of one pipeline unit test, over [`test_sessions`].
 #[cfg(test)]
-fn test_engines() -> &'static [&'static dyn crate::source::engine_interface::EngineInterface] {
-    static ALL: std::sync::LazyLock<
-        Vec<&'static dyn crate::source::engine_interface::EngineInterface>,
-    > = std::sync::LazyLock::new(|| {
-        crate::config::SourceType::ALL
-            .into_iter()
-            .map(test_engine)
-            .collect()
-    });
-    &ALL
+pub(crate) fn test_assembly() -> Assembly<'static> {
+    Assembly {
+        sessions: test_sessions(),
+        warehouses: test_warehouse::TEST_WAREHOUSES,
+    }
 }
 
 pub(crate) use run::multi_export_mode;

@@ -93,6 +93,20 @@ impl<'a> SourceLink<'a> {
     }
 }
 
+/// What opens a connection to a source of one engine; only the run owner (`rivet-access`) is handed one (ADR-0044).
+pub trait Dial: Sync {
+    /// A reader connected to a source of this engine at a resolved `url`.
+    fn dial(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>>;
+}
+
+/// The engines asked whether an error is a column denial.
+pub type ColumnDenials = &'static [&'static dyn EngineInterface];
+
 /// The engine assembly the bin hands to shared code as a value (ADR-0044 rule 7).
 #[derive(Debug, Clone, Copy)]
 pub struct Engines {
@@ -103,11 +117,6 @@ pub struct Engines {
 }
 
 impl Engines {
-    /// A reader of the source `config` names, its URL resolved.
-    pub fn create_source(&self, config: &crate::config::SourceConfig) -> Result<Box<dyn Source>> {
-        crate::source::create_source((self.of)(config.source_type), config)
-    }
-
     /// The engines that judge a column denial for `config`, when its `columns_from: grants` policy is on.
     pub fn grants_of(
         &self,
@@ -127,14 +136,6 @@ pub trait EngineInterface: Sync {
 
     /// What `rivet init` reads from this engine's catalog and writes in a config for it.
     fn init(&self) -> InitEngine;
-
-    /// A reader connected to a source of this engine at a resolved `url`.
-    fn connect(
-        &self,
-        url: &str,
-        tls: Option<&TlsConfig>,
-        mongo: Option<&MongoConfig>,
-    ) -> Result<Box<dyn Source>>;
 
     /// A session that answers what an operator asks the server at `source`; it only reads.
     fn server_stats(&self, source: SourceLink<'_>) -> Result<Box<dyn ServerStats>>;
@@ -439,6 +440,20 @@ impl CdcSlots for UnreadSlots {
 pub struct ReadsNothing(pub UnreadTypes);
 
 #[cfg(any(test, feature = "testkit"))]
+impl Dial for ReadsNothing {
+    fn dial(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>> {
+        Err(anyhow::Error::uncoded(std::io::Error::other(
+            "the test engine reads nothing",
+        )))
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
 impl EngineInterface for ReadsNothing {
     fn source_type(&self) -> SourceType {
         self.0.0
@@ -454,17 +469,6 @@ impl EngineInterface for ReadsNothing {
 
     fn server_stats(&self, _source: SourceLink<'_>) -> Result<Box<dyn ServerStats>> {
         Err(test_anyhow!("the test engine reads nothing"))
-    }
-
-    fn connect(
-        &self,
-        _url: &str,
-        _tls: Option<&TlsConfig>,
-        _mongo: Option<&MongoConfig>,
-    ) -> Result<Box<dyn Source>> {
-        Err(anyhow::Error::uncoded(std::io::Error::other(
-            "the test engine reads nothing",
-        )))
     }
 
     fn columns_from_grants_boundary(&self) -> &'static str {

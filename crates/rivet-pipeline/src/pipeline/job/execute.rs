@@ -1,5 +1,6 @@
 //! The one script every batch run goes through after its plan is resolved.
 
+use crate::access::RunSessions;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -163,7 +164,7 @@ fn run_batch_runner(
     ((config_path, configured_as), chunk_source): ((&str, &str), chunked::ChunkSource),
     meta: &mut MetaConn<'_>,
 ) -> Result<()> {
-    let sessions = meta.sessions;
+    let sessions = meta.sessions();
     match runner_of(plan) {
         BatchRunner::ChunkedParallelCheckpoint => {
             sessions.close_unwanted();
@@ -179,14 +180,7 @@ fn run_batch_runner(
         }
         BatchRunner::ChunkedParallel => {
             sessions.close_unwanted();
-            chunked::run_chunked_parallel(
-                sessions.engines(),
-                state,
-                plan,
-                summary,
-                chunk_source,
-                meta,
-            )
+            chunked::run_chunked_parallel(sessions, state, plan, summary, chunk_source, meta)
         }
         BatchRunner::Single
         | BatchRunner::ChunkedSequential
@@ -226,7 +220,7 @@ fn coded_read_failure(
     let e = crate::source::column_grants::code_a_revoked_column(
         e,
         &plan.export_name,
-        meta.engines().grants_of(&plan.source),
+        meta.sessions().grants_of(&plan.source),
         cdc_leg,
     );
     crate::source::code_a_missing_relation(
@@ -242,15 +236,15 @@ fn refused_before_reading<'a>(
     plan: &ResolvedRunPlan,
     state: &'a StateStore,
     summary: &mut RunSummary,
-    (strict, engines): (bool, crate::source::engine_interface::Engines),
+    (strict, sessions): (bool, &'a RunSessions),
     unresolved: Option<anyhow::Error>,
     asked: incarnation::Asked,
 ) -> Result<TypesFrom<'a>> {
     let answered = asked.told_to(summary);
     let types = if read_tells_types(plan) {
-        TypesFrom::the_read(state, strict, engines)
+        TypesFrom::the_read(state, strict, sessions)
     } else {
-        judge_open_columns(plan, state, summary, (strict, engines), unresolved)?;
+        judge_open_columns(plan, state, summary, (strict, sessions), unresolved)?;
         TypesFrom::Question
     };
     frame::RunnerFrame::refuse_cross_shape_prefix(plan)?;
@@ -423,7 +417,7 @@ pub(super) fn execute_resolved_plan(
     let run = &tail.run;
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
-    let judging = (run.strict, meta.engines());
+    let judging = (run.strict, meta.sessions());
     let gate = refused_before_reading(plan, state, &mut summary, judging, cause, bound.asked);
     let source = run.source_of(tail.runner_config_path, tail.chunk_source, plan);
     let claimed = (&progress, &run_lease);
@@ -523,8 +517,8 @@ mod tests {
         RunTail, TailPolicy, execute_resolved_plan, refused_before_reading,
         unexpanded_partition_error,
     };
-    use crate::pipeline::job::meta_conn::{MetaConn, test_sessions};
-    use crate::pipeline::sessions::RunSessions;
+    use crate::pipeline::job::meta_conn::MetaConn;
+
     use crate::pipeline::summary::RunSummary;
     use crate::pipeline::{chunked, incarnation};
     use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
@@ -564,7 +558,7 @@ mod tests {
                     record_load_spec: false,
                     run: RunTail::default(),
                 },
-                MetaConn::open(test_sessions(), &plan.source),
+                MetaConn::open(crate::pipeline::test_assembly(), &plan.source),
             );
             assert_eq!(
                 result.unwrap_err().to_string(),
@@ -610,7 +604,7 @@ mod tests {
         };
         for force in [false, true] {
             let opts =
-                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, force, false);
+                crate::pipeline::RunOptions::apply(crate::pipeline::test_assembly(), force, false);
             let tail = RunTail::of(&export, &config, &[], &opts);
             assert_eq!(named(&tail), "c.yaml orders");
             assert_eq!(tail.force, force);
@@ -640,7 +634,7 @@ mod tests {
                 record_load_spec: false,
                 run: RunTail::default(),
             },
-            MetaConn::open(test_sessions(), &plan.source),
+            MetaConn::open(crate::pipeline::test_assembly(), &plan.source),
         );
         assert!(result.is_err(), "nothing listens on 127.0.0.1:9999");
         assert_eq!(summary.status, "failed");
@@ -659,7 +653,12 @@ mod tests {
             plan.export_name = format!("leaves_{left}");
             let state = StateStore::open_in_memory().unwrap();
             let config = dir.path().join("rivet.yaml").to_string_lossy().into_owned();
-            let sessions = RunSessions::of_run(crate::pipeline::TEST_ASSEMBLY, 2);
+            let sessions = crate::access::no_sessions();
+            let _expected = sessions.expecting(2);
+            let assembly = crate::pipeline::Assembly {
+                sessions: &sessions,
+                ..crate::pipeline::test_assembly()
+            };
             let src = ScriptedSource::default();
             sessions.keep(Box::new(match delivers {
                 true => src.export_with(|_, _| Ok(())),
@@ -679,7 +678,7 @@ mod tests {
                     record_load_spec: false,
                     run: RunTail::default(),
                 },
-                MetaConn::open(&sessions, &plan.source),
+                MetaConn::open(assembly, &plan.source),
             );
             assert_eq!(result.is_ok(), delivers, "{result:?}");
             let reopened = (0..3).filter(|_| sessions.open(&plan.source).is_ok());
@@ -697,7 +696,7 @@ mod tests {
                 plan,
                 &state,
                 &mut RunSummary::new(plan),
-                (false, crate::pipeline::TEST_ENGINES),
+                (false, crate::pipeline::test_sessions()),
                 None,
                 asked,
             )

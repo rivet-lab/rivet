@@ -1,11 +1,12 @@
 //! The one source connection a run asks its own questions over.
 
+use crate::access::{Another, RunSessions};
 use crate::error::Result;
-use crate::pipeline::sessions::RunSessions;
+use crate::pipeline::Assembly;
 
 /// A batch run's one metadata connection: opened at the start, reopened once if it died idle.
 pub(crate) struct MetaConn<'a> {
-    pub(super) sessions: &'a RunSessions,
+    pub(super) assembly: Assembly<'a>,
     pub(super) cfg: &'a crate::config::SourceConfig,
     pub(super) src: Option<Box<dyn crate::source::Source>>,
     pub(super) failed: Option<anyhow::Error>,
@@ -13,13 +14,13 @@ pub(crate) struct MetaConn<'a> {
 
 impl<'a> MetaConn<'a> {
     /// Connect once for the run; a failed connect leaves it empty rather than failing the run.
-    pub(crate) fn open(sessions: &'a RunSessions, cfg: &'a crate::config::SourceConfig) -> Self {
-        let (src, failed) = match sessions.open(cfg) {
+    pub(crate) fn open(assembly: Assembly<'a>, cfg: &'a crate::config::SourceConfig) -> Self {
+        let (src, failed) = match assembly.sessions.open(cfg) {
             Ok(src) => (Some(src), None),
             Err(e) => (None, Some(e)),
         };
         Self {
-            sessions,
+            assembly,
             cfg,
             src,
             failed,
@@ -35,7 +36,7 @@ impl<'a> MetaConn<'a> {
     #[cfg(test)]
     pub(crate) fn empty(cfg: &'a crate::config::SourceConfig) -> Self {
         Self {
-            sessions: test_sessions(),
+            assembly: crate::pipeline::test_assembly(),
             cfg,
             src: None,
             failed: None,
@@ -60,19 +61,19 @@ impl<'a> MetaConn<'a> {
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         let src = match self.src.take() {
             Some(src) => src,
-            None => self.sessions.open(self.cfg)?,
+            None => self.assembly.sessions.open(self.cfg)?,
         };
         Ok(self.src.insert(src).as_mut())
     }
 
-    /// The engine assembly this connection reopens through.
-    pub(crate) fn engines(&self) -> crate::source::engine_interface::Engines {
-        self.sessions.engines()
+    /// The sessions this connection comes from.
+    pub(crate) fn sessions(&self) -> &'a RunSessions {
+        self.assembly.sessions
     }
 
     /// The assembly the run received from the bin.
-    pub(crate) fn assembly(&self) -> crate::pipeline::Assembly {
-        self.sessions.assembly()
+    pub(crate) fn assembly(&self) -> Assembly<'a> {
+        self.assembly
     }
 
     /// The warehouses of the run's assembly.
@@ -83,7 +84,7 @@ impl<'a> MetaConn<'a> {
     /// The `result` of an export; one that delivered leaves the connection to the next export of the run.
     pub(crate) fn handed_back(self, result: Result<()>) -> Result<()> {
         if let (Ok(()), Some(src)) = (&result, self.src) {
-            self.sessions.keep(src);
+            self.assembly.sessions.keep(src);
         }
         result
     }
@@ -99,10 +100,10 @@ impl<'a> MetaConn<'a> {
         self.src = kept;
         match lent {
             Some(src) => {
-                self.sessions.close_unwanted();
+                self.assembly.sessions.close_unwanted();
                 Ok(src)
             }
-            None => self.sessions.open_to_read(self.cfg),
+            None => self.assembly.sessions.open_to_read(self.cfg),
         }
     }
 
@@ -123,30 +124,21 @@ impl<'a> MetaConn<'a> {
         &mut self,
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         self.src = None;
-        let fresh = self.engines().create_source(self.cfg)?;
+        let fresh = self.sessions().another(self.cfg, Another::Retry)?;
         Ok(self.src.insert(fresh).as_mut())
     }
 }
 
-/// The sessions of a test that shares none with another.
-#[cfg(test)]
-pub(super) fn test_sessions() -> &'static RunSessions {
-    Box::leak(Box::new(RunSessions::of_run(
-        crate::pipeline::TEST_ASSEMBLY,
-        2,
-    )))
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::pipeline::job::meta_conn::{MetaConn, test_sessions};
+    use crate::pipeline::job::meta_conn::MetaConn;
     use crate::pipeline::job::test_support::{meta_holding, unreachable_source};
 
     /// A run whose open could not connect hands the cause on once.
     #[test]
     fn an_open_that_could_not_connect_says_why_once() {
         let source = crate::plan::test_support::test_plan().source;
-        let mut meta = MetaConn::open(test_sessions(), &source);
+        let mut meta = MetaConn::open(crate::pipeline::test_assembly(), &source);
         let said = [meta.open_failure(), meta.open_failure()].map(|cause| cause.is_some());
         assert_eq!(said, [true, false], "the test engine opens no connection");
     }

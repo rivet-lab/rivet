@@ -1,5 +1,6 @@
 //! `rivet repair` — targeted re-export of reconcile mismatches (Epic H).
 
+use crate::access::RunSessions;
 use crate::error::codes;
 use crate::pipeline::chunked;
 use crate::pipeline::commit;
@@ -45,7 +46,7 @@ pub enum RepairReportSource {
 }
 
 pub fn run_repair_command(
-    assembly: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly<'_>,
     config_path: &str,
     export_name: &str,
     params: Option<&BTreeMap<String, String>>,
@@ -53,7 +54,7 @@ pub fn run_repair_command(
     execute: bool,
     format: RepairOutputFormat,
 ) -> Result<()> {
-    let engines = assembly.engines;
+    let sessions = assembly.sessions;
     let config = Config::load_with_params(config_path, params)?;
     let config_dir = Path::new(config_path)
         .parent()
@@ -61,7 +62,7 @@ pub fn run_repair_command(
 
     let export = &crate::pipeline::run_set::RunSet::one(&config, export_name)?;
 
-    let mut plan = planning::build_plan_coded(engines, &config, export, config_dir, params)?;
+    let mut plan = planning::build_plan_coded(sessions, &config, export, config_dir, params)?;
     if !matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
         crate::rivet_bail!(
             crate::error::codes::CLI_OPTION_UNSUPPORTED,
@@ -72,7 +73,7 @@ pub fn run_repair_command(
 
     let reads_the_source = execute || matches!(report_source, RepairReportSource::Auto);
     if reads_the_source {
-        plan = incarnation::bound_to_source(engines, &plan)?.unwrap_or(plan);
+        plan = incarnation::bound_to_source(sessions, &plan)?.unwrap_or(plan);
     }
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
@@ -82,7 +83,7 @@ pub fn run_repair_command(
         finalize::mark_unmarked_runs(&state, &plan, export_name).stop()?;
     }
     let reconcile_report =
-        load_or_build_reconcile(engines, &plan, &state, report_source, config_path)?;
+        load_or_build_reconcile(sessions, &plan, &state, report_source, config_path)?;
     let repair_plan = RepairPlan::from_reconcile(&reconcile_report);
 
     if !execute {
@@ -148,7 +149,7 @@ fn require_destination_manifest(dest: &dyn crate::destination::Destination) -> R
 }
 
 fn load_or_build_reconcile(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     source: RepairReportSource,
@@ -179,7 +180,7 @@ fn load_or_build_reconcile(
             Ok(r)
         }
         RepairReportSource::Auto => {
-            reconcile_cmd::reconcile_chunked_fresh(engines, plan, state, config_path)
+            reconcile_cmd::reconcile_chunked_fresh(sessions, plan, state, config_path)
         }
     }
 }
@@ -211,13 +212,13 @@ fn carry_chunk_index(
 
 /// Export the chunks of `repair_plan` again and record them: the report, and the first error of a chunk that failed while the others were repaired.
 pub fn execute_repair(
-    assembly: crate::pipeline::Assembly,
+    assembly: crate::pipeline::Assembly<'_>,
     plan: &mut ResolvedRunPlan,
     state: &StateStore,
     repair_plan: RepairPlan,
     config_path: &str,
 ) -> Result<(RepairReport, Result<()>)> {
-    let engines = assembly.engines;
+    let sessions = assembly.sessions;
     let _run_lease = if seeded!("repair-rewrites-chunks-beside-a-live-run", false, true) {
         Some(chunked::claim_export_progress(
             state,
@@ -239,7 +240,7 @@ pub fn execute_repair(
     let dest = crate::destination::create_destination(&plan.destination)?;
     require_finished_export(plan, state, config_path, &*dest)?;
 
-    let mut src = engines.create_source(&plan.source)?;
+    let mut src = sessions.open(&plan.source)?;
     let mut results = Vec::with_capacity(repair_plan.actions.len());
     let mut every_chunk = Ok(());
     job::metrics::recorded(state, plan, REPAIR_MODE, |summary| {
@@ -288,7 +289,7 @@ fn export_chunks_again(
         &dyn crate::destination::Destination,
     ),
     (assembly, src): (
-        crate::pipeline::Assembly,
+        crate::pipeline::Assembly<'_>,
         &mut Box<dyn crate::source::Source>,
     ),
     actions: &[RepairAction],
@@ -1069,7 +1070,7 @@ mod tests {
         )
         .unwrap();
         let err = run_repair_command(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             path.to_str().unwrap(),
             "absent",
             None,
@@ -1107,7 +1108,7 @@ mod tests {
             .unwrap()
             .expect("the live run's lease");
         let err = execute_repair(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &mut plan,
             &repair,
             actions(),
@@ -1124,7 +1125,7 @@ mod tests {
         );
         drop(held);
         let after = execute_repair(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &mut plan,
             &repair,
             actions(),
@@ -1543,7 +1544,7 @@ mod tests {
         f.repair("r1", None).unwrap();
         let dest = crate::destination::create_destination(&dest_cfg(&f.exp())).unwrap();
         let rec = crate::pipeline::manifest_reconcile::reconcile_manifest_against_listing(
-            crate::pipeline::TEST_ASSEMBLY.warehouses,
+            crate::pipeline::test_assembly().warehouses,
             &f.manifest().unwrap(),
             &dest.list_prefix("").unwrap(),
             "",
@@ -1563,7 +1564,7 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         let missing = dir.path().join("absent.json").to_str().unwrap().to_string();
         let err = load_or_build_reconcile(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             &plan,
             &state,
             RepairReportSource::File(missing),
@@ -1574,7 +1575,7 @@ mod tests {
         let garbage = dir.path().join("garbage.json");
         std::fs::write(&garbage, b"not json").unwrap();
         let err = load_or_build_reconcile(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             &plan,
             &state,
             RepairReportSource::File(garbage.to_str().unwrap().to_string()),
@@ -1628,7 +1629,7 @@ mod tests {
             skipped: Vec::new(),
         };
         let err = execute_repair(
-            crate::pipeline::TEST_ASSEMBLY,
+            crate::pipeline::test_assembly(),
             &mut plan,
             &state,
             actions,
@@ -1651,7 +1652,7 @@ mod tests {
             let before = listing(&prefix);
             let actions = one_action(&plan, "1");
             let err = execute_repair(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 &mut plan,
                 &state,
                 actions,
@@ -1722,7 +1723,7 @@ mod tests {
         };
         let repair = |report: String, execute: bool| {
             run_repair_command(
-                crate::pipeline::TEST_ASSEMBLY,
+                crate::pipeline::test_assembly(),
                 cfg.to_str().unwrap(),
                 "orders",
                 None,

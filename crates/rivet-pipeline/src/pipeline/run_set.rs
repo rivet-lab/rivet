@@ -1,5 +1,6 @@
 //! The exports one invocation runs, resolved once for every entry point (`run`, `apply`, `--pool`).
 
+use crate::access::RunSessions;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -64,13 +65,15 @@ impl RunSet {
     /// The exports to run in this process: each `partition_by` export replaced by one export per bucket.
     pub(crate) fn in_process(
         &self,
-        engines: crate::source::engine_interface::Engines,
+        sessions: &RunSessions,
         source: &SourceConfig,
         config_dir: &Path,
         params: Option<&BTreeMap<String, String>>,
     ) -> Result<Vec<ExportConfig>> {
         let declared: Vec<&ExportConfig> = self.declared.iter().collect();
-        partition_expand::expand_partitioned_exports(engines, &declared, source, config_dir, params)
+        partition_expand::expand_partitioned_exports(
+            sessions, &declared, source, config_dir, params,
+        )
     }
 
     /// Whether `--parallel-export-processes` (`cli`) or the config asks for child processes.
@@ -179,7 +182,7 @@ mod tests {
         let set = RunSet::select(&cfg, Some("orders_base")).unwrap();
         let exports = set
             .in_process(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::test_sessions(),
                 &cfg.source,
                 Path::new("."),
                 None,
@@ -195,7 +198,7 @@ mod tests {
         let set = RunSet::select(&cfg, Some("events")).unwrap();
         assert!(
             set.in_process(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::test_sessions(),
                 &cfg.source,
                 Path::new("."),
                 None

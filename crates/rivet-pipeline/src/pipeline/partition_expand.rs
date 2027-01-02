@@ -1,5 +1,6 @@
 //! Value-based output partitioning expansion (`partition_by`).
 
+use crate::access::RunSessions;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -11,7 +12,7 @@ use crate::sql::{KeyEnd, Statement, aggregate_sql};
 
 /// Replace every `partition_by` export in `selected` with its per-bucket child exports.
 pub(crate) fn expand_partitioned_exports(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     selected: &[&ExportConfig],
     source: &SourceConfig,
     config_dir: &Path,
@@ -21,7 +22,7 @@ pub(crate) fn expand_partitioned_exports(
     for export in selected {
         match export.partition_by.as_deref() {
             None => out.push((*export).clone()),
-            Some(col) => expand_one(engines, export, col, source, config_dir, params, &mut out)?,
+            Some(col) => expand_one(sessions, export, col, source, config_dir, params, &mut out)?,
         }
     }
     Ok(out)
@@ -33,7 +34,7 @@ pub(crate) fn any_partitioned(selected: &[&ExportConfig]) -> bool {
 }
 
 fn expand_one(
-    engines: crate::source::engine_interface::Engines,
+    sessions: &RunSessions,
     export: &ExportConfig,
     col: &str,
     source: &SourceConfig,
@@ -41,10 +42,10 @@ fn expand_one(
     params: Option<&BTreeMap<String, String>>,
     out: &mut Vec<ExportConfig>,
 ) -> Result<()> {
-    let mut src = engines.create_source(source)?;
+    let mut src = sessions.open(source)?;
     src.limit_statements(crate::plan::build::question_limits(source, export))?;
     let projected =
-        crate::plan::build::project_table_read(Some(src.as_mut()), engines.of, source, export)?;
+        crate::plan::build::project_table_read(Some(src.as_mut()), sessions, source, export)?;
     let base_query = projected
         .as_ref()
         .unwrap_or(export)
@@ -275,7 +276,7 @@ mod tests {
         let source = crate::plan::test_support::test_plan().source;
         let dir = tempfile::tempdir().unwrap();
         let r = expand_partitioned_exports(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::test_sessions(),
             &[&parent],
             &source,
             dir.path(),
@@ -353,7 +354,7 @@ exports:
         .unwrap();
         let plan = |c: &ExportConfig| {
             crate::plan::build_plan(
-                crate::pipeline::TEST_ENGINES.of,
+                crate::pipeline::test_sessions(),
                 &cfg,
                 c,
                 Path::new("."),
