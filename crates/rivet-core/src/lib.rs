@@ -31,9 +31,11 @@ mod console;
 
 pub mod facade;
 
+mod answer;
 mod ca_file;
 mod change_order;
 mod durable;
+mod egress;
 mod engine;
 #[cfg(any(test, feature = "testkit"))]
 #[macro_use]
@@ -45,6 +47,7 @@ mod http;
 mod lenient;
 #[cfg(any(test, feature = "testkit"))]
 mod object_name;
+mod private_file;
 mod redact;
 mod resource;
 mod runner;

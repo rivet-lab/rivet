@@ -146,3 +146,4 @@
 - [ADR-0041 — One prefix verdict and one resume table](adr/0041-one-prefix-verdict-and-one-resume-table.md)
 - [ADR-0042 — Engine interface and matrices derived from code](adr/0042-engine-interface-and-derived-matrices.md)
 - [ADR-0046 — Iceberg as a load target](adr/0046-iceberg-load-target.md)
+- [ADR-0047 — An engine's answer carries its evidence](adr/0047-engine-answers-with-evidence.md)

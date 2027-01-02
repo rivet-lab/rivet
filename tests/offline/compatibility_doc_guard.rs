@@ -226,8 +226,8 @@ fn a_claim_the_stand_does_not_back_is_named() {
         read(NIGHTLY),
     );
     let gated = doc.replace(
-        "| PostgreSQL |       18 | Manual (`dev/stand`) |",
-        "| PostgreSQL |       18 | Release gate |",
+        "| PostgreSQL |       18 | Manual (`dev/stand`)",
+        "| PostgreSQL |       18 | Release gate",
     );
     assert_ne!(gated, doc, "the PostgreSQL 18 row moved");
     let l = lies(&gated, &compose, &stand, &nightly);
@@ -257,7 +257,7 @@ fn a_claim_the_stand_does_not_back_is_named() {
             .any(|m| m.starts_with("MongoDB 6.1: claims the nightly")),
         "{l:?}"
     );
-    let unknown = doc.replace("| Manual (`dev/stand`) |", "| Supported |");
+    let unknown = doc.replace("| Manual (`dev/stand`)", "| Supported");
     assert_eq!(
         lies(&unknown, &compose, &stand, &nightly).len(),
         1,

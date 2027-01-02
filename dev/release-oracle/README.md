@@ -124,9 +124,8 @@ everything set it is **~125 PASS / ~36 SKIP**. Always read the SKIP count before
 verdict.
 
 ```
-RIVET_PREV_RELEASE_BIN      /path/to/DOWNLOADED release binary   # REQUIRED for a release run: regression + differential + field replay (absent ⇒ FAIL, not SKIP); also the scale baseline
-RIVET_REGRESSION_SOURCE_URL postgresql://…                       # a PG the cell may seed regr_probe into
-RIVET_SCALE_<ENGINE>_URL    …                                    # batch-tier DBs, per engine
+RIVET_PREV_RELEASE_BIN      /path/to/DOWNLOADED release binary   # REQUIRED for a release run: regression + differential + field replay (absent ⇒ FAIL, not SKIP)
+RIVET_REGRESSION_SOURCE_URL postgresql://…                       # the stand PG that holds rivet_perf
 BQ_ORACLE_PROJECT           …   # BigQuery stage; default dev/stand/registry.yaml's, when a Google credential is at hand
 BQ_ORACLE_DATASET           …   # one dataset PER SOURCE is derived from this; default rivet_tmp_gate
 RIVET_SF_CONNECTION         …   # Snowflake live cells; default dev/stand/registry.yaml's `snowflake:` block (with the other RIVET_SF_*), when that `snow` connection logs in and sees the schema (its account, user and key also become RIVET_SNOWFLAKE_ACCOUNT/USER/KEY/ROLE, the login rivet itself signs in with)
@@ -145,12 +144,10 @@ than an error:
 * **The batch and CDC tiers of the dev stand are different servers with different
   auth.** The CDC mongo takes `rivet:rivet` + `authSource=admin`; the BATCH mongo
   (`:27105`) has **no auth at all** and refuses those credentials. Copying the CDC URL
-  shape gave `scale[mongo]` an authentication failure whose dead process measured
-  ~15 MB — and the cell reported `flat×1.01` **PASS**. The batch mongo also has no
-  `users` collection (it holds `orders` 200k / `events` 500k), so
-  `RIVET_SCALE_MONGO_SMALL=orders` is required or the export reads zero rows.
+  shape gave a memory cell an authentication failure whose dead process measured
+  ~15 MB — and the cell reported `flat×1.01` **PASS**.
 * **`--state-url` is process-wide.** `__main__` sets `RIVET_STATE_URL` for every child,
-  which defeats the per-binary state isolation the regression and scale cells build on
+  which defeats the per-binary state isolation the regression cells build on
   purpose: the previous release meets a schema the current tree just migrated and
   refuses to start (`expected schema v19 but reached v20`). Those cells now pin
   `RIVET_STATE_URL=""` themselves. If you add a cell that runs a DIFFERENT binary
@@ -210,7 +207,7 @@ bottle, the artifact users run, never a locally rebuilt parent):
 | stage (`dev/release_oracle/regression.py`) | compares | fails the release when | ledger rows |
 |---|---|---|---|
 | **`verify_release_regression`** | prev WRITES → cur READS (format compat), and cur's wall-clock/RSS vs prev over a seeded 100K keyset+zstd fixture | cur cannot open prev's manifest+parts (`rivet validate` + an independent DuckDB count == source), or cur is slower than prev × `RIVET_REGRESSION_WALL_TOL` (default 1.5×) | one (`release/regression`) |
-| **`verify_previous_release_differential`** | runs `dev/pytools/ab_regression.py` — **both** binaries over 8 identical scenarios (full, chunked-parallel, keyset-parallel, `chunk_checkpoint`, incremental, csv, crash+resume, error-exit + `plan --format json`) | **any** observable difference: exit code, file count, the manifest's accounting with its column checksums, or **the schema, footer metadata, column storage (compression, encodings, statistics), rows and row order DuckDB reads from the Parquet parts** — or fewer than 8 scenarios were compared | one per scenario **+ a `scenarios` row carrying the COUNT** |
+| **`verify_previous_release_differential`** | runs `dev/pytools/ab_regression.py` — **both** binaries on every engine over the same source (full, chunked-parallel, keyset-parallel, `chunk_checkpoint`, incremental, csv, CDC, crash+resume, error-exit + `plan --format json`), the engines side by side | **any** observable difference: exit code, file count, the manifest's accounting with its column checksums, or **the schema, footer metadata, column storage (compression, encodings, statistics), rows and row order DuckDB reads from the Parquet parts** — or a scenario the engine owes was not compared | one per engine and scenario **+ a `scenarios` row per engine carrying the COUNT** |
 | **`verify_field_symptom_replay`** | runs `dev/pytools/field_replay.py` — the field run's own shape (tiny `full` exports, a keyset majority at parallel 1/2/4, a few chunked, under a pool), both binaries, adaptive on and off | any of the four criteria fixed in the harness fails: **1** the OLD binary must shed at least once, **2** the NEW binary sheds zero on an idle source, **3** new makespan ≤ old × 1.05, **4** identical rows per export | one per criterion **+ a `criteria` row** |
 
 **Criterion 1 is the activation guard and is reported as such.** If the old binary
@@ -220,7 +217,7 @@ criteria 2–4 that "passed" underneath it are recorded **SKIP — vacuous**, ne
 The same rule governs the differential's per-scenario rows (a cell the harness marks
 `GRADED NOTHING` — both sides empty, the injected crash never fired — is a **FAIL**,
 not agreement) and its count row: a harness that compared zero scenarios also reports
-"no difference", so the **number of scenarios graded** is asserted (ratchet: 8) and
+"no difference", so **every scenario the harness declares** (`ab_regression.cells`) must be graded, and the count is
 printed in the row a reader sees.
 
 > **The replay fixture has a shelf life — plan its retirement, don't tune it away.**
@@ -247,7 +244,7 @@ fixture read as dead.
 three stages. This is the one deliberate exception to the gate's "a down service is
 SKIP" contract, and 0.24.4 is the reason: **a check that grades nothing must not
 report a non-failure.** Everything else in `regression.py` keeps the ordinary
-contract — an absent `RIVET_REGRESSION_SOURCE_URL` or `RIVET_SCALE_<ENGINE>_URL` is a
+contract — an absent `RIVET_REGRESSION_SOURCE_URL` is a
 down service, not a missing baseline, and still SKIPs.
 
 The escape is explicit, named after what it costs, and never a default:
@@ -288,11 +285,9 @@ count + slack, with BOTH numbers imported from the harness rather than re-typed)
 They must not be one knob: reading the same variable for both made the wrapper's
 budget the smaller number, so it always fired first and the harness's own graceful
 timeout could never be reached. The wrapper's expiry sends **SIGINT** and waits out a
-grace period before SIGKILL, because both harnesses clean up a SHARED stand on the
-way out (server-wide MySQL tmp-table globals; a seeded fixture table) and no SIGKILLed
-process runs its cleanup. That grace **defaults to the child's OWN cleanup worst
-case** — `field_replay.RESTORE_WORST_CASE` (3 retries × a `SET GLOBAL` + a read-back),
-`ab_regression.TEARDOWN_WORST_CASE` (the fixture `DROP`) — imported, not typed: a flat
+grace period before SIGKILL, because `field_replay` restores a SHARED stand on the
+way out (server-wide MySQL tmp-table globals) and no SIGKILLed process runs its cleanup. That grace **defaults to the child's OWN cleanup worst
+case** — `field_replay.RESTORE_WORST_CASE` (3 retries × a `SET GLOBAL` + a read-back) — imported, not typed: a flat
 300s against a ~3600s restore meant a wedged container (precisely the condition that
 makes the wrapper fire AND the restore slow) was killed mid-restore under a transcript
 asserting the cleanup had not run. `RIVET_ORACLE_CHILD_GRACE` overrides it; `0` is
@@ -321,8 +316,8 @@ now produce a row rather than silence:
 A harness that times out or dies
 without naming a scenario/criterion is a FAIL with its last output attached, never a
 quiet pass. The replay needs the **batch
-MySQL stand** (`rivet-mysql-1` at 127.0.0.1:3306) and the differential the **batch
-Postgres stand** (`rivet-postgres-1`) plus `duckdb` — with the stand down, criterion 1
+MySQL stand** (`rivet-mysql-1` at 127.0.0.1:3306) and the differential **every engine's batch
+and CDC server** plus `duckdb` — with the stand down, criterion 1
 (or the harness's own `expected_rows` guard) fails, which is the intended report:
 "this did not grade anything", not a skip.
 
@@ -333,7 +328,7 @@ the perf check below its slowdown.
 ## The measuring island — its own entry, its own record
 
 The stages that hold the whole machine (release regression, perf, source harm, previous-release
-differential, field symptom replay, scale memory, flat RSS) are the island: the `measured(...)`
+differential, field symptom replay, flat RSS) are the island: the `measured(...)`
 entries in `gate_stages`, derived from the `ALONE` marking and never listed twice. About 57 of a
 327-minute gate. `make release-oracle-full` does not run them; it stays a canonical record.
 
@@ -361,7 +356,8 @@ workflow (below), not in the gate's hosted half, which reports its seeded-recall
 hosted stage per engine; under `--live-shard i/n` those stages are dealt over the live slices beside the live modules. The last slices are the
 runners with a stand of their own (`OWN_RUNNERS`): `replicas` (the PostgreSQL standby, the MySQL replicas, the SQL Server availability group, the
 MongoDB pair and the live tests that name them), `engines` (the engine matrix without its BigQuery cells), `coverage` (the offline battery under cargo-llvm-cov), `upgrades` (the upgrade cells that need no cloud)
-and `walk` (the operator walk: every journey and its breakages, by the previous release and by this binary); slice 0 runs the rest.
+`walk` (the operator walk: every journey and its breakages, by the previous release and by this binary), `memory` (the memory stages, the fix cells and the
+reference timings) and the `versions` runners (the CDC live cells and the change-stream grid on the newest release of each supported version, `cdc_versions` in `matrix.yaml`); slice 0 runs the rest.
 
 ```
 make release-oracle-full ARGS="--half hosted"     # python -m dev.release_oracle --with-seeded-recall --half hosted

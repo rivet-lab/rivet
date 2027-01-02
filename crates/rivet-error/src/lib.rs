@@ -18,6 +18,7 @@
 
 use std::error::Error as StdError;
 use std::fmt::{self, Debug, Display};
+use std::sync::OnceLock;
 
 /// What decides the exit of an [`ErrorKind::Environment`] code: the code, or the typed verdict of the cause it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,15 +379,42 @@ impl<E: Coded> From<E> for Error {
     }
 }
 
+/// Gives the words of an error without the credentials in them.
+pub type Mask = fn(&str) -> String;
+
+/// The mask of every [`Error`] this process shows.
+static MASK: OnceLock<Mask> = OnceLock::new();
+
+/// Show every [`Error`] through `mask` from now on; the first mask given stays.
+pub fn show_errors_through(mask: Mask) {
+    MASK.get_or_init(|| mask);
+}
+
+/// Write `words`, or what the mask makes of them: a server can repeat in its error the credential it was sent.
+fn show(f: &mut fmt::Formatter<'_>, words: fmt::Arguments<'_>) -> fmt::Result {
+    match MASK.get() {
+        Some(mask) => f.write_str(&mask(&words.to_string())),
+        None => f.write_fmt(words),
+    }
+}
+
 impl Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Display::fmt(&self.chain, f)
+        if f.alternate() {
+            show(f, format_args!("{:#}", self.chain))
+        } else {
+            show(f, format_args!("{}", self.chain))
+        }
     }
 }
 
 impl Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Debug::fmt(&self.chain, f)
+        if f.alternate() {
+            show(f, format_args!("{:#?}", self.chain))
+        } else {
+            show(f, format_args!("{:?}", self.chain))
+        }
     }
 }
 
@@ -438,7 +466,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::{Code, Coded, Context, Error, ErrorKind, OrCode, Result, Retry};
+    use crate::{
+        Code, Coded, Context, Error, ErrorKind, OrCode, Result, Retry, show_errors_through,
+    };
     use std::error::Error as StdError;
     use std::fmt;
     use std::fmt::{Debug, Display};
@@ -491,6 +521,22 @@ mod tests {
         assert!(err.downcast_ref::<std::io::Error>().is_some());
         assert_eq!(err.chain().count(), 2);
         assert_eq!(err.root_cause().to_string(), "denied");
+    }
+
+    /// Every form of an error is shown through the first mask given.
+    #[test]
+    fn an_error_is_shown_through_the_mask() {
+        show_errors_through(|words| words.replace("QxKey", "***"));
+        show_errors_through(|_| String::new());
+        let said = std::io::Error::other("server said QxKey");
+        let err = Error::surfaced(&SURFACE, said).context("list");
+        assert_eq!(err.to_string(), "list");
+        assert_eq!(format!("{err:#}"), "list: server said ***");
+        for shown in [format!("{err:?}"), format!("{err:#?}")] {
+            assert!(shown.contains("server said ***"), "{shown}");
+            assert!(!shown.contains("QxKey"), "{shown}");
+        }
+        assert_ne!(format!("{err:?}"), format!("{err:#?}"));
     }
 
     #[test]

@@ -37,18 +37,27 @@ const CASES: &[Case] = &[
     },
 ];
 
-/// A table `id, v` holding `values` then a NULL row; returns the guard.
+/// A table `id, v` holding `values`, each cast to `ty`, then a NULL row; returns the guard.
 fn table_of(ty: &str, values: &[&str]) -> (String, MssqlTable) {
+    let cells: Vec<String> = values
+        .iter()
+        .map(|v| format!("CAST({v} AS {ty})"))
+        .collect();
+    table_holding(ty, &cells)
+}
+
+/// A table `id, v` holding `cells` as they are written, then a NULL row; returns the guard.
+fn table_holding(ty: &str, cells: &[String]) -> (String, MssqlTable) {
     let table = unique_name("mssql_nsovr");
     mssql_exec(&format!(
         "CREATE TABLE dbo.{table} (id INT PRIMARY KEY, v {ty} NULL)"
     ));
     let guard = MssqlTable::adopt(table.clone());
-    let rows = values
+    let rows = cells
         .iter()
         .enumerate()
-        .map(|(i, v)| format!("({}, CAST({v} AS {ty}))", i + 1))
-        .chain([format!("({}, NULL)", values.len() + 1)])
+        .map(|(i, cell)| format!("({}, {cell})", i + 1))
+        .chain([format!("({}, NULL)", cells.len() + 1)])
         .collect::<Vec<_>>()
         .join(", ");
     mssql_exec(&format!("INSERT INTO dbo.{table} (id, v) VALUES {rows}"));
@@ -376,12 +385,19 @@ fn cdc_scenario(
         CdcScenario::mssql_with(label, &format!("id BIGINT PRIMARY KEY, v {ty}"), |r, t| {
             shape(r.repoint(&format!("dbo.{t}")))
         });
-    let t = scn.table.clone();
-    scn.sql(&format!(
-        "INSERT INTO dbo.{t} (id, v) VALUES (1, {literal})"
-    ));
+    insert_captured(&mut scn, 1, &[literal]);
     scn.settle();
     scn
+}
+
+/// One captured row `id, v` per literal, a statement each, the ids counted from `first`.
+fn insert_captured(scn: &mut CdcScenario, first: usize, literals: &[&str]) {
+    let t = scn.table.clone();
+    for (id, literal) in (first..).zip(literals) {
+        scn.sql(&format!(
+            "INSERT INTO dbo.{t} (id, v) VALUES ({id}, {literal})"
+        ));
+    }
 }
 
 fn declared_text(rig: Rig) -> Rig {
@@ -739,4 +755,124 @@ fn a_cdc_baseline_declared_text_over_a_date_keeps_the_batch_tables_refusal() {
     let name = scn.rig.export_name().to_string();
     let said = refused_alike(&scn.rig, &name);
     assert!(!said.contains("the baseline leg would deliver"), "{said}");
+}
+
+/// A wire type whose text may hold what its encoding does not allow, how such a value is written, its bytes, and the cast that delivers them.
+const BROKEN_TEXTS: &[(&str, &str, &[u8], &str)] = &[
+    (
+        "NVARCHAR(20)",
+        "NCHAR(0xD83D) + N'x'",
+        b"\x3d\xd8x\0",
+        "[v]",
+    ),
+    (
+        "NVARCHAR(MAX)",
+        "N'x' + NCHAR(0xDE00)",
+        b"x\0\x00\xde",
+        "[v]",
+    ),
+    ("NCHAR(2)", "NCHAR(0xD83D) + N'x'", b"\x3d\xd8x\0", "[v]"),
+    (
+        "NTEXT",
+        "NCHAR(0xD83D) + N'x'",
+        b"\x3d\xd8x\0",
+        "CAST([v] AS nvarchar(max))",
+    ),
+    (
+        "SQL_VARIANT",
+        "CAST(NCHAR(0xD83D) + N'x' AS NVARCHAR(20))",
+        b"\x3d\xd8x\0",
+        "[v]",
+    ),
+    (
+        "VARCHAR(20) COLLATE Japanese_CI_AS",
+        "0x6181FF",
+        b"a\x81\xff",
+        "[v]",
+    ),
+];
+
+/// A text that is not valid in its own encoding is refused by code and by the name of its column, on a whole table and on chunks by a key; the cast the text names delivers the server's bytes.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column() {
+    let _mssql = needs::<Mssql>();
+    let same = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    for (ty, value, bytes, read) in BROKEN_TEXTS {
+        let (table, _guard) = table_holding(ty, &[value.to_string()]);
+        let keyed = Rig::mssql_batch(&table)
+            .restage("chunked", &["chunk_by_key: id"])
+            .run();
+        assert_refused(&keyed, same);
+        let cast = format!(
+            "SELECT id, CAST({read} AS varbinary(max)) AS [v] FROM dbo.{table} ORDER BY id"
+        );
+        let mut rig = Rig::mssql_batch(&table);
+        let said = rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                Remedy::wrong("runs again as it is", Then::Refuses(same), |_| {}),
+                Remedy::new(
+                    "`CAST([v] AS varbinary(max)) AS [v]` in the export's `query:`",
+                    Then::DeliversTheSource,
+                    |r| r.rebuilt(|rig| rig.query(&cast)),
+                ),
+            ],
+        );
+        assert!(said.contains("column `v` holds a text"), "{ty}: {said}");
+        let parts = read_all_parts(&rig.out_dir());
+        let held = parts.last().expect("a delivered part");
+        let held = held.column_by_name("v").expect("the cast column");
+        let held = held
+            .as_any()
+            .downcast_ref::<arrow::array::BinaryArray>()
+            .expect("bytes");
+        assert_eq!(held.value(0), *bytes, "{ty}: the server's bytes");
+        assert!(said.contains("Correct the value at the source"), "{said}");
+        SqlEngine::Mssql.exec(&format!("UPDATE dbo.{table} SET v = 'x'"));
+        Rig::mssql_batch(&table).run_ok();
+    }
+}
+
+/// A captured text that is not valid in its own encoding stops the stream by code and by the name of its column, and the value corrected at the source alone does not lift it, because the change table keeps the old one; the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined() {
+    let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let mut s = cdc_scenario("cdc_badtext", "NVARCHAR(20)", "N'a'", |r| {
+        r.cdc_line("initial: snapshot")
+    });
+    let table = s.table.clone();
+    insert_captured(&mut s, 2, &["NCHAR(0xD83D) + N'x'"]);
+    s.settle();
+    let baseline = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    assert_refused(&s.rig.run(), baseline);
+    s.sql(&format!("DELETE FROM dbo.{table} WHERE id = 2"));
+    s.settle();
+    s.rig.run_ok();
+    insert_captured(&mut s, 2, &["NCHAR(0xD83D) + N'x'"]);
+    s.sql(&format!("DELETE FROM dbo.{table} WHERE id = 2"));
+    insert_captured(&mut s, 2, &["N'x'"]);
+    s.settle();
+    let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let said = s.rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        same,
+        vec![
+            Remedy::wrong(
+                "corrects the value and runs again",
+                Then::Refuses(same),
+                |_| {},
+            ),
+            Remedy::new(
+                "Re-baseline the stream in one run",
+                Then::DeliversTheSource,
+                |r| apply_rebaseline_remedy(r, true),
+            ),
+        ],
+    );
+    assert!(said.contains("column `v` holds a text"), "{said}");
 }

@@ -33,6 +33,17 @@ pub(crate) struct RunOutcome<'a> {
     pub delivery: &'a Delivery,
 }
 
+impl<'a> RunOutcome<'a> {
+    /// How the run ended, from its verdict, whether it read every row, and what it left at the prefix.
+    pub(super) fn of(result: &Result<()>, data_complete: bool, delivery: &'a Delivery) -> Self {
+        Self {
+            failed: result.is_err(),
+            data_complete,
+            delivery,
+        }
+    }
+}
+
 /// Did a post-data gate (schema drift, quality) refuse a run whose runner had read every row?
 fn refused_by_a_gate(o: &RunOutcome<'_>) -> bool {
     o.data_complete && o.failed

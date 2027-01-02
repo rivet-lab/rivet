@@ -89,7 +89,7 @@ define_matrix! {
     };
     Sabotage => {
         slug: "sabotage",
-        header: "# Sabotage matrix: a deliberate failure, after which a run delivers the source or stops loudly and its named remedy leads there, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `TABLE_ROLES`, `Leaf::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# After every scenario the only acceptable outcomes are (a) exit 0 with the destination equal to the source, graded by the default oracle at the rig's seam, or (b) a refusal that repeats and whose\n# named remedy leads to (a). Exit 0 over wrong data and a refusal nothing leads out of are findings.\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`; where an engine meets the condition in its\n# own way, its arm of the shared body asserts what is true there. A `gap:` cell names a test or a stand that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n#\n# Row families:\n#   code: rows      every `refusal` and `busy` code of `codes::ALL` is named by a row (tests/offline/scenario_matrix_guard.rs). A test enters through `Rig::refuses_twice_and_walks_out`: refuse, refuse\n#                   again, each remedy the text names, and one wrong remedy, which must refuse or deliver, never exit 0 over wrong data. A refusal other tests already assert but nobody walks is a `gap:`.\n#   corrupt_<what>  damage to what a run reads about itself: the manifest, marker and parts of a complete export, the chunk_run and chunk_task rows and committed parts of an unfinished range run, the\n#                   stored cursor. A `*_resume` row continues the same damage with `rivet run --resume`.\n#   takeaway_<what> a resource taken away while the run is alive. The run delivers or fails loudly, so does every run while the resource is away, and with it back a run delivers the source.\n#   beside_<pair>   two processes on one export; each ends with exit 0 or a refusal by its code, and a run then delivers the source.\n#   kill_<runner>   the process killed at each named point of a runner (`RIVET_TEST_PANIC_AT`); in `kill_then_source_*` rows the source moves on before the recovery.\n#   edit_<what>     a config edited between two runs with no reset.\n#   versions_<how>  the previous release (`RIVET_PREV_RELEASE_BIN`) and this build on one state and one prefix; a cell records a skip when the variable is unset.\n#   exhaust_, ddl_, hostile_, clock_  a resource that runs out, the table changed under a live run, values a naive reader mangles, a state dated ahead of the host clock.\n#   lost_<table>    derived from `TABLE_ROLES`: every row of one state table gone between two runs (tests/scenarios/src/sabotage.rs).\n#   beside_<command>  derived from `Leaf::ALL` for each command no other `beside_*` row walks.\n#   sigkill_, graceful_, dead_owner_  a run stopped by a signal at a point the test can see, and a lease whose owner cannot be seen dead (tests/live/live_sabotage_ops.rs).\n#\n# Elsewhere: a crash at each phase is docs/resilience-matrix.yaml and docs/cdc-matrix.yaml; an edited mode, key, table, schema or source URL is docs/mode-transition-matrix.yaml.\n# Every pair of a phase and a runner is a `batch_crash_*` row of docs/resilience-matrix.yaml.\n\n"
+        header: "# Sabotage matrix: a deliberate failure, after which a run delivers the source or stops loudly and its named remedy leads there, mapped to the test that grades it.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `TABLE_ROLES`, `Leaf::ALL` and `Scenario::ALL` of tests/scenarios/src).\n#\n# After every scenario the only acceptable outcomes are (a) exit 0 with the destination equal to the source, graded by the default oracle at the rig's seam, or (b) a refusal that repeats and whose\n# named remedy leads to (a). Exit 0 over wrong data and a refusal nothing leads out of are findings.\n# Columns = `SourceType::ALL`. A per-engine row has one test per engine the capability seam does not refuse for what it `needs:`, named `<stem>_<engine>`; where an engine meets the condition in its\n# own way, its arm of the shared body asserts what is true there. A `gap:` cell names a test or a stand that is still missing.\n# A row that runs once names one test and claims only what it asserts: such rows are not engine-complete, so a new engine does not force a test for them.\n#\n# Row families:\n#   code: rows      every `refusal` and `busy` code of `codes::ALL` is named by a row (tests/offline/scenario_matrix_guard.rs). A test enters through `Rig::refuses_twice_and_walks_out`: refuse, refuse\n#                   again, each remedy the text names, and one wrong remedy, which must refuse or deliver, never exit 0 over wrong data. A refusal other tests already assert but nobody walks is a `gap:`.\n#   corrupt_<what>  damage to what a run reads about itself: the manifest, marker and parts of a complete export, the chunk_run and chunk_task rows and committed parts of an unfinished range run, the\n#                   stored cursor. A `*_resume` row continues the same damage with `rivet run --resume`.\n#   takeaway_<what> a resource taken away while the run is alive. The run delivers or fails loudly, so does every run while the resource is away, and with it back a run delivers the source.\n#   beside_<pair>   two processes on one export; each ends with exit 0 or a refusal by its code, and a run then delivers the source.\n#   kill_<runner>   the process killed at each named point of a runner (`RIVET_TEST_PANIC_AT`); in `kill_then_source_*` rows the source moves on before the recovery.\n#   edit_<what>     a config edited between two runs with no reset.\n#   versions_<how>  the previous release (`RIVET_PREV_RELEASE_BIN`) and this build on one state and one prefix; a cell records a skip when the variable is unset.\n#   exhaust_, ddl_, hostile_, clock_  a resource that runs out, the table changed under a live run, values a naive reader mangles, a state dated ahead of the host clock.\n#   lost_<table>    derived from `TABLE_ROLES`: every row of one state table gone between two runs (tests/scenarios/src/sabotage.rs).\n#   around_<change>  derived from `Change::ALL`: what moves in the source, the delivered files or the warehouse table at each moment of a run and its load (tests/scenarios/src/around.rs).\n#   beside_<command>  derived from `Leaf::ALL` for each command no other `beside_*` row walks.\n#   sigkill_, graceful_, dead_owner_  a run stopped by a signal at a point the test can see, and a lease whose owner cannot be seen dead (tests/live/live_sabotage_ops.rs).\n#\n# Elsewhere: a crash at each phase is docs/resilience-matrix.yaml and docs/cdc-matrix.yaml; an edited mode, key, table, schema or source URL is docs/mode-transition-matrix.yaml.\n# Every pair of a phase and a runner is a `batch_crash_*` row of docs/resilience-matrix.yaml.\n\n"
     };
     CrossConfig => {
         slug: "cross-config",
@@ -316,6 +316,8 @@ pub enum Body {
     External(External),
     LiveSource(LiveBody),
     LiveSourceFirst(LiveBody),
+    /// A live body that takes the engine, then the warehouse of the row.
+    LiveInto(LiveBody, ExportTarget),
     Open(&'static str),
     OpenSource(&'static str),
 }
@@ -336,6 +338,7 @@ impl Body {
             Body::Source(_)
             | Body::LiveSource(_)
             | Body::LiveSourceFirst(_)
+            | Body::LiveInto(..)
             | Body::OpenSource(_) => Axis::Source,
         }
     }
@@ -362,6 +365,7 @@ impl Body {
                 | Body::External(_)
                 | Body::LiveSource(_)
                 | Body::LiveSourceFirst(_)
+                | Body::LiveInto(..)
                 | Body::Open(_)
                 | Body::OpenSource(_),
                 _,
@@ -513,6 +517,7 @@ impl Decl {
             Body::External(_)
             | Body::LiveSource(_)
             | Body::LiveSourceFirst(_)
+            | Body::LiveInto(..)
             | Body::Once(_)
             | Body::Destination(_)
             | Body::Source(_) => None,
@@ -542,7 +547,7 @@ impl Decl {
                     wrapped: true,
                 })
                 .collect(),
-            Body::LiveSource(live) => self
+            Body::LiveSource(live) | Body::LiveInto(live, _) => self
                 .supported()
                 .into_iter()
                 .map(|c| Cell {
@@ -567,7 +572,7 @@ impl Decl {
     pub fn externals(&self) -> Vec<(&'static str, String)> {
         match self.body {
             Body::External(e) => vec![(e.file, e.test.to_string())],
-            Body::LiveSource(live) => self
+            Body::LiveSource(live) | Body::LiveInto(live, _) => self
                 .supported()
                 .into_iter()
                 .map(|c| (live.file, live.test(c)))
@@ -588,7 +593,9 @@ impl Decl {
     /// The per-engine test names, in both name orders, the row's refused and open columns would have; a fn of such a name contradicts the refusal or the gap.
     pub fn refused_externals(&self) -> Vec<String> {
         let stem = match self.body {
-            Body::LiveSource(live) | Body::LiveSourceFirst(live) => live.stem,
+            Body::LiveSource(live) | Body::LiveSourceFirst(live) | Body::LiveInto(live, _) => {
+                live.stem
+            }
             Body::External(_)
             | Body::Once(_)
             | Body::Destination(_)
@@ -608,8 +615,25 @@ impl Decl {
     /// The live body the row's generated cells call; none for a row of any other shape.
     pub const fn live(&self) -> Option<LiveBody> {
         match self.body {
-            Body::LiveSource(live) | Body::LiveSourceFirst(live) => Some(live),
+            Body::LiveSource(live) | Body::LiveSourceFirst(live) | Body::LiveInto(live, _) => {
+                Some(live)
+            }
             Body::External(_)
+            | Body::Once(_)
+            | Body::Destination(_)
+            | Body::Source(_)
+            | Body::Open(_)
+            | Body::OpenSource(_) => None,
+        }
+    }
+
+    /// The warehouse the row's live body takes after the engine; none for a body that takes none.
+    pub const fn warehouse(&self) -> Option<ExportTarget> {
+        match self.body {
+            Body::LiveInto(_, target) => Some(target),
+            Body::External(_)
+            | Body::LiveSource(_)
+            | Body::LiveSourceFirst(_)
             | Body::Once(_)
             | Body::Destination(_)
             | Body::Source(_)
@@ -729,6 +753,34 @@ const CDC: &[Capability] = &[Capability::Mode(ExportMode::Cdc)];
 const CDC_COLUMNS: &[Capability] = &[
     Capability::Mode(ExportMode::Cdc),
     Capability::Mode(ExportMode::TimeWindow),
+];
+
+/// What a row needs that loads a stream of declared columns into ClickHouse.
+const COLUMNS_INTO_CLICKHOUSE: &[Capability] = &[
+    CDC_COLUMNS[0],
+    CDC_COLUMNS[1],
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Clickhouse),
+];
+
+/// What a row needs that loads a stream of declared columns into BigQuery.
+const COLUMNS_INTO_BIGQUERY: &[Capability] = &[
+    CDC_COLUMNS[0],
+    CDC_COLUMNS[1],
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Bigquery),
+];
+
+/// What a row needs that loads a stream of declared columns into Snowflake.
+const COLUMNS_INTO_SNOWFLAKE: &[Capability] = &[
+    CDC_COLUMNS[0],
+    CDC_COLUMNS[1],
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Snowflake),
+];
+
+/// What a row needs that loads a stream of declared columns into an Iceberg table.
+const COLUMNS_INTO_ICEBERG: &[Capability] = &[
+    CDC_COLUMNS[0],
+    CDC_COLUMNS[1],
+    Capability::CdcLoad(rivet::config::load::LoadTargetKind::Iceberg),
 ];
 
 /// What a CDC row over several tables of one export needs.
@@ -1223,7 +1275,7 @@ define_scenarios! {
     RemotePlaintextSinkRefused => {
         matrix: FailLoud,
         id: "remote_plaintext_sink_refused",
-        what: "a remote (non-loopback) plaintext an http-scheme  ClickHouse load.url or Slack webhook_url → refused at config load with RIVET_CONFIG_REMOTE_PLAINTEXT (exit 1); a remote an http-scheme  RIVET_BQ_API_ENDPOINT stops the BigQuery load with the same code; https and loopback stay allowed",
+        what: "a remote (non-loopback) plaintext an http-scheme  ClickHouse load.url or Slack webhook_url → refused at config load with RIVET_CONFIG_REMOTE_PLAINTEXT (exit 1); a remote an http-scheme  RIVET_BQ_API_ENDPOINT stops the BigQuery load with the same code, and a Google key whose `token_uri`, `token_url` or `service_account_impersonation_url` is one is refused before it is used; https and loopback stay allowed",
         codes: &[codes::CONFIG_REMOTE_PLAINTEXT],
         body: Body::External(External {
             file: "tests/offline/property_refusal_names_true_cause.rs",
@@ -1561,8 +1613,8 @@ define_scenarios! {
     RefusalLoadShortPartFull => {
         matrix: FailLoud,
         id: "refusal_load_short_part__full",
-        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
-        codes: &[codes::LOAD_COUNT_MISMATCH],
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a full export with a value changed in the bucket is refused before any write; a part that holds fewer rows than its manifest declares is loaded by two loads that count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH, codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Full)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_load_missing_part.rs",
@@ -1573,8 +1625,8 @@ define_scenarios! {
     RefusalLoadShortPartChunked => {
         matrix: FailLoud,
         id: "refusal_load_short_part__chunked",
-        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export holds fewer rows than its manifest declares; two loads count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
-        codes: &[codes::LOAD_COUNT_MISMATCH],
+        what: "RIVET_LOAD_COUNT_MISMATCH into ClickHouse: a part of a range-chunked export with a value changed in the bucket is refused before any write; a part that holds fewer rows than its manifest declares is loaded by two loads that count the staged copy, exit 3, drop it and leave the table as it was, and `rivet run`, then load delivers the source.",
+        codes: &[codes::LOAD_COUNT_MISMATCH, codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_load_missing_part.rs",
@@ -4256,7 +4308,7 @@ define_scenarios! {
     CdcMysqlAPartitionRemovedFromACapturedTableStopsTheStream => {
         matrix: Cdc,
         id: "cdc_mysql_a_partition_removed_from_a_captured_table_stops_the_stream",
-        what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table are refused with RIVET_SOURCE_CDC_TRUNCATED.",
+        what: "MySQL binlog statements: TRUNCATE PARTITION, DROP PARTITION and EXCHANGE PARTITION (with and without validation) on a captured table, and a tablespace imported into one, are refused with RIVET_SOURCE_CDC_TRUNCATED.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mysql_statement_seam.rs",
@@ -6315,12 +6367,12 @@ define_scenarios! {
     ContractCdcValueUnderATypeNoCatalogBears => {
         matrix: OperatorContract,
         id: "cdc_value_under_a_type_no_catalog_bears",
-        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
+        what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column has since moved to a non-text type, or under a name a boolean domain took afterwards, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source. PostgreSQL only: no other engine's change row carries a type label that could outlive its type",
         codes: &[],
         needs: &[],
         body: Body::External(External {
             file: "tests/live/live_operator_contract.rs",
-            test: "a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres",
+            test: "a_value_under_a_domain_its_column_left_is_refused_and_the_printed_remedy_delivers_postgres",
         }),
     };
     ContractCdcValueUnderATypeNoCatalogBearsRebaselinedBeforeTheSlotDrop => {
@@ -6943,6 +6995,18 @@ define_scenarios! {
             stem: "a_split_export_of_an_unchanged_table_reads_no_drift",
         }),
     };
+    ContractSplitExportLoadsItsColumns => {
+        matrix: OperatorContract,
+        id: "split_export_loads_the_columns_it_delivered",
+        what: "2027-01-01 finding: `rivet load` after `apply --pool --split`: an export with no whole run behind it refused every load (RIVET_LOAD_SPEC_MISSING), and a column the source gained since the last whole run was left out with exit 0; into ClickHouse and Iceberg the load now holds the columns the split run delivered",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_refusals.rs",
+            body: "a_split_export_loads_the_columns_it_delivered",
+            stem: "a_split_export_loads_the_columns_it_delivered",
+        }),
+    };
     ContractStreamDriftIsOneVerdict => {
         matrix: OperatorContract,
         id: "stream_drift_is_one_verdict",
@@ -6970,8 +7034,8 @@ define_scenarios! {
     ContractOverrideKeyCaseIsOneVerdict => {
         matrix: OperatorContract,
         id: "override_key_case_is_one_verdict",
-        what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written",
-        codes: &[codes::CONFIG_COLUMN_OVERRIDE_CASE],
+        what: "2026-12-26 finding: a `columns:` key spelled in another case than its column: `run` refused it and `check`, `doctor` and `plan` said good (on Oracle `check` refused and `plan` named another code); all four now give one refusal before a part is written; a key that names no column at all is refused the same way",
+        codes: &[codes::CONFIG_COLUMN_OVERRIDE_CASE, codes::CONFIG_COLUMN_OVERRIDE_UNKNOWN],
         needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_operator_contract.rs",
@@ -7162,6 +7226,62 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_replicated_database.rs", body: "a_stream_load_into_a_replicated_database", stem: "a_stream_load_into_a_replicated_database" }),
     };
+    ContractColumnTypeChangedIntoClickhouse => {
+        matrix: OperatorContract,
+        id: "column_type_changed_into_clickhouse",
+        what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into ClickHouse and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_clickhouse" }, ExportTarget::ClickHouse),
+    };
+    ContractColumnTypeChangedIntoBigquery => {
+        matrix: OperatorContract,
+        id: "column_type_changed_into_bigquery",
+        what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into BigQuery and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_bigquery" }, ExportTarget::BigQuery),
+    };
+    ContractStreamColumnTypeChangedIntoBigquery => {
+        matrix: OperatorContract,
+        id: "stream_column_type_changed_into_bigquery",
+        what: "2027-01-01 finding: a change stream declares the bytes it loaded into BigQuery as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare",
+        codes: &[],
+        needs: COLUMNS_INTO_BIGQUERY,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "bytes_declared_text_stop_the_stream_load", stem: "bytes_declared_text_stop_a_stream_load_into_bigquery" }, ExportTarget::BigQuery),
+    };
+    ContractColumnTypeChangedIntoSnowflake => {
+        matrix: OperatorContract,
+        id: "column_type_changed_into_snowflake",
+        what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into Snowflake and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_snowflake" }, ExportTarget::Snowflake),
+    };
+    ContractStreamColumnTypeChangedIntoSnowflake => {
+        matrix: OperatorContract,
+        id: "stream_column_type_changed_into_snowflake",
+        what: "2027-01-01 finding: a change stream declares the bytes it loaded into Snowflake as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare",
+        codes: &[],
+        needs: COLUMNS_INTO_SNOWFLAKE,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "bytes_declared_text_stop_the_stream_load", stem: "bytes_declared_text_stop_a_stream_load_into_snowflake" }, ExportTarget::Snowflake),
+    };
+    ContractColumnTypeChangedIntoIceberg => {
+        matrix: OperatorContract,
+        id: "column_type_changed_into_iceberg",
+        what: "2027-01-01 finding: bytes, UUIDs, times and intervals become text at the source, between two runs of an incremental export that wait for one load into an Iceberg table and after a load: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix reads as the source's text",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_iceberg" }, ExportTarget::Iceberg),
+    };
+    ContractStreamColumnTypeChangedIntoIceberg => {
+        matrix: OperatorContract,
+        id: "stream_column_type_changed_into_iceberg",
+        what: "2027-01-01 finding: a change stream declares the bytes it loaded into an Iceberg table as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare",
+        codes: &[],
+        needs: COLUMNS_INTO_ICEBERG,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "bytes_declared_text_stop_the_stream_load", stem: "bytes_declared_text_stop_a_stream_load_into_iceberg" }, ExportTarget::Iceberg),
+    };
     ContractReservedSourceColumnBigquery => {
         matrix: OperatorContract,
         id: "reserved_source_column_bigquery",
@@ -7331,7 +7451,7 @@ define_scenarios! {
     ContractADestinationConnectThatReachesNoServerKeepsItsExit => {
         matrix: OperatorContract,
         id: "a_destination_connect_that_reaches_no_server_keeps_its_exit",
-        what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key",
+        what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key; a server or proxy that answers HTTP 429, 502, 503 or 504 exits 2 under RIVET_LOAD_WAREHOUSE_UNAVAILABLE",
         codes: &[],
         needs: &[],
         body: Body::External(External {
@@ -7364,9 +7484,9 @@ define_scenarios! {
     ContractTimeLimitsHoldForEveryStatement => {
         matrix: OperatorContract,
         id: "time_limits_hold_for_every_statement",
-        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read waits for no lock, and MongoDB has neither",
+        what: "2026-12-25 #1866: a run over a table another session holds locked stops at `tuning.lock_timeout_s` with exit 2, and a `query:` that sends no row for a long time stops at `tuning.statement_timeout_s` with exit 1; the statement that reads the column types waited without either limit on PostgreSQL, MySQL and SQL Server, and SQL Server timed only a read that sent rows. An Oracle read and a MongoDB read wait for no such lock; on MongoDB the limit acts only where it is written, on the time the server works on a read",
         codes: &[],
-        needs: &[Capability::Mode(ExportMode::Chunked)],
+        needs: &[],
         body: Body::LiveSource(LiveBody {
             file: "tests/live/live_stop_class.rs",
             body: "every_statement_of_a_run_keeps_the_time_limits",
@@ -7715,6 +7835,18 @@ define_scenarios! {
             file: "tests/live/live_mode_transition.rs",
             body: "incremental_login_picks_another_schema",
             stem: "incremental_login_picks_another_schema",
+        }),
+    };
+    TransitionIncrementalDatabaseDiffersOnlyInCase => {
+        matrix: ModeTransition,
+        id: "incremental_database_differs_only_in_case",
+        what: "MT8 — only the letter case of the database in the source URL changes, over a view of the same name: where the server holds two such databases (PostgreSQL, MySQL) the other one is another stream, refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH), and the source restored, `state reset` and `state accept` each deliver; on the SQL Server of the stand and on Oracle it is the same database, so the run continues from the cursor",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_mode_transition.rs",
+            body: "incremental_database_differs_only_in_case",
+            stem: "incremental_database_differs_only_in_case",
         }),
     };
     TransitionInterruptedRunLoginPicksAnotherSchema => {
@@ -8768,6 +8900,46 @@ define_scenarios! {
         codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
         body: Body::External(External { file: "tests/live/live_mssql_ns_override.rs", test: "a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql" }),
     };
+    SabotageRefusalSourceValueUnrepresentableForATextWithNoUtf8Form => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_value_unrepresentable_for_a_text_with_no_utf8_form",
+        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The SQL Server cell is a text that is not valid in its own encoding (half of a surrogate pair, a code page's unused bytes) in each wire type that can hold one: refused twice by the name of its column, and the cast to varbinary the text names delivers the server's bytes; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
+        body: Body::External(External { file: "tests/live/live_mssql_ns_override.rs", test: "a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column" }),
+    };
+    SabotageRefusalSourceCdcCellUnsupportedForATextWithNoUtf8Form => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_cell_unsupported_for_a_text_with_no_utf8_form",
+        what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry, the scenario of refusal_source_cdc_cell_unsupported. The SQL Server cell is a captured nvarchar with half of a surrogate pair: refused twice by the name of its column, still refused once the value is corrected at the source, and the re-baseline recipe as printed delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_CDC_CELL_UNSUPPORTED],
+        body: Body::External(External { file: "tests/live/live_mssql_ns_override.rs", test: "a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined" }),
+    };
+    SabotageRefusalSourceValueUnrepresentableForADocumentWithABrokenText => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_value_unrepresentable_for_a_document_with_a_broken_text",
+        what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The MongoDB cell is a document with a string that is not UTF-8, at the top and inside a list, read whole, by pages and by ranges: refused twice by its field and by the `_id` of its document, and the view the text names and the corrected document each deliver; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_VALUE_UNREPRESENTABLE],
+        body: Body::External(External { file: "tests/live/live_mongo.rs", test: "a_document_with_a_text_that_is_not_utf8_is_refused_by_its_field" }),
+    };
+    SabotageRefusalSourceCdcCellUnsupportedForHalfOfASurrogatePair => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_cell_unsupported_for_half_of_a_surrogate_pair",
+        what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry, the scenario of refusal_source_cdc_cell_unsupported. The Oracle cell is a captured NVARCHAR2 with half of a surrogate pair: refused twice by the name of its column and never delivered with a replaced character, still refused once the value is corrected at the source, and the re-baseline recipe as printed delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_CDC_CELL_UNSUPPORTED],
+        body: Body::External(External { file: "tests/live/live_cdc_oracledb.rs", test: "oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined" }),
+    };
+    SabotageRefusalSourceCdcCellUnsupportedForADocumentWithABrokenText => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_source_cdc_cell_unsupported_for_a_document_with_a_broken_text",
+        what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry, the scenario of refusal_source_cdc_cell_unsupported. The MongoDB cell is a captured document with a string that is not UTF-8: refused twice by its field and by the `_id` of its document, still refused once the document is corrected at the source, and the re-baseline recipe as printed delivers; each other column is the cell of the row it cites",
+        codes: &[codes::SOURCE_CDC_CELL_UNSUPPORTED],
+        body: Body::External(External { file: "tests/live/live_cdc_mongo.rs", test: "a_captured_document_with_a_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined" }),
+    };
     SabotageRefusalSourceValueUnrepresentablePastTheNanosecondRangeOfOneColumn => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -9191,10 +9363,28 @@ define_scenarios! {
     SabotageSourceKeyChangedCdc => {
         matrix: Sabotage,
         id: "source_key_changed__cdc",
-        what: "the PRIMARY KEY of a captured table changes after an UPDATE, between runs that wait for one load and again after a load into ClickHouse: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; SQL Server refuses the change of a captured table's key, and MongoDB's `_id` cannot change",
+        what: "the PRIMARY KEY of a captured table changes after an UPDATE, between runs that wait for one load and again after a load into ClickHouse: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; before that `load.pk` takes a column in by hand while runs wait: refused the same way until the old key is put back; SQL Server refuses the change of a captured table's key, and MongoDB's `_id` cannot change",
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_missing_table.rs", body: "a_changed_source_key_stops_a_stream_load", stem: "a_changed_source_key_stops_a_stream_load" }),
+    };
+    SabotageRefusalLoadColumnTypeChangedIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_column_type_changed__incremental",
+        what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of an incremental export that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run and a reset under the old prefix leave the refusal, and with the tables dropped a new `destination.prefix`, `rivet state reset`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers",
+        codes: &[codes::LOAD_COLUMN_TYPE_CHANGED],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "a_changed_column_type_stops_an_incremental_load", stem: "a_changed_column_type_stops_an_incremental_load" }),
+    };
+    SabotageRefusalLoadColumnTypeChangedCdc => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_load_column_type_changed__cdc",
+        what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of a change stream that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers; MongoDB has one document column, which is text under every type it may declare",
+        codes: &[codes::LOAD_COLUMN_TYPE_CHANGED],
+        needs: COLUMNS_INTO_CLICKHOUSE,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "a_changed_column_type_stops_a_stream_load", stem: "a_changed_column_type_stops_a_stream_load" }),
     };
     SabotageRefusalLoadCdcPositionUnorderable => {
         matrix: Sabotage,
@@ -9445,6 +9635,13 @@ define_scenarios! {
         what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source",
         codes: &[],
         body: Body::External(External { file: "tests/live/live_state_session.rs", test: "a_run_whose_state_server_falls_silent_stops_and_runs_again" }),
+    };
+    SabotageLoadLosesItsState => {
+        matrix: Sabotage,
+        id: "takeaway_postgres_state_of_a_load",
+        what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows",
+        codes: &[],
+        body: Body::External(External { file: "tests/live/live_load_lost_ledger_row.rs", test: "a_load_that_loses_its_state_writes_nothing" }),
     };
     SabotageStateTextWithANul => {
         matrix: Sabotage,
@@ -9899,6 +10096,15 @@ define_scenarios! {
         codes: &[codes::PLAN_CURSOR_NULLABLE],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cursor_admission.rs", body: "nullable_cursor_is_refused", stem: "nullable_cursor_is_refused" }),
+    };
+    SabotageRefusalPlanCursorNullableMadeByTheQuery => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "refusal_plan_cursor_nullable__made_by_the_query",
+        what: "RIVET_PLAN_CURSOR_NULLABLE: the cursor column is NOT NULL in its table and an outer join, an expression, a scalar subquery, a rollup or a union, sent as a query or read from a view, makes NULL of it: every row is delivered while the query returns no NULL, and once a row has one check, doctor, plan and run are refused, exit 5; MySQL, and a view its catalog calls nullable, are refused from the start",
+        codes: &[codes::PLAN_CURSOR_NULLABLE],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cursor_admission.rs", body: "a_null_the_query_makes_is_refused", stem: "a_null_the_query_makes_is_refused" }),
     };
     SabotageRefusalPlanCursorTypeUnsupported => {
         matrix: Sabotage,

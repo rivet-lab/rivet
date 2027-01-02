@@ -44,6 +44,18 @@ The following files may contain sensitive information even when credentials are 
 > text as potentially data-bearing, and scope your state-file / webhook access
 > accordingly.
 
+### File permissions
+
+Rivet creates the files it writes for itself (the state database and its lock files, CDC checkpoints and spill files,
+plans, reports and run summaries) with mode `0600`: only the account that runs rivet can read them. Three cases differ:
+
+- A file that exists keeps its mode, so a state database made by rivet 0.35 or older stays as it was. Run
+  `chmod 600 .rivet_state.db*` once to close it.
+- A file that stands beside another follows it: the lock files and the migration backup take the mode of the state
+  database, a replaced checkpoint keeps its own. To share one state between accounts of a group, run
+  `chmod 660 .rivet_state.db` and use a `umask` of `002`.
+- Exported Parquet and CSV in a local destination, and the config `rivet init` writes, follow your `umask`.
+
 ### `.gitignore` recommendations
 
 If you use a Rivet config inside a git repository, exclude generated and state artifacts:
@@ -104,9 +116,10 @@ Credential redaction is split across two layers (v0.7.2 P0.3):
   `scheme://user:password@host` URL it finds to
   `scheme://REDACTED@host`, and every `password=` / `pwd=` pair of a
   keyword/value connection string (libpq, ADO, JDBC properties) to
-  `password=***`.  Applied as an *invariant* at every
-  boundary where an `anyhow::Error` becomes an operator-visible
-  artifact:
+  `password=***`, and every registered credential to `***`.  Every
+  error rivet shows, logs or stores renders its text through it, so a
+  key that a server repeats in its answer is masked too.  These
+  boundaries apply it again:
   - `RunSummary::error_message` (→ `summary.json` / `summary.md` /
     Slack / webhook payloads),
   - run-journal `RetryAttempted::reason` and `ChunkFailed::error`
