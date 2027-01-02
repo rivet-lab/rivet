@@ -17,7 +17,7 @@ impl<'a> Hold<'a> {
 
     /// Refuse to go on once another run took the export lease; one that only ran out is taken again.
     pub(in crate::pipeline) fn check(&self) -> Result<()> {
-        self.unless_lost(|lease| lease.is_held() || lease.confirm())
+        self.unless_lost(|lease| held_by_either(|| lease.is_held(), || lease.confirm()))
     }
 
     /// [`Hold::check`] that asks the state and not the clock of this host, which stands still while the host is suspended.
@@ -37,6 +37,37 @@ impl<'a> Hold<'a> {
                 )
             }
             _ => Ok(()),
+        }
+    }
+}
+
+/// Whether a lease is held by the clock of this host or, asked only once that one ran out, by the state.
+fn held_by_either(clock: impl FnOnce() -> bool, state: impl FnOnce() -> bool) -> bool {
+    clock() || state()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::pipeline::cdc::hold::held_by_either;
+
+    /// The state is asked only once the clock ran out, and then it alone decides.
+    #[test]
+    fn the_state_decides_once_the_clock_ran_out() {
+        for (clock, state, held, asked) in [
+            (true, false, true, false),
+            (true, true, true, false),
+            (false, true, true, true),
+            (false, false, false, true),
+        ] {
+            let mut was_asked = false;
+            let said = held_by_either(
+                || clock,
+                || {
+                    was_asked = true;
+                    state
+                },
+            );
+            assert_eq!((said, was_asked), (held, asked), "{clock} {state}");
         }
     }
 }

@@ -917,11 +917,8 @@ fn capture_outputs<'w>(
         .collect()
 }
 
-/// Say what a stream that runs until stopped means on the engine of `config`; nothing for one that ends.
-fn warn_of_the_continuous_model(config: &Config, cdc: &crate::config::CdcExportConfig) {
-    if !cdc.runs_until_stopped() {
-        return;
-    }
+/// Say what a stream that runs until stopped means on the engine of `config`.
+fn warn_of_the_continuous_model(config: &Config) {
     let shape = config.source.source_type.continuous_shape();
     log::warn!(
         concat!(
@@ -969,9 +966,10 @@ fn run_cdc_inner(
         Err(e) => return (Vec::new(), Err(e)),
     };
     let outputs = capture_outputs(config, export, &wired, &all_overrides);
-    let now = chrono::Utc::now().to_rfc3339();
 
-    warn_of_the_continuous_model(config, &cdc);
+    if cdc.runs_until_stopped() {
+        warn_of_the_continuous_model(config);
+    }
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
     let schema_gate = |table: &str,
@@ -1026,7 +1024,7 @@ fn run_cdc_inner(
             rollover: cdc.rollover.unwrap_or(DEFAULT_COUNT),
             rollover_memory_bytes: cdc_rollover_memory_bytes(cdc.rollover_memory_mb),
             run_id: run_id.to_string(),
-            started_at: now,
+            started_at: chrono::Utc::now().to_rfc3339(),
             state: Some(state),
             kept: stream.kept,
             schema_gate: Some(&schema_gate),
