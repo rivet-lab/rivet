@@ -135,6 +135,13 @@ mod tests {
         assert!(sf.contains("SPLIT_PART(PARSE_JSON(__pos):lsn::string,'/',2)"));
     }
 
+    /// The rows without a value are counted by the names as the warehouse quotes them.
+    #[test]
+    fn rows_without_a_value_are_counted_by_quoted_names() {
+        let sql = crate::load::cdc::rows_without_sql(&crate::bigquery::BigQuery, "p.d.t", "uk");
+        assert_eq!(sql, "SELECT COUNT(*) AS N_ FROM `p.d.t` WHERE `uk` IS NULL");
+    }
+
     #[test]
     fn sqlserver_uses_fixed_width_lsn_directly() {
         let bq = dedup_view_sql(

@@ -10,6 +10,7 @@ pub(crate) mod compact;
 pub(crate) mod held_types;
 pub(crate) mod key_change;
 pub(crate) mod ledger;
+pub(crate) mod looks;
 pub(crate) mod lost_column;
 pub(crate) mod merge;
 pub(crate) mod missing_tables;
@@ -25,6 +26,7 @@ pub(crate) mod pool;
 pub(crate) mod reconcile;
 pub(crate) mod renamed;
 pub(crate) mod result;
+pub(crate) mod run_specs;
 pub(crate) mod staging;
 pub(crate) mod target;
 pub(crate) mod target_range;
@@ -196,11 +198,17 @@ pub trait TargetLoader {
     /// The names of the columns of `table`; none when it is absent or no table.
     fn column_names(&self, table: &str) -> Result<Vec<String>>;
 
+    /// What `table` is and, for a table, the names of its columns, in as few questions as the warehouse needs.
+    fn look_at(&self, table: &str) -> Result<looks::Look>;
+
     /// Whether the warehouse takes both for one column.
     fn same_column(&self, a: &str, b: &str) -> bool;
 
     /// Row count of `table`.
     fn row_count(&self, table: &str) -> Result<u64>;
+
+    /// How many rows of `table` hold NULL in its column `column`.
+    fn rows_without(&self, table: &str, column: &str) -> Result<u64>;
 
     /// Rename `table` to `<table>__changes` and add `__op` / `__pos` / `__seq` (NULL on every existing row), keeping its rows, partitioning and clustering.
     fn adopt_as_changelog(&self, table: &str) -> Result<()>;
@@ -743,6 +751,17 @@ pub fn ensure_target_own(
     appends: bool,
     ownership: Ownership,
 ) -> Result<()> {
+    let asked = |name: &str| loader.object_kind(name);
+    ensure_target_own_by(loader, (table, appends), ownership, asked)
+}
+
+/// [`ensure_target_own`], where `kind_of` tells what a name is.
+pub(crate) fn ensure_target_own_by(
+    loader: &dyn TargetLoader,
+    (table, appends): (&str, bool),
+    ownership: Ownership,
+    kind_of: impl Fn(&str) -> Result<ObjectKind>,
+) -> Result<()> {
     let ownership = vouched(loader, ownership)?;
     if ownership == Ownership::Own {
         return Ok(());
@@ -754,7 +773,7 @@ pub fn ensure_target_own(
     let names = std::iter::once((table.to_string(), at_table))
         .chain(log.into_iter().map(|name| (name, "append to")));
     for (name, verb) in names {
-        let kind = loader.object_kind(&name)?;
+        let kind = kind_of(&name)?;
         if kind != ObjectKind::Absent {
             ensure_own(&loader.fqtn(&name), &ownership, verb, kind)?;
         }
@@ -1185,7 +1204,11 @@ fn told_of_the_older_rows(
     table: &str,
     specs: &[TargetColumnSpec],
 ) -> Result<u64> {
-    let told: Vec<&TargetColumnSpec> = specs.iter().filter(|s| s.fill.is_some()).collect();
+    let told: Vec<&TargetColumnSpec> = seeded!(
+        "adoption-refuses-a-filled-column",
+        Vec::new(),
+        specs.iter().filter(|s| s.fill.is_some()).collect()
+    );
     if told.is_empty() {
         return Ok(0);
     }

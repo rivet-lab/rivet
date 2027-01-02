@@ -36,7 +36,7 @@ pub(crate) struct Served {
     /// Whether the export reads by key pages, so a run can stop between two of them.
     paged: bool,
     /// Whether that stop is walked for this export.
-    stoppable: bool,
+    pub(crate) stoppable: bool,
     /// Whether the next run stops after its first page and is run again.
     stops_once: bool,
     pub(crate) files: Files,

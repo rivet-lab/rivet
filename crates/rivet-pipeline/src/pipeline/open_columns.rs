@@ -10,7 +10,7 @@ use crate::pipeline::job::open_columns_check::{
 };
 use crate::pipeline::job::settle::warn_then_check_settle;
 use crate::pipeline::unit_driver::runner_of;
-use crate::pipeline::{BatchRunner, RunSummary, schema_drift};
+use crate::pipeline::{BatchRunner, RunSummary, changed_columns, schema_drift};
 use crate::plan::type_probe::{ReadAs, described_mappings};
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::source::{Described, ExportRequest};
@@ -87,7 +87,7 @@ pub(super) fn opened_with(
                 .map(|t| format!("{t:?}"))
                 .unwrap_or_else(|| m.source_native_type.clone()),
             fill: None,
-            mark: None,
+            mark: m.number.map(crate::state::CatalogMark::numbered),
         })
         .collect();
     if let Some((_, key)) = strategy_key_column(plan) {
@@ -96,6 +96,7 @@ pub(super) fn opened_with(
             .find(|m| m.column_name == key)
             .map(|m| m.source_native_type.clone());
     }
+    changed_columns::learn_recorded(plan, state, summary);
     let baselines = &mut summary.pending_baselines;
     if let Err(e) = baselines.store_if_absent(state, &summary.export_name, &cols) {
         log::debug!(
@@ -119,7 +120,8 @@ pub(super) fn judge_open_columns(
     let Some(open) = summary.open_mappings.take() else {
         return Ok(());
     };
-    let said = schema_drift::refuse_open_drift(state, plan, &open, summary);
+    let said = schema_drift::refuse_open_drift(state, plan, &open, summary)
+        .and_then(|()| changed_columns::settle(plan, state, &open, summary));
     summary.open_mappings = Some(open);
     said
 }

@@ -289,7 +289,7 @@ impl Rig {
         )
     }
 
-    /// The runs of this export hold `columns` under more than one type: the oracle grades every other column and fails where the files hold them under one; none ends it.
+    /// The runs of this export hold `columns` under more than one type, or only some of them hold them: the oracle grades every other column and fails where all files hold them alike; none ends it.
     pub fn retyped(mut self, columns: &[&str]) -> Self {
         self.retyped = columns.iter().map(ToString::to_string).collect();
         self

@@ -174,6 +174,8 @@ mod live_crash_recovery;
 
 #[path = "live/live_bare_table_name.rs"]
 mod live_bare_table_name;
+#[path = "live/live_changed_columns.rs"]
+mod live_changed_columns;
 #[path = "live/live_crash_soak.rs"]
 mod live_crash_soak;
 #[path = "live/live_cross_config.rs"]
@@ -250,6 +252,8 @@ mod live_load_missing_table;
 mod live_load_partition_batches;
 #[path = "live/live_load_refusals.rs"]
 mod live_load_refusals;
+#[path = "live/live_load_renamed_key.rs"]
+mod live_load_renamed_key;
 #[path = "live/live_load_replicated_database.rs"]
 mod live_load_replicated_database;
 #[path = "live/live_load_spec.rs"]

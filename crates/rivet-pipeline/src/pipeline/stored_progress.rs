@@ -51,7 +51,7 @@ fn admit(
 }
 
 /// A planned export that met every refusal of its run over stored progress; only [`Rehearsed::of`] makes one.
-pub(super) struct Rehearsed(());
+pub(super) struct Rehearsed(Option<ResolvedRunPlan>);
 
 impl Rehearsed {
     /// Ask of `plan` what [`refuse_what_run_refuses`] asks.
@@ -62,37 +62,45 @@ impl Rehearsed {
         src: Option<&mut dyn Source>,
         config_path: &str,
     ) -> Result<Self> {
-        refuse_what_run_refuses(state, config, plan, src, config_path).map(|()| Self(()))
+        refuse_what_run_refuses(state, config, plan, src, config_path).map(Self)
     }
 
     /// One for a test that reads no progress.
     #[cfg(any(test, feature = "testkit"))]
     pub(super) fn for_tests() -> Self {
-        Self(())
+        Self(None)
+    }
+
+    /// `plan` as it was bound to the tables its source finds, when it was.
+    pub(super) fn bound<'p>(&'p self, plan: &'p ResolvedRunPlan) -> &'p ResolvedRunPlan {
+        self.0.as_ref().unwrap_or(plan)
     }
 }
 
-/// The refusal `run` meets over the progress stored for `plan`'s export, read from the state beside the config and written nowhere.
+/// The refusal `run` meets over the progress stored for `plan`'s export, read from the state beside the config and written nowhere; else the plan bound to its tables, when it was.
 fn refuse_what_run_refuses(
     state: Option<&StateStore>,
     config: &Config,
     plan: &ResolvedRunPlan,
     src: Option<&mut dyn Source>,
     config_path: &str,
-) -> Result<()> {
+) -> Result<Option<ResolvedRunPlan>> {
     if !seeded!("check-skips-stored-progress", false, true) {
-        return Ok(());
+        return Ok(None);
     }
     let Some(state) = state else {
-        return lost_state::refuse_lost_state(None, plan, config.load.is_some());
+        return lost_state::refuse_lost_state(None, plan, config.load.is_some()).map(|()| None);
     };
     let Some(src) = src else {
-        return rehearse(state, config, plan, config_path);
+        return rehearse(state, config, plan, config_path).map(|()| None);
     };
     let bound = incarnation::bound_to_schemas(plan, src)?;
-    let plan = bound.as_ref().unwrap_or(plan);
-    rehearse(state, config, plan, config_path)?;
-    refilled::refuse_progress_past_the_source(state, plan, src)
+    {
+        let plan = bound.as_ref().unwrap_or(plan);
+        rehearse(state, config, plan, config_path)?;
+        refilled::refuse_progress_past_the_source(state, plan, src)?;
+    }
+    Ok(bound)
 }
 
 /// The first write, the claim, the admission, the cursor read and the interrupted run of a run of `plan`, in that order, with nothing kept.

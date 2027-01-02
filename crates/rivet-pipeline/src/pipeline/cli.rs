@@ -6,6 +6,7 @@ use crate::error::codes;
 use crate::journal::RunEvent;
 use crate::pipeline::aggregate;
 use crate::pipeline::cdc_tables;
+use crate::pipeline::changed_columns;
 use crate::pipeline::chunked;
 use crate::pipeline::format_bytes;
 use crate::pipeline::incarnation;
@@ -500,7 +501,8 @@ pub fn accept_state(
     let _held =
         chunked::claim_export_progress(&state, export_name, &source, "accept its edited query")?;
     let bound = incarnation::bound_to_source(engines, &plan)?;
-    let key = bound.as_ref().unwrap_or(&plan).progress_key();
+    let plan = bound.unwrap_or(plan);
+    let key = plan.progress_key();
     if let Some(message) = renamed::accept_renamed(&config, &state, &key)? {
         return journal_acceptance(&state, export_name, message);
     }
@@ -522,7 +524,7 @@ pub fn accept_state(
             None
         }
         crate::state::Accepted::Unchanged => {
-            let moved = refilled::accept_the_newest_row(&state, &plan, &key, engines)?;
+            let moved = accept_table_as_it_is(&state, &plan, &key, engines)?;
             if moved.is_none() {
                 println!(
                     "The stored progress of export '{export_name}' already belongs to what it reads now; nothing changed."
@@ -543,7 +545,7 @@ pub fn accept_state(
             if !recreated {
                 return Ok(());
             }
-            refilled::accept_the_newest_row(&state, &plan, &key, engines)?
+            accept_table_as_it_is(&state, &plan, &key, engines)?
         }
         crate::state::Accepted::Rekeyed { held, from } => Some(moved_onto(&held, &from, &source)),
     };
@@ -551,6 +553,21 @@ pub fn accept_state(
         Some(message) => journal_acceptance(&state, export_name, message),
         None => Ok(()),
     }
+}
+
+/// Take the columns and the newest row of the table `plan` reads as they are now: what was kept, `None` when both are the ones on record.
+fn accept_table_as_it_is(
+    state: &StateStore,
+    plan: &crate::plan::ResolvedRunPlan,
+    key: &crate::state::ProgressKey,
+    engines: crate::source::engine_interface::Engines,
+) -> Result<Option<String>> {
+    let columns = changed_columns::accept(plan, state, engines)?;
+    let newest = refilled::accept_the_newest_row(state, plan, key, engines)?;
+    Ok(columns
+        .into_iter()
+        .chain(newest)
+        .reduce(|a, b| format!("{a}; {b}")))
 }
 
 /// The source key `rivet state accept` re-binds progress to, refused when the config's source does not resolve.

@@ -256,6 +256,15 @@ pub fn dedup_view_sql(
     )
 }
 
+/// The count of the rows of `fqtn` that hold NULL in `column`, as `N_`.
+pub fn rows_without_sql(warehouse: &dyn Warehouse, fqtn: &str, column: &str) -> String {
+    format!(
+        "SELECT COUNT(*) AS N_ FROM {} WHERE {} IS NULL",
+        warehouse.quote_fqtn(fqtn),
+        warehouse.quote_ident(column)
+    )
+}
+
 /// Quote each PK column for `warehouse` and join for a `PARTITION BY`.
 fn quote_partition(warehouse: &dyn Warehouse, pk: &[&str]) -> String {
     pk.iter()

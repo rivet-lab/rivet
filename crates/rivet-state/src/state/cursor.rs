@@ -882,6 +882,32 @@ impl Cursors<'_> {
             .flatten())
     }
 
+    /// The interrupted run `export_name` goes on with, and whether any of its rows was delivered before.
+    pub fn standing(&self, export_name: &str, scope: &str) -> Result<(Option<String>, bool)> {
+        let sql = "SELECT resume_run_id, last_cursor_value FROM export_state \
+                   WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
+                   ORDER BY prefix DESC LIMIT 1";
+        let ask = || {
+            self.store
+                .db
+                .query_opt(sql, &[export_name.into(), scope.into()], |r| {
+                    (r.opt_text(0), r.opt_text(1))
+                })
+        };
+        let row = match ask()? {
+            Some(row) => Some(row),
+            None => {
+                self.store
+                    .progress()
+                    .adopt_respelled_source(export_name, scope)?;
+                ask()?
+            }
+        };
+        let (open, cursor) = row.unwrap_or_default();
+        let delivered = open.is_some() || cursor.is_some();
+        Ok((open, delivered))
+    }
+
     /// Clear the in-progress run_id once a keyset run has finalized its manifest.
     pub fn clear_resume_run_id(&self, export_name: &str, scope: &str) -> Result<()> {
         self.store.progress().claim_legacy_row(export_name, scope)?;
@@ -5581,5 +5607,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Where an export stands is its interrupted run and whether a cursor or such a run is on record, also under the spelling an earlier rivet kept it by.
+    #[test]
+    fn an_export_stands_where_its_run_or_cursor_is() {
+        let s = store();
+        let of = |name: &str| s.cursors().standing(name, MASKED).unwrap();
+        put(&s, "read", MASKED, "9", "id", "").unwrap();
+        anchor(&s, "open", UNMASKED, "r1", "").unwrap();
+        put(&s, "elsewhere", "postgres://other:5432/d", "7", "id", "").unwrap();
+        assert_eq!(of("read"), (None, true));
+        assert_eq!(of("open"), (Some("r1".into()), true));
+        assert_eq!(of("elsewhere"), (None, false));
+        assert_eq!(of("none"), (None, false));
     }
 }
