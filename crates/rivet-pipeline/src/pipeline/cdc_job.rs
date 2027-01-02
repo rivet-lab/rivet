@@ -192,7 +192,7 @@ pub(super) fn run_cdc_export(
         log::warn!("{e:#}");
     }
 
-    let read_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let read = StreamRead::default();
     let rss_before = crate::resource::get_rss_mb();
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
     let mut meta = meta;
@@ -204,7 +204,7 @@ pub(super) fn run_cdc_export(
         export,
         &run_id,
         state,
-        &read_bytes,
+        &read,
         lease,
         meta.as_deref_mut(),
         strict,
@@ -223,7 +223,7 @@ pub(super) fn run_cdc_export(
         outcome.is_ok(),
         manifest_writer::landed(&outcome)
     );
-    let bytes_read = read_bytes.load(std::sync::atomic::Ordering::Relaxed);
+    let bytes_read = read.bytes.load(std::sync::atomic::Ordering::Relaxed);
     let bytes: u64 = manifests
         .iter()
         .flat_map(|m| &m.parts)
@@ -245,6 +245,7 @@ pub(super) fn run_cdc_export(
     );
     summary.failure = outcome.as_ref().err().and_then(crate::error::failure_group);
     summary.peak_rss_mb = peak_rss_mb;
+    summary.streamed_columns = read.columns.into_inner().unwrap_or_else(|p| p.into_inner());
     summary.server_context_json = server_context;
     let harm_deltas = harm.close_on(meta.as_deref_mut(), state, &mut summary);
     if let Some(src) = meta.filter(|_| delivered) {
@@ -824,6 +825,27 @@ pub(super) fn rejoins_over_a_baseline(
 
 pub(crate) use crate::destination::dest_for_table;
 
+/// Store the schema baselines a clean stream noted while its tables were judged.
+fn commit_noted(pending: std::sync::Mutex<crate::state::PendingBaselines>, state: &StateStore) {
+    let mut noted = pending.into_inner().unwrap_or_else(|p| p.into_inner());
+    noted.commit(state);
+}
+
+/// What a stream read: the source's bytes, and each table's columns as it last typed them.
+#[derive(Default)]
+struct StreamRead {
+    bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    columns: std::sync::Mutex<summary::StreamedColumns>,
+}
+
+impl StreamRead {
+    /// Note that the changes of `table` are typed by `columns` from here on.
+    fn typed_by(&self, table: &str, columns: &[crate::types::TypeMapping]) {
+        let mut held = self.columns.lock().unwrap_or_else(|p| p.into_inner());
+        held.insert(table.to_string(), columns.to_vec());
+    }
+}
+
 /// Build the capture from the config and export; drive it through [`crate::source::cdc::run_capture`].
 #[allow(clippy::too_many_arguments)]
 /// The schema-baseline key of one captured table.
@@ -947,7 +969,7 @@ fn run_cdc_inner(
     export: &ExportConfig,
     run_id: &str,
     state: &StateStore,
-    read_bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    read: &StreamRead,
     lease: Option<&LoadLease<'_>>,
     meta: Option<&mut (dyn crate::source::Source + 'static)>,
     strict: bool,
@@ -994,6 +1016,7 @@ fn run_cdc_inner(
             warehouse: warehouses.of_config(config),
             marks,
         };
+        read.typed_by(table, cols);
         asked
             .judge((state, &mut held), (export, table, &at), cols, catalog)
             .map_err(|later| crate::pipeline::cdc_added::removed_or(stream, later))
@@ -1042,13 +1065,10 @@ fn run_cdc_inner(
             policy: crate::types::policy::TypePolicy::from_strict(strict),
             hold: Hold::of(lease, &export.name),
         },
-        read_bytes,
+        &read.bytes,
     );
     if captured.1.is_ok() {
-        pending
-            .into_inner()
-            .unwrap_or_else(|p| p.into_inner())
-            .commit(state);
+        commit_noted(pending, state);
     }
     captured
 }
