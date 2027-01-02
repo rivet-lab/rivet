@@ -13,15 +13,41 @@
 
 pub(crate) mod dialect;
 mod lexis;
+mod page;
+mod projection;
+mod seek;
+mod slice;
+mod statement;
 
-use dialect::SqlEngine;
-pub use dialect::{
-    alias, bind_marker, derived, first_rows, page_limit, quote_ident, row_at, row_estimate_sql,
-};
+use dialect::{SqlEngine, comma_joined, derived};
+pub use dialect::{quote_ident, row_estimate_sql};
 pub use lexis::shared_text;
+pub use page::{
+    BuiltQuery, COALESCED_CURSOR, CursorColumns, CursorEdge, Settling, cursor_edge_sql,
+    first_row_sql, incremental_rows_sql, incremental_sql, keyset_page_sql, tuple_page_sql,
+};
+pub use projection::{Projection, select_all_of};
+pub use seek::{KeyBound, KeySeeks, KeySide};
+pub use slice::{
+    ChunkWindow, Since, answering_sql, bucket_sql, chunk_count_sql, chunk_sql, key_window_sql,
+    null_count_sql, row_count_sql, time_window_sql,
+};
+pub use statement::Statement;
+
+/// The clause of the first `n` rows, for a test that reads a statement apart.
+#[cfg(any(test, feature = "testkit"))]
+pub fn first_rows_clause(engine: SqlEngine, n: i64) -> String {
+    dialect::first_rows(engine, n)
+}
+
+/// The clause of the one row at `offset`, for a test that reads a statement apart.
+#[cfg(any(test, feature = "testkit"))]
+pub fn row_at_clause(engine: SqlEngine, offset: i64) -> String {
+    dialect::row_at(engine, offset)
+}
 
 /// `COUNT` of the rows (`None`) or of the rows holding a value in `col`, for every column type the server stores.
-pub fn count_expr(engine: SqlEngine, col: Option<&str>) -> String {
+fn count_expr(engine: SqlEngine, col: Option<&str>) -> String {
     let (count, through_case) = engine.count_form();
     let Some(col) = col else {
         return format!("{count}(*)");
@@ -35,15 +61,30 @@ pub fn count_expr(engine: SqlEngine, col: Option<&str>) -> String {
 }
 
 /// `SELECT <items> FROM (<query>) <alias>`; a SQL Server query with a bare outer `ORDER BY` gets the `OFFSET 0 ROWS` a derived table requires.
-pub fn select_over(engine: SqlEngine, items: &str, query: &str, alias: &str) -> String {
+fn select_over(engine: SqlEngine, items: &str, query: &str, alias: &str) -> Statement {
     let offset = engine
         .derived_order_offset()
         .filter(|_| bare_order_by(query))
         .unwrap_or("");
-    format!(
+    Statement::spelled(format!(
         "SELECT {items} FROM ({query}{offset}) {}",
         derived(engine, alias)
-    )
+    ))
+}
+
+/// How many rows `base` has, for `--reconcile`.
+pub fn reconcile_count_sql(engine: SqlEngine, base: &Statement) -> Statement {
+    select_over(engine, &count_expr(engine, None), base, "_rivet_reconcile")
+}
+
+/// The counts `counted` asks of `base` as one comma-joined text: its rows (`None`) or its values of a column.
+pub fn value_counts_sql(
+    engine: SqlEngine,
+    base: &Statement,
+    counted: &[Option<&str>],
+) -> Statement {
+    let counts: Vec<String> = counted.iter().map(|c| count_expr(engine, *c)).collect();
+    select_over(engine, &comma_joined(engine, &counts), base, "_rivet_rb")
 }
 
 /// Whether `query` has an outer `ORDER BY` and no outer `TOP`, and no `OFFSET` or `FOR` after it.
@@ -194,39 +235,61 @@ fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     head.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
-/// `SELECT <agg>(<col>) FROM …` for `agg` in {`min`, `max`, `count`, …}, with
+/// The end of a column's values an [`aggregate_sql`] asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyEnd {
+    Min,
+    Max,
+}
+
+/// `SELECT <agg>(<col>) FROM …` for the `min` or the `max`, with
 /// the `table:` fast path: a `SELECT * FROM <ident>` base aggregates the table
 /// directly, anything else is wrapped as `… FROM (<base>) AS _rivet`.
 ///
 /// Single source of truth for the chunked date/range detection
 /// (`pipeline::chunked::detect`) and value-based partitioning
 /// (`plan::partition`); `col` is quoted for the dialect internally.
-pub fn aggregate_sql(engine: SqlEngine, agg: &str, col: &str, base_query: &str) -> String {
+pub fn aggregate_sql(
+    engine: SqlEngine,
+    end: KeyEnd,
+    col: &str,
+    base_query: &Statement,
+) -> Statement {
     let q = quote_ident(engine, col);
-    match strip_simple_projection_from(base_query) {
+    let agg = match end {
+        KeyEnd::Min => "min",
+        KeyEnd::Max => "max",
+    };
+    Statement::spelled(match strip_simple_projection_from(base_query) {
         Some(table_ident) => format!("SELECT {agg}({q}) AS rivet_agg FROM {table_ident}"),
         None => format!(
             "SELECT {agg}({q}) AS rivet_agg FROM ({base_query}) {}",
             derived(engine, "_rivet")
         ),
-    }
+    })
 }
 
 /// `SELECT COUNT(*)` over at most `cap` rows of `table_ident`: the read stops at `cap`, so its cost never grows with the table.
-pub fn bounded_count_sql(engine: SqlEngine, table_ident: &str, cap: usize) -> String {
+pub fn bounded_count_sql(engine: SqlEngine, table_ident: &str, cap: usize) -> Statement {
     let alias = derived(engine, "_rivet_bounded");
     let inner = engine.select_first(cap, true, &format!("1 AS one FROM {table_ident}"));
-    format!("SELECT COUNT(*) FROM ({inner}) {alias}")
+    Statement::spelled(format!("SELECT COUNT(*) FROM ({inner}) {alias}"))
 }
 
 /// One row iff `col` of the base query holds a NULL, read unordered so the server stops at the first one.
-pub fn null_key_probe_sql(engine: SqlEngine, col: &str, base_query: &str) -> String {
+pub fn null_key_probe_sql(engine: SqlEngine, col: &str, base_query: &Statement) -> Statement {
+    null_row_probe_sql(engine, &[col], base_query)
+}
+
+/// One row iff a row of the base query holds NULL in every one of `cols`.
+pub fn null_row_probe_sql(engine: SqlEngine, cols: &[&str], base_query: &Statement) -> Statement {
     let from = match strip_simple_projection_from(base_query) {
         Some(table_ident) => table_ident.to_string(),
         None => format!("({base_query}) {}", derived(engine, "_rivet_nullprobe")),
     };
-    let q = quote_ident(engine, col);
-    engine.select_first(1, false, &format!("1 FROM {from} WHERE {q} IS NULL"))
+    let null = |col: &&str| format!("{} IS NULL", quote_ident(engine, col));
+    let null = cols.iter().map(null).collect::<Vec<_>>().join(" AND ");
+    Statement::spelled(engine.select_first(1, false, &format!("1 FROM {from} WHERE {null}")))
 }
 
 /// The catalog name Oracle resolves one identifier part to: unquoted folds upper-case, double-quoted stays verbatim.
@@ -292,8 +355,8 @@ impl<'a> TableName<'a> {
     }
 
     /// The read of the whole table.
-    pub fn select_all(self) -> String {
-        format!("SELECT * FROM {}", self.0)
+    pub fn select_all(self) -> Statement {
+        Statement::spelled(format!("SELECT * FROM {}", self.0))
     }
 }
 
@@ -495,6 +558,11 @@ fn outer_name(query: &str, only: bool) -> Option<(Vec<NamePart>, &str)> {
 
 /// The one relation the outermost `FROM` of `query` reads, part by part (`schema`, `table`); `None` when there is no such `FROM`, or it reads a subquery, a function call, a join or a comma list.
 pub fn single_relation(query: &str, only: bool) -> Option<Vec<NamePart>> {
+    lone_relation(query, only).map(|(parts, _)| parts)
+}
+
+/// [`single_relation`] and the text after its alias.
+fn lone_relation(query: &str, only: bool) -> Option<(Vec<NamePart>, &str)> {
     let (parts, mut rest) = outer_name(query, only)?;
     if !ends_relation(rest) && !joins_another(rest) {
         if keyword_at(rest.as_bytes(), b"as") {
@@ -502,7 +570,64 @@ pub fn single_relation(query: &str, only: bool) -> Option<Vec<NamePart>> {
         }
         rest = skip_blank(name_part(rest)?.1);
     }
-    (!joins_another(rest)).then_some(parts)
+    (!joins_another(rest)).then_some((parts, rest))
+}
+
+/// Whether the clauses `rest` of a query are made of names, values, operators and the words listed here: a bare word that stands right after a value and is not listed may start a clause nobody thought of.
+fn only_listed_clauses(rest: &str) -> bool {
+    const BEFORE_A_VALUE: [&str; 45] = [
+        "where", "and", "or", "not", "is", "in", "like", "ilike", "between", "escape", "similar",
+        "to", "regexp", "rlike", "collate", "at", "time", "interval", "case", "when", "then",
+        "else", "exists", "any", "all", "some", "order", "by", "limit", "offset", "fetch", "next",
+        "for", "of", "skip", "option", "percent", "with", "distinct", "from", "nulls", "mod",
+        "div", "xor", "no",
+    ];
+    const AS_A_VALUE: [&str; 19] = [
+        "null", "true", "false", "end", "asc", "desc", "first", "last", "row", "rows", "only",
+        "ties", "update", "share", "key", "nowait", "locked", "zone", "unknown",
+    ];
+    let listed = |words: &[&str], word: &str| words.iter().any(|w| w.eq_ignore_ascii_case(word));
+    let (mut rest, mut depth, mut after_value) = (skip_blank(rest), 0usize, false);
+    while let Some(first) = rest.chars().next() {
+        let word = name_part(rest).filter(|(part, _)| !part.quoted);
+        let tail = word
+            .as_ref()
+            .map_or_else(|| skip_token(rest), |(_, tail)| tail);
+        match (&word, first) {
+            (_, '(') => depth += 1,
+            (_, ')') if depth == 0 => return false,
+            (_, ')') => depth -= 1,
+            _ => {}
+        }
+        if let Some((part, _)) = word.filter(|_| depth == 0) {
+            let leads = listed(&BEFORE_A_VALUE, &part.name);
+            if after_value && !leads && !listed(&AS_A_VALUE, &part.name) {
+                return false;
+            }
+            after_value = !leads;
+        } else if depth == 0 {
+            after_value = first.is_alphanumeric() || matches!(first, ')' | '\'' | '"' | '`' | '[');
+        }
+        rest = skip_blank(tail);
+    }
+    true
+}
+
+/// Whether each row of `query` is a row of the one relation it reads, so a column holds there what it holds in the relation: one `SELECT` with no join, grouping or set operation, and no other clause than those named here.
+pub fn rows_of_one_relation(query: &str) -> bool {
+    const KEEPS: [&str; 7] = [
+        "where", "order", "limit", "offset", "fetch", "for", "option",
+    ];
+    const ADDS: [&str; 6] = ["group", "having", "union", "intersect", "except", "minus"];
+    let starts = |text: &str, kw: &&str| keyword_at(text.as_bytes(), kw.as_bytes());
+    let plain = |rest: &str| {
+        rest.trim_matches(|c: char| c.is_whitespace() || c == ';')
+            .is_empty()
+            || (KEEPS.iter().any(|kw| starts(rest, kw)) && only_listed_clauses(rest))
+    };
+    starts(skip_blank(query), &"select")
+        && lone_relation(query, false).is_some_and(|(_, rest)| plain(rest))
+        && ADDS.iter().all(|kw| outer_keyword(query, kw).is_none())
 }
 
 /// The relation the outermost `FROM` of `query` names first, for a catalog probe of that table: `None` when a join or a comma list follows the name itself. What follows an alias is not read, so the driving table of `FROM t x CROSS APPLY f(x.id)` is still named.
@@ -1011,12 +1136,18 @@ mod tests {
     }
     use crate::sql::dialect::{SqlEngine, row_estimate_sql};
     use crate::sql::{
-        FoundRelation, NamePart, TableName, aggregate_sql, answers_of, bare_column_source,
-        bounded_count_sql, comment_len, count_expr, find_from_keyword, first_relation,
-        null_key_probe_sql, oracle_catalog_preds, outer_from_relation, outer_keyword,
-        relations_read, row_set, select_over, single_relation, skip_blank, split_select_list,
-        strip_prefix_ascii_ci, strip_select_star_from, strip_simple_projection_from,
+        FoundRelation, KeyEnd, NamePart, Statement, TableName, aggregate_sql, answers_of,
+        bare_column_source, bounded_count_sql, comment_len, count_expr, find_from_keyword,
+        first_relation, null_key_probe_sql, null_row_probe_sql, oracle_catalog_preds,
+        outer_from_relation, outer_keyword, relations_read, row_set, rows_of_one_relation,
+        select_over, single_relation, skip_blank, split_select_list, strip_prefix_ascii_ci,
+        strip_select_star_from, strip_simple_projection_from,
     };
+
+    /// The text a test asks a source with.
+    fn asked(query: &str) -> Statement {
+        Statement::in_test(query)
+    }
 
     #[test]
     fn strip_select_star_from_accepts_simple_table_forms() {
@@ -1194,11 +1325,11 @@ mod tests {
     fn a_bound_over_an_aliased_projection_is_read_from_the_query_not_the_table() {
         let query = "SELECT legacy_id AS id, name FROM customers";
         assert_eq!(
-            aggregate_sql(SqlEngine::Postgres, "min", "id", query),
+            aggregate_sql(SqlEngine::Postgres, KeyEnd::Min, "id", &asked(query)),
             "SELECT min(\"id\") AS rivet_agg FROM (SELECT legacy_id AS id, name FROM customers) AS _rivet"
         );
         assert_eq!(
-            null_key_probe_sql(SqlEngine::Postgres, "id", query),
+            null_key_probe_sql(SqlEngine::Postgres, "id", &asked(query)),
             "SELECT 1 FROM (SELECT legacy_id AS id, name FROM customers) AS _rivet_nullprobe \
              WHERE \"id\" IS NULL LIMIT 1"
         );
@@ -1209,9 +1340,9 @@ mod tests {
         assert_eq!(
             aggregate_sql(
                 SqlEngine::Postgres,
-                "min",
+                KeyEnd::Min,
                 "created_at",
-                "SELECT * FROM events"
+                &asked("SELECT * FROM events")
             ),
             "SELECT min(\"created_at\") AS rivet_agg FROM events"
         );
@@ -1222,16 +1353,21 @@ mod tests {
         assert_eq!(
             aggregate_sql(
                 SqlEngine::Postgres,
-                "max",
+                KeyEnd::Max,
                 "created_at",
-                "SELECT id, created_at FROM events WHERE x"
+                &asked("SELECT id, created_at FROM events WHERE x")
             ),
             "SELECT max(\"created_at\") AS rivet_agg FROM (SELECT id, created_at FROM events WHERE x) AS _rivet"
         );
         // dialect quoting flows through.
         assert!(
-            aggregate_sql(SqlEngine::Mysql, "min", "d", "SELECT d FROM t WHERE 1")
-                .contains("min(`d`)")
+            aggregate_sql(
+                SqlEngine::Mysql,
+                KeyEnd::Min,
+                "d",
+                &asked("SELECT d FROM t WHERE 1")
+            )
+            .contains("min(`d`)")
         );
     }
 
@@ -1260,12 +1396,16 @@ mod tests {
     fn null_key_probe_sql_is_a_presence_probe_not_a_count() {
         // Bare table / simple projection → probe the table directly (PG `LIMIT 1`).
         assert_eq!(
-            null_key_probe_sql(SqlEngine::Postgres, "id", "SELECT id, title FROM orders"),
+            null_key_probe_sql(
+                SqlEngine::Postgres,
+                "id",
+                &asked("SELECT id, title FROM orders")
+            ),
             "SELECT 1 FROM orders WHERE \"id\" IS NULL LIMIT 1"
         );
         // MSSQL has no LIMIT in this position → TOP 1.
         assert_eq!(
-            null_key_probe_sql(SqlEngine::Mssql, "id", "SELECT * FROM orders"),
+            null_key_probe_sql(SqlEngine::Mssql, "id", &asked("SELECT * FROM orders")),
             "SELECT TOP 1 1 FROM orders WHERE [id] IS NULL"
         );
         // A filtered query can't be reasoned about → wrap, exactly as before.
@@ -1273,13 +1413,19 @@ mod tests {
             null_key_probe_sql(
                 SqlEngine::Postgres,
                 "id",
-                "SELECT id FROM orders WHERE x > 1"
+                &asked("SELECT id FROM orders WHERE x > 1")
             ),
             "SELECT 1 FROM (SELECT id FROM orders WHERE x > 1) AS _rivet_nullprobe \
              WHERE \"id\" IS NULL LIMIT 1"
         );
+        assert_eq!(
+            null_row_probe_sql(SqlEngine::Postgres, &["c", "d"], &asked("SELECT * FROM t")),
+            "SELECT 1 FROM t WHERE \"c\" IS NULL AND \"d\" IS NULL LIMIT 1"
+        );
         // Never a COUNT — that full scan was the whole problem.
-        assert!(!null_key_probe_sql(SqlEngine::Mysql, "k", "SELECT * FROM t").contains("COUNT"));
+        assert!(
+            !null_key_probe_sql(SqlEngine::Mysql, "k", &asked("SELECT * FROM t")).contains("COUNT")
+        );
     }
 
     #[test]
@@ -1431,6 +1577,46 @@ mod tests {
     }
 
     /// The one relation a simple query reads, whatever stands around it; a comment is whitespace wherever it stands.
+    /// Only one plain `SELECT` over one relation keeps its rows; a join, a grouping, a set operation or any clause not named as keeping them does not.
+    #[test]
+    fn rows_of_one_relation_declines_what_can_add_a_null() {
+        for kept in [
+            "SELECT * FROM t",
+            " /* c */ select a, b AS c from s.t x ; ",
+            "SELECT DISTINCT a FROM t WHERE b IN (SELECT b FROM u GROUP BY b)",
+            "SELECT a FROM t AS x WHERE a > 1 ORDER BY a LIMIT 5",
+            "SELECT a FROM t ORDER BY a OFFSET 0 ROWS",
+            "SELECT a FROM t WHERE model = 1 AND (b = 'x' OR f(c) IS NULL) AND d::date > DATE '2026-01-01'",
+            "SELECT a FROM t WHERE CASE WHEN a > 1 THEN true ELSE false END ORDER BY a DESC NULLS LAST",
+            "SELECT a FROM t WHERE \"a\" = [b] FETCH FIRST 5 ROWS ONLY",
+            "SELECT a FROM t WHERE a > -- of the week\n 1 FOR UPDATE SKIP LOCKED;",
+        ] {
+            assert!(rows_of_one_relation(kept), "{kept}");
+        }
+        for made in [
+            "SELECT b.a FROM t x LEFT JOIN t b ON b.a = x.a",
+            "SELECT b.a FROM t x(a) RIGHT JOIN (VALUES (1)) v(c) ON true",
+            "SELECT y.a FROM t x OUTER APPLY f(x.a) y",
+            "SELECT a FROM t GROUP BY ROLLUP (a)",
+            "SELECT a FROM t WHERE a > 1 GROUP BY a WITH ROLLUP",
+            "SELECT a FROM t UNION ALL SELECT NULL",
+            "SELECT a FROM t WHERE a > 1 UNION ALL SELECT NULL",
+            "WITH c AS (SELECT b.a FROM t x LEFT JOIN t b ON true) SELECT a FROM c",
+            "SELECT a FROM (SELECT NULL AS a) x",
+            "SELECT 1",
+            "SELECT a FROM t WHERE a > 0 MODEL DIMENSION BY (a) MEASURES (b) RULES (b[9] = NULL)",
+            "SELECT a FROM t WHERE (a > 0) MODEL DIMENSION BY (a) MEASURES (b) RULES (b[9] = NULL)",
+            "SELECT a FROM t WHERE b = 'x' MODEL DIMENSION BY (a) MEASURES (b) RULES (b[9] = NULL)",
+            "SELECT a FROM t WHERE b IS NULL MODEL DIMENSION BY (a) MEASURES (b) RULES (b[9] = NULL)",
+            "SELECT a FROM t WHERE \"b\" > c QUALIFY d",
+            "SELECT a FROM t WHERE (b > c) QUALIFY (d)",
+            "SELECT a FROM t ORDER BY a DESC SETTINGS b",
+            "SELECT a FROM t WHERE a > 1) UNION (SELECT NULL",
+        ] {
+            assert!(!rows_of_one_relation(made), "{made}");
+        }
+    }
+
     #[test]
     fn single_relation_reads_one_table_and_declines_the_rest() {
         let rel = |q: &str| {
@@ -1691,8 +1877,8 @@ mod tests {
         let _ = bare_column_source(query, "c");
         let _ = relations_read(query);
         for engine in SqlEngine::ALL {
-            let _ = aggregate_sql(engine, "min", "id", query);
-            let _ = null_key_probe_sql(engine, "id", query);
+            let _ = aggregate_sql(engine, KeyEnd::Min, "id", &asked(query));
+            let _ = null_key_probe_sql(engine, "id", &asked(query));
             assert!(select_over(engine, &count_expr(engine, None), query, "r").contains(query));
             let _ = bounded_count_sql(engine, query, 6);
         }
@@ -1701,7 +1887,7 @@ mod tests {
     /// Only a SQL Server query with a bare outer ORDER BY gets `OFFSET 0 ROWS`; every other shape is wrapped as written.
     #[test]
     fn only_a_bare_outer_order_by_gets_offset_zero_on_sql_server() {
-        let wrap = |engine, q: &str| select_over(engine, "COUNT(*)", q, "r");
+        let wrap = |engine, q: &str| select_over(engine, "COUNT(*)", q, "r").into_text();
         for q in [
             "SELECT a FROM t ORDER BY a",
             "SELECT a FROM t order\nby a DESC -- newest",
@@ -1864,11 +2050,11 @@ mod tests {
             assert_eq!(strip_select_star_from(query), None, "{query}");
             assert_eq!(strip_simple_projection_from(query), None, "{query}");
             assert_eq!(
-                aggregate_sql(SqlEngine::Postgres, "min", "id", query),
+                aggregate_sql(SqlEngine::Postgres, KeyEnd::Min, "id", &asked(query)),
                 format!("SELECT min(\"id\") AS rivet_agg FROM ({query}) AS _rivet"),
             );
             assert_eq!(
-                null_key_probe_sql(SqlEngine::Mysql, "id", query),
+                null_key_probe_sql(SqlEngine::Mysql, "id", &asked(query)),
                 format!("SELECT 1 FROM ({query}) AS _rivet_nullprobe WHERE `id` IS NULL LIMIT 1"),
             );
         }

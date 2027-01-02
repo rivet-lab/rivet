@@ -2,7 +2,6 @@
 
 use crate::config::SourceType;
 use crate::error::Result;
-use crate::source::Source;
 use crate::source::catalog::Catalog;
 use crate::source::oracle::OracleSource;
 
@@ -16,7 +15,7 @@ fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<OracleSo
 
 /// The owner init reads when none is given: the session's current schema.
 fn current_schema(conn: &mut OracleSource) -> Result<String> {
-    conn.query_scalar("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual")?
+    conn.scalar_read("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual")?
         .ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -89,7 +88,7 @@ fn introspect(
     }
     let probe = Catalog::type_mappings(
         conn,
-        &init::select_all(crate::sql::dialect::SqlEngine::Oracle, &[&schema, &table]),
+        &crate::sql::select_all_of(crate::sql::dialect::SqlEngine::Oracle, &[&schema, &table]),
         &ColumnOverrides::default(),
     );
     let unreadable = init::probe_keyset_refusals(SourceType::Oracle, &mut columns, probe, || {
@@ -100,7 +99,7 @@ fn introspect(
         )
     })?;
     let (owner, name) = (lit(&schema), lit(&table));
-    let stats = conn.query_scalar(&format!(
+    let stats = conn.scalar_read(&format!(
         "SELECT NVL(TO_CHAR(num_rows), 'NULL') FROM all_tables \
          WHERE owner = '{owner}' AND table_name = '{name}'"
     ))?;
@@ -108,7 +107,7 @@ fn introspect(
     let row_estimate = match stats.as_deref() {
         Some("NULL") => {
             let counted = conn
-                .query_scalar(&capped_count_sql(&schema, &table))?
+                .scalar_read(&capped_count_sql(&schema, &table))?
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(0);
             let probe = unanalyzed_estimate(counted);

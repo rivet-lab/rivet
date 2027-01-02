@@ -1,15 +1,15 @@
 //! Where an export writes: its directory and its destination block.
 
-use crate::config::SourceType;
+use crate::config::{SourceType, export_name_for};
 use crate::init::yaml_scaffold::yaml_text::yaml_quote_if_needed;
 use crate::init::{InitYamlDestination, TableInfo};
 
 /// The per-export path segment: the table name, or `<schema>__<table>` for a non-`public` PostgreSQL table.
 fn export_segment(info: &TableInfo, source_type: SourceType) -> String {
     if crate::engines::of(source_type).init().path_names_schema && info.schema != "public" {
-        format!("{}__{}", info.schema, info.table)
+        export_name_for(&format!("{}__{}", info.schema, info.table))
     } else {
-        info.table.clone()
+        export_name_for(&info.table)
     }
 }
 
@@ -158,6 +158,7 @@ pub(crate) const AZURE_KEY_ENV: &str = "AZURE_STORAGE_KEY";
 #[cfg(test)]
 mod tests {
     use crate::init::InitYamlDestination;
+    use crate::init::yaml_scaffold::destination::export_segment;
     use crate::init::yaml_scaffold::generate_config;
     use crate::init::yaml_scaffold::test_support::{col, make_table};
 
@@ -178,6 +179,26 @@ mod tests {
                 (e["name"].as_str().unwrap().to_string(), place)
             })
             .collect()
+    }
+
+    /// The directory of a table whose name is no path segment is one segment, in a schema of its own too.
+    #[test]
+    fn a_table_name_with_a_slash_stays_one_directory() {
+        for (schema, table) in [("public", "a/b"), ("sales", "a/../b"), ("public", ".a")] {
+            let mut info = make_table(vec![col("id", "bigint")]);
+            (info.schema, info.table) = (schema.into(), table.into());
+            let dest = InitYamlDestination {
+                gcs_bucket: Some("b".into()),
+                ..Default::default()
+            };
+            let segment = export_segment(&info, crate::config::SourceType::Postgres);
+            assert!(!segment.contains(['/', '.']), "{segment}");
+            let url = "postgresql://u@localhost/db";
+            let inline = crate::init::SourceProvenance::Inline;
+            let yaml = generate_config(&info, url, &inline, &dest, None, None).unwrap();
+            let (name, place) = names_and_places(&yaml).remove(0);
+            assert_eq!(place, format!("exports/{segment}/"), "{name}");
+        }
     }
 
     /// A batch and a CDC scaffold of one table, on every engine and destination, never share an export name (the state keys a load spec by it) and never put one prefix inside the other (a load lists its prefix recursively).

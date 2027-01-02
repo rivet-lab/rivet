@@ -684,6 +684,7 @@ impl SqlEngine {
             return SecondDatabase {
                 engine: self,
                 name: String::new(),
+                server: self.url().to_string(),
                 tables: Default::default(),
             };
         }
@@ -692,12 +693,7 @@ impl SqlEngine {
 
     /// A database of the caller's own on the stand server, dropped with the value; no compose service beside the engine's own is reached.
     pub fn scratch_database(self, tag: &str) -> SecondDatabase {
-        self.scratch_database_with(tag, "")
-    }
-
-    /// [`SqlEngine::scratch_database`] with `options` after the name in its `CREATE DATABASE`.
-    pub fn scratch_database_with(self, tag: &str, options: &str) -> SecondDatabase {
-        self.scratch_database_named(unique_name(tag), options)
+        self.scratch_database_named(unique_name(tag))
     }
 
     /// Two scratch databases whose names differ only in letter case; `None` where the server holds such names for one.
@@ -706,15 +702,35 @@ impl SqlEngine {
             return None;
         }
         let name = unique_name(tag);
-        Some([name.to_uppercase(), name].map(|n| self.scratch_database_named(n, "")))
+        Some([name.to_uppercase(), name].map(|n| self.scratch_database_named(n)))
     }
 
-    /// Create the scratch database `name` with `options` after the name.
-    fn scratch_database_named(self, name: String, options: &str) -> SecondDatabase {
+    /// A PostgreSQL database of `encoding` on the CDC server, whose table `t` holds the ids 1 to 50 and the text `ok`.
+    pub fn encoded_database(encoding: &str) -> SecondDatabase {
+        let server = crate::common::postgres_cdc_url().to_string();
+        let options =
+            format!("ENCODING '{encoding}' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0");
+        let name = unique_name("rivet_badtext");
+        let database = SqlEngine::Pg.scratch_database_on(server, name, &options);
+        database.exec(
+            "CREATE TABLE t (id INT PRIMARY KEY, sound TEXT, note TEXT, c CHAR(5)); \
+             INSERT INTO t SELECT g, 'ok', 'ok', 'ok' FROM generate_series(1, 50) g",
+        );
+        database
+    }
+
+    /// Create the scratch database `name` on the stand server.
+    fn scratch_database_named(self, name: String) -> SecondDatabase {
+        self.scratch_database_on(self.url().to_string(), name, "")
+    }
+
+    /// Create the scratch database `name` on the server of `server` with `options` after the name.
+    fn scratch_database_on(self, server: String, name: String, options: &str) -> SecondDatabase {
         self.drove();
         let database = SecondDatabase {
             engine: self,
             name,
+            server,
             tables: Default::default(),
         };
         let name = database.sql_name();
@@ -723,7 +739,8 @@ impl SqlEngine {
             SqlEngine::Mysql => mysql_root_connect()
                 .query_drop(format!("{create}; GRANT ALL ON {name}.* TO 'rivet'@'%'"))
                 .expect("mysql create database as root"),
-            SqlEngine::Pg | SqlEngine::Mssql => self.exec(&create),
+            SqlEngine::Pg => database.exec_on_server(&create),
+            SqlEngine::Mssql => self.exec(&create),
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => self.exec(&create),
         }
@@ -759,6 +776,11 @@ impl SqlEngine {
             minted
         };
         self.exec(&format!("CREATE VIEW {name} AS {select}"));
+        View { engine: self, name }
+    }
+
+    /// The drop guard of a view the cell created as `name`.
+    pub fn view_made(self, name: String) -> View {
         View { engine: self, name }
     }
 
@@ -1272,6 +1294,8 @@ impl Drop for OwnSchema {
 pub struct SecondDatabase {
     engine: SqlEngine,
     pub name: String,
+    /// The URL of the stand server it is on.
+    server: String,
     /// Tables to drop one by one where the database itself outlives the guard (Oracle).
     tables: std::cell::RefCell<Vec<String>>,
 }
@@ -1282,7 +1306,7 @@ impl SecondDatabase {
         if let Some((_, url)) = self.engine.second_service() {
             return url();
         }
-        let (server, _) = self.engine.url().rsplit_once('/').expect("a database path");
+        let (server, _) = self.server.rsplit_once('/').expect("a database path");
         format!("{server}/{}", self.name)
     }
 
@@ -1297,8 +1321,15 @@ impl SecondDatabase {
         }
     }
 
+    /// Run `sql` on the PostgreSQL server this database is on.
+    fn exec_on_server(&self, sql: &str) {
+        postgres::Client::connect(&self.server, postgres::NoTls)
+            .and_then(|mut c| c.batch_execute(sql))
+            .expect("pg exec on the server");
+    }
+
     /// Run setup SQL where `table` resolves inside this database.
-    fn exec(&self, sql: &str) {
+    pub fn exec(&self, sql: &str) {
         match self.engine {
             SqlEngine::Pg => postgres::Client::connect(&self.url(), postgres::NoTls)
                 .expect("connect to the second database")
@@ -1378,11 +1409,12 @@ impl Drop for SecondDatabase {
         };
         let run = || match self.engine {
             SqlEngine::Mysql => mysql_root_connect().query_drop(&drop).expect("mysql drop"),
-            SqlEngine::Pg | SqlEngine::Mssql => self.engine.exec(&drop),
+            SqlEngine::Pg => self.exec_on_server(&drop),
+            SqlEngine::Mssql => self.engine.exec(&drop),
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => self.engine.exec(&drop),
         };
-        if std::panic::catch_unwind(run).is_err() {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
             eprintln!("could not drop scratch database {}", self.name);
         }
     }

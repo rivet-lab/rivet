@@ -1,0 +1,1 @@
+- **`cluster_by:` with a VARIANT or ARRAY column passed `rivet check` for Snowflake.** Snowflake takes no clustering key of these types, so the load failed on the server. **Now** `check` and `load` refuse it with `RIVET_LOAD_KEY_COLUMN_INVALID`, and `cluster_by: auto` leaves such a key column out. **What to do:** name other columns under `cluster_by:`, or set `cluster_by: none`.
