@@ -1534,17 +1534,25 @@ def _mssql_captured(spec: dict, key: list[str]) -> str:
 
 
 def take_image(spec: dict) -> dict:
-    """Write the source image a CDC export without a snapshot leg is graded from: the captured table as it stands before a run opens its stream (and, when `spec["anchor"]` is set, the stream's anchor)."""
+    """Write the source image a CDC export without a snapshot leg is graded from: the captured table as it stands before a run opens its stream (and, when `spec["anchor"]` is set, the stream's anchor). A row whose array the scanner cannot read as a list is imaged with its arrays as text."""
+    import duckdb
+
     from .duck import Oracle
 
     path = spec["image"]
     _, _, renders, config = _prep(spec["engine"], True)
     with Oracle(config=config, **_attach(spec)) as ora:
         try:
-            src, key, _ = _source(ora, spec, renders)
+            src, key, native = _source(ora, spec, renders)
             if spec["engine"] == "mssql" and key:
                 src = _mssql_captured(spec, key)
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}")
+            held = "CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM "
+            try:
+                ora.db.sql(held + src)
+            except duckdb.ConversionException:
+                as_text = {c: "text" for c, t in native.items() if t.endswith("[]")}
+                src, key, _ = _source(ora, {**spec, "overrides": {**(spec.get("overrides") or {}), **as_text}}, renders)
+                ora.db.sql(held + src)
         except Exception as e:  # noqa: BLE001 — the captured table may not exist yet; every later row is then new
             if not absent(e):
                 raise
