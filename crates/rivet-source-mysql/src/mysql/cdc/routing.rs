@@ -306,6 +306,7 @@ mod tests {
             bare_db,
             databases: Vec::new(),
             fold_names: false,
+            copies: crate::mysql::cdc::copy_swap::CapturedCopies::new(&[], false),
         };
         for (schema, table, read) in [
             ("db", "found", true),
