@@ -241,7 +241,7 @@ pub(super) fn migrate_baseline(
     match pending.effective(state, key) {
         Ok(Some(stored)) => {
             if let Some(migrated) = migrate_upgrade_labels(&stored, mappings, of) {
-                pending.set(key, migrated);
+                pending.relabel(key, migrated);
             }
         }
         Ok(None) => {}

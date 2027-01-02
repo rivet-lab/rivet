@@ -901,6 +901,26 @@ mod tests {
                 assert_eq!((held[1].data_type.as_str(), number), ("Utf8", Some(3)));
             }
         }
+        let mut upgraded = RunSummary::new(&plan);
+        upgraded.earlier_rows.columns = Some(numbered_columns(&now));
+        let mut stored = upgraded
+            .pending_baselines
+            .in_force(&state, &plan.export_name)
+            .unwrap();
+        stored[0].data_type = "Decimal128(10, 2)".into();
+        let baselines = &mut upgraded.pending_baselines;
+        baselines.relabel(&plan.export_name, stored.clone());
+        baselines.set(&plan.export_name, numbered_columns(&now));
+        hold_for_the_next(&plan, &state, &mut upgraded);
+        upgraded.pending_baselines.commit(&state);
+        let kept = crate::pipeline::schema_drift::baselines_of(&plan);
+        let kept = kept.in_force(&state, &plan.export_name);
+        assert_eq!(
+            kept,
+            Some(stored),
+            "the types under today's names are stored"
+        );
+        let state = delivered(&plan, &[("id", 1), ("gone", 2)]);
         let mut untouched = RunSummary::new(&plan);
         hold_for_the_next(&plan, &state, &mut untouched);
         let held = untouched
