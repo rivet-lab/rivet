@@ -12,8 +12,17 @@ use std::path::{Path, PathBuf};
 
 /// A stream of `kind` whose config names a checkpoint file beside it, as one written for an older release does, on the state `url` names.
 fn naming_a_file(kind: SourceType, label: &str, url: Option<String>) -> CdcScenario {
-    CdcScenario::seeded(kind, label, 0, &|rig, _| {
-        let rig = rig.relative_checkpoint("cdc.ckpt");
+    let mut scn = keeping_no_file(kind, label, url);
+    scn.rig.rebuilt(|rig| rig.relative_checkpoint("cdc.ckpt"));
+    scn
+}
+
+/// A stream of `kind` whose config names no checkpoint, on the state `url` names.
+fn keeping_no_file(kind: SourceType, label: &str, url: Option<String>) -> CdcScenario {
+    CdcScenario::seeded(kind, label, 0, &|mut rig, _| {
+        let lines = rig.take_cdc_lines();
+        let others = lines.iter().filter(|line| *line != "__CKPT__");
+        let rig = others.fold(rig, |rig, line| rig.cdc_line(line));
         match &url {
             Some(url) => rig.on_state(url.clone()),
             None => rig,
@@ -140,79 +149,88 @@ fn deliver_again(kind: SourceType, scn: &mut CdcScenario, id: i64, other: &Path)
     deliver(scn, id);
 }
 
-/// A stream whose export name, destination or server address is edited in its config goes on from the position it had. With the edits taken back it goes on from the one position its checkpoint has on one host; where hosts may share the state a place that missed changes goes on from its own, so none is skipped.
+/// A stream whose export name, destination or server address is edited in its config goes on from the position it had. With the edits taken back it goes on from the one position the checkpoint it names has; where it names none a place that missed changes goes on from its own, so none is skipped, and a name put back in one place does so where hosts may share the state.
 fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
         let one_host = url.is_none() && state_url_under_test().is_none();
-        let mut scn = naming_a_file(kind, "pos_edited", url);
-        scn.rig.rebuilt(|rig| {
-            rig.no_oracle(
-                "the oracle names a stream by what this cell edits; the ids are read below",
-            )
-        });
-        scn.rig.run_ok();
-        deliver(&mut scn, 1);
-        let (first, named) = (scn.rig.out_dir(), scn.rig.export_name().to_string());
-        let address = scn.rig.cdc_source_url().to_string();
-        scn.insert(2);
-        scn.rig.rebuilt(|rig| rig.export_named("renamed"));
-        deliver(&mut scn, 3);
-        assert_eq!(delivered(kind, &first), [1, 2, 3], "renamed");
-        let second = first.with_file_name("second");
-        scn.insert(4);
-        scn.rig.rebuilt(|rig| rig.dest_path(second.clone()));
-        let said = scn.rig.run_ok_capture();
-        let stay = format!(
-            "the changes delivered before this run stay in {}",
-            first.display()
-        );
-        assert!(said.contains(&stay), "{kind:?}: {said}");
-        deliver(&mut scn, 5);
-        assert_eq!(delivered(kind, &second), [4, 5], "another destination");
-        scn.insert(6);
-        let url = address.replace("127.0.0.1", "localhost");
-        scn.rig.rebuilt(|rig| rig.source_url(&url));
-        deliver(&mut scn, 7);
-        assert_eq!(delivered(kind, &second), [4, 5, 6, 7], "another address");
-        assert_eq!(delivered(kind, &first), [1, 2, 3]);
-        scn.insert(8);
-        scn.rig.rebuilt(|rig| rig.dest_path(first.clone()));
-        deliver(&mut scn, 9);
-        scn.insert(10);
-        scn.rig.rebuilt(|rig| rig.source_url(&address));
-        if one_host {
-            deliver(&mut scn, 11);
-        } else {
-            deliver_again(kind, &mut scn, 11, &second);
-        }
-        let sorted = || {
-            let mut ids = delivered(kind, &first);
-            ids.sort_unstable();
-            ids
-        };
-        let mut back: Vec<i64> = vec![1, 2, 3, 8, 9, 10, 11];
-        let pinned = kind.pins_log_for_reader();
-        if !one_host && !pinned {
-            back.extend(4..10);
-        }
-        back.sort_unstable();
-        assert_eq!(sorted(), back, "the place and the address taken back");
-        scn.insert(12);
-        scn.rig.rebuilt(|rig| rig.export_named(&named));
-        if one_host {
-            deliver(&mut scn, 13);
-        } else {
-            deliver_again(kind, &mut scn, 13, &first);
-        }
-        back.extend([12, 13]);
-        if !one_host && !pinned {
-            back.extend(2..12);
-        }
-        back.sort_unstable();
-        assert_eq!(sorted(), back, "every edit taken back");
-        assert_eq!(delivered(kind, &second), [4, 5, 6, 7]);
+        let named = naming_a_file(kind, "pos_edited", url.clone());
+        edit_and_take_back(kind, named, [true; 2]);
+        let unnamed = keeping_no_file(kind, "pos_edited", url);
+        edit_and_take_back(kind, unnamed, [false, one_host]);
     });
+}
+
+/// The edits of one stream, and the changes each place gets; whether it has one position for both places, and for both names in one place.
+fn edit_and_take_back(
+    kind: SourceType,
+    mut scn: CdcScenario,
+    [one_for_places, one_for_names]: [bool; 2],
+) {
+    scn.rig.rebuilt(|rig| {
+        rig.no_oracle("the oracle names a stream by what this cell edits; the ids are read below")
+    });
+    scn.rig.run_ok();
+    deliver(&mut scn, 1);
+    let (first, named) = (scn.rig.out_dir(), scn.rig.export_name().to_string());
+    let address = scn.rig.cdc_source_url().to_string();
+    scn.insert(2);
+    scn.rig.rebuilt(|rig| rig.export_named("renamed"));
+    deliver(&mut scn, 3);
+    assert_eq!(delivered(kind, &first), [1, 2, 3], "renamed");
+    let second = first.with_file_name("second");
+    scn.insert(4);
+    scn.rig.rebuilt(|rig| rig.dest_path(second.clone()));
+    let said = scn.rig.run_ok_capture();
+    let stay = format!(
+        "the changes delivered before this run stay in {}",
+        first.display()
+    );
+    assert!(said.contains(&stay), "{kind:?}: {said}");
+    deliver(&mut scn, 5);
+    assert_eq!(delivered(kind, &second), [4, 5], "another destination");
+    scn.insert(6);
+    let url = address.replace("127.0.0.1", "localhost");
+    scn.rig.rebuilt(|rig| rig.source_url(&url));
+    deliver(&mut scn, 7);
+    assert_eq!(delivered(kind, &second), [4, 5, 6, 7], "another address");
+    assert_eq!(delivered(kind, &first), [1, 2, 3]);
+    scn.insert(8);
+    scn.rig.rebuilt(|rig| rig.dest_path(first.clone()));
+    deliver(&mut scn, 9);
+    scn.insert(10);
+    scn.rig.rebuilt(|rig| rig.source_url(&address));
+    if one_for_places {
+        deliver(&mut scn, 11);
+    } else {
+        deliver_again(kind, &mut scn, 11, &second);
+    }
+    let sorted = || {
+        let mut ids = delivered(kind, &first);
+        ids.sort_unstable();
+        ids
+    };
+    let mut back: Vec<i64> = vec![1, 2, 3, 8, 9, 10, 11];
+    let pinned = kind.pins_log_for_reader();
+    if !one_for_places && !pinned {
+        back.extend(4..10);
+    }
+    back.sort_unstable();
+    assert_eq!(sorted(), back, "the place and the address taken back");
+    scn.insert(12);
+    scn.rig.rebuilt(|rig| rig.export_named(&named));
+    if one_for_names {
+        deliver(&mut scn, 13);
+    } else {
+        deliver_again(kind, &mut scn, 13, &first);
+    }
+    back.extend([12, 13]);
+    if !one_for_names && !pinned {
+        back.extend(2..12);
+    }
+    back.sort_unstable();
+    assert_eq!(sorted(), back, "every edit taken back");
+    assert_eq!(delivered(kind, &second), [4, 5, 6, 7]);
 }
 
 /// One config read into two places by a variable is two streams, each with a slot of its own where the server holds the log: an edit elsewhere in the file, or one that adds a variable to the place, moves neither onto the position of the other.

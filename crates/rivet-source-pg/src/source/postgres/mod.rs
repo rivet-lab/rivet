@@ -384,10 +384,10 @@ impl PostgresSource {
             client.query(&probe, &[])
         })
         .map_err(|e| {
-            timed_out(
+            crate::source::StatementDurationTimeout::of_a_question(timed_out(
                 anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e),
                 statement_timeout_s,
-            )
+            ))
         })?;
         let Some(row) = rows.first() else {
             return Ok(None);
@@ -1281,7 +1281,7 @@ impl crate::source::Source for PostgresSource {
     }
 
     fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
-        self.scalar_within(sql, 0)
+        self.scalar_within(sql, self.limits.question_timeout_s)
     }
 
     fn query_scalar_within(
@@ -1626,6 +1626,7 @@ mod tests {
         source.limits = crate::tuning::StatementLimits {
             statement_timeout_s: 7,
             lock_timeout_s: 2,
+            ..Default::default()
         };
         let context = source.server_context().unwrap();
         assert!(
@@ -1739,6 +1740,7 @@ mod tests {
         source.limits = crate::tuning::StatementLimits {
             statement_timeout_s: 5,
             lock_timeout_s: 2,
+            ..Default::default()
         };
         source.server_context();
         drop(source);

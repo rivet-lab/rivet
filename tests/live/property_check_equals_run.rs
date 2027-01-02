@@ -1856,7 +1856,7 @@ fn natives(ty: &str) -> [Native; 4] {
         "Timestamp" => [
             Some(("TIMESTAMPTZ", "'2024-01-02 03:04:05+00'")),
             Some(("DATETIME(6)", "'2024-01-02 03:04:05'")),
-            Some(("DATETIME2", "'2024-01-02T03:04:05'")),
+            Some(("DATETIME2(6)", "'2024-01-02T03:04:05'")),
             Some(("TIMESTAMP", "TIMESTAMP '2024-01-02 03:04:05'")),
         ],
         "String" => [

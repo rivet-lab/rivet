@@ -132,8 +132,8 @@ A nightly test reads every version of a change stream's table there with Trino 4
   `time`, or convert it to text in the export's `query:`).
 - **A timestamp finer than a microsecond is written as Iceberg's nanosecond type**, which some readers
   lack: DuckDB 1.5.5 opens no table that has such a column with a time zone (SQL Server
-  `DATETIMEOFFSET(7)`), DuckDB 2.0.1 does, and BigQuery's documentation lists the nanosecond types as
-  not supported. Declare the column `timestamp` or `timestamp_tz` under `columns:` for such a reader.
+  `DATETIMEOFFSET(7)` declared `timestamp_tz_ns`), DuckDB 2.0.1 does, and BigQuery's documentation lists the nanosecond types as
+  not supported. For such a reader leave the SQL Server column undeclared: it is delivered in microseconds.
 - **Spark has no type for a time of day.** One such column and Spark opens no column of the table. Export it
   as text: `CAST` it in the export's `query:`, or on PostgreSQL declare `text` under `columns:`. A
   `mode: cdc` export has no `query:`, so a change stream of MySQL or SQL Server with such a column is not for Spark.

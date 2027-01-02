@@ -428,6 +428,7 @@ fn derived_capture_marker_set_is_pinned() {
         "apply_env(",
         "cli(",
         "cli_as_written(",
+        "cli_bounded(",
         "cli_cdc(",
         "cli_cdc_ndjson(",
         "cli_cdc_raw(",

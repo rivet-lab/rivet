@@ -235,7 +235,7 @@ scenarios:
     cell: { test: a_jsonb_keyset_key_delivers_the_seeded_ids_once_postgres }
 
   - id: keyset_sub_microsecond_key__mssql_datetime2_7
-    what: "A SQL Server datetime2(7) key declared `timestamp`, a tick past each microsecond, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no part written."
+    what: "A SQL Server datetime2(7) key, undeclared or declared `timestamp`, a tick past each microsecond, is refused by RIVET_PLAN_CHUNK_KEY_UNUSABLE at check, plan and run, with no part written."
     varies: none
     cell: { test: keyset_key_is_refused_mssql_datetime2_7_distinct_microseconds }
 
@@ -290,9 +290,9 @@ scenarios:
     cell: { test: init_scaffolds_no_keyset_key_for_a_binary16_primary_key_mysql }
 
   - id: keyset_key_init_scaffold__mssql
-    what: "SQL Server `rivet init --mode chunked` writes `chunk_by_key` for a primary key of an alias type over datetime2(7) and none for a time one; both written configs run."
+    what: "SQL Server `rivet init --mode chunked` writes `chunk_by_key` for a primary key of an alias type over datetime2(6) and none for one over datetime2(7), which lands at microseconds; both written configs run."
     varies: none
-    cell: { test: init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql }
+    cell: { test: init_scaffolds_a_keyset_key_for_an_alias_of_datetime2_6_and_none_for_one_of_datetime2_7_mssql }
 
   - id: keyset_unusable_key_on_a_one_chunk_table__postgres
     what: "Owner decision Q11 (2026-11-03): a PostgreSQL bytea key the cursor cannot advance is refused although the table fits one chunk."

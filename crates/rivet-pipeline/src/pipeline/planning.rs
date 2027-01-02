@@ -193,7 +193,7 @@ fn described_statement(plan: &ResolvedRunPlan) -> Result<Option<crate::sql::Stat
     if let crate::plan::ExtractionStrategy::TimeWindow { .. } = plan.strategy {
         return Ok(plan
             .strategy
-            .resolve_query(&plan.base_query, source)
+            .resolve_query(&plan.base_query, source, plan.window_day.get())
             .filter(|_| seeded!("check-skips-the-time-window", false, true)));
     }
     let cursor = plan
@@ -243,6 +243,15 @@ fn connected(src: &mut Result<Box<dyn Source>>) -> Option<&mut dyn Source> {
         Ok(s) => Some(s.as_mut()),
         Err(_) => None,
     }
+}
+
+/// [`connected`], with the limits of the last batch export off.
+fn without_limits(src: &mut Result<Box<dyn Source>>) -> Result<Option<&mut dyn Source>> {
+    let mut shared = connected(src);
+    if let Some(src) = &mut shared {
+        src.limit_statements(Default::default())?;
+    }
+    Ok(shared)
 }
 
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
@@ -334,7 +343,7 @@ fn refuse_recorded_unit(
         return Ok(());
     };
     let overrides = load_spec::declared_overrides(config, export)?;
-    load_spec::refuse_recorded_microseconds(
+    load_spec::refuse_recorded_unit(
         assembly,
         config,
         export,
@@ -475,7 +484,7 @@ pub fn plan_run_over(
         if !whole_run || seeded!("check-skips-cdc-baseline-leg", true, false) {
             continue;
         }
-        let shared = src.as_deref_mut().ok();
+        let shared = without_limits(&mut src)?;
         let stream = Stream {
             engines,
             warehouses,
@@ -651,6 +660,7 @@ mod tests {
         AdmittedExport, PlanFlags, admit_columns, connected, described_statement,
         plan_batch_export, plan_run, refuse_recorded_unit, refuse_stream_columns, refuse_to_seal,
         refuse_uncuttable_chunks, refuse_unless_the_source_was_away, refuse_unreadable_statement,
+        without_limits,
     };
     use crate::source::Source;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
@@ -664,6 +674,23 @@ mod tests {
         assert!(connected(&mut up).is_some());
         let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
         assert!(connected(&mut down).is_none());
+    }
+
+    /// A stream is asked over the same connection, whose limits are set anew first.
+    #[test]
+    fn a_stream_is_given_the_connection_without_the_last_limits() {
+        let set = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut source = ScriptedSource::default();
+        let counted = set.clone();
+        source.limited = Box::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        });
+        let mut up: Result<Box<dyn Source>> = Ok(Box::new(source));
+        assert!(without_limits(&mut up).unwrap().is_some());
+        assert_eq!(set.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
+        assert!(without_limits(&mut down).unwrap().is_none());
     }
 
     /// A source that answers the column probe with one Lossy column.

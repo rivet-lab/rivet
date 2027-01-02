@@ -427,7 +427,7 @@ scenarios:
     mongo: { test: a_second_concurrent_full_run_does_not_double_the_prefix_mongo }
 
   - id: resume_force_remedy
-    what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"
+    what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, `state reset-chunks` leaves the refusal, and `apply --resume` skips the finished export while `apply --resume --force` runs it"
     code: [RIVET_DEST_ALREADY_COMPLETE]
     postgres: { test: resume_force_runs_over_a_complete_prefix_postgres }
     mysql: { test: resume_force_runs_over_a_complete_prefix_mysql }
@@ -1322,7 +1322,7 @@ scenarios:
     cell: { gap: "asserted by its code offline (load::tests::each_append_stop_carries_its_code); the walk needs a BigQuery load cell: refuse twice, `--rebuild-changelog`, the partition set back, and one wrong remedy" }
 
   - id: refusal_load_column_unit_changed
-    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"
+    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round"
     code: [RIVET_LOAD_COLUMN_UNIT_CHANGED]
     varies: none
     cell: { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }

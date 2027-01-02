@@ -463,11 +463,9 @@ fn write_destination_probe(
     d: &dyn crate::destination::Destination,
     dest: &crate::config::DestinationConfig,
 ) -> Result<()> {
-    use std::io::Write;
     let probe_key = crate::manifest::DOCTOR_PROBE_FILENAME;
-    let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-    tmp.write_all(b"ok").or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-    tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    let tmp =
+        crate::destination::ScratchFile::holding(b"ok").or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     seeded!(
         "doctor-probe-fixed-temp-path",
         crate::seeded::through_shared_probe(probe_key, |shared| d.write(shared, probe_key)),
