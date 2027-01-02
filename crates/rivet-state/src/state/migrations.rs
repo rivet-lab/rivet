@@ -554,6 +554,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             export_name TEXT NOT NULL,
             source TEXT NOT NULL,
             destination TEXT NOT NULL,
+            checkpoint TEXT NOT NULL DEFAULT '',
             config TEXT,
             config_mark TEXT,
             tables TEXT,
@@ -561,7 +562,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             position TEXT,
             came_from TEXT,
             updated_at TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (export_name, source, destination)
+            PRIMARY KEY (export_name, source, destination, checkpoint)
         );
         INSERT INTO cdc_position (export_name, source, destination, position)
             SELECT export_name, source, destination,
@@ -1051,6 +1052,7 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
             export_name TEXT NOT NULL,
             source TEXT NOT NULL,
             destination TEXT NOT NULL,
+            checkpoint TEXT NOT NULL DEFAULT '',
             config TEXT,
             config_mark TEXT,
             tables TEXT,
@@ -1058,7 +1060,7 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
             position TEXT,
             came_from TEXT,
             updated_at TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (export_name, source, destination)
+            PRIMARY KEY (export_name, source, destination, checkpoint)
         );
         DO $$ BEGIN IF to_regclass('cdc_slot_position') IS NOT NULL THEN
         INSERT INTO cdc_position (export_name, source, destination, position)

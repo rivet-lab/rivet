@@ -581,19 +581,35 @@ defects:
 
   - id: cdc-value-that-comes-back-goes-on-from-its-old-row
     what: "a destination takes a variable whose values come back (a weekday) and `cdc.checkpoint` does not: each value goes on from its own last run, so the changes the other values delivered are delivered again, or the run is refused on PostgreSQL as read by another"
-    postgres: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_postgres"] }
-    mysql: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mysql"] }
-    mssql: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mssql"] }
-    oracle: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_oracle"] }
-    mongo: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mongo"] }
+    postgres: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_postgres"] }
+    mysql: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mysql"] }
+    mssql: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mssql"] }
+    oracle: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_oracle"] }
+    mongo: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mongo"] }
 
   - id: cdc-values-of-several-hosts-take-turns
     what: "hosts with one unedited config at one path and one state in PostgreSQL, each with a value of its own for the variable of the destination: the first run of one goes on from another, and from then on each takes the position of the last, so every host loses what the others read, exit 0"
-    postgres: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_postgres"] }
-    mysql: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mysql", "hosts_that_share_a_state_read_apart_mysql"] }
-    mssql: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mssql", "hosts_that_share_a_state_read_apart_mssql"] }
-    oracle: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_oracle", "hosts_that_share_a_state_read_apart_oracle"] }
-    mongo: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mongo", "hosts_that_share_a_state_read_apart_mongo"] }
+    postgres: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_postgres"] }
+    mysql: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mysql", "hosts_that_share_a_state_read_apart_mysql"] }
+    mssql: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mssql", "hosts_that_share_a_state_read_apart_mssql"] }
+    oracle: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_oracle", "hosts_that_share_a_state_read_apart_oracle"] }
+    mongo: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mongo", "hosts_that_share_a_state_read_apart_mongo"] }
+
+  - id: cdc-checkpoint-file-of-another-host-ignored
+    what: "hosts share one folder with a SQLite state and keep a checkpoint file each on a disk of their own: the upgrade moves the file of the first, and the file of the next is renamed unread, so that host skips what the first read past it, exit 0"
+    postgres: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_postgres"] }
+    mysql: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_mysql"] }
+    mssql: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_mssql"] }
+    oracle: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_oracle"] }
+    mongo: { caught_by: ["lib:a_checkpoint_file_is_moved_into_the_state_once", "a_stop_while_the_position_is_moved_costs_nothing_mongo"] }
+
+  - id: cdc-checkpoint-kept-by-another-config-taken
+    what: "two configs in one folder name one checkpoint and the first has moved its position into the state: the second goes on from it over its own tables, so each skips what the other read, exit 0"
+    postgres: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
+    mysql: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
+    mssql: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
+    oracle: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
+    mongo: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
 
   - id: cdc-variable-taken-for-an-edit
     what: "one CDC config read into two places by a variable, then any line of it edited: the stream of one value takes the position of the other for its own after an edit, so the changes only that one read are never delivered, exit 0"

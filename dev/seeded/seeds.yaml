@@ -4206,19 +4206,19 @@ seeds:
     engines:
       postgres:
         switch: cdc-value-that-comes-back-goes-on-from-its-old-row
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_postgres]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_postgres]
       mysql:
         switch: cdc-value-that-comes-back-goes-on-from-its-old-row
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mysql]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mysql]
       mssql:
         switch: cdc-value-that-comes-back-goes-on-from-its-old-row
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mssql]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mssql]
       mongo:
         switch: cdc-value-that-comes-back-goes-on-from-its-old-row
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mongo]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mongo]
       oracle:
         switch: cdc-value-that-comes-back-goes-on-from-its-old-row
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_oracle]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_oracle]
 
   - name: cdc-values-of-several-hosts-take-turns
     class: "hosts with one unedited config at one path and one state in PostgreSQL, each with a value of its own for the variable of the destination: the first run of one goes on from another, and from then on each takes the position of the last, so every host loses what the others read, exit 0"
@@ -4227,19 +4227,61 @@ seeds:
     engines:
       mysql:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mysql, hosts_that_share_a_state_read_apart_mysql]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mysql, hosts_that_share_a_state_read_apart_mysql]
       mssql:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mssql, hosts_that_share_a_state_read_apart_mssql]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mssql, hosts_that_share_a_state_read_apart_mssql]
       mongo:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mongo, hosts_that_share_a_state_read_apart_mongo]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mongo, hosts_that_share_a_state_read_apart_mongo]
       oracle:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_oracle, hosts_that_share_a_state_read_apart_oracle]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_oracle, hosts_that_share_a_state_read_apart_oracle]
       postgres:
         switch: cdc-values-of-several-hosts-take-turns
-        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_postgres]
+        cells: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_postgres]
+
+  - name: cdc-checkpoint-file-of-another-host-ignored
+    class: "hosts share one folder with a SQLite state and keep a checkpoint file each on a disk of their own: the upgrade moves the file of the first, and the file of the next is renamed unread, so that host skips what the first read past it, exit 0"
+    history: "0.36 before its release: an independent check of PR 2209, 2027-01-02; 0.35.0 read the file of each host"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-checkpoint-file-of-another-host-ignored
+        cells: ["lib:a_checkpoint_file_is_moved_into_the_state_once", a_stop_while_the_position_is_moved_costs_nothing_postgres]
+      mysql:
+        switch: cdc-checkpoint-file-of-another-host-ignored
+        cells: ["lib:a_checkpoint_file_is_moved_into_the_state_once", a_stop_while_the_position_is_moved_costs_nothing_mysql]
+      mssql:
+        switch: cdc-checkpoint-file-of-another-host-ignored
+        cells: ["lib:a_checkpoint_file_is_moved_into_the_state_once", a_stop_while_the_position_is_moved_costs_nothing_mssql]
+      mongo:
+        switch: cdc-checkpoint-file-of-another-host-ignored
+        cells: ["lib:a_checkpoint_file_is_moved_into_the_state_once", a_stop_while_the_position_is_moved_costs_nothing_mongo]
+      oracle:
+        switch: cdc-checkpoint-file-of-another-host-ignored
+        cells: ["lib:a_checkpoint_file_is_moved_into_the_state_once", a_stop_while_the_position_is_moved_costs_nothing_oracle]
+
+  - name: cdc-checkpoint-kept-by-another-config-taken
+    class: "two configs in one folder name one checkpoint and the first has moved its position into the state: the second goes on from it over its own tables, so each skips what the other read, exit 0"
+    history: "0.36 before its release: an independent check of PR 2209, 2027-01-02; 0.35.0 refused the second by the owner record beside the file"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-checkpoint-kept-by-another-config-taken
+        cells: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"]
+      mysql:
+        switch: cdc-checkpoint-kept-by-another-config-taken
+        cells: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"]
+      mssql:
+        switch: cdc-checkpoint-kept-by-another-config-taken
+        cells: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"]
+      mongo:
+        switch: cdc-checkpoint-kept-by-another-config-taken
+        cells: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"]
+      oracle:
+        switch: cdc-checkpoint-kept-by-another-config-taken
+        cells: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"]
 
   - name: cdc-variable-taken-for-an-edit
     class: "one CDC config read into two places by a variable, then any line of it edited: the stream of one value takes the position of the other for its own after an edit, so the changes only that one read are never delivered, exit 0"

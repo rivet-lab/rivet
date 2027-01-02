@@ -10,6 +10,8 @@ pub struct CdcStream {
     pub export: String,
     pub source: String,
     pub destination: String,
+    /// The checkpoint the config names, its variables filled in: inside the folder of the config as it lies there, else in full; empty where none is named.
+    pub checkpoint: String,
 }
 
 /// A row another stream went on from.
@@ -26,19 +28,27 @@ fn names_of(rows: &[WentOnFrom]) -> String {
                      stream: of,
                      written,
                  }: &WentOnFrom| {
-        [&of.export, &of.source, &of.destination, written].map(String::from)
+        [
+            &of.export,
+            &of.source,
+            &of.destination,
+            &of.checkpoint,
+            written,
+        ]
+        .map(String::from)
     };
     serde_json::json!(rows.iter().map(parts).collect::<Vec<_>>()).to_string()
 }
 
 /// The rows a `came_from` names.
 fn named_in(names: &str) -> Vec<WentOnFrom> {
-    let named: Vec<[String; 4]> = serde_json::from_str(names).unwrap_or_default();
-    let row = |[export, source, destination, written]: [String; 4]| WentOnFrom {
+    let named: Vec<[String; 5]> = serde_json::from_str(names).unwrap_or_default();
+    let row = |[export, source, destination, checkpoint, written]: [String; 5]| WentOnFrom {
         stream: CdcStream {
             export,
             source,
             destination,
+            checkpoint,
         },
         written,
     };
@@ -108,14 +118,8 @@ impl CdcPositionRow {
     pub fn takes_turns_with(&self, reader: &CdcReader) -> bool {
         let ours = &reader.spelling;
         let by = self.reader.as_ref();
-        seeded!(
-            "cdc-value-that-comes-back-goes-on-from-its-old-row",
-            false,
-            self.is_spelled_as(reader)
-                && by.is_some_and(|by| {
-                    ours.is_beside(&by.spelling) && ours.takes_all_of(&by.spelling)
-                })
-        )
+        self.is_spelled_as(reader)
+            && by.is_some_and(|by| ours.is_beside(&by.spelling) && ours.takes_all_of(&by.spelling))
     }
 
     /// The rows of `rows` an edit or the next value of a variable made from this one, or from one so made from it.
@@ -183,7 +187,7 @@ pub struct CdcPositionRow {
 }
 
 /// The columns [`row_of`] reads, in its order.
-const COLUMNS: &str = "export_name, source, destination, config, config_mark, tables, slot, position, came_from, updated_at";
+const COLUMNS: &str = "export_name, source, destination, config, config_mark, tables, slot, position, came_from, updated_at, checkpoint";
 
 /// One row of `cdc_position`.
 fn row_of(r: &crate::state::row::StateRow<'_>) -> CdcPositionRow {
@@ -192,6 +196,7 @@ fn row_of(r: &crate::state::row::StateRow<'_>) -> CdcPositionRow {
             export: r.text(0),
             source: r.text(1),
             destination: r.text(2),
+            checkpoint: r.text(10),
         },
         reader: r.opt_text(3).map(|config| CdcReader {
             config,
@@ -208,6 +213,11 @@ fn row_of(r: &crate::state::row::StateRow<'_>) -> CdcPositionRow {
     }
 }
 
+/// The four parts of the key of `of`.
+fn key(of: &CdcStream) -> [StateParam; 4] {
+    [&of.export, &of.source, &of.destination, &of.checkpoint].map(|part| part.as_str().into())
+}
+
 /// What the store knows of the log positions its change streams read up to.
 pub struct CdcPositions<'a> {
     pub(super) store: &'a StateStore,
@@ -219,13 +229,22 @@ impl CdcPositions<'_> {
         self.store.db.query_opt(
             &format!(
                 "SELECT {COLUMNS} FROM cdc_position
-                 WHERE export_name = ?1 AND source = ?2 AND destination = ?3"
+                 WHERE export_name = ?1 AND source = ?2 AND destination = ?3 AND checkpoint = ?4"
             ),
-            &[
-                stream.export.as_str().into(),
-                stream.source.as_str().into(),
-                stream.destination.as_str().into(),
-            ],
+            &key(stream),
+            row_of,
+        )
+    }
+
+    /// The row of the stream that keeps its position at `checkpoint`, whatever its name, source and destination are.
+    pub fn at_checkpoint(&self, checkpoint: &str) -> Result<Option<CdcPositionRow>> {
+        self.store.db.query_opt(
+            &format!(
+                "SELECT {COLUMNS} FROM cdc_position
+                 WHERE checkpoint = ?1 AND config IS NOT NULL
+                 ORDER BY updated_at DESC, export_name, source, destination LIMIT 1"
+            ),
+            &[checkpoint.into()],
             row_of,
         )
     }
@@ -275,7 +294,7 @@ impl CdcPositions<'_> {
         )
     }
 
-    /// Record `position` as where `stream` goes on from, `None` when it starts over, and `came_from` as the rows it went on from.
+    /// Record `position` as where `stream` goes on from, in the place of what its checkpoint held under another name, source or destination, `None` when it starts over, and `came_from` as the rows it went on from.
     pub fn record(
         &self,
         stream: &CdcStream,
@@ -283,18 +302,15 @@ impl CdcPositions<'_> {
         position: Option<&str>,
         came_from: &[WentOnFrom],
     ) -> Result<()> {
-        let key = |of: &CdcStream| -> [StateParam; 3] {
-            [&of.export, &of.source, &of.destination].map(|part| part.as_str().into())
-        };
-        let [export, source, destination] = key(stream);
+        let [export, source, destination, checkpoint] = key(stream);
         let tables = serde_json::json!(reader.tables).to_string();
         self.store.db.transaction(|| {
             self.store.db.execute(
                 "INSERT INTO cdc_position
                     (export_name, source, destination, config, config_mark, tables, slot,
-                     position, updated_at, came_from)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT (export_name, source, destination) DO UPDATE SET
+                     position, updated_at, came_from, checkpoint)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT (export_name, source, destination, checkpoint) DO UPDATE SET
                     config      = excluded.config,
                     config_mark = excluded.config_mark,
                     tables      = excluded.tables,
@@ -313,13 +329,22 @@ impl CdcPositions<'_> {
                     position.into(),
                     chrono::Utc::now().to_rfc3339().into(),
                     (!came_from.is_empty()).then(|| names_of(came_from)).into(),
+                    checkpoint,
                 ],
             )?;
+            if !stream.checkpoint.is_empty() {
+                self.store.db.execute(
+                    "DELETE FROM cdc_position
+                     WHERE NOT (export_name = ?1 AND source = ?2 AND destination = ?3)
+                       AND checkpoint = ?4 AND config IS NOT NULL",
+                    &key(stream),
+                )?;
+            }
             for CdcPositionRow { stream: old, .. } in self.of_0_35(stream)? {
                 self.store.db.execute(
                     "DELETE FROM cdc_position
                      WHERE export_name = ?1 AND source = ?2 AND destination = ?3
-                       AND config IS NULL",
+                       AND checkpoint = ?4 AND config IS NULL",
                     &key(&old),
                 )?;
             }
@@ -339,6 +364,7 @@ mod tests {
             export: export.into(),
             source: format!("mysql://{host}:3306/db"),
             destination: destination.into(),
+            checkpoint: String::new(),
         }
     }
 

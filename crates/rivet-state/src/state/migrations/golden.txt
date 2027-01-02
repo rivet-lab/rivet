@@ -43,7 +43,7 @@ v41 sqlite d2c3b1cbfcdbbea3 pg v41 fcb47f4ac63992a2
 v42 sqlite a868945b5de07154 pg v42 4e56994ea607f209
 v43 sqlite 675ed34402797e56 pg v43 995c35bd339492e6
 v44 sqlite 6401b5d925fa2e58 pg v44 5673d2c2ab110fbb
-v45 sqlite bd242a2395dcdfa3 pg v45 1c19df338b52a961
+v45 sqlite a4ab2b55ff41e87c pg v45 e375dd2d2f1279cc
 # schema
 index export_metrics_one_running_per_run on export_metrics: CREATE UNIQUE INDEX export_metrics_one_running_per_run
              ON export_metrics(run_id) WHERE status = 'running'
@@ -89,6 +89,7 @@ table cdc_position on cdc_position: CREATE TABLE cdc_position (
             export_name TEXT NOT NULL,
             source TEXT NOT NULL,
             destination TEXT NOT NULL,
+            checkpoint TEXT NOT NULL DEFAULT '',
             config TEXT,
             config_mark TEXT,
             tables TEXT,
@@ -96,7 +97,7 @@ table cdc_position on cdc_position: CREATE TABLE cdc_position (
             position TEXT,
             came_from TEXT,
             updated_at TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (export_name, source, destination)
+            PRIMARY KEY (export_name, source, destination, checkpoint)
         )
 table cdc_snapshot on cdc_snapshot: CREATE TABLE cdc_snapshot (
             export_name TEXT NOT NULL,

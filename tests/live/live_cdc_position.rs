@@ -98,7 +98,7 @@ fn a_position_survives_the_upgrade_and_the_way_back(kind: SourceType) {
     });
 }
 
-/// A run stopped after it wrote the position into the state and before it renamed the file leaves both: the state's decides, and the file is moved by the next run.
+/// A run stopped after it wrote the position into the state and before it renamed the file leaves the two alike, and the next run moves the file; a file with another position is another host's or a leftover, and the run stops until it is gone.
 fn a_stop_while_the_position_is_moved_costs_nothing(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
@@ -106,12 +106,22 @@ fn a_stop_while_the_position_is_moved_costs_nothing(kind: SourceType) {
         scn.rig.run_ok();
         deliver(&mut scn, 1);
         let file = scn.rig.checkpoint();
-        let earlier = position::kept(&file).expect("a kept position");
+        let kept = position::kept(&file).expect("a kept position");
+        std::fs::write(&file, &kept).expect("the file the stopped run left");
         deliver(&mut scn, 2);
-        std::fs::write(&file, earlier).expect("the file the stopped run left");
+        assert!(!file.exists() && beside(&file, ".moved-to-state").exists());
+        std::fs::write(&file, &kept).expect("the file of another host");
+        let ran = scn.rig.cli(&["run"]);
+        assert_eq!(ran.status.code(), Some(5), "{ran:?}");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(
+            said.contains("RIVET_SOURCE_CDC_CHECKPOINT_INVALID"),
+            "{said}"
+        );
+        assert!(said.contains(&file.display().to_string()), "{said}");
+        std::fs::remove_file(&file).expect("the leftover goes");
         deliver(&mut scn, 3);
         assert_eq!(delivered(kind, &scn.rig.out_dir()), [1, 2, 3]);
-        assert!(!file.exists() && beside(&file, ".moved-to-state").exists());
     });
 }
 
@@ -130,7 +140,7 @@ fn deliver_again(kind: SourceType, scn: &mut CdcScenario, id: i64, other: &Path)
     deliver(scn, id);
 }
 
-/// A stream whose export name, destination or server address is edited in its config goes on from the position it had; with the edits taken back a place that missed changes goes on from its own, so none is skipped.
+/// A stream whose export name, destination or server address is edited in its config goes on from the position it had. With the edits taken back it goes on from the one position its checkpoint has on one host; where hosts may share the state a place that missed changes goes on from its own, so none is skipped.
 fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
@@ -171,7 +181,11 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
         deliver(&mut scn, 9);
         scn.insert(10);
         scn.rig.rebuilt(|rig| rig.source_url(&address));
-        deliver_again(kind, &mut scn, 11, &second);
+        if one_host {
+            deliver(&mut scn, 11);
+        } else {
+            deliver_again(kind, &mut scn, 11, &second);
+        }
         let sorted = || {
             let mut ids = delivered(kind, &first);
             ids.sort_unstable();
@@ -179,7 +193,7 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
         };
         let mut back: Vec<i64> = vec![1, 2, 3, 8, 9, 10, 11];
         let pinned = kind.pins_log_for_reader();
-        if !pinned {
+        if !one_host && !pinned {
             back.extend(4..10);
         }
         back.sort_unstable();
@@ -446,11 +460,9 @@ fn hosts_that_share_a_state_read_apart(kind: SourceType) {
     }
     for (host, every) in [(&h1, 1..=4), (&h2, 1..=5), (&h3, 4..=6)] {
         let ids = delivered(kind, &out.join(host));
-        let missed: Vec<i64> = every.filter(|id| !ids.contains(id)).collect();
-        assert!(
-            missed.is_empty(),
-            "{kind:?}: {host} misses {missed:?} of {ids:?}"
-        );
+        let got: Vec<i64> = every.clone().filter(|id| ids.contains(id)).collect();
+        let every: Vec<i64> = every.collect();
+        assert_eq!(got, every, "{kind:?}: {host} misses some of {ids:?}");
     }
 }
 
