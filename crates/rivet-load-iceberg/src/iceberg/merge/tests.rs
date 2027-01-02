@@ -417,6 +417,7 @@ fn only_a_row_group_in_range_is_read() {
         changes: &[],
         older: &[],
         vectors: &vectors,
+        names: &crate::iceberg::names::Names::default(),
         pk: &pk,
         order: &CDC,
     };

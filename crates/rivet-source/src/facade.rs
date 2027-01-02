@@ -119,7 +119,7 @@ pub mod source {
             TableInfo, TableRequest, Unquoted, catalog_order, is_coarse_stamp_type,
             is_integer_type, is_timestamp_type, named_schema, oracle_without_driver,
             probe_keyset_refusals, quoted_schema_table, require_readable, retain_filtered,
-            scan_step, select_all, table_not_found,
+            scan_step, table_not_found,
         };
         pub mod density {
             pub use crate::source::init::density::{
@@ -158,10 +158,7 @@ pub mod source {
         };
     }
     pub mod query {
-        pub use crate::source::query::{
-            BuiltQuery, KeyOf, build_export_query, incremental_rows_query, inline_literal,
-            wrap_key_range,
-        };
+        pub use crate::source::query::{BuiltQuery, build_export_query, incremental_rows_query};
     }
     #[cfg(any(test, feature = "testkit"))]
     pub mod statement_truth {

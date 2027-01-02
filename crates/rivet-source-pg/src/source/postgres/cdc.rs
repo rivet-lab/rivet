@@ -1541,7 +1541,7 @@ mod tests {
                 "t".into(),
                 ReadableColumns {
                     columns: vec!["id".into()],
-                    select: String::new(),
+                    select: crate::sql::Statement::in_test(String::new()),
                     unreadable: vec![],
                 },
             )]))),

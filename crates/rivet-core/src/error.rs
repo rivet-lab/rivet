@@ -1353,7 +1353,7 @@ pub(crate) mod codes {
         );
         pub const LOAD_ADOPTION_COLUMN_MISMATCH: Code = refusal(
             "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH",
-            "add the export's new columns to the table (`ALTER TABLE … ADD COLUMN`) and re-run; do not rename it aside",
+            "give the table the columns the message names (its old name back to a renamed one, or `ALTER TABLE … ADD COLUMN`) and re-run; do not rename the table aside",
         );
         pub const LOAD_TARGET_NOT_RIVETS: Code = refusal(
             "RIVET_LOAD_TARGET_NOT_RIVETS",
@@ -1389,10 +1389,10 @@ pub(crate) mod codes {
             "RIVET_LOAD_LOOKALIKE_COLUMN",
             "rename the column with Cyrillic look-alike letters in the source to Latin letters, as the message names",
         );
-        /// Two exports of one config resolve to the same warehouse object.
+        /// Two exports of one config resolve to the same warehouse object, or two columns of one export to the same column.
         pub const LOAD_TARGET_COLLISION: Code = usage(
             "RIVET_LOAD_TARGET_COLLISION",
-            "give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own",
+            "give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own; of two columns with one name, rename one in the source or in a `query:`",
         );
         /// A `destination.prefix` the load cannot list the way the export wrote it.
         pub const LOAD_STAGING_PREFIX_INVALID: Code = usage(

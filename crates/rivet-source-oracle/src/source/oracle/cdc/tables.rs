@@ -539,7 +539,7 @@ mod tests {
         HashMap::from([(
             "RIVET.T".to_string(),
             ReadableColumns {
-                select: String::new(),
+                select: crate::sql::Statement::in_test(String::new()),
                 columns,
                 unreadable: Vec::new(),
             },

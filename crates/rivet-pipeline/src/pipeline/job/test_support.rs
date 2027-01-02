@@ -82,7 +82,7 @@ pub(super) fn claimed<'s>(st: &'s StateStore, plan: &ResolvedRunPlan) -> Progres
 
 pub(super) fn chunked_plan_with_quality(quality: Option<QualityConfig>) -> ResolvedRunPlan {
     ResolvedRunPlan {
-        base_query: "SELECT id FROM orders".into(),
+        base_query: crate::sql::Statement::in_test("SELECT id FROM orders"),
         strategy: ExtractionStrategy::Chunked(ChunkedPlan {
             column: "id".into(),
             chunk_size: 100,

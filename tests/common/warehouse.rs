@@ -640,6 +640,48 @@ impl Warehouse {
         rows
     }
 
+    /// Rename the column `from` of the Iceberg table at `dir` to `to` as Spark's `RENAME COLUMN` does: a new version whose schema has the new name under the same id, and whose name mapping has both.
+    pub fn rename_iceberg_column(dir: &std::path::Path, from: &str, to: &str) {
+        let meta = dir.join("metadata");
+        let hint = meta.join("version-hint.text");
+        let version: u64 = std::fs::read_to_string(&hint).unwrap().parse().unwrap();
+        let path = |v: u64| meta.join(format!("v{v}.metadata.json"));
+        let text = std::fs::read_to_string(path(version)).unwrap();
+        let mut table: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let current = table["current-schema-id"].clone();
+        let schemas = table["schemas"].as_array_mut().unwrap();
+        let now = schemas
+            .iter()
+            .map(|s| to_i64(&s["schema-id"]))
+            .max()
+            .unwrap()
+            + 1;
+        let mut schema = schemas
+            .iter()
+            .find(|s| s["schema-id"] == current)
+            .expect("the current schema")
+            .clone();
+        schema["schema-id"] = now.into();
+        let fields = schema["fields"].as_array_mut().unwrap();
+        let column = fields.iter_mut().find(|f| f["name"] == from);
+        let column = column.unwrap_or_else(|| panic!("the table has no column {from}"));
+        column["name"] = to.into();
+        let id = column["id"].clone();
+        schemas.push(schema);
+        table["current-schema-id"] = now.into();
+        let mapping = &mut table["properties"]["schema.name-mapping.default"];
+        let mut names: serde_json::Value = serde_json::from_str(mapping.as_str().unwrap()).unwrap();
+        let entry = names.as_array_mut().unwrap();
+        let entry = entry.iter_mut().find(|e| e["field-id"] == id).unwrap();
+        let held = entry["names"].as_array_mut().unwrap();
+        if !held.iter().any(|n| n == to) {
+            held.push(to.into());
+        }
+        *mapping = names.to_string().into();
+        std::fs::write(path(version + 1), table.to_string()).unwrap();
+        std::fs::write(hint, (version + 1).to_string()).unwrap();
+    }
+
     /// Set every time the Iceberg table at `dir` and the copies of the run manifests beside it name to `days` earlier.
     pub fn age(dir: &std::path::Path, days: i64) {
         let by = days * 86_400_000;
