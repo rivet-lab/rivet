@@ -186,7 +186,9 @@ records it in the manifest; GCS and Azure compute their own for a part uploaded
 as a single PUT and return it in object listings. `--validate` compares the two
 with **no download**. Parts large enough to stream as multipart / block-list get
 no checksum, and neither does S3 (its ETag is not an MD5 under SSE-KMS / SSE-C, so
-rivet does not trust it) or local FS. Under `verify: content` on GCS / Azure, set
+rivet does not trust it) or local FS. `rivet load` compares the size and, where
+listed, the MD5 of each part the same way before it writes, and refuses a part that
+was changed after its run (`RIVET_LOAD_RUN_NOT_LOADABLE`). Under `verify: content` on GCS / Azure, set
 `destination.oneshot_budget_mb` (default 64 MB) comfortably above your part size:
 the budget is shared by concurrent uploads, so a part one-shots only if it fits
 what is free at that moment.

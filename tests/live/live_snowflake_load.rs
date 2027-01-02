@@ -12,7 +12,7 @@ fn load_ok(rig: &Rig) {
     );
 }
 
-/// A full export loads onto a free name, and the next cycle replaces the table rivet itself loaded with the source as it is then.
+/// A full export loads onto a free name, and the next cycle replaces the table rivet itself loaded with the source as it is then; `start` is a reserved word in Snowflake only. Fix cell of #2235.
 fn a_full_load_lands_and_the_next_cycle_follows_the_source(e: SqlEngine) {
     let Some(sf) = SfLive::from_env("sf_full") else {
         return;
@@ -20,11 +20,11 @@ fn a_full_load_lands_and_the_next_cycle_follows_the_source(e: SqlEngine) {
     e.alive();
     let (table, _guard) = e.create(
         "sf_full",
-        "a_key INT NOT NULL, b_key INT NOT NULL, v VARCHAR(20) NULL, PRIMARY KEY (b_key, a_key)",
+        "a_key INT NOT NULL, b_key INT NOT NULL, start VARCHAR(20) NULL, PRIMARY KEY (b_key, a_key)",
     );
     for g in 1..=40 {
         e.exec(&format!(
-            "INSERT INTO {table} (a_key, b_key, v) VALUES ({g}, {}, 'v{g}')",
+            "INSERT INTO {table} (a_key, b_key, start) VALUES ({g}, {}, 'v{g}')",
             g % 7
         ));
     }
@@ -37,9 +37,9 @@ fn a_full_load_lands_and_the_next_cycle_follows_the_source(e: SqlEngine) {
     load_ok(&rig);
 
     e.exec(&format!("DELETE FROM {table} WHERE a_key = 7"));
-    e.exec(&format!("UPDATE {table} SET v = NULL WHERE a_key = 8"));
+    e.exec(&format!("UPDATE {table} SET start = NULL WHERE a_key = 8"));
     e.exec(&format!(
-        "INSERT INTO {table} (a_key, b_key, v) VALUES (41, 6, 'late')"
+        "INSERT INTO {table} (a_key, b_key, start) VALUES (41, 6, 'late')"
     ));
     rig.run_ok();
     load_ok(&rig);

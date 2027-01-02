@@ -151,7 +151,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_WAREHOUSE_ACCESS_DENIED` | environment | 1 | grant the load's identity the warehouse permission the message names |
 | `RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND` | environment | 1 | create the dataset or database the load writes into, or correct the names of the `load:` target |
 | `RIVET_LOAD_WAREHOUSE_REJECTED` | environment | 2 if its cause is transient, else 1 | read the warehouse's reason in the message and fix what it names, then re-run |
-| `RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED` | environment | 1 | check the job the message names in the warehouse before running again: it may still be running, and an append would land twice |
+| `RIVET_LOAD_WAREHOUSE_WAIT_EXPIRED` | environment | 1 | check the job the message names in the warehouse before running again, unless the message says rivet cancelled it: it may still be running, and an append would land twice |
 | `RIVET_LOAD_WAREHOUSE_UNAVAILABLE` | transient | 2 | re-run the same command later; the warehouse failed with a transient error (HTTP 5xx or 429, or a job reason it documents as retryable) that rivet's retries did not outlast |
 | `RIVET_LOAD_WAREHOUSE_ANSWER_UNREADABLE` | internal | 6 | the warehouse answered in a shape rivet does not read — report it with the message |
 | `RIVET_INTERNAL_LOAD_INVARIANT` | internal | 6 | a load invariant did not hold — a bug; report it with the message |
@@ -178,7 +178,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_PLAN_REJECTED` | usage | 1 | fix the config so the rule the message names passes; `rivet check` reports the same rules |
 | `RIVET_PLAN_CHUNK_KEY_SPARSE` | usage | 1 | set an explicit `chunk_count:` (or a larger `chunk_size:`), page by `chunk_by_key:`, or use `mode: full` |
 | `RIVET_PLAN_CHUNK_KEY_NULL` | refusal | 5 | chunk on a NOT NULL column, drop the NULL rows with `WHERE <column> IS NOT NULL` in the query, or use `mode: full` |
-| `RIVET_PLAN_CURSOR_NULLABLE` | refusal | 5 | make the cursor column NOT NULL, or set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` and run `rivet state reset -c <config> --export <name>` once |
+| `RIVET_PLAN_CURSOR_NULLABLE` | refusal | 5 | make the cursor column NOT NULL, leave its NULL rows out as the message says, or set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` that grows together with the cursor and run `rivet state reset -c <config> --export <name>` once |
 | `RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED` | refusal | 5 | use an integer, decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: full`, or `mode: chunked` where the table has a key |
 | `RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL` | usage | 1 | point `settle.column` at a date or timestamp column, or omit it to settle on the cursor |
 | `RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE` | usage | 1 | set `verify: size`, or do not ask for the validation (`run` without `--validate` / `--reconcile`; `validate --depth light`) |

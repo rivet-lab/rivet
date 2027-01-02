@@ -1073,6 +1073,22 @@ defects:
     oracle: { caught_by: ["oracle_cdc_refuses_a_ddl_that_moves_rows_without_row_changes"] }
     mongo: { na: "the change stream carries no statement text: this path is never reached" }
 
+  - id: cdc-tablespace-change-not-refused
+    what: "an ALTER TABLE ... DISCARD TABLESPACE or IMPORT TABLESPACE of a captured MySQL table or of its partitions is not read by the log reader: the rows it takes out and brings in have no row events, so the run exits 0, the old rows stay live in the destination and the new ones never arrive"
+    postgres: { na: "PostgreSQL has no statement that replaces the file of a table" }
+    mysql: { caught_by: ["a_partition_removed_from_a_captured_table_stops_the_stream_mysql", "lib:a_partition_of_a_captured_table_that_loses_or_gains_rows_without_a_row_event_is_refused"] }
+    mssql: { na: "SQL Server has no statement that replaces the file of a table" }
+    oracle: { na: "an Oracle tablespace is plugged in with its tables as new objects, never under a table that exists" }
+    mongo: { na: "the change stream carries no statement text: this path is never reached" }
+
+  - id: mysql-cdc-bare-name-means-any-database
+    what: "a captured table configured by its bare name is compared with the statements and the unreadable events of every database, so a TRUNCATE, DROP or tablespace change of a table of that name in another database stops a healthy stream"
+    postgres: { na: "a slot carries the changes of one database and every event names its schema, and no statement text is compared" }
+    mysql: { caught_by: ["the_same_statements_on_tables_the_export_does_not_capture_leave_the_stream_running_mysql", "lib:a_bare_name_reads_one_database"] }
+    mssql: { na: "a capture instance belongs to one table of one database, and no statement text is compared by name" }
+    oracle: { na: "a bare name is resolved to its owner before LogMiner is asked, and a redo record is matched by the object" }
+    mongo: { na: "the change stream carries no statement text: this path is never reached" }
+
   - id: mysql-enum-label-escapes-unread
     what: "an ENUM or SET label read from the catalog's COLUMN_TYPE keeps the escapes MySQL's append_unescaped wrote (a doubled backslash, a backslash-n for LF, backslash-r for CR, backslash-0 for NUL), so the CDC stream delivers a label that differs from the stored label the snapshot delivers, exit 0"
     postgres: { na: "an enum label arrives in the logical stream as stored text, with no catalog escaping to reverse: this path is never reached" }
@@ -1634,6 +1650,14 @@ defects:
     mssql: { caught_by: ["lib:money_extremes_are_delivered_exact", "money_and_smallmoney_keep_every_digit_over_their_whole_range", "mssql_money_values_survive_batch_and_cdc"] }
     oracle: { na: "Oracle has no MONEY type, so no Oracle column reaches the SQL Server money decode" }
     mongo: { na: "BSON has no MONEY type, so no MongoDB value reaches the SQL Server money decode" }
+
+  - id: oracle-cdc-broken-text-replaced
+    what: "an Oracle CDC run delivers a captured NVARCHAR2 with half of a surrogate pair with U+FFFD in place of it, exit 0: the SQL text of the change is taken for one of an unknown shape and the value is asked of MINE_VALUE, which converts it to the database character set"
+    postgres: { na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has" }
+    mysql: { na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has" }
+    mssql: { na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has" }
+    oracle: { caught_by: ["lib:half_of_a_surrogate_pair_has_no_utf8_form", "oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined"] }
+    mongo: { na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has" }
 
   - id: upgrade-baseline-not-migrated
     what: "a drift baseline an earlier release stored for a column now delivered as text (the native name a refused run recorded: `numeric` or `_numeric`, or `unknown` for a MySQL spatial column) is read as drift on the first run after the upgrade: exit 4 under fail, a warning under the default policy, a new part every attempt"

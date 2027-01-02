@@ -147,7 +147,7 @@ fn pg_content_export_under_update_pressure() {
 
     let result = source.export(
         &ExportRequest {
-            query: &format!("SELECT id, title, status, view_count, updated_at FROM {table} WHERE id <= {export_limit}"),
+            query: &rivet_core::facade::sql::Statement::in_test(format!("SELECT id, title, status, view_count, updated_at FROM {table} WHERE id <= {export_limit}")),
             catalog_hint_query: None,            incremental: None,
             cursor: None,
             tuning: &tuning,
@@ -265,7 +265,9 @@ fn pg_full_content_export_max_pressure() {
     let mut sink = LoadSink::new();
     let result = source.export(
         &ExportRequest {
-            query: &format!("SELECT id, title, status, view_count, comment_count FROM {table}"),
+            query: &rivet_core::facade::sql::Statement::in_test(format!(
+                "SELECT id, title, status, view_count, comment_count FROM {table}"
+            )),
             catalog_hint_query: None,
             incremental: None,
             cursor: None,

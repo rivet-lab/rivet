@@ -61,12 +61,38 @@ impl Drop for ChDatabase {
     }
 }
 
+/// The prefixes of [`CH_BUCKET`] a cell staged its parts under, emptied with the cell unless it failed: the emulator lists the whole bucket for every prefix, so what one cell leaves slows all the others.
+#[derive(Default)]
+struct Stages(std::cell::RefCell<Vec<String>>);
+
+impl Stages {
+    /// A prefix no cell has used.
+    fn fresh(&self) -> String {
+        let prefix = unique_name("cyc");
+        self.0.borrow_mut().push(prefix.clone());
+        prefix
+    }
+}
+
+impl Drop for Stages {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        for prefix in self.0.take() {
+            let emptied = || fake_gcs_delete_prefix(CH_BUCKET, &format!("{prefix}/"));
+            let _ = std::panic::catch_unwind(emptied);
+        }
+    }
+}
+
 /// One cell's warehouse: where its rig lands, how its `rivet load` runs, and the second client that reads it back.
 pub struct Warehouse {
     pub kind: WarehouseKind,
     bq: Option<BqLive>,
     sf: Option<SfLive>,
     ch: Option<ChDatabase>,
+    stages: Stages,
     guards: Vec<Box<dyn std::any::Any>>,
 }
 
@@ -118,6 +144,7 @@ impl Warehouse {
             bq: None,
             sf: None,
             ch: None,
+            stages: Stages::default(),
             guards: Vec::new(),
         };
         match kind {
@@ -147,6 +174,7 @@ impl Warehouse {
             bq: None,
             sf: None,
             ch: Some(here),
+            stages: Stages::default(),
             guards: vec![Box::new(there)],
         }
     }
@@ -159,6 +187,11 @@ impl Warehouse {
         latest: bool,
     ) -> Vec<(i64, i64)> {
         verify::declared_pairs(dir, key, value, latest)
+    }
+
+    /// `(key, value)` of every row of the Iceberg table at `url` in the stand's MinIO, sorted.
+    pub fn minio_pairs(url: &str, key: &str, value: &str) -> Vec<(i64, i64)> {
+        verify::minio_table_pairs(url, key, value)
     }
 
     /// The column types the rig oracle's DuckDB reads the Iceberg table at `dir` with, and how many rows the table and its files do not share.
@@ -193,7 +226,7 @@ impl Warehouse {
                 "load: {{ target: iceberg, pk: [{pk}], cleanup_source: true }}"
             )),
             WarehouseKind::ClickHouse => rig
-                .dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT)
+                .dest_gcs(CH_BUCKET, &self.stages.fresh(), FAKE_GCS_ENDPOINT)
                 .top_line(&self.clickhouse_load_line(CLICKHOUSE_HTTP_URL.get(), pk)),
             WarehouseKind::BigQuery => {
                 let bq = self.bq.as_ref().expect("a BigQuery dataset");
@@ -220,7 +253,7 @@ impl Warehouse {
             WarehouseKind::Iceberg => panic!("a table lives where its parts are staged"),
             WarehouseKind::ClickHouse => {
                 return rig
-                    .rebuilt(|r| r.dest_gcs(CH_BUCKET, &unique_name("cyc"), FAKE_GCS_ENDPOINT));
+                    .rebuilt(|r| r.dest_gcs(CH_BUCKET, &self.stages.fresh(), FAKE_GCS_ENDPOINT));
             }
             WarehouseKind::BigQuery => {
                 let bq = self.bq.as_ref().expect("BigQuery");
@@ -327,7 +360,7 @@ impl Warehouse {
             serde_yaml_ng::from_str(text).expect("a config is YAML")
         };
         let mut config = yaml(text);
-        let stage = unique_name("cyc");
+        let stage = self.stages.fresh();
         for export in config["exports"].as_sequence_mut().expect("exports") {
             let name = export["name"].as_str().expect("an export's name");
             export["destination"] = yaml(&format!(
