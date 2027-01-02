@@ -56,6 +56,13 @@ pub fn log_gap(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_LOG_GAP, why)
 }
 
+/// The codes of the refusals about the position a stream reads from, not about one change after it.
+pub const OF_THE_POSITION: [crate::error::Code; 3] = [
+    crate::error::codes::SOURCE_CDC_TRUNCATED,
+    crate::error::codes::SOURCE_CDC_LOG_GAP,
+    crate::error::codes::SOURCE_CDC_FOREIGN_CHECKPOINT,
+];
+
 /// Refuse a captured table whose rows left the source without change events (TRUNCATE, DROP).
 pub fn truncated(why: impl Into<String>) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_TRUNCATED, why)

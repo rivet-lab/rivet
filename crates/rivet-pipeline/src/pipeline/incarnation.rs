@@ -107,9 +107,9 @@ fn is_same(
              does not show the tool"
                 .to_string()
         }
-        Err(No::NotKnown(Why::NotLogged | Why::NotSaid | Why::NotListed(_))) => {
-            "its log holds no statement that did it".to_string()
-        }
+        Err(No::NotKnown(
+            Why::NotLogged | Why::NotSaid | Why::NotListed(_) | Why::LeftToTheRun,
+        )) => "its log holds no statement that did it".to_string(),
     };
     let what = match before.number == seen.number {
         true => {

@@ -1,5 +1,6 @@
 //! The publication a `pgoutput` slot is read through: created and extended by rivet when it may, otherwise named in a refusal.
 
+use crate::answer::{Evidence, Question};
 use crate::config::dial::postgres::{POSTGRES, Pg as _};
 use crate::error::codes;
 use anyhow::Context;
@@ -617,21 +618,21 @@ fn pending_for_a_slot_in_use(
     Ok(None)
 }
 
-/// Refuse a publication the stream of an existing slot cannot go on with; a table that is gone is left to the prerequisites.
+/// Refuse a publication the stream of an existing slot cannot go on with; a table that is gone is left to the prerequisites, and whether a name it carries is still the table that was read to the number of the table.
 pub(crate) fn refuse_a_short_publication(
     client: &mut Client,
     at: SlotRef<'_>,
     names: &mut TableNames,
-) -> Result<()> {
+) -> Result<Evidence> {
     for table in at.tables {
         if names.of(client, table)?.elected.is_none() {
-            return Ok(());
+            return Ok(Evidence::Asked(Question::CdcPrerequisites, &[]));
         }
     }
-    match pending_for_a_slot_in_use(client, at, names)? {
-        Some(pending) => pending.rehearse(client, at.publication),
-        None => Ok(()),
+    if let Some(pending) = pending_for_a_slot_in_use(client, at, names)? {
+        pending.rehearse(client, at.publication)?;
     }
+    Ok(Evidence::Asked(Question::SameTable, &[]))
 }
 
 /// Check that the publication of an existing slot carries `tables`, adding a table new to a publication of rivet's own.

@@ -1630,10 +1630,34 @@ impl CdcScenario {
             self.sql(&rename(&table, old));
             self.sql(&rename(next, &table));
         }
-        self.sql(&format!("DROP TABLE {gone}"));
+        self.sql(&crate::common::sql_engine::drop_table_sql(gone));
         if dropped_first {
             self.sql(&rename(next, &table));
         }
+    }
+
+    /// Take the capture off the SQL Server table, drop it, and create and capture an empty one under both names.
+    pub fn capture_a_new_table(&mut self) {
+        let ScnExec::Mssql { ci, .. } = &self.exec else {
+            panic!("only SQL Server names its captures");
+        };
+        let (table, next) = (&self.table, format!("{}_n", self.table));
+        let drop = crate::common::sql_engine::drop_table_sql(&format!("dbo.{table}"));
+        mssql::mssql_cdc_exec(&format!(
+            "EXEC sys.sp_cdc_disable_table @source_schema=N'dbo', @source_name=N'{table}', \
+             @capture_instance=N'{ci}'; \
+             SELECT * INTO dbo.{next} FROM dbo.{table} WHERE 1 = 0; {drop}; \
+             EXEC sp_rename 'dbo.{next}', '{table}'"
+        ));
+        mssql::enable_cdc(table, ci);
+    }
+
+    /// Drop the captured table and put nothing in its place.
+    pub fn drop_captured(&mut self) {
+        self.churn(
+            |m, table| m.drop_collection(table),
+            crate::common::sql_engine::drop_table_sql,
+        );
     }
 
     /// Run `mongo` against the collection, or the statement `stmt` builds for the qualified table on every SQL engine.

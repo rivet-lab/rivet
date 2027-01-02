@@ -30,6 +30,28 @@ pub enum Evidence {
     Rows,
     /// The server's log holds every statement made of this object since.
     Log,
+    /// This other question, or one of those after it, put on the same run, refuses such an object.
+    Asked(Question, &'static [Question]),
+}
+
+/// A question another answer may rest on; each has a live test that puts it after the event and is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    /// `EngineInterface::refuse_unmet_cdc_prerequisites`.
+    CdcPrerequisites,
+    /// `EngineInterface::refuse_a_lost_cdc_position`.
+    LostCdcPosition,
+    /// `Catalog::same_table` of every captured table.
+    SameTable,
+}
+
+impl Question {
+    /// Every question, for the test that walks them.
+    pub const ALL: [Question; 3] = [
+        Question::CdcPrerequisites,
+        Question::LostCdcPosition,
+        Question::SameTable,
+    ];
 }
 
 /// Why an engine cannot say; a question that failed is an `Err`, never this.
@@ -43,8 +65,10 @@ pub enum Why {
     NotLogged,
     /// A table named like the copy a schema-change tool makes took the name, and the log as far as it was read shows neither the tool nor where the copy came from.
     CopyUntold,
-    /// The log that would tell is not there or not for this login, in the words named here.
+    /// The log that would tell is not there, not for this login or too long to look through, in the words named here.
     LogUnread(String),
+    /// The look through the log ended at a change that stops a stream; the run reads the same log and is refused there by the stream itself.
+    LeftToTheRun,
 }
 
 /// What stands against going on: the cause of a no, or that nobody knows.

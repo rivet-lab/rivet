@@ -1,5 +1,6 @@
 //! The replication slot: whether it exists, which plugin writes it, how it is created and dropped.
 
+use crate::answer::{Answer, Evidence, Question, Refusal};
 use crate::config::TlsConfig;
 use crate::config::dial::postgres::Pg;
 use crate::error::Result;
@@ -209,26 +210,36 @@ pub(crate) fn slot_action(slot: &str, exists: bool, prior: PriorRun) -> SlotActi
 }
 
 /// Refuse a slot the first run cannot create or read, and one whose publication cannot carry a captured table; writes nothing on the server.
-pub(crate) fn refuse_an_unpublished_table(source: SourceLink<'_>, at: SlotRef<'_>) -> Result<()> {
+pub(crate) fn refuse_an_unpublished_table(
+    source: SourceLink<'_>,
+    at: SlotRef<'_>,
+) -> Result<Answer<(), Refusal>> {
     crate::source::postgres::PostgresSource::asked(source, |client| {
         refuse_an_unpublished_table_on(client, at)
     })
 }
 
 /// [`refuse_an_unpublished_table`] asked on `client`.
-fn refuse_an_unpublished_table_on(client: &mut postgres::Client, at: SlotRef<'_>) -> Result<()> {
+fn refuse_an_unpublished_table_on(
+    client: &mut postgres::Client,
+    at: SlotRef<'_>,
+) -> Result<Answer<(), Refusal>> {
     let mut names = TableNames::quiet_of(client, at.tables);
-    match slot_plugin_on(client, at.slot)? {
+    let by = match slot_plugin_on(client, at.slot)? {
         Some(SlotPlugin::Pgoutput) if !at.tables.is_empty() => {
-            publication::refuse_a_short_publication(client, at, &mut names)
+            publication::refuse_a_short_publication(client, at, &mut names)?
         }
-        None => seeded!(
-            "check-skips-the-first-slot",
-            Ok(()),
-            pgoutput_stream::rehearse_slot(client, at, &mut names)
-        ),
-        Some(_) => Ok(()),
-    }
+        None => {
+            seeded!(
+                "check-skips-the-first-slot",
+                Ok(()),
+                pgoutput_stream::rehearse_slot(client, at, &mut names)
+            )?;
+            Evidence::Asked(Question::CdcPrerequisites, &[])
+        }
+        Some(_) => Evidence::Asked(Question::CdcPrerequisites, &[Question::SameTable]),
+    };
+    Ok(Answer::proven((), by))
 }
 
 #[cfg(test)]
@@ -609,7 +620,7 @@ mod tests {
                 ..crate::source::postgres::pgoutput_stream::SlotRef::from("s")
             };
             let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
-            let asked = refuse_an_unpublished_table_on(&mut client, at);
+            let asked = refuse_an_unpublished_table_on(&mut client, at).map(drop);
             assert_eq!(asked.is_err(), !tables.is_empty(), "{tables:?}: {asked:?}");
         }
     }

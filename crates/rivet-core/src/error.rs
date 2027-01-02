@@ -47,6 +47,7 @@ macro_rules! test_ensure {
 mod absent;
 mod connect;
 mod group;
+mod refusal;
 pub(crate) mod retry;
 #[cfg(any(test, feature = "testkit"))]
 mod server_said;
@@ -58,6 +59,7 @@ pub use connect::{
     store_connect_failure,
 };
 pub use group::{FailureGroup, failure_group};
+pub use refusal::Refusal;
 #[cfg(any(test, feature = "testkit"))]
 pub use server_said::server_said;
 

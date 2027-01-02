@@ -82,8 +82,14 @@ impl EngineInterface for Connecting {
         NOTHING.logged_alters(at, table)
     }
 
-    fn refuse_a_removed_cdc_table(&self, _at: &CdcAnchor<'_>) -> crate::error::Result<()> {
-        Ok(())
+    fn refuse_a_removed_cdc_table(
+        &self,
+        _at: &CdcAnchor<'_>,
+    ) -> crate::error::Result<crate::answer::Answer<(), crate::answer::Refusal>> {
+        Ok(crate::answer::Answer::proven(
+            (),
+            crate::answer::Evidence::Catalog,
+        ))
     }
 
     fn cdc_cell_rules(&self) -> &'static crate::source::cdc::value::CellRules {

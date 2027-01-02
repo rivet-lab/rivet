@@ -1,5 +1,6 @@
 //! **Layer: Execution** — MongoDB CDC via change streams.
 
+use crate::answer::{Answer, Evidence, Refusal, Why};
 use crate::error::codes;
 use crate::source::mongo;
 use crate::source::mongo::column_grants;
@@ -321,13 +322,27 @@ fn was_read(
 /// How long a check looks for a removed collection between the checkpoint and now.
 const REMOVAL_LOOK: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Refuse a resume token the oplog lost, or one a captured collection was dropped or renamed after; reads only those events.
-pub(crate) fn refuse_a_removed_capture(
+/// Whether the captured collections stand as they did at `from`: refuted by the refusal of a token the oplog lost, or of a drop or rename after it.
+pub(crate) fn removed_capture(
     url: &str,
     tls: Option<&TlsConfig>,
     from: &Position,
     configured: &[String],
-) -> Result<()> {
+) -> Result<Answer<(), Refusal>> {
+    let said = refuse_a_removed_capture(url, tls, from, configured);
+    Answer::of_check(
+        said,
+        &crate::source::cdc::checkpoint_identity::OF_THE_POSITION,
+    )
+}
+
+/// [`removed_capture`] with its refusal as the error; reads only the events that remove a collection.
+fn refuse_a_removed_capture(
+    url: &str,
+    tls: Option<&TlsConfig>,
+    from: &Position,
+    configured: &[String],
+) -> Result<Answer<(), Refusal>> {
     let session = MongoSession::connect(url, tls)?;
     let db = session.db().to_string();
     let now = session
@@ -361,7 +376,9 @@ pub(crate) fn refuse_a_removed_capture(
             .block_on(stream.driver.next_if_any())
             .map_err(diagnose_stream_error)?
         {
-            Some(cse) if past_time_bound(true, cse.cluster_time, now) => return Ok(()),
+            Some(cse) if past_time_bound(true, cse.cluster_time, now) => {
+                return Ok(Answer::proven((), Evidence::Log));
+            }
             Some(cse) if was_read(cse.cluster_time, saved) => {}
             Some(cse) if classify_op(&cse.operation_type) == OpClass::Invalidate => {
                 return Err(invalidated());
@@ -372,15 +389,14 @@ pub(crate) fn refuse_a_removed_capture(
                 let reached = token.and_then(|t| serde_json::to_value(&t).ok());
                 let reached = reached.as_ref().and_then(token_data);
                 if reached.is_none_or(|data| token_reached_bound(&data, now)) {
-                    return Ok(());
+                    return Ok(Answer::proven((), Evidence::Log));
                 }
                 if since.elapsed() > REMOVAL_LOOK {
-                    log::warn!(target: "rivet::source::mongo::cdc",
+                    return Ok(Answer::unknown(Why::LogUnread(format!(
                         "mongodb cdc: the changes since the checkpoint were not all looked through within {}s, \
                          so a captured collection dropped after it may be unnoticed here; the run refuses it",
                         REMOVAL_LOOK.as_secs()
-                    );
-                    return Ok(());
+                    ))));
                 }
             }
         }
@@ -2751,6 +2767,7 @@ mod stream_answer_tests {
         let look = |token: serde_json::Value| {
             let from = crate::source::cdc::Position::new(token);
             crate::source::mongo::cdc::refuse_a_removed_capture(&fake.url("shop"), None, &from, &[])
+                .map(drop)
         };
         look(serde_json::json!({"_data": "82"})).expect("nothing was removed");
         look(serde_json::json!({"_data": 7})).expect_err("no token to look from");

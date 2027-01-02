@@ -12,6 +12,7 @@ pub(crate) mod routing;
 pub(crate) mod rows_event;
 pub(crate) mod session;
 
+use crate::answer::{Answer, Evidence, Question, Refusal, Why};
 use crate::config::TlsConfig;
 use crate::error::{Result, codes};
 use crate::mysql::MysqlSource;
@@ -313,23 +314,23 @@ impl MysqlChangeStream {
         tls: Option<&TlsConfig>,
         ckpt: &Path,
         tables: &[String],
-    ) -> Result<()> {
+    ) -> Result<Answer<(), Refusal>> {
         let saved = Position::load(ckpt)?;
         let Some((file, pos)) =
             Self::resume_from_checkpoint(saved.as_ref(), &ckpt.display().to_string())?
         else {
-            return Ok(());
+            let asked = Evidence::Asked(Question::CdcPrerequisites, &[]);
+            return Ok(Answer::proven((), asked));
         };
         let logs: Vec<mysql::Row> = connect_conn(url, tls)?.query("SHOW BINARY LOGS").my()?;
         let logs = logs.iter().filter_map(|r| Some((r.get(0)?, r.get(1)?)));
         let unread = unread_bytes(&logs.collect::<Vec<_>>(), &file, pos);
         if unread > UNREAD_LOOK {
-            log::warn!(target: "rivet::source::mysql::cdc",
+            return Ok(Answer::unknown(Why::LogUnread(format!(
                 "mysql cdc: {} MB of the binary log are not read yet, too much to look through here, \
                  so a captured table dropped since the last run may be unnoticed; the run refuses it",
                 unread / (1024 * 1024)
-            );
-            return Ok(());
+            ))));
         }
         let mode = DrainMode::BoundedAtOpen;
         let mut stream = Self::open(url, look_id(), file, pos, mode, tls, tables.to_vec())?;
@@ -340,10 +341,10 @@ impl MysqlChangeStream {
             match change {
                 Ok(_) => {}
                 Err(e) if tells_of_the_position(crate::error::error_code(&e)) => return Err(e),
-                Err(_) => return Ok(()),
+                Err(_) => return Ok(Answer::unknown(Why::LeftToTheRun)),
             }
         }
-        Ok(())
+        Ok(Answer::proven((), Evidence::Log))
     }
 
     /// Persist the source's CURRENT position to `ckpt`.

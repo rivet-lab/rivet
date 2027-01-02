@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::answer::{Answer, Evidence, Question, Refusal};
 use crate::config::{Config, ExportConfig, MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
@@ -113,11 +114,12 @@ impl EngineInterface for MongoEngine {
         Ok(Vec::new())
     }
 
-    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<()> {
-        let position = at.checkpoint.map(Position::load).transpose()?.flatten();
-        position.map_or(Ok(()), |position| {
-            cdc::refuse_a_removed_capture(at.source.url, at.source.tls, &position, at.tables)
-        })
+    fn refuse_a_removed_cdc_table(&self, at: &CdcAnchor<'_>) -> Result<Answer<(), Refusal>> {
+        let Some(position) = at.checkpoint.map(Position::load).transpose()?.flatten() else {
+            let asked = Evidence::Asked(Question::CdcPrerequisites, &[]);
+            return Ok(Answer::proven((), asked));
+        };
+        cdc::removed_capture(at.source.url, at.source.tls, &position, at.tables)
     }
 
     fn cdc_cell_rules(&self) -> &'static CellRules {
