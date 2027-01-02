@@ -222,8 +222,9 @@ pub(crate) fn refuse_view_by_another_key(
                  `{fqtn}__changes`: `pk: [{pk}]` in the export's `load:` block leaves out a column \
                  of the source key ({key}), so rows that share ({pk}) would be served as one. \
                  Nothing was written. To keep the table, set `pk: [{key}]` in the \
-                 export's `load:` block and load again. To load by the key it has now, drop `{fqtn}__changes` and deliver the whole table again: \
-                 {again}",
+                 export's `load:` block and load again. To load by the key it has now, or when the \
+                 source no longer has that column, drop `{fqtn}__changes` and deliver the whole table \
+                 again: {again}",
                 fqtn = loader.fqtn(&plan.table),
                 pk = plan.pk.join(", "),
                 key = key.join(", "),
