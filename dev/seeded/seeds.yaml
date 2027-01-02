@@ -15551,6 +15551,17 @@ seeds:
       postgres-state:
         cells: ["lib:a_key_of_no_source_goes_to_the_only_source_that_runs"]
 
+  - name: adoption-asked-of-the-state-every-run
+    class: "the adoption of a record an older release left is asked of the state on every run, also where no such record is, so every export sends more requests than the release before"
+    history: "2027-01-02 - main 26b4781 against 0.35.0 on a PostgreSQL state: 57 statements for 51 in a full run of one table, 1,103 for 983 with 20"
+    scope: state
+    switch: adoption-asked-of-the-state-every-run
+    engines:
+      sqlite-state:
+        cells: ["lib:a_run_asks_for_no_adoption_where_every_spec_has_a_source"]
+      postgres-state:
+        cells: ["lib:a_run_asks_for_no_adoption_where_every_spec_has_a_source"]
+
   - name: state-copy-shared-by-the-database
     class: "the copy a PostgreSQL state migration leaves is named by the old version alone, so of two states in two schemas of one database only the first upgraded has a way back"
     history: "2026-12-31 - #1094 on main fb4a00531 and 0.34.0: the second state's migration kept the first one's copy as its own"

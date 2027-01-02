@@ -63,6 +63,32 @@ pub struct RecordedRun {
     pub mode: Option<String>,
 }
 
+/// The runs of one export that are not finished, with what was delivered where the closed ones wrote.
+#[derive(Debug, Default)]
+pub struct UnfinishedRuns {
+    running: Vec<RecordedRun>,
+    closed: Vec<(RecordedRun, String)>,
+    delivered: Vec<(String, String)>,
+}
+
+impl UnfinishedRuns {
+    /// The runs still recorded as running.
+    pub fn running(&self) -> impl Iterator<Item = &RecordedRun> {
+        self.running.iter()
+    }
+
+    /// The failed and closed runs nobody cleaned after, from the newest successful run of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every such run before it.
+    pub fn nobody_cleaned_after(&self, keeps_parts: &[&str]) -> impl Iterator<Item = &RecordedRun> {
+        let mut cleaners = self.delivered.iter();
+        let cleaned = cleaners.find(|(mode, _)| !keeps_parts.contains(&mode.as_str()));
+        let since = cleaned.map(|(_, at)| at);
+        let closed = self.closed.iter();
+        closed
+            .filter(move |(_, started)| since.is_none_or(|at| started >= at))
+            .map(|(run, _)| run)
+    }
+}
+
 /// The mode a `run_status` row's run recorded in its metrics.
 const MODE_OF_THE_RUN: &str = "(SELECT MAX(m.mode) FROM export_metrics m WHERE m.run_id = run_status.run_id AND m.mode <> '')";
 
@@ -566,39 +592,17 @@ impl Runs<'_> {
         Ok(())
     }
 
-    /// The dead runs [`Self::interrupt_dead_runs`] closes, each with how it ends on a lost lease.
-    pub fn dead_runs(&self, export_name: &str, source: &str) -> Result<Vec<RecordedRun>> {
-        self.store.db.query(
-            &format!(
-                "SELECT run_id, stops_on_lost_lease, {MODE_OF_THE_RUN}, COALESCE(prefix, '') FROM run_status WHERE {}",
-                dead_run_rows()
-            ),
-            &[export_name.into(), source.into()],
-            |r| RecordedRun {
-                run_id: r.text(0),
-                on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
-                prefix: r.text(3),
-                mode: r.opt_text(2),
-            },
-        )
-    }
-
-    /// The runs of `scope` at the destination `prefix` that failed, or were closed as dead by another run or by `rivet state finish-run`, from the newest successful run there of a mode outside `keeps_parts` on: that run reached the destination and removed the parts of every such run before it.
-    pub fn unfinished_runs_nobody_cleaned_after(
-        &self,
-        scope: RunScope<'_>,
-        prefix: &str,
-        keeps_parts: &[&str],
-    ) -> Result<Vec<RecordedRun>> {
+    /// The runs of `scope` nobody finished, in one answer: those recorded as running, which [`Self::interrupt_dead_runs`] closes, and those at the destination `prefix` that failed or were closed as dead by another run or by `rivet state finish-run`.
+    pub fn unfinished_runs(&self, scope: RunScope<'_>, prefix: &str) -> Result<UnfinishedRuns> {
         let ended = seeded!(
             "failed-runs-parts-forgotten",
             "'interrupted'",
             "'interrupted', 'failed'"
         );
-        let closed = self.store.db.query(
+        let found = self.store.db.query(
             &format!(
-                "SELECT run_id, stops_on_lost_lease, started_at, {MODE_OF_THE_RUN} FROM run_status \
-                 WHERE {} AND prefix = ?3 AND status IN ({ended})",
+                "SELECT run_id, stops_on_lost_lease, {MODE_OF_THE_RUN}, COALESCE(prefix, ''), status, started_at \
+                 FROM run_status WHERE {} AND (status = 'running' OR (prefix = ?3 AND status IN ({ended})))",
                 own_runs()
             ),
             &[scope.export.into(), scope.source.into(), prefix.into()],
@@ -606,48 +610,50 @@ impl Runs<'_> {
                 let run = RecordedRun {
                     run_id: r.text(0),
                     on_lease_loss: OnLeaseLoss::from_column(r.opt_i64(1)),
-                    prefix: prefix.to_string(),
-                    mode: r.opt_text(3),
+                    prefix: r.text(3),
+                    mode: r.opt_text(2),
                 };
-                (run, r.text(2))
+                (run, r.text(4) == "running", r.text(5))
             },
         )?;
-        if closed.is_empty() {
-            return Ok(Vec::new());
+        let mut runs = UnfinishedRuns::default();
+        for (run, running, started) in found {
+            match running {
+                true => runs.running.push(run),
+                false => runs.closed.push((run, started)),
+            }
         }
-        let cleaned = self.newest_delivery_outside(scope, prefix, keeps_parts)?;
-        Ok(closed
-            .into_iter()
-            .filter(|(_, started)| cleaned.as_ref().is_none_or(|at| started >= at))
-            .map(|(run, _)| run)
-            .collect())
+        if !runs.closed.is_empty() {
+            runs.delivered = self.newest_deliveries(scope, prefix)?;
+        }
+        Ok(runs)
     }
 
-    /// When the newest successful run of `scope` at `prefix` whose recorded mode is not among `modes` started.
-    fn newest_delivery_outside(
+    /// The newest successful run of each mode `scope` recorded at `prefix`, the newest first: its mode and when it started.
+    fn newest_deliveries(
         &self,
         scope: RunScope<'_>,
         prefix: &str,
-        modes: &[&str],
-    ) -> Result<Option<String>> {
-        let mut params = vec![scope.export.into(), scope.source.into(), prefix.into()];
-        params.extend(modes.iter().map(|mode| (*mode).into()));
-        let listed: String = (4..).zip(modes).map(|(n, _)| format!(", ?{n}")).collect();
+    ) -> Result<Vec<(String, String)>> {
         let delivered = seeded!(
             "failed-run-counts-as-cleaned",
             "",
             " AND status = 'success'"
         );
-        self.store.db.query_opt(
+        self.store.db.query(
             &format!(
-                "SELECT s.started_at FROM export_metrics m \
-                 JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND prefix = ?3{delivered}) s \
-                 ON s.run_id = m.run_id \
-                 WHERE m.export_name = ?1 AND m.mode NOT IN (''{listed}) ORDER BY m.id DESC LIMIT 1",
+                "SELECT n.mode, n.started_at FROM ( \
+                     SELECT m.id, m.mode, s.started_at, \
+                            ROW_NUMBER() OVER (PARTITION BY m.mode ORDER BY m.id DESC) AS nth \
+                     FROM export_metrics m \
+                     JOIN (SELECT run_id, started_at FROM run_status WHERE {} AND prefix = ?3{delivered}) s \
+                     ON s.run_id = m.run_id \
+                     WHERE m.export_name = ?1 AND m.mode <> '') n \
+                 WHERE n.nth = 1 ORDER BY n.id DESC",
                 own_runs()
             ),
-            &params,
-            |r| r.text(0),
+            &[scope.export.into(), scope.source.into(), prefix.into()],
+            |r| (r.text(0), r.text(1)),
         )
     }
 
@@ -1009,6 +1015,13 @@ mod tests {
         assert!(s.chunk_runs().has_resumable_checkpoint(a).unwrap());
     }
 
+    /// The runs of `orders` on `pg://a/db` still recorded as running.
+    fn running(s: &StateStore) -> Vec<RecordedRun> {
+        let scope = RunScope::new("orders", "pg://a/db");
+        let found = s.runs().unfinished_runs(scope, "").unwrap();
+        found.running().cloned().collect()
+    }
+
     /// A run begun by this release records that it stops on a lost lease, a row an older release wrote reads as no record, and a re-begun row takes the mark of the release that begins it again.
     #[test]
     fn a_run_records_that_it_stops_on_a_lost_lease_and_an_old_row_reads_as_no_record() {
@@ -1020,7 +1033,7 @@ mod tests {
             s.runs().record_run_source(run, "pg://a/db").unwrap();
         }
         s.runs().forget_lease_stop_mark("old").unwrap();
-        let mut dead = s.runs().dead_runs("orders", "pg://a/db").unwrap();
+        let mut dead = running(&s);
         dead.sort_by(|a, b| a.run_id.cmp(&b.run_id));
         assert_eq!(
             dead,
@@ -1042,14 +1055,14 @@ mod tests {
         s.runs()
             .begin_run("old", "orders", "file:///out", "2026-01-02T00:00:00Z")
             .unwrap();
-        let again = s.runs().dead_runs("orders", "pg://a/db").unwrap();
+        let again = running(&s);
         assert!(
             again.iter().all(|r| r.on_lease_loss == OnLeaseLoss::Stops),
             "{again:?}"
         );
     }
 
-    /// The runs `dead_runs` names are the runs `interrupt_dead_runs` closes, a row recorded before sources were included.
+    /// The runs named as running are the runs `interrupt_dead_runs` closes, a row recorded before sources were included.
     #[test]
     fn the_dead_runs_named_are_the_dead_runs_closed() {
         let s = StateStore::open_in_memory().unwrap();
@@ -1065,13 +1078,7 @@ mod tests {
                 s.runs().record_run_source(run, source).unwrap();
             }
         }
-        let mut named: Vec<String> = s
-            .runs()
-            .dead_runs("orders", "pg://a/db")
-            .unwrap()
-            .into_iter()
-            .map(|r| r.run_id)
-            .collect();
+        let mut named: Vec<String> = running(&s).into_iter().map(|r| r.run_id).collect();
         named.sort();
         assert_eq!(named, ["a", "legacy"]);
         assert_eq!(
@@ -1080,12 +1087,7 @@ mod tests {
                 .unwrap(),
             named.len()
         );
-        assert!(
-            s.runs()
-                .dead_runs("orders", "pg://a/db")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(running(&s).is_empty());
     }
 
     /// A lease holder on one source closes its export's dead `running` rows of that source and of no recorded source, in both tables, closes the metrics row a finished run (`o3`) left `running`, and leaves finished rows, another source's live run and other exports alone.
@@ -2075,11 +2077,9 @@ mod tests {
         let run = |n: u8| format!("{t}_{n}");
         let named = |prefix: &str| -> Vec<String> {
             let scope = RunScope::new(t, "pg://a/db");
-            let runs = s
-                .runs()
-                .unfinished_runs_nobody_cleaned_after(scope, prefix, &["timewindow", "cdc"])
-                .unwrap();
-            let mut ids: Vec<String> = runs.into_iter().map(|r| r.run_id).collect();
+            let runs = s.runs().unfinished_runs(scope, prefix).unwrap();
+            let left = runs.nobody_cleaned_after(&["timewindow", "cdc"]);
+            let mut ids: Vec<String> = left.map(|r| r.run_id.clone()).collect();
             ids.sort();
             ids
         };

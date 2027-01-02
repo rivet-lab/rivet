@@ -171,7 +171,7 @@ pub(super) fn run_cdc_export(
     let export = &expanded_export;
 
     let begun = marked.and_then(|()| {
-        dead_parts::abort_dead_uploads(
+        dead_parts::abort_dead_uploads_of(
             state,
             RunScope::new(&export.name, &config.source.state_key()),
             &export.destination,
@@ -1248,7 +1248,12 @@ mod tests {
             .unwrap();
         let (one, two) = (folder("one"), folder("two"));
         assert!(taken(&state, &export, &one));
-        assert!(taken(&state, &export, &one));
+        let again = crate::state::StateStore::sent_by(|| assert!(taken(&state, &export, &one)));
+        let changes = again.iter().filter(|q| !q.starts_with("SELECT")).count();
+        assert_eq!(
+            changes, 0,
+            "a placed baseline is not placed again: {again:?}"
+        );
         assert!(!taken(&state, &export, &two));
     }
 

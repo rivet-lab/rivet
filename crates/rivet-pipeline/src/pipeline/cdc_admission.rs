@@ -19,7 +19,7 @@ use crate::source::engine_interface::{
     CdcAnchor, EngineInterface, Engines, KeptConnections, NoKeyTypes, NothingKept,
     RecordedKeyTypes, SlotPosition,
 };
-use crate::state::{ProgressKey, StateStore};
+use crate::state::{BaselineRecord, ProgressKey, StateStore};
 
 /// One CDC export and what its admission is asked against.
 #[derive(Clone, Copy)]
@@ -459,7 +459,7 @@ pub(super) fn taken(
 #[derive(Default)]
 struct Baselines {
     targets: Vec<SnapshotTarget>,
-    recorded: Vec<bool>,
+    recorded: Vec<BaselineRecord>,
     marked: Vec<bool>,
 }
 
@@ -486,16 +486,17 @@ impl Baselines {
         for target in &targets {
             marked.push(baseline_is_marked(target)?);
             let row = |state: &StateStore| {
-                state.baselines().snapshot_done(
-                    &export.name,
-                    &target.label,
-                    &target.dcfg.state_key(),
-                )
+                state
+                    .baselines()
+                    .recorded(&export.name, &target.label, &target.dcfg.state_key())
             };
             recorded.push(seeded!(
                 "bucket-cleanup-retakes-the-baseline",
-                false,
-                state.map(row).transpose()?.unwrap_or(false)
+                BaselineRecord::Nowhere,
+                state
+                    .map(row)
+                    .transpose()?
+                    .unwrap_or(BaselineRecord::Nowhere)
             ));
         }
         Ok(Self {
@@ -508,7 +509,7 @@ impl Baselines {
     /// Whether each table's baseline is recorded or marked, in the order of the tables.
     fn done(&self) -> Vec<bool> {
         let both = self.recorded.iter().zip(&self.marked);
-        both.map(|(recorded, marked)| *recorded || *marked)
+        both.map(|(recorded, marked)| recorded.is_done() || *marked)
             .collect()
     }
 
@@ -516,10 +517,12 @@ impl Baselines {
     fn settle_the_recorded(&self, state: &StateStore, export: &ExportConfig) -> Result<()> {
         let flags = self.recorded.iter().zip(&self.marked);
         for (target, (recorded, marked)) in self.targets.iter().zip(flags) {
-            if !*recorded {
+            if !recorded.is_done() {
                 continue;
             }
-            if seeded!("unplaced-baseline-answers-for-every-folder", false, true) {
+            if *recorded == BaselineRecord::Unplaced
+                && seeded!("unplaced-baseline-answers-for-every-folder", false, true)
+            {
                 let key = target.dcfg.state_key();
                 state
                     .baselines()

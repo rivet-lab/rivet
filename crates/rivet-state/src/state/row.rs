@@ -283,6 +283,31 @@ fn pg_int(row: &postgres::Row, i: usize) -> Result<Option<i64>> {
     })
 }
 
+#[cfg(any(test, feature = "testkit"))]
+thread_local! {
+    static SENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Keep a statement of this thread for [`StateStore::sent_by`].
+#[cfg(any(test, feature = "testkit"))]
+fn note_sent(sql: &str) {
+    SENT.with_borrow_mut(|sent| sent.push(sql.split_whitespace().collect::<Vec<_>>().join(" ")));
+}
+
+/// The product keeps no list of its statements.
+#[cfg(not(any(test, feature = "testkit")))]
+fn note_sent(_: &str) {}
+
+#[cfg(any(test, feature = "testkit"))]
+impl crate::state::StateStore {
+    /// The statements `work` sends to a state on this thread, in order.
+    pub fn sent_by(work: impl FnOnce()) -> Vec<String> {
+        SENT.take();
+        work();
+        SENT.take()
+    }
+}
+
 impl Db {
     /// Run a SELECT on the active backend and map every row through `map`.
     pub(super) fn query<T>(
@@ -291,6 +316,7 @@ impl Db {
         params: &[StateParam],
         map: impl Fn(&StateRow<'_>) -> T,
     ) -> Result<Vec<T>> {
+        note_sent(sql);
         match &self.conn {
             StateConn::Sqlite(c) => {
                 let mut stmt = c.prepare(sql).lite()?;
@@ -327,6 +353,7 @@ impl Db {
 
     /// Run an INSERT/UPDATE/DELETE on the active backend; returns rows affected.
     pub(super) fn execute(&self, sql: &str, params: &[StateParam]) -> Result<usize> {
+        note_sent(sql);
         match &self.conn {
             StateConn::Sqlite(c) => {
                 let _turn = self.write_turn();
@@ -405,6 +432,7 @@ impl Db {
 
     /// Run a parameterless statement on the active backend.
     pub(super) fn batch(&self, sql: &str) -> Result<()> {
+        note_sent(sql);
         match &self.conn {
             StateConn::Sqlite(c) => c.execute_batch(sql).lite(),
             StateConn::Postgres(session) => {

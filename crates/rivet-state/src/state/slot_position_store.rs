@@ -50,12 +50,14 @@ impl SlotPositions<'_> {
 
     /// Record `position` as the one position rivet confirmed on `slot` for `stream`.
     pub fn record(&self, stream: &SlotStream, slot: &str, position: &str) -> Result<()> {
-        self.store.db.execute(
+        let others = self.store.db.query_opt(
             "INSERT INTO cdc_slot_position (export_name, source, destination, slot, lsn)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (export_name, source, destination) DO UPDATE SET
                 slot = excluded.slot,
-                lsn  = excluded.lsn",
+                lsn  = excluded.lsn
+             RETURNING (SELECT COUNT(*) FROM cdc_slot_position o
+                        WHERE o.export_name = ?1 AND o.source = ?2 AND o.destination <> ?3)",
             &[
                 stream.export.as_str().into(),
                 stream.source.as_str().into(),
@@ -63,7 +65,11 @@ impl SlotPositions<'_> {
                 slot.into(),
                 position.into(),
             ],
+            |r| r.i64(0),
         )?;
+        if others == Some(0) {
+            return Ok(());
+        }
         let mut before = self.rows(stream)?;
         before.retain(|row| row.destination != stream.destination);
         self.drop_rows(stream, &before)
@@ -144,6 +150,11 @@ mod tests {
         assert_eq!(at(&fixed), ["0/30"]);
         s.slot_positions().record(&dated, "s", "0/15").unwrap();
         assert_eq!(at(&dated), ["0/15"], "one record replaces them all");
+        let again = StateStore::sent_by(|| {
+            let alone = stream("alone", "/out");
+            s.slot_positions().record(&alone, "s", "0/16").unwrap();
+        });
+        assert_eq!(again.len(), 1, "{again:?}");
         s.slot_positions().record(&day, "s", "0/20").unwrap();
         s.slot_positions().forget(&dated).unwrap();
         assert!(at(&dated).is_empty());
