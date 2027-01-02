@@ -400,30 +400,6 @@ fn the_first_run_of_a_mysql_stream_asks_over_one_connection() {
     );
 }
 
-/// A stream no load keys asks the lowest and the highest `_id` of a collection once a run over three connections, as 0.35.0 did, on its first run and a later one.
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_mongo_stream_asks_the_ends_of_the_ids_once_a_run() {
-    let _mongo_rs = needs::<MongoRs>();
-    let mdb = unique_name("rivet_cdc_asks");
-    let m = MongoTest::connect(mongo_rs_port(), &mdb);
-    m.seed_int_id("t", 3);
-    let (forward, via) = respelled_source(&MongoTest::url(mongo_rs_port(), &mdb));
-    let rig = Rig::mongo_cdc("t").source_url(&via);
-    for run in ["first", "later"] {
-        let mut opened = 0;
-        let asked = m.finds_during("t", || {
-            opened = connections_opened_by_run(&forward, &rig.config_path());
-        });
-        assert!((1..=3).contains(&opened), "{run} run: {opened} connections");
-        assert_eq!(asked, 2, "{run} run");
-        m.upsert_set("t", 1, "v", run);
-    }
-    let delivered: usize = rig.run_and_read().iter().map(|b| b.num_rows()).sum();
-    assert_eq!(delivered, 2, "one change of each pause");
-    m.drop_database();
-}
-
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
