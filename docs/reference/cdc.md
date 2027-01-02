@@ -1087,7 +1087,7 @@ the PK + `__op` above.
 
 Verified cross-engine on a CDC part: **DuckDB** reads `json` natively, **ClickHouse**
 as `String` (`JSONExtract*` parses it), **BigQuery** as `BYTES` (`PARSE_JSON` after
-`SAFE_CONVERT_BYTES_TO_STRING`); integers keep their width (`INT32`/`INT64`) and
+`SAFE_CONVERT_BYTES_TO_STRING`) where it guesses the type, and as `STRING` through `rivet load`; integers keep their width (`INT32`/`INT64`) and
 timestamps their microseconds. The JSON text round-trips losslessly in all three — the
 type that auto-detects differs, the data does not.
 
