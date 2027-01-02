@@ -184,6 +184,7 @@ fn connect_with(
     let failed =
         |e: postgres::Error| connect_failed(from, url, cause_of(url, &e), Said::by(&POSTGRES, &e));
     dial::require_tls_or_loopback(url, tls)?;
+    dial::require_readable_ca(tls)?;
     if seeded!("postgres-dial-runtime-unwrapped", false, true) {
         require_a_runtime(
             tokio::runtime::Builder::new_current_thread()

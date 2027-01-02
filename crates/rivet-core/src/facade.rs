@@ -254,7 +254,7 @@ pub mod test_stub {
     pub use crate::test_stub::{CLOSED_PORT, Listener, bind, socket_failed, stderr_of};
     pub mod http {
         pub use crate::test_stub::http::{
-            SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+            SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, Unfinished, json, url_of, within,
         };
     }
     pub mod pg_wire {

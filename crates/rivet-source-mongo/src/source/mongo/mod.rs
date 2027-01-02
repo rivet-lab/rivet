@@ -183,6 +183,7 @@ impl MongoSession {
     /// Connect + `ping`.
     pub fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         crate::source::require_tls_or_loopback(url, tls)?;
+        crate::source::require_readable_ca(tls)?;
         let failed = |heard: &Heartbeat, e| dial_failed(url, is_tls_on(tls), heard, e);
         let shared = SharedClient::of(url, tls).map_err(|e| failed(&Heartbeat::default(), e))?;
         let pinged = shared.ping();
