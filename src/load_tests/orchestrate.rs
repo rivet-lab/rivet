@@ -1784,6 +1784,24 @@ mod load_ledger_tests {
             assert_eq!(note(1, None, &[]), None, "{case}: nothing to load");
             let emptied = note(0, None, &delta).expect(case);
             assert!(emptied.contains("holds no rows"), "{case}: {emptied}");
+            let merging = with(left - 1, None).that_merges();
+            let found = load::missing_tables::refuse_missing_table(&plan, &state, &merging, &delta);
+            assert_eq!(found.unwrap().note, None, "{case}: a table of merges");
+
+            stage_run(&dir, "r-2", "cdc");
+            let mut job = cdc_job(&dir, &state, &plan);
+            (job.mode, job.loader, job.load_id) = (mode, Box::new(with(left, None)), "L-died");
+            let died = execute_load(
+                job,
+                |_| {},
+                |_, _, _, _: &mut LegLedger<'_>| -> Result<(u64, ())> {
+                    assert_eq!(note(1, None, &delta), None, "{case}: still writing");
+                    Err(test_anyhow!("cut"))
+                },
+                |_, (), _| {},
+            );
+            assert!(died.is_err(), "{case}");
+            assert_eq!(note(1, None, &delta), None, "{case}: a load died half way");
         }
     }
 
