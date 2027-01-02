@@ -7301,6 +7301,18 @@ define_scenarios! {
             stem: "a_sub_microsecond_query_key_is_refused_into_clickhouse",
         }),
     };
+    ContractLoadKeyThatIsItsOwnCursorIsAdmitted => {
+        matrix: OperatorContract,
+        id: "load_key_that_is_its_own_cursor_is_admitted",
+        what: "2027-01-01 finding: an export whose primary key is its own order column (a MongoDB `resume` export pages by `_id`, an incremental export names its key as the cursor) loads every run when the key is a number that lands as text (a MongoDB whole-number `_id`, a bare PostgreSQL `numeric`, a bare Oracle `NUMBER`); it was refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), and for MongoDB the `columns:` the refusal asked for is refused by the run. The versions of one row share the value of a key column, so its order decides nothing; a cursor outside the key is refused as before",
+        codes: &[],
+        needs: &[],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/live_load_key_admission.rs",
+            body: "a_key_that_is_its_own_cursor_loads_every_run",
+            stem: "a_key_that_is_its_own_cursor_loads_every_run",
+        }),
+    };
     ContractMissingRelationExitsByItsCode => {
         matrix: OperatorContract,
         id: "missing_relation_exits_by_its_code",

@@ -14048,6 +14048,23 @@ seeds:
           - a_mongo_id_written_another_way_leaves_no_second_row
           - "lib:a_respelled_id_retracts_the_row_it_was_written_under"
 
+  - name: load-refuses-a-key-that-is-its-own-cursor
+    class: "a `mongo.resume` export of a collection with whole-number `_id`s is refused by every load as a cursor that lands as text, though the cursor is the key and its order decides nothing"
+    history: "the hints check of 2027-01-01, a circle with no way out: the `columns:` the refusal asks for is refused by the next run; RED on 0.35.0"
+    scope: source
+    switch: load-refuses-a-key-that-is-its-own-cursor
+    engines:
+      postgres:
+        cells: [a_key_that_is_its_own_cursor_loads_every_run_postgres, "lib:an_incremental_cursor_landing_as_text_is_refused_with_its_remedy"]
+      mysql:
+        na: "a number key of MySQL has a declared precision and lands as a number"
+      mssql:
+        na: "a number key of SQL Server has a declared precision and lands as a number"
+      oracle:
+        cells: [a_key_that_is_its_own_cursor_loads_every_run_oracle]
+      mongo:
+        cells: [a_key_that_is_its_own_cursor_loads_every_run_mongo]
+
   - name: load-merges-by-a-key-of-many-types
     class: "runs of a MongoDB stream made under `pk: none` deliver `_id` values of several BSON types untold, and a load keyed on `_id` afterwards merges int 1 and string `1`, exit 0"
     history: "issue #926 (2027-01-01) - the critic of PR 2198 and its first BigQuery run; RED from this switch, and 0.35.0 does the same"

@@ -13,6 +13,24 @@ pub struct ColumnLanding {
     pub landing: KeyLanding,
 }
 
+impl ColumnLanding {
+    /// Whether the load calls this column `name`.
+    fn is_named(&self, name: &str) -> bool {
+        let folded =
+            crate::types::ident::latin_fold(&self.column).unwrap_or_else(|| self.column.clone());
+        folded.eq_ignore_ascii_case(name)
+    }
+}
+
+/// Whether the versions of one row all hold the same value of `cursor`, a column of the key `pk`, so its order decides nothing.
+fn orders_one_value(cursor: &ColumnLanding, pk: &[String]) -> bool {
+    seeded!(
+        "load-refuses-a-key-that-is-its-own-cursor",
+        false,
+        pk.iter().any(|p| cursor.is_named(p))
+    )
+}
+
 /// The landing of every row of a type report.
 pub(crate) fn landings(rows: &[TypeReportRow]) -> Vec<ColumnLanding> {
     rows.iter()
@@ -37,16 +55,11 @@ pub(crate) fn admit_load_keys(
     pk: &[String],
     columns: &[ColumnLanding],
 ) -> Result<()> {
-    let find = |name: &str| {
-        columns.iter().find(|c| {
-            let folded =
-                crate::types::ident::latin_fold(&c.column).unwrap_or_else(|| c.column.clone());
-            folded.eq_ignore_ascii_case(name)
-        })
-    };
+    let find = |name: &str| columns.iter().find(|c| c.is_named(name));
     if mode == LoadMode::Incremental
         && let Some(col) = cursor.and_then(find)
         && col.landing == KeyLanding::NumberAsText
+        && !orders_one_value(col, pk)
     {
         crate::rivet_bail!(
             crate::error::codes::LOAD_KEY_COLUMN_LANDS_INEXACT,
@@ -268,6 +281,11 @@ mod tests {
         admit_load_keys("e", LoadMode::Incremental, Some("ver"), &pk, &cols)
             .expect_err("the cursor is matched the way the load matches a column: by folded name");
         admit_load_keys("e", LoadMode::Incremental, Some("missing"), &pk, &cols).unwrap();
+        for key in [["ver", "ID"].as_slice(), &["VER"]] {
+            let key: Vec<String> = key.iter().map(ToString::to_string).collect();
+            admit_load_keys("e", LoadMode::Incremental, Some("VER"), &key, &cols)
+                .expect("the versions of one row hold one value of a cursor in the key");
+        }
         let native_text = [column("VER", "varchar2", KeyLanding::Exact)];
         admit_load_keys("e", LoadMode::Incremental, Some("VER"), &pk, &native_text).unwrap();
     }
