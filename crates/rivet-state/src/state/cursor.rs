@@ -910,6 +910,7 @@ impl Cursors<'_> {
     pub fn set_resume_run_id(&self, key: &ProgressKey, run_id: &str) -> Result<()> {
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
         self.store.progress().claim_legacy_row(export_name, scope)?;
+        let looked = self.population_the_run_began_over(key, run_id)?;
         let now = chrono::Utc::now().to_rfc3339();
         let sql = "INSERT INTO export_state \
              (export_name, prefix, resume_run_id, last_run_at, stream, resume_owner, \
@@ -929,13 +930,35 @@ impl Cursors<'_> {
                 key.stream.as_str().into(),
                 key.mode.into(),
                 key.schema.as_str().into(),
-                key.population.as_str().into(),
+                looked.as_deref().unwrap_or(&key.population).into(),
             ],
         )?;
         self.store
             .progress()
             .record_run_shape(run_id, &key.shape.opened())?;
         Ok(())
+    }
+
+    /// The rows the run `run_id` that `key` continues was opened over, with its look at their tables; `None` when it is a new run or told less of them than `key` does.
+    fn population_the_run_began_over(
+        &self,
+        key: &ProgressKey,
+        run_id: &str,
+    ) -> Result<Option<String>> {
+        let stored: Option<Option<String>> = self.store.db.query_opt(
+            "SELECT population FROM export_state \
+             WHERE export_name = ?1 AND prefix = ?2 AND resume_run_id = ?3",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                run_id.into(),
+            ],
+            |r| r.opt_text(0),
+        )?;
+        let now = key.population.as_str();
+        Ok(stored
+            .flatten()
+            .filter(|was| same_rows(was, now) && !lacks_the_incarnation(was, now)))
     }
 
     /// The persisted in-progress keyset run_id, or None when no run is in progress.

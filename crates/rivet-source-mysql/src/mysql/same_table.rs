@@ -144,19 +144,18 @@ fn look(
     let told: Option<Told> = conn
         .query_first(format!(
             "SELECT UNIX_TIMESTAMP(t.CREATE_TIME), t.CREATE_TIME < NOW(), {server}, \
-                    EXISTS (SELECT 1 FROM information_schema.TABLES o \
-                             WHERE o.CREATE_TIME = t.CREATE_TIME \
-                               AND NOT (o.TABLE_SCHEMA = t.TABLE_SCHEMA AND o.TABLE_NAME = t.TABLE_NAME)) \
+                    CASE WHEN EXISTS (SELECT 1 FROM information_schema.TABLES o \
+                                       WHERE o.CREATE_TIME = t.CREATE_TIME \
+                                         AND NOT (o.TABLE_SCHEMA = t.TABLE_SCHEMA \
+                                                  AND o.TABLE_NAME = t.TABLE_NAME)) \
+                         THEN EXISTS ({twin}) ELSE FALSE END \
                FROM information_schema.TABLES t \
-              WHERE t.TABLE_SCHEMA = {schema} AND t.TABLE_NAME = {table}"
+              WHERE t.TABLE_SCHEMA = {schema} AND t.TABLE_NAME = {table}",
+            twin = twin_of(&schema, &table)
         ))
         .my()?;
-    let Some((at, over, server, shared)) = told else {
+    let Some((at, over, server, has_twin)) = told else {
         return Ok(None);
-    };
-    let has_twin = match at {
-        Some(at) if shared => twin_of(conn, (&schema, &table), at)?,
-        _ => false,
     };
     let place = server.zip(end.clone());
     let second = |at| {
@@ -173,24 +172,20 @@ fn look(
     }))
 }
 
-/// Whether another table last altered in the second `at` has every column of the table that the literals `schema` and `table` name.
-fn twin_of(conn: &mut mysql::Conn, (schema, table): (&str, &str), at: i64) -> Result<bool> {
-    let found: Option<u8> = conn
-        .query_first(format!(
-            "SELECT 1 FROM information_schema.TABLES o \
-               JOIN information_schema.COLUMNS c \
-                 ON c.TABLE_SCHEMA = o.TABLE_SCHEMA AND c.TABLE_NAME = o.TABLE_NAME \
-               JOIN information_schema.COLUMNS m ON m.COLUMN_NAME = c.COLUMN_NAME \
-                AND m.TABLE_SCHEMA = {schema} AND m.TABLE_NAME = {table} \
-              WHERE UNIX_TIMESTAMP(o.CREATE_TIME) = {at} \
-                AND NOT (o.TABLE_SCHEMA = {schema} AND o.TABLE_NAME = {table}) \
-              GROUP BY o.TABLE_SCHEMA, o.TABLE_NAME \
-             HAVING COUNT(*) = (SELECT COUNT(*) FROM information_schema.COLUMNS \
-                                 WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = {table}) \
-              LIMIT 1"
-        ))
-        .my()?;
-    Ok(found.is_some())
+/// The query of the tables last altered in the second of `t` that have every column of it; `t` is the table that the literals `schema` and `table` name.
+fn twin_of(schema: &str, table: &str) -> String {
+    format!(
+        "SELECT 1 FROM information_schema.TABLES o \
+           JOIN information_schema.COLUMNS c \
+             ON c.TABLE_SCHEMA = o.TABLE_SCHEMA AND c.TABLE_NAME = o.TABLE_NAME \
+           JOIN information_schema.COLUMNS m ON m.COLUMN_NAME = c.COLUMN_NAME \
+            AND m.TABLE_SCHEMA = {schema} AND m.TABLE_NAME = {table} \
+          WHERE o.CREATE_TIME = t.CREATE_TIME \
+            AND NOT (o.TABLE_SCHEMA = {schema} AND o.TABLE_NAME = {table}) \
+          GROUP BY o.TABLE_SCHEMA, o.TABLE_NAME \
+         HAVING COUNT(*) = (SELECT COUNT(*) FROM information_schema.COLUMNS \
+                             WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = {table})"
+    )
 }
 
 /// A statement of the log that may have made, altered, renamed or dropped a table.
