@@ -34,16 +34,13 @@ fn parse_pos(s: &str) -> Option<Key> {
 
 /// Read the `__pos` column (Utf8) out of a Parquet part body.
 fn read_pos_column(body: Vec<u8>) -> Result<Vec<String>> {
-    use std::io::Write;
-
     use arrow::array::{Array, StringArray};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-    let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-    tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-    tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    let tmp =
+        crate::destination::ScratchFile::holding(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     let reader = ParquetRecordBatchReaderBuilder::try_new(
-        tmp.reopen().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+        std::fs::File::open(tmp.path()).or_code(&codes::RUN_PART_NOT_WRITTEN)?,
     )
     .or_code(&codes::RUN_PART_NOT_WRITTEN)?
     .build()

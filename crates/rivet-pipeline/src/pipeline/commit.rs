@@ -93,6 +93,18 @@ pub(crate) enum UnitId {
     Range(i64),
 }
 
+impl std::fmt::Display for UnitId {
+    /// The unit as a run's error and log name it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Run => f.write_str("run"),
+            Self::Chunk(i) => write!(f, "chunk {i}"),
+            Self::Page(i) => write!(f, "page {i}"),
+            Self::Range(i) => write!(f, "range {i}"),
+        }
+    }
+}
+
 /// ADR-0029 half 1 — facts that describe what the runner SAW.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Observations {
