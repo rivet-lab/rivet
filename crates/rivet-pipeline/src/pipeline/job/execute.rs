@@ -16,7 +16,7 @@ use crate::pipeline::job::ledger::{
 };
 use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::job::metrics::{
-    RunMeter, record_metrics, settled_and_recorded, warn_unstored_journal,
+    OwedRow, RunMeter, record_metrics, settled_and_recorded, warn_unstored_journal,
 };
 use crate::pipeline::job::open_columns_check::capture_open_forensics;
 use crate::pipeline::job::over::close_a_delivered_run;
@@ -63,6 +63,8 @@ pub(super) struct TailPolicy<'a> {
 /// What only `rivet run` does around the read.
 #[derive(Default)]
 pub(super) struct RunTail<'a> {
+    /// The name the config gives the export, where a partition or a key window runs under its own.
+    configured_as: Option<String>,
     /// Whether `--reconcile` counts the source ([`reconcile_counts`]).
     allow_reconcile: bool,
     notifications: Option<&'a crate::config::NotificationsConfig>,
@@ -87,6 +89,7 @@ impl<'a> RunTail<'a> {
         opts: &RunOptions<'a>,
     ) -> Self {
         Self {
+            configured_as: Some(export.configured_as().to_string()),
             allow_reconcile: reconcile_counts(export),
             notifications: config.notifications.as_ref(),
             plan_warnings: plan_warnings(diags),
@@ -99,6 +102,17 @@ impl<'a> RunTail<'a> {
             ),
             split_quality: opts.split_quality,
         }
+    }
+
+    /// What the runner of `plan` reads from: the config, the export's name there (an apply has only the plan's own) and its chunks.
+    fn source_of<'n>(
+        &'n self,
+        config: &'n str,
+        chunks: chunked::ChunkSource,
+        plan: &'n ResolvedRunPlan,
+    ) -> ((&'n str, &'n str), chunked::ChunkSource) {
+        let name = self.configured_as.as_deref();
+        ((config, name.unwrap_or(&plan.export_name)), chunks)
     }
 }
 
@@ -146,7 +160,7 @@ fn run_batch_runner(
     progress: &AdmittedProgress<'_>,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    (config_path, chunk_source): (&str, chunked::ChunkSource),
+    ((config_path, configured_as), chunk_source): ((&str, &str), chunked::ChunkSource),
     meta: &mut MetaConn<'_>,
 ) -> Result<()> {
     let sessions = meta.sessions;
@@ -184,7 +198,7 @@ fn run_batch_runner(
             progress,
             plan,
             summary,
-            config_path,
+            (config_path, configured_as),
             chunk_source,
         ),
     }
@@ -325,6 +339,7 @@ impl EndedRun<'_> {
     /// Advance the stored progress, grade the run (its own error first, then the gates), store the metrics, and only then print, report and notify the graded outcome.
     fn settle(
         &self,
+        owed: OwedRow,
         summary: &mut RunSummary,
         outcome: &RunOutcome<'_>,
         (reconcile_gate, result): (Result<()>, Result<()>),
@@ -333,7 +348,7 @@ impl EndedRun<'_> {
         let late_gap: Option<&str> =
             seeded!("journal-manifest-gap", delivery.not_delivered(), None);
         if let Some(why) = late_gap {
-            fail_for_manifest_gap(summary, why);
+            fail_for_manifest_gap(summary, why, delivery.failure());
         }
         let cursor_gate = settle_incremental_cursor(self.state, self.plan, summary, delivery, kind);
         let anchor_gate = settle_anchor(
@@ -351,7 +366,7 @@ impl EndedRun<'_> {
         ];
         let settled = resolve_final_result(outcome.failed, result, delivery, gates);
         keep_the_reason(summary, &settled);
-        let recorded = record_metrics(self.state, summary, self.plan);
+        let recorded = record_metrics(owed, self.state, summary, self.plan);
         let settled = settled_and_recorded(settled, recorded, summary, kind);
         commit_baselines_of_a_clean_run(self.state, summary, &settled);
         report_a_stopped_delivery_failed(summary, &settled);
@@ -370,7 +385,7 @@ fn read_the_source(
     plan: &ResolvedRunPlan,
     (progress, lease): (&AdmittedProgress<'_>, &crate::state::LoadLease<'_>),
     summary: &mut RunSummary,
-    source: (&str, chunked::ChunkSource),
+    source: ((&str, &str), chunked::ChunkSource),
     meta: &mut MetaConn<'_>,
 ) -> (Result<()>, bool) {
     let result = gate
@@ -402,7 +417,7 @@ pub(super) fn execute_resolved_plan(
         };
     let plan = recovered.as_ref().unwrap_or(plan);
     let meter = RunMeter::running();
-    let mut summary = RunSummary::new(plan);
+    let (owed, mut summary) = OwedRow::opened(plan);
     summary.apply_context = tail.apply_context;
     if let Err(e) = begin_claimed_run(state, plan, tail.family, &summary.run_id, &progress) {
         meter.sampler.stop();
@@ -418,7 +433,7 @@ pub(super) fn execute_resolved_plan(
 
     let judging = (run.strict, meta.engines());
     let gate = refused_before_reading(plan, state, &mut summary, judging, cause, bound.asked);
-    let source = (tail.runner_config_path, tail.chunk_source);
+    let source = run.source_of(tail.runner_config_path, tail.chunk_source, plan);
     let claimed = (&progress, &run_lease);
     let (result, lease_lost) =
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
@@ -481,7 +496,7 @@ pub(super) fn execute_resolved_plan(
         notifications: run.notifications,
     };
     let gates = (reconcile_gate, published.result);
-    let final_result = ended.settle(&mut summary, &outcome, gates);
+    let final_result = ended.settle(owed, &mut summary, &outcome, gates);
     (meta.handed_back(final_result), summary)
 }
 
@@ -574,6 +589,40 @@ mod tests {
                 "a refused plan creates nothing at the destination"
             );
         }
+    }
+
+    /// A run carries what the command line asks and the name the config gives the export, also for a key window named after it.
+    #[test]
+    fn a_run_keeps_its_options_and_the_name_in_the_config() {
+        let config = crate::config::Config::from_yaml(
+            "source: { type: postgres, url: \"postgresql://u:p@127.0.0.1:1/db\" }\nexports:\n  \
+             - name: orders\n    table: orders\n    format: parquet\n    \
+             destination: { type: local, path: out }\n",
+        )
+        .unwrap();
+        let mut export = config.exports[0].clone();
+        export.split = Some(crate::config::SplitSynth {
+            parent: "orders".into(),
+            key_column: "id".into(),
+            lo: None,
+            hi: Some("9".into()),
+        });
+        export.name = "orders#0".into();
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.export_name = "applied".into();
+        let named = |tail: &RunTail<'_>| {
+            let detect = chunked::ChunkSource::Detect;
+            let ((config, name), _) = tail.source_of("c.yaml", detect, &plan);
+            format!("{config} {name}")
+        };
+        for force in [false, true] {
+            let opts =
+                crate::pipeline::RunOptions::apply(crate::pipeline::TEST_ASSEMBLY, force, false);
+            let tail = RunTail::of(&export, &config, &[], &opts);
+            assert_eq!(named(&tail), "c.yaml orders");
+            assert_eq!(tail.force, force);
+        }
+        assert_eq!(named(&RunTail::default()), "c.yaml applied");
     }
 
     /// A run whose source cannot be reached ends FAILED.

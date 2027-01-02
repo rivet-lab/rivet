@@ -13,6 +13,7 @@ pub fn test_plan() -> ResolvedRunPlan {
         bytes_read: Default::default(),
         parts_landed: Default::default(),
         nulled_cells: Default::default(),
+        window_day: Default::default(),
         single_pass_of: None,
         collection_incarnation: None,
         found_tables: Vec::new(),

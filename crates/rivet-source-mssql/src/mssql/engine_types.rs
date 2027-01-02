@@ -141,7 +141,7 @@ fn mssql_reads(native: &str, src: Kind, tgt: Kind) -> bool {
         Naive if seeded!("mssql-text-over-datetime-refused", true, false) => STAMPS_NS,
         Utc if seeded!("mssql-text-over-datetime-refused", true, false) => STAMPS,
         Naive => &[Naive, Utc, NaiveNs, UtcNs, Text],
-        Utc => &[Naive, Utc, Text],
+        Utc => &[Naive, Utc, UtcNs, Text],
         Bool | U64 | F32 | F64 | Date | Time | NaiveNs | UtcNs | Json | Enum | Interval | Uuid
         | Binary | List | Unsupported => &[],
     };

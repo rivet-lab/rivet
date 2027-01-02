@@ -141,12 +141,27 @@ fn create_sql(name: &str, shape: &str) -> String {
 }
 
 /// The statement that removes the table `name`.
-fn drop_table_sql(name: &str) -> String {
+pub fn drop_table_sql(name: &str) -> String {
     format!("DROP TABLE {name}")
 }
 
+/// Hashes of 64 characters in the text of one wide row.
+pub const WIDE_HASHES: usize = 47;
+
+/// The documents `1..=rows`, each as wide as a row of [`SqlEngine::wide_rows`].
+pub fn wide_documents(rows: i64) -> impl Iterator<Item = mongodb::bson::Document> {
+    let hash = |id: i64, k: usize| {
+        let text = format!("{id}-{k}");
+        let sum = openssl::hash::hash(openssl::hash::MessageDigest::sha256(), text.as_bytes());
+        let sum = sum.expect("sha256");
+        sum.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let pad = move |id: i64| (0..WIDE_HASHES).map(|k| hash(id, k)).collect::<String>();
+    (1..=rows).map(move |id| mongodb::bson::doc! { "_id": id, "pad": pad(id) })
+}
+
 /// The statement that adds `rows`, a VALUES list or a query, to `table`.
-fn add_rows_sql(table: &str, rows: &str) -> String {
+pub fn add_rows_sql(table: &str, rows: &str) -> String {
     format!("INSERT INTO {table} {rows}")
 }
 
@@ -329,7 +344,7 @@ impl SqlEngine {
     }
 
     /// The statement that creates the schema `name`; SQL Server takes it only as a batch of its own.
-    fn create_schema_sql(self, name: &str) -> String {
+    pub fn create_schema_sql(self, name: &str) -> String {
         let create = format!("CREATE SCHEMA {name}");
         if matches!(self, SqlEngine::Mssql) {
             return format!("EXEC('{create}')");
@@ -851,6 +866,40 @@ impl SqlEngine {
         }
     }
 
+    /// The columns [`SqlEngine::wide_rows`] fills: a key, a time and a text.
+    pub fn wide_columns(self) -> String {
+        let (int, time, wide) = (self.range_int(), self.timestamp(), 64 * WIDE_HASHES);
+        format!("id {int} PRIMARY KEY, made {time}, pad VARCHAR({wide})")
+    }
+
+    /// The statement that gives `table` the rows `1..=rows`, at most 10,000, each dated now and as wide as [`WIDE_HASHES`] hashes, which no codec makes small.
+    pub fn wide_rows(self, table: &str, rows: i64) -> String {
+        let dual = if self.folds_upper() { " FROM dual" } else { "" };
+        let digits: Vec<String> = (0..10).map(|d| format!("SELECT {d} AS d{dual}")).collect();
+        let digits = digits.join(" UNION ALL ");
+        let n = "(a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 1)";
+        let hash = |k: usize| match self {
+            SqlEngine::Mssql => {
+                format!("CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', CONCAT({n}, '-{k}')), 2)")
+            }
+            SqlEngine::Pg => format!("encode(sha256(CAST({n} || '-{k}' AS bytea)), 'hex')"),
+            SqlEngine::Mysql => format!("SHA2(CONCAT({n}, '-{k}'), 256)"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("RAWTOHEX(STANDARD_HASH({n} || '-{k}', 'SHA256'))"),
+        };
+        let hashes: Vec<String> = (0..WIDE_HASHES).map(hash).collect();
+        let pad = if self.folds_upper() {
+            hashes.join(" || ")
+        } else {
+            format!("CONCAT({})", hashes.join(", "))
+        };
+        let select = format!(
+            "SELECT {n}, CURRENT_TIMESTAMP, {pad} FROM ({digits}) a CROSS JOIN ({digits}) b \
+             CROSS JOIN ({digits}) c CROSS JOIN ({digits}) e WHERE {n} <= {rows}"
+        );
+        add_rows_sql(table, &format!("(id, made, pad) {select}"))
+    }
+
     /// Append what `select` returns to `columns` of `table`.
     pub fn insert_select(self, table: &str, columns: &str, select: &str) {
         self.exec(&add_rows_sql(table, &format!("({columns}) {select}")));
@@ -882,6 +931,7 @@ impl SqlEngine {
             "cursor_column",
             "time_column",
             "cursor_fallback_column",
+            "partition_by",
         ];
         let lines: Vec<String> = lines
             .iter()

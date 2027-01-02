@@ -2,7 +2,7 @@
 
 use crate::config::dial::postgres::POSTGRES;
 use crate::config::{ExportConfig, ExportMode};
-use crate::connect::postgres::read_pinned;
+use crate::connect::postgres::read_pinned_within;
 use crate::error::Result;
 use crate::source::Source;
 use crate::source::postgres::PostgresSource;
@@ -12,6 +12,7 @@ use crate::source::preflight::{
     resolve_preflight_base_query,
 };
 use crate::sql::Statement;
+use crate::tuning::StatementLimits;
 
 /// PostgreSQL's preflight probe: one connection and the server's connection cap, read once.
 struct PgProbe {
@@ -32,9 +33,10 @@ pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
 }
 
 impl ExportProbe for PgProbe {
-    fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
+    fn facts(&mut self, export: &ExportConfig, limits: StatementLimits) -> Result<ProbeFacts> {
+        self.src.limit_statements(limits)?;
         facts_pg(
-            &mut self.src.client,
+            (&mut self.src.client, limits.for_questions()),
             export,
             self.db_max_connections,
             self.grants,
@@ -75,7 +77,7 @@ fn fetch_max_connections_pg(client: &mut postgres::Client) -> Option<u32> {
 }
 
 fn facts_pg(
-    client: &mut postgres::Client,
+    (client, limits): (&mut postgres::Client, StatementLimits),
     export: &ExportConfig,
     db_max_connections: Option<u32>,
     grants: bool,
@@ -106,7 +108,8 @@ fn facts_pg(
         base_query.to_string()
     };
 
-    let (row_estimate, avg_row_bytes) = estimate_rows_pg(client, &effective_query, export)?;
+    let (row_estimate, avg_row_bytes) =
+        estimate_rows_pg((client, limits), &effective_query, export)?;
 
     let (range_min, range_max) = if export.mode == ExportMode::Incremental {
         if let Some(expr) = incremental_key_expr(export, crate::sql::dialect::SqlEngine::Postgres) {
@@ -118,7 +121,7 @@ fn facts_pg(
                     "SELECT min({expr})::pg_catalog.text, max({expr})::pg_catalog.text FROM ({base_query}) AS _rivet"
                 ),
             };
-            match read_pinned(client, |c| c.query(&range_query, &[])) {
+            match read_pinned_within(client, limits, |c| c.query(&range_query, &[])) {
                 Ok(rows) => rows
                     .first()
                     .map_or((None, None), |row| (row.get(0), row.get(1))),
@@ -135,12 +138,12 @@ fn facts_pg(
             (None, None)
         }
     } else if let Some(col) = range_col {
-        get_cursor_range_pg(client, base_query, col)
+        get_cursor_range_pg((client, limits), base_query, col)
     } else {
         (None, None)
     };
 
-    let (scan_type, plan_uses_index) = analyze_plan_pg(client, &effective_query);
+    let (scan_type, plan_uses_index) = analyze_plan_pg((client, limits), &effective_query);
 
     let catalog_index = index_probe_target(export, auto_pk.as_deref(), base_table)
         .and_then(|(table, col)| column_has_btree_pg(client, table, col));
@@ -161,12 +164,12 @@ fn facts_pg(
 
 /// Returns `(row_estimate, avg_row_bytes)` parsed from one EXPLAIN.
 fn estimate_rows_pg(
-    client: &mut postgres::Client,
+    (client, limits): (&mut postgres::Client, StatementLimits),
     query: &str,
     export: &ExportConfig,
 ) -> Result<(Option<i64>, Option<i64>)> {
     let explain = format!("EXPLAIN {}", query);
-    let rows = match read_pinned(client, |c| c.query(&explain, &[])) {
+    let rows = match read_pinned_within(client, limits, |c| c.query(&explain, &[])) {
         Ok(r) => r,
         Err(e) => {
             let text = e.to_string();
@@ -234,7 +237,7 @@ fn parse_pg_row_width(plan: &str) -> Option<i64> {
 }
 
 fn get_cursor_range_pg(
-    client: &mut postgres::Client,
+    (client, limits): (&mut postgres::Client, StatementLimits),
     base_query: &str,
     cursor_col: &str,
 ) -> (Option<String>, Option<String>) {
@@ -249,7 +252,7 @@ fn get_cursor_range_pg(
             )
         }
     };
-    match read_pinned(client, |c| c.query(&range_query, &[])) {
+    match read_pinned_within(client, limits, |c| c.query(&range_query, &[])) {
         Ok(rows) => rows
             .first()
             .map_or((None, None), |row| (row.get(0), row.get(1))),
@@ -291,9 +294,12 @@ fn column_has_btree_pg(
     }
 }
 
-fn analyze_plan_pg(client: &mut postgres::Client, query: &str) -> (Option<String>, bool) {
+fn analyze_plan_pg(
+    (client, limits): (&mut postgres::Client, StatementLimits),
+    query: &str,
+) -> (Option<String>, bool) {
     let explain = format!("EXPLAIN {}", query);
-    match read_pinned(client, |c| c.query(&explain, &[])) {
+    match read_pinned_within(client, limits, |c| c.query(&explain, &[])) {
         Ok(rows) => {
             let lines: Vec<String> = rows.iter().map(|r| r.get::<_, String>(0)).collect();
             let plan_text = lines.join("\n");
@@ -655,7 +661,7 @@ mod tests {
     #[test]
     fn the_row_estimate_and_the_width_are_read_from_the_plan_the_server_returns() {
         let (got, saw) = probed(Answer::Rows(1, vec![vec![Some(INDEX_PLAN)]]), |c| {
-            estimate_rows_pg(c, "SELECT * FROM orders", &orders())
+            estimate_rows_pg((c, Default::default()), "SELECT * FROM orders", &orders())
         });
         assert_eq!(got.unwrap(), (Some(5000), Some(120)));
         assert_eq!(
@@ -664,7 +670,11 @@ mod tests {
         );
         let two_lines = vec![vec![Some("Sort  (cost=1.00..2.00)")], vec![Some(SEQ_PLAN)]];
         let (got, _) = probed(Answer::Rows(1, two_lines), |c| {
-            estimate_rows_pg(c, "SELECT * FROM orders ORDER BY id", &orders())
+            estimate_rows_pg(
+                (c, Default::default()),
+                "SELECT * FROM orders ORDER BY id",
+                &orders(),
+            )
         });
         assert_eq!(got.unwrap(), (Some(70), Some(9)));
     }
@@ -672,7 +682,7 @@ mod tests {
     #[test]
     fn a_refused_estimate_fails_the_preflight_only_for_a_schema_error() {
         let (got, saw) = probed(Answer::Error("42P01"), |c| {
-            estimate_rows_pg(c, "SELECT * FROM orders", &orders())
+            estimate_rows_pg((c, Default::default()), "SELECT * FROM orders", &orders())
         });
         let missing = got.unwrap_err();
         assert_eq!(
@@ -691,7 +701,11 @@ mod tests {
             [BEGIN_PINNED, "EXPLAIN SELECT * FROM orders", "ROLLBACK"]
         );
         let (got, _) = probed(Answer::Error("42703"), |c| {
-            estimate_rows_pg(c, "SELECT totl FROM orders", &orders())
+            estimate_rows_pg(
+                (c, Default::default()),
+                "SELECT totl FROM orders",
+                &orders(),
+            )
         });
         let why = format!("{:#}", got.unwrap_err());
         assert!(
@@ -699,7 +713,7 @@ mod tests {
             "a missing column is the preflight's own schema error: {why}"
         );
         let (got, _) = probed(Answer::Error("57014"), |c| {
-            estimate_rows_pg(c, "SELECT 1", &orders())
+            estimate_rows_pg((c, Default::default()), "SELECT 1", &orders())
         });
         assert_eq!(got.unwrap(), (None, None), "a cancelled probe is not fatal");
     }
@@ -708,7 +722,7 @@ mod tests {
     fn the_cursor_range_is_the_min_and_max_the_server_returns() {
         let range = |answer| {
             probed(answer, |c| {
-                get_cursor_range_pg(c, "SELECT * FROM orders", "id")
+                get_cursor_range_pg((c, Default::default()), "SELECT * FROM orders", "id")
             })
         };
         let (got, saw) = range(Answer::Rows(2, vec![vec![Some("10"), Some("250")]]));
@@ -729,7 +743,11 @@ mod tests {
 
     #[test]
     fn the_plan_analysis_names_the_scan_and_says_whether_it_uses_an_index() {
-        let plan = |answer| probed(answer, |c| analyze_plan_pg(c, "SELECT * FROM orders"));
+        let plan = |answer| {
+            probed(answer, |c| {
+                analyze_plan_pg((c, Default::default()), "SELECT * FROM orders")
+            })
+        };
         let (got, saw) = plan(Answer::Rows(1, vec![vec![Some(INDEX_PLAN)]]));
         assert_eq!(got, (Some(INDEX_PLAN.to_string()), true));
         assert_eq!(

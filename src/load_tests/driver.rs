@@ -216,6 +216,8 @@ pub(crate) struct Held {
     prior_changes: bool,
     /// Whether a table that takes merges says rivet made it; no such table when unset.
     says_rivets: Option<bool>,
+    /// The typed columns of its tables.
+    pub(crate) types: Vec<crate::load::HeldType>,
     /// Whether the target takes two column names that differ only in letter case for one.
     folds_names: bool,
     /// Whether the target renames no column, whatever it holds.
@@ -428,6 +430,11 @@ impl TargetLoader for FakeLoader {
         let n = u64::try_from(names.len()).unwrap();
         Ok(self.held.overlap.unwrap_or((n, n)))
     }
+    fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        let of_named = |held: &&crate::load::HeldType| names.contains(&held.table);
+        Ok(self.held.types.iter().filter(of_named).cloned().collect())
+    }
+
     fn column_names(&self, table: &str) -> Result<Vec<String>> {
         let held = self.columns.get(table).into_iter().flatten();
         Ok(held.map(|c| c.name.clone()).collect())
@@ -1246,6 +1253,10 @@ fn a_rename_that_loses_rows_is_reported() {
         fn column_overlap(&self, t: &str, n: &[&str]) -> Result<(u64, u64)> {
             self.0.column_overlap(t, n)
         }
+        fn held_types(&self, names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+            self.0.held_types(names)
+        }
+
         fn column_names(&self, t: &str) -> Result<Vec<String>> {
             self.0.column_names(t)
         }
@@ -2272,6 +2283,7 @@ fn a_snowflake_decimal_past_scale_37_is_refused_before_any_write() {
                 rivet_type: &rivet_type,
                 arrow_type: None,
                 fidelity: crate::types::derive_fidelity(&rivet_type),
+                declared_json: false,
             },
         ),
     ];
