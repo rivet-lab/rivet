@@ -1371,7 +1371,7 @@ fn validate_on_a_recorded_delivery_that_is_gone(
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(
         said.contains("[RIVET_VERIFY_DELIVERY_ABSENT]")
-            && said.contains("rivet run --export")
+            && said.contains("run `rivet run` again")
             && !said.contains("legacy_run"),
         "the verdict names the gone delivery under its verify code and the remedy\n{said}"
     );
