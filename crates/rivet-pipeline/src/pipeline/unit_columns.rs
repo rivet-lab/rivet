@@ -722,6 +722,10 @@ mod tests {
         let fan = crate::pipeline::fan_in::FanIn::default();
         let keep = |name: &str| {
             let told = page(&plan, &[column(name, RivetType::Int64, true)], &[]);
+            fan.observe(crate::pipeline::commit::Observations {
+                columns: told.clone(),
+                ..Default::default()
+            });
             fan.keep_columns(&told, &plan, (&state, "r1")).unwrap();
             let kept = ReadColumns::of_run(&state, "r1")
                 .unwrap()

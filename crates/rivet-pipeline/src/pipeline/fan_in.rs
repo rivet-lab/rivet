@@ -21,6 +21,8 @@ pub(crate) struct FanIn {
     parts: Mutex<Vec<(UnitId, PartRecord)>>,
     debris: Mutex<Vec<(UnitId, PartRecord)>>,
     observed: Mutex<Observations>,
+    /// The columns told to the state: a page is observed before its unit is kept.
+    kept: Mutex<UnitColumns>,
     committed: Mutex<Vec<(UnitId, UnitChecksums)>>,
     errors: Mutex<Vec<(FailedAt, anyhow::Error)>>,
     finished: AtomicUsize,
@@ -79,9 +81,9 @@ impl FanIn {
         plan: &ResolvedRunPlan,
         run: (&StateStore, &str),
     ) -> Result<()> {
-        let told = &mut locked(&self.observed).columns;
-        told.keep_beyond(columns, plan, run)?;
-        told.merge(columns);
+        let mut kept = locked(&self.kept);
+        kept.keep_beyond(columns, plan, run)?;
+        kept.merge(columns);
         Ok(())
     }
 
@@ -167,11 +169,13 @@ impl FanIn {
         if let Some(g) = governor {
             g.drain_into(summary);
         }
+        let mut observed = inner(self.observed);
+        observed.columns.merge(&inner(self.kept));
         record_units(
             plan,
             summary,
             file_log,
-            inner(self.observed),
+            observed,
             inner(self.parts),
             kind,
             inner(self.committed),

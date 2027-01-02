@@ -124,13 +124,14 @@ fn a_column_retyped_while_a_run_reads_stops_it(kind: SourceType) {
     serves_sevens(&mut s, e, "c2", 1, "the run after the stopped one");
 }
 
-/// A checkpointed export of `kind` in chunks of half its twenty rows, none of them read.
-fn in_two_chunks(kind: SourceType) -> Option<(Served, SqlEngine)> {
-    let chunks = [
-        "chunk_column: id",
-        "chunk_size: 10",
-        "chunk_checkpoint: true",
-    ];
+/// By range on one connection, two chunks of the twenty rows.
+const BY_RANGE: &[&str] = &["chunk_column: id", "parallel: 1"];
+/// By key with two workers, each range of the key a unit of its own.
+const BY_KEY: &[&str] = &["chunk_by_key: id", "parallel: 2"];
+
+/// A checkpointed export of `kind` cut as `cut` says, none of its twenty rows read.
+fn in_chunks(kind: SourceType, cut: &[&str]) -> Option<(Served, SqlEngine)> {
+    let chunks = [cut, &["chunk_size: 10", "chunk_checkpoint: true"]].concat();
     let staged = |e: SqlEngine, rig| e.staged(rig, "chunked", &chunks);
     let mut s = Served::batch_export::<()>(kind, staged)?;
     let Feed::Batch(e, _) = s.feed else {
@@ -142,15 +143,26 @@ fn in_two_chunks(kind: SourceType) -> Option<(Served, SqlEngine)> {
 
 /// A column retyped after a run died stops the `--resume` of that run; the next run delivers the rows under the new type.
 fn a_column_retyped_after_a_crash_stops_the_resumed_run(kind: SourceType) {
-    let Some((mut s, e)) = in_two_chunks(kind) else {
+    let (chunk, range) = (
+        "after_chunk_complete:0",
+        "keyset_parallel_range_committed:0",
+    );
+    resumed_over_a_retyped_column(kind, BY_RANGE, chunk, &[Leftover::ResumePoint]);
+    let unfinished = [Leftover::ResumePoint, Leftover::ChangedFile];
+    resumed_over_a_retyped_column(kind, BY_KEY, range, &unfinished);
+}
+
+/// An export cut as `cut` says dies at `point`, its column is retyped, and `--resume` stops, leaving `also`: a part a second worker had not recorded is written again.
+fn resumed_over_a_retyped_column(kind: SourceType, cut: &[&str], point: &str, also: &[Leftover]) {
+    let Some((mut s, e)) = in_chunks(kind, cut) else {
         return;
     };
     let change = a_time_column_to_retype(&s, e);
-    s.export_rig_mut()
-        .rebuilt(|r| stopped_mid_run(r, &[Leftover::ResumePoint]));
+    s.export_rig_mut().rebuilt(|r| stopped_mid_run(r, also));
     let rig = s.export_rig();
-    let died = rig.run_with_env("RIVET_TEST_PANIC_AT", "after_chunk_complete:0");
-    assert_eq!(died.status.code(), Some(101), "the run must die: {died:?}");
+    let died = rig.run_with_env("RIVET_TEST_PANIC_AT", point);
+    let code = died.status.code();
+    assert!(matches!(code, Some(101 | 70)), "the run must die: {died:?}");
     for sql in &change {
         e.exec(sql);
     }
@@ -162,7 +174,7 @@ fn a_column_retyped_after_a_crash_stops_the_resumed_run(kind: SourceType) {
 
 /// A column retyped after a run ended stops `repair --execute` of that run and leaves that run as it was; the next run delivers the rows under the new type.
 fn a_column_retyped_after_a_run_stops_its_repair(kind: SourceType) {
-    let Some((mut s, e)) = in_two_chunks(kind) else {
+    let Some((mut s, e)) = in_chunks(kind, BY_RANGE) else {
         return;
     };
     let change = a_time_column_to_retype(&s, e);
