@@ -3,8 +3,44 @@
 use crate::load;
 use crate::state::{LoadStatus, StateStore, TargetTable};
 
-/// The warehouse table `table` of `loader`, as the ledger and the table lease name it.
-pub fn target_of(loader: &dyn load::TargetLoader, table: &str) -> TargetTable {
+/// The warehouse table `table` of `loader`, as the ledger names it: in the spelling its loads are on record under, where the warehouse files both as one table.
+pub fn target_of(
+    loader: &dyn load::TargetLoader,
+    state: &StateStore,
+    table: &str,
+) -> crate::error::Result<TargetTable> {
+    let written = written_target(loader, table);
+    let recorded = load::before_write(recorded_spelling(loader, state, &written))?;
+    Ok(recorded.unwrap_or(written))
+}
+
+/// The spelling a landed load of the table `written` names is on record under, when it is another one.
+fn recorded_spelling(
+    loader: &dyn load::TargetLoader,
+    state: &StateStore,
+    written: &TargetTable,
+) -> crate::error::Result<Option<TargetTable>> {
+    let loads = state.loads();
+    if seeded!("snowflake-ledger-tells-case-apart", true, false)
+        || loads.has_landed_load(written)?
+    {
+        return Ok(None);
+    }
+    let filed = |table: &str| loader.warehouse().table_identity(table);
+    for known in loads.targets()? {
+        if filed(&known.table) != filed(&written.table) {
+            continue;
+        }
+        let respelled = TargetTable::new(written.server.as_str(), known.table);
+        if loads.has_landed_load(&respelled)? {
+            return Ok(Some(respelled));
+        }
+    }
+    Ok(None)
+}
+
+/// The table `table` of `loader` as the config writes it.
+fn written_target(loader: &dyn load::TargetLoader, table: &str) -> TargetTable {
     let server = seeded!(
         "load-ledger-forgets-the-server",
         String::new(),
@@ -14,35 +50,31 @@ pub fn target_of(loader: &dyn load::TargetLoader, table: &str) -> TargetTable {
 }
 
 /// Whose the ledger says `target` is: loaded by rivet, loaded on another server, or only begun; `Unreadable` (warned) when the probe fails.
-pub fn ownership_of(state: Option<&StateStore>, target: &TargetTable, op: &str) -> load::Ownership {
-    match state {
-        Some(s) => match s.loads().has_landed_load(target).and_then(|landed| {
-            let unfinished = s.loads().has_unfinished_load(target)?;
-            Ok((landed, unfinished, s.loads().other_servers(target)?))
-        }) {
-            Ok((true, _, _)) => load::Ownership::Own,
-            Ok((false, true, _)) => seeded!(
-                "unfinished-first-load-reads-as-foreign",
-                load::Ownership::Foreign,
-                load::Ownership::Unfinished
-            ),
-            Ok((false, false, elsewhere)) => match elsewhere.is_empty() {
-                true => load::Ownership::Foreign,
-                false => load::Ownership::Elsewhere {
-                    known: elsewhere,
-                    here: target.server.clone(),
-                },
+pub fn ownership_of(state: &StateStore, target: &TargetTable, op: &str) -> load::Ownership {
+    match state.loads().has_landed_load(target).and_then(|landed| {
+        let unfinished = state.loads().has_unfinished_load(target)?;
+        Ok((landed, unfinished, state.loads().other_servers(target)?))
+    }) {
+        Ok((true, _, _)) => load::Ownership::Own,
+        Ok((false, true, _)) => seeded!(
+            "unfinished-first-load-reads-as-foreign",
+            load::Ownership::Foreign,
+            load::Ownership::Unfinished
+        ),
+        Ok((false, false, elsewhere)) => match elsewhere.is_empty() {
+            true => load::Ownership::Foreign,
+            false => load::Ownership::Elsewhere {
+                known: elsewhere,
+                here: target.server.clone(),
             },
-            Err(e) => {
-                log::warn!(
-                    target: "rivet::load::ledger", "{op}: the ownership probe for {} failed ({e:#}) — refusing rather \
-                     than treating it as a stateless {op}",
-                    target.table
-                );
-                load::Ownership::Unreadable
-            }
         },
-        None => load::Ownership::Unknown,
+        Err(e) => {
+            log::warn!(
+                target: "rivet::load::ledger", "{op}: the ownership probe for {} failed ({e:#}) — refusing the {op}",
+                target.table
+            );
+            load::Ownership::Unreadable
+        }
     }
 }
 

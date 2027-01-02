@@ -337,4 +337,5 @@ pub const BEGIN_PINNED: &str = "BEGIN; SET LOCAL TimeZone = 'UTC'; SET LOCAL Dat
 /// What opens a pinned read of the server's text of a value.
 pub const BEGIN_PINNED_TEXT: &str = "BEGIN; SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, MDY'; \
      SET LOCAL IntervalStyle = 'postgres'; SET LOCAL bytea_output = 'hex'; \
-     SET LOCAL extra_float_digits = 3";
+     SET LOCAL extra_float_digits = 3; SELECT pg_catalog.set_config('client_encoding', 'SQL_ASCII', true) \
+     WHERE pg_catalog.current_setting('server_encoding') = 'SQL_ASCII'";

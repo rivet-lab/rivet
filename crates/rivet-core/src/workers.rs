@@ -21,7 +21,7 @@ fn take_next<'a, T>(next: &AtomicUsize, items: &'a [T]) -> Option<(usize, &'a T)
     items.get(i).map(|item| (i, item))
 }
 
-/// Run `work` over every item on `workers` threads (`init` once per worker), one result per item in item order; a failure stops no other item.
+/// Run `work` over every item on `workers` threads (`init` once per worker), one result per item in item order; a failure stops no other item. One worker is the calling thread itself: a new thread per call keeps memory of its own.
 pub fn run_workers<T, W, R, E, I, F, P>(
     items: &[T],
     workers: usize,
@@ -39,35 +39,40 @@ where
 {
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, Result<R, E>)>> = Mutex::new(Vec::with_capacity(items.len()));
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "a panic in init retires this worker instead of discarding the results"
-                )]
-                let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&init));
-                let Ok(Some(resource)) = opened else {
-                    return;
-                };
-                while let Some((i, item)) = take_next(&next, items) {
-                    let run_item = || work(&resource, i, item);
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "a worker panic becomes a coded failure at this boundary"
-                    )]
-                    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_item));
-                    let outcome = caught.unwrap_or_else(|payload| {
-                        log::error!("worker item {i} panicked: {}", panic_text(&*payload));
-                        Err(on_lost(item))
-                    });
-                    done.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push((i, outcome));
-                }
+    let serve = || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a panic in init retires this worker instead of discarding the results"
+        )]
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&init));
+        let Ok(Some(resource)) = opened else {
+            return;
+        };
+        while let Some((i, item)) = take_next(&next, items) {
+            let run_item = || work(&resource, i, item);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a worker panic becomes a coded failure at this boundary"
+            )]
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_item));
+            let outcome = caught.unwrap_or_else(|payload| {
+                log::error!("worker item {i} panicked: {}", panic_text(&*payload));
+                Err(on_lost(item))
             });
+            done.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((i, outcome));
         }
-    });
+    };
+    if workers == 1 {
+        serve();
+    } else {
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(serve);
+            }
+        });
+    }
     let mut out = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     let seen: std::collections::HashSet<usize> = out.iter().map(|(i, _)| *i).collect();
     for (i, item) in items.iter().enumerate() {
@@ -132,6 +137,23 @@ mod tests {
             crate::test_stub::warn_log::captured_warnings_mentioning("join-helper-"),
             ["the join-helper-test thread panicked: lost its screen"]
         );
+    }
+
+    #[test]
+    fn one_worker_is_the_calling_thread_and_more_are_not() {
+        let here = std::thread::current().id();
+        let ran_here = |workers| {
+            let out = run_workers(
+                &[1, 2, 3],
+                workers,
+                || Some(()),
+                |(), _, _| Ok(std::thread::current().id() == here),
+                |_| "lost",
+            );
+            out.into_iter().collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(ran_here(1), [true; 3]);
+        assert_eq!(ran_here(2), [false; 3]);
     }
 
     /// An `init` that panics retires its worker without losing a result, and every item is still answered.

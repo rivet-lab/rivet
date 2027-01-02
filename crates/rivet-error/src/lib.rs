@@ -18,6 +18,7 @@
 
 use std::error::Error as StdError;
 use std::fmt::{self, Debug, Display};
+use std::sync::OnceLock;
 
 /// What decides the exit of an [`ErrorKind::Environment`] code: the code, or the typed verdict of the cause it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +130,52 @@ pub enum AbsentObject {
     Database,
 }
 
+/// The cause the run history groups a failure by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureGroup {
+    Deadlock,
+    LockTimeout,
+    StatementTimeout,
+    KeysetUnreadableKey,
+    SchemaDrift,
+    RelationNotFound,
+    DatabaseNotFound,
+    Privilege,
+    SourceAuth,
+    Connection,
+    Tls,
+    DiskFull,
+    OutOfMemory,
+}
+
+impl FailureGroup {
+    /// The group whose numbers in `table` hold `number`.
+    pub fn filed<N: PartialEq>(number: &N, table: &[(&[N], Self)]) -> Option<Self> {
+        table
+            .iter()
+            .find_map(|(numbers, group)| numbers.contains(number).then_some(*group))
+    }
+
+    /// The word the history stores.
+    pub fn label(self) -> &'static str {
+        match self {
+            FailureGroup::Deadlock => "deadlock",
+            FailureGroup::LockTimeout => "lock_timeout",
+            FailureGroup::StatementTimeout => "statement_timeout",
+            FailureGroup::KeysetUnreadableKey => "keyset_unreadable_key",
+            FailureGroup::SchemaDrift => "schema_drift",
+            FailureGroup::RelationNotFound => "relation_not_found",
+            FailureGroup::DatabaseNotFound => "database_not_found",
+            FailureGroup::Privilege => "privilege",
+            FailureGroup::SourceAuth => "source_auth",
+            FailureGroup::Connection => "connection",
+            FailureGroup::Tls => "tls",
+            FailureGroup::DiskFull => "disk_full",
+            FailureGroup::OutOfMemory => "out_of_memory",
+        }
+    }
+}
+
 /// How to read one link of an error chain that is a database driver's error: the crate that owns the driver answers, and answers nothing for any other link.
 #[derive(Debug)]
 pub struct Driver {
@@ -140,6 +187,8 @@ pub struct Driver {
     pub absent: fn(&(dyn StdError + 'static)) -> Option<AbsentObject>,
     /// Whether the server refused to convert a value.
     pub refuses_value: fn(&(dyn StdError + 'static)) -> bool,
+    /// The cause the server's own number names; an absent object and a lost connection are told by `absent` and `retry`.
+    pub group: fn(&(dyn StdError + 'static)) -> Option<FailureGroup>,
 }
 
 /// The reader of an error no database driver raised.
@@ -148,6 +197,7 @@ pub static NO_DRIVER: Driver = Driver {
     socket: |_| None,
     absent: |_| None,
     refuses_value: |_| false,
+    group: |_| None,
 };
 
 /// A failure: its chain of causes, the code of the surface that met a library error nobody above named better, and the reader of the driver that raised it.
@@ -329,15 +379,42 @@ impl<E: Coded> From<E> for Error {
     }
 }
 
+/// Gives the words of an error without the credentials in them.
+pub type Mask = fn(&str) -> String;
+
+/// The mask of every [`Error`] this process shows.
+static MASK: OnceLock<Mask> = OnceLock::new();
+
+/// Show every [`Error`] through `mask` from now on; the first mask given stays.
+pub fn show_errors_through(mask: Mask) {
+    MASK.get_or_init(|| mask);
+}
+
+/// Write `words`, or what the mask makes of them: a server can repeat in its error the credential it was sent.
+fn show(f: &mut fmt::Formatter<'_>, words: fmt::Arguments<'_>) -> fmt::Result {
+    match MASK.get() {
+        Some(mask) => f.write_str(&mask(&words.to_string())),
+        None => f.write_fmt(words),
+    }
+}
+
 impl Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Display::fmt(&self.chain, f)
+        if f.alternate() {
+            show(f, format_args!("{:#}", self.chain))
+        } else {
+            show(f, format_args!("{}", self.chain))
+        }
     }
 }
 
 impl Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Debug::fmt(&self.chain, f)
+        if f.alternate() {
+            show(f, format_args!("{:#?}", self.chain))
+        } else {
+            show(f, format_args!("{:?}", self.chain))
+        }
     }
 }
 
@@ -389,7 +466,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::{Code, Coded, Context, Error, ErrorKind, OrCode, Result, Retry};
+    use crate::{
+        Code, Coded, Context, Error, ErrorKind, OrCode, Result, Retry, show_errors_through,
+    };
     use std::error::Error as StdError;
     use std::fmt;
     use std::fmt::{Debug, Display};
@@ -442,6 +521,22 @@ mod tests {
         assert!(err.downcast_ref::<std::io::Error>().is_some());
         assert_eq!(err.chain().count(), 2);
         assert_eq!(err.root_cause().to_string(), "denied");
+    }
+
+    /// Every form of an error is shown through the first mask given.
+    #[test]
+    fn an_error_is_shown_through_the_mask() {
+        show_errors_through(|words| words.replace("QxKey", "***"));
+        show_errors_through(|_| String::new());
+        let said = std::io::Error::other("server said QxKey");
+        let err = Error::surfaced(&SURFACE, said).context("list");
+        assert_eq!(err.to_string(), "list");
+        assert_eq!(format!("{err:#}"), "list: server said ***");
+        for shown in [format!("{err:?}"), format!("{err:#?}")] {
+            assert!(shown.contains("server said ***"), "{shown}");
+            assert!(!shown.contains("QxKey"), "{shown}");
+        }
+        assert_ne!(format!("{err:?}"), format!("{err:#?}"));
     }
 
     #[test]

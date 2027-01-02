@@ -81,3 +81,10 @@ path = "fuzz_targets/mysql_binlog_time.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mysql_binlog_json"
+path = "fuzz_targets/mysql_binlog_json.rs"
+test = false
+doc = false
+bench = false

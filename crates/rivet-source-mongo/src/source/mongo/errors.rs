@@ -2,7 +2,7 @@
 
 use crate::error::codes;
 use crate::error::retry::{PERMANENT, RetryClass, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN};
-use crate::error::{Code, Driver, Result};
+use crate::error::{Code, Driver, FailureGroup, Result};
 
 /// The reader of the errors of the `mongodb` driver.
 pub(crate) static MONGO: Driver = Driver {
@@ -16,12 +16,16 @@ pub(crate) static MONGO: Driver = Driver {
     },
     absent: |_| None,
     refuses_value: |_| false,
+    group: |e| e.downcast_ref().and_then(mongo_group),
 };
 
 /// Lift the driver's error into a coded anyhow one that keeps what it means.
 pub(crate) trait Mongo<T> {
     /// The value, or the driver's error as a failed query.
     fn mongo(self) -> Result<T>;
+
+    /// The value, or the statement timeout's error when the server cut a read limited to `limit_s` seconds.
+    fn within(self, limit_s: u64) -> Result<T>;
 
     /// The value, or the driver's error under `code`.
     fn mongo_as(self, code: &'static Code) -> Result<T>;
@@ -32,9 +36,48 @@ impl<T> Mongo<T> for std::result::Result<T, mongodb::error::Error> {
         self.mongo_as(&codes::SOURCE_QUERY_FAILED)
     }
 
+    fn within(self, limit_s: u64) -> Result<T> {
+        const MAX_TIME_MS_EXPIRED: i32 = 50;
+        match self {
+            Err(e) if limit_s > 0 && command_code(&e) == Some(MAX_TIME_MS_EXPIRED) => {
+                Err(crate::error::StatementDurationTimeout::mongo(limit_s).into())
+            }
+            other => other.mongo(),
+        }
+    }
+
     fn mongo_as(self, code: &'static Code) -> Result<T> {
         self.map_err(|e| anyhow::Error::met(code, &MONGO, e))
     }
+}
+
+/// The cause a MongoDB error names: a refused login, or the command code (<https://www.mongodb.com/docs/manual/reference/error-codes/>).
+fn mongo_group(err: &mongodb::error::Error) -> Option<FailureGroup> {
+    use mongodb::error::ErrorKind;
+    let kind = &*err.kind;
+    if matches!(kind, ErrorKind::Authentication { .. }) {
+        return Some(FailureGroup::SourceAuth);
+    }
+    FailureGroup::filed(
+        &command_code(err)?,
+        &[
+            (&[13], FailureGroup::Privilege),
+            (&[18], FailureGroup::SourceAuth),
+            (&[24], FailureGroup::LockTimeout),
+            (&[26], FailureGroup::RelationNotFound),
+            (&[50, 262], FailureGroup::StatementTimeout),
+            (&[146], FailureGroup::OutOfMemory),
+            (&[14031], FailureGroup::DiskFull),
+        ],
+    )
+}
+
+/// The number of the command error `e` is, if it is one.
+fn command_code(e: &mongodb::error::Error) -> Option<i32> {
+    let mongodb::error::ErrorKind::Command(refused) = &*e.kind else {
+        return None;
+    };
+    Some(refused.code)
 }
 
 /// Classify a MongoDB driver error by its kind and the retryable-read command codes of the MongoDB spec.
@@ -121,5 +164,28 @@ mod tests {
             classify_error(&anyhow::Error::uncoded_of(&MONGO, undecodable)),
             PERMANENT
         );
+    }
+
+    /// The history files a failure under the cause its command code names, and another code under none.
+    #[test]
+    fn a_number_names_the_group_of_a_failure() {
+        use crate::error::FailureGroup as G;
+        for (code, want) in [
+            (13, Some(G::Privilege)),
+            (18, Some(G::SourceAuth)),
+            (24, Some(G::LockTimeout)),
+            (26, Some(G::RelationNotFound)),
+            (50, Some(G::StatementTimeout)),
+            (262, Some(G::StatementTimeout)),
+            (146, Some(G::OutOfMemory)),
+            (14031, Some(G::DiskFull)),
+            (91, Some(G::Connection)),
+            (2, None),
+        ] {
+            let refused = serde_json::from_value(serde_json::json!({ "code": code }));
+            let refused = mongodb::error::ErrorKind::Command(refused.expect("a command error"));
+            let met = anyhow::Error::uncoded_of(&MONGO, mongodb::error::Error::from(refused));
+            assert_eq!(crate::error::failure_group(&met), want, "{code}");
+        }
     }
 }

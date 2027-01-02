@@ -1,6 +1,6 @@
 //! The export block of one table in its mode.
 
-use crate::config::SourceType;
+use crate::config::{SourceType, export_name_for};
 use crate::init::partition::PartitionPick;
 use crate::init::yaml_scaffold::cdc_export::cdc_export_lines;
 use crate::init::yaml_scaffold::cdc_names::cdc_ident;
@@ -9,8 +9,8 @@ use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
 use crate::init::yaml_scaffold::destination::destination_scaffold;
 use crate::init::yaml_scaffold::parallel::{suggest_parallel, suggest_row_group_mb};
 use crate::init::yaml_scaffold::recipe::{
-    qualified_table_of, quote_ident, quote_relation, recipe_mode, sole_table_recipe_baseline,
-    table_form_ok, table_shortcut_shape_ok,
+    qualified_table_of, recipe_mode, sole_table_recipe_baseline, table_form_ok, table_read,
+    table_shortcut_shape_ok,
 };
 use crate::init::yaml_scaffold::skipped::{skip_line, skip_ungated_name};
 use crate::init::yaml_scaffold::strategy::chunk_key_missing;
@@ -18,28 +18,26 @@ use crate::init::yaml_scaffold::yaml_text::{
     is_yaml_special, one_line_comment, yaml_double_quote, yaml_quote_if_needed,
 };
 use crate::init::{InitYamlDestination, TableInfo, TableStrategy};
+use crate::sql::Projection;
 use crate::tuning::memory::{estimate_peak_rss_mb, per_worker_rss_mb};
 
-/// The `query:` lines reading `col_list` from `relation`.
-fn export_query_lines(col_list: &str, relation: &str) -> Vec<String> {
+/// The `query:` lines of `read`.
+fn export_query_lines(read: &Projection) -> Vec<String> {
+    let clauses = read.clauses();
     if seeded!(
         "init-name-folded-into-query",
         false,
-        col_list
-            .chars()
-            .chain(relation.chars())
-            .any(is_yaml_special)
+        clauses.iter().any(|c| c.contains(is_yaml_special))
     ) {
         return vec![format!(
             "    query: {}",
-            yaml_double_quote(&format!("SELECT {col_list} FROM {relation}"))
+            yaml_double_quote(&read.statement())
         )];
     }
-    vec![
-        "    query: >".to_string(),
-        format!("      SELECT {col_list}"),
-        format!("      FROM {relation}"),
-    ]
+    let clauses = clauses.iter().map(|clause| format!("      {clause}"));
+    std::iter::once("    query: >".to_string())
+        .chain(clauses)
+        .collect()
 }
 
 /// Marker left where a delta mode needs a cursor and no timestamp column exists.
@@ -118,12 +116,6 @@ pub(super) fn export_block_lines(
 ) -> Vec<String> {
     let recipe = role == TableRole::Recipe;
     let mode = mode_override.unwrap_or_else(|| info.suggest_mode());
-    let columns: Vec<&str> = info.columns.iter().map(|c| c.name.as_str()).collect();
-    let col_list = columns
-        .iter()
-        .map(|c| quote_ident(c, source_type))
-        .collect::<Vec<_>>()
-        .join(", ");
     let qualified_table = qualified_table_of(info, source_type);
 
     if mode == "cdc" {
@@ -138,7 +130,10 @@ pub(super) fn export_block_lines(
         );
     }
 
-    let mut lines = vec![format!("  - name: {}", yaml_quote_if_needed(&info.table))];
+    let mut lines = vec![format!(
+        "  - name: {}",
+        yaml_quote_if_needed(&export_name_for(&info.table))
+    )];
     let table_form_safe = table_form_ok(info, source_type) || recipe;
     let is_keyset = mode == "chunked" && info.single_pk_column().is_some() && table_form_safe;
     let no_chunk_key = mode == "chunked" && chunk_key_missing(info, table_form_safe);
@@ -156,10 +151,7 @@ pub(super) fn export_block_lines(
             yaml_quote_if_needed(&qualified_table)
         ));
     } else {
-        lines.extend(export_query_lines(
-            &col_list,
-            &quote_relation(info, source_type),
-        ));
+        lines.extend(export_query_lines(&table_read(info, source_type)));
     }
     if no_chunk_key {
         d.no_chunk_key.push(info.table.clone());
@@ -393,7 +385,7 @@ fn load_lines(
 
 #[cfg(test)]
 mod tests {
-    use crate::config::SourceType;
+    use crate::config::{SourceType, export_name_for};
     use crate::init::yaml_scaffold::decisions::ScaffoldDecisions;
     use crate::init::yaml_scaffold::export_block::{TableRole, export_block_lines};
     use crate::init::yaml_scaffold::generate_config;
@@ -760,6 +752,10 @@ mod tests {
         "trail ",
         "- dash",
         "a'b",
+        "a/b",
+        "/a",
+        ".a",
+        "a..b",
     ];
 
     fn quote_for(engine: &str, part: &str) -> String {
@@ -785,7 +781,7 @@ mod tests {
         format!("SELECT {} FROM {relation}", cols.join(", "))
     }
 
-    /// A catalog name with a line break, quote or indicator in it scaffolds the relation it names, on every engine and mode.
+    /// A catalog name with a line break, quote or indicator in it scaffolds the relation it names in a config rivet accepts, on every engine and mode.
     #[test]
     fn a_hostile_catalog_name_is_scaffolded_as_the_relation_it_names() {
         let dest = InitYamlDestination::default();
@@ -834,6 +830,8 @@ mod tests {
                         assert!(exports.is_empty(), "{at}");
                         continue;
                     }
+                    crate::config::Config::from_yaml(&yaml)
+                        .unwrap_or_else(|e| panic!("rivet refuses what init wrote ({e:#}): {at}"));
                     let e = exports
                         .iter()
                         .find(|e| e["mode"].as_str() == Some("cdc"))
@@ -841,7 +839,8 @@ mod tests {
                     let backfill = e["cdc"]["backfill"].is_string();
                     assert_eq!(exports.len(), 1 + usize::from(backfill), "{at}");
                     if mode != Some("cdc") {
-                        assert_eq!(e["name"].as_str(), Some(*table), "{at}");
+                        let name = export_name_for(table);
+                        assert_eq!(e["name"].as_str(), Some(name.as_str()), "{at}");
                     }
                     if let Some(q) = e["query"].as_str() {
                         assert_eq!(

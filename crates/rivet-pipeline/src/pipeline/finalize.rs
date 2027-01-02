@@ -12,7 +12,7 @@ use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 use anyhow::OrCode as _;
 
-use crate::pipeline::manifest_writer::{Commit, Delivery, Marker, write_manifest_as};
+use crate::pipeline::manifest_writer::{Commit, Delivery, Lack, Marker, write_manifest_as};
 use crate::pipeline::quality_readback::{SplitQuality, measure_parts};
 use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
 
@@ -414,7 +414,9 @@ fn write_run_manifest(
         Err(e) => {
             let why = format!("could not create the destination for the manifest write: {e:#}");
             log::error!("{} '{}': {}", kind, summary.export_name, why);
-            return Delivery::NotDelivered { why };
+            return Delivery::NotDelivered {
+                why: Lack::by(why, &e),
+            };
         }
     };
 
@@ -450,7 +452,9 @@ fn write_run_manifest(
                 manifest.part_count
             );
             log::error!("{} '{}': {}", kind, summary.export_name, why);
-            Delivery::NotDelivered { why }
+            Delivery::NotDelivered {
+                why: Lack::by(why, &e),
+            }
         }
     }
 }
@@ -539,6 +543,7 @@ pub(super) fn should_downgrade_validated(
 
 /// Run the manifest-aware `--validate` pass against the destination prefix (ADR-0012 M5/M6, ADR-0013).
 pub(super) fn finalize_validate_manifest(
+    warehouses: crate::load::target::Warehouses,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     kind: &str,
@@ -551,7 +556,7 @@ pub(super) fn finalize_validate_manifest(
         if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
             return Ok(None);
         }
-        verify_at_destination(&*dest, "", ValidateDepth::Full).map(Some)
+        verify_at_destination(warehouses, &*dest, "", ValidateDepth::Full).map(Some)
     });
     let mut v = match read_back {
         Ok(Some(v)) => v,
@@ -663,8 +668,8 @@ fn put_manifest(
     name: &str,
     bytes: &[u8],
 ) -> Result<()> {
-    let tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-    std::fs::write(tmp.path(), bytes).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    let tmp =
+        crate::destination::ScratchFile::holding(bytes).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
     dest.write(tmp.path(), name)?;
     Ok(())
 }
@@ -678,9 +683,12 @@ pub(super) fn seal_an_unmarked_run(
         RERUN_REMEDY, marker_missing_text, seal_manifest_bytes,
     };
     let not_kept = |e: anyhow::Error| Delivery::NotDelivered {
-        why: format!(
-            "the prefix holds run {run} only in manifest.json, its own copy could not be written, and a \
-             new run would replace it; nothing was read or written: {e:#}"
+        why: Lack::by(
+            format!(
+                "the prefix holds run {run} only in manifest.json, its own copy could not be written, and a \
+                 new run would replace it; nothing was read or written: {e:#}"
+            ),
+            &e,
         ),
     };
     let dest = crate::destination::create_destination(dest).map_err(not_kept)?;
@@ -838,15 +846,10 @@ pub(super) fn check_success_gate_for_resume(
         )));
     }
     match v.action {
-        ResumeAction::Refuse(why) => Err(refusal_error(
-            export,
-            &v.inspection.verdict,
-            why,
-            v.read_cause,
-        )),
+        ResumeAction::Refuse(why) => Err(refusal_error(export, &v.verdict, why, v.read_cause)),
         ResumeAction::Skip if !force => Err(refusal_error(
             export,
-            &v.inspection.verdict,
+            &v.verdict,
             Refusal::AlreadyComplete,
             None,
         )),
@@ -887,7 +890,10 @@ pub(super) fn warn_if_prefix_has_completed_run(plan: &ResolvedRunPlan) {
         Ok(None) => match dest.head(MANIFEST_FILENAME) {
             Ok(Some(_)) => dest
                 .read(MANIFEST_FILENAME)
-                .map_or(true, |b| manifest_describes_completed_parts(&b))
+                .map_or(true, |b| {
+                    manifest_describes_completed_parts(&b)
+                        && !the_run_removes_what_it_describes(plan, &b)
+                })
                 .then_some(MANIFEST_FILENAME),
             Ok(None) => None,
             Err(e) => {
@@ -948,17 +954,17 @@ pub(crate) fn repair_missing_split_marker(
     Ok(())
 }
 
-/// False when `resume` is set and the export's prefix, expanded for today, is `Complete` for a snapshot or checkpointed export (logged as a skip by `who`).
+/// False when `--resume` came without `--force` and the export's prefix, expanded for today, is `Complete` for a snapshot or checkpointed export (logged as a skip by `who`).
 pub(crate) fn needs_run(
     config: &crate::config::Config,
     export: &crate::config::ExportConfig,
-    resume: bool,
+    (resume, force): (bool, bool),
     who: &str,
     state: &StateStore,
 ) -> bool {
     use crate::pipeline::prefix_verdict::{ModeClass, VerdictKind};
 
-    if !resume {
+    if !resume || (force && !seeded!("apply-force-skips-a-finished-export", true, false)) {
         return true;
     }
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
@@ -966,7 +972,7 @@ pub(crate) fn needs_run(
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
     let v = prefix_gate::resume_verdict(config, &expanded, export, state, false);
     let finished = v.state_error.is_none()
-        && v.inspection.verdict.kind() == VerdictKind::Complete
+        && v.verdict.kind() == VerdictKind::Complete
         && matches!(
             prefix_gate::mode_class(config, export),
             ModeClass::Snapshot | ModeClass::CheckpointedPaging
@@ -1039,6 +1045,20 @@ pub(super) fn success_manifests(
 fn manifest_describes_completed_parts(bytes: &[u8]) -> bool {
     serde_json::from_slice::<crate::manifest::RunManifest>(bytes)
         .map_or(true, |m| m.committed_part_count() > 0)
+}
+
+/// Whether `bytes` is the manifest of this export's failed run over no successful one: the run about to start removes its parts.
+fn the_run_removes_what_it_describes(plan: &ResolvedRunPlan, bytes: &[u8]) -> bool {
+    use crate::pipeline::dead_parts::{publishes, reads_the_rows_of};
+    let Ok(m) = serde_json::from_slice::<crate::manifest::RunManifest>(bytes) else {
+        return false;
+    };
+    let window = crate::plan::ExtractionStrategy::TIME_WINDOW_LABEL;
+    let windowed = m.source.extraction.is_some_and(|e| e.strategy == window);
+    m.export_name == plan.export_name
+        && !publishes(m.status)
+        && reads_the_rows_of(plan, &m.run_id, windowed)
+        && success_manifests(&plan.destination, &plan.export_name).is_empty()
 }
 
 /// The operator-facing body of the rerun-accumulation warning.
@@ -1152,6 +1172,7 @@ pub(crate) use crate::manifest::destination_uri_for_manifest;
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::pipeline::finalize;
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::plan::test_support::test_plan;
 
     /// A single export names its report on stderr; one of several, and one whose report was not written, do not.
@@ -1916,7 +1937,7 @@ pub(crate) mod tests {
                 crate::journal::PlanSnapshot {
                     row_hash: None,
                     export_name: plan.export_name.clone(),
-                    base_query: plan.base_query.clone(),
+                    base_query: plan.base_query.to_string(),
                     strategy: "snapshot".into(),
                     format: "parquet".into(),
                     compression: "none".into(),
@@ -2147,7 +2168,7 @@ pub(crate) mod tests {
         let mut summary = fin_summary(&plan, "success");
         summary.validated = Some(true);
 
-        finalize_validate_manifest(&plan, &mut summary, "export");
+        finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
         assert_eq!(
             summary.validated,
             Some(true),
@@ -2157,7 +2178,7 @@ pub(crate) mod tests {
         finalize_manifest(&plan, "e", &state, &summary, "export");
         assert!(dir.path().join("manifest.json").is_file());
         assert!(!dir.path().join("part-000001.parquet").exists());
-        finalize_validate_manifest(&plan, &mut summary, "export");
+        finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
         assert_eq!(
             summary.validated,
             Some(false),
@@ -2188,7 +2209,7 @@ pub(crate) mod tests {
             let mut summary = fin_summary(&plan, "success");
             summary.validated = Some(true);
 
-            finalize_validate_manifest(&plan, &mut summary, "export");
+            finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
 
             let v = summary.manifest_verification.expect("a verdict");
             assert_eq!(summary.validated, Some(false), "{case}");
@@ -2220,10 +2241,11 @@ pub(crate) mod tests {
             .unwrap();
 
         let dest = crate::destination::create_destination(&plan.destination).unwrap();
-        let command = verify_at_destination(&*dest, "", ValidateDepth::Full).unwrap();
+        let command =
+            verify_at_destination(TEST_WAREHOUSES, &*dest, "", ValidateDepth::Full).unwrap();
         assert!(command.could_not_verify() && !command.passed, "{command:?}");
 
-        finalize_validate_manifest(&plan, &mut summary, "export");
+        finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
         let v = summary.manifest_verification.expect("a verdict");
         assert_eq!(summary.validated, Some(true), "{v:?}");
         assert!(v.passed && !v.could_not_verify(), "{v:?}");
@@ -2243,7 +2265,7 @@ pub(crate) mod tests {
                 std::fs::write(dir.path().join("part-000001.parquet"), bytes).unwrap();
             }
             finalize_manifest(&plan, "e", &state, &summary, "export");
-            finalize_validate_manifest(&plan, &mut summary, "export");
+            finalize_validate_manifest(TEST_WAREHOUSES, &plan, &mut summary, "export");
             let verdict = summary.manifest_verification.expect("a verdict");
             let fatal = verdict.failures.iter().filter(|f| f.is_fatal()).count();
             (summary.validated, fatal)
@@ -2280,6 +2302,31 @@ pub(crate) mod tests {
             said[0].contains("already has parts from a prior run (_SUCCESS present)"),
             "{said:?}"
         );
+    }
+
+    /// The double-count warning is silent over a failed run whose parts the next run removes, and stays over a successful run's.
+    #[test]
+    fn a_run_over_a_failed_runs_parts_is_warned_only_when_they_stay() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let warned = |export: &str, before: Option<&str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut plan = fin_plan(dir.path());
+            plan.export_name = export.into();
+            let state = crate::state::StateStore::open_in_memory().unwrap();
+            for (n, status) in before.into_iter().chain(["failed"]).enumerate() {
+                let mut summary = fin_summary(&plan, status);
+                summary.run_id = format!("{export}_{n}");
+                finalize_manifest(&plan, export, &state, &summary, "export");
+            }
+            warn_if_prefix_has_completed_run(&plan);
+            captured_warnings_mentioning(&format!("export '{export}'"))
+                .iter()
+                .filter(|w| w.contains("double-count"))
+                .count()
+        };
+        assert_eq!(warned("rerun_guard_failed", None), 0);
+        assert_eq!(warned("rerun_guard_failed_over_done", Some("success")), 1);
     }
 
     #[test]
@@ -2348,7 +2395,8 @@ pub(crate) mod tests {
         );
         let unpaged = orders_export(dir.path(), "mode: chunked\nchunk_column: id\n");
         let cfg = pg_config();
-        let skipped = |e: &crate::config::ExportConfig| !needs_run(&cfg, e, true, "t", &state);
+        let skipped =
+            |e: &crate::config::ExportConfig| !needs_run(&cfg, e, (true, false), "t", &state);
 
         assert!(
             !skipped(&full) && gate_code(&plan, &full, &state, false).is_none(),
@@ -2371,6 +2419,12 @@ pub(crate) mod tests {
         assert!(
             skipped(&full) && skipped(&paged),
             "complete snapshot and paged exports are skipped"
+        );
+        assert!(
+            [&full, &paged]
+                .iter()
+                .all(|e| needs_run(&cfg, e, (true, true), "t", &state)),
+            "--force runs what --resume alone skips"
         );
         assert!(
             !skipped(&cursor),
@@ -2431,12 +2485,12 @@ pub(crate) mod tests {
         let cfg = pg_config();
         std::fs::write(dir.path().join("_SUCCESS"), b"xxh3:0\n").unwrap();
         assert!(
-            needs_run(&cfg, &full, true, "t", &state),
+            needs_run(&cfg, &full, (true, false), "t", &state),
             "untracked -> runs"
         );
         assert_eq!(gate_code(&plan, &full, &state, false), None);
         assert!(
-            needs_run(&cfg, &full, false, "t", &state),
+            needs_run(&cfg, &full, (false, false), "t", &state),
             "without --resume -> runs"
         );
     }

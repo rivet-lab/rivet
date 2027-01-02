@@ -28,6 +28,7 @@ use serde_json::Value as Json;
 use crate::config::SourceType;
 use crate::error::Result;
 use crate::source::catalog::{CapturedFacts, CapturedTable, ColumnMark};
+use crate::sql::Statement;
 use drain::{Drain, Read};
 use value::RivetValue;
 
@@ -177,6 +178,21 @@ impl Position {
         &self.0
     }
 
+    /// A position its engine writes as one text.
+    pub fn of_text(text: impl Into<String>) -> Self {
+        Self::new(Json::String(text.into()))
+    }
+
+    /// The text of a position its engine writes as one.
+    pub fn text(&self) -> Result<&str> {
+        self.0.as_str().ok_or_else(|| {
+            crate::error::coded(
+                codes::INTERNAL_SOURCE_INVARIANT,
+                format!("a slot position is not one text: {}", self.0),
+            )
+        })
+    }
+
     /// Load a persisted checkpoint, or `None` on first run (absent).
     pub fn load(path: &Path) -> Result<Option<Self>> {
         match std::fs::read_to_string(path) {
@@ -220,7 +236,7 @@ impl Position {
             .unwrap_or(0);
         let tmp = path.with_extension(format!("tmp.{}.{nanos:x}", std::process::id()));
         let bytes = serde_json::to_vec(&self.0).or_code(&codes::INTERNAL_SOURCE_INVARIANT)?;
-        let staged = std::fs::File::create(&tmp)
+        let staged = crate::private_file::create_like(&tmp, path)
             .and_then(|mut f| f.write_all(&bytes).map(|()| f))
             .or_code(&codes::SOURCE_CDC_CHECKPOINT_NOT_STORED)
             .with_context(|| format!("writing checkpoint '{}'", path.display()))?;
@@ -464,7 +480,7 @@ pub trait ChangeStream {
     /// `columns_from: grants`: the columns of `configured` this run may deliver; `None` = all.
     fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns>;
 
-    /// After a clean drain, a position past everything read that nothing captured can precede.
+    /// After a clean drain, a position past everything read that nothing captured can precede; never past a change the stream read and did not hand out.
     fn drained_frontier(&self) -> Option<Position>;
 
     /// The checkpoint to persist for `position`; an engine adds what verifies a later resume.
@@ -630,7 +646,7 @@ pub struct ReadableColumns {
     /// The readable columns, in table order.
     pub columns: Vec<String>,
     /// A `SELECT` of exactly those columns, every identifier quoted.
-    pub select: String,
+    pub select: Statement,
     /// The columns the server lists but does not let the account read; a server or a view that lists none leaves it empty.
     pub unreadable: Vec<String>,
 }
@@ -1130,7 +1146,11 @@ impl<'s> CdcSchemaResolver<'s> {
     }
 
     /// The mappings of `select` over `table`: those told of it, else the server's answer now.
-    fn detected(&mut self, table: &str, select: &str) -> Result<Vec<crate::types::TypeMapping>> {
+    fn detected(
+        &mut self,
+        table: &str,
+        select: &Statement,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
         let told = self.told.get_mut(table).and_then(|f| f.mappings.take());
         match told {
             Some(mappings) => Ok(mappings),
@@ -1241,7 +1261,7 @@ pub fn retype_for_stream(
 /// `columns:` overrides of a stream export, graded by the batch override table where it decides and by the CDC cell builder after it.
 pub fn stream_override_refusal(
     src: &mut dyn crate::source::Source,
-    query: &str,
+    query: &Statement,
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
     let Ok(mappings) = src
@@ -1259,7 +1279,7 @@ pub fn stream_override_refusal(
 /// Every refusal of a stream's `columns:` that needs no change to decide: a key in another case than its column, a pair the batch table decides, and text the engine does not read.
 fn refuse_overrides_before_a_change(
     src: &mut dyn crate::source::Source,
-    query: &str,
+    query: &Statement,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
@@ -1275,7 +1295,7 @@ fn refuse_overrides_before_a_change(
 /// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
-    query: &str,
+    query: &Statement,
     detected: &[crate::types::TypeMapping],
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<()> {
@@ -1864,7 +1884,10 @@ mod mod_decisions {
     fn readable(columns: &[&str]) -> ReadableColumns {
         ReadableColumns {
             columns: columns.iter().map(|c| c.to_string()).collect(),
-            select: format!("SELECT {} FROM d.t", columns.join(", ")),
+            select: crate::sql::Statement::in_test(format!(
+                "SELECT {} FROM d.t",
+                columns.join(", ")
+            )),
             unreadable: Vec::new(),
         }
     }
@@ -3829,17 +3852,35 @@ mod override_table_tests {
         use crate::error::assert_coded;
         let mut src = table_source(vec![numeric()]);
         let detected = vec![numeric()];
-        let err =
-            cdc::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::Int64))
-                .unwrap_err();
+        let err = cdc::refuse_by_override_table(
+            &mut src,
+            &crate::sql::Statement::in_test("q"),
+            &detected,
+            &declared(RivetType::Int64),
+        )
+        .unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        let err =
-            cdc::stream_override_refusal(&mut src, "q", &declared(RivetType::Int64)).unwrap_err();
+        let err = cdc::stream_override_refusal(
+            &mut src,
+            &crate::sql::Statement::in_test("q"),
+            &declared(RivetType::Int64),
+        )
+        .unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        cdc::refuse_by_override_table(&mut src, "q", &detected, &declared(RivetType::String))
-            .expect("a string override is not the table's pair");
-        cdc::refuse_by_override_table(&mut src, "q", &detected, &ColumnOverrides::new())
-            .expect("no override is not the table's pair");
+        cdc::refuse_by_override_table(
+            &mut src,
+            &crate::sql::Statement::in_test("q"),
+            &detected,
+            &declared(RivetType::String),
+        )
+        .expect("a string override is not the table's pair");
+        cdc::refuse_by_override_table(
+            &mut src,
+            &crate::sql::Statement::in_test("q"),
+            &detected,
+            &ColumnOverrides::new(),
+        )
+        .expect("no override is not the table's pair");
     }
 
     /// A stream refuses an override key that names its column in another case, as a batch export does; one that names no column of this table is another table's.
@@ -3848,7 +3889,7 @@ mod override_table_tests {
         let mut src = table_source(vec![numeric()]);
         let mut verdict = |key: &str| {
             let all = ColumnOverrides::from([(key.to_string(), RivetType::String)]);
-            cdc::stream_override_refusal(&mut src, "q", &all)
+            cdc::stream_override_refusal(&mut src, &crate::sql::Statement::in_test("q"), &all)
         };
         verdict("v").expect("the column as it is spelled");
         verdict("other").expect("a column of another table");
@@ -3863,7 +3904,13 @@ mod override_table_tests {
 
     fn routed(m: TypeMapping, target: RivetType) -> bool {
         let mut src = table_source(vec![m.clone()]);
-        cdc::refuse_by_override_table(&mut src, "q", &[m], &declared(target)).is_err()
+        cdc::refuse_by_override_table(
+            &mut src,
+            &crate::sql::Statement::in_test("q"),
+            &[m],
+            &declared(target),
+        )
+        .is_err()
     }
 
     /// A time override over a time delivered as text goes to the batch table; a text one and a plain time do not.

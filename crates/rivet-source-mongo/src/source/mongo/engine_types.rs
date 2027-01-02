@@ -16,6 +16,10 @@ impl EngineTypes for MongoEngine {
         Vec::new()
     }
 
+    fn declares_types(&self) -> bool {
+        false
+    }
+
     fn native_types(&self) -> Vec<String> {
         vec![]
     }
@@ -41,6 +45,10 @@ impl EngineTypes for MongoEngine {
     }
 
     fn is_never_json_bytes(&self, _native: &str, _t: &RivetType) -> bool {
+        false
+    }
+
+    fn is_never_json_unmapped(&self, _t: &RivetType) -> bool {
         false
     }
 

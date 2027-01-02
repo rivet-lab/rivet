@@ -118,7 +118,7 @@ pub fn probe_and_synthesize(
         return Ok(None);
     };
     let plan = planning::build_plan_coded(engines, config, giant, config_dir, None)?;
-    let mut src = engines.create_source(&plan.source)?;
+    let mut src = plan.connect(engines)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
         if src.as_mut().query_scalar(&probe)?.is_some() {
@@ -537,16 +537,21 @@ pub(crate) fn realize(
     }
 }
 
-/// Drop the split units whose Success manifest copy is already in the shared prefix, and return those manifests.
+/// Drop the split units whose Success manifest copy is already in the shared prefix, and return those manifests; `force` keeps the units of an export that has none left to finish.
 pub(crate) fn skip_completed(
     config: &crate::config::Config,
     realized: Option<&Realized>,
     effective: &mut Vec<ExportConfig>,
+    force: bool,
     state: &crate::state::StateStore,
 ) -> Vec<crate::manifest::RunManifest> {
     let mut completed_units = realized
         .map(|r| completed_units_in_prefix(&r.dest, &r.family))
         .unwrap_or_default();
+    let mut units = effective.iter().filter(|e| e.split.is_some());
+    if force && units.all(|u| completed_units.contains_key(&u.name)) {
+        completed_units.clear();
+    }
     let mut skipped = Vec::new();
     effective.retain(|e| match &e.split {
         Some(_) => {
@@ -562,7 +567,9 @@ pub(crate) fn skip_completed(
             }
             !done
         }
-        None => crate::pipeline::finalize::needs_run(config, e, true, "apply --pool", state),
+        None => {
+            crate::pipeline::finalize::needs_run(config, e, (true, force), "apply --pool", state)
+        }
     });
     skipped
 }
@@ -926,20 +933,37 @@ mod tests {
         let mut giant = sample_export("orders");
         giant.mode = ExportMode::Chunked;
         giant.chunk_by_key = Some("id".into());
-        let mut effective = synthesize(&giant, "id", &["10".into()]);
         let realized = Realized {
             dest,
             family: "orders".into(),
             seeds: BTreeMap::new(),
         };
-        skip_completed(
-            &crate::pipeline::finalize::tests::pg_config(),
-            Some(&realized),
-            &mut effective,
-            &crate::state::StateStore::open_in_memory().unwrap(),
+        let left = |force: bool| {
+            let mut effective = synthesize(&giant, "id", &["10".into()]);
+            let done = skip_completed(
+                &crate::pipeline::finalize::tests::pg_config(),
+                Some(&realized),
+                &mut effective,
+                force,
+                &crate::state::StateStore::open_in_memory().unwrap(),
+            );
+            let left: Vec<_> = effective.into_iter().map(|e| e.name).collect();
+            (left, done.len())
+        };
+        assert_eq!(left(false), (vec!["orders#1".to_string()], 1));
+        assert_eq!(left(true), left(false), "--force finishes what is left");
+        let m = unit_manifest("r1", "orders#1", crate::manifest::ManifestStatus::Success);
+        std::fs::write(
+            dir.path().join("manifest-r1.json"),
+            serde_json::to_vec(&m).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(left(false), (Vec::new(), 2));
+        assert_eq!(
+            left(true),
+            (vec!["orders#0".to_string(), "orders#1".to_string()], 0),
+            "--force runs a whole finished export again"
         );
-        let left: Vec<_> = effective.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(left, ["orders#1"]);
     }
 
     /// A `{date}`/`{run_id}` prefix breaks split's stable-identity model (the resume + the stamp expand `for_today` at their own moments), so the split entry refuses it.

@@ -11,7 +11,6 @@ use crate::pipeline::cdc_position;
 use crate::pipeline::dead_parts;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
-use crate::pipeline::job::error_class::connect_class;
 use crate::pipeline::job::harm::{HarmBracket, run_diagnosis};
 use crate::pipeline::job::ledger::ledger_begin_run;
 use crate::pipeline::job::metrics::peak_rss_mb;
@@ -67,6 +66,7 @@ fn cdc_ignored_knobs_warning(export: &ExportConfig) -> Option<String> {
             export.shape_drift_warn_factor.is_some(),
         ),
         ("skip_empty", export.skip_empty),
+        ("upload_parallelism", export.upload_parallelism.is_some()),
     ];
     let named: Vec<&str> = set.iter().filter(|(_, on)| *on).map(|(k, _)| *k).collect();
     (!named.is_empty()).then(|| {
@@ -147,7 +147,7 @@ fn failed_to_begin(
         elapsed_ms(started),
         Some(crate::redact::coded_line(e)),
     );
-    summary.connect_class = connect_class(e);
+    summary.failure = crate::error::failure_group(e);
     summary
 }
 
@@ -160,7 +160,7 @@ pub(super) fn run_cdc_export(
     admitted: &cdc_admission::AdmittedStream<'_>,
     meta: Option<Box<dyn crate::source::Source>>,
 ) -> (Result<()>, RunSummary) {
-    let (engines, strict) = (opts.engines, opts.strict);
+    let strict = opts.strict;
     warn_of_ignored_settings(export);
     let started = std::time::Instant::now();
     let run_id = summary::fresh_run_id(&export.name);
@@ -198,7 +198,7 @@ pub(super) fn run_cdc_export(
     let server_context = meta.as_mut().and_then(|s| s.server_context());
     let harm = HarmBracket::open_on(meta.as_deref_mut());
     let result = run_cdc_inner(
-        engines,
+        opts.assembly(),
         config,
         export,
         &run_id,
@@ -242,7 +242,7 @@ pub(super) fn run_cdc_export(
             false => crate::redact::coded_line(e),
         }),
     );
-    summary.connect_class = outcome.as_ref().err().and_then(connect_class);
+    summary.failure = outcome.as_ref().err().and_then(crate::error::failure_group);
     summary.peak_rss_mb = peak_rss_mb;
     summary.server_context_json = server_context;
     let harm_deltas = harm.close_on(meta.as_deref_mut(), state, &mut summary);
@@ -323,7 +323,7 @@ pub(super) fn refused_run(
     }
     let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
-    summary.connect_class = connect_class(stopped);
+    summary.failure = crate::error::failure_group(stopped);
     if let Err(e) = publish_run(config_path, config, export, state, &mut summary, Ok(())) {
         log::warn!("{e:#}");
     }
@@ -386,25 +386,34 @@ fn file_anchor_of(
     ))
 }
 
-/// Refuse a run whose keyed tables already mix key types, before any snapshot writes.
+/// The key types the checkpoint of `export`, read beside `config_dir`, records for the `keyed` tables.
+pub(super) fn recorded_key_types(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    export: &ExportConfig,
+    config_dir: &std::path::Path,
+    keyed: &[String],
+) -> Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>> {
+    let checkpoint = (export.cdc.as_ref())
+        .and_then(|c| c.checkpoint.as_deref())
+        .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir));
+    (engines.of)(config.source.source_type).recorded_cdc_key_types(checkpoint.as_deref(), keyed)
+}
+
+/// Refuse a run whose keyed tables already mix key types, before any snapshot writes; a table among the `owed` has its types recorded with its baseline instead.
 pub fn refuse_mixed_id_types(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     config_dir: &std::path::Path,
+    owed: &[String],
 ) -> Result<()> {
-    let engine = (engines.of)(config.source.source_type);
-    let keyed = engine.cdc_keyed_tables(config, export);
+    let mut keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
+    keyed.retain(|table| !owed.contains(table));
     if keyed.is_empty() {
         return Ok(());
     }
-    let checkpoint = export
-        .cdc
-        .as_ref()
-        .and_then(|c| c.checkpoint.as_deref())
-        .map(|raw| crate::source::cdc::resolve_checkpoint(raw, config_dir));
-    let known = engine.recorded_cdc_key_types(checkpoint.as_deref(), &keyed)?;
-    known.refuse_mixed_on_source(
+    recorded_key_types(engines, config, export, config_dir, &keyed)?.refuse_mixed_on_source(
         config.source.resolve_url()?.expose(),
         config.source.tls.as_ref(),
     )
@@ -599,11 +608,16 @@ pub(super) fn snapshot_leg(
     target: &SnapshotTarget,
     recipes: &[(String, &ExportConfig)],
     grants: Option<&RunGrants>,
+    key_types: &dyn crate::source::engine_interface::RecordedKeyTypes,
     anchor_pos: Option<&str>,
 ) -> Result<ExportConfig> {
     let label = &target.label;
     let mut synth = synth_snapshot_export(export, label, &target.read, &target.dcfg);
-    synth.table_select = grants.and_then(|g| g.get(label)).map(|r| r.select.clone());
+    let granted = grants.and_then(|g| g.get(label)).map(|r| r.select.clone());
+    let whole = crate::sql::TableName::written(&target.read).select_all();
+    synth.table_select = key_types
+        .typed_read(label, granted.as_deref().unwrap_or(&whole))
+        .or(granted);
     if let Some(recipe) = crate::config::backfill_recipe_for(recipes, label) {
         apply_backfill_recipe(&mut synth, recipe, export, label)?;
     }
@@ -663,15 +677,15 @@ fn link<'a>(
 }
 
 /// Ask the engine of `stream` `what` of the anchor it reads from, with the evidence `prior` runs left.
-pub(super) fn at_the_anchor(
+pub(super) fn at_the_anchor<T>(
     stream: cdc_admission::Stream<'_>,
     prior: crate::source::cdc::PriorRun,
     position: Option<&dyn crate::source::engine_interface::SlotPosition>,
     what: impl FnOnce(
         &dyn crate::source::engine_interface::EngineInterface,
         &crate::source::engine_interface::CdcAnchor<'_>,
-    ) -> Result<()>,
-) -> Result<()> {
+    ) -> Result<T>,
+) -> Result<T> {
     let cdc_admission::Stream {
         engines,
         config,
@@ -694,6 +708,7 @@ pub(super) fn at_the_anchor(
             checkpoint: checkpoint.as_deref(),
             position,
             prior,
+            keys_owed: &[],
             anew: false,
             export_args: Some(&export_args(config_path, &export.name)),
         },
@@ -923,7 +938,10 @@ fn warn_of_the_continuous_model(config: &Config) {
 
 #[allow(clippy::too_many_arguments)]
 fn run_cdc_inner(
-    engines: crate::source::engine_interface::Engines,
+    crate::pipeline::Assembly {
+        engines,
+        warehouses,
+    }: crate::pipeline::Assembly,
     config: &Config,
     export: &ExportConfig,
     run_id: &str,
@@ -935,7 +953,8 @@ fn run_cdc_inner(
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
     let config_dir = dir_of(config_path);
-    let kept = cdc_position::kept_by_a_stream(engines, config, export, state);
+    let stream = admitted.stream();
+    let kept = cdc_position::kept_by_a_stream(engines, config, stream.export, state);
     let (url, position) = match config.source.resolve_url().and_then(|url| Ok((url, kept?))) {
         Ok(kept) => kept,
         Err(e) => return (Vec::new(), Err(e)),
@@ -959,13 +978,12 @@ fn run_cdc_inner(
     }
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
-    let stream = admitted.stream();
     let schema_gate = |table: &str,
                        relation: &str,
                        cols: &[crate::types::TypeMapping],
                        marks: Option<Vec<crate::source::catalog::ColumnMark>>,
                        catalog: &mut dyn crate::source::catalog::Catalog| {
-        let at = crate::pipeline::cdc_added::Records::of(export, table);
+        let at = crate::pipeline::cdc_added::Records::of(stream.export, table);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
         let asked = crate::pipeline::cdc_added::Asked {
             config,
@@ -973,6 +991,7 @@ fn run_cdc_inner(
             overrides: &crate::types::overrides_for_unit(&all_overrides, Some(table)),
             alters: &|| crate::pipeline::cdc_added::logged_alters(stream, relation),
             types: (engines.of)(config.source.source_type).types(),
+            warehouse: warehouses.of_config(config),
             marks,
         };
         asked
@@ -1005,6 +1024,7 @@ fn run_cdc_inner(
                 .keeping(position),
             },
             outputs,
+            overrides: all_overrides.clone(),
             format: export.format,
             max_events: cdc.max_events,
             rollover: cdc.rollover.unwrap_or(DEFAULT_COUNT),
@@ -1335,7 +1355,7 @@ mod tests {
         let run = Asker::Run { validated: false };
         let asked = |export: &crate::config::ExportConfig, asker| {
             let stream = crate::pipeline::cdc_admission::Stream::alone(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config,
                 export,
                 &path,
@@ -1374,11 +1394,12 @@ mod tests {
             parallel_snapshots: false,
             strict: false,
             engines: crate::pipeline::TEST_ENGINES,
+            warehouses: crate::pipeline::TEST_ASSEMBLY.warehouses,
             split_quality: None,
             sessions: None,
         };
         let stream = crate::pipeline::cdc_admission::Stream::alone(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &config,
             &export,
             &path,
@@ -1401,7 +1422,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let stopped = crate::error::coded(crate::error::codes::SOURCE_CDC_LOG_GAP, "gone");
         let stream =
-            cdc_admission::Stream::alone(crate::pipeline::TEST_ENGINES, &config, &export, &path);
+            cdc_admission::Stream::alone(crate::pipeline::TEST_ASSEMBLY, &config, &export, &path);
         let summary = cdc_job::refused_run(stream, &state, &stopped);
         assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));
         let recorded = state
@@ -1650,7 +1671,7 @@ mod tests {
     #[test]
     fn cdc_metric_row_classifies_a_failure_the_way_the_batch_path_does() {
         let export = crate::config::sample_export("t");
-        let failed = cdc_job::cdc_summary(
+        let mut failed = cdc_job::cdc_summary(
             "r1",
             &export,
             "failed",
@@ -1661,6 +1682,7 @@ mod tests {
             50,
             Some("Deadlock found when trying to get lock".to_string()),
         );
+        failed.failure = Some(crate::error::FailureGroup::Deadlock);
         let row = cdc_job::cdc_metric_row(&failed, Some("mysql".into()), Some("local".into()));
         assert_eq!(
             row.error_class.as_deref(),
@@ -2273,7 +2295,7 @@ mod tests {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, false);
             let stream = crate::pipeline::cdc_admission::Stream::alone(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config,
                 &export,
                 "r.yaml",
@@ -2289,7 +2311,7 @@ mod tests {
         for engine in ["mysql", "oracle"] {
             let (config, export) = grants_config(engine, true);
             let stream = crate::pipeline::cdc_admission::Stream::alone(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &config,
                 &export,
                 "r.yaml",

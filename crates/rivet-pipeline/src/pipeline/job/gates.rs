@@ -30,6 +30,7 @@ pub(super) fn resolve_final_result<const N: usize>(
 
 /// Run `--validate`, then release the held `_SUCCESS` when its verdict passed; the delivery as it then stands.
 pub(super) fn validate_then_publish_marker(
+    warehouses: crate::load::target::Warehouses,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     delivery: Delivery,
@@ -38,7 +39,7 @@ pub(super) fn validate_then_publish_marker(
     if !plan.validate {
         return delivery;
     }
-    finalize_validate_manifest(plan, summary, kind);
+    finalize_validate_manifest(warehouses, plan, summary, kind);
     let pass = validate_run_gate(summary).is_ok();
     finalize::release_held_marker(plan, summary, delivery, pass, kind)
 }
@@ -149,21 +150,16 @@ fn reconcile_source_count(
     }
 
     let engine = crate::sql::dialect::spelled_dialect(plan.source.source_type);
-    let count_sql = crate::sql::select_over(
-        engine,
-        &crate::sql::count_expr(engine, None),
-        &plan.base_query,
-        "_rivet_reconcile",
-    );
+    let count_sql = crate::sql::reconcile_count_sql(engine, &plan.base_query);
     log::info!(target: "rivet_pipeline::pipeline::job",
         "reconcile: running source count query for '{}'",
         plan.export_name
     );
 
-    let counted = match meta.get().map(|s| s.query_scalar(&count_sql)) {
+    let counted = match meta.get().map(|s| s.query_scalar_within(&count_sql, 0)) {
         Some(Ok(v)) => Ok(v),
         _ => match meta.reopen() {
-            Ok(s) => s.query_scalar(&count_sql),
+            Ok(s) => s.query_scalar_within(&count_sql, 0),
             Err(e) => {
                 log::warn!(target: "rivet_pipeline::pipeline::job", "reconcile: could not connect to source: {e:#}");
                 return Some(format!(
@@ -252,6 +248,7 @@ mod tests {
     };
     use crate::pipeline::manifest_writer::Delivery;
     use crate::pipeline::summary::RunSummary;
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::plan::test_support::test_plan;
     use crate::state::StateStore;
 
@@ -269,8 +266,13 @@ mod tests {
             crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
         let marker = dir.path().join("_SUCCESS");
         assert!(!marker.exists(), "no _SUCCESS before the verdict");
-        let after =
-            job::gates::validate_then_publish_marker(&plan, &mut summary, done.delivery, "export");
+        let after = job::gates::validate_then_publish_marker(
+            TEST_WAREHOUSES,
+            &plan,
+            &mut summary,
+            done.delivery,
+            "export",
+        );
         assert_eq!(
             after,
             Delivery::Delivered {

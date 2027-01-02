@@ -116,13 +116,17 @@ pub(crate) fn next_seek(
         return Ok(None);
     }
     let Some(next) = next else {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_PROBE_UNREADABLE,
+        let text = format!(
             "{who}: keyset could not read the '{key}' value from the last row of page {page} \
              (NULL or unsupported type) — cannot advance safely (last readable key: {}). \
              The key must be NOT NULL and one of: integer, float, string, timestamp, date, uuid.",
             prev.unwrap_or("<none>"),
         );
+        let code = crate::error::codes::SOURCE_PROBE_UNREADABLE;
+        return Err(anyhow::Error::new(
+            crate::error::CodedError::new(code, text)
+                .in_group(Some(crate::error::FailureGroup::KeysetUnreadableKey)),
+        ));
     };
     if prev == Some(next.as_str()) {
         crate::rivet_bail!(
@@ -230,10 +234,11 @@ mod tests {
 
     #[test]
     fn an_unreadable_key_error_is_classified_and_names_the_last_readable_key() {
-        let msg = seek(Some("7"), None).unwrap_err().to_string();
+        let err = seek(Some("7"), None).unwrap_err();
+        let msg = err.to_string();
         assert_eq!(
-            crate::pipeline::job::error_class::classify_error_message(&msg),
-            Some("keyset_unreadable_key"),
+            crate::error::failure_group(&err),
+            Some(crate::error::FailureGroup::KeysetUnreadableKey),
             "{msg}"
         );
         assert!(msg.contains("last readable key: 7"), "{msg}");

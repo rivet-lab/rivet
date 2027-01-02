@@ -47,7 +47,7 @@ for a reason this page names.
 | `batch_size` | integer | sized from memory¹ | The most rows of one batch. A batch also ends at 1 MB of rows. An explicit value turns the sizing by memory off |
 | `batch_size_memory_mb` | integer | `32` | Sizes `batch_size` from the width of the first rows, so that many rows are about this many MB. On PostgreSQL that is what one request asks the server for. Cannot be used together with `batch_size`. It does not raise memory: rows are written out every 1 MB ([why](#wide-rows-and-the-memory-budget)) |
 | `max_value_mb` | integer | `256` | Hard ceiling on a **single cell** (text/JSON/blob) in MB. A larger value stops the run with `RIVET_SOURCE_VALUE_TOO_LARGE`. `0` disables it. See [Per-value ceiling](#per-value-ceiling-max_value_mb) |
-| `statement_timeout_s` | integer | `300` | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. It does not bound the `COUNT(*)` of `--reconcile` |
+| `statement_timeout_s` | integer | `300` | Database statement timeout in seconds (0 = no timeout); it also bounds each read of the parallel keyset range sampler (a `COUNT`, an `OFFSET` skip, a `MIN`/`MAX` or snap seek) and the statement a run sends to learn the column types of a `query:`. A value you write also bounds the questions `run`, `plan` and `check` ask about a table or a `query:` before they read it (the `MIN` and `MAX` of a `chunk_column`, the days of a `partition_by`, a `NULL` or a fraction in the key); the default does not. It does not bound the `COUNT(*)` of `--reconcile` and `rivet reconcile`, nor the counts of `rivet validate`. On MongoDB there is no default limit: only a value you write acts, as the server's `maxTimeMS` on each read, and it counts the time the server works, not the time rivet takes to write the rows |
 | `lock_timeout_s` | integer | `30` | How long a statement waits for a lock another session holds, in seconds (0 = the server's own limit). On MySQL it is `lock_wait_timeout`, the wait for a table's metadata lock. An Oracle read waits for no lock |
 | `max_retries` | integer | `3` | Retries after a transient error. The first waits 2 s and each further one twice as long, 60 s at most. [What is read again](#what-a-retry-reads-again) depends on the mode |
 | `throttle_ms` | integer | `0` | Pause in ms for every batch's worth of rows read. A chunked or keyset export takes it between chunks and pages, with nothing open on the source; an unpaged read takes it between batches, inside its open query. See [What relieves a busy source](#what-relieves-a-busy-source) before you set it |
@@ -66,7 +66,7 @@ server work.
 | The export | After a dropped connection or another transient error |
 |---|---|
 | `mode: full`, `incremental` and `time_window`, read as one query | The whole read starts again while no file is delivered. After the first delivered file the run stops with `RIVET_RUN_RETRY_WOULD_DUPLICATE` (exit 3): one query does not tell which rows are still missing |
-| `mode: chunked`, with and without `chunk_by_key`, any `parallel`, and MongoDB with `page_size` or `parallel` | Only the chunk or the page that was lost is read again, over a new connection. Each has its own `max_retries`. Before the first delivered file an export on one worker starts over instead |
+| `mode: chunked`, with and without `chunk_by_key`, any `parallel`, and MongoDB with `page_size` or `parallel` | Only the chunk or the page that was lost is read again, over a new connection. Each has its own `max_retries`. Before the first delivered file an export on one worker starts over instead. The question for the key range has the same retries. When they are used up, the run ends with the error of the source (exit 2 for a lost connection) |
 | `mode: cdc`, and `rivet cdc` | Nothing inside the run: it stops with exit 2, and the next run goes on from the stored position, so no change is lost or delivered twice |
 
 ### When a server stops answering
@@ -460,10 +460,10 @@ exports:
 
 ```
 peak_rss ≈ (1 MB of rows + 64 MB of row group) × parallel_workers
-         + Σ distinct destination.oneshot_budget_mb   (64 MB when unset; cloud only)
+         + 1.5 × Σ distinct destination.oneshot_budget_mb   (64 MB when unset; cloud only)
 ```
 
-The one-shot term is per rivet process: under `parallel_export_processes` each
+The half on top holds the pieces of parts over the budget, which are sent several at once. The one-shot term is per rivet process: under `parallel_export_processes` each
 child adds its own. Add ~50–150 MB overhead for the Tokio runtime, the source connection pool, jemalloc bookkeeping, and the OS page cache on the temp file.
 
 The row width does not enter the formula: a batch ends at 1 MB of rows ([why](#wide-rows-and-the-memory-budget)).

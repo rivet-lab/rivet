@@ -88,10 +88,25 @@ fn note_retry(err: &opendal::Error, dur: Duration) {
 /// Default ceiling on RAM held in one-shot upload buffers.
 const DEFAULT_ONESHOT_BUDGET_MB: u64 = 64;
 
-/// The process-wide one-shot pool for a budget size, shared by every destination configured with it.
-fn oneshot_pool(config: &DestinationConfig) -> Result<&'static AtomicI64> {
-    static POOLS: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::HashMap<u64, &'static AtomicI64>>,
+/// Bytes of one piece of a streamed part: the least S3 and GCS take for a piece that is not the last.
+const PIECE_BYTES: i64 = 5 << 20;
+/// Pieces a stream holds beside those on their way: one that waits to be sent and one being filled.
+const PIECES_HELD: i64 = 2;
+/// The most pieces of one stream on their way at once.
+const MOST_IN_FLIGHT: i64 = 16;
+
+/// The room one budget size gives the uploads of this process.
+struct UploadRoom {
+    /// Bytes of parts sent whole, in one request.
+    oneshot: AtomicI64,
+    /// Bytes of pieces that streams send at once: half as much again, apart, so a stream never makes a part that fits the budget stream too.
+    streams: AtomicI64,
+}
+
+/// The process-wide upload room for a budget size, shared by every destination configured with it.
+fn upload_room(config: &DestinationConfig) -> Result<&'static UploadRoom> {
+    static ROOMS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<u64, &'static UploadRoom>>,
     > = std::sync::LazyLock::new(Default::default);
     let mb = config
         .oneshot_budget_mb
@@ -102,10 +117,13 @@ fn oneshot_pool(config: &DestinationConfig) -> Result<&'static AtomicI64> {
             format!("destination.oneshot_budget_mb {mb} is more bytes than rivet can count"),
         )
     })?;
-    let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(pools
-        .entry(mb)
-        .or_insert_with(|| Box::leak(Box::new(AtomicI64::new(bytes)))))
+    let mut rooms = ROOMS.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(rooms.entry(mb).or_insert_with(|| {
+        Box::leak(Box::new(UploadRoom {
+            oneshot: AtomicI64::new(bytes),
+            streams: AtomicI64::new(bytes / 2),
+        }))
+    }))
 }
 
 /// Releases the reserved bytes back to the pool it was taken from on drop.
@@ -154,8 +172,8 @@ pub(crate) struct CloudDestination<B: CloudBackend> {
     container: String,
     /// Set once a listing has answered for the container (see [`CloudDestination::require_container`]).
     container_answered: std::sync::OnceLock<()>,
-    /// The one-shot upload pool this destination draws from (see [`oneshot_pool`]).
-    oneshot_budget: &'static AtomicI64,
+    /// The upload room this destination draws from (see [`upload_room`]).
+    room: &'static UploadRoom,
     _backend: PhantomData<fn() -> B>,
 }
 
@@ -245,7 +263,7 @@ impl<B: CloudBackend> CloudDestination<B> {
             prefix,
             container: config.bucket.clone().unwrap_or_default(),
             container_answered: std::sync::OnceLock::new(),
-            oneshot_budget: oneshot_pool(config)?,
+            room: upload_room(config)?,
             _backend: PhantomData,
         })
     }
@@ -288,7 +306,21 @@ impl<B: CloudBackend> CloudDestination<B> {
     /// Reserve `size` bytes for a one-shot buffer from this destination's budget if it allows, else `None` (caller streams).
     fn reserve_oneshot(&self, size: u64) -> Option<OneShotReservation<'_>> {
         let size = i64::try_from(size).unwrap_or(i64::MAX);
-        take_from(self.oneshot_budget, size).then(|| OneShotReservation(self.oneshot_budget, size))
+        take_from(&self.room.oneshot, size).then(|| OneShotReservation(&self.room.oneshot, size))
+    }
+
+    /// How many pieces of a part of `size` bytes go out at once, with the room that holds them; one piece at a time needs no room.
+    fn reserve_stream(&self, size: u64) -> (usize, Option<OneShotReservation<'_>>) {
+        let pieces = i64::try_from(size.div_ceil(PIECE_BYTES.unsigned_abs())).unwrap_or(i64::MAX);
+        let streams = &self.room.streams;
+        (2..=MOST_IN_FLIGHT.min(pieces))
+            .rev()
+            .find_map(|at_once| {
+                let room = (at_once + PIECES_HELD) * PIECE_BYTES;
+                let held = take_from(streams, room).then(|| OneShotReservation(streams, room))?;
+                Some((usize::try_from(at_once).ok()?, Some(held)))
+            })
+            .unwrap_or((1, None))
     }
 }
 
@@ -327,7 +359,16 @@ impl<B: CloudBackend> CloudDestination<B> {
             }
         } else {
             let mut src = std::fs::File::open(local_path).or_code(&codes::DEST_REQUEST_FAILED)?;
-            let writer = self.op.writer(&key).or_code(&codes::DEST_REQUEST_FAILED)?;
+            let (in_flight, _room) = self.reserve_stream(size);
+            let options = opendal::options::WriteOptions {
+                chunk: usize::try_from(PIECE_BYTES).ok(),
+                concurrent: in_flight,
+                ..Default::default()
+            };
+            let writer = self
+                .op
+                .writer_options(&key, options)
+                .or_code(&codes::DEST_REQUEST_FAILED)?;
             let mut dst = Upload::new(writer);
             std::io::copy(&mut src, &mut dst).or_code(&codes::DEST_REQUEST_FAILED)?;
             dst.close().or_code(&codes::DEST_REQUEST_FAILED)?;
@@ -472,8 +513,8 @@ impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
 mod tests {
     use crate::destination::cloud;
     use crate::destination::cloud::{
-        AtomicI64, CloudDestination, OneShotReservation, Ordering, normalize_prefix, oneshot_pool,
-        take_from,
+        AtomicI64, CloudDestination, OneShotReservation, Ordering, PIECE_BYTES, normalize_prefix,
+        take_from, upload_room,
     };
     use crate::destination::gcs;
     /// The first retry of a request to a host that does not resolve leads with the host and the setting to correct; any other names the store's error.
@@ -616,20 +657,22 @@ mod tests {
     fn an_unset_budget_is_the_64mb_pool_and_a_value_sizes_its_own() {
         assert!(
             std::ptr::eq(
-                oneshot_pool(&gcs_cfg(None)).unwrap(),
-                oneshot_pool(&gcs_cfg(Some(64))).unwrap()
+                upload_room(&gcs_cfg(None)).unwrap(),
+                upload_room(&gcs_cfg(Some(64))).unwrap()
             ),
             "unset must be the historical process-wide 64 MB pool"
         );
         assert_eq!(
-            oneshot_pool(&gcs_cfg(Some(0)))
+            upload_room(&gcs_cfg(Some(0)))
                 .unwrap()
+                .oneshot
                 .load(Ordering::Relaxed),
             0
         );
         assert_eq!(
-            oneshot_pool(&gcs_cfg(Some(131)))
+            upload_room(&gcs_cfg(Some(131)))
                 .unwrap()
+                .oneshot
                 .load(Ordering::Relaxed),
             131 * 1024 * 1024
         );
@@ -657,8 +700,9 @@ mod tests {
         let dest = CloudDestination::<GcsBackend>::new_with_retries(&gcs_cfg(Some(71)), 0).unwrap();
         assert!(dest.reserve_oneshot(72 * 1024 * 1024).is_none());
         assert_eq!(
-            oneshot_pool(&gcs_cfg(Some(71)))
+            upload_room(&gcs_cfg(Some(71)))
                 .unwrap()
+                .oneshot
                 .load(Ordering::Relaxed),
             71 * 1024 * 1024,
             "a part that streams must not grow the one-shot budget"
@@ -710,6 +754,148 @@ mod tests {
             "part bigger than budget streams"
         );
         assert_eq!(budget.load(Ordering::Relaxed), 64, "budget untouched");
+    }
+
+    /// What a store that takes an upload in pieces saw: the pieces by number, and the most it was sent at once.
+    #[derive(Default)]
+    struct Pieces {
+        by_number: std::collections::BTreeMap<usize, Vec<u8>>,
+        now: usize,
+        most: usize,
+        refused: bool,
+        completed: usize,
+    }
+
+    /// The target of the next request on `stream`, in lower case, and its body.
+    fn next_request(stream: &std::net::TcpStream) -> (String, Vec<u8>) {
+        use std::io::{BufRead, Read};
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut head = Vec::<String>::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim_end().is_empty() {
+                break;
+            }
+            head.push(line.to_ascii_lowercase());
+        }
+        let size = head
+            .iter()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .map_or(0, |n| n.trim().parse().unwrap());
+        let mut body = vec![0; size];
+        reader.read_exact(&mut body).unwrap();
+        let target = head[0].split_whitespace().nth(1).unwrap().to_string();
+        (target, body)
+    }
+
+    /// One request of an upload in pieces: each piece takes the store 100 ms, and the second one is refused once.
+    fn answer_piece(stream: &mut std::net::TcpStream, seen: &std::sync::Mutex<Pieces>) {
+        use std::io::Write;
+        let (target, body) = next_request(stream);
+        let number = target
+            .split_once("partnumber=")
+            .map(|(_, n)| n.split('&').next().unwrap().parse::<usize>().unwrap());
+        let mut status = 200;
+        if let Some(number) = number {
+            {
+                let mut seen = seen.lock().unwrap();
+                seen.now += 1;
+                seen.most = seen.most.max(seen.now);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let mut seen = seen.lock().unwrap();
+            seen.now -= 1;
+            if number == 2 && !seen.refused {
+                seen.refused = true;
+                status = 503;
+            } else {
+                seen.by_number.insert(number, body);
+            }
+        } else if target.contains("uploadid=") {
+            seen.lock().unwrap().completed += 1;
+        }
+        let answer = "<InitiateMultipartUploadResult><Bucket>exports</Bucket><Key>k</Key><UploadId>u</UploadId></InitiateMultipartUploadResult>";
+        write!(
+            stream,
+            "HTTP/1.1 {status} X\r\nETag: \"e\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+            answer.len()
+        )
+        .unwrap();
+    }
+
+    /// A part over the one-shot budget goes out in several pieces at once, arrives whole when one is refused, gives its room back, and takes none from the parts sent in one request.
+    #[test]
+    fn a_streamed_part_sends_as_many_pieces_at_once_as_the_budget_holds() {
+        use crate::destination::Destination;
+        let bytes: Vec<u8> = (0u32..16_000_000).flat_map(u32::to_le_bytes).collect();
+        let part = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(part.path(), &bytes).unwrap();
+        for (budget_mb, at_once) in [(0, 1), (39, 1), (40, 2), (60, 4)] {
+            let listener = crate::test_stub::bind();
+            let mut config = gcs_cfg(Some(budget_mb));
+            config.endpoint = Some(format!("http://{}", listener.local_addr().unwrap()));
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Pieces::default()));
+            let log = std::sync::Arc::clone(&seen);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let log = std::sync::Arc::clone(&log);
+                    std::thread::spawn(move || answer_piece(&mut stream.unwrap(), &log));
+                }
+            });
+            let dest = CloudDestination::<GcsBackend>::new_with_retries(&config, 3).unwrap();
+            dest.write(part.path(), "k").unwrap();
+            let seen = seen.lock().unwrap();
+            assert!(seen.refused && seen.completed == 1);
+            assert!(
+                seen.by_number.values().flatten().eq(&bytes),
+                "budget {budget_mb}"
+            );
+            assert_eq!(seen.most, at_once, "budget {budget_mb}");
+            let stream = dest.reserve_stream(1 << 30);
+            assert!(
+                dest.reserve_oneshot(budget_mb << 20).is_some(),
+                "a stream takes no room from a part that fits the budget"
+            );
+            drop(stream);
+            let free = dest.room.streams.load(Ordering::Relaxed);
+            assert_eq!(free, i64::try_from(budget_mb << 19).unwrap());
+        }
+    }
+
+    /// A store with no smallest piece of its own still gets a part in pieces of `PIECE_BYTES`, not in the small reads of the file.
+    #[test]
+    fn a_store_with_no_smallest_piece_gets_whole_pieces() {
+        use crate::destination::{Destination, azure::AzureBackend};
+        use std::io::Write;
+        let piece = usize::try_from(PIECE_BYTES).unwrap();
+        let part = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(part.path(), vec![7; 2 * piece + 9]).unwrap();
+        crate::host_env::set("RIVET_TEST_AZURE_PIECES_KEY", "a2V5");
+        let listener = crate::test_stub::bind();
+        let config = DestinationConfig {
+            destination_type: DestinationType::Azure,
+            allow_anonymous: false,
+            account_name: Some("rivet".into()),
+            account_key_env: Some("RIVET_TEST_AZURE_PIECES_KEY".into()),
+            endpoint: Some(format!("http://{}", listener.local_addr().unwrap())),
+            ..gcs_cfg(Some(0))
+        };
+        let (sizes, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let (target, body) = next_request(&stream);
+                if target.contains("blockid=") {
+                    sizes.send(body.len()).unwrap();
+                }
+                let answer = "HTTP/1.1 201 X\r\nETag: \"e\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let dest = CloudDestination::<AzureBackend>::new_with_retries(&config, 0).unwrap();
+        dest.write(part.path(), "k").unwrap();
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), [piece, piece, 9]);
     }
 
     /// The retry interceptor must COUNT every transient retry it absorbs.
@@ -910,6 +1096,36 @@ mod tests {
             dest.remove("part.parquet").is_ok(),
             "a delete the store answers 404 is complete by opendal's contract: nothing to classify"
         );
+    }
+
+    /// The load store lists a part with its size and, but for S3, whose ETag is no MD5, the MD5 the store computed.
+    #[test]
+    fn a_load_store_lists_a_part_with_its_size_and_a_trusted_md5() {
+        use crate::destination::gcs::{GcsStore, lists_md5};
+        let (endpoint, _) = stub_store(404, 200);
+        let mut config = DestinationConfig {
+            destination_type: DestinationType::Gcs,
+            bucket: Some("exports".into()),
+            allow_anonymous: true,
+            endpoint: Some(endpoint),
+            ..Default::default()
+        };
+        let listed = GcsStore::new(&config).unwrap().list_objects("p").unwrap();
+        let part = crate::destination::ObjectMeta {
+            key: "p/part.parquet".into(),
+            size_bytes: 5,
+            content_md5: Some("bWQ1".into()),
+        };
+        assert_eq!(listed, [part]);
+        for (store, trusted) in [
+            (DestinationType::Gcs, true),
+            (DestinationType::Azure, true),
+            (DestinationType::S3, false),
+            (DestinationType::Local, false),
+        ] {
+            config.destination_type = store;
+            assert_eq!(lists_md5(&config), trusted, "{store:?}");
+        }
     }
 
     /// A listing walks the prefix recursively (no delimiter), under the configured prefix as it is, and hands back files only, keys relative to that prefix.

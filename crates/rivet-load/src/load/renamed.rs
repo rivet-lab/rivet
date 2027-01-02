@@ -22,9 +22,6 @@ pub trait RenameControl {
 
     /// Give column `from` of `table` the name `to`, its values and place kept.
     fn rename_column(&self, table: &str, from: &str, to: &str) -> Result<()>;
-
-    /// Whether the warehouse takes both for one column.
-    fn same_column(&self, a: &str, b: &str) -> bool;
 }
 
 /// One column of a loaded table.
@@ -175,7 +172,7 @@ impl Renames {
 
     /// The names of `step` as the warehouse of `plan` spells them.
     fn in_warehouse(plan: &LoadPlan, (from, to): &Rename) -> Rename {
-        match plan.load.target.renames_lookalikes() {
+        match plan.warehouse().renames_lookalikes() {
             true => (folded(from), folded(to)),
             false => (from.clone(), to.clone()),
         }
@@ -205,7 +202,7 @@ impl Renames {
             let mut held = control.held_columns(&table)?;
             for step in &self.steps {
                 let step = Self::in_warehouse(plan, step);
-                if take(plan, control, &loader.fqtn(&table), &mut held, &step)? {
+                if take(plan, loader, &loader.fqtn(&table), &mut held, &step)? {
                     owed.push((table.clone(), step.0, step.1));
                 }
             }
@@ -223,18 +220,18 @@ impl Renames {
 /// Take `step` in the columns `held` of the table `fqtn`; whether the table still owes it.
 fn take(
     plan: &LoadPlan,
-    control: &dyn RenameControl,
+    loader: &dyn TargetLoader,
     fqtn: &str,
     held: &mut [HeldColumn],
     (from, to): &Rename,
 ) -> Result<bool> {
-    let place = |name: &str| held.iter().position(|c| control.same_column(&c.name, name));
-    let Some(at) = place(from).filter(|_| !control.same_column(from, to)) else {
+    let place = |name: &str| held.iter().position(|c| loader.same_column(&c.name, name));
+    let Some(at) = place(from).filter(|_| !loader.same_column(from, to)) else {
         return Ok(false);
     };
     if let Some(taken) = place(to) {
         let wanted = |name: &str| {
-            let named = |s: &TargetColumnSpec| control.same_column(&s.column_name, name);
+            let named = |s: &TargetColumnSpec| loader.same_column(&s.column_name, name);
             plan.specs.iter().any(named)
         };
         if taken < at && wanted(from) && wanted(to) {

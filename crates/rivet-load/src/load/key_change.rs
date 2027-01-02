@@ -5,22 +5,56 @@ use std::collections::BTreeSet;
 use crate::error::Result;
 use crate::load::missing_tables::remedy;
 use crate::load::orchestrate::is_baseline_leg;
-use crate::load::plan::{KeyColumns, LoadMode, LoadPlan, base_carries_delete_flag};
+use crate::load::plan::{
+    KeyColumns, LoadMode, LoadPlan, base_carries_delete_flag, folded, key_with_types,
+};
 use crate::load::renamed::{Renames, oldest_first};
 use crate::load::{ObjectKind, TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
-use crate::state::{StateStore, TargetTable};
+use crate::state::{LoadSpec, StateStore, TargetTable};
 
-/// Whether `plan` keeps one row per key the runs of a change stream recorded from the source.
+/// Whether what the runs of a change stream recorded decides the key `plan` keeps one row per.
 fn follows_the_source_key(plan: &LoadPlan) -> bool {
     plan.mode == LoadMode::Cdc
-        && plan.load.pk == KeyColumns::Auto
+        && plan.load.pk != KeyColumns::None
         && !seeded!("load-over-a-changed-key", true, false)
+}
+
+/// The key `plan` merges the rows of the run that recorded `spec` by: the recorded one under the names `name_now` gives, or the written one with the column that types it.
+fn key_of(
+    plan: &LoadPlan,
+    spec: LoadSpec,
+    name_now: impl Fn(&str) -> String,
+) -> Option<Vec<String>> {
+    let columns = (spec.columns.iter()).map(|c| (c.name.as_str(), c.source_type.as_str()));
+    match key_with_types(&plan.load.pk, columns) {
+        KeyColumns::Columns(written) => Some(written),
+        KeyColumns::Auto => {
+            let recorded = spec.primary_key?;
+            Some(recorded.iter().map(|c| name_now(c)).collect())
+        }
+        KeyColumns::None => None,
+    }
 }
 
 /// Whether both name the same columns, in any order.
 fn same_key(a: &[String], b: &[String]) -> bool {
     a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+/// Whether rows read by the key `read` are told apart by `merged` too: an UPDATE that moves a column of `merged` then carried the delete of the row it replaced.
+fn covers(read: &[String], merged: &[String]) -> bool {
+    let same = |a: &String, b: &String| folded(a).eq_ignore_ascii_case(&folded(b));
+    merged.iter().all(|m| read.iter().any(|r| same(r, m)))
+}
+
+/// The columns every one of `keys` holds, in the order of the first.
+fn shared_by(keys: &[Vec<String>]) -> Vec<String> {
+    let first = keys.first().cloned().unwrap_or_default();
+    first
+        .into_iter()
+        .filter(|c| keys.iter().all(|key| covers(key, std::slice::from_ref(c))))
+        .collect()
 }
 
 /// The first two of `keys`, oldest first, that differ.
@@ -37,20 +71,86 @@ fn replaces_the_base(plan: &LoadPlan, runs: &[(String, RunManifest)]) -> bool {
         && runs.iter().any(|(_, m)| is_baseline_leg(m))
 }
 
-/// Whether the warehouse holds rows of `plan` that loading `runs` leaves in place under their old key.
-fn keeps_older_rows(
-    plan: &LoadPlan,
-    loader: &dyn TargetLoader,
-    runs: &[(String, RunManifest)],
-) -> Result<bool> {
+/// Whether the warehouse holds rows of `plan`, those of a `replaced` base left out.
+fn holds_rows(plan: &LoadPlan, loader: &dyn TargetLoader, replaced: bool) -> Result<bool> {
     let changes = format!("{}__changes", plan.table);
-    let base = (!replaces_the_base(plan, runs)).then(|| plan.table.clone());
+    let base = (!replaced).then(|| plan.table.clone());
     for name in base.into_iter().chain([changes]) {
         if loader.object_kind(&name)? == ObjectKind::Table && loader.row_count(&name)? > 0 {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether the warehouse holds rows of `plan` that loading `runs` leaves in place under their old key.
+pub(crate) fn keeps_older_rows(
+    plan: &LoadPlan,
+    loader: &dyn TargetLoader,
+    runs: &[(String, RunManifest)],
+) -> Result<bool> {
+    holds_rows(plan, loader, replaces_the_base(plan, runs))
+}
+
+/// What the warehouse was last loaded from: the key its rows are told apart by, its columns by their names now, and its key column of many types.
+struct Loaded {
+    key: Vec<String>,
+    columns: Vec<String>,
+    untold: Option<String>,
+}
+
+impl Loaded {
+    /// The last loaded run of `plan` as its recorded `spec` tells it.
+    fn of(plan: &LoadPlan, spec: LoadSpec, renames: &Renames) -> Option<Self> {
+        let now = |c: &str| renames.name_of_loaded(c);
+        let columns = spec.columns.iter().map(|c| now(&c.name)).collect();
+        let untold = untold_key(plan, &spec);
+        let key = key_of(plan, spec, now)?;
+        Some(Self {
+            key,
+            columns,
+            untold,
+        })
+    }
+
+    /// Whether a new baseline can flag these rows by the key `now`: each of its columns is one the base holds.
+    fn can_be_flagged_by(&self, now: &[String]) -> bool {
+        seeded!(
+            "load-flags-a-base-without-the-new-key-column",
+            true,
+            now.iter().all(|c| self.columns.contains(c))
+        )
+    }
+}
+
+/// The written or recorded key column of the run that recorded `spec` whose values of several types its rows do not tell apart.
+fn untold_key(plan: &LoadPlan, spec: &LoadSpec) -> Option<String> {
+    let key = match &plan.load.pk {
+        KeyColumns::Columns(written) => written.iter().map(|c| folded(c)).collect(),
+        KeyColumns::Auto => spec.primary_key.clone()?,
+        KeyColumns::None => return None,
+    };
+    let columns: Vec<_> = (spec.columns.iter())
+        .map(|c| (c.name.as_str(), c.source_type.as_str()))
+        .collect();
+    seeded!(
+        "load-merges-by-a-key-of-many-types",
+        None,
+        crate::types::untold_key_column(&key, &columns).map(str::to_string)
+    )
+}
+
+/// The refusal text of a load keyed on `column`, whose rows do not say of which type each of its values was.
+fn untold_key_refusal(fqtn: &str, export: &str, column: &str) -> String {
+    format!(
+        "`{fqtn}` keeps one row per `{column}`, and the rows to merge were delivered while no load \
+         was keyed on it: they hold `{column}` values of several source types and no column that \
+         tells them apart (number 1 and text \"1\" are both `1`), so different rows would become \
+         one. Nothing was written. Drop `{fqtn}__changes` and `{fqtn}` where they exist, give the export \
+         `cdc.initial: snapshot` if it has neither that nor `cdc.backfill:`, and deliver the whole \
+         table again, which adds that column: {}",
+        remedy(LoadMode::Cdc, export)
+    )
 }
 
 /// The refusal text of a load: both keys, what would go wrong, and the way on.
@@ -67,49 +167,131 @@ fn changed_key_refusal(fqtn: &str, export: &str, (was, now): (&[String], &[Strin
     )
 }
 
-/// Refuse to build one table from runs that recorded different keys: the `runs` to load, and the last loaded one while the warehouse holds its rows.
+/// Refuse to build one table from runs that recorded different keys or a key whose values they do not tell apart: the `runs` to load, and the last loaded one while the warehouse holds its rows.
 pub(crate) fn refuse_changed_key(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
-    let Some(state) = state.filter(|_| follows_the_source_key(plan)) else {
+    if !follows_the_source_key(plan) {
         return Ok(());
-    };
+    }
     let specs = state.load_specs();
     let mut keys = Vec::new();
+    let mut untold = None;
     for (manifest, run) in before_write(oldest_first(runs))? {
         let spec = before_write(specs.load_spec_of_run(
             &plan.export_name,
             plan.unit.as_deref(),
             &run.run_id,
         ))?;
-        if let Some(key) = spec.and_then(|s| s.primary_key) {
-            keys.push(key.iter().map(|c| renames.name_now(manifest, c)).collect());
-        }
+        let name_now = |c: &str| renames.name_now(manifest, c);
+        untold = untold.or_else(|| spec.as_ref().and_then(|spec| untold_key(plan, spec)));
+        keys.extend(spec.and_then(|spec| key_of(plan, spec, name_now)));
     }
     let mut change = first_change(&keys);
-    let loaded =
-        before_write(specs.last_loaded_key(&plan.export_name, plan.unit.as_deref(), target))?.map(
-            |key| {
-                key.iter()
-                    .map(|c| renames.name_of_loaded(c))
-                    .collect::<Vec<_>>()
-            },
-        );
+    let loaded = before_write(specs.last_loaded(&plan.export_name, plan.unit.as_deref(), target))?
+        .and_then(|spec| Loaded::of(plan, spec, renames));
+    if let Some(was) = loaded.as_ref().filter(|_| untold.is_none())
+        && was.untold.is_some()
+        && before_write(holds_rows(plan, loader, false))?
+    {
+        untold.clone_from(&was.untold);
+    }
+    let fqtn = loader.fqtn(&plan.table);
+    if let Some(column) = untold {
+        return Err(refused(
+            crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+            untold_key_refusal(&fqtn, &plan.export_name, &column),
+        ));
+    }
     if change.is_none()
         && let (Some(was), Some(now)) = (&loaded, keys.first())
-        && !same_key(was, now)
-        && before_write(keeps_older_rows(plan, loader, runs))?
+        && !same_key(&was.key, now)
+        && before_write(holds_rows(
+            plan,
+            loader,
+            replaces_the_base(plan, runs) && was.can_be_flagged_by(now),
+        ))?
     {
-        change = Some((was, now));
+        change = Some((&was.key, now));
     }
     match change {
         None => Ok(()),
         Some(change) => Err(refused(
             crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
-            changed_key_refusal(&loader.fqtn(&plan.table), &plan.export_name, change),
+            changed_key_refusal(&fqtn, &plan.export_name, change),
+        )),
+    }
+}
+
+/// The refusal text of a load keyed by columns its rows were not read by: both keys, what would go wrong, and the ways on; the old key is one of them unless the table holds rows `loaded` by another.
+fn wider_key_refusal(
+    fqtn: &str,
+    plan: &LoadPlan,
+    read: &[Vec<String>],
+    loaded: Option<&Vec<String>>,
+) -> String {
+    let was = shared_by(read);
+    let fits = loaded.is_none_or(|key| covers(key, &was) && covers(&was, key));
+    let back = match was.is_empty() || !fits {
+        true => String::new(),
+        false => format!(
+            "To keep the table, set `pk: [{}]` in the export's `load:` block and load again. ",
+            was.join(", ")
+        ),
+    };
+    format!(
+        "the key of `{fqtn}` is now ({}), and rows of it were read by the key ({}). An UPDATE read by \
+         that key does not say which row of the new key it replaces, so old versions of rows would \
+         stay beside the new ones. Nothing was written. {back}To load by the new key, drop \
+         `{fqtn}__changes` and `{fqtn}` where they exist, give the export `cdc.initial: snapshot` if \
+         it has neither that nor `cdc.backfill:`, and deliver the whole table again: {}",
+        plan.pk.join(", "),
+        read.iter()
+            .map(|key| key.join(", "))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join("), ("),
+        remedy(LoadMode::Cdc, &plan.export_name)
+    )
+}
+
+/// Refuse to load a stream keyed by a column that its `runs`, or the last loaded one while the warehouse holds its rows, were not read by.
+pub(crate) fn refuse_wider_key(
+    plan: &LoadPlan,
+    state: &StateStore,
+    (loader, target): (&dyn TargetLoader, &TargetTable),
+    (runs, renames): (&[(String, RunManifest)], &Renames),
+) -> Result<()> {
+    if plan.mode != LoadMode::Cdc || seeded!("load-by-a-key-the-runs-did-not-read", true, false) {
+        return Ok(());
+    }
+    let specs = state.load_specs();
+    let unit = plan.unit.as_deref();
+    let mut read: Vec<Vec<String>> = Vec::new();
+    for (manifest, run) in runs {
+        let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, &run.run_id))?;
+        if let Some(key) = spec.and_then(|s| s.read_key()) {
+            read.push(key.iter().map(|c| renames.name_now(manifest, c)).collect());
+        }
+    }
+    let loaded: Option<Vec<String>> =
+        before_write(specs.last_loaded_read_key(&plan.export_name, unit, target))?
+            .map(|key| key.iter().map(|c| renames.name_of_loaded(c)).collect());
+    if let Some(key) = loaded.as_ref().filter(|key| !covers(key, &plan.pk))
+        && before_write(keeps_older_rows(plan, loader, runs))?
+    {
+        read.push(key.clone());
+    }
+    read.retain(|key| !covers(key, &plan.pk));
+    match read.is_empty() {
+        true => Ok(()),
+        false => Err(refused(
+            crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+            wider_key_refusal(&loader.fqtn(&plan.table), plan, &read, loaded.as_ref()),
         )),
     }
 }
@@ -117,30 +299,39 @@ pub(crate) fn refuse_changed_key(
 /// Refuse to merge a buffer by the key of a run whose load is still owed, when the loaded runs recorded another.
 pub fn refuse_merge_by_another_key(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     target: &TargetTable,
 ) -> Result<()> {
-    let Some(state) = state.filter(|_| follows_the_source_key(plan)) else {
-        return Ok(());
+    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
+    let source_key = match follows_the_source_key(plan) {
+        true => before_write(specs.last_loaded(&plan.export_name, unit, target))?
+            .and_then(|spec| key_of(plan, spec, str::to_string))
+            .filter(|was| !same_key(was, &plan.pk)),
+        false => None,
     };
-    let loaded = before_write(state.load_specs().last_loaded_key(
-        &plan.export_name,
-        plan.unit.as_deref(),
-        target,
-    ))?;
-    match loaded {
-        Some(was) if !same_key(&was, &plan.pk) => Err(refused(
+    let read = before_write(specs.last_loaded_read_key(&plan.export_name, unit, target))?;
+    let other = source_key.or_else(|| {
+        read.filter(|was| {
+            seeded!(
+                "load-by-a-key-the-runs-did-not-read",
+                false,
+                !covers(was, &plan.pk)
+            )
+        })
+    });
+    match other {
+        Some(was) => Err(refused(
             crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
             format!(
                 "refusing to compact `{table}`: its rows were loaded under the key ({}), and the \
-                 newest run recorded ({}). Nothing was merged and the buffer is untouched. Run \
+                 merge would be keyed by ({}). Nothing was merged and the buffer is untouched. Run \
                  `rivet load` first: it carries a renamed key column, and says how to go on after \
-                 a changed PRIMARY KEY",
+                 a changed key",
                 was.join(", "),
                 plan.pk.join(", "),
                 table = target.table,
             ),
         )),
-        Some(_) | None => Ok(()),
+        None => Ok(()),
     }
 }

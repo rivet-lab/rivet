@@ -11,6 +11,7 @@ use rivet::pipeline::BatchRunner;
 use rivet::pipeline::for_tests::{ModeClass, VerdictKind};
 use rivet::types::kind::CommonKind;
 use rivet::types::target::ExportTarget;
+use rivet_scenarios::around::{self, Walk};
 use rivet_scenarios::artifact::{ArtifactClass, HEADER, SCENARIOS};
 use rivet_scenarios::attr::{
     Axis, Body, Column, Decl, External, LiveBody, Matrix, Ran, Scenario, codes_without_a_row,
@@ -61,7 +62,11 @@ fn registry() -> serde_json::Value {
                                 })
                             });
                             let live = d.live().zip(c.column.map(Column::spelling)).map(|(live, (_, variant))| {
-                                serde_json::json!({ "file": live.file, "body": live.body, "variant": variant })
+                                let mut cell = serde_json::json!({ "file": live.file, "body": live.body, "variant": variant });
+                                if let Some(target) = d.warehouse() {
+                                    cell["kind"] = serde_json::json!(format!("ExportTarget::{target:?}"));
+                                }
+                                cell
                             });
                             let stand = c.column.and_then(|column| d.stand_of(column));
                             serde_json::json!({ "column": c.column.map(Column::label), "test": c.test, "wrapper": wrapper, "live": live, "stand": stand })
@@ -95,6 +100,7 @@ fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
         resumes(matrix),
         lost_tables(matrix),
         commands_beside(matrix),
+        changes_around(matrix),
         fuzzed(matrix),
         cdc_flags(matrix),
         cdc_axes(matrix),
@@ -421,6 +427,27 @@ fn commands_beside(matrix: Matrix) -> Vec<serde_json::Value> {
     };
     let derived = |leaf: &&Leaf| sabotage::beside(**leaf) == Beside::Derived;
     Leaf::ALL.iter().filter(derived).map(row).collect()
+}
+
+/// The rows of the changes around rivet; none for another matrix.
+fn changes_around(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::Sabotage {
+        return Vec::new();
+    }
+    let row = |w: Walk| {
+        let (name, change) = (format!("{w:?}"), w.change());
+        let (walk, _) = name.split_once('(').expect("a walk of a change");
+        let kind = format!("Walk::{walk}(Change::{change:?})");
+        let body = (around::FILE, around::BODY);
+        live_row(
+            (&w.row_id(), &w.what()),
+            body,
+            &kind,
+            &change.engines(),
+            &[],
+        )
+    };
+    Walk::all().into_iter().map(row).collect()
 }
 
 /// Every state table, every command and every batch runner is graded by a derived row, by a scenario row of the sabotage matrix, or by the reason it needs none.
@@ -811,7 +838,7 @@ fn every_scenario_row_has_cells_and_no_body_grades_two_rows() {
         let d = s.decl();
         if let Some(live) = d.live() {
             assert!(
-                bodies.insert((live.file, live.body)),
+                bodies.insert((live.file, live.body, d.warehouse().map(ExportTarget::label))),
                 "{}: live body `{}` already grades another row",
                 d.id,
                 live.body

@@ -1,5 +1,6 @@
 //! A load into ClickHouse whose rows landed and whose ledger row did not: the staged files stay, the next load is refused by that cause, and the printed remedy delivers the source.
 
+use crate::common::need::PostgresState;
 use crate::common::*;
 use crate::live_load_missing_part::Pipeline;
 use crate::live_load_missing_table::{Feed, Served, run_beside};
@@ -109,8 +110,32 @@ fn a_lost_later_row_is_loaded_again(served: Option<Served>) {
     assert_eq!(parts_staged(&s), 0, "a recorded load removes its files");
 }
 
-/// A lost first ledger row of a full export.
+/// The first load ever comes while a run of the export is between its manifest and its end, over `rounds` rounds of rows: it exits 0, and the next round loads too.
+fn a_first_load_beside_an_ending_run(served: Option<Served>, rounds: usize) {
+    let Some(mut s) = served else { return };
+    match rounds {
+        0 => s.export_rig().run_ok(),
+        _ => (0..rounds).for_each(|_| s.export_a_round()),
+    }
+    let db = s.w.database().to_string();
+    let (envs, is_held) = s
+        .export_rig()
+        .held_at("manifest_before_success_marker", 6000);
+    let envs = envs.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let met = s
+        .export_rig()
+        .beside_a_live_run(&envs, is_held, |rig| s.w.load(rig));
+    assert!(met.run.status.success(), "the held run: {:?}", met.run);
+    assert_eq!(s.served_by(&db), s.source_keys(), "the first load");
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    assert_eq!(s.served_by(&db), s.source_keys(), "the next load");
+}
+
+/// A lost first ledger row of a full export, and a first load that can record no run because the only one it reads has not ended. Fix cell of #2218.
 fn a_full_load_whose_first_ledger_row_was_lost(kind: SourceType) {
+    a_first_load_beside_an_ending_run(full_export(kind), 0);
+    a_first_load_beside_an_ending_run(full_export(kind), 1);
     a_lost_first_row_is_walked_out(full_export(kind));
 }
 
@@ -169,6 +194,61 @@ fn full_export(kind: SourceType) -> Option<Served> {
         }
         LiveSource::Mongo => Served::mongo_export::<()>("page_size: 10"),
     }
+}
+
+/// The connection to the PostgreSQL state is cut at each step of a load, the second time the load opens its store included: none exits 0, and the table another state's loads made keeps its rows.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_load_that_loses_its_state_writes_nothing() {
+    let served = Served::batch_export::<PostgresState>(SourceType::Postgres, |e, rig| {
+        Pipeline::Full.stage(e, rig)
+    });
+    let Some(mut s) = served else { return };
+    s.export_a_round();
+    s.w.load(s.export_rig());
+    s.export_a_round();
+    let held = || {
+        clickhouse_run_sql_json(&format!(
+            "SELECT * FROM {}.{} ORDER BY id",
+            s.w.database(),
+            s.landed()
+        ))
+    };
+    let before = held();
+    let db = ScratchStateDb::new("state_lost");
+    let front = TcpForward::start(([127, 0, 0, 1], 5433).into());
+    let url = front.respell(&db.url());
+    let cfg = s.export_rig().config_path();
+    let rivet = |verb: &str| {
+        let envs = [&s.w.load_envs()[..], &[("RIVET_STATE_URL", url.as_str())]].concat();
+        let args = [verb.as_ref(), "-c".as_ref(), cfg.as_os_str()];
+        rivet_command(&args, &envs).output().expect("spawn rivet")
+    };
+    let run = rivet("run");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let mut opened = std::collections::BTreeSet::new();
+    for cut in (0..1600).step_by(80) {
+        let so_far = front.accepted();
+        front.cut_requests_after(front.sent_bytes() + cut);
+        let out = rivet("load");
+        front.heal();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "cut after {cut} bytes:\n{said}");
+        assert_eq!(held(), before, "cut after {cut} bytes:\n{said}");
+        opened.insert(front.accepted() - so_far);
+    }
+    assert!(
+        opened.contains(&2),
+        "no cut met the second open: {opened:?}"
+    );
+    let refused = rivet("load");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(5), "{said}");
+    assert!(said.contains("RIVET_LOAD_TARGET_NOT_RIVETS"), "{said}");
 }
 
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix

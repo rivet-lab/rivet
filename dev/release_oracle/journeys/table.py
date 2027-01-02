@@ -34,5 +34,7 @@ JOURNEYS: dict[str, Journey] = {
     "J12": Journey(recovery.state_copy),
     "J13": Journey(recovery.state_refusals),
     "J13-upgrade": Journey(recovery.state_upgrade),
+    "J13-unloaded": Journey(recovery.unloaded_runs),
+    "J13-unloaded-cdc": Journey(recovery.unloaded_runs, cdc=True),
     "J13-locked": Journey(recovery.state_locked),
 }

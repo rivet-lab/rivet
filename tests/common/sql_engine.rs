@@ -141,7 +141,7 @@ fn create_sql(name: &str, shape: &str) -> String {
 }
 
 /// The statement that removes the table `name`.
-fn drop_table_sql(name: &str) -> String {
+pub fn drop_table_sql(name: &str) -> String {
     format!("DROP TABLE {name}")
 }
 
@@ -161,7 +161,7 @@ pub fn wide_documents(rows: i64) -> impl Iterator<Item = mongodb::bson::Document
 }
 
 /// The statement that adds `rows`, a VALUES list or a query, to `table`.
-fn add_rows_sql(table: &str, rows: &str) -> String {
+pub fn add_rows_sql(table: &str, rows: &str) -> String {
     format!("INSERT INTO {table} {rows}")
 }
 
@@ -344,7 +344,7 @@ impl SqlEngine {
     }
 
     /// The statement that creates the schema `name`; SQL Server takes it only as a batch of its own.
-    fn create_schema_sql(self, name: &str) -> String {
+    pub fn create_schema_sql(self, name: &str) -> String {
         let create = format!("CREATE SCHEMA {name}");
         if matches!(self, SqlEngine::Mssql) {
             return format!("EXEC('{create}')");
@@ -360,6 +360,44 @@ impl SqlEngine {
             SqlEngine::Pg => format!("NUMERIC({precision}, {scale})"),
             _ => format!("DECIMAL({precision}, {scale})"),
         }
+    }
+
+    /// A column type of bytes, and `AB` as its literal.
+    pub fn bytes(self) -> (&'static str, &'static str) {
+        match self {
+            SqlEngine::Pg => ("BYTEA", "'AB'"),
+            SqlEngine::Mysql => ("VARBINARY(9)", "'AB'"),
+            SqlEngine::Mssql => ("VARBINARY(9)", "0x4142"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => ("RAW(9)", "HEXTORAW('4142')"),
+        }
+    }
+
+    /// Column types whose values a warehouse holds otherwise than as the source's text: each with one value as a literal, and that value as the text an application would store.
+    pub fn told_as_text(self) -> Vec<(&'static str, &'static str, &'static str)> {
+        const ID: (&str, &str) = (
+            "'12345678-1234-1234-1234-123456789012'",
+            "12345678-1234-1234-1234-123456789012",
+        );
+        let (bytes, ab) = self.bytes();
+        let more = match self {
+            SqlEngine::Pg => vec![
+                ("UUID", ID.0, ID.1),
+                ("INTERVAL", "'1 day 02:00'", "1 day 02:00"),
+            ],
+            SqlEngine::Mysql => vec![("TIME(6)", "'13:14:15.5'", "13:14:15.5")],
+            SqlEngine::Mssql => vec![
+                ("TIME(6)", "'13:14:15.5'", "13:14:15.5"),
+                ("UNIQUEIDENTIFIER", ID.0, ID.1),
+            ],
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => vec![(
+                "INTERVAL DAY TO SECOND",
+                "INTERVAL '1 02:00:00' DAY TO SECOND",
+                "1 day 02:00",
+            )],
+        };
+        [vec![(bytes, ab, "AB")], more].concat()
     }
 
     /// The 64-bit integer column type.
@@ -609,6 +647,18 @@ impl SqlEngine {
         });
     }
 
+    /// Give `column` of `table` the name `to`, both spelled exactly.
+    pub fn rename_column(self, table: &str, column: &str, to: &str) {
+        let (from, quoted) = (self.quoted(column), self.quoted(to));
+        let rename = || format!("ALTER TABLE {table} RENAME COLUMN {from} TO {quoted}");
+        self.exec(&match self {
+            SqlEngine::Mssql => format!("EXEC sp_rename '{table}.{from}', '{to}', 'COLUMN'"),
+            SqlEngine::Mysql | SqlEngine::Pg => rename(),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => rename(),
+        });
+    }
+
     /// Drop `table` under the guard that made it.
     pub fn drop_table(self, table: &str) {
         self.exec(&format!("DROP TABLE {table}"));
@@ -661,6 +711,7 @@ impl SqlEngine {
             return SecondDatabase {
                 engine: self,
                 name: String::new(),
+                server: self.url().to_string(),
                 tables: Default::default(),
             };
         }
@@ -669,30 +720,58 @@ impl SqlEngine {
 
     /// A database of the caller's own on the stand server, dropped with the value; no compose service beside the engine's own is reached.
     pub fn scratch_database(self, tag: &str) -> SecondDatabase {
-        self.scratch_database_with(tag, "")
+        self.scratch_database_named(unique_name(tag))
     }
 
-    /// [`SqlEngine::scratch_database`] with `options` after the name in its `CREATE DATABASE`.
-    pub fn scratch_database_with(self, tag: &str, options: &str) -> SecondDatabase {
-        self.drove();
-        let name = unique_name(tag);
-        match self {
-            SqlEngine::Mysql => mysql_root_connect()
-                .query_drop(format!(
-                    "CREATE DATABASE {name} {options}; GRANT ALL ON {name}.* TO 'rivet'@'%'"
-                ))
-                .expect("mysql create database as root"),
-            SqlEngine::Pg | SqlEngine::Mssql => {
-                self.exec(&format!("CREATE DATABASE {name} {options}"))
-            }
-            #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => self.exec(&format!("CREATE DATABASE {name} {options}")),
+    /// Two scratch databases whose names differ only in letter case; `None` where the server holds such names for one.
+    pub fn databases_apart_by_case(self, tag: &str) -> Option<[SecondDatabase; 2]> {
+        if !matches!(self, SqlEngine::Pg | SqlEngine::Mysql) {
+            return None;
         }
-        SecondDatabase {
+        let name = unique_name(tag);
+        Some([name.to_uppercase(), name].map(|n| self.scratch_database_named(n)))
+    }
+
+    /// A PostgreSQL database of `encoding` on the CDC server, whose table `t` holds the ids 1 to 50 and the text `ok`.
+    pub fn encoded_database(encoding: &str) -> SecondDatabase {
+        let server = crate::common::postgres_cdc_url().to_string();
+        let options =
+            format!("ENCODING '{encoding}' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0");
+        let name = unique_name("rivet_badtext");
+        let database = SqlEngine::Pg.scratch_database_on(server, name, &options);
+        database.exec(
+            "CREATE TABLE t (id INT PRIMARY KEY, sound TEXT, note TEXT, c CHAR(5)); \
+             INSERT INTO t SELECT g, 'ok', 'ok', 'ok' FROM generate_series(1, 50) g",
+        );
+        database
+    }
+
+    /// Create the scratch database `name` on the stand server.
+    fn scratch_database_named(self, name: String) -> SecondDatabase {
+        self.scratch_database_on(self.url().to_string(), name, "")
+    }
+
+    /// Create the scratch database `name` on the server of `server` with `options` after the name.
+    fn scratch_database_on(self, server: String, name: String, options: &str) -> SecondDatabase {
+        self.drove();
+        let database = SecondDatabase {
             engine: self,
             name,
+            server,
             tables: Default::default(),
+        };
+        let name = database.sql_name();
+        let create = format!("CREATE DATABASE {name} {options}");
+        match self {
+            SqlEngine::Mysql => mysql_root_connect()
+                .query_drop(format!("{create}; GRANT ALL ON {name}.* TO 'rivet'@'%'"))
+                .expect("mysql create database as root"),
+            SqlEngine::Pg => database.exec_on_server(&create),
+            SqlEngine::Mssql => self.exec(&create),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => self.exec(&create),
         }
+        database
     }
 
     /// A fresh table with the given column definitions and its drop guard.
@@ -724,6 +803,11 @@ impl SqlEngine {
             minted
         };
         self.exec(&format!("CREATE VIEW {name} AS {select}"));
+        View { engine: self, name }
+    }
+
+    /// The drop guard of a view the cell created as `name`.
+    pub fn view_made(self, name: String) -> View {
         View { engine: self, name }
     }
 
@@ -842,6 +926,7 @@ impl SqlEngine {
             "cursor_column",
             "time_column",
             "cursor_fallback_column",
+            "partition_by",
         ];
         let lines: Vec<String> = lines
             .iter()
@@ -1016,12 +1101,19 @@ impl Reader {
             )),
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => {
+                let of_the_stand_user = format!(
+                    "JOIN v$sql q ON q.sql_id = NVL(s.sql_id, s.prev_sql_id) \
+                     AND q.sql_text LIKE '%{}%' AND q.sql_text NOT LIKE '%v$session%' \
+                     AND q.rows_processed > 0",
+                    self.table
+                );
+                let told_apart = match self.held {
+                    Some(_) => "",
+                    None => of_the_stand_user.as_str(),
+                };
                 let sql = format!(
                     "SELECT TO_CHAR(s.sid) || ',' || TO_CHAR(s.serial#) FROM v$session s \
-                     JOIN v$sql q ON q.sql_id = NVL(s.sql_id, s.prev_sql_id) \
-                     WHERE s.username = '{n}' AND q.sql_text LIKE '%{}%' \
-                     AND q.sql_text NOT LIKE '%v$session%' AND q.rows_processed > 0 ORDER BY 1",
-                    self.table
+                     {told_apart} WHERE s.username = '{n}' ORDER BY 1"
                 );
                 match crate::common::ora_system_conn().query(&sql, &[]) {
                     Ok(rows) => rows
@@ -1052,6 +1144,13 @@ impl Reader {
                 let _ = crate::common::ora_system_conn().execute(&kill, &[]);
             }
         }
+    }
+
+    /// Whether the same sessions of this login have been there for 300 ms.
+    pub fn reads(&self) -> bool {
+        let before = self.sessions();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        !before.is_empty() && self.sessions() == before
     }
 
     /// Kill on the server every session of this login once the same ones have been there for 300 ms; panics when none appears in 60 s. Returns how many were killed.
@@ -1257,6 +1356,8 @@ impl Drop for OwnSchema {
 pub struct SecondDatabase {
     engine: SqlEngine,
     pub name: String,
+    /// The URL of the stand server it is on.
+    server: String,
     /// Tables to drop one by one where the database itself outlives the guard (Oracle).
     tables: std::cell::RefCell<Vec<String>>,
 }
@@ -1267,12 +1368,30 @@ impl SecondDatabase {
         if let Some((_, url)) = self.engine.second_service() {
             return url();
         }
-        let (server, _) = self.engine.url().rsplit_once('/').expect("a database path");
+        let (server, _) = self.server.rsplit_once('/').expect("a database path");
         format!("{server}/{}", self.name)
     }
 
+    /// The database's name as SQL spells it, its letter case kept where the server keeps it.
+    fn sql_name(&self) -> String {
+        match self.engine {
+            SqlEngine::Pg => format!("\"{}\"", self.name),
+            SqlEngine::Mysql => format!("`{}`", self.name),
+            SqlEngine::Mssql => self.name.clone(),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => self.name.clone(),
+        }
+    }
+
+    /// Run `sql` on the PostgreSQL server this database is on.
+    fn exec_on_server(&self, sql: &str) {
+        postgres::Client::connect(&self.server, postgres::NoTls)
+            .and_then(|mut c| c.batch_execute(sql))
+            .expect("pg exec on the server");
+    }
+
     /// Run setup SQL where `table` resolves inside this database.
-    fn exec(&self, sql: &str) {
+    pub fn exec(&self, sql: &str) {
         match self.engine {
             SqlEngine::Pg => postgres::Client::connect(&self.url(), postgres::NoTls)
                 .expect("connect to the second database")
@@ -1291,7 +1410,7 @@ impl SecondDatabase {
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => table.to_string(),
             SqlEngine::Mssql => format!("{}.dbo.{table}", self.name),
-            _ => format!("{}.{table}", self.name),
+            _ => format!("{}.{table}", self.sql_name()),
         }
     }
 
@@ -1304,6 +1423,22 @@ impl SecondDatabase {
         ));
         self.tables.borrow_mut().push(t.clone());
         self.exec(&e.insert_sql(&t, ids, 180, Some(10)));
+    }
+
+    /// Create the view `view` over `id` and `ext_id` of a table of its own here that holds `ids`.
+    pub fn view_with(&self, view: &str, ids: std::ops::RangeInclusive<i64>) {
+        let rows = format!("{view}_rows");
+        self.table_with(&rows, ids);
+        let (view, rows) = (self.qualified(view), self.qualified(&rows));
+        self.exec(&format!(
+            "CREATE OR REPLACE VIEW {view} AS SELECT id, ext_id FROM {rows}"
+        ));
+    }
+
+    /// Insert `ids` under the view of [`SecondDatabase::view_with`].
+    pub fn insert(&self, view: &str, ids: std::ops::RangeInclusive<i64>) {
+        let rows = self.qualified(&format!("{view}_rows"));
+        self.exec(&self.engine.insert_sql(&rows, ids, 180, Some(10)));
     }
 }
 
@@ -1321,13 +1456,13 @@ impl Drop for SecondDatabase {
             return;
         }
         let drop = match self.engine {
-            SqlEngine::Pg => format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
+            SqlEngine::Pg => format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.sql_name()),
             SqlEngine::Mssql => format!(
                 "ALTER DATABASE {0} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {0}",
                 self.name
             ),
             SqlEngine::Mysql => {
-                format!("DROP DATABASE IF EXISTS {}", self.name)
+                format!("DROP DATABASE IF EXISTS {}", self.sql_name())
             }
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => {
@@ -1336,11 +1471,12 @@ impl Drop for SecondDatabase {
         };
         let run = || match self.engine {
             SqlEngine::Mysql => mysql_root_connect().query_drop(&drop).expect("mysql drop"),
-            SqlEngine::Pg | SqlEngine::Mssql => self.engine.exec(&drop),
+            SqlEngine::Pg => self.exec_on_server(&drop),
+            SqlEngine::Mssql => self.engine.exec(&drop),
             #[cfg(feature = "oracle")]
             SqlEngine::Oracle => self.engine.exec(&drop),
         };
-        if std::panic::catch_unwind(run).is_err() {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
             eprintln!("could not drop scratch database {}", self.name);
         }
     }

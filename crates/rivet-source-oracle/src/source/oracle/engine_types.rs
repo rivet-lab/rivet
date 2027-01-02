@@ -19,6 +19,10 @@ impl EngineTypes for OracleEngine {
         arrow_convert::common_kinds()
     }
 
+    fn declares_types(&self) -> bool {
+        true
+    }
+
     fn native_types(&self) -> Vec<String> {
         arrow_convert::native_types()
     }
@@ -45,6 +49,10 @@ impl EngineTypes for OracleEngine {
 
     fn is_never_json_bytes(&self, _native: &str, t: &RivetType) -> bool {
         *t == RivetType::Binary
+    }
+
+    fn is_never_json_unmapped(&self, _t: &RivetType) -> bool {
+        false
     }
 
     fn is_xml_document(&self, native: &str) -> bool {

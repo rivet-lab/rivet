@@ -35,6 +35,11 @@ scenarios:
     varies: none
     cell: { test: mysql_binlog_time }
 
+  - id: fuzz_mysql_binlog_json
+    what: "MySQL: a JSON document of a binlog row event and the path of a partial update are printed as text or refused, never a panic"
+    varies: none
+    cell: { test: mysql_binlog_json }
+
   - id: fuzz_mongo_resume_token
     what: "MongoDB: a resume token read back from the checkpoint is decoded or refused, never a panic (`{\"rt\":{}}` ended the run in the bson deserializer before its shape was checked)"
     varies: none

@@ -13,6 +13,7 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "export_name",
     "bytes_read",
     "nulled_cells",
+    "window_day",
     "parts_landed",
     "source_table",
     "query_template",
@@ -34,6 +35,7 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "source",
     "schema_drift_policy",
     "shape_drift_warn_factor",
+    "upload_parallelism",
 ];
 
 /// Plan fields that shape the bytes a run writes, recorded even when the plan omits them.
@@ -100,11 +102,19 @@ impl ResolvedRunPlan {
             .filter(|name| !NOT_SHAPING.contains(name))
             .chain(SHAPING.iter().copied())
             .collect();
-        let picked = self.found_tables.iter().filter(|t| !t.written);
+        let tables = self.tables_found();
+        let picked = tables.iter().filter(|t| !t.written);
         let picked: Vec<String> = picked.map(|t| t.name()).collect();
         let found = (!picked.is_empty())
             .then(|| ("source.url".to_string(), digest(Some(&Value::from(picked)))));
-        let numbers = self.found_tables.iter().filter_map(|table| {
+        let database = tables.iter().find_map(|t| t.database.as_deref());
+        let database = database.map(|name| {
+            (
+                "source.database".to_string(),
+                digest(Some(&Value::from(name))),
+            )
+        });
+        let numbers = tables.iter().filter_map(|table| {
             let number = digest(Some(&Value::from(table.number.as_deref()?)));
             Some((crate::state::source_table_field(&table.name()), number))
         });
@@ -119,6 +129,7 @@ impl ResolvedRunPlan {
                     (key.to_string(), digest(fields.get(name)))
                 })
                 .chain(found)
+                .chain(database)
                 .chain(numbers)
                 .collect(),
         )
@@ -217,12 +228,51 @@ mod tests {
         assert!(found_in("mta", None).names().contains("source.url"));
     }
 
+    /// The database the server names is part of a run's shape, and a shape that names none is no other.
+    #[test]
+    fn a_run_in_another_database_has_another_shape() {
+        let within = |database: Option<&str>| {
+            let mut plan = test_plan();
+            plan.found_tables = vec![FoundTable {
+                database: database.map(str::to_string),
+                ..FoundTable::new("dbo", Some("dbo"), "t", None)
+            }];
+            plan.run_shape()
+        };
+        let was = within(Some("Shop"));
+        let moved = within(Some("shop"));
+        assert_eq!(moved.changed_from(&was), ["source.database"]);
+        assert!(within(None).changed_from(&was).is_empty());
+        assert!(was.changed_from(&within(None)).is_empty());
+    }
+
+    /// On MySQL a name written without a database is bound to the one the URL names, as it is spelled there.
+    #[test]
+    fn a_bare_mysql_name_is_found_in_the_database_of_the_url() {
+        let found = |database: &str, query: &str| {
+            let mut plan = test_plan();
+            plan.source.source_type = crate::config::SourceType::Mysql;
+            plan.source.url = Some(format!("mysql://u:p@h:3306/{database}").into());
+            plan.base_query = crate::sql::Statement::in_test(query);
+            plan.tables_found()
+        };
+        let bare = "SELECT * FROM t JOIN ref.u ON 1 = 1";
+        let t = |database| vec![FoundTable::new(database, None, "t", None)];
+        assert_eq!(found("Shop", bare), t("Shop"));
+        assert_eq!(found("shop?ssl=true", bare), t("shop"));
+        assert_eq!(found("Shop", "SELECT * FROM ref.u"), vec![]);
+        assert_eq!(found("", bare), vec![]);
+    }
+
     #[test]
     fn each_shaping_field_edited_changes_the_shape_and_no_other_does() {
         let base = test_plan();
         type Edit = Box<dyn Fn(&mut ResolvedRunPlan)>;
         let edits: Vec<(&str, Edit)> = vec![
-            ("query", Box::new(|p| p.base_query = "SELECT 2".into())),
+            (
+                "query",
+                Box::new(|p| p.base_query = crate::sql::Statement::in_test("SELECT 2")),
+            ),
             ("format", Box::new(|p| p.format = FormatType::Csv)),
             (
                 "compression",
@@ -266,6 +316,7 @@ mod tests {
         quiet.reconcile = true;
         quiet.tuning.throttle_ms = 7;
         quiet.shape_drift_warn_factor = 2.0;
+        quiet.upload_parallelism = Some(4);
         quiet.export_name = "other".into();
         assert!(quiet.run_shape().changed_from(&base.run_shape()).is_empty());
     }
@@ -274,9 +325,9 @@ mod tests {
     fn a_value_substituted_into_the_query_is_not_an_edit() {
         let mut a = test_plan();
         a.query_template = Some("SELECT ${n}".into());
-        a.base_query = "SELECT 1".into();
+        a.base_query = crate::sql::Statement::in_test("SELECT 1");
         let mut b = a.clone();
-        b.base_query = "SELECT 2".into();
+        b.base_query = crate::sql::Statement::in_test("SELECT 2");
         assert_eq!(
             b.run_shape().changed_from(&a.run_shape()),
             Vec::<&str>::new()

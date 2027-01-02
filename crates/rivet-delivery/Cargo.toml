@@ -14,6 +14,7 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = { workspace = true }
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
+base64 = "0.23"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 csv = "1"

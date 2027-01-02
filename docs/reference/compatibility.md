@@ -13,7 +13,10 @@ share the same code paths and the same Rust driver and YAML configs, but the
 gate does not start them: the **Exercised by** column below says, version by
 version, whether the release gate, the nightly CI, an operator-run manual matrix
 or nothing runs it. `tests/offline/compatibility_doc_guard.rs` fails when a row
-claims more than the compose files and the nightly workflow start. **SQL Server** and
+claims more than the compose files and the nightly workflow start. The CDC cells of the
+gate also run on the newest release of PostgreSQL 14 to 18, MySQL 8.4,
+SQL Server 2022, Oracle 26ai and MongoDB 7.0, 8.0 and 8.3 (`cdc_versions` in
+`dev/release-oracle/matrix.yaml`), pulled anew by each gate run. **SQL Server** and
 **MongoDB** carry their own scope and CI coverage, detailed below.
 
 **MongoDB** (the OSS JSON-blob source — batch + CDC) rides its own dedicated CI
@@ -27,20 +30,20 @@ time_window modes). See [mongodb.md](mongodb.md).
 |------------|---------:|--------------|
 | PostgreSQL |       12 | Manual (`legacy` profile) |
 | PostgreSQL |       13 | Manual (`legacy` profile) |
-| PostgreSQL |       14 | Manual (`legacy` profile) |
-| PostgreSQL |       15 | Manual (`legacy` profile) |
-| PostgreSQL |       16 | Release gate (primary target) |
-| PostgreSQL |       17 | Not exercised |
-| PostgreSQL |       18 | Manual (`dev/stand`) |
+| PostgreSQL |       14 | Manual (`legacy` profile); CDC on its newest release: release gate |
+| PostgreSQL |       15 | Manual (`legacy` profile); CDC on its newest release: release gate |
+| PostgreSQL |       16 | Release gate (primary target); CDC on its newest release too |
+| PostgreSQL |       17 | Not exercised in batch; CDC on its newest release: release gate |
+| PostgreSQL |       18 | Manual (`dev/stand`); CDC on its newest release: release gate |
 | MySQL      |      5.7 | Manual (`legacy` profile; EOL upstream Oct 2023) |
 | MySQL      |      8.0 | Release gate (primary target) |
-| MySQL      |      8.4 | Release gate (statement-truth cells only) |
+| MySQL      |      8.4 | Release gate (statement-truth cells; CDC on its newest release) |
 | SQL Server |     2022 | Release gate; **GA** (source engine; see scope below) |
 | MongoDB    |      4.4 | Nightly (CI matrix) |
 | MongoDB    |      5.0 | Nightly (CI matrix) |
 | MongoDB    |      6.0 | Nightly (CI matrix) |
 | MongoDB    |      7.0 | Release gate (primary target); nightly (CI matrix) |
-| MongoDB    |      8.0 | Nightly (CI matrix) |
+| MongoDB    |      8.0 | Nightly (CI matrix); CDC on its newest release: release gate |
 | Oracle     | 26ai Free (23.26) | Every change: batch, plus bounded CDC to files and into ClickHouse and BigQuery (no continuous CDC; a CDC export under a Snowflake `load:` is refused); see [oracle.md](oracle.md) |
 | Oracle     | 21c XE (21.3) | By hand, 2026-12-24: the same batch, CDC and loads |
 | Oracle     | 19c | Not verified (no freely pullable image) |
@@ -95,7 +98,7 @@ and database are percent-decoded), driven by the async `tiberius` client. Suppor
   `int`/`bigint`/`smallint`/`tinyint`, `bit`, `decimal`/`numeric`,
   `real`/`float`, `money`, `date`, `time`, `datetime2`, `nvarchar`/`varchar`/
   `char`, `varbinary`, `uniqueidentifier` (→ native Parquet `LogicalType::Uuid`),
-  and `datetimeoffset` (→ `Timestamp(µs, UTC)`, `Timestamp(ns, UTC)` at scale 7: the offset is applied and the UTC
+  and `datetimeoffset` (→ `Timestamp(µs, UTC)`, `Timestamp(ns, UTC)` at scale 7 when declared `timestamp_tz_ns`: the offset is applied and the UTC
   instant re-read correctly by the DuckDB/ClickHouse oracles — positive and
   negative offsets and NULL all covered in the type matrix).
 - **TLS**: required on the login handshake (SQL Server always encrypts it).

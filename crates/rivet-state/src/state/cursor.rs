@@ -1,3 +1,5 @@
+use crate::config::destination::{continues_at, named_place};
+use crate::config::unit_name::split_giant;
 use crate::error::Result;
 use crate::state::checkpoint;
 use crate::types::CursorState;
@@ -69,6 +71,9 @@ pub struct FoundTable {
     pub written: bool,
     /// The number the source's catalog gives the table, when it has one.
     pub number: Option<String>,
+    /// The database the server found it in, as the server spells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
 }
 
 impl FoundTable {
@@ -79,6 +84,7 @@ impl FoundTable {
             table: table.to_string(),
             written: written.is_some_and(|w| w.eq_ignore_ascii_case(schema)),
             number,
+            database: None,
         }
     }
 
@@ -122,8 +128,11 @@ struct Recreated {
 }
 
 impl Recreated {
-    /// The first table of `now` that `was` lists with another number.
+    /// The first table of `now` that `was` lists with another number in the same database.
     fn between(was: &[FoundTable], now: &[FoundTable]) -> Option<Self> {
+        if databases_moved(was, now).is_some() {
+            return None;
+        }
         now.iter().find_map(|table| {
             let number = table.number.as_ref()?;
             let then = was
@@ -180,10 +189,28 @@ fn schemas_moved(was: &[FoundTable], now: &[FoundTable]) -> Option<(String, Stri
     (!then.is_empty()).then(|| (then.join(", "), since.join(", ")))
 }
 
+/// The databases two lists were found in, when both tell one and they differ.
+fn databases_moved<'a>(was: &'a [FoundTable], now: &'a [FoundTable]) -> Option<(&'a str, &'a str)> {
+    let told = |found: &'a [FoundTable]| found.iter().find_map(|t| t.database.as_deref());
+    told(was).zip(told(now)).filter(|(was, now)| {
+        was != now && seeded!("database-of-progress-not-compared", false, true)
+    })
+}
+
+/// The places the tables two lists both name were found in then and are found in now, when those differ: the databases, else the schemas.
+fn moved(was: &[FoundTable], now: &[FoundTable]) -> Option<(String, String)> {
+    let named =
+        |kind: &str, was: &str, now: &str| (format!("{kind} {was}"), format!("{kind} {now}"));
+    match databases_moved(was, now) {
+        Some((was, now)) => Some(named("database", was, now)),
+        None => schemas_moved(was, now).map(|(was, now)| named("schema", &was, &now)),
+    }
+}
+
 /// Whether two incarnations are of one source: the same collection, or tables none of which moved.
 fn one_incarnation(a: &str, b: &str) -> bool {
     match (tables_of(a), tables_of(b)) {
-        (Some(a), Some(b)) => schemas_moved(&a, &b).is_none(),
+        (Some(a), Some(b)) => moved(&a, &b).is_none(),
         _ => a == b,
     }
 }
@@ -202,7 +229,7 @@ fn tables_in(population: &str) -> Vec<FoundTable> {
     incarnation.and_then(tables_of).unwrap_or_default()
 }
 
-/// Whether `stored` names the rows of `now` and no incarnation or no table's number, and `now` names one.
+/// Whether `stored` names the rows of `now` and no incarnation, no table's number or no database, and `now` names one.
 fn lacks_the_incarnation(stored: &str, now: &str) -> bool {
     let incarnation = |p| {
         rows_and_incarnation(p)
@@ -210,7 +237,10 @@ fn lacks_the_incarnation(stored: &str, now: &str) -> bool {
             .is_some_and(|i| tables_of(i) != Some(Vec::new()))
     };
     let numbers = |p| tables_in(p).iter().any(|t| t.number.is_some());
-    let lacks = (!incarnation(stored) && incarnation(now)) || (!numbers(stored) && numbers(now));
+    let databases = |p| tables_in(p).iter().any(|t| t.database.is_some());
+    let lacks = (!incarnation(stored) && incarnation(now))
+        || (!numbers(stored) && numbers(now))
+        || (!databases(stored) && databases(now));
     lacks && same_rows(stored, now)
 }
 
@@ -255,24 +285,6 @@ fn joins(parts: &[String], text: &str) -> bool {
         .is_some()
 }
 
-/// Whether two recorded destinations are one.
-fn same_place(a: &str, b: &str) -> bool {
-    let around = crate::config::destination::literal_parts;
-    let fills = |template: &str, text: &str| matches!((around(template), around(text)), (Some(parts), None) if joins(&parts, text));
-    let anchors = crate::config::destination::anchors;
-    a == b || fills(a, b) || fills(b, a) || anchors(a, b) || anchors(b, a)
-}
-
-/// The destination `written` with the tokens that stand for the export's name replaced by `name`.
-fn named_place(written: &str, name: &str) -> String {
-    use crate::config::destination::Placeholder;
-    [Placeholder::Export, Placeholder::Table]
-        .iter()
-        .fold(written.to_string(), |place, p| {
-            place.replace(p.token(), name)
-        })
-}
-
 /// Where the parts of an export land and in what format.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
 pub struct Landing {
@@ -299,10 +311,10 @@ impl Landing {
     }
 
     /// Whether a recorded part proves a cursor stored for this landing was not delivered where `now` delivers.
-    fn another_than(&self, now: &Landing) -> bool {
+    fn another_than(&self, now: &Landing, export: &str) -> bool {
         let both = |a: &str, b: &str| !a.is_empty() && !b.is_empty();
         let moved = both(&self.destination, &now.destination)
-            && !same_place(&self.destination, &now.destination);
+            && !continues_at(&self.destination, &now.destination, export);
         seeded!(
             "cursor-continued-into-another-destination",
             moved && (both(&self.format, &now.format) && self.format != now.format),
@@ -356,11 +368,11 @@ impl StoredStream {
             }
         }
         let rows = |population: &str| format!("{now} ({})", quoted(population));
-        let moved = |was: &str| {
+        let moved_from = |was: &str| {
             let (was, then) = rows_and_incarnation(was);
             let (now, since) = rows_and_incarnation(&key.population);
             let (then, since) = (tables_of(then?)?, tables_of(since?)?);
-            schemas_moved(&then, &since).filter(|_| same_rows(was, now))
+            moved(&then, &since).filter(|_| same_rows(was, now))
         };
         self.population
             .as_ref()
@@ -371,7 +383,7 @@ impl StoredStream {
                     !key.population.is_empty()
                 ) && !same_rows(was, &key.population)
             })
-            .map(|was| match moved(was) {
+            .map(|was| match moved_from(was) {
                 Some((was, now)) => (key.found_in(&was), key.found_in(&now)),
                 None => (rows(was), rows(&key.population)),
             })
@@ -450,12 +462,6 @@ impl ElsewhereRow {
     }
 }
 
-/// The export `name` is a split unit of (`<export>#<n>`), if it is one.
-pub fn split_giant(name: &str) -> Option<&str> {
-    let (giant, index) = name.rsplit_once('#')?;
-    (!index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())).then_some(giant)
-}
-
 /// Whether two source keys name one engine.
 fn same_engine(a: &str, b: &str) -> bool {
     a.split_once("://").map(|(engine, _)| engine) == b.split_once("://").map(|(engine, _)| engine)
@@ -528,11 +534,11 @@ pub struct ProgressKey {
 }
 
 impl ProgressKey {
-    /// This key's relation as a message names it when the server finds it in `schema`.
-    fn found_in(&self, schema: &str) -> String {
+    /// This key's relation as a message names it when the server finds it in `place`.
+    fn found_in(&self, place: &str) -> String {
         match self.stream.as_str() {
-            "" => format!("its query in schema {schema}"),
-            stream => format!("{stream} in schema {schema}"),
+            "" => format!("its query in {place}"),
+            stream => format!("{stream} in {place}"),
         }
     }
 
@@ -851,7 +857,9 @@ impl Cursors<'_> {
                 key.population.as_str().into(),
             ],
         )?;
-        self.store.progress().record_run_shape(run_id, &key.shape)?;
+        self.store
+            .progress()
+            .record_run_shape(run_id, &key.shape.opened())?;
         Ok(())
     }
 
@@ -1197,7 +1205,7 @@ impl<'a> Progress<'a> {
                     && stored.another_than(key).is_none()
                     && Landing::stored(landing).is_some_and(|was| {
                         !was.destination.is_empty()
-                            && same_place(&named_place(&was.destination, name), &here)
+                            && continues_at(&named_place(&was.destination, name), &here, name)
                     })
             })
             .map(|(held, ..)| held)
@@ -1270,7 +1278,7 @@ impl<'a> Progress<'a> {
                     || crate::config::key_cut_in_a_password(&stored)
                         && same_engine(&stored, scope));
             let landed_here = match row.destination() {
-                Some(was) => same_place(&was, here),
+                Some(was) => continues_at(&was, here, export_name),
                 None => superseded,
             };
             if !landed_here {
@@ -1310,7 +1318,7 @@ impl<'a> Progress<'a> {
         )?;
         Ok(finished
             .iter()
-            .any(|place| same_place(place, &key.landing.destination)))
+            .any(|place| continues_at(place, &key.landing.destination, &key.export_name)))
     }
 
     /// The source whose progress `accept` would move onto `key`'s, if any.
@@ -1454,7 +1462,7 @@ impl<'a> Progress<'a> {
             );
             return Ok(());
         };
-        if !was.another_than(now) {
+        if !was.another_than(now, export_name) {
             return Ok(());
         }
         crate::rivet_bail!(
@@ -1880,8 +1888,8 @@ mod tests {
     use crate::state::cursor::{
         Accepted, CHUNKED, FoundTable, Landing, ProgressClaim, ProgressKey,
         descriptor_cursor_column, identity_matches, incarnation_of_tables, lacks_the_incarnation,
-        one_incarnation, population_of, resolved, same_place, same_rows, schemas_moved,
-        shown_source, streams_differ,
+        one_incarnation, population_of, resolved, same_rows, schemas_moved, shown_source,
+        streams_differ,
     };
     use crate::state::{RunShape, StateStore};
 
@@ -4202,6 +4210,47 @@ mod tests {
         );
     }
 
+    /// Another spelling of the database is another stream, told by the databases and never as a table created again, until accepted; progress that names no database takes the first it meets, and a run that names none continues.
+    #[test]
+    fn another_spelling_of_the_database_is_another_population() {
+        let of = |database: Option<&str>, number: &str| {
+            let found = [FoundTable {
+                database: database.map(str::to_string),
+                ..table(&format!("dbo.t#{number}"))
+            }];
+            let rows = incarnation_of_tables(&found);
+            reading("orders", "", &population_of("q".into(), rows.as_deref()))
+        };
+        let s = store();
+        s.cursors()
+            .update_with_column(&of(None, "7"), "10")
+            .unwrap();
+        let upper = of(Some("Shop"), "7");
+        s.progress().claim(upper.clone()).expect("adopted once");
+        s.progress().claim(of(None, "7")).expect("none named");
+        assert!(bound(&s)[0].contains("Shop"), "{:?}", bound(&s));
+        for lower in [of(Some("shop"), "7"), of(Some("shop"), "8")] {
+            let said = refusal(
+                s.progress().claim(lower),
+                "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+            );
+            for part in [
+                "was written reading `orders in database Shop`",
+                "this export reads `orders in database shop`",
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+        }
+        let lower = of(Some("shop"), "8");
+        let accepted = s.progress().accept(&lower).unwrap();
+        assert!(matches!(accepted, Accepted::Rebound { .. }));
+        s.progress().claim(lower).expect("accepted");
+        refusal(
+            s.progress().claim(upper),
+            "RIVET_STATE_CURSOR_STREAM_MISMATCH",
+        );
+    }
+
     /// An export of a query is named by its query, and an edited filter in another schema is told by the filter.
     #[test]
     fn a_query_in_another_schema_is_named_as_a_query() {
@@ -5377,23 +5426,16 @@ mod tests {
     #[test]
     fn a_dated_destination_is_one_place_and_a_resolved_one_fills_it() {
         let dated = "s3://b/{date}/{export}/";
-        assert!(same_place(dated, dated));
-        assert!(same_place(dated, "s3://b/2026-10-08/orders/"));
-        assert!(same_place("s3://b/2026-10-08/orders/", dated));
-        assert!(!same_place(dated, "s3://b/2026-10-08/orders"));
-        assert!(!same_place(dated, "s3://c/2026-10-08/orders/"));
-        assert!(!same_place(dated, "s3://b/{date}/moved/{export}/"));
-        assert!(!same_place(
-            "s3://b/2026-10-08/orders/",
-            "s3://b/2026-10-09/orders/"
-        ));
         let at = |destination: &str, format: &str| landing(destination, format).landing;
-        let home = at(dated, "parquet");
-        assert!(!home.another_than(&at("s3://b/2026-10-09/orders/", "parquet")));
-        assert!(home.another_than(&at("s3://b/2026-10-09/orders/", "csv")));
-        assert!(home.another_than(&at("s3://b/moved/", "parquet")));
-        assert!(!home.another_than(&at("", "")), "a key that names none");
-        assert!(!at("", "").another_than(&home), "a row that names none");
+        let (home, day) = (at(dated, "parquet"), "s3://b/2026-10-08/orders/");
+        let another = |was: &Landing, now: &Landing| was.another_than(now, "orders");
+        assert!(!another(&home, &home));
+        assert!(!another(&at(day, "parquet"), &home));
+        assert!(another(&home, &at(day, "parquet")), "one day is not all");
+        assert!(another(&home, &at(dated, "csv")));
+        assert!(another(&home, &at("s3://b/fixed/orders/", "parquet")));
+        assert!(!another(&home, &at("", "")), "a key that names none");
+        assert!(!another(&at("", ""), &home), "a row that names none");
         assert_eq!(Landing::stored(&home.to_stored()), Some(home));
         assert_eq!(Landing::stored("b/out"), None);
     }

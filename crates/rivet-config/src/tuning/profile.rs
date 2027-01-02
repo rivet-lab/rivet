@@ -14,6 +14,12 @@ pub struct SourceTuning {
     pub batch_size_memory_mb: Option<usize>,
     pub throttle_ms: u64,
     pub statement_timeout_s: u64,
+    /// The `statement_timeout_s` the config writes, 0 where it writes none: it alone stops a question asked before the read.
+    #[serde(default)]
+    pub question_timeout_s: u64,
+    /// The `lock_timeout_s` the config writes, 0 where it writes none.
+    #[serde(default)]
+    pub question_lock_timeout_s: u64,
     pub max_retries: u32,
     pub lock_timeout_s: u64,
     /// Sample DB pressure every [`super::ADAPTIVE_SAMPLE_INTERVAL`] batches and adapt the fetch size; default false.
@@ -125,6 +131,18 @@ pub(crate) const DEFAULT_BUDGET_MB: usize = 32;
 pub struct StatementLimits {
     pub statement_timeout_s: u64,
     pub lock_timeout_s: u64,
+    /// The limit of a question about the rows, such as the `MIN` of a key.
+    pub question_timeout_s: u64,
+}
+
+impl StatementLimits {
+    /// These limits with the one of a question on every statement.
+    pub fn for_questions(self) -> Self {
+        Self {
+            statement_timeout_s: self.question_timeout_s,
+            ..self
+        }
+    }
 }
 
 impl SourceTuning {
@@ -133,6 +151,7 @@ impl SourceTuning {
         StatementLimits {
             statement_timeout_s: self.statement_timeout_s,
             lock_timeout_s: self.lock_timeout_s,
+            question_timeout_s: self.question_timeout_s,
         }
     }
 
@@ -142,6 +161,15 @@ impl SourceTuning {
             return StatementLimits::default();
         }
         self.limits()
+    }
+
+    /// The limits of a connection asked about the source before the read: only those the config writes.
+    pub fn question_limits(&self) -> StatementLimits {
+        let limits = self.probe_limits().for_questions();
+        StatementLimits {
+            lock_timeout_s: limits.lock_timeout_s.min(self.question_lock_timeout_s),
+            ..limits
+        }
     }
 
     /// The per-value byte ceiling: `max_value_mb` in bytes, where `Some(0)` / `None` mean "disabled".
@@ -164,6 +192,8 @@ impl SourceTuning {
             batch_size_memory_mb: set.batch_size_memory_mb.or(budget),
             throttle_ms: set.throttle_ms.unwrap_or(0),
             statement_timeout_s: set.statement_timeout_s.unwrap_or(300),
+            question_timeout_s: set.statement_timeout_s.unwrap_or(0),
+            question_lock_timeout_s: set.lock_timeout_s.unwrap_or(0),
             max_retries: set.max_retries.unwrap_or(3),
             lock_timeout_s: set.lock_timeout_s.unwrap_or(30),
             adaptive: set.adaptive.unwrap_or(false),
@@ -180,6 +210,14 @@ impl SourceTuning {
     pub fn with_default_rows(mut self, config: Option<&TuningConfig>, rows: usize) -> Self {
         if config.is_none_or(|c| c.batch_size.is_none()) {
             self.batch_size = rows;
+        }
+        self
+    }
+
+    /// No limit on a statement where `config` names none.
+    pub fn without_a_default_limit(mut self, config: Option<&TuningConfig>) -> Self {
+        if config.is_none_or(|c| c.statement_timeout_s.is_none()) {
+            self.statement_timeout_s = 0;
         }
         self
     }
@@ -379,6 +417,47 @@ mod tests {
         assert_eq!(batch(only(|c| c.batch_size = Some(700))), (700, None));
         let unset = SourceTuning::from_config(None).with_default_rows(None, 50_000);
         assert_eq!(unset.batch_size, 50_000);
+    }
+
+    #[test]
+    fn only_a_written_limit_holds_where_there_is_no_default_one() {
+        let limit = |cfg: Option<&TuningConfig>| {
+            let tuning = SourceTuning::from_config(cfg).without_a_default_limit(cfg);
+            tuning.statement_timeout_s
+        };
+        assert_eq!(limit(None), 0);
+        assert_eq!(limit(Some(&TuningConfig::default())), 0);
+        let written = only(|c| c.statement_timeout_s = Some(7));
+        assert_eq!(limit(Some(&written)), 7);
+    }
+
+    /// A question before the read stops only at a limit the config writes; the read keeps its default one.
+    #[test]
+    fn a_question_is_limited_only_where_the_config_writes_a_limit() {
+        let limits = |cfg: Option<&TuningConfig>| {
+            let limits = SourceTuning::from_config(cfg).probe_limits();
+            let asked = limits.for_questions();
+            assert_eq!(asked.lock_timeout_s, limits.lock_timeout_s);
+            (limits.statement_timeout_s, asked.statement_timeout_s)
+        };
+        assert_eq!(limits(None), (300, 0));
+        let written = only(|c| c.statement_timeout_s = Some(7));
+        assert_eq!(limits(Some(&written)), (7, 7));
+    }
+
+    /// A connection asked before the read carries no default limit, of a lock either.
+    #[test]
+    fn a_connection_for_questions_carries_only_written_limits() {
+        let limits = |cfg: Option<&TuningConfig>| {
+            let limits = SourceTuning::from_config(cfg).question_limits();
+            assert_eq!(limits.statement_timeout_s, limits.question_timeout_s);
+            (limits.statement_timeout_s, limits.lock_timeout_s)
+        };
+        assert_eq!(limits(None), (0, 0));
+        let written = only(|c| c.statement_timeout_s = Some(7));
+        assert_eq!(limits(Some(&written)), (7, 0));
+        let written = only(|c| c.lock_timeout_s = Some(3));
+        assert_eq!(limits(Some(&written)), (0, 3));
     }
 
     #[test]

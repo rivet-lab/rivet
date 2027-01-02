@@ -90,35 +90,18 @@ fn a_run_killed_on_this_host_does_not_block_the_next_one() {
         .export_line("chunk_by_key: id")
         .export_line("chunk_checkpoint: true")
         .export_line("chunk_size: 5000");
+    let (rig, front) = rig.behind_a_forward();
     let db = ScratchStateDb::new("pooler_kill");
     let url = through_the_pooler(&db);
     let env = [
         ("RIVET_STATE_URL", url.as_str()),
         ("RIVET_STATE_LEASE_TTL_S", "600"),
     ];
-    let mut first = rig.spawn_args_env(&[], &env);
-    let t0 = std::time::Instant::now();
-    let has_part = |d: &std::path::Path| {
-        std::fs::read_dir(d)
-            .map(|rd| {
-                rd.flatten()
-                    .any(|e| e.path().extension().is_some_and(|x| x == "parquet"))
-            })
-            .unwrap_or(false)
-    };
-    while !has_part(&rig.out_dir()) {
-        assert!(
-            first.try_wait().unwrap().is_none(),
-            "fixture: the first run finished before it could be killed"
-        );
-        assert!(
-            t0.elapsed().as_secs() < 60,
-            "fixture: no part was ever written"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let held = front.hold_reads_once(rig.parts_counter());
+    let mut first = rig.spawn_mid_run(&env, |_| held.reached());
     first.kill().expect("SIGKILL the first run");
     let _ = first.wait();
+    front.let_answers_through();
     let started = std::time::Instant::now();
     let next = rig.run_args_env(&[], &env);
     assert!(

@@ -10,6 +10,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 use anyhow::OrCode as _;
 
+use crate::destination::ScratchFile;
 use crate::error::{Result, codes};
 
 /// Both digests of a part's body so far.
@@ -21,7 +22,7 @@ struct Digests {
 
 /// A part on local disk with the digests of every byte written to it.
 pub(crate) struct PartFile {
-    tmp: tempfile::NamedTempFile,
+    tmp: ScratchFile,
     digests: Arc<Mutex<Digests>>,
 }
 
@@ -29,7 +30,7 @@ impl PartFile {
     /// An empty part in the temporary directory.
     pub(crate) fn new() -> Result<Self> {
         Ok(Self {
-            tmp: tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
+            tmp: ScratchFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?,
             digests: Default::default(),
         })
     }
