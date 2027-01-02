@@ -252,6 +252,8 @@ mod live_load_missing_table;
 mod live_load_partition_batches;
 #[path = "live/live_load_refusals.rs"]
 mod live_load_refusals;
+#[path = "live/live_load_renamed_key.rs"]
+mod live_load_renamed_key;
 #[path = "live/live_load_replicated_database.rs"]
 mod live_load_replicated_database;
 #[path = "live/live_load_spec.rs"]
@@ -450,6 +452,8 @@ mod sec_terminal_inject;
 mod sec_tls_defaults;
 #[path = "live/seek_order_matrix.rs"]
 mod seek_order_matrix;
+#[path = "live/server_scene.rs"]
+mod server_scene;
 #[path = "live/server_truth.rs"]
 mod server_truth;
 

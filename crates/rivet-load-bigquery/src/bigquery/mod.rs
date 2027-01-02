@@ -1,6 +1,6 @@
 //! The BigQuery `TargetLoader`: a free `LOAD DATA` with the native types declared inline, over the REST API, each job labelled for cost.
 
-use crate::bq_rest::BigQueryApi;
+use crate::bq_rest::{BigQueryApi, is_table, kind_of_resource};
 use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
@@ -315,7 +315,7 @@ impl TargetLoader for BigQueryLoader {
     }
 
     fn object_kind(&self, table: &str) -> Result<crate::load::ObjectKind> {
-        self.api()?.object_kind(&self.dataset, table)
+        kind_of_resource(self.api()?.resource(&self.dataset, table)?.as_ref())
     }
 
     fn column_overlap(&self, table: &str, names: &[&str]) -> Result<(u64, u64)> {
@@ -341,12 +341,27 @@ impl TargetLoader for BigQueryLoader {
         Ok(held.into_iter().map(|c| c.name).collect())
     }
 
+    fn look_at(&self, table: &str) -> Result<crate::load::looks::Look> {
+        let resource = self.api()?.resource(&self.dataset, table)?;
+        let kind = kind_of_resource(resource.as_ref())?;
+        let meta = resource.filter(is_table);
+        let held = meta.as_ref().map(parse_columns).unwrap_or_default();
+        let columns = held.into_iter().map(|c| c.name).collect();
+        Ok(crate::load::looks::Look { kind, columns })
+    }
+
     fn same_column(&self, a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
     }
 
     fn row_count(&self, table: &str) -> Result<u64> {
         self.count_rows(table)
+    }
+
+    fn rows_without(&self, table: &str, column: &str) -> Result<u64> {
+        let sql = crate::load::cdc::rows_without_sql(self.warehouse(), &self.fqtn(table), column);
+        self.api()?
+            .run_query_scalar(&sql, &self.labels("load", table))
     }
 
     fn check_adoption(

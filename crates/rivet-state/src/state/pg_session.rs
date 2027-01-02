@@ -149,7 +149,7 @@ impl PgSession {
     }
 
     /// Whether the session is there; one whose last statement failed or is longer ago than its patience is asked.
-    fn is_open(&self) -> Result<bool> {
+    pub(super) fn is_open(&self) -> Result<bool> {
         if self.wire.borrow().is_none() {
             return Ok(false);
         }
@@ -483,17 +483,54 @@ mod tests {
         drop(answer);
     }
 
+    /// A state on the stub server at `url`.
+    fn state_at(url: &str) -> crate::state::Db {
+        crate::state::Db {
+            conn: crate::state::StateConn::Postgres(Box::new(
+                PgSession::open_with(url, PATIENCE).unwrap(),
+            )),
+            state_ref: crate::state::StateRef::Postgres(url.into()),
+            in_tx: Cell::default(),
+        }
+    }
+
+    /// A repeatable unit of work is begun again once, only when its own session ended, and never inside another unit.
+    #[test]
+    fn a_repeatable_unit_of_work_outlives_one_lost_session() {
+        for (case, within, cuts, fails, runs, done) in [
+            ("nothing lost", false, 0, false, 1, true),
+            ("one session lost", false, 1, false, 2, true),
+            ("two sessions lost", false, 2, false, 2, false),
+            ("its own failure", false, 0, true, 1, false),
+            ("inside another unit", true, 1, false, 1, false),
+        ] {
+            let (url, _, _) = stub();
+            let (db, ran) = (state_at(&url), Cell::new(0));
+            let work = || {
+                ran.set(ran.get() + 1);
+                db.batch(if ran.get() <= cuts {
+                    "close"
+                } else {
+                    "SELECT 1"
+                })?;
+                match fails {
+                    true => Err(crate::error::coded(codes::STATE_BACKEND_FAILED, "refused")),
+                    false => Ok(()),
+                }
+            };
+            let out = match within {
+                true => db.transaction(|| db.repeatable(work)),
+                false => db.repeatable(work),
+            };
+            assert_eq!((ran.get(), out.is_ok()), (runs, done), "{case}");
+        }
+    }
+
     /// The state opens a closed session again between units of work, and never inside one.
     #[test]
     fn a_unit_of_work_keeps_the_session_it_began_on() {
         let (url, dialled, _) = stub();
-        let db = crate::state::Db {
-            conn: crate::state::StateConn::Postgres(Box::new(
-                PgSession::open_with(&url, PATIENCE).unwrap(),
-            )),
-            state_ref: crate::state::StateRef::Postgres(url.as_str().into()),
-            in_tx: Cell::default(),
-        };
+        let db = state_at(&url);
         db.batch("close").unwrap_err();
         db.batch("SELECT 1").unwrap();
         assert_eq!(dialled.load(Ordering::SeqCst), 2);

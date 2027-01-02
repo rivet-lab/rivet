@@ -8232,6 +8232,25 @@ seeds:
           - "lib:a_retry_after_a_failed_first_load_refuses_a_table_that_appeared_since"
           - "lib:a_table_is_rivets_own_only_after_its_first_successful_load"
 
+  - name: ledger-row-lost-with-its-session
+    class: "the connection to a PostgreSQL state drops for a moment under the ledger row that closes a load, the row is not written again, and the table of a first load is refused RIVET_LOAD_TARGET_NOT_RIVETS from then on"
+    history: "found 2027-01-01 by the review of PR 2220, PostgreSQL state, ClickHouse; RED on 0.35.0"
+    scope: source
+    switch: ledger-row-lost-with-its-session
+    engines:
+      postgres:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_postgres]
+      mysql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mysql]
+      mssql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mssql]
+      mongo:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mongo]
+      oracle:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_oracle]
+      lib:
+        cells: ["lib:a_repeatable_unit_of_work_outlives_one_lost_session"]
+
   - name: load-of-a-writing-run-owns-nothing
     class: "the first load of a table reads only a run that has not ended, and its ledger row names no run: the table it made reads as someone else's, and every later load is refused RIVET_LOAD_TARGET_NOT_RIVETS"
     history: "found 2027-01-01 by the bug hunt for 0.36 (finding D), ClickHouse, five engines; RED on 0.35.0"
@@ -14493,6 +14512,43 @@ seeds:
       mongo:
         na: "a collection lands as its `_id` and one document column, which is text under every type `columns:` takes; a_load_of_types_that_read_equal_is_not_stopped asserts its runs load together"
 
+  - name: load-over-rows-without-the-key
+    class: "the key column of a batch export is renamed in the source: the rows loaded before have no column of the new name, so `rivet load` serves them all as one row, or beside the same rows read again, exit 0"
+    history: "2027-01-01 - the critic of the rule for changed columns: 2 rows of 4 served without a reset, 4 of 3 after one, on the four SQL engines into ClickHouse, 0.35.0 too"
+    scope: source
+    switch: load-over-rows-without-the-key
+    engines:
+      postgres:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_postgres
+          - a_key_older_rows_lack_stops_the_load_postgres
+          - a_key_a_waiting_run_lacks_stops_the_load_postgres
+          - a_renamed_key_stops_a_keyset_load_postgres
+          - "lib:rows_without_the_key_stop_every_load_that_folds_by_it"
+          - "lib:rows_without_a_value_of_a_new_key_stop_the_load"
+      mysql:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_mysql
+          - a_key_older_rows_lack_stops_the_load_mysql
+          - a_key_a_waiting_run_lacks_stops_the_load_mysql
+          - a_renamed_key_stops_a_keyset_load_mysql
+          - a_renamed_key_beside_the_cursor_stops_the_load_mysql
+      mssql:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_mssql
+          - a_key_older_rows_lack_stops_the_load_mssql
+          - a_key_a_waiting_run_lacks_stops_the_load_mssql
+          - a_renamed_key_stops_a_keyset_load_mssql
+      oracle:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_oracle
+          - a_key_older_rows_lack_stops_the_load_oracle
+          - a_key_a_waiting_run_lacks_stops_the_load_oracle
+          - a_renamed_key_stops_a_keyset_load_oracle
+          - a_renamed_key_beside_the_cursor_stops_the_load_oracle
+      mongo:
+        na: "the key of a collection is `_id`, which no command renames"
+
   - name: load-adds-a-lost-column-again
     class: "a column of the warehouse table that earlier loads filled is dropped or renamed by hand, and `rivet load` adds it again as a new one: every row loaded before reads NULL there, exit 0"
     history: "2027-01-01 - the walk of changes between two commands: a dropped column on five engines and a renamed one on the four SQL engines into ClickHouse, 0.35.0 too"
@@ -15427,6 +15483,23 @@ seeds:
         cells: [mongo_cdc_refuses_a_configured_collection_that_does_not_exist]
       oracle:
         cells: [oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack]
+
+  - name: cdc-object-logged-elsewhere-passes
+    class: "a change stream opens over an object whose changes the log names otherwise or not at all (an Oracle view, external or temporary table; a MySQL MERGE, FEDERATED, performance_schema or server log table, an information_schema view) and every run succeeds without them"
+    history: "MEASURED 2027-01-01 on 0.35.0: check, doctor, run and validate exit 0 over an Oracle view under database-wide ALL COLUMNS logging and over a MySQL MERGE table, and no later change is delivered"
+    scope: source
+    switch: cdc-object-logged-elsewhere-passes
+    engines:
+      postgres:
+        na: "PostgreSQL judges every kind of relation in one place, which the seed cdc-table-not-checked-at-open turns off"
+      mysql:
+        cells: [roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table]
+      mssql:
+        na: "the server enables capture on a table only: sp_cdc_enable_table refuses a view, a synonym and a temporal history table (measured 2027-01-01)"
+      mongo:
+        na: "a view and a time-series collection are judged by the listing of collections, a seed of its own"
+      oracle:
+        cells: [oracle_cdc_refuses_a_view_before_the_first_ack]
 
   - name: cdc-table-name-read-as-written
     class: "one reading of a change stream's `table:` takes the configured text instead of the relation the other readings resolved: another table's columns, baseline or changes reach the export"

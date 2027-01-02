@@ -5,6 +5,7 @@ use crate::error::Result;
 use crate::load;
 use crate::load::key_change::refuse_merge_by_another_key;
 use crate::load::ledger::{ledger_load_id, ledger_status, ownership_of, target_of};
+use crate::load::looks::Looks;
 use crate::load::lost_column::refuse_lost_columns;
 use crate::load::orchestrate::{
     Ledger, TableLease, already_loaded, command_result, failures_of, journal_at, journals_of,
@@ -290,7 +291,7 @@ impl TableCompactions<'_> {
         let report = match compact_preflight(loader.as_ref(), &pinned.table, state)
             .and_then(|()| refuse_merge_by_another_key(&pinned, state, &target))
             .and_then(|()| {
-                let warehouse = (loader.as_ref(), &target);
+                let warehouse = (&Looks::through(loader.as_ref()), &target);
                 refuse_lost_columns(&pinned, state, warehouse, (&[], &Renames::default()))
             })
             .and_then(|()| load::before_write(compact_order_of(&pinned, self.engine)))

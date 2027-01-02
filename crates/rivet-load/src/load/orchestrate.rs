@@ -4,8 +4,9 @@ use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
-use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
+use crate::load::key_change::{refuse_changed_key, refuse_rows_without_the_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
+use crate::load::looks::Looks;
 use crate::load::lost_column::refuse_lost_columns;
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
@@ -15,6 +16,7 @@ use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partitio
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::renamed::{self, Renames};
 use crate::load::result::{TableDone, Work};
+use crate::load::run_specs::RunSpecs;
 use crate::load::staging::{
     StagedCleanup, bucket_writers, maybe_gc_orphans, writers_at_record, writers_before_fetch,
 };
@@ -1305,7 +1307,11 @@ fn parts_fit_target(
 }
 
 /// Prepare a load's inputs, refusing runs whose target table has gone missing or is keyed otherwise.
-fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<LoadInputs>> {
+fn prepare_for_target(
+    job: &LoadJob<'_>,
+    target: &TargetTable,
+    looks: &Looks<'_>,
+) -> Result<Option<LoadInputs>> {
     prepare_load(
         &job.store,
         job.plan,
@@ -1316,24 +1322,27 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
     )
     .and_then(|inputs| {
         let runs = inputs.as_ref().map_or(&[][..], |i| &i.runs);
-        let note = refuse_missing_table(job.plan, job.state, &*job.loader, runs)?;
+        let note = refuse_missing_table(job.plan, job.state, looks, runs)?;
         if let Some(note) = note {
             log::warn!(target: "rivet::load::missing_tables", "{note}");
         }
         if let Some(i) = &inputs {
             let warehouse = (&*job.loader, target);
-            refuse_columns_of_one_name(job.plan, job.state, &*job.loader, &i.runs)?;
-            refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_wider_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            let specs = &RunSpecs::of(job.plan, job.state);
+            refuse_columns_of_one_name(job.plan, specs, &*job.loader, &i.runs)?;
+            refuse_changed_key(job.plan, specs, warehouse, (&i.runs, &i.renames))?;
+            refuse_wider_key(job.plan, specs, warehouse, (&i.runs, &i.renames))?;
+            refuse_retyped_columns(job.plan, specs, warehouse, (&i.runs, &i.renames))?;
+            refuse_lost_columns(job.plan, job.state, (looks, target), (&i.runs, &i.renames))?;
+            let (seen, given) = ((looks, target), (&i.runs[..], &i.renames));
+            refuse_rows_without_the_key(job.plan, (specs, &job.store), seen, given)?;
         }
         Ok(inputs)
     })
 }
 
 /// Refuse, before anything is written, a load its target cannot take.
-fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
+fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs, looks: &Looks<'_>) -> Result<()> {
     let loader = &*job.loader;
     let budgeted = budgeted_uris(job.plan.layout, &inputs.runs, &inputs.uris);
     let appends = job.mode != load::plan::LoadMode::Full;
@@ -1342,11 +1351,11 @@ fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
             seeded!(
                 "load-append-writes-before-asking",
                 Ok(()),
-                load::before_write(load::ensure_target_own(
+                load::before_write(load::ensure_target_own_by(
                     loader,
-                    &job.plan.table,
-                    appends,
+                    (&job.plan.table, appends),
                     inputs.ownership.clone(),
+                    |name| looks.kind_of(name),
                 ))
             )
         })
@@ -1396,7 +1405,8 @@ pub fn execute_load<R>(
         active_at_fetch: None,
         marker_active: std::collections::HashSet::new(),
     };
-    let prepared = prepare_for_target(&job, &target);
+    let looks = Looks::through(&**loader);
+    let prepared = prepare_for_target(&job, &target, &looks);
     let inputs = match seeded!(
         "load-refusal-not-journaled",
         prepared,
@@ -1441,7 +1451,7 @@ pub fn execute_load<R>(
         consumed: Vec::new(),
         unrecorded: Vec::new(),
     };
-    let (rows, mut report, staged) = match may_write(&job, &inputs).and_then(|()| {
+    let (rows, mut report, staged) = match may_write(&job, &inputs, &looks).and_then(|()| {
         lease_still_held(lease.is_held(), &target.table, false)?;
         carry_renames(&job, &ctx, &inputs)?;
         load::before_write(ctx.record_writing())?;

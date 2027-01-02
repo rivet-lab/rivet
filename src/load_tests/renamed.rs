@@ -262,6 +262,13 @@ fn a_rename_the_table_cannot_take_is_refused() {
             "{said}"
         );
     }
+    let batch = LoadPlan {
+        mode: LoadMode::Incremental,
+        ..plan(&["id", "x"])
+    };
+    let (_, said) = owed(&batch, &[(&log, &[("id", false), ("w", true)])]).unwrap_err();
+    let drop = format!("To go on, drop `db.{log}` and `db.{}`", batch.table);
+    assert!(said.contains(&drop), "{said}");
     let unsafe_name = plan(&["id", "x"]);
     let runs = [run("a", 1, &[], &[("w", "x y", None)])];
     let renames = Renames::of(&unsafe_name, &runs).unwrap();

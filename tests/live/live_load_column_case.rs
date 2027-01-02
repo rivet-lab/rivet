@@ -5,7 +5,7 @@ use rivet::config::SourceType;
 use rivet_core::facade::types::target::ExportTarget;
 
 /// `rivet` with `args` on the config of `rig` ends well.
-fn cli_ok(rig: &Rig, args: &[&str]) {
+pub(crate) fn cli_ok(rig: &Rig, args: &[&str]) {
     let out = rig.cli(args);
     assert!(out.status.success(), "{args:?}: {out:?}");
 }
