@@ -289,6 +289,14 @@ impl Catalog for ScriptedCatalog {
         Ok(self.filled.iter().filter(asked).cloned().collect())
     }
 
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<Filled>> {
+        self.filled_without_a_change(table, added, false)
+    }
+
     fn column_marks(&mut self, _table: TableName<'_>) -> Result<Vec<ColumnMark>> {
         Ok(self.captured.marks.clone())
     }
