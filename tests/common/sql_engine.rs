@@ -136,7 +136,7 @@ fn named<T: 'static>(guard: T, name: fn(&T) -> &str) -> (String, Box<dyn std::an
 }
 
 /// The statement that makes table `name` from `shape`, a column list or an engine's copy form.
-fn create_sql(name: &str, shape: &str) -> String {
+pub fn create_sql(name: &str, shape: &str) -> String {
     format!("CREATE TABLE {name} {shape}")
 }
 
@@ -907,15 +907,27 @@ impl SqlEngine {
 
     /// Make the catalog's row estimate of `table` its real row count: the engine's statistics command (SQL Server counts rows without one).
     pub fn refresh_row_estimate(self, table: &str) {
+        if let Some(sql) = self.row_estimate_sql(table) {
+            self.exec(&sql);
+        }
+    }
+
+    /// The statement behind [`SqlEngine::refresh_row_estimate`], for an engine that needs one.
+    pub fn row_estimate_sql(self, table: &str) -> Option<String> {
         match self {
-            SqlEngine::Mysql => self.exec(&format!("ANALYZE TABLE {table}")),
-            SqlEngine::Pg => self.exec(&format!("ANALYZE {table}")),
-            SqlEngine::Mssql => {}
+            SqlEngine::Mysql => Some(format!("ANALYZE TABLE {table}")),
+            SqlEngine::Pg => Some(format!("ANALYZE {table}")),
+            SqlEngine::Mssql => None,
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => self.exec(&format!(
+            SqlEngine::Oracle => Some(format!(
                 "BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, '{table}'); END;"
             )),
         }
+    }
+
+    /// Whether the server numbers columns on, and so proves a rename.
+    pub fn numbers_columns(self) -> bool {
+        matches!(self, SqlEngine::Pg | SqlEngine::Mssql)
     }
 
     /// `rig` restaged to `mode` with `lines`, each key column spelled as this engine's catalog holds it (Oracle: upper case).
@@ -1050,6 +1062,24 @@ impl Reader {
     /// The source URL that logs in as this reader.
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Let this login read the values the server keeps for the rows older than a column added with a default.
+    pub fn may_read_kept_defaults(&self) {
+        let n = &self.name;
+        match self.engine {
+            SqlEngine::Pg => {}
+            SqlEngine::Mysql => mysql_root_connect()
+                .query_drop(format!("GRANT PROCESS ON *.* TO '{n}'@'%'"))
+                .expect("mysql grant as root"),
+            SqlEngine::Mssql => self
+                .engine
+                .exec(&format!("ALTER ROLE db_owner ADD MEMBER {n}")),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                crate::common::ora_system_exec(&format!("GRANT SELECT ANY DICTIONARY TO {n}"));
+            }
+        }
     }
 
     /// `GRANT SELECT ... TO` or `REVOKE SELECT ... FROM` this reader on its table, as the engine's administrator.

@@ -8,7 +8,8 @@ use crate::seam_bypass_guard::{
 // Ceilings frozen at 2026-11-10 (fix/secret-newtype): each is a connect or request site that sends the credential. A raise names the new site in its PR body.
 // ratchet-pin: secret-expose-sites (review 2027-02-01) sum
 const CEILINGS: &[(&str, usize)] = &[
-    ("src/bin/rivet-mcp.rs", 2),
+    // 2027-01-01: the two sites of src/bin/rivet-mcp.rs moved here with the connection; no new exposure.
+    ("src/mcp.rs", 2),
     // 2026-12-21 1 to 3: two sites were hidden after a cfg(test) module; no new exposure.
     ("src/cli/dispatch.rs", 3),
     ("crates/rivet-config/src/config/gcp_secret.rs", 1),

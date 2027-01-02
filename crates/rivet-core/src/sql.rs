@@ -21,7 +21,7 @@ mod statement;
 
 use dialect::{SqlEngine, comma_joined, derived};
 pub use dialect::{quote_ident, row_estimate_sql};
-pub use lexis::shared_text;
+pub use lexis::{shared_text, without_values};
 pub use page::{
     BuiltQuery, COALESCED_CURSOR, CursorColumns, CursorEdge, Settling, cursor_edge_sql,
     first_row_sql, incremental_rows_sql, incremental_sql, keyset_page_sql, tuple_page_sql,
