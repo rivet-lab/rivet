@@ -80,6 +80,8 @@ fn introspect(conn: &mut MssqlSource, schema: &str, table: &str) -> Result<init:
                  AND ku.TABLE_NAME = tc.TABLE_NAME \
              WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY' \
                  AND tc.TABLE_SCHEMA = N'{schema_lit}' AND tc.TABLE_NAME = N'{table_lit}' \
+                 AND NOT EXISTS (SELECT 1 FROM sys.indexes i WHERE i.is_primary_key = 1 AND i.is_disabled = 1 \
+                     AND i.object_id = OBJECT_ID(QUOTENAME(N'{schema_lit}') + N'.' + QUOTENAME(N'{table_lit}'))) \
          ) pk ON pk.COLUMN_NAME = c.COLUMN_NAME \
          LEFT JOIN ( \
              SELECT DISTINCT sc.name \

@@ -5,7 +5,7 @@ use crate::error::retry::{
     RetryClass, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_io_kind, classify_wire_io,
     final_number, transient,
 };
-use crate::error::{AbsentObject, Code, Driver, Result};
+use crate::error::{AbsentObject, Code, Driver, FailureGroup, Result};
 
 /// The reader of the errors of the `mysql` driver.
 pub(crate) static MYSQL: Driver = Driver {
@@ -13,6 +13,7 @@ pub(crate) static MYSQL: Driver = Driver {
     socket: |e| e.downcast_ref().and_then(socket_kind),
     absent: |e| e.downcast_ref().and_then(mysql_absent),
     refuses_value: |_| false,
+    group: |e| e.downcast_ref().and_then(mysql_group),
 };
 
 /// Lift the driver's error into a coded anyhow one that keeps what it means.
@@ -72,6 +73,25 @@ fn classify_mysql_error(err: &mysql::Error) -> Option<RetryClass> {
         return Some(TRANSIENT_RECONNECT);
     }
     socket_kind(err).map(|kind| classify_io_kind(kind).unwrap_or(TRANSIENT_RECONNECT))
+}
+
+/// The cause a MySQL or MariaDB error number names (<https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html>).
+fn mysql_group(err: &mysql::Error) -> Option<FailureGroup> {
+    let mysql::Error::MySqlError(said) = err else {
+        return None;
+    };
+    FailureGroup::filed(
+        &said.code,
+        &[
+            (&[1213], FailureGroup::Deadlock),
+            (&[1205, 3572], FailureGroup::LockTimeout),
+            (&[3024, 1969], FailureGroup::StatementTimeout),
+            (&[1142, 1143, 1227, 1370], FailureGroup::Privilege),
+            (&[1044, 1045, 1698], FailureGroup::SourceAuth),
+            (&[1021, 1114], FailureGroup::DiskFull),
+            (&[1037, 1038, 1041], FailureGroup::OutOfMemory),
+        ],
+    )
 }
 
 /// The object a MySQL error names as absent: a relation by ER_NO_SUCH_TABLE, a database by ER_BAD_DB_ERROR.
@@ -279,6 +299,44 @@ mod tests {
                 full(mysql::Error::IoError(E::from(io))),
                 TRANSIENT_RECONNECT
             );
+        }
+    }
+
+    /// The history files a failure under the cause its number names, and a neighbour of it under none.
+    #[test]
+    fn a_number_names_the_group_of_a_failure() {
+        use crate::error::FailureGroup as G;
+        for (code, want) in [
+            (1213, Some(G::Deadlock)),
+            (1205, Some(G::LockTimeout)),
+            (3572, Some(G::LockTimeout)),
+            (3024, Some(G::StatementTimeout)),
+            (1969, Some(G::StatementTimeout)),
+            (1142, Some(G::Privilege)),
+            (1143, Some(G::Privilege)),
+            (1227, Some(G::Privilege)),
+            (1370, Some(G::Privilege)),
+            (1044, Some(G::SourceAuth)),
+            (1045, Some(G::SourceAuth)),
+            (1698, Some(G::SourceAuth)),
+            (1021, Some(G::DiskFull)),
+            (1114, Some(G::DiskFull)),
+            (1037, Some(G::OutOfMemory)),
+            (1038, Some(G::OutOfMemory)),
+            (1041, Some(G::OutOfMemory)),
+            (1146, Some(G::RelationNotFound)),
+            (1049, Some(G::DatabaseNotFound)),
+            (1053, Some(G::Connection)),
+            (1054, None),
+            (1317, None),
+        ] {
+            let said = mysql::error::MySqlError {
+                state: "HY000".into(),
+                message: "deadlock, timeout, denied".into(),
+                code,
+            };
+            let met = anyhow::Error::uncoded_of(&MYSQL, mysql::Error::MySqlError(said));
+            assert_eq!(crate::error::failure_group(&met), want, "{code}");
         }
     }
 }

@@ -244,6 +244,11 @@ impl Failure {
         self.finding().id
     }
 
+    /// Whether rows this export delivered are lost.
+    pub(crate) fn loses_rows(&self) -> bool {
+        self.is_fatal() && self.finding().loses_rows
+    }
+
     /// The registered finding this variant is.
     fn finding(&self) -> crate::error::Finding {
         use crate::error::findings;
@@ -328,7 +333,8 @@ fn partition_absent(prefix: &str, export: &str) -> String {
     format!(
         "no manifest at {prefix}: the source holds this partition of `{export}` but the \
          destination holds none of it — it was never delivered or its directory was \
-         removed. Re-deliver it with `rivet run --export {export}`"
+         removed. If these rows are newer than the last run, `rivet run -c <config> --export \
+         {export}` delivers them"
     )
 }
 
@@ -337,10 +343,7 @@ fn delivery_absent(prefix: &str, export: &str) -> String {
     format!(
         "no manifest at {prefix}: the state records a successful run of `{export}` here and \
          the destination holds none of it — the delivery was removed or the destination \
-         moved. Restore the prefix from a backup, or deliver it again with `rivet run \
-         --export {export}` (for an incremental or chunked export run `rivet state reset \
-         --export {export}` first, so the run starts over instead of continuing from its \
-         stored progress)"
+         moved. Restore the prefix from a backup, or deliver it again"
     )
 }
 
@@ -349,7 +352,7 @@ fn delivery_unfinished(prefix: &str, export: &str, run_id: &str) -> String {
     format!(
         "the run '{run_id}' of `{export}` began at {prefix} and did not finish, so the files \
          there are not a complete export. If that run is still going, wait for it; otherwise \
-         finish the export with `rivet run --export {export}`, then validate"
+         finish the export with `rivet run -c <config> --export {export}`, then validate"
     )
 }
 
@@ -358,7 +361,7 @@ fn manifest_removed(prefix: &str) -> String {
     format!(
         "`_SUCCESS` is present at {prefix} and manifest.json is not: the marker is written \
          only after the manifest, so the manifest was removed and the parts here cannot be \
-         verified. Restore manifest.json, or run the export again to write the prefix anew."
+         verified. Restore manifest.json, or deliver the rows again."
     )
 }
 
@@ -1373,6 +1376,15 @@ mod tests {
                 prefix: String::new()
             }]
         );
+        let removed = Failure::ManifestMissingUnderMarker {
+            prefix: "out/".into(),
+        };
+        assert_eq!(
+            removed.to_string(),
+            "`_SUCCESS` is present at out/ and manifest.json is not: the marker is written only \
+             after the manifest, so the manifest was removed and the parts here cannot be \
+             verified. Restore manifest.json, or deliver the rows again."
+        );
         assert!(v.has_verified_wrong_failure(), "exit class: integrity");
         let mut pinned = v.clone();
         pinned.require_manifest_present("p/");
@@ -1826,6 +1838,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     #[test]
@@ -1888,6 +1904,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -2031,6 +2051,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     #[test]
@@ -2113,6 +2137,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -2212,6 +2240,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -2338,7 +2370,8 @@ mod tests {
             v.failures[0].to_string(),
             "no manifest at out/created_at=2026-03-02: the source holds this partition of \
              `events` but the destination holds none of it — it was never delivered or its \
-             directory was removed. Re-deliver it with `rivet run --export events`"
+             directory was removed. If these rows are newer than the last run, `rivet run -c <config> \
+             --export events` delivers them"
         );
         assert!(v.has_verified_wrong_failure());
     }
@@ -2360,10 +2393,7 @@ mod tests {
             v.failures[0].to_string(),
             "no manifest at /data/out: the state records a successful run of `orders` here and \
              the destination holds none of it — the delivery was removed or the destination \
-             moved. Restore the prefix from a backup, or deliver it again with `rivet run \
-             --export orders` (for an incremental or chunked export run `rivet state reset \
-             --export orders` first, so the run starts over instead of continuing from its \
-             stored progress)"
+             moved. Restore the prefix from a backup, or deliver it again"
         );
         assert!(v.has_verified_wrong_failure());
     }

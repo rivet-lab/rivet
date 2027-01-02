@@ -4,7 +4,7 @@ use crate::error::codes;
 use crate::error::retry::{
     PERMANENT, RetryClass, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_wire_io, transient,
 };
-use crate::error::{AbsentObject, Code, Driver, Result};
+use crate::error::{AbsentObject, Code, Driver, FailureGroup, Result};
 
 /// The reader of the errors of the `postgres` driver.
 pub static POSTGRES: Driver = Driver {
@@ -22,6 +22,7 @@ pub static POSTGRES: Driver = Driver {
         e.downcast_ref::<postgres::Error>()
             .is_some_and(refuses_a_value)
     },
+    group: |e| pg_group(e.downcast_ref::<postgres::Error>()?.code()?),
 };
 
 /// Lift the driver's error into a coded anyhow one that keeps what it means.
@@ -105,6 +106,33 @@ fn classify_pg_sqlstate(code: &postgres::error::SqlState) -> RetryClass {
     }
 
     PERMANENT
+}
+
+/// The cause a SQLSTATE names; the server gives a statement over its time limit and one cancelled by hand the same state.
+fn pg_group(code: &postgres::error::SqlState) -> Option<FailureGroup> {
+    use postgres::error::SqlState;
+    FailureGroup::filed(
+        code,
+        &[
+            (&[SqlState::T_R_DEADLOCK_DETECTED], FailureGroup::Deadlock),
+            (&[SqlState::LOCK_NOT_AVAILABLE], FailureGroup::LockTimeout),
+            (&[SqlState::QUERY_CANCELED], FailureGroup::StatementTimeout),
+            (&[SqlState::INSUFFICIENT_PRIVILEGE], FailureGroup::Privilege),
+            (
+                &[
+                    SqlState::INVALID_AUTHORIZATION_SPECIFICATION,
+                    SqlState::INVALID_PASSWORD,
+                ],
+                FailureGroup::SourceAuth,
+            ),
+            (
+                &[SqlState::UNDEFINED_DATABASE],
+                FailureGroup::DatabaseNotFound,
+            ),
+            (&[SqlState::DISK_FULL], FailureGroup::DiskFull),
+            (&[SqlState::OUT_OF_MEMORY], FailureGroup::OutOfMemory),
+        ],
+    )
 }
 
 /// Whether the server's SQLSTATE refuses to convert a value.
@@ -197,6 +225,30 @@ mod tests {
         );
         for code in [SqlState::CONNECTION_EXCEPTION, SqlState::CONNECTION_FAILURE] {
             assert_eq!(classify_pg_sqlstate(&code), TRANSIENT_RECONNECT, "{code:?}");
+        }
+    }
+
+    /// The history files a failure under the cause its SQLSTATE names, and another state under none.
+    #[test]
+    fn a_sqlstate_names_the_group_of_a_failure() {
+        use crate::config::dial::pg_errors::pg_group;
+        use crate::error::FailureGroup as G;
+        for (state, want) in [
+            ("40P01", Some(G::Deadlock)),
+            ("55P03", Some(G::LockTimeout)),
+            ("57014", Some(G::StatementTimeout)),
+            ("42501", Some(G::Privilege)),
+            ("28000", Some(G::SourceAuth)),
+            ("28P01", Some(G::SourceAuth)),
+            ("3D000", Some(G::DatabaseNotFound)),
+            ("53100", Some(G::DiskFull)),
+            ("53200", Some(G::OutOfMemory)),
+            ("40001", None),
+            ("42703", None),
+            ("57P01", None),
+        ] {
+            let code = postgres::error::SqlState::from_code(state);
+            assert_eq!(pg_group(&code), want, "{state}");
         }
     }
 }

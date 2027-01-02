@@ -56,6 +56,11 @@ pub struct TypeMapping {
 }
 
 impl TypeMapping {
+    /// The name of the column and its native type.
+    pub fn name_and_native(&self) -> (&str, &str) {
+        (&self.column_name, &self.source_native_type)
+    }
+
     /// Build a mapping from a [`SourceColumn`] and an already-resolved [`RivetType`].
     pub fn from_source(source: &SourceColumn, rivet_type: RivetType) -> Self {
         let fidelity = derive_fidelity(&rivet_type);
