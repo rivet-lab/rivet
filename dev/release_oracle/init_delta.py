@@ -28,11 +28,11 @@ a silent pass — without cargo, the Postgres state URL, the BigQuery project or
 from __future__ import annotations
 
 from .core import Ledger
-from .engines import SQL_SOURCES
+from .engines import Client
 from .shared_state import run_rig_tests
 
 CELLS = {
-    **{f"a_generated_config_drives_run_load_compact_into_the_warehouse_{e}": f"warehouse:{e}" for e in SQL_SOURCES if e != "oracle"},
+    **{f"a_generated_config_drives_run_load_compact_into_the_warehouse_{e}": f"warehouse:{e}" for e, c in Client.every().items() if c.generated_load},
     "a_generated_incremental_config_takes_everything_then_only_the_delta": "delta:incremental",
     "a_generated_single_table_cdc_config_takes_its_baseline_then_only_later_changes": "delta:cdc-single",
     "a_generated_multi_table_cdc_config_takes_every_baseline_then_only_the_delta": "delta:cdc-multi",
