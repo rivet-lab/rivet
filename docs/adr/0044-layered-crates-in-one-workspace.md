@@ -1,6 +1,6 @@
 # ADR-0044: Layered Crates in One Workspace
 
-- **Status:** Implemented (2026-12-23). Accepted by the owner 2026-12-12. Amended 2026-12-13 (owner): goals, no go/no-go measure, tests per crate, targets per crate, CI by affected crate. Owner decision 2026-12-13: ADR-0044 work starts in parallel with the remaining ADR-0042 steps, product architecture first. Amended 2026-12-19 (owner): crate facades (*Crate facades*). Amended 2026-12-21: the crate layers are one table that generates the `deny.toml` bans (*Decision*, rule 8; see #1634). Amended 2026-12-22 (owner): every crate is published to crates.io as `rivet-cli-<x>` (*Decision*, rule 9). Amended 2026-12-27 (owner): no database driver in a shared crate, its tests included (*Decision*, rule 8). Amended 2027-01-02 (owner): *One owner for each fact*.
+- **Status:** Implemented (2026-12-23). Accepted by the owner 2026-12-12. Amended 2026-12-13 (owner): goals, no go/no-go measure, tests per crate, targets per crate, CI by affected crate. Owner decision 2026-12-13: ADR-0044 work starts in parallel with the remaining ADR-0042 steps, product architecture first. Amended 2026-12-19 (owner): crate facades (*Crate facades*). Amended 2026-12-21: the crate layers are one table that generates the `deny.toml` bans (*Decision*, rule 8; see #1634). Amended 2026-12-22 (owner): every crate is published to crates.io as `rivet-cli-<x>` (*Decision*, rule 9). Amended 2026-12-27 (owner): no database driver in a shared crate, its tests included (*Decision*, rule 8). Amended 2027-01-02 (owner): *One owner for each fact*, twice the same day: seven steps, then four more parts (7 to 10).
 - **Date:** 2026-12-12
 - **Context:** Facts at `origin/main` 3e47008e, each re-measured at that commit unless marked **(reported)**.
   - **One crate holds the product.** `rivet-cli` is one package. `src/**/*.rs` holds 287,932 lines (`find src -name '*.rs' | xargs cat | wc -l`). Module sizes in lines (`cat src/<m>/*.rs` per directory): pipeline 68,966; source 68,124; load 35,910; state 17,742; config 16,643; preflight 12,490; init 11,734; plan 11,269; types 9,786; destination 4,306; cli 4,170; tuning 2,220; format 1,914; error 1,629; connect 1,380; manifest 1,122; sql 271.
@@ -289,7 +289,7 @@ Not covered: the Snowflake cells, the checks that need the DuckDB extensions, th
 
 ## One owner for each fact (amendment 2027-01-02)
 
-**Status of this section: accepted by the owner 2027-01-02, not built yet.** The sections above split the code into layers. They do not say who owns a fact that several layers use. Between 0.35.0 and main b5272a7f, 78 fixes landed. 34 of them, and about as many open pull requests, repair a fact that had no single owner (counted by main cause, from the descriptions). The eight weak places of the project's topology, and what closes each:
+**Status of this section: accepted by the owner 2027-01-02, not built yet. Parts 7 to 10 were added the same day on his yes; he sees each of them before its merge.** The sections above split the code into layers. They do not say who owns a fact that several layers use. Between 0.35.0 and main b5272a7f, 78 fixes landed. 34 of them, and about as many open pull requests, repair a fact that had no single owner (counted by main cause, from the descriptions). The eight weak places of the project's topology, and what closes each:
 
 | # | Weak place | Owner | Crate | Held by | Part, step |
 |---|---|---|---|---|---|
@@ -302,7 +302,16 @@ Not covered: the Snowflake cells, the checks that need the DuckDB extensions, th
 | 7 | `check`, `doctor` and `run` decide apart | `AdmittedExport`, `AdmittedStream` | `rivet-pipeline` | compiler: a run starts from nothing else | 5, step 7 |
 | 8 | extra requests are seen only after the merge | the request count in CI | `dev/release_oracle` | a required CI job | 6, step 1 |
 
-Two patterns behind the fixes are not in the table. Which column is which between two runs is part 3. The order a server sorts a key type in is an `Answer` of the engine (PR 2277).
+Four processes of a run have no owner either, found by going through the processes the topology does not show (main b5272a7f, runs on PostgreSQL only):
+
+| # | Weak place | Owner | Crate | Held by | Part, step |
+|---|---|---|---|---|---|
+| 9 | nobody counts the connections and the memory of all exports together | the run owner | `rivet-access` | compiler: a connection is handed out with a permit; the counts | 7, step 2a |
+| 10 | the cost of a run grows with the history of the state | `CommandState` | `rivet-state` | the state counts, taken at two lengths of history | 10, step 3a |
+| 11 | retry, exit code and notification are decided per command | `CommandEnd` | `rivet-core`; sent by `rivet-cli` | compiler: a command returns nothing else | 8, step 8 |
+| 12 | a batch export and a stream convert one value by two paths | the converter `source::declared`; the decoders of an engine | `rivet-source`; `rivet-source-*` | compiler for declared columns; a generated matrix for the rest | 9, step 9 |
+
+Two patterns behind the fixes are not in the tables. Which column is which between two runs is part 3. The order a server sorts a key type in is an `Answer` of the engine (PR 2277).
 
 **The rule of every part.** A fact has one type, in the lowest crate that all its readers reach. Its fields are private, one place builds it, and a reader gets the decision, not the parts to decide with. What closes the old way is, in this order: it does not compile; the crate graph refuses it; an existing linter refuses it at zero hits. "Only X builds it" is a promise of the compiler only inside one crate: what a higher crate may call is open to every crate that lists the lower one. So where the builder and the type are in two crates, cargo-deny holds the rule, not the compiler. No text guard, no pin and no exception list is added. A way around that none of these holds is written down as such.
 
@@ -554,26 +563,99 @@ Not needed by, and not replaced by, this part: 2259, 2269, 2272 (which table and
 
 **Lints.** One rule is added for all parts: **a failed question is not an empty answer.** Clippy `disallowed-methods` refuses, at zero hits, the methods of `Result` that turn a failure into a default: `Result::unwrap_or_default` first, then `unwrap_or`, `is_ok_and`, `map_or`, and last `ok`. Clippy does not see `let Ok(x) = .. else { return Ok(()) }`, which hid one of the fixed defects, and `rivet-env` allows `disallowed_methods`; both are open. The first hit to repair makes a run stop when its destination does not answer. A user sees that, so this rule lands in step 6, shown to the owner, and not with an earlier step.
 
+### 7. One limit of connections and memory
+
+**Problem.** Each export counts its own `parallel`. Nobody adds them up. Twelve tables with `parallel: 16` under `--parallel-exports`, on a server with the default of 100 connections, took 96 of them: the server refused 402 of 926 logins of another application, and one export failed. With `parallel: 8` the server refused 1 login of 222, but memory rose to 580 MB, against 132 MB for one table. `check` compares the `parallel` of one export with the server's limit (`check_connection_limit`) and said nothing.
+
+**Decision.** The run owner (part 1) holds one limit for all exports of a command.
+
+1. **A connection comes with a permit.** The owner hands out a connection for a purpose and counts it until it is closed. The purposes of part 1 stay the only reasons for one.
+2. **The limit takes workers away, never an export.** The first connection of an export waits for its turn. A parallel worker is asked for, and may be refused: the export then reads with the workers it has. Nobody waits for a permit while holding one, so two exports cannot block each other.
+3. **Memory is the second limit of the same permit.** A new worker starts only while the memory of the process is below the limit. A worker that runs is not stopped.
+4. **Child processes share the limit.** With `--parallel-export-processes` the parent gives each child its part of it.
+5. **`check` and `plan` tell the sum.** They ask the same function what the command would open, and name the exports that would get fewer workers.
+
+The limit comes from what the run knows without a new request. Its default, and what happens on a server whose limit a run does not learn, are measured on five engines and put to the owner with the step. So is a setting for it: no flag and no key is added without his word.
+
+**What holds it.** Compiler: a runner gets a connection only from the owner (part 1), and the permit is a private field of it, given back when it is closed. The limit's own numbers are held by a live cell: many wide exports beside another application, which must be able to log in.
+
+**What nothing holds.** Two `rivet` commands started at the same time do not know of each other. Another application may take the connections that the limit left free. An engine's own pool counts as what it is told to hold (MongoDB opens three sockets for a client).
+
+**Done when** (limit)**.** On five engines the case above refuses no login of the other application and no export fails. One export alone opens as many connections and takes as long as on 0.35.0. Both are measured before the merge.
+
+### 8. The end of a run
+
+**Problem.** Each command decides by itself what its end is. When `rivet run` fails, a notification is sent; when `rivet load` fails, none is, so a nightly `run` and `load` can fail with nobody told. After a lost connection a batch export reads again and succeeds, and a stream stops with exit 2 until somebody starts it again. Ten fixes after 0.35.0 repair one such decision, and PR 2191 made them read the type or the code of an error, not its words.
+
+**Decision.** A command ends with one value, `CommandEnd` in `rivet-core`, next to the error codes and `classify_error`. It holds what was done for each export or table, the error, the exit code that follows from its code, and whether a retry may help.
+
+1. **One function decides the retry.** It takes the class of the error, the attempts left and what was already delivered, and answers: again, stop, or stop because reading again would deliver rows twice. `decide_export_retry` of a batch export is where its rules come from. A stream and a load ask it too.
+2. **A stream goes on from its stored position.** After a lost connection it is opened again through the run owner, at the position the delivery record holds (`OpenStream`, part 2). So this step needs steps 2 and 4.
+3. **One place notifies.** `rivet-cli` takes the `CommandEnd` of every command that delivers (`run`, `cdc`, `apply`, `repair`, `load`), prints it, sends the notification and exits with its code. `notify` is called from there only, and a run of many exports still sends what it sends today.
+4. **The retry of one request stays where it is:** the object store's retry layer and the warehouse's poll loop repeat a request, not a run. They use the same classes.
+
+**What holds it.** Compiler: the entry of each such command returns `CommandEnd`, its fields are private, and one constructor takes the error. The crate graph: `notify` leaves `rivet-pipeline` for `rivet-cli`, which no library crate may depend on, so a runner cannot send by itself. An export that ends early in a long run is told through the value's own callback, passed in from `rivet-cli`.
+
+**What nothing holds.** A process killed from outside tells nobody. Code can loop over a failing call by itself; review and the gate's counts see it.
+
+**Done when** (end)**.** On five engines, for each command: a failure sends a notification where one is configured; a connection cut once during a read is passed without a stop, with every row delivered once to the warehouse; the exit code is the one of the error's code. The number of requests of a run with no failure does not change.
+
+### 9. One conversion of a value
+
+**Problem.** A batch export and a stream convert a value by different code. With `columns: string` on one table, the stream wrote `double`, `real` and `bytea`, and the batch export refused them. Seven fixes after 0.35.0 repair a value that came out in two forms. ADR-0038 (CP12) already gives both modes one planner and one set of text renderers, and rejected routing every batch value through `RivetValue`, because the batch path must stay free of an allocation per cell.
+
+**Decision.**
+
+1. **A column named in `columns:` has one path**: the value of the source, then the converter `source::declared` in `rivet-source`. Batch, stream and `check` call it, so a pair of types is accepted or refused in one place. This amends the rejection in ADR-0038 for declared columns only.
+2. **A column that is not declared keeps its decoder in each mode**, because a query result and a log carry it in different forms. Both decoders are in the crate of the engine, and both end in the same typed value and the same renderer (CP12). What one of them refuses, the other refuses.
+3. Nothing is converted after the file is written.
+
+The converter is written and measured on a local branch: batch, `check` and stream give one answer for 924 pairs of ordinary and 1,946 pairs of edge values. The step lays it onto the new main.
+
+**What holds it.** Compiler: a declared column is a type of its own, which only `source::declared` turns into a value. For the other columns no compiler can compare two decoders: a generated matrix reads each type of each engine through both modes and compares the files.
+
+**What nothing holds.** A type the matrix has no row for. A server that sends a value in a new form.
+
+**Done when** (conversion)**.** The matrix has no difference on five engines, and each difference from 0.35.0 is listed for the owner. An export with no declared column is as fast as on 0.35.0; the pairs that cost more time are listed with their number.
+
+### 10. The cost of a run does not grow with the history
+
+**Problem.** After 100,000 runs (one export every five minutes for a year) the state store had 224 MB, and a run with nothing to read took 0.4 s instead of 0.05 s.
+
+**Decision.** The whole history is kept (owner, 2027-01-02): nothing is deleted or thinned out by itself. What changes is how it is asked. A question of a run reads the rows it needs and not the history: it goes through an index to the newest run, to one export, or to the runs still open. What needs more than that is kept as one row that each run updates. `CommandState` owns these questions, so they are repaired in one place, after step 3.
+
+Which questions grow, and the repair of each, comes from a measurement of every state statement and its plan on SQLite and PostgreSQL, with 1,000 to 1,000,000 runs. It is not finished; its result is written here before the step starts. A new index or table is a migration of the state, and the time it takes on a long history is part of that measurement.
+
+**What holds it.** The state counts of part 6 get a second number, the rows read, and are taken at two lengths of history. The two must be equal for `run`, `cdc` and `load`.
+
+**What nothing holds.** Commands that list the history (`state runs`, `state files`) read what they print. The store itself grows, and so does a backup of it.
+
+**Done when** (history)**.** A run, a stream and a load over 1,000,000 runs of history take as long as over 1,000, on both stores, within the noise of the measurement. No statement is added to a run, and the upgrade of a long history is measured.
+
 ### Order of the steps
 
-A step is one or more small PRs, each green by itself, and architecture lands before every other PR, which is then brought onto the new main. No step raises requests or connections, and after step 3 none is above 0.35.0. A step keeps exit codes, messages and files as they are, or lists for the owner what it changes.
+A step is one or more small PRs, each green by itself, and architecture lands before every other PR, which is then brought onto the new main. No step raises requests or connections, and after step 3 none is above 0.35.0 but for a run that fails and, with step 8, goes on. A step keeps exit codes, messages and files as they are, or lists for the owner what it changes.
 
 | Step | What lands | Changes what a user sees | Takes in |
 |---|---|---|---|
 | 1 | this text; counts and doc-tests in CI (part 6) | no | 1991 |
 | 2 | the run owner for the source (part 1, points 1 to 4, without the PostgreSQL dial) | two things: a run whose busy connection was taken for dead goes on (PR 2282), and MySQL CDC asks about the columns when the stream opens, not at the first change (PR 2242). As built, 2242 sends 2 to 4 requests more in a run that finds no change over a table with text in another character set than UTF-8; it is brought to 0.35.0 before it lands | 2281, 2282, 2283, 2242 |
+| 2a | one limit of connections and memory for all exports of a command (part 7), a pull request of its own | yes: wide exports side by side get fewer workers, and `check` says so | |
 | 3 | the owner of the state store (part 1, point 5), and the PostgreSQL dial moves to `rivet-source-pg` | no | 2285, 2290, 2288 |
+| 3a | the cost of a run does not grow with the history (part 10) | the time of a run, and the format of the state | |
 | 4 | the delivery record (part 2, its steps 1 to 7) | yes, in its steps 1 and 4 to 7 | 2209, 2200, 2212, 2234, 2255, 2247; 2251 is reworked or dropped |
 | 5 | `SourceTable`, then `RunColumns` (part 3) | yes: a load from another database stops, and what the five PRs list | 2259, 2275; 2205, 2265, 2269, 2272 |
 | 6 | the answers (part 4), and the lint "a failed question is not an empty answer" (part 6) | yes, each new refusal is listed; a run stops when the destination does not answer | 2284, 2277, 2279, 2239, 2248, 2252, 2260 |
 | 7 | one decision for check, doctor and run (part 5) | yes: `check` and `doctor` refuse what the run refuses | 2240, 2244, 2264 |
+| 8 | the end of a run (part 8) | yes: a failed `load` notifies, a stream goes on after a lost connection | |
+| 9 | one conversion of a value (part 9) | yes: each value or refusal that differs from 0.35.0 is listed | the local branch of the converter |
 | with each | the `compile_fail` tests, the cargo-deny rows and the lint rows of that step that change no behaviour | no | |
 
-The steps are built at the same time on local branches and land in this order.
+The steps are built at the same time on local branches and land in this order. Steps 2a, 3a, 8 and 9 change behaviour or a format, so the owner sees each before its merge.
 
 **Tests go to their crates** (owner, 2027-01-02), in every step: a test lives in the crate that owns the code it tests, and when code moves, its tests move in the same PR. Only tests of the whole binary, such as the live cells, stay in the root `tests/`.
 
-**Not in this amendment.** The end of a run and its retry are decided in several places (10 merged fixes, PR 2191), and a value is converted by one path in a batch export and by another in a stream (7 merged fixes). Each needs its own decision.
+**Looked at and left as it is.** Locks and leases, temporary files, and the wait for a server that does not answer have one owner each.
 
 ## Relation to other ADRs
 
