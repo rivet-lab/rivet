@@ -534,11 +534,45 @@ fn a_copy_made_before_the_stream_began_is_warned_of() {
     c.query_drop(insert("kinds", "(3,30)")).unwrap();
     let out = rig.run();
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(
-        out.status.success() && said.contains("shows neither the tool"),
-        "{said}"
-    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("shows neither the tool"), "{said}");
+    assert_eq!(said.matches("The stream goes on").count(), 1, "{said}");
     assert_eq!(delivered_ids(&rig), [3]);
+}
+
+/// Who made a copy is known to a run that starts after it was made: a person's stops each run, a tool's stops and warns of none.
+fn the_maker_of_a_copy_is_known_to_the_next_run() {
+    for by_tool in [false, true] {
+        let s = Seam::new("seam_osc");
+        let d = tempfile::tempdir().unwrap();
+        let rig = s.rig("kinds", d.path());
+        let trigger = format!("TRIGGER pt_osc_{}_kinds_ins", s.db);
+        let mut c = s.conn();
+        rig.run_ok();
+        c.query_drop("RENAME TABLE swap TO _kinds_new").unwrap();
+        if by_tool {
+            c.query_drop(format!(
+                "CREATE {trigger} AFTER INSERT ON kinds FOR EACH ROW \
+                 REPLACE INTO _kinds_new VALUES (NEW.id, NEW.v)"
+            ))
+            .unwrap();
+        }
+        c.query_drop(insert("kinds", "(3,30)")).unwrap();
+        rig.run_ok();
+        c.query_drop("RENAME TABLE kinds TO _kinds_old, _kinds_new TO kinds")
+            .unwrap();
+        c.query_drop(insert("kinds", "(4,40)")).unwrap();
+        for _ in 0..2 {
+            let out = rig.run();
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert_eq!(out.status.success(), by_tool, "{said}");
+            assert_eq!(said.contains(TRUNCATED), !by_tool, "{said}");
+            let warned = ["shows neither the tool", "The stream goes on"];
+            assert!(!warned.iter().any(|w| said.contains(w)), "{said}");
+        }
+        let want: &[i64] = if by_tool { &[3, 4] } else { &[3] };
+        assert_eq!(delivered_ids(&rig), want);
+    }
 }
 
 #[test]
@@ -569,6 +603,7 @@ fn the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running() {
         delivers(&s, "kinds", &steps, &[1, 2, 3]);
     }
     a_copy_made_before_the_stream_began_is_warned_of();
+    the_maker_of_a_copy_is_known_to_the_next_run();
 }
 
 #[test]
