@@ -149,7 +149,7 @@ fn deliver_again(kind: SourceType, scn: &mut CdcScenario, id: i64, other: &Path)
     deliver(scn, id);
 }
 
-/// A stream whose export name, destination or server address is edited in its config goes on from the position it had. With the edits taken back it goes on from the one position the checkpoint it names has; where it names none a place that missed changes goes on from its own, so none is skipped, and a name put back in one place does so where hosts may share the state.
+/// A stream whose export name, destination or server address is edited in its config goes on from the position it had. With the edits taken back it goes on from the one position the checkpoint it names has; where it names none a place that missed changes goes on from its own, so none is skipped, and a name put back in one place does so where hosts may share the state, as do a name and a place edited together.
 fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
@@ -231,7 +231,9 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
             scn.rig
                 .rebuilt(|rig| rig.export_named("both").dest_path(third.clone()));
             deliver(&mut scn, 15);
-            assert_eq!(delivered(kind, &third), [14, 15], "a name and a place");
+            let from = if one_for_names || pinned { 14 } else { 12 };
+            let both: Vec<i64> = (from..16).collect();
+            assert_eq!(delivered(kind, &third), both, "a name and a place");
         }
     });
 }
