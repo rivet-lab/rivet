@@ -467,10 +467,25 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
                 .query_scalar(&Statement::in_test("SELECT @@LOCK_TIMEOUT"))
                 .unwrap();
             assert_eq!(set.as_deref(), Some("-1"), "no limit of the export before");
+            sends_no_limit_the_session_has(s);
         } else {
             assert!(waited >= 500, "waited {waited} ms");
         }
     }
+}
+
+/// A lock limit taken back and given again before the next statement costs the SQL Server of `s` no request, as the server counts them.
+fn sends_no_limit_the_session_has(s: &mut Noted) {
+    let received = "SELECT CAST(num_reads AS VARCHAR(20)) FROM sys.dm_exec_connections \
+                    WHERE session_id = @@SPID";
+    s.limit_statements(LOCK_LIMIT).unwrap();
+    let [before, after] = [(); 2].map(|()| {
+        s.limit_statements(Default::default()).unwrap();
+        s.limit_statements(LOCK_LIMIT).unwrap();
+        let told = s.query_scalar(&Statement::in_test(received)).unwrap();
+        told.expect("a count").parse::<i64>().expect("a number")
+    });
+    assert_eq!(after - before, 1, "the question alone is sent");
 }
 
 /// A renewed source waits for a lock past the limit of the export before, and on PostgreSQL another session is told at once what it had read.
