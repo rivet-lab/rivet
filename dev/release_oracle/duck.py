@@ -25,6 +25,7 @@ import time
 import duckdb
 
 from ..pytools.engine_keys import source_keys
+from ..pytools.engines import on_a_server
 from .core import OracleUnavailable
 
 #: The env vars the release gate already uses (dev/release-oracle/matrix.yaml).
@@ -155,7 +156,7 @@ class Oracle:
             self.db.sql(f"ATTACH '{quoted}' AS pg (TYPE postgres, READ_ONLY)")
         if state:
             # rivet's state DB: a Postgres URL, else a SQLite file path.
-            kind = "postgres" if state.startswith("postgres") else "sqlite"
+            kind = "postgres" if on_a_server(state) else "sqlite"
             self.db.sql(f"INSTALL {kind}; LOAD {kind};")
             self.db.sql(f"ATTACH '{state}' AS st (TYPE {kind}, READ_ONLY)")
         if bigquery:

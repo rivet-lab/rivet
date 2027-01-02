@@ -41,6 +41,7 @@ longer loads, config read differently, contract, empty table.
 from __future__ import annotations
 
 from contextlib import closing, redirect_stdout
+import abc
 import functools
 import json
 import os
@@ -55,15 +56,17 @@ import urllib.request
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, ClassVar
 from unittest import mock
 
 from ..pytools import registry
+from ..pytools.engines import on_a_server
+from ..pytools.per_engine import SomeEngines
 from . import readiness, stand_health
 from .cloud_replay import Player
 from .core import ROOT, Ledger, SkipCause, Proc, checked_exports, isolate_state_db, rivet_bin, run, run_lanes, server_of, strategy_lines
 from .red_axes import SourceEngine
-from .upgrade_matrix import UNIT_REMEDY, settle_unit, unit_asked
+from .upgrade_matrix import CH_PASSWORD, CH_URL, CH_USER, UNIT_REMEDY, _ch, settle_unit, unit_asked
 
 __all__ = ["verify_upgrade_from_field_state", "COMPATIBILITY_FLOOR", "ACCEPTED_DIFFERENCES"]
 
@@ -105,14 +108,36 @@ def not_rivets(text: str, since: float) -> str:
         return "a step did not reach the warehouse"
     seen = stand_health.judge(text, since)
     return "" if seen.alive else f"the stand was {seen.kind.value} ({seen.reason})"
-#: The engines whose `init --mode cdc` over several tables writes one `tables:` stream with recipes.
-RECIPE_ENGINES = ("mysql", "postgres")
-BULK = {
-    "mysql": "INSERT INTO {t} (id, v, created_at) WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL SELECT n + 1 FROM g "
-             "WHERE n < {hi}) SELECT n, n, TIMESTAMP('2026-01-01 10:00:00') FROM g",
-    "postgres": "INSERT INTO {t} (id, v, created_at) SELECT g, g, TIMESTAMPTZ '2026-01-01 10:00:00+00' "
-                "FROM generate_series({lo}, {hi}) g",
-}
+
+
+class Recipes(SomeEngines):
+    """An engine whose `init --mode cdc` over several tables writes one `tables:` stream with recipes."""
+
+    @abc.abstractmethod
+    def fill(self, table: str, lo: int, hi: int) -> list[str]:
+        """The statements that insert ids `lo`..`hi`."""
+
+
+class MysqlRecipes(Recipes):
+    """A recursive CTE, past its default depth."""
+
+    engine = "mysql"
+
+    def fill(self, table: str, lo: int, hi: int) -> list[str]:
+        """The depth, then the insert."""
+        return ["SET SESSION cte_max_recursion_depth = 1000000",
+                f"INSERT INTO {table} (id, v, created_at) WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL SELECT n + 1 FROM g "
+                f"WHERE n < {hi}) SELECT n, n, TIMESTAMP('2026-01-01 10:00:00') FROM g"]
+
+
+class PostgresRecipes(Recipes):
+    """`generate_series`."""
+
+    engine = "postgres"
+
+    def fill(self, table: str, lo: int, hi: int) -> list[str]:
+        """The insert."""
+        return [f"INSERT INTO {table} (id, v, created_at) SELECT g, g, TIMESTAMPTZ '2026-01-01 10:00:00+00' FROM generate_series({lo}, {hi}) g"]
 
 
 @dataclass(frozen=True)
@@ -138,13 +163,118 @@ class Absent:
     says: str
 
 
-#: (engine or warehouse, capability) -> the release it arrives in. `lacks` checks the evidence on every row it settles.
+class Arrived(SomeEngines):
+    """An engine with a capability that came after the compatibility floor; `lacks` checks the evidence on every row it settles."""
+
+    absent: ClassVar[dict[str, Absent]]
+
+
+class OracleArrived(Arrived):
+    """The source, then its CDC stream under a `load:` block."""
+
+    engine = "oracle"
+    absent = {"source": Absent("Oracle source", "0.30.0", r"Unsupported source URL scheme\..*got: oracle://"),
+              "stream": Absent("Oracle CDC stream a `load:` block may follow", "0.31.0",
+                               r"\[RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED\].*loading an Oracle CDC stream is not supported yet")}
+
+
+class Deployed(SomeEngines):
+    """A warehouse the cells of the client's shape load into."""
+
+    cloud: ClassVar[bool] = False
+    password: ClassVar[str] = ""
+    graded_after: ClassVar[str] = "load"
+    absent: ClassVar[dict[str, Absent]] = {}
+
+    @abc.abstractmethod
+    def make(self, world: _World, tag: str) -> tuple[str, ...]:
+        """Make the world's database under its name; the flags `init` is told of it by."""
+
+    def adapted(self, text: str) -> str | None:
+        """The config `text` as this machine reaches the staging bucket; None when it names none."""
+        return text
+
+    @abc.abstractmethod
+    def drop_table(self, world: _World, table: str) -> None:
+        """Drop one table."""
+
+    @abc.abstractmethod
+    def close(self, world: _World) -> None:
+        """Drop the database and the staged objects."""
+
+    @abc.abstractmethod
+    def down(self) -> tuple[str, str]:
+        """(why it cannot be loaded into here or '', the stand target whose earlier answer makes that a stand incident)."""
+
+
+class BigQueryDeployed(Deployed):
+    """A dataset of the cell's own, staged in the real bucket and graded after `compact`."""
+
+    engine = "bigquery"
+    cloud = True
+    graded_after = "compact"
+
+    def make(self, world: _World, tag: str) -> tuple[str, ...]:
+        """The dataset."""
+        world.bucket = os.environ["BQ_ORACLE_BUCKET"]
+        world.proj, world.db, flags = _bq_place(tag, world.bucket)
+        return flags
+
+    def drop_table(self, world: _World, table: str) -> None:
+        """Through the client."""
+        from . import gcp
+
+        gcp.bq_delete_table(world.proj, world.db, table)
+
+    def close(self, world: _World) -> None:
+        """Through the client."""
+        from . import gcp
+
+        gcp.bq_delete_dataset(world.proj, world.db)
+        gcp.gcs_delete_prefix(world.bucket, f"{world.pfx}/")
+
+    def down(self) -> tuple[str, str]:
+        """Its project and bucket are not given."""
+        return ("" if os.environ.get("BQ_ORACLE_PROJECT") and os.environ.get("BQ_ORACLE_BUCKET") else "no BQ_ORACLE_PROJECT / BQ_ORACLE_BUCKET"), ""
+
+
+class ClickHouseDeployed(Deployed):
+    """A database of the stand's ClickHouse, staged on the GCS emulator."""
+
+    engine = "clickhouse"
+    password = CH_PASSWORD
+    absent = {"warehouse": Absent("`init --clickhouse-url`", "0.30.0", r"unexpected argument '--clickhouse-url'")}
+
+    def make(self, world: _World, tag: str) -> tuple[str, ...]:
+        """One statement."""
+        _ch(f"CREATE DATABASE IF NOT EXISTS {world.db}")
+        return ("--gcs-bucket", BUCKET, "--clickhouse-url", CH_URL, "--clickhouse-database", world.db, "--clickhouse-user", CH_USER)
+
+    def adapted(self, text: str) -> str | None:
+        """The emulator's endpoint."""
+        return with_endpoint(text)
+
+    def drop_table(self, world: _World, table: str) -> None:
+        """One statement."""
+        _ch(f"DROP TABLE IF EXISTS {world.db}.{table}")
+
+    def close(self, world: _World) -> None:
+        """One statement, and the emulator's objects."""
+        _ch(f"DROP DATABASE IF EXISTS {world.db}")
+        _forget(world.pfx)
+
+    def down(self) -> tuple[str, str]:
+        """It or the emulator does not answer."""
+        from .scenarios import store_up
+
+        if _ch("SELECT 1") is None:
+            return "ClickHouse on :8123 is down", ""
+        return ("" if store_up("gcs") and _bucket() else "the GCS emulator on :4443 is down"), readiness.store_target("gcs")
+
+
+#: (engine or warehouse, capability) -> the release it arrives in.
 ABSENT: dict[tuple[str, str], Absent] = {
-    ("oracle", "source"): Absent("Oracle source", "0.30.0", r"Unsupported source URL scheme\..*got: oracle://"),
-    ("oracle", "stream"): Absent("Oracle CDC stream a `load:` block may follow", "0.31.0",
-                                 r"\[RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED\].*loading an Oracle CDC stream is not supported yet"),
-    ("clickhouse", "warehouse"): Absent("`init --clickhouse-url`", "0.30.0", r"unexpected argument '--clickhouse-url'"),
-}
+    (name, what): absent for family in (Arrived, Deployed) for name, late in family.every().items() for what, absent in late.absent.items()}
 SHAPES = (
     Shape("keyset-incremental", "chunked", ((r"# keyset_incremental: true", "keyset_incremental: true"),), True),
     Shape("incremental", "incremental", (), True),
@@ -571,14 +701,9 @@ class _Table:
 
     def rows(self) -> list[tuple[int, int]]:
         """(id, v) of every source row, read by the engine's own scanner."""
-        from .duck import Oracle as Duck
-        from .value_diff import oracle_rows, source_attach
+        from .value_diff import Source
 
-        if self.engine == "oracle":
-            return sorted((int(r["ID"]), int(r["V"])) for r in oracle_rows(self.url, f"SELECT id, v FROM {self.name}"))
-        kw, schema = source_attach(self.engine, self.url)
-        with Duck(**kw) as o:
-            return sorted((int(i), int(v)) for i, v in o.rows(f"SELECT id, v FROM {schema}.{self.name}"))
+        return Source.of(self.engine).pairs(self.url, self.name)
 
     def drop(self) -> None:
         from .upgrade_matrix import _drop
@@ -618,7 +743,7 @@ def state_facts(state: str) -> tuple[int, str]:
         def t(name: str) -> str:
             return _state_table(o, {"state": state}, name)
 
-        ver = int(o.scalar(f"SELECT max(version) FROM {t('rivet_schema_version' if state.startswith('postgres') else 'schema_version')}"))
+        ver = int(o.scalar(f"SELECT max(version) FROM {t('rivet_schema_version' if on_a_server(state) else 'schema_version')}"))
         cols = [r[0] for r in o.rows(f"DESCRIBE SELECT * FROM {t('export_state')}")]
         if "prefix" in cols:
             n, empty = o.rows(f"SELECT count(*), count(*) FILTER (WHERE coalesce(prefix, '') = '') FROM {t('export_state')}")[0]
@@ -635,7 +760,7 @@ class _Watch:
 
     def __init__(self, state: str):
         self.state, self.duck = state, None
-        if state.startswith("postgres"):
+        if on_a_server(state):
             from .duck import Oracle as Duck
 
             self.duck = Duck(state=state)
@@ -870,8 +995,7 @@ def _stream_attempt(led: Ledger, olds: list[tuple[str, Path]], root: Path, engin
             for t in tables:
                 if not (src.create(t) and src.apply(t, [("ins", i, i, "2026-01-01 10:00:00") for i in range(1, SEED + 1)])):
                     return fail("setup", f"could not create and seed {t}")
-            if kill == "baseline" and not src.sql(["SET SESSION cte_max_recursion_depth = 1000000"] * (engine == "mysql")
-                                                  + [BULK[engine].format(t=big, lo=1001, hi=1000 + BIG)]):
+            if kill == "baseline" and not src.sql(Recipes.of(engine).fill(big, 1001, 1000 + BIG)):
                 return fail("setup", f"could not fill {big}")
             e = _Env(olds[0][1], root, engine, src.rivet_url, tag, "cdc", state_url, select=("--include", *tables),
                      extra=(*src.init_args, *place[2]),
@@ -1054,7 +1178,7 @@ def _bq_place(tag: str, bucket: str, create: bool = True) -> tuple[str, str, tup
     from . import gcp
 
     proj, db = os.environ.get("BQ_ORACLE_PROJECT") or "unprovisioned", bq_tmp(f"fs_{tag}")
-    if create and not _warehouse_down("bigquery")[0]:
+    if create and not BigQueryDeployed().down()[0]:
         gcp.bq_ensure_dataset(proj, db)
     return proj, db, ("--gcs-bucket", bucket, "--bigquery-project", proj, "--bigquery-dataset", db)
 
@@ -1078,22 +1202,16 @@ class _World:
         from ..pytools.registry import bq_tmp
         from .upgrade import _Env
         from .upgrade_cdc_load import isolated
-        from .upgrade_matrix import CH_PASSWORD, CH_URL, CH_USER, _ch
 
+        self.warehouse = Deployed.of(target)
         self.target, self.tables, self.src, self.old = target, tables, src, old
         self.old_loaded = False
         self.db, self.pfx = bq_tmp(f"fs_{tag}"), f"field/{tag}"
-        if target == "bigquery":
-            self.bucket = os.environ["BQ_ORACLE_BUCKET"]
-            self.proj, self.db, wh = _bq_place(tag, self.bucket)
-        else:
-            _ch(f"CREATE DATABASE IF NOT EXISTS {self.db}")
-            wh = ("--gcs-bucket", BUCKET, "--clickhouse-url", CH_URL, "--clickhouse-database", self.db, "--clickhouse-user", CH_USER)
+        wh = self.warehouse.make(self, tag)
         self.e = _Env(old, root, "mysql", src.rivet_url, tag, "cdc", "", select=("--include", *tables),
                       extra=(*src.init_args, *wh), env={"CLICKHOUSE_PASSWORD": CH_PASSWORD})
         text = isolated((self.e.dir / "c.yaml").read_text(), self.pfx, None) if self.e.init.ok else None
-        if text and target == "clickhouse":
-            text = with_endpoint(text)
+        text = self.warehouse.adapted(text) if text else None
         text = edited(text, ((r"server_id: \d+", f"server_id: {4300 + n}"),)) if text else None
         self.why = "" if text else (self.e.init.why if not self.e.init.ok else "its config could not be isolated")
         if text:
@@ -1112,28 +1230,22 @@ class _World:
 
     def drop_table(self, table: str) -> None:
         """Drop `table` from the warehouse, as an operator's mistake would."""
-        from . import gcp
-        from .upgrade_matrix import _ch
-
-        if self.target == "bigquery":
-            gcp.bq_delete_table(self.proj, self.db, table)
-        else:
-            _ch(f"DROP TABLE IF EXISTS {self.db}.{table}")
+        self.warehouse.drop_table(self, table)
 
     def grade(self, table: str) -> tuple[str, str]:
         """('pass'|'fail'|'skip'|'error', detail): the warehouse table against the source, by the rig oracle (read twice before 'error')."""
         import yaml
 
         from .rig_oracle import grade_load
-        from .upgrade_matrix import CH_PASSWORD, verdict_status
+        from .upgrade_matrix import verdict_status
 
         cfg = yaml.safe_load((self.e.dir / "c.yaml").read_text())
         url = self.src.rivet_url
         spec = {"engine": "mysql", "url": url, "database": url.rsplit("/", 1)[-1].split("?")[0], "table": table, "query": None,
                 "mode": "cdc", "key": ["id"], "overrides": {}, "cursor_expr": None, "state": str(self.e.dir / ".rivet_state.db"),
-                "load": cfg["load"], "password": CH_PASSWORD if self.target == "clickhouse" else "",
+                "load": cfg["load"], "password": self.warehouse.password,
                 "export": next(x["name"] for x in cfg["exports"] if x.get("mode") == "cdc"),
-                "verb": "compact" if self.target == "bigquery" else "load", "delta": False, "snapshot": True, "capture_instance": None,
+                "verb": self.warehouse.graded_after, "delta": False, "snapshot": True, "capture_instance": None,
                 "released_by": [str(self.old)] if self.old_loaded else []}
         for attempt in (1, 2):
             try:
@@ -1144,15 +1256,8 @@ class _World:
         raise AssertionError("unreachable")
 
     def close(self) -> None:
-        from . import gcp
-        from .upgrade_matrix import _ch
-
-        if self.target == "bigquery":
-            gcp.bq_delete_dataset(self.proj, self.db)
-            gcp.gcs_delete_prefix(self.bucket, f"{self.pfx}/")
-        else:
-            _ch(f"DROP DATABASE IF EXISTS {self.db}")
-            _forget(self.pfx)
+        """Drop everything the world made in its warehouse."""
+        self.warehouse.close(self)
 
 
 def _unbuilt(led: Ledger, row: tuple, name: str, ver: str, w: _World) -> bool:
@@ -1162,18 +1267,6 @@ def _unbuilt(led: Ledger, row: tuple, name: str, ver: str, w: _World) -> bool:
     if w.why:
         led.failed(*row, f"{name}: setup — v{ver} init wrote no config for this warehouse: {w.why}", "setup")
     return bool(w.why)
-
-
-def _warehouse_down(target: str) -> tuple[str, str]:
-    """(why `target` cannot be loaded into here or '', the stand target whose earlier answer makes that a stand incident)."""
-    from .scenarios import store_up
-    from .upgrade_matrix import _ch
-
-    if target == "bigquery":
-        return ("" if os.environ.get("BQ_ORACLE_PROJECT") and os.environ.get("BQ_ORACLE_BUCKET") else "no BQ_ORACLE_PROJECT / BQ_ORACLE_BUCKET"), ""
-    if _ch("SELECT 1") is None:
-        return "ClickHouse on :8123 is down", ""
-    return ("" if store_up("gcs") and _bucket() else "the GCS emulator on :4443 is down"), readiness.store_target("gcs")
 
 
 def _together(jobs: list[Callable[[], object]]) -> list:
@@ -1192,7 +1285,7 @@ def contract_cell(led: Ledger, releases: list[tuple[str, Path]], root: Path, url
 
     row = ("mysql", "-", SCEN, f"contract-{target}")
     since = stand_health.BOOK.mark()
-    down, probed = _warehouse_down(target)
+    down, probed = Deployed.of(target).down()
     if down:
         return led.skipped(*row, f"field[contract/mysql/{target}]: {down}", down, cause=SkipCause.ENV, target=probed)
     tag = f"ct{target[:2]}{os.getpid()}"
@@ -1281,7 +1374,7 @@ def empty_table_cell(led: Ledger, releases: list[tuple[str, Path]], root: Path, 
 
     row = ("mysql", "-", SCEN, f"empty-{target}")
     since = stand_health.BOOK.mark()
-    down, probed = _warehouse_down(target)
+    down, probed = Deployed.of(target).down()
     if down:
         return led.skipped(*row, f"field[mysql/empty-at-baseline/{target}]: {down}", down, cause=SkipCause.ENV, target=probed)
     tag = f"em{target[:2]}{os.getpid()}"
@@ -1386,7 +1479,7 @@ def cells(releases: list[tuple[str, Path]], root: Path, states: list[str], cloud
                 e, "-", SCEN, "-", f"field[{e}/stream]: no {' / '.join(envs)}", "no url", cause=SkipCause.ENV)))
             continue
         url = os.environ[envs[0]]
-        recipes = [("recipes", "cleaned"), ("recipes", ""), ("recipes", "killed-baseline")] if engine in RECIPE_ENGINES else []
+        recipes = [("recipes", "cleaned"), ("recipes", ""), ("recipes", "killed-baseline")] if engine in Recipes.keys() else []
         kinds = [*recipes, ("snapshot", "")]
         for olds in sides(engine, "stream", (engine, "source"), (engine, "stream")):
             for baseline, how in kinds:
@@ -1398,7 +1491,7 @@ def cells(releases: list[tuple[str, Path]], root: Path, states: list[str], cloud
                                 lambda led, o=olds, e=engine, u=url, b=baseline, h=how, st=st: stream_cell(
                                     led, o, root, e, u, b, h, st)))
     mysql_cdc = os.environ.get("RIVET_CDC_MYSQL_URL", "")
-    for target in ("bigquery",) if cloud else ("clickhouse",):
+    for target in (t for t, warehouse in Deployed.every().items() if warehouse.cloud == cloud):
         for what, cell in (("contract", contract_cell), ("empty-at-baseline", empty_table_cell)):
             name = f"field[{what}/mysql/{target}]"
             if not mysql_cdc:

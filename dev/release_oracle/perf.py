@@ -25,7 +25,7 @@ release's init config.
 
 `cdc-conns` counts the connections one steady-state CDC run opens on the source, through
 a loopback proxy the harness owns (a server counter also counts the stand's healthchecks):
-at most CONN_CEILING[engine], and never more than the previous release.
+at most what CdcConnections says, and never more than the previous release.
 
 `cdc-conns-tables` counts them over one table and over four, each with a binary column: a
 further table opens no more connections than it did in the previous release.
@@ -58,6 +58,7 @@ the previous one's tolerance for ever, and turns red against the pinned one.
 
 from __future__ import annotations
 
+import abc
 import os
 import re
 import shutil
@@ -65,12 +66,12 @@ import statistics
 import sys
 import tempfile
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
 from ..pytools import registry
+from ..pytools.per_engine import PerEngine
 from .core import Ledger, SkipCause, port_of, rivet_bin, run
 from .live_owners import SOURCE_ENGINES
 from .regression import (
@@ -99,18 +100,50 @@ REPS = 3
 SHORT_WALL = 1.0
 SHORT_REPS = 9
 MIB = 1024 * 1024
-# What a bounded CDC run needs: one metadata connection plus the change stream, and on MySQL
-# one that asks for the charset of a table with a binary column. A MongoDB
-# driver client adds its own monitoring connections (3 per client, measured).
-CONN_CEILING = {  # ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum
-    **dict.fromkeys(SOURCE_ENGINES, 2), "mysql": 3, "mongo": 6,
-}  # ratchet-pin: end
+# ratchet-pin: cdc-connection-ceiling (review 2027-02-01) sum
+class CdcConnections(PerEngine):
+    """The connections a bounded CDC run may open: one for metadata and the change stream."""
+
+    most = 2
+
+
+class PostgresConnections(CdcConnections):
+    """The default."""
+
+    engine = "postgres"
+
+
+class MySqlConnections(CdcConnections):
+    """One more asks for the charset of a table with a binary column."""
+
+    engine = "mysql"
+    most = 3
+
+
+class SqlServerConnections(CdcConnections):
+    """The default."""
+
+    engine = "mssql"
+
+
+class OracleConnections(CdcConnections):
+    """The default."""
+
+    engine = "oracle"
+
+
+class MongoConnections(CdcConnections):
+    """Each client of the driver adds its own monitoring connections."""
+
+    engine = "mongo"
+    most = 6
+# ratchet-pin: end
+
+
 # A batch run needs one metadata connection plus the data read; the chunk planner probes on the first.
 BATCH_CONN_CEILING = {  # ratchet-pin: batch-connection-ceiling (review 2027-02-01) sum
     "full": 2, "chunked": 2,
 }  # ratchet-pin: end
-# The MongoDB driver opens two monitoring connections beside the one that reads.
-CONNS_PER_SESSION = {"mongo": 3}
 
 
 @dataclass(frozen=True)
@@ -231,24 +264,6 @@ def _oracle_delta(before: dict[str, int], after: dict[str, int], reported: dict[
     return out
 
 
-@dataclass(frozen=True)
-class Counter:
-    """How the harness reads one engine's own count of rivet's reads: where, what, and how two readings become a harm.
-
-    `cached` metrics come from a server cache that evicts, so a reading can lose a run's growth;
-    `worked` are the cached metrics a run that read the source must raise (not disk reads: a warm
-    buffer cache reads none); `user` is the login rivet connects as, for a counter scoped by it.
-    """
-
-    url: Callable[[str], str]
-    read: Callable[[str, str, str], dict[str, int] | None]
-    delta: Callable[[dict[str, int], dict[str, int], dict[str, int]], dict[str, int]]
-    metrics: tuple[str, ...]
-    cached: frozenset[str] = frozenset()
-    worked: tuple[str, ...] = ()
-    user: Callable[[str], str] = lambda url: ""
-
-
 def _login(url: str) -> str:
     """The upper-cased login of a database URL, as Oracle names a parsing schema."""
     from urllib.parse import unquote, urlparse
@@ -256,18 +271,123 @@ def _login(url: str) -> str:
     return unquote(urlparse(url).username or "").upper()
 
 
-COUNTERS: dict[str, Counter] = {}
-COUNTERS["postgres"] = Counter(lambda url: upstream_url(url), lambda url, own, user: _pg_counters(url),
-                        lambda before, after, reported: {k: after[k] - before[k] for k in after},
-                        HARM_GRADED["postgres"])
-COUNTERS["mysql"] = Counter(lambda url: url, lambda url, own, user: _mysql_counters(url),
-                     lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mysql"])
-COUNTERS["mongo"] = Counter(lambda url: url, lambda url, own, user: _mongo_counters(url),
-                     lambda before, after, reported: {k: after[k] - before[k] for k in after}, HARM_GRADED["mongo"])
-COUNTERS["mssql"] = Counter(lambda url: upstream_url(url), lambda url, own, user: _mssql_reads(url, own), _mssql_delta,
-                     ("mssql_logical_reads",), frozenset({"mssql_logical_reads"}), ("mssql_logical_reads",))
-COUNTERS["oracle"] = Counter(lambda url: os.environ.get("RIVET_ORACLE_SYSTEM_URL", ""), lambda url, own, user: _oracle_reads(url, user),
-                      _oracle_delta, HARM_GRADED["oracle"], frozenset(ORACLE_METRICS), HARM_GRADED["oracle"], _login)
+class Counter(PerEngine):
+    """How the harness reads one engine's own count of rivet's reads: where, what, and how two readings become a harm.
+
+    `cached` metrics come from a server cache that evicts, so a reading can lose a run's growth;
+    `worked` are the cached metrics a run that read the source must raise (not disk reads: a warm
+    buffer cache reads none); `session_connections` are those the driver opens for one session of rivet,
+    and `steady_snapshot` says that the wall of a first CDC run can be compared.
+    """
+
+    cached: frozenset[str] = frozenset()
+    worked: tuple[str, ...] = ()
+    session_connections = 1
+    steady_snapshot = True
+
+    @property
+    def metrics(self) -> tuple[str, ...]:
+        """The metrics a measured run carries."""
+        return HARM_GRADED[self.engine]
+
+    def url(self, url: str) -> str:
+        """Where the counters of the database behind `url` are read."""
+        return url
+
+    def user(self, url: str) -> str:
+        """The login rivet connects as, for a counter scoped by it."""
+        return ""
+
+    @abc.abstractmethod
+    def read(self, url: str, own: str, user: str) -> dict[str, int] | None:
+        """One reading; None when the server did not answer."""
+
+    def delta(self, before: dict[str, int], after: dict[str, int], reported: dict[str, int]) -> dict[str, int]:
+        """The harm between two readings of a run that `reported` its own."""
+        return {k: after[k] - before[k] for k in after}
+
+
+class PostgresCounter(Counter):
+    """The statistics of the database."""
+
+    engine = "postgres"
+
+    def url(self, url: str) -> str:
+        """Past toxiproxy."""
+        return upstream_url(url)
+
+    def read(self, url: str, own: str, user: str) -> dict[str, int] | None:
+        """The whole server's."""
+        return _pg_counters(url)
+
+
+class MySqlCounter(Counter):
+    """The server's status."""
+
+    engine = "mysql"
+
+    def read(self, url: str, own: str, user: str) -> dict[str, int] | None:
+        """The whole server's."""
+        return _mysql_counters(url)
+
+
+class SqlServerCounter(Counter):
+    """The plan cache, which holds the logical reads of each statement."""
+
+    engine = "mssql"
+    metrics = worked = ("mssql_logical_reads",)
+    cached = frozenset(metrics)
+
+    def url(self, url: str) -> str:
+        """Past toxiproxy."""
+        return upstream_url(url)
+
+    def read(self, url: str, own: str, user: str) -> dict[str, int] | None:
+        """The statements that name `own`."""
+        return _mssql_reads(url, own)
+
+    def delta(self, before: dict[str, int], after: dict[str, int], reported: dict[str, int]) -> dict[str, int]:
+        """The cache's growth in place of rivet's own count."""
+        return _mssql_delta(before, after, reported)
+
+
+class OracleCounter(Counter):
+    """V$SQL, read as SYSTEM."""
+
+    engine = "oracle"
+    cached = frozenset(ORACLE_METRICS)
+    worked = HARM_GRADED["oracle"]
+
+    def url(self, url: str) -> str:
+        """The administrator's login."""
+        return os.environ.get("RIVET_ORACLE_SYSTEM_URL", "")
+
+    def user(self, url: str) -> str:
+        """The schema that parses rivet's statements."""
+        return _login(url)
+
+    def read(self, url: str, own: str, user: str) -> dict[str, int] | None:
+        """The cursors `user` parsed."""
+        return _oracle_reads(url, user)
+
+    def delta(self, before: dict[str, int], after: dict[str, int], reported: dict[str, int]) -> dict[str, int]:
+        """The growth of every cursor."""
+        return _oracle_delta(before, after, reported)
+
+
+class MongoCounter(Counter):
+    """The server's status; the driver opens two monitoring connections beside the one that reads."""
+
+    engine = "mongo"
+    session_connections = 3
+    steady_snapshot = False
+
+    def read(self, url: str, own: str, user: str) -> dict[str, int] | None:
+        """The whole server's."""
+        return _mongo_counters(url)
+
+
+COUNTERS = Counter.every()
 
 
 class Probe(NamedTuple):
@@ -701,43 +821,93 @@ def _off_happy_path(led: Ledger, olds: dict[str, Path], root: Path) -> None:
     _multi(led, olds, root, url)
 
 
-PERF_PROBE = {"oracle": "ORC_PERF_PROBE"}
+class Burst(PerEngine):
+    """The one change set of the upgrade walk's CDC legs, in each engine's own words."""
+
+    @abc.abstractmethod
+    def write(self, url: str, lo: int, hi: int) -> None:
+        """Insert ids `lo`..`hi` in one big transaction, then update and delete some of them."""
 
 
-def _own(engine: str) -> str:
-    """The name of the table a CDC cell's source reads are counted by."""
-    return PERF_PROBE.get(engine, "orc_cdc_probe")
+class PostgresBurst(Burst):
+    """psql."""
 
+    engine = "postgres"
 
-def _cdc_changes(engine: str, url: str, lo: int) -> None:
-    """CDC_CHANGES changes from id `lo`: one big transaction of inserts, then updates and deletes."""
-    from .cdc import _mongosh, _mysql, _psql, _sqlcmd, _wait_mssql_captured
+    def write(self, url: str, lo: int, hi: int) -> None:
+        """Three statements."""
+        from .cdc import _psql
 
-    hi = lo + CDC_CHANGES - 1
-    if engine == "postgres":
         _psql(url, sql=(f"INSERT INTO orc_cdc_probe SELECT g, g, jsonb_build_object('k', g) "
                         f"FROM generate_series({lo}, {hi}) g;\n"
                         f"UPDATE orc_cdc_probe SET amount = amount + 1 WHERE id BETWEEN {lo} AND {hi} AND id % 10 = 0;\n"
                         f"DELETE FROM orc_cdc_probe WHERE id BETWEEN {lo} AND {hi} AND id % 17 = 0;\n"))
-    elif engine == "mysql":
+
+
+class MySqlBurst(Burst):
+    """The mysql client."""
+
+    engine = "mysql"
+
+    def write(self, url: str, lo: int, hi: int) -> None:
+        """Four statements."""
+        from .cdc import _mysql
+
         _mysql(url, ("SET SESSION cte_max_recursion_depth = 1000000; "
                      f"INSERT INTO orc_cdc_probe WITH RECURSIVE g(n) AS (SELECT {lo} UNION ALL SELECT n + 1 FROM g "
                      f"WHERE n < {hi}) SELECT n, n, JSON_OBJECT('k', n) FROM g; "
                      f"UPDATE orc_cdc_probe SET amount = amount + 1 WHERE id BETWEEN {lo} AND {hi} AND id % 10 = 0; "
                      f"DELETE FROM orc_cdc_probe WHERE id BETWEEN {lo} AND {hi} AND id % 17 = 0;"))
-    elif engine == "mssql":
+
+
+class SqlServerBurst(Burst):
+    """sqlcmd."""
+
+    engine = "mssql"
+
+    def write(self, url: str, lo: int, hi: int) -> None:
+        """Until the capture job took the last delete."""
+        from .cdc import _sqlcmd, _wait_mssql_captured
+
         _sqlcmd(url, sql=(f"INSERT INTO dbo.orc_cdc_probe SELECT n, n, CONCAT('{{\"k\":', n, '}}') FROM "
                           f"(SELECT TOP ({CDC_CHANGES}) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) + {lo - 1} AS n "
                           "FROM sys.all_objects a CROSS JOIN sys.all_objects b) q;\n"
                           f"UPDATE dbo.orc_cdc_probe SET amount = amount + 1 WHERE id BETWEEN {lo} AND {hi} AND id % 10 = 0;\n"
                           f"DELETE FROM dbo.orc_cdc_probe WHERE id BETWEEN {lo} AND {hi} AND id % 17 = 0;\n"))
         _wait_mssql_captured(url, "dbo_orc_cdc_probe", "delete", hi - hi % 17)
-    else:
+
+
+class OracleBurst(Burst):
+    """The upgrade walk's own table, written by its owner."""
+
+    engine = "oracle"
+
+    def write(self, url: str, lo: int, hi: int) -> None:
+        """Three statements."""
+        from .upgrade import _oracle_cdc_changes
+
+        _oracle_cdc_changes(url, lo)
+
+
+class MongoBurst(Burst):
+    """mongosh."""
+
+    engine = "mongo"
+
+    def write(self, url: str, lo: int, hi: int) -> None:
+        """Three statements."""
+        from .cdc import _mongosh
+
         _mongosh(url, (f"db.orc_cdc_probe.insertMany(Array.from({{length: {CDC_CHANGES}}}, "
                        f"(_, i) => ({{_id: {lo} + i, amount: i, meta: {{k: i}}}}))); "
                        f"db.orc_cdc_probe.updateMany({{_id: {{$gte: {lo}, $lte: {hi}}}, amount: {{$mod: [10, 0]}}}}, "
                        "{$inc: {amount: 1}}); "
                        f"db.orc_cdc_probe.deleteMany({{_id: {{$gte: {lo}, $lte: {hi}}}, amount: {{$mod: [17, 0]}}}});"))
+
+
+def _cdc_changes(engine: str, url: str, lo: int) -> None:
+    """CDC_CHANGES changes from id `lo`: one big transaction of inserts, then updates and deletes."""
+    Burst.of(engine).write(url, lo, lo + CDC_CHANGES - 1)
 
 
 class _Turns:
@@ -890,7 +1060,7 @@ def _conns(led: Ledger, prev: Path) -> None:
             except RuntimeError as why:
                 print(f"perf[{engine}/cdc-conns]: {why}", file=sys.stderr)
                 counted.append(None)
-        _grade_conns(led, engine, "cdc-conns", CONN_CEILING[engine], *counted)
+        _grade_conns(led, engine, "cdc-conns", CdcConnections.of(engine).most, *counted)
 
 
 def _batch_conns_side(binary: Path, prev: Path, root: Path, engine: str, url: str, mode: str,
@@ -921,7 +1091,7 @@ def _batch_conns(led: Ledger, prev: Path, root: Path) -> None:
     for label in perf_matrix.GROUPS["batch-conns"]:
         mode = MODE[label.removeprefix("batch-conns-")]
         for engine, url in _cells(led, label):
-            _grade_conns(led, engine, label, BATCH_CONN_CEILING[mode] * CONNS_PER_SESSION.get(engine, 1), _batch_conns_side(prev, prev, root, engine, url, mode, "prev"),
+            _grade_conns(led, engine, label, BATCH_CONN_CEILING[mode] * COUNTERS[engine].session_connections, _batch_conns_side(prev, prev, root, engine, url, mode, "prev"),
                          _batch_conns_side(rivet_bin(), prev, root, engine, url, mode, "cur"))
 
 
@@ -993,7 +1163,7 @@ def _cdc(led: Ledger, olds: dict[str, Path]) -> None:
         for engine, url in _cells(led, stage):
             first = stage == "cdc-snapshot"
             _grade_all(led, engine, stage, _snapshots(engine, url, binaries(olds)) if first else _drains(engine, url, stage, binaries(olds)),
-                       wall=not (first and engine == "mongo"))
+                       wall=not first or COUNTERS[engine].steady_snapshot)
 
 
 def _aa(led: Ledger, prev: Path, root: Path) -> None:

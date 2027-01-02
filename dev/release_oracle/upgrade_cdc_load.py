@@ -46,6 +46,10 @@ def _ops(k: int, cycle: int) -> list[tuple]:
 class Src:
     """One cdc-load cell's source: tables, changes, the engine-computed fingerprint, set-up and tear-down."""
 
+    engine: str
+    url_vars: tuple[str, ...]  # the env vars the cell needs, the capture URL first
+    zone: str | None = None  # its non-UTC zone (None: no variant)
+    empty_baseline = False  # the previous release's init writes a baseline, so a table can be empty AT one
     ts_type = "TIMESTAMP"
     anchor_first = False  # init writes no baseline: anchor the stream before the seed
     init_args: tuple[str, ...] = ("--tls", "disable")
@@ -109,6 +113,10 @@ def _join(rows) -> str:
 
 
 class MySQL(Src):
+    engine = "mysql"
+    url_vars = ("RIVET_CDC_MYSQL_URL",)
+    zone = "+09:00"
+    empty_baseline = True
     tz_note = "the server's GLOBAL time_zone, restored on exit"
 
     def sql(self, stmts):
@@ -126,7 +134,7 @@ class MySQL(Src):
 
     def __enter__(self):
         from .cdc import _container_for
-        self.attach = {"mysql": self.url}
+        self.attach = {self.engine: self.url}
         self.lock = stand_lock.hold(_container_for(self.url), alone=bool(self.tz))
         self.lock.__enter__()
         try:
@@ -154,6 +162,10 @@ class MySQL(Src):
 
 
 class Postgres(Src):
+    engine = "postgres"
+    url_vars = ("RIVET_CDC_POSTGRES_URL",)
+    zone = "Asia/Tokyo"
+    empty_baseline = True
     ts_type = "TIMESTAMPTZ"
     tz_note = "the default TimeZone of a database of the cell's own"
 
@@ -162,7 +174,7 @@ class Postgres(Src):
         super().__init__(url, tz, tag)
         self.db = self.slot = f"upg_{tag}"
         self.rivet_url = urlunsplit(urlsplit(url)._replace(path=f"/{self.db}"))
-        self.attach = {"postgres": self.rivet_url}
+        self.attach = {self.engine: self.rivet_url}
 
     def _psql(self, q: str, on: str = "rivet") -> Proc:
         from .cdc import _container_for, _no_container
@@ -200,6 +212,9 @@ class Postgres(Src):
 
 
 class MSSQL(Src):
+    engine = "mssql"
+    url_vars = ("RIVET_CDC_MSSQL_URL",)
+    zone = "+09:00"
     bq_epoch_int = "created_at // 1000000000"
     CT_OP = {"ins": "insert", "set_v": "update", "set_ts": "update", "neg": "update", "del": "delete"}
     ts_type = "DATETIMEOFFSET"
@@ -223,9 +238,9 @@ class MSSQL(Src):
         return _sqlcmd(self.url, sql=";\n".join(stmts) + ";\n").ok
 
     def create(self, t):
-        from .cdc import _lc_drop, _sqlcmd
+        from .cdc import MssqlCdc, _sqlcmd
         from .core import wait_until
-        _lc_drop("mssql", self.url, t)
+        MssqlCdc().drop(self.url, t)
         if not self.sql([f"CREATE TABLE dbo.{t} (id BIGINT PRIMARY KEY, v INT NOT NULL, created_at DATETIMEOFFSET NOT NULL)",
                          f"EXEC sys.sp_cdc_enable_table @source_schema='dbo', @source_name='{t}', "
                          f"@role_name=NULL, @capture_instance='dbo_{t}'"]):
@@ -236,8 +251,8 @@ class MSSQL(Src):
         ).stdout, tries=40, delay=1.5)
 
     def drop(self, t):
-        from .cdc import _lc_drop
-        _lc_drop("mssql", self.url, t)
+        from .cdc import MssqlCdc
+        MssqlCdc().drop(self.url, t)
 
     def apply(self, t, ops):
         from .cdc import _wait_mssql_captured
@@ -255,6 +270,9 @@ class MSSQL(Src):
 class Oracle(Src):
     """Oracle has no DuckDB scanner: the source fingerprint is read through python-oracledb."""
 
+    engine = "oracle"
+    url_vars = ("RIVET_UPG_ORACLE_CDC_URL", "RIVET_ORACLE_ORACLE_URL")
+    zone = "Asia/Tokyo"
     ts_type = "TIMESTAMP WITH TIME ZONE"
     anchor_first = True
     tz_note = ("the writing session's TIME_ZONE (values stored with the +09:00 region) and rivet's "
@@ -314,6 +332,8 @@ class Oracle(Src):
 
 
 class Mongo(Src):
+    engine = "mongo"
+    url_vars = ("RIVET_CDC_MONGO_URL",)
     anchor_first = True
     init_args = ()
     bq_id = "CAST(_id AS BIGINT)"  # MongoDB's `_id` lands as text, the rest as relaxed extended JSON
@@ -351,15 +371,7 @@ class Mongo(Src):
 #: Per cdc-load engine: the source class, the URL env vars it needs, its non-UTC zone (None: no variant).
 #: Oracle's capture URL is RIVET_UPG_ORACLE_CDC_URL, not RIVET_CDC_ORACLE_URL, which would switch on
 #: other stages' Oracle CDC cells.
-CDC_LOAD_ENGINES: dict[str, tuple[type[Src], tuple[str, ...], str | None]] = {}
-CDC_LOAD_ENGINES["mysql"] = (MySQL, ("RIVET_CDC_MYSQL_URL",), "+09:00")
-CDC_LOAD_ENGINES["postgres"] = (Postgres, ("RIVET_CDC_POSTGRES_URL",), "Asia/Tokyo")
-CDC_LOAD_ENGINES["mssql"] = (MSSQL, ("RIVET_CDC_MSSQL_URL",), "+09:00")
-CDC_LOAD_ENGINES["oracle"] = (Oracle, ("RIVET_UPG_ORACLE_CDC_URL", "RIVET_ORACLE_ORACLE_URL"), "Asia/Tokyo")
-CDC_LOAD_ENGINES["mongo"] = (Mongo, ("RIVET_CDC_MONGO_URL",), None)
-
-#: The engines whose previous-release init writes a baseline, so a table can be empty AT one.
-EMPTY_BASELINE_ENGINES = ("mysql", "postgres")
+CDC_LOAD_ENGINES: dict[str, tuple[type[Src], tuple[str, ...], str | None]] = {src.engine: (src, src.url_vars, src.zone) for src in Src.__subclasses__()}
 
 
 def _epoch(o, src: Src, rel: str) -> str:
@@ -562,7 +574,7 @@ def cdc_load_lane_cells(prev: Path, root: Path) -> list[tuple[object, object]]:
     the lane is the source server (MySQL's zone is server-GLOBAL, Oracle's capture shares the batch server)."""
     skips: list[tuple[object, object]] = []
     cells: list[tuple[object, object]] = []
-    for e, (_, envs, tz) in CDC_LOAD_ENGINES.items():
+    for e, (src, envs, tz) in CDC_LOAD_ENGINES.items():
         if not all(os.environ.get(v) for v in envs):
             skips.append((None, lambda led, e=e, envs=envs: led.skipped(
                 e, "-", SCEN, "cdc-load", f"upgrade[{e}/cdc-load]: no {' / '.join(envs)}", "no url", cause=SkipCause.ENV)))
@@ -571,7 +583,7 @@ def cdc_load_lane_cells(prev: Path, root: Path) -> list[tuple[object, object]]:
         for z, init_this in ((None, False), *(((tz, False),) if tz else ()), (None, True)):
             cells.append((server_of(url), lambda led, e=e, url=url, z=z, i=init_this: cdc_load_leg(
                 led, prev, root, e, url, z, init_this=i)))
-        if e in EMPTY_BASELINE_ENGINES:
+        if src.empty_baseline:
             cells.append((server_of(url), lambda led, e=e, url=url: cdc_load_leg(led, prev, root, e, url, empty=True)))
     return skips + cells
 
