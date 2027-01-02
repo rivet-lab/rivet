@@ -1,11 +1,13 @@
 //! The mark that tells the streams of several hosts apart in a state they share: a file beside the checkpoint the config names, on the disk of each.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::source::cdc::Position;
 use crate::source::cdc::checkpoint_identity::checkpoint_invalid;
-use crate::state::{CdcPositionRow, CdcStream};
+use crate::state::{CdcPositionRow, CdcPositions, CdcStream};
+use rivet_core::facade::change_order::stands_before;
 
 /// What the name of a mark adds to that of the checkpoint.
 const MARK: &str = ".stream";
@@ -87,6 +89,8 @@ pub(crate) struct MarkedStream {
     /// The stream as it was named when this was made; [`Self::now`] is it now.
     pub(crate) named: CdcStream,
     pub(crate) mark: Option<StreamMark>,
+    /// The position this process wrote last, and the stream as it was named then.
+    pub(crate) written: RefCell<Option<(CdcStream, Position)>>,
 }
 
 impl MarkedStream {
@@ -97,6 +101,28 @@ impl MarkedStream {
             stream.checkpoint = mark.id().ok().flatten().unwrap_or_default();
         }
         stream
+    }
+
+    /// Move the position this process wrote last on to `position`, by one statement; `false` where it wrote none, would go back or no longer finds it there.
+    pub(crate) fn move_on(
+        &self,
+        rows: &CdcPositions<'_>,
+        config: &str,
+        position: &Position,
+    ) -> Result<bool> {
+        let mut written = self.written.borrow_mut();
+        let Some((stream, was)) = written.as_mut() else {
+            return Ok(false);
+        };
+        let (from, to) = (was.json(), position.json());
+        if stands_before(to, from)
+            || *stream != self.now()
+            || !rows.move_on(stream, config, &from.to_string(), &to.to_string())?
+        {
+            return Ok(false);
+        }
+        *was = position.clone();
+        Ok(true)
     }
 
     /// The stream as the state is to name it from now on: under the mark it has, else under that of `own`, the row it takes over, else under a new one.

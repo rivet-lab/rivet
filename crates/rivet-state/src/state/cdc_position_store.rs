@@ -336,6 +336,34 @@ impl CdcPositions<'_> {
         Ok(goes_on.map(|row| row.stream).collect())
     }
 
+    /// Move `stream` of the config at `config` from `was` to `position`, in one statement; whether it still stood there.
+    pub fn move_on(
+        &self,
+        stream: &CdcStream,
+        config: &str,
+        was: &str,
+        position: &str,
+    ) -> Result<bool> {
+        let [export, source, destination, checkpoint] = key(stream);
+        let now = chrono::Utc::now().to_rfc3339().into();
+        let moved = self.store.db.execute(
+            "UPDATE cdc_position SET position = ?7, updated_at = ?8
+             WHERE export_name = ?1 AND source = ?2 AND destination = ?3 AND checkpoint = ?4
+               AND config = ?5 AND position = ?6",
+            &[
+                export,
+                source,
+                destination,
+                checkpoint,
+                config.into(),
+                was.into(),
+                position.into(),
+                now,
+            ],
+        )?;
+        Ok(moved == 1)
+    }
+
     /// Record `position` as where `stream` goes on from, in the place of what its checkpoint held under another name, source or destination, `None` when it starts over, and `came_from` as the rows it went on from.
     pub fn record(
         &self,

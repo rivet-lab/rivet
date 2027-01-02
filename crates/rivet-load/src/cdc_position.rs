@@ -1,6 +1,7 @@
 //! The position a change stream of a config goes on from, as the state keeps it.
 
 use std::borrow::Borrow;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use crate::cdc_readers::{ConfigStreams, folder_of, mark_of, still_read, stream_of};
@@ -169,6 +170,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             stream: MarkedStream {
                 named: stream_of(config, export, config_path, folder.as_deref()),
                 mark: mark_of(export, config_path, folder.as_deref()),
+                written: RefCell::default(),
             },
             reader: CdcReader {
                 config: me.config().into(),
@@ -765,8 +767,17 @@ impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
     }
 
     fn save(&self, position: &Position) -> Result<()> {
+        let rows = self.keeper()?.cdc_positions();
+        if self.stream.move_on(&rows, &self.reader.config, position)? {
+            return Ok(());
+        }
         let text = position.json().to_string();
-        let keep = || self.keep(Some(&text));
+        let keep = || {
+            self.keep(Some(&text))?;
+            let written = (self.stream.now(), position.clone());
+            *self.stream.written.borrow_mut() = Some(written);
+            Ok(())
+        };
         match self.own_row()?.is_none() && matches!(self.found()?, Found::Before(..)) {
             true => keep(),
             false => never_back(self, position, keep),
@@ -1027,6 +1038,56 @@ mod tests {
             let names = std::fs::read_dir(dir).unwrap();
             let names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
             assert_eq!(names, ["rivet.yaml"]);
+        });
+    }
+
+    /// A run that saves again and again does not take back what another process wrote to its row in between.
+    #[test]
+    fn the_next_save_sees_what_another_process_wrote() {
+        each_backend(|state, dir| {
+            let own = told_apart(state, O);
+            let [a, b] = [(); 2].map(|()| position(dir, own, state));
+            let save = |p: &StreamPosition<&StateStore>, n: i64| {
+                p.save(&at(n)).unwrap();
+                a.load().unwrap()
+            };
+            assert_eq!(save(&a, 1), Some(at(1)));
+            assert_eq!(save(&a, 2), Some(at(2)));
+            assert_eq!(save(&b, 5), Some(at(5)));
+            assert_eq!(save(&a, 3), Some(at(5)), "it stands further");
+            assert_eq!(save(&a, 6), Some(at(6)));
+            b.start_over().unwrap();
+            assert_eq!(save(&a, 7), Some(at(7)));
+        });
+    }
+
+    /// The saves of a run after its first move the row on by one statement, as long as the row and the mark of the stream stay as the run left them.
+    #[test]
+    fn the_next_save_is_one_statement() {
+        each_backend(|state, dir| {
+            let own = Of {
+                ck: "ck",
+                ..told_apart(state, O)
+            };
+            let p = position(dir, own, state);
+            let moved = |n| {
+                let config = &p.reader.config;
+                let rows = state.cdc_positions();
+                p.stream.move_on(&rows, config, &at(n)).unwrap()
+            };
+            assert!(!moved(1), "nothing was written yet");
+            p.save(&at(1)).unwrap();
+            assert!(moved(2) && moved(3));
+            assert_eq!(p.load().unwrap(), Some(at(3)));
+            assert!(!moved(2), "it would go back");
+            if let Some(mark) = &p.stream.mark {
+                assert!(mark.id().unwrap().is_some());
+                std::fs::remove_file(dir.join("ck.stream")).unwrap();
+                assert!(!moved(4), "the stream is named anew");
+                p.save(&at(4)).unwrap();
+                assert!(mark.id().unwrap().is_some());
+                assert!(moved(5));
+            }
         });
     }
 
