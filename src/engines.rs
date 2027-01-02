@@ -203,15 +203,6 @@ pub mod without_oracle {
             Err(oracle_feature_missing())
         }
 
-        fn refuse_unloadable_checkpoint_keys(
-            &self,
-            _checkpoint: Option<&str>,
-            _config_dir: &Path,
-            _collection: &str,
-        ) -> Result<()> {
-            Ok(())
-        }
-
         fn cdc_baseline_reads(
             &self,
             _source: SourceLink<'_>,
@@ -283,7 +274,6 @@ pub mod without_oracle {
 mod without_oracle_tests {
     use crate::engines::without_oracle::OracleFeatureMissing;
     use crate::source::engine_interface::{EngineInterface as _, SourceLink};
-    use std::path::Path;
 
     const URL: &str = "oracle://u@127.0.0.1:1/app";
 
@@ -311,10 +301,11 @@ mod without_oracle_tests {
                 .cdc_keyed_tables(&config, export)
                 .is_empty()
         );
-        OracleFeatureMissing
-            .recorded_cdc_key_types(None, &tables)
-            .expect("key types")
-            .refuse_mixed_on_source(URL, None)
+        let recorded = OracleFeatureMissing.recorded_cdc_key_types(None, &tables);
+        let anew = recorded.expect("key types").as_recorded_anew(URL, None);
+        let anew = anew.expect("nothing to ask");
+        assert_eq!(anew.typed_read("t", "SELECT * FROM t"), None);
+        anew.refuse_mixed_on_source(URL, None)
             .expect("nothing to refuse");
         assert_eq!(
             OracleFeatureMissing
@@ -322,9 +313,6 @@ mod without_oracle_tests {
                 .expect("incarnation"),
             None
         );
-        OracleFeatureMissing
-            .refuse_unloadable_checkpoint_keys(None, Path::new("."), "t")
-            .expect("no checkpoint keys");
     }
 
     /// A build without the `oracle` feature reads no grants and resolves no capture instance of an Oracle source.
@@ -371,6 +359,7 @@ mod without_oracle_tests {
             checkpoint: None,
             position: None,
             prior: crate::source::cdc::PriorRun::default(),
+            keys_owed: &[],
             anew: false,
             export_args: None,
         };
@@ -816,6 +805,7 @@ mod pipeline_answer_tests {
                     checkpoint: None,
                     position: None,
                     prior: Default::default(),
+                    keys_owed: &[],
                     anew: false,
                     export_args: None,
                 };
@@ -835,6 +825,17 @@ mod pipeline_answer_tests {
                 collections,
                 "{engine:?}"
             );
+            let recorded = e.recorded_cdc_key_types(None, &tables).unwrap();
+            assert_eq!(recorded.typed_read("orders", "SELECT * FROM orders"), None);
+            let checkpoint = serde_json::json!({"at": 7, "idt": {"orders": [0]}});
+            let row_position =
+                recorded.row_position(&crate::source::cdc::Position::new(checkpoint.clone()));
+            let bare = serde_json::json!({"at": 7}).to_string();
+            let whole = checkpoint.to_string();
+            let want = if collections { bare } else { whole };
+            assert_eq!(row_position, want, "{engine:?}");
+            let anew = recorded.as_recorded_anew(url, None);
+            assert_eq!(anew.is_err(), collections, "{engine:?}");
             let dir = tempfile::tempdir().unwrap();
             let config = keyed_cdc(dir.path(), engine);
             let keyed = e.cdc_keyed_tables(&config, &config.exports[0]);
@@ -871,6 +872,7 @@ mod pipeline_answer_tests {
                 checkpoint: None,
                 position: None,
                 prior: Default::default(),
+                keys_owed: &[],
                 anew: false,
                 export_args: None,
             };
@@ -920,6 +922,7 @@ mod pipeline_answer_tests {
                 checkpoint: Some(&checkpoint),
                 position: None,
                 prior: Default::default(),
+                keys_owed: &[],
                 anew: false,
                 export_args: None,
             });
