@@ -635,6 +635,8 @@ impl ProgressKey {
 pub struct ProgressClaim<'s> {
     state: &'s StateStore,
     key: ProgressKey,
+    /// The stored rows, when this run saw their tables later than they tell.
+    looked_at_before: Option<String>,
 }
 
 impl ProgressClaim<'_> {
@@ -645,27 +647,19 @@ impl ProgressClaim<'_> {
 
     /// Record how the tables of this stream were seen by the run that ends now; for a run that succeeded, since a failed one leaves the stored progress as it found it.
     pub fn keep_last_look(&self) -> Result<()> {
-        let (name, source) = (&self.key.export_name, &self.key.source);
-        let db = &self.state.db;
-        let stored: Option<Option<String>> = db.query_opt(
-            "SELECT population FROM export_state WHERE export_name = ?1 AND prefix = ?2",
-            &[name.as_str().into(), source.as_str().into()],
-            |r| r.opt_text(0),
+        let Some(before) = &self.looked_at_before else {
+            return Ok(());
+        };
+        self.state.db.execute(
+            "UPDATE export_state SET population = ?3 \
+             WHERE export_name = ?1 AND prefix = ?2 AND population = ?4",
+            &[
+                self.key.export_name.as_str().into(),
+                self.key.source.as_str().into(),
+                self.key.population.as_str().into(),
+                before.as_str().into(),
+            ],
         )?;
-        let population = self.key.population.as_str();
-        if stored
-            .flatten()
-            .is_some_and(|was| same_rows(&was, population) && seen_since(&was, population))
-        {
-            db.execute(
-                "UPDATE export_state SET population = ?3 WHERE export_name = ?1 AND prefix = ?2",
-                &[
-                    name.as_str().into(),
-                    source.as_str().into(),
-                    population.into(),
-                ],
-            )?;
-        }
         Ok(())
     }
 
@@ -697,7 +691,7 @@ impl ProgressClaim<'_> {
     pub fn resume_run_id(&self) -> Result<Option<String>> {
         self.state
             .cursors()
-            .get_resume_run_id(&self.key.export_name, &self.key.source)
+            .stored_resume_run_id(&self.key.export_name, &self.key.source)
     }
 
     /// The interrupted range-chunk run of this stream and its plan hash.
@@ -771,6 +765,11 @@ impl Cursors<'_> {
         self.store
             .progress()
             .adopt_respelled_source(export_name, scope)?;
+        self.stored(export_name, scope)
+    }
+
+    /// The cursor of `export_name` under `scope` itself, whose other spellings a claim has moved onto it.
+    fn stored(&self, export_name: &str, scope: &str) -> Result<CursorState> {
         Ok(self
             .store
             .db
@@ -794,9 +793,9 @@ impl Cursors<'_> {
             }))
     }
 
-    /// Read the cursor for a run progressing on `expected`, refusing one written for another column.
+    /// Read the cursor for a claimed run progressing on `expected`, refusing one written for another column.
     fn get_owned(&self, export_name: &str, scope: &str, expected: &str) -> Result<CursorState> {
-        let state = self.get(export_name, scope)?;
+        let state = self.stored(export_name, scope)?;
         let Some(value) = state.last_cursor_value.as_deref() else {
             return Ok(state);
         };
@@ -854,7 +853,7 @@ impl Cursors<'_> {
         })
     }
 
-    /// Advance the cursor of `key` and record which column/key and which stream it belongs to.
+    /// Advance the cursor of `key` and record which column/key and which stream it belongs to; an unfinished run keeps the rows it was opened over.
     pub fn update_with_column(&self, key: &ProgressKey, cursor_value: &str) -> Result<()> {
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
         let cursor_column = key.column.as_deref().ok_or_else(|| {
@@ -865,7 +864,6 @@ impl Cursors<'_> {
             ))
         })?;
         self.store.progress().claim_legacy_row(export_name, scope)?;
-        let looked = self.population_the_run_began_over(key, |_| true)?;
         let now = chrono::Utc::now().to_rfc3339();
         let sql = "INSERT INTO export_state \
              (export_name, prefix, last_cursor_value, last_run_at, cursor_column, stream, \
@@ -877,7 +875,9 @@ impl Cursors<'_> {
                 cursor_column = excluded.cursor_column,
                 stream = excluded.stream,
                 source_schema = excluded.source_schema,
-                population = excluded.population,
+                population = CASE WHEN export_state.resume_run_id IS NULL \
+                    THEN excluded.population \
+                    ELSE COALESCE(export_state.population, excluded.population) END,
                 destination = excluded.destination";
         let landing = (key.landing != Landing::default()).then_some(key.landing.to_stored());
         self.store.db.execute(
@@ -890,7 +890,7 @@ impl Cursors<'_> {
                 cursor_column.into(),
                 key.stream.as_str().into(),
                 key.schema.as_str().into(),
-                looked.as_deref().unwrap_or(&key.population).into(),
+                key.population.as_str().into(),
                 landing.into(),
             ],
         )?;
@@ -915,7 +915,6 @@ impl Cursors<'_> {
     pub fn set_resume_run_id(&self, key: &ProgressKey, run_id: &str) -> Result<()> {
         let (export_name, scope) = (key.export_name.as_str(), key.source.as_str());
         self.store.progress().claim_legacy_row(export_name, scope)?;
-        let looked = self.population_the_run_began_over(key, |run| run == run_id)?;
         let now = chrono::Utc::now().to_rfc3339();
         let sql = "INSERT INTO export_state \
              (export_name, prefix, resume_run_id, last_run_at, stream, resume_owner, \
@@ -924,7 +923,9 @@ impl Cursors<'_> {
              ON CONFLICT(export_name, prefix) DO UPDATE SET \
                 resume_run_id = excluded.resume_run_id, stream = excluded.stream, \
                 resume_owner = excluded.resume_owner, source_schema = excluded.source_schema, \
-                population = excluded.population";
+                population = CASE WHEN export_state.resume_run_id = excluded.resume_run_id \
+                    THEN COALESCE(export_state.population, excluded.population) \
+                    ELSE excluded.population END";
         self.store.db.execute(
             sql,
             &[
@@ -935,7 +936,7 @@ impl Cursors<'_> {
                 key.stream.as_str().into(),
                 key.mode.into(),
                 key.schema.as_str().into(),
-                looked.as_deref().unwrap_or(&key.population).into(),
+                key.population.as_str().into(),
             ],
         )?;
         self.store
@@ -944,32 +945,16 @@ impl Cursors<'_> {
         Ok(())
     }
 
-    /// The rows the unfinished run of `key` was opened over, with its look at their tables; `None` when no run is unfinished, it is not one that `goes_on`, or it told less of the tables than `key` does.
-    fn population_the_run_began_over(
-        &self,
-        key: &ProgressKey,
-        goes_on: impl Fn(&str) -> bool,
-    ) -> Result<Option<String>> {
-        let stored = self.store.db.query_opt(
-            "SELECT resume_run_id, population FROM export_state \
-             WHERE export_name = ?1 AND prefix = ?2",
-            &[key.export_name.as_str().into(), key.source.as_str().into()],
-            |r| r.opt_text(0).zip(r.opt_text(1)),
-        )?;
-        let now = key.population.as_str();
-        Ok(stored
-            .flatten()
-            .filter(|(run, was)| {
-                goes_on(run) && same_rows(was, now) && !lacks_the_incarnation(was, now)
-            })
-            .map(|(_, was)| was))
-    }
-
     /// The persisted in-progress keyset run_id, or None when no run is in progress.
     pub fn get_resume_run_id(&self, export_name: &str, scope: &str) -> Result<Option<String>> {
         self.store
             .progress()
             .adopt_respelled_source(export_name, scope)?;
+        self.stored_resume_run_id(export_name, scope)
+    }
+
+    /// The in-progress run_id under `scope` itself, whose other spellings a claim has moved onto it.
+    fn stored_resume_run_id(&self, export_name: &str, scope: &str) -> Result<Option<String>> {
         let sql = "SELECT resume_run_id FROM export_state \
                    WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
                    ORDER BY prefix DESC LIMIT 1";
@@ -1710,6 +1695,7 @@ impl<'a> Progress<'a> {
             return Ok(ProgressClaim {
                 state: self.store,
                 key,
+                looked_at_before: None,
             });
         };
         if let Some((was, now)) = stored.another_than(&key) {
@@ -1757,9 +1743,11 @@ impl<'a> Progress<'a> {
             self.claim_landing(&key, &cursor, landing)?;
         }
         self.record_what_progress_lacks(&key, &stored, &held)?;
+        let looked_at_before = (stored.population).filter(|was| seen_since(was, &key.population));
         Ok(ProgressClaim {
             state: self.store,
             key,
+            looked_at_before,
         })
     }
 
@@ -2023,6 +2011,7 @@ mod tests {
         let claim = ProgressClaim {
             state: &s,
             key: ProgressKey::chunked("orders", "src"),
+            looked_at_before: None,
         };
         let err = claim.cursor().unwrap_err();
         crate::error::assert_coded(&err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
@@ -4401,7 +4390,7 @@ mod tests {
         assert_eq!(read(), [found]);
     }
 
-    /// A run that goes on keeps the look it was opened with through its pages; another run, other rows, or a row that told of no table takes the look of now.
+    /// A run that goes on keeps the look it was opened with through its pages; another run, or a row that told of no table, takes the look of now.
     #[test]
     fn a_run_that_goes_on_keeps_the_look_it_was_opened_with() {
         let of = |query: &str, number: Option<&str>| {
@@ -4420,11 +4409,11 @@ mod tests {
         for (opened, run, now, kept) in [
             (&first, "r1", &later, true),
             (&first, "r2", &later, false),
-            (&first, "r1", &of("other", Some("2")), false),
             (&of("q", None), "r1", &later, false),
         ] {
             let s = store();
             s.cursors().set_resume_run_id(opened, "r1").unwrap();
+            s.progress().claim(now.clone()).unwrap();
             s.cursors().set_resume_run_id(now, run).unwrap();
             s.cursors().update_with_column(now, "10").unwrap();
             let want = if kept { opened } else { now };

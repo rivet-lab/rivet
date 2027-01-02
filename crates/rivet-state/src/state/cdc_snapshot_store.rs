@@ -37,6 +37,15 @@ impl Kept {
     }
 }
 
+/// The text a row holds of what the catalog told of each table.
+fn kept_text(seen: &std::collections::BTreeMap<String, Sighting>) -> Result<String> {
+    let kept: std::collections::BTreeMap<&String, Kept> = seen
+        .iter()
+        .map(|(table, seen)| (table, Kept::of(seen)))
+        .collect();
+    serde_json::to_string(&kept).or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)
+}
+
 /// What the store knows of the baselines of a change stream.
 pub struct BaselineLog<'a> {
     pub(super) store: &'a StateStore,
@@ -142,12 +151,12 @@ impl BaselineLog<'_> {
         })
     }
 
-    /// What the catalog told of each table the CDC stream of `key` read into `destination`; empty when none is recorded.
+    /// What the catalog told of each table the CDC stream of `key` read into `destination`, empty when nothing is recorded of them; `None` when the capture itself is not recorded.
     pub fn captured_numbers(
         &self,
         key: &ProgressKey,
         destination: &str,
-    ) -> Result<std::collections::BTreeMap<String, Sighting>> {
+    ) -> Result<Option<std::collections::BTreeMap<String, Sighting>>> {
         let row = self.store.db.query_opt(
             "SELECT population FROM export_state \
              WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3",
@@ -158,10 +167,12 @@ impl BaselineLog<'_> {
             ],
             |r| r.opt_text(0),
         )?;
-        let kept: Option<std::collections::BTreeMap<String, Kept>> =
-            row.flatten().and_then(|t| serde_json::from_str(&t).ok());
-        let seen = kept.unwrap_or_default().into_iter();
-        Ok(seen.map(|(table, kept)| (table, kept.seen())).collect())
+        Ok(row.map(|held| {
+            let kept: Option<std::collections::BTreeMap<String, Kept>> =
+                held.and_then(|t| serde_json::from_str(&t).ok());
+            let seen = kept.unwrap_or_default().into_iter();
+            seen.map(|(table, kept)| (table, kept.seen())).collect()
+        }))
     }
 
     /// Record `numbers` as the tables the stream of `key` reads into `destination`; a stream whose capture is not recorded keeps none.
@@ -171,10 +182,6 @@ impl BaselineLog<'_> {
         destination: &str,
         numbers: &std::collections::BTreeMap<String, Sighting>,
     ) -> Result<()> {
-        let kept: std::collections::BTreeMap<&String, Kept> = numbers
-            .iter()
-            .map(|(table, seen)| (table, Kept::of(seen)))
-            .collect();
         self.store.db.execute(
             "UPDATE export_state SET population = ?4 \
              WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3 AND stream = ?5",
@@ -182,9 +189,7 @@ impl BaselineLog<'_> {
                 key.export_name.as_str().into(),
                 key.source.as_str().into(),
                 destination.into(),
-                serde_json::to_string(&kept)
-                    .or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?
-                    .into(),
+                kept_text(numbers)?.into(),
                 key.stream.as_str().into(),
             ],
         )?;
@@ -242,17 +247,30 @@ impl BaselineLog<'_> {
 
     /// Record the tables of `key` as what its CDC stream captures into `destination` from this run on.
     pub fn record_captured_tables(&self, key: &ProgressKey, destination: &str) -> Result<()> {
+        self.record_capture(key, destination, &std::collections::BTreeMap::new())
+    }
+
+    /// [`Self::record_captured_tables`] with what the catalog told of them, in one statement; nothing told leaves what is recorded.
+    pub fn record_capture(
+        &self,
+        key: &ProgressKey,
+        destination: &str,
+        seen: &std::collections::BTreeMap<String, Sighting>,
+    ) -> Result<()> {
+        let told = (!seen.is_empty()).then(|| kept_text(seen)).transpose()?;
         self.store.db.execute(
-            "INSERT INTO export_state (export_name, prefix, stream, destination)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO export_state (export_name, prefix, stream, destination, population)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(export_name, prefix) DO UPDATE SET
                 stream = excluded.stream,
-                destination = excluded.destination",
+                destination = excluded.destination,
+                population = COALESCE(excluded.population, export_state.population)",
             &[
                 key.export_name.as_str().into(),
                 key.source.as_str().into(),
                 key.stream.as_str().into(),
                 destination.into(),
+                told.into(),
             ],
         )?;
         Ok(())
@@ -487,22 +505,34 @@ mod tests {
             ("b".to_string(), seen("2027-01-01T00:00:00Z", Some("b.1:4"))),
         ]);
         let none = std::collections::BTreeMap::new();
-        let read = |out: &str| s.baselines().captured_numbers(&key(&["a"]), out).unwrap();
+        let held = |out: &str| s.baselines().captured_numbers(&key(&["a"]), out).unwrap();
+        let read = |out: &str| held(out).unwrap_or_default();
         s.baselines()
             .record_captured_numbers(&key(&["a"]), "b/out", &one)
             .unwrap();
-        assert_eq!(read("b/out"), none, "no capture is recorded yet");
+        assert_eq!(held("b/out"), None, "no capture is recorded yet");
         s.baselines()
             .record_captured_tables(&key(&["a"]), "b/out")
             .unwrap();
         s.baselines()
             .record_captured_numbers(&key(&["a", "z"]), "b/out", &one)
             .unwrap();
-        assert_eq!(read("b/out"), none, "another table set is another stream");
+        assert_eq!(
+            held("b/out"),
+            Some(none.clone()),
+            "another table set is another stream"
+        );
         s.baselines()
             .record_captured_numbers(&key(&["a"]), "b/out", &one)
             .unwrap();
         assert_eq!((read("b/out"), read("b/other")), (one, none.clone()));
+        let two = std::collections::BTreeMap::from([("a".to_string(), seen("7", None))]);
+        for (told, held) in [(&two, &two), (&none, &two)] {
+            s.baselines()
+                .record_capture(&key(&["a"]), "b/out", told)
+                .unwrap();
+            assert_eq!(&read("b/out"), held, "nothing told leaves what is recorded");
+        }
         s.baselines()
             .forget_captured_tables(&key(&["a"]), "b/out")
             .unwrap();
