@@ -1,6 +1,7 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
+mod broken_text;
 mod captured_facts;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -42,7 +43,7 @@ use crate::config::TlsConfig;
 pub use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{
     PgTxnGuard, TXN_FORMATS, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
-    text_row_within, text_rows,
+    text_row_within, text_rows, unchecked_text,
 };
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
@@ -76,15 +77,56 @@ pub fn pg_in_recovery(source_url: &str, tls: Option<&TlsConfig>) -> bool {
     )
 }
 
+/// Whether the index `i` tells every row read from its table apart: it is built, and no child table that inherits its table holds rows beside it; the chunks of a TimescaleDB hypertable do not, as each key of one holds the columns it is cut by.
+macro_rules! key_holds {
+    ($index:literal) => {
+        concat!(
+            $index,
+            ".indisvalid AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h \
+               JOIN pg_catalog.pg_class p ON p.oid = h.inhparent \
+               JOIN pg_catalog.pg_namespace s ON s.oid = p.relnamespace \
+              WHERE h.inhparent = ",
+            $index,
+            ".indrelid AND p.relkind <> 'p' \
+                AND CASE WHEN pg_catalog.to_regclass('_timescaledb_catalog.hypertable') IS NULL THEN TRUE \
+                    ELSE pg_catalog.strpos(pg_catalog.query_to_xml(pg_catalog.format( \
+                         'SELECT 1 FROM _timescaledb_catalog.hypertable WHERE schema_name = %L AND table_name = %L', \
+                         s.nspname, p.relname), FALSE, FALSE, '')::pg_catalog.text, '<row>') = 0 END)"
+        )
+    };
+}
+pub(crate) use key_holds;
+
+/// The columns the index `i` is unique over, in its order, without the ones it only carries.
+macro_rules! key_columns {
+    ($index:literal) => {
+        concat!(
+            "(",
+            $index,
+            ".indkey::pg_catalog.int2[])[0:",
+            $index,
+            ".indnkeyatts - 1]"
+        )
+    };
+}
+pub(crate) use key_columns;
+
+/// [`key_columns`] of the index `i`.
+const KEY_COLUMNS: &str = key_columns!("i");
+
+/// [`key_holds`] of the index `i`.
+pub(crate) const KEY_HOLDS: &str = key_holds!("i");
+
 /// The catalog read of the primary key of `table` as one `chr(31)`-joined cell, in key order.
 pub(crate) fn primary_key_sql(table: TableName<'_>) -> String {
     format!(
         "SELECT string_agg(a.attname::pg_catalog.text, chr(31) ORDER BY k.ord) \
          FROM pg_index i \
-         CROSS JOIN LATERAL unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(attnum, ord) \
+         CROSS JOIN LATERAL unnest({KEY_COLUMNS}) WITH ORDINALITY AS k(attnum, ord) \
          JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
-         WHERE i.indrelid = to_regclass('{}') AND i.indisprimary",
-        table.as_written().replace('\'', "''")
+         WHERE i.indrelid = to_regclass('{}') AND i.indisprimary AND {}",
+        table.as_written().replace('\'', "''"),
+        seeded!("unheld-key-told-as-a-key", "TRUE", KEY_HOLDS)
     )
 }
 
@@ -342,10 +384,10 @@ impl PostgresSource {
             client.query(&probe, &[])
         })
         .map_err(|e| {
-            timed_out(
+            crate::source::StatementDurationTimeout::of_a_question(timed_out(
                 anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &POSTGRES, e),
                 statement_timeout_s,
-            )
+            ))
         })?;
         let Some(row) = rows.first() else {
             return Ok(None);
@@ -650,7 +692,7 @@ pub(crate) fn single_int_pk_on(
     let pk_sql = format!(
         "SELECT a.attname::pg_catalog.text, t.typname::pg_catalog.text \
          FROM pg_index i \
-         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY({KEY_COLUMNS}) \
          JOIN pg_type t ON t.oid = a.atttypid \
          WHERE i.indrelid = {NAMED_RELATION} \
            AND i.indisprimary"
@@ -706,7 +748,10 @@ fn introspect_pg_on(
              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
              WHERE i.indrelid = {NAMED_RELATION} \
                AND i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull \
-               AND i.indpred IS NULL AND i.indisvalid"
+               AND i.indpred IS NULL AND {KEY_HOLDS} \
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint n \
+                                WHERE n.conrelid = a.attrelid AND n.contype = 'n' \
+                                  AND NOT n.convalidated AND a.attnum = ANY(n.conkey))"
             ),
             &[&table],
         )
@@ -896,18 +941,20 @@ impl Batches<'_> {
     }
 }
 
-/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows.
+/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows; `asked` counts the rows asked for.
 fn pg_run_export(
     client: &mut Client,
     built_sql: &str,
     request: &crate::source::ExportRequest<'_>,
     sink: &mut dyn crate::source::BatchSink,
     digits: Digits,
+    asked: &mut usize,
 ) -> Result<(usize, bool)> {
     let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let mut txn = client.transaction().pg()?;
     txn.batch_execute(&format!(
-        "{TXN_FORMATS}{NO_PARALLEL_PLAN}{}",
+        "{TXN_FORMATS}{}{NO_PARALLEL_PLAN}{}",
+        unchecked_text(),
         set_local_limits(tuning.limits())
     ))
     .pg()?;
@@ -942,6 +989,7 @@ fn pg_run_export(
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
+        *asked += requested;
         let mut portion_rows = 0;
         let mut rows = txn.query_portal_raw(&portal, portion(requested)).pg()?;
         while let Some(row) = rows.next().pg()? {
@@ -991,7 +1039,7 @@ fn pg_run_export(
 impl Catalog for PostgresSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         self.within_limits(|client| type_mappings_on(client, query, column_overrides))
@@ -999,7 +1047,7 @@ impl Catalog for PostgresSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -1018,7 +1066,11 @@ impl Catalog for PostgresSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>> {
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         let Some(relation) = whole_relation(query) else {
             return self.within_limits(|client| column_nullable_on(client, query, column));
         };
@@ -1030,13 +1082,16 @@ impl Catalog for PostgresSource {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         self.within_limits(|client| explain_read(client, query))
@@ -1185,9 +1240,20 @@ impl crate::source::Source for PostgresSource {
         };
         self.read_untold = true;
 
-        let (total_rows, had_schema) =
-            pg_run_export(&mut self.client, &built.sql, request, sink, digits)
-                .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
+        let mut asked = 0;
+        let (total_rows, had_schema) = pg_run_export(
+            &mut self.client,
+            &built.sql,
+            request,
+            sink,
+            digits,
+            &mut asked,
+        )
+        .map_err(|e| {
+            let (sql, limits) = (one_statement(&built.sql), request.tuning.limits());
+            broken_text::named(&mut self.client, sql, limits, asked, e)
+        })
+        .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
 
         if empty_result_needs_schema(had_schema) {
             sink.on_schema(Arc::new(Schema::empty()))?;
@@ -1214,13 +1280,13 @@ impl crate::source::Source for PostgresSource {
         cdc::slot::slot_exists_on(&mut self.client, slot)
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.scalar_within(sql, 0)
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
+        self.scalar_within(sql, self.limits.question_timeout_s)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.scalar_within(sql, statement_timeout_s)
@@ -1560,6 +1626,7 @@ mod tests {
         source.limits = crate::tuning::StatementLimits {
             statement_timeout_s: 7,
             lock_timeout_s: 2,
+            ..Default::default()
         };
         let context = source.server_context().unwrap();
         assert!(
@@ -1635,12 +1702,13 @@ mod tests {
                 &mut client,
                 "SELECT id FROM t",
                 &crate::source::ExportRequest::unwrapped(
-                    "SELECT id FROM t",
+                    &crate::sql::Statement::in_test("SELECT id FROM t"),
                     &crate::tuning::SourceTuning::from_config(Some(&cfg)),
                     &crate::types::ColumnOverrides::new(),
                 ),
                 &mut Seen::default(),
                 postgres::Digits::Asked(None),
+                &mut 0,
             )
             .map_err(|e| postgres::timed_out(e, seconds))
             .unwrap_err();
@@ -1672,6 +1740,7 @@ mod tests {
         source.limits = crate::tuning::StatementLimits {
             statement_timeout_s: 5,
             lock_timeout_s: 2,
+            ..Default::default()
         };
         source.server_context();
         drop(source);
@@ -1786,12 +1855,13 @@ mod tests {
             &mut client,
             "SELECT id FROM t",
             &crate::source::ExportRequest::unwrapped(
-                "SELECT id FROM t",
+                &crate::sql::Statement::in_test("SELECT id FROM t"),
                 &crate::tuning::SourceTuning::from_config(Some(tuning)),
                 &crate::types::ColumnOverrides::new(),
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         )
         .unwrap();
         drop(client);
@@ -1871,12 +1941,13 @@ mod tests {
             &mut client,
             "SELECT t FROM t",
             &crate::source::ExportRequest::unwrapped(
-                "SELECT t FROM t",
+                &crate::sql::Statement::in_test("SELECT t FROM t"),
                 &crate::tuning::SourceTuning::from_config(Some(&cfg)),
                 &crate::types::ColumnOverrides::new(),
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         );
         assert_eq!(read.unwrap(), (2_000, true));
         drop(client);

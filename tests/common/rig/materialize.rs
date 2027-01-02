@@ -215,6 +215,16 @@ impl Rig {
         self.rerender_all_materializations()
     }
 
+    /// Put `lines` in place of the source's `tls:` block and return the lines it had.
+    pub fn swap_tls_lines(&mut self, lines: Vec<String>) -> Vec<String> {
+        let block = |l: &String| l.starts_with("tls:") || l.starts_with("  accept_invalid_certs:");
+        let (had, mut kept): (Vec<_>, Vec<_>) = self.source_lines.drain(..).partition(block);
+        kept.extend(lines);
+        self.source_lines = kept;
+        self.rerender_all_materializations();
+        had
+    }
+
     /// Replace the first TOP-level line starting with `prefix` (a `load:` section, say)
     /// over the same config path — for a second stage that changes what the warehouse
     /// side declares about an export already written. Panics if no line matches.

@@ -1850,6 +1850,10 @@ impl crate::destination::Destination for SlowDest {
     fn r#move(&self, _: &str, _: &str) -> crate::error::Result<()> {
         unreachable!()
     }
+
+    fn abort_unfinished_uploads(&self, _: &dyn Fn(&str) -> bool) -> crate::error::Result<usize> {
+        unreachable!()
+    }
 }
 
 /// `upload_parallelism` bounds the parts on their way; they are handed back in part order, and a refused one fails the read beside those that landed.

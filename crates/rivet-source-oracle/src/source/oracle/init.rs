@@ -2,7 +2,6 @@
 
 use crate::config::SourceType;
 use crate::error::Result;
-use crate::source::Source;
 use crate::source::catalog::Catalog;
 use crate::source::oracle::OracleSource;
 
@@ -16,7 +15,7 @@ fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<OracleSo
 
 /// The owner init reads when none is given: the session's current schema.
 fn current_schema(conn: &mut OracleSource) -> Result<String> {
-    conn.query_scalar("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual")?
+    conn.scalar_read("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual")?
         .ok_or_else(|| {
             crate::error::coded(
                 crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -89,7 +88,7 @@ fn introspect(
     }
     let probe = Catalog::type_mappings(
         conn,
-        &init::select_all(crate::sql::dialect::SqlEngine::Oracle, &[&schema, &table]),
+        &crate::sql::select_all_of(crate::sql::dialect::SqlEngine::Oracle, &[&schema, &table]),
         &ColumnOverrides::default(),
     );
     let unreadable = init::probe_keyset_refusals(SourceType::Oracle, &mut columns, probe, || {
@@ -100,7 +99,7 @@ fn introspect(
         )
     })?;
     let (owner, name) = (lit(&schema), lit(&table));
-    let stats = conn.query_scalar(&format!(
+    let stats = conn.scalar_read(&format!(
         "SELECT NVL(TO_CHAR(num_rows), 'NULL') FROM all_tables \
          WHERE owner = '{owner}' AND table_name = '{name}'"
     ))?;
@@ -108,7 +107,7 @@ fn introspect(
     let row_estimate = match stats.as_deref() {
         Some("NULL") => {
             let counted = conn
-                .query_scalar(&capped_count_sql(&schema, &table))?
+                .scalar_read(&capped_count_sql(&schema, &table))?
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(0);
             let probe = unanalyzed_estimate(counted);
@@ -232,6 +231,9 @@ fn synonym_target(
     }))
 }
 
+/// Whether the constraint `k` holds for every row: it is on, and the rows that were there before it were checked.
+const KEY_HOLDS: &str = "k.status = 'ENABLED' AND k.validated = 'VALIDATED'";
+
 fn columns_of(conn: &mut OracleSource, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {
     let (owner, name) = (lit(schema), lit(table));
     let columns_sql = format!(
@@ -243,7 +245,7 @@ fn columns_of(conn: &mut OracleSource, schema: &str, table: &str) -> Result<Vec<
          LEFT JOIN (SELECT cc.column_name FROM all_constraints k \
                     JOIN all_cons_columns cc ON cc.owner = k.owner \
                       AND cc.constraint_name = k.constraint_name \
-                    WHERE k.constraint_type = 'P' AND k.owner = '{owner}' \
+                    WHERE k.constraint_type = 'P' AND {KEY_HOLDS} AND k.owner = '{owner}' \
                       AND k.table_name = '{name}') pk ON pk.column_name = c.column_name \
          LEFT JOIN (SELECT DISTINCT column_name FROM all_ind_columns \
                     WHERE table_owner = '{owner}' AND table_name = '{name}' \
@@ -260,7 +262,7 @@ fn columns_of(conn: &mut OracleSource, schema: &str, table: &str) -> Result<Vec<
         let uniques = conn.query_rows(&format!(
             "SELECT k.constraint_name, MIN(cc.column_name), COUNT(*) FROM all_constraints k \
              JOIN all_cons_columns cc ON cc.owner = k.owner AND cc.constraint_name = k.constraint_name \
-             WHERE k.constraint_type = 'U' AND k.owner = '{owner}' AND k.table_name = '{name}' \
+             WHERE k.constraint_type = 'U' AND {KEY_HOLDS} AND k.owner = '{owner}' AND k.table_name = '{name}' \
              GROUP BY k.constraint_name ORDER BY k.constraint_name"
         ))?;
         let single: Vec<String> = uniques

@@ -13,6 +13,7 @@ pub(crate) const NOT_SHAPING: &[&str] = &[
     "export_name",
     "bytes_read",
     "nulled_cells",
+    "window_day",
     "parts_landed",
     "source_table",
     "query_template",
@@ -252,7 +253,7 @@ mod tests {
             let mut plan = test_plan();
             plan.source.source_type = crate::config::SourceType::Mysql;
             plan.source.url = Some(format!("mysql://u:p@h:3306/{database}").into());
-            plan.base_query = query.into();
+            plan.base_query = crate::sql::Statement::in_test(query);
             plan.tables_found()
         };
         let bare = "SELECT * FROM t JOIN ref.u ON 1 = 1";
@@ -268,7 +269,10 @@ mod tests {
         let base = test_plan();
         type Edit = Box<dyn Fn(&mut ResolvedRunPlan)>;
         let edits: Vec<(&str, Edit)> = vec![
-            ("query", Box::new(|p| p.base_query = "SELECT 2".into())),
+            (
+                "query",
+                Box::new(|p| p.base_query = crate::sql::Statement::in_test("SELECT 2")),
+            ),
             ("format", Box::new(|p| p.format = FormatType::Csv)),
             (
                 "compression",
@@ -321,9 +325,9 @@ mod tests {
     fn a_value_substituted_into_the_query_is_not_an_edit() {
         let mut a = test_plan();
         a.query_template = Some("SELECT ${n}".into());
-        a.base_query = "SELECT 1".into();
+        a.base_query = crate::sql::Statement::in_test("SELECT 1");
         let mut b = a.clone();
-        b.base_query = "SELECT 2".into();
+        b.base_query = crate::sql::Statement::in_test("SELECT 2");
         assert_eq!(
             b.run_shape().changed_from(&a.run_shape()),
             Vec::<&str>::new()

@@ -172,7 +172,7 @@ fn mssql_batch_datetimeoffset_exports_the_utc_instant() {
     let arr = batches[0]
         .column_by_name("dto")
         .unwrap()
-        .as_primitive::<arrow::array::types::TimestampNanosecondType>();
+        .as_primitive::<arrow::array::types::TimestampMicrosecondType>();
     let instant = arr
         .value_as_datetime(0)
         .expect("a non-null instant")
@@ -183,7 +183,7 @@ fn mssql_batch_datetimeoffset_exports_the_utc_instant() {
     );
 }
 
-/// A query over `datetime2(7)` and `datetimeoffset(7)` columns with a tick past every microsecond delivers the tick, and the rig oracle reads the source query at the same precision.
+/// A query over `datetime2(7)` and `datetimeoffset(7)` columns with a tick past every microsecond, declared at nanoseconds, delivers the tick, and the rig oracle reads the source query at the same precision.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_query_over_datetime2_7_and_datetimeoffset_7_is_graded_at_the_tick_mssql() {
@@ -202,6 +202,7 @@ fn a_query_over_datetime2_7_and_datetimeoffset_7_is_graded_at_the_tick_mssql() {
     let out_dir = tempfile::tempdir().unwrap();
     let rig = Rig::mssql_batch(&export_name)
         .query(&format!("SELECT id, t2, dto FROM {table_name}"))
+        .export_line("columns: { t2: timestamp_ns, dto: timestamp_tz_ns }")
         .dest_path(out_dir.path().to_path_buf());
     rig.run_ok();
 
