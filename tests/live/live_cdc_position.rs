@@ -691,8 +691,12 @@ fn a_table_moved_out_of_a_stream_brings_its_position(kind: SourceType) {
             false => ["moved", "shop"],
         };
         let mut rig = trio.rig.export_named("shop").tables(&[a, b]);
+        let shares = (url.is_some() || state_url_under_test().is_some()) && !pinned;
         if let Some(url) = url {
             rig = rig.on_state(url);
+        }
+        if shares {
+            rig = rig.cdc_line("checkpoint: ./ck_shop");
         }
         for id in 0..3 {
             for table in [a, b] {
@@ -713,6 +717,10 @@ fn a_table_moved_out_of_a_stream_brings_its_position(kind: SourceType) {
             let mut of_moved: Vec<String> = of_moved.collect();
             if kind == SourceType::Mysql {
                 of_moved.push(format!("server_id: {}", server_id_for(b)));
+            }
+            if shares {
+                of_moved.retain(|line| !line.starts_with("checkpoint"));
+                of_moved.push("checkpoint: ./ck_moved".to_string());
             }
             let rig = rig
                 .tables(&[a])
