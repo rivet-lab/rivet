@@ -1143,14 +1143,16 @@ def range_window(col: str, ranges: list) -> str:
     return " OR ".join(f"CAST({_qi(col)} AS DECIMAL(38,9)) BETWEEN {int(lo)} AND {int(hi)}" for lo, hi in ranges)
 
 
-def window_clause(spec: dict) -> str:
-    """The `WHERE` that keeps the rows a `time_window` run owes, those at or after the UTC midnight its window opens; empty for any other mode."""
+def window_clause(ora, rel: str, spec: dict) -> str:
+    """The `WHERE` that keeps the rows of `rel` a `time_window` run owes, those at or after the UTC midnight its window opens; none of a column of plain numbers, which holds no time; empty for any other mode."""
     w = spec.get("window")
     if not w:
         return ""
     opens = dt.datetime.fromisoformat(w["since"]).replace(tzinfo=dt.timezone.utc)
     if w["unix"]:
         return f" WHERE CAST({_qi(w['column'])} AS DECIMAL(38,9)) >= {int(opens.timestamp())}"
+    if _is_num(dict(_columns(ora, rel)).get(w["column"], "")):
+        return " WHERE false"
     return f" WHERE CAST({_qi(w['column'])} AS TIMESTAMP) >= TIMESTAMP '{w['since']} 00:00:00'"
 
 
@@ -1929,7 +1931,7 @@ def grade_stdout(spec: dict) -> dict:
     with Oracle(config=config, **kw, **_attach(spec)) as ora:
         ora.db.sql("SET TimeZone = 'UTC'")
         src, key, native = _source(ora, spec, renders)
-        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
+        ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(ora, src, spec)}")
         key = spec.get("key") or key
         # No byte at all is a run that printed nothing: graded as an empty delivery, never as an unreadable file.
         dst = _parts(ora, [printed], fmt) if os.path.getsize(printed) else None
@@ -1990,7 +1992,7 @@ def grade(spec: dict) -> dict:
             src, key, native = _source(ora, spec, renders)
             # One read of the source: each later DESCRIBE or scan would open fresh scanner connections (mongoc opened ~2k per test).
             held = without(ora, src, spec.get("retyped") or [])
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT {held} FROM {src}{window_clause(spec)}")
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT {held} FROM {src}{window_clause(ora, src, spec)}")
         except Exception as e:  # noqa: BLE001 — a CDC pin run can precede the table it captures
             if not (cdc and not changes and not snaps and absent(e)):
                 raise
@@ -2591,7 +2593,7 @@ def grade_load(spec: dict) -> dict:
         def held(spec: dict) -> tuple[list[str], dict]:
             """Read the source once into `source_rows`; its key and native types."""
             src, key, native = _source(ora, spec, renders)
-            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(spec)}")
+            ora.db.sql(f"CREATE OR REPLACE TEMP TABLE source_rows AS SELECT * FROM {src}{window_clause(ora, src, spec)}")
             return key, native
 
         key, native = held(spec)
@@ -3662,17 +3664,17 @@ def _range_window_self_test() -> None:
 def _window_clause_self_test() -> None:
     """A time window keeps its opening midnight and drops the instant before it, for every form a source reads the column in."""
     w = {"column": "t", "since": "2026-03-07", "unix": False}
-    assert window_clause({}) == "" and window_clause({"window": None}) == "", "another mode owes the whole source"
     with _Mem() as ora:
+        assert window_clause(ora, "t", {}) == "" and window_clause(ora, "t", {"window": None}) == "", "another mode owes the whole source"
         ora.db.sql("SET TimeZone = 'UTC'")
         for kind in ("TIMESTAMP", "TIMESTAMPTZ", "VARCHAR"):
             rel = f"(SELECT CAST(x AS {kind}) AS t FROM (VALUES ('2026-03-06 23:59:59.999999'), ('2026-03-07 00:00:00'), ('2026-03-09 01:00:00'), (NULL)) v(x))"
-            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': w})}") == 2, kind
+            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause(ora, rel, {'window': w})}") == 2, kind
         days = "(SELECT CAST(x AS DATE) AS t FROM (VALUES ('2026-03-06'), ('2026-03-07')) v(x))"
-        assert ora.scalar(f"SELECT count(*) FROM {days}{window_clause({'window': w})}") == 1, "DATE"
+        assert ora.scalar(f"SELECT count(*) FROM {days}{window_clause(ora, days, {'window': w})}") == 1, "DATE"
         for kind in ("BIGINT", "VARCHAR"):
             rel = f"(SELECT CAST(x AS {kind}) AS t FROM (VALUES (1772841599), (1772841600)) v(x))"
-            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause({'window': {**w, 'unix': True}})}") == 1, f"unix {kind}"
+            assert ora.scalar(f"SELECT count(*) FROM {rel}{window_clause(ora, rel, {'window': {**w, 'unix': True}})}") == 1, f"unix {kind}"
 
 
 def _settle_self_test() -> None:
