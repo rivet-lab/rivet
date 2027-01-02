@@ -519,6 +519,7 @@ fn select_list(cols: &[(&str, OraKind)]) -> SelectList {
 }
 
 /// An export query as rivet fetches it.
+#[derive(Default)]
 struct Projection {
     sql: String,
     /// Each exported column's declared type (before re-projection).
@@ -756,19 +757,15 @@ enum SeekKey {
 
 impl SeekKey {
     /// The spelling for the key of `request`, read from the columns the query describes.
-    fn of(
-        request: &ExportRequest<'_>,
-        date_columns: &[String],
-        interval_columns: &[String],
-    ) -> Self {
+    fn of(request: &ExportRequest<'_>, read: &Projection) -> Self {
         let Some(plan) = request.incremental else {
             return Self::Other;
         };
         let column = &plan.primary_column;
-        if interval_columns.contains(column) {
+        if read.interval_columns.contains(column) {
             return Self::Interval;
         }
-        if !date_columns.contains(column) {
+        if !read.date_columns.contains(column) {
             return Self::Other;
         }
         let alone = plan.mode == crate::config::IncrementalCursorMode::SingleColumn;
@@ -909,8 +906,7 @@ impl OracleSource {
             }
             _ => e,
         };
-        let (dates, intervals) = (&projection.date_columns, &projection.interval_columns);
-        let seek_key = SeekKey::of(request, dates, intervals);
+        let seek_key = SeekKey::of(request, &projection);
         let seek = built
             .cursor_param
             .as_deref()
@@ -1653,8 +1649,8 @@ fn introspect_oracle_on(
 mod tests {
     use crate::source::oracle;
     use crate::source::oracle::{
-        SeekBind, SeekKey, declared_column, described_columns, owner_and_table, schema_answer,
-        seek_bind,
+        Projection, SeekBind, SeekKey, declared_column, described_columns, owner_and_table,
+        schema_answer, seek_bind,
     };
 
     /// The synonyms are asked only for a name the objects do not hold, and the first answer counts.
@@ -1756,7 +1752,11 @@ mod tests {
         use crate::config::IncrementalCursorMode::{Coalesce, SingleColumn};
         use crate::types::RivetType;
         let tuning = rivet_config::facade::tuning::SourceTuning::from_config(None);
-        let (dates, intervals) = (["D".to_string()], ["I".to_string()]);
+        let read = Projection {
+            date_columns: vec!["D".to_string()],
+            interval_columns: vec!["I".to_string()],
+            ..Projection::default()
+        };
         let key = |column: &str, mode, declared: Option<RivetType>| {
             let plan = crate::source::cursor_plan::IncrementalCursorPlan {
                 primary_column: column.into(),
@@ -1771,7 +1771,7 @@ mod tests {
             let asked = crate::sql::Statement::in_test("q");
             let mut request = oracle::ExportRequest::unwrapped(&asked, &tuning, &overrides);
             request.incremental = Some(&plan);
-            SeekKey::of(&request, &dates, &intervals)
+            SeekKey::of(&request, &read)
         };
         assert_eq!(key("D", SingleColumn, None), SeekKey::Dated);
         assert_eq!(
@@ -1795,7 +1795,7 @@ mod tests {
         let none = std::iter::empty().collect();
         let asked = crate::sql::Statement::in_test("q");
         let whole = oracle::ExportRequest::unwrapped(&asked, &tuning, &none);
-        assert_eq!(SeekKey::of(&whole, &dates, &intervals), SeekKey::Other);
+        assert_eq!(SeekKey::of(&whole, &read), SeekKey::Other);
     }
 
     /// An interval key's negative value binds with one sign in front, and no other key's text is changed.
