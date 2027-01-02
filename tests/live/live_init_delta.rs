@@ -1504,8 +1504,8 @@ fn two_configs_oracle() -> TwoConfigSource {
 
 /// Two configs of an older release that name one checkpoint file, each with its own destination and
 /// stream objects: while the file is there the config that does not own it is refused by code before it
-/// reads a change; the owner's run takes the position into the state, and from then on each config is a
-/// stream of its own that delivers the source whole.
+/// reads a change, also once the owner's run took the position into the state; with a checkpoint of its own
+/// it is a stream of its own, and each config delivers the source whole.
 fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
     (src, _guard, extra): TwoConfigSource,
 ) {
@@ -1600,6 +1600,9 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
     }
     (src.apply)(&[Op::Ins(3)]);
     for attempt in 1..=2 {
+        if attempt == 2 {
+            rivet_ok_in(dir.path(), &["run", "-c", "a.yaml"], &db);
+        }
         let out = run_rivet_in_dir(dir.path(), &["run", "-c", "b.yaml"], &db);
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(5), "attempt {attempt}:\n{said}");
@@ -1612,9 +1615,9 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
         !dir.path().join("prod-output").exists(),
         "the refused config wrote nothing"
     );
-    for config in ["a.yaml", "b.yaml"] {
-        rivet_ok_in(dir.path(), &["run", "-c", config], &db);
-    }
+    let b = b.replace(&ckpt_line, "      checkpoint: ./b.ckpt");
+    std::fs::write(dir.path().join("b.yaml"), &b).unwrap();
+    rivet_ok_in(dir.path(), &["run", "-c", "b.yaml"], &db);
     (src.apply)(&[Op::Ins(4)]);
     for (config, text) in [("a.yaml", &a), ("b.yaml", &b)] {
         rivet_ok_in(dir.path(), &["run", "-c", config], &db);

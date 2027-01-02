@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::config::destination::stream_place;
 use crate::config::{Config, DestinationType, ExportConfig, Spelling, cdc_captured_tables};
 use crate::source::cdc::checkpoint_identity::canonical_place;
 use crate::state::{CdcPositionRow, CdcStream, StateRef};
@@ -68,7 +69,7 @@ pub(crate) fn stream_of(
     CdcStream {
         export: export.name.clone(),
         source: config.source.state_key(),
-        destination: local.map_or_else(|| to.state_key(), |path| path.display().to_string()),
+        destination: local.map_or_else(|| stream_place(to), |path| path.display().to_string()),
         checkpoint: checkpoint_of(export, config_path, folder),
     }
 }

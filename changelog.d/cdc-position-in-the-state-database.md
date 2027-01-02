@@ -23,7 +23,7 @@
   back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
   every stream ran once, and for good where it takes a variable (`./ck_${REGION}`), as it then says which
   values are streams of their own. **Check three things:** a MySQL, SQL Server, Oracle or MongoDB
-  stream with the state in PostgreSQL and a local folder or stdout as its destination needs a `checkpoint:` line, as
+  stream with the state in PostgreSQL and a local folder, stdout or a store on localhost as its destination needs a `checkpoint:` line, as
   nothing else tells its hosts apart: without it the run stops with
   `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1), which on SQL Server is new; a host that
   joins others on one state in PostgreSQL with the same config is refused once with

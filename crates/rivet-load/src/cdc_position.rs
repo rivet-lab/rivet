@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::cdc_readers::{ConfigStreams, folder_of, mark_of, still_read, stream_of};
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::destination::{continues_at, named_place};
-use crate::config::{Config, DestinationType, ExportConfig, cdc_slot};
+use crate::config::{Config, ExportConfig, cdc_slot};
 use crate::error::{Result, codes};
 use crate::source::cdc::checkpoint_identity::{
     CheckpointOwner, RECOVER, checkpoint_invalid, drop_owner, log_gap, refuse_a_shared_checkpoint,
@@ -177,11 +177,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
                 slot: cdc_slot(export).into(),
             },
             mine: ConfigStreams::of(config, config_path, folder.as_deref()),
-            one_place: folder.is_some()
-                || !matches!(
-                    export.destination.destination_type,
-                    DestinationType::Local | DestinationType::Stdout
-                ),
+            one_place: folder.is_some() || export.destination.is_one_for_every_host(),
             folder,
             file: OldFile {
                 at: named.map(|raw| resolve_checkpoint(raw, dir)),
@@ -801,8 +797,8 @@ fn refuse_hosts_not_told_apart<S>(stream: &StreamPosition<S>) -> Result<()> {
     }
     crate::rivet_bail!(
         codes::CONFIG_MODE_SETTING_INVALID,
-        "cdc: export '{}' delivers to this host alone (a local folder or stdout), keeps its state \
-         in PostgreSQL and names no `cdc.checkpoint:`. Another host may run the same config, and \
+        "cdc: export '{}' delivers to this host alone (a local folder, stdout or a store on \
+         localhost), keeps its state in PostgreSQL and names no `cdc.checkpoint:`. Another host may run the same config, and \
          nothing would tell the two apart, so each would skip the changes the other read. Nothing \
          was read. Add `checkpoint: ./cdc.ckpt` under `cdc:`, a path on a disk of this host that \
          outlives the run: the position stays in the state, and a small file beside that path says \
@@ -815,6 +811,7 @@ fn refuse_hosts_not_told_apart<S>(stream: &StreamPosition<S>) -> Result<()> {
 mod tests {
     use crate::cdc_position::{StreamPosition, may_be_one_table};
     use crate::cdc_readers::stream_of;
+    use crate::config::destination::in_any_store;
     use crate::config::{Config, ExportConfig};
     use crate::source::cdc::{Position, PositionStore as _};
     use crate::state::{CdcPositionRow, StateRef, StateStore};
@@ -825,6 +822,9 @@ mod tests {
 
     /// What the place of a config in a bucket begins with here.
     const BUCKET: &str = "s3:";
+
+    /// What the place of a config in a bucket of a store at an endpoint of its own begins with here.
+    const STORE: &str = "at:";
 
     /// The place of a config that writes to its own output here.
     const STDOUT: &str = "-";
@@ -898,6 +898,12 @@ mod tests {
                     "{{ type: s3, bucket: b, region: us-east-1, prefix: \"{}/{prefix}\" }}",
                     dir.display().to_string().trim_start_matches('/')
                 ),
+                None if of.out.starts_with(STORE) => format!(
+                    "{{ type: s3, bucket: b, region: us-east-1, prefix: \"{}\", \
+                     allow_remote_endpoint: true, endpoint: \"https://{}:9000\" }}",
+                    dir.display().to_string().trim_start_matches('/'),
+                    of.out.trim_start_matches(STORE)
+                ),
                 None if of.out == STDOUT => "{ type: stdout }".to_string(),
                 None => format!(
                     "{{ type: local, path: \"{}\" }}",
@@ -961,6 +967,8 @@ mod tests {
                 for (out, ck) in [
                     ("out", ""),
                     (STDOUT, ""),
+                    ("at:localhost", ""),
+                    ("at:s3.acme.example", ""),
                     ("s3:out", ""),
                     ("out", "./o.ckpt"),
                 ] {
@@ -972,8 +980,8 @@ mod tests {
                         ..O
                     };
                     let asked = position(dir, of, state).settle();
-                    let stops =
-                        shared && engine != PINNED && !out.starts_with(BUCKET) && ck.is_empty();
+                    let of_one_host = ["out", STDOUT, "at:localhost"].contains(&out);
+                    let stops = shared && engine != PINNED && of_one_host && ck.is_empty();
                     assert_eq!(asked.is_err(), stops, "{engine}, {out}, {ck}");
                     if let Err(refused) = asked {
                         crate::error::assert_coded(
@@ -1730,6 +1738,32 @@ mod tests {
         });
     }
 
+    /// One bucket name in two stores is two places: a stream that delivers to each in turn begins in the second where the first stands and then goes on from its own position in each, in either state and with no checkpoint named.
+    #[test]
+    fn one_bucket_name_in_two_stores_is_two_places() {
+        each_backend(|state, dir| {
+            for engine in UNPINNED {
+                let dir = dir.join(engine);
+                let to = |store: &str| {
+                    let values = [("EP", store), (CK, "")];
+                    of_host(&dir, engine, "at:${EP}.acme.example", &values, state)
+                };
+                let runs = [
+                    ("a", 1, None),
+                    ("b", 5, Some(1)),
+                    ("a", 7, Some(1)),
+                    ("b", 9, Some(5)),
+                ];
+                for (store, n, last) in runs {
+                    let now = to(store);
+                    now.settle().unwrap();
+                    assert_eq!(now.load().unwrap(), last.map(at), "{engine}, {store}");
+                    now.save(&at(n)).unwrap();
+                }
+            }
+        });
+    }
+
     /// Hosts that share a state and a config, each with a disk of its own, are streams of their own, whatever values a run gives the destination: each goes on from its checkpoint file once and from its own last run after, and one that joins with no file is refused where it would read on from another's.
     #[test]
     fn hosts_that_share_a_state_are_told_apart_by_their_disks() {
@@ -2351,5 +2385,10 @@ mod tests {
         let here = std::env::current_dir().unwrap().join("out");
         assert_eq!(to("type: local, path: ./out"), here.display().to_string());
         assert_eq!(to("type: s3, bucket: b, prefix: p/, region: r"), "b/p/");
+        let minio = "type: s3, bucket: b, prefix: p/, region: r, endpoint: 'http://127.0.0.1:9000'";
+        assert_eq!(to(minio), "[http://127.0.0.1:9000] b/p/");
+        let azure = "type: azure, bucket: b, prefix: p/, account_name: acme, account_key_env: K";
+        assert_eq!(to(azure), "[acme] b/p/");
+        assert_eq!(in_any_store(&to(azure)), "b/p/");
     }
 }

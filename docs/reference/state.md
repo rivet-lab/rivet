@@ -166,11 +166,13 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   the other did not read. Hosts that mount one folder with the config and a SQLite state are one stream too;
   one whose old file holds another position than the state is refused with the same code.
 - **Hosts without a `checkpoint:` line.** With the state in PostgreSQL and a destination of one host alone (a
-  local folder or stdout) nothing would tell two hosts with one config apart, and each would skip what the
+  local folder, stdout or a store on localhost) nothing would tell two hosts with one config apart, and each would skip what the
   other read. So on MySQL, SQL Server, Oracle and MongoDB such a run is refused before it reads,
   `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1), also on a single host: add `checkpoint: ./cdc.ckpt` under
   `cdc:`. No position is kept there, only the `.stream` file. A SQLite state or a destination in a bucket
-  needs no such line, and on PostgreSQL the slot has one reader: give each host a slot of its own.
+  needs no such line, and on PostgreSQL the slot has one reader: give each host a slot of its own. Name a
+  checkpoint too where each host has a store of its own under one address (`http://minio:9000` in a compose
+  file): rivet cannot see that these are two.
 - **An edit taken back.** With a position named by `checkpoint:` the run just goes on from it.
   Without that line an edited name put back goes on from where the stream stands by then, as the
   destination holds what was read in between. A destination put back goes on from its own position, and
