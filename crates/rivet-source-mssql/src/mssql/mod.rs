@@ -2971,10 +2971,10 @@ mod tests {
 #[cfg(test)]
 mod key_probe_sql_tests {
     use crate::mssql::{
-        StatementColumn, StatementTold, derived_or_told_sql, describe_error_sql, describe_refusal,
-        finer_than_microsecond_in_query_sql, finer_than_microsecond_sql, finer_time_sql,
-        keyset_keys_sql, object_id, row_count_sql, schemas_of_sql, single_int_pk_sql, split_char31,
-        typed_empty_sql,
+        ResultColumns, StatementColumn, StatementTold, derived_or_told_sql, describe_error_sql,
+        describe_refusal, finer_than_microsecond_in_query_sql, finer_than_microsecond_sql,
+        finer_time_sql, keyset_keys_sql, object_id, row_count_sql, schemas_of_sql,
+        single_int_pk_sql, split_char31, typed_empty_sql,
     };
 
     /// A catalog list splits on its separator and drops empty members.
@@ -3049,6 +3049,22 @@ mod key_probe_sql_tests {
         ] {
             assert_eq!(told(refused), StatementTold::Refused, "{refused:?}");
         }
+    }
+
+    /// A row of a later result is refused while its columns are not those of the first.
+    #[test]
+    fn a_row_under_other_columns_than_the_first_is_refused() {
+        let int = |name: &str| tiberius::Column::new(name.into(), tiberius::ColumnType::Int4);
+        let mut results = ResultColumns {
+            first: vec![int("a")],
+            other: None,
+        };
+        results.refuse_other().unwrap();
+        results.next(&[int("b")]);
+        let err = results.refuse_other().unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
+        results.next(&[int("a")]);
+        results.refuse_other().unwrap();
     }
 
     /// The empty read and the description go out as one request, each with its quotes doubled.
