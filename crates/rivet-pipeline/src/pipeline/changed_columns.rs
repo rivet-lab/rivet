@@ -5,6 +5,7 @@ use crate::journal::RunEvent;
 use crate::manifest::{ColumnFill, ColumnRename};
 use crate::pipeline::cdc::sink::Fills;
 use crate::pipeline::column_moves::{Moves, same_column, surely_added};
+use crate::pipeline::job::meta_conn::MetaConn;
 use crate::pipeline::schema_drift;
 use crate::pipeline::summary::RunSummary;
 use crate::plan::ResolvedRunPlan;
@@ -242,10 +243,10 @@ pub(super) fn settle(
     Ok(())
 }
 
-/// Ask the source of a run that wrote a part what the rows delivered before hold in the columns added since; a run without one leaves the question to the next.
+/// Ask the source of a run that wrote a part, over the connection the run holds, what the rows delivered before hold in the columns added since; a run without one leaves the question to the next.
 pub(super) fn ask_of_added(
     plan: &ResolvedRunPlan,
-    engines: Engines,
+    meta: &mut MetaConn<'_>,
     summary: &mut RunSummary,
 ) -> Result<()> {
     let (added, proven) = std::mem::take(&mut summary.earlier_rows.added);
@@ -255,11 +256,10 @@ pub(super) fn ask_of_added(
     };
     let mut told = Vec::new();
     if !seeded!("batch-added-column-left-null", true, false) {
-        let mut source = engines.create_source(&plan.source)?;
-        told = source.catalog().held_by_older_rows(table, &added)?;
+        told = (meta.require()?.catalog()).held_by_older_rows(table, &added)?;
     }
     let held = values_of(plan, told, proven, summary);
-    let rules = (engines.of)(plan.source.source_type).cdc_cell_rules();
+    let rules = (meta.engines().of)(plan.source.source_type).cdc_cell_rules();
     let open = summary.open_mappings.as_deref().unwrap_or_default();
     summary.earlier_rows.filled = Fills::of(open, held, rules, &Default::default())?.stated();
     Ok(())
@@ -486,6 +486,7 @@ mod tests {
         ways_out,
     };
     use crate::pipeline::connecting_engine::Connecting;
+    use crate::pipeline::job::meta_conn::MetaConn;
     use crate::pipeline::schema_drift::baselines_of;
     use crate::pipeline::summary::RunSummary;
     use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
@@ -664,7 +665,8 @@ mod tests {
         ] {
             let mut summary = settled(same, now).unwrap();
             summary.manifest_parts.extend(wrote.then(part));
-            let asked = ask_of_added(&plan(), TEST_ENGINES, &mut summary);
+            let plan = plan();
+            let asked = ask_of_added(&plan, &mut MetaConn::empty(&plan.source), &mut summary);
             let refused = asked.err().map(|e| format!("{e:#}"));
             assert_eq!(refused.is_some(), asks, "{refused:?}");
             assert!(refused.is_none_or(|said| said.contains("reads nothing")));
@@ -901,6 +903,26 @@ mod tests {
                 assert_eq!((held[1].data_type.as_str(), number), ("Utf8", Some(3)));
             }
         }
+        let mut upgraded = RunSummary::new(&plan);
+        upgraded.earlier_rows.columns = Some(numbered_columns(&now));
+        let mut stored = upgraded
+            .pending_baselines
+            .in_force(&state, &plan.export_name)
+            .unwrap();
+        stored[0].data_type = "Decimal128(10, 2)".into();
+        let baselines = &mut upgraded.pending_baselines;
+        baselines.relabel(&plan.export_name, stored.clone());
+        baselines.set(&plan.export_name, numbered_columns(&now));
+        hold_for_the_next(&plan, &state, &mut upgraded);
+        upgraded.pending_baselines.commit(&state);
+        let kept = crate::pipeline::schema_drift::baselines_of(&plan);
+        let kept = kept.in_force(&state, &plan.export_name);
+        assert_eq!(
+            kept,
+            Some(stored),
+            "the types under today's names are stored"
+        );
+        let state = delivered(&plan, &[("id", 1), ("gone", 2)]);
         let mut untouched = RunSummary::new(&plan);
         hold_for_the_next(&plan, &state, &mut untouched);
         let held = untouched
@@ -923,11 +945,9 @@ mod tests {
         assert_eq!(accept_columns(&plan, &state, &now).unwrap(), None);
     }
 
-    /// A server whose table has the columns `id`, `a` with a new number, and the added `d`, which is 7 in every older row.
+    /// A server whose table has the columns `id`, `a` with a new number, and the added `d`.
     const SERVER: Connecting = Connecting(|| {
-        let catalog = ScriptedCatalog::default()
-            .mapping(open(&[("id", 1), ("a", 3), ("d", 4)]))
-            .filled(&[("d", Some(RivetValue::Int(7)))]);
+        let catalog = ScriptedCatalog::default().mapping(open(&[("id", 1), ("a", 3), ("d", 4)]));
         ScriptedSource::over(catalog)
     });
     const SERVED: Engines = Engines {
@@ -960,7 +980,9 @@ mod tests {
         settle(&plan, &state, &now, &mut summary).unwrap();
         summary.manifest_parts.push(part());
         summary.open_mappings = Some(now);
-        ask_of_added(&plan, SERVED, &mut summary).unwrap();
+        let catalog = ScriptedCatalog::default().filled(&[("d", Some(RivetValue::Int(7)))]);
+        let mut meta = MetaConn::holding(&plan.source, ScriptedSource::over(catalog));
+        ask_of_added(&plan, &mut meta, &mut summary).unwrap();
         let [stated] = &summary.earlier_rows.filled[..] else {
             panic!("one value: {:?}", summary.earlier_rows)
         };

@@ -93,6 +93,8 @@ impl SchemaChange {
 #[derive(Debug, Clone, Default)]
 pub struct PendingBaselines {
     held: std::collections::BTreeMap<String, Vec<SchemaColumn>>,
+    /// The stored baselines whose types an older rivet named otherwise, under today's names.
+    relabelled: std::collections::BTreeMap<String, Vec<SchemaColumn>>,
     /// What the state holds for the keys [`Self::learn`] and [`Self::recall`] asked for.
     known: std::collections::BTreeMap<String, Option<Vec<SchemaColumn>>>,
     /// The source and destination whose baselines these are; empty when the keys name them already.
@@ -104,6 +106,7 @@ impl PendingBaselines {
     pub fn of(source: &str, destination: &str) -> Self {
         Self {
             held: Default::default(),
+            relabelled: Default::default(),
             known: Default::default(),
             place: seeded!(
                 "schema-baseline-shared-by-name",
@@ -188,14 +191,28 @@ impl PendingBaselines {
         self.held.insert(key.to_string(), columns);
     }
 
-    /// Hold no new baseline of `key`: the stored one stays.
-    pub fn forget(&mut self, key: &str) {
-        self.held.remove(key);
+    /// Hold `columns`, the stored baseline of `key` under the type names of this rivet: nothing the run found.
+    pub fn relabel(&mut self, key: &str, columns: Vec<SchemaColumn>) {
+        self.relabelled.insert(key.to_string(), columns.clone());
+        self.set(key, columns);
     }
 
-    /// Store every held baseline, a failure logged and not raised, then forget them.
+    /// Hold nothing the run found of `key`: the stored baseline stays, under the type names of this rivet.
+    pub fn forget(&mut self, key: &str) {
+        match self.relabelled.remove(key) {
+            Some(columns) => self.set(key, columns),
+            None => {
+                self.held.remove(key);
+            }
+        }
+    }
+
+    /// Store every held baseline that is not the stored one already, a failure logged and not raised, then forget them.
     pub fn commit(&mut self, state: &StateStore) {
         for (key, columns) in std::mem::take(&mut self.held) {
+            if matches!(self.known.get(&key), Some(Some(stored)) if *stored == columns) {
+                continue;
+            }
             if let Err(e) = self.store(state, &key, &columns) {
                 log::warn!(target: "rivet::state::schema", "export '{key}': schema store update failed: {e:#}");
             }
@@ -354,6 +371,30 @@ mod tests {
         pending.set("k", col("Utf8"));
         assert_eq!(pending.in_force(&st, "k"), Some(col("Utf8")));
         assert_eq!(pending.in_force(&st, "other"), None);
+    }
+
+    /// A held baseline equal to the learned one sends no write, and another one is stored.
+    #[test]
+    fn a_baseline_that_did_not_change_is_not_written_again() {
+        let st = store();
+        let col = |ty: &str| {
+            vec![SchemaColumn {
+                name: "id".into(),
+                data_type: ty.into(),
+                fill: None,
+                mark: None,
+            }]
+        };
+        st.schemas().store_schema("k", &col("Int64")).unwrap();
+        let mut pending = PendingBaselines::default();
+        pending.learn(&st, ["k", "none"]).unwrap();
+        st.schemas().forget_schema("k").unwrap();
+        for (held, stored) in [("Int64", None), ("Utf8", Some(col("Utf8")))] {
+            pending.set("k", col(held));
+            pending.commit(&st);
+            let found = st.schemas().get_stored_schema("k").unwrap();
+            assert_eq!(found, stored, "{held}");
+        }
     }
 
     #[test]

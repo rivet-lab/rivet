@@ -43,6 +43,9 @@ const FACTS_SQL: &str = concat!(
 /// The DECIMAL parameters of the numeric columns of a table that declare them.
 pub(super) type Hints = HashMap<String, (u8, i8)>;
 
+/// A column of a read: its name, its type and the number the catalog gives it.
+type Typed<'c> = (&'c str, Type, Option<i64>);
+
 /// One column as the catalog holds it.
 struct Column {
     mark: ColumnMark,
@@ -111,8 +114,11 @@ pub(super) fn described(
     hints: &Hints,
 ) -> Result<Vec<TypeMapping>> {
     let described = prepare_fresh(client, &select_of(table)).pg()?;
-    let columns = described.columns().iter();
-    let typed: Vec<(&str, Type)> = columns.map(|c| (c.name(), c.type_().clone())).collect();
+    let typed: Vec<Typed<'_>> = described
+        .columns()
+        .iter()
+        .map(|c| (c.name(), c.type_().clone(), c.column_id().map(i64::from)))
+        .collect();
     mapped(&typed, hints)
 }
 
@@ -125,11 +131,11 @@ fn select_of(table: &CapturedTable) -> crate::sql::Statement {
 }
 
 /// The columns the read of `table` returns with the types the driver knows by number, which a result column of them has; `None` when one is of another type (an enum, a domain, an extension's) or is gone.
-fn known_types<'c>(
-    table: &'c CapturedTable,
-    columns: &'c [Column],
-) -> Option<Vec<(&'c str, Type)>> {
-    let typed = |c: &'c Column| Some((c.mark.column.as_str(), Type::from_oid(c.type_oid)?));
+fn known_types<'c>(table: &'c CapturedTable, columns: &'c [Column]) -> Option<Vec<Typed<'c>>> {
+    let typed = |c: &'c Column| {
+        let known = Type::from_oid(c.type_oid)?;
+        Some((c.mark.column.as_str(), known, c.mark.number))
+    };
     match &table.readable {
         None => columns.iter().map(typed).collect(),
         Some(readable) => {
@@ -151,9 +157,11 @@ fn hints_of(columns: &[Column]) -> Hints {
 }
 
 /// The mapping of each of `columns`, with no override.
-fn mapped(columns: &[(&str, Type)], hints: &Hints) -> Result<Vec<TypeMapping>> {
+fn mapped(columns: &[Typed<'_>], hints: &Hints) -> Result<Vec<TypeMapping>> {
     let none = ColumnOverrides::new();
-    let one = |(name, t): &(&str, Type)| pg_type_mapping(name, t, &none, Some(hints));
+    let one = |(name, t, number): &Typed<'_>| {
+        Ok(pg_type_mapping(name, t, &none, Some(hints))?.numbered(*number))
+    };
     columns.iter().map(one).collect()
 }
 
@@ -299,6 +307,9 @@ mod tests {
                 fills: true,
             }),
         };
+        let numbers = |f: &CapturedFacts| f.mappings.iter().flatten().map(|m| m.number).collect();
+        let numbers: [Vec<_>; 2] = [numbers(t), numbers(g)];
+        assert_eq!(numbers, [vec![Some(7); 3], vec![Some(7); 2]]);
         assert_eq!(t.marks, ["id", "n", "region"].map(mark));
         assert_eq!(g.marks, ["a", "hidden", "n"].map(mark));
         assert_eq!(asked.len(), 1, "{asked:?}");
