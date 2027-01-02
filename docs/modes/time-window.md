@@ -65,7 +65,7 @@ Downstream consumers that need deduplication should key off the
 
 ## Time column types
 
-By default, Rivet assumes a `TIMESTAMP`/`DATETIME` column. For Unix epoch integers, set `time_column_type`:
+By default, Rivet compares a `DATE`, `TIMESTAMP`/`DATETIME` or ISO text column with the first day of the window. For Unix epoch integers, set `time_column_type`:
 
 ```yaml
 exports:
@@ -83,8 +83,10 @@ exports:
 
 | `time_column_type` | Column type | Filter generated |
 |-------------------|-------------|-----------------|
-| `timestamp` (default) | `TIMESTAMP` / `DATETIME` | `WHERE col >= '2026-03-07 00:00:00'` |
+| `timestamp` (default) | `DATE`, `TIMESTAMP` / `DATETIME`, or text that starts with `YYYY-MM-DD` | `WHERE col >= '2026-03-07'` (SQL Server reads the day through the type of the column; Oracle: `TIMESTAMP '2026-03-07 00:00:00'`) |
 | `unix` | `INT` / `BIGINT` | `WHERE col >= 1741305600` |
+
+A column the window cannot be compared with (a number under `timestamp`, a date under `unix`, a time of day, an interval) is refused before the run with `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1). A text column is compared as text on PostgreSQL, MySQL and SQL Server, so a date in another form (`31/12/2026`) lands on the wrong side of the window: read such a column as a date through `query:`. Oracle reads a text column as a timestamp in the session's format and stops with `RIVET_SOURCE_QUERY_FAILED` on a text in another one.
 
 ## Common options
 
