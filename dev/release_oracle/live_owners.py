@@ -8,20 +8,99 @@ from enum import Enum
 from pathlib import Path
 
 from dev.pytools.engine_keys import source_keys
+from dev.pytools.engines import Engine as Source
 from dev.pytools.harness_census import engines
+from dev.pytools.per_engine import PerEngine
+from dev.pytools.warehouses import PerWarehouse, Warehouse
 
 ROOT = Path(__file__).resolve().parents[2]
 
 #: Each source engine of the product with the words that name it in a test's name.
 SOURCE_WORDS = {e: [w for w, key in engines().items() if key == e] for e in source_keys()}
+#: The warehouses with a service of their own; the files of the others are read from a destination.
+SERVED = tuple(w for w, of in Warehouse.every().items() if of.read_by == w)
+
+
+class SourceMarker(PerEngine):
+    """What in a live module's text names a source engine: its key name unless the engine says more."""
+
+    @property
+    def marker(self) -> str:
+        """A regex."""
+        return self.engine
+
+
+class PostgresMarker(SourceMarker):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    marker = r"\bpg_|Rig::pg|SqlEngine::Pg\b|POSTGRES_|postgres"
+
+
+class MySqlMarker(SourceMarker):
+    """MySQL."""
+
+    engine = "mysql"
+
+
+class SqlServerMarker(SourceMarker):
+    """SQL Server."""
+
+    engine = "mssql"
+    marker = r"mssql|sqlserver|sql server"
+
+
+class OracleMarker(SourceMarker):
+    """Oracle."""
+
+    engine = "oracle"
+
+
+class MongoMarker(SourceMarker):
+    """MongoDB."""
+
+    engine = "mongo"
+
+
+class WarehouseMarker(PerWarehouse):
+    """What in a live module's text names a warehouse: its key name unless the warehouse says more."""
+
+    @property
+    def marker(self) -> str:
+        """A regex."""
+        return self.engine
+
+
+class BigQueryMarker(WarehouseMarker):
+    """BigQuery."""
+
+    engine = "bigquery"
+    marker = r"bigquery|BqLive|\bbq_"
+
+
+class SnowflakeMarker(WarehouseMarker):
+    """Snowflake."""
+
+    engine = "snowflake"
+    marker = r"snowflake|SfLive"
+
+
+class ClickHouseMarker(WarehouseMarker):
+    """ClickHouse."""
+
+    engine = "clickhouse"
+
+
+class IcebergMarker(WarehouseMarker):
+    """Iceberg."""
+
+    engine = "iceberg"
+
+
 #: What in a live module's text says it exercises an owner (case-insensitive); a module naming none belongs to every owner.
 MODULE_MARKERS = {
-    **{e: e for e in SOURCE_WORDS},
-    "postgres": r"\bpg_|Rig::pg|SqlEngine::Pg\b|POSTGRES_|postgres",
-    "mssql": r"mssql|sqlserver|sql server",
-    "bigquery": r"bigquery|BqLive|\bbq_",
-    "snowflake": r"snowflake|SfLive",
-    "clickhouse": r"clickhouse",
+    **{e: s.marker for e, s in SourceMarker.every().items()},
+    **{w: s.marker for w, s in WarehouseMarker.every().items() if w in SERVED},
     "azure": r"azure",
     "gcs": r"\bgcs|fake-gcs|fake_gcs",
     "s3": r"\bs3\b|minio",
@@ -29,8 +108,8 @@ MODULE_MARKERS = {
 }
 #: Owners of one kind: a test whose NAME names only others of the changed owner's kind cannot reach the change.
 KINDS = (
-    {**{e: "|".join(words) for e, words in SOURCE_WORDS.items()}, "mssql": "mssql|sqlserver|sql_server"},
-    {"bigquery": "bigquery|bq", "snowflake": "snowflake|sf", "clickhouse": "clickhouse|ch"},
+    {e: "|".join(dict.fromkeys((*words, Source.of(e).spoken))) for e, words in SOURCE_WORDS.items()},
+    {w: "|".join((w, *Warehouse.of(w).words)) for w in SERVED},
     {"azure": "azure", "gcs": "gcs", "s3": "s3"},
 )
 #: The source engines, which the release gate's `--engines` also names.

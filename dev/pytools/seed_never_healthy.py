@@ -812,7 +812,7 @@ def graded(cell: Cell, scenario: str, fake: FakeDocker) -> str:
 
 def restart_is_proven() -> None:
     """A kill cell passes only when both compose commands exited 0, every container's `StartedAt` changed, and each was a running unfinished seed when killed."""
-    cell = next(c for c in cells() if c.engine == "mongo" and c.loaded_by == "init")
+    cell = next(c for c in cells() if c.loaded_by == "init" and len(marker_lines(c.engine)) == 1)
     service = cell.services[0]
     running = {"Status": "running", "Health": {"Status": "starting"}, "StartedAt": "boot"}
     reached = {service: f"init\n{REACHED_MARK}\n"}

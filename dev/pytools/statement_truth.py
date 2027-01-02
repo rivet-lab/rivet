@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import statement_truth_mysql  # noqa: E402
 
-ENGINES = {"mysql": statement_truth_mysql}
+ENGINES = {module.ENGINE: module for module in (statement_truth_mysql,)}
 
 
 def engine_module(engine: str):
