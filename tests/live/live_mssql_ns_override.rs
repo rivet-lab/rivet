@@ -25,6 +25,17 @@ const CASES: &[Case] = &[
         past: &["'1600-01-01'", "'2300-01-01'", "'9999-12-31 23:59:59.997'"],
     },
     Case {
+        ty: "DATETIMEOFFSET(7)",
+        ovr: "timestamp_tz_ns",
+        plain: "'2024-02-29 12:34:56.123 +02:00'",
+        in_range: &[
+            "'1677-09-21 00:12:43.1452242 +00:00'",
+            "'2024-02-29 12:34:56.1234567 +05:30'",
+            "'2262-04-11 23:47:16.8547758 +00:00'",
+        ],
+        past: &["'2300-01-01 00:00:00.0000000 +02:00'"],
+    },
+    Case {
         ty: "DATETIME",
         ovr: "timestamp_ns",
         plain: "'2024-02-29 12:34:56.123'",
@@ -75,7 +86,7 @@ fn rig_for(table: &str, ovr: &str) -> Rig {
 #[ignore = "live: requires docker compose stand"]
 fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql() {
     let _mssql = needs::<Mssql>();
-    for case in CASES {
+    for case in CASES.iter().filter(|c| c.ovr == "timestamp_ns") {
         for past in case.past {
             let (table, _guard) = table_of(case.ty, &[case.plain, past]);
             let mut rig =
@@ -125,14 +136,14 @@ fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql(
             );
             assert!(said.contains("column `v` holds "), "{ctx}: {said}");
             assert!(
-                said.contains("`text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike); a `mode: cdc` export declares `timestamp` or `timestamp_tz`."),
-                "{ctx}: {said}"
+                !said.contains("is for a batch export"),
+                "{ctx}: `text` is read on a change stream too: {said}"
             );
         }
     }
 }
 
-/// A `datetimeoffset` past the nanosecond range is refused with the datetimeoffset wording, and the batch remedies the text names deliver.
+/// A `datetimeoffset` declared `timestamp_tz_ns` past the nanosecond range is refused with the datetimeoffset wording, and the remedies the text names deliver.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset_wording() {
@@ -144,7 +155,7 @@ fn a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset
             "'2300-01-01 00:00:00.0000000 +02:00'",
         ],
     );
-    let mut rig = Rig::mssql_batch(&table);
+    let mut rig = Rig::mssql_batch(&table).export_line("columns: {v: timestamp_tz_ns}");
     let table_q = table.clone();
     let said = rig.refuses_twice_and_walks_out(
         &["run"],
@@ -161,7 +172,7 @@ fn a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset
                 },
             ),
             Remedy::new(
-                "`text` is for a batch export",
+                "Declare `v: text` under `columns:`",
                 Then::DeliversTheSource,
                 |r| r.rebuilt(|rig| rig.restage("full", &["columns: {v: text}"])),
             ),
@@ -178,9 +189,169 @@ fn a_datetimeoffset_past_the_nanosecond_range_is_refused_with_the_datetimeoffset
         ],
     );
     assert!(
-        said.contains("`text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike). `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export declares `timestamp_tz`."),
+        said.contains("`timestamp_tz` keeps microseconds and drops a finer part silently."),
         "{said}"
     );
+}
+
+/// The values at every end of `datetime2(7)` and `datetimeoffset(7)`, each with a 100 ns digit where the type holds one.
+const EVERY_DATE: [&str; 5] = [
+    "0001-01-01 00:00:00.0000001",
+    "1600-01-01 00:00:00.1234567",
+    "1969-12-31 23:59:59.9999999",
+    "2300-01-01 00:00:00.0000000",
+    "9999-12-31 23:59:59.9999999",
+];
+
+/// The ids under `dir` with `col` as `YYYY-MM-DD hh:mm:ss.ffffff`, in id order.
+fn micros_text(dir: &std::path::Path, col: &str) -> Vec<String> {
+    let ids = dir_parquet_display(dir, "id");
+    let mut rows: Vec<(i64, String)> = ids
+        .into_iter()
+        .zip(dir_parquet_display(dir, col))
+        .map(|(id, v)| {
+            let v = v.unwrap_or_else(|| panic!("{col} of {id:?} is NULL"));
+            let at = chrono::NaiveDateTime::parse_from_str(
+                v.trim_end_matches('Z'),
+                "%Y-%m-%dT%H:%M:%S%.f",
+            )
+            .unwrap_or_else(|e| panic!("{col} {v}: {e}"));
+            let id = id.expect("an id").parse().expect("an integer id");
+            (id, at.format("%Y-%m-%d %H:%M:%S%.6f").to_string())
+        })
+        .collect();
+    rows.sort();
+    rows.into_iter().map(|(_, v)| v).collect()
+}
+
+/// An undeclared `datetime2(7)` and `datetimeoffset(7)` deliver every date of the type at microseconds, cut and never rounded, alike on batch, on the baseline and in the stream; `check` warns of the cut digit and `check --strict` refuses it.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_fine_timestamp_is_microseconds_over_every_date_and_says_what_it_cuts() {
+    use arrow::datatypes::{DataType, TimeUnit};
+    let mssql_cdc = needs::<InTurn<MssqlCdc>>();
+    let mut scn = CdcScenario::mssql_with(
+        "finedt",
+        "id BIGINT PRIMARY KEY, d DATETIME2(7) NOT NULL, o DATETIMEOFFSET(7) NOT NULL",
+        |r, t| r.repoint(&format!("dbo.{t}")).cdc_line("initial: snapshot"),
+    );
+    let t = scn.table.clone();
+    let insert = |from: usize| {
+        let row = |(i, v): (usize, &&str)| {
+            let values = format!("(id, d, o) VALUES ({}, '{v}', '{v} +00:00')", from + i);
+            add_rows_sql(&format!("dbo.{t}"), &values)
+        };
+        EVERY_DATE.iter().enumerate().map(row).collect::<Vec<_>>()
+    };
+    let (first, second) = (insert(1), insert(EVERY_DATE.len() + 1));
+    for sql in &first {
+        scn.sql(sql);
+    }
+    scn.settle();
+    scn.rig.run_ok();
+    for sql in &second {
+        scn.sql(sql);
+    }
+    scn.settle();
+    scn.rig.run_ok();
+    let batch = Rig::mssql_batch(&format!("dbo.{t}")).source_url(&mssql_cdc.url());
+    batch.run_ok();
+
+    let cut = |expr: &str| {
+        mssql_cdc_query_strings(&format!(
+            "SELECT LEFT(CONVERT(varchar(27), {expr}, 121), 26) FROM dbo.{t} ORDER BY id"
+        ))
+    };
+    let snapshot = scn.rig.out_dir().join("snapshot");
+    let half = EVERY_DATE.len();
+    for (col, want, zone) in [
+        ("d", cut("d"), None),
+        (
+            "o",
+            cut("CAST(SWITCHOFFSET(o, '+00:00') AS DATETIME2(7))"),
+            Some("UTC".into()),
+        ),
+    ] {
+        let want_type = DataType::Timestamp(TimeUnit::Microsecond, zone);
+        for dir in [batch.out_dir(), snapshot.clone(), scn.rig.out_dir()] {
+            assert_eq!(
+                parquet_column_type(&dir, col),
+                want_type,
+                "{col} in {dir:?}"
+            );
+        }
+        assert_eq!(want.len(), 2 * half, "{col}: the source holds every row");
+        assert_eq!(micros_text(&batch.out_dir(), col), want, "{col}: batch");
+        assert_eq!(micros_text(&snapshot, col), want[..half], "{col}: baseline");
+        let stream = scn.rig.out_dir();
+        assert_eq!(micros_text(&stream, col), want[half..], "{col}: stream");
+    }
+
+    for (rig, leg) in [(&batch, "batch"), (&scn.rig, "cdc")] {
+        let name = rig.export_name().to_string();
+        let args = ["check", "--export", name.as_str(), "--type-report"];
+        let said = rig.cli(&args);
+        let text = String::from_utf8_lossy(&said.stdout).to_string();
+        assert!(said.status.success(), "{leg}: {said:?}");
+        assert!(
+            text.contains("lossy") && text.contains("timestamp_ns"),
+            "{leg}: the report says the column is cut and how to keep the digit:\n{text}"
+        );
+        assert_refused(
+            &rig.run_args(&["--strict"]),
+            Refused::by_code("RIVET_TYPE_UNSAFE_MAPPING", 1),
+        );
+    }
+}
+
+/// An incremental export over a fine timestamp delivered at microseconds stores every digit of its cursor: an idle run delivers no row again, and a row one 100 ns tick newer is delivered once, up to the last year of the type.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_idle_incremental_over_a_cut_cursor_delivers_nothing_again() {
+    let _mssql = needs::<Mssql>();
+    const SINGLE: &[&str] = &["cursor_column: at"];
+    const COALESCE: &[&str] = &[
+        "cursor_column: gone",
+        "cursor_fallback_column: at",
+        "incremental_cursor_mode: coalesce",
+    ];
+    for (ty, lines, declared) in [
+        ("DATETIME2(7)", SINGLE, None),
+        ("DATETIME2(7)", SINGLE, Some("columns: {at: timestamp}")),
+        ("DATETIME2(7)", COALESCE, None),
+        ("DATETIMEOFFSET(7)", SINGLE, None),
+    ] {
+        let case = format!("{ty} {lines:?} {declared:?}");
+        let columns = format!("id INT PRIMARY KEY, at {ty} NOT NULL, gone {ty} NULL");
+        let (table, _guard) = SqlEngine::Mssql.create("cutcursor", &columns);
+        let lines: Vec<&str> = lines.iter().copied().chain(declared).collect();
+        let rig = Rig::mssql_batch(&format!("dbo.{table}")).restage("incremental", &lines);
+        let ids = || {
+            let mut ids: Vec<i64> = dir_parquet_display(&rig.out_dir(), "id")
+                .into_iter()
+                .map(|id| id.expect("an id").parse().expect("an integer id"))
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        let mut want = Vec::new();
+        for (at, next) in [
+            ("2026-01-01 00:00:00.0000011", "2026-01-01 00:00:00.0000012"),
+            ("2026-01-01 00:00:01.3333333", "2026-01-01 00:00:01.3333334"),
+            ("9999-12-31 23:59:59.9999998", "9999-12-31 23:59:59.9999999"),
+        ] {
+            for value in [at, next] {
+                let id = i64::try_from(want.len()).expect("a small id") + 1;
+                SqlEngine::Mssql
+                    .insert_rows(&table, "id, at", id..=id, |id| format!("({id}, '{value}')"));
+                want.push(id);
+                rig.run_ok();
+                assert_eq!(ids(), want, "{case}: {value}");
+                rig.run_ok();
+                assert_eq!(ids(), want, "{case}: idle after {value}");
+            }
+        }
+    }
 }
 
 /// A table of in-range values and a NULL delivers every value at its 100 ns tick and the NULL as NULL.
@@ -685,13 +856,15 @@ fn a_batch_datetimeoffset_keeps_its_100_ns_digit_only_as_text() {
     }
 }
 
-/// What a stream-only export delivers for a `datetimeoffset(7)` past the nanosecond range: the default is refused, `text` delivers the server's own text as the batch export does, and `timestamp_tz` delivers the instant.
+/// What a stream-only export delivers for a `datetimeoffset(7)` past the nanosecond range: `timestamp_tz_ns` is refused, `text` delivers the server's own text as the batch export does, and the default and `timestamp_tz` deliver the instant.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_stream_only_datetimeoffset_past_the_nanosecond_range_is_delivered_as_text_or_timestamp_tz() {
     let _mssql_cdc = needs::<InTurn<MssqlCdc>>();
     let literal = "'2300-01-01 00:00:00.0000001 +02:00'";
-    let scn = cdc_scenario("cdcoff_ms", "DATETIMEOFFSET(7)", literal, |r| r);
+    let scn = cdc_scenario("cdcoff_ms", "DATETIMEOFFSET(7)", literal, |r| {
+        r.export_line("columns: {v: timestamp_tz_ns}")
+    });
     assert_refused(
         &scn.rig.run(),
         Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5),

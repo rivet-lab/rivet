@@ -435,6 +435,7 @@ pub trait Source: Send + std::any::Any {
     /// The engine's own sampler of its key space; `None` where SQL seeks sample it.
     fn key_sampler(&mut self) -> Option<&mut dyn KeySampler>;
 
+    /// The first cell of `sql`'s first row, under the lock limit and the question limit [`Source::limit_statements`] put on this source.
     fn query_scalar(&mut self, sql: &Statement) -> Result<Option<String>>;
 
     /// [`Source::query_scalar`] cancelled after `statement_timeout_s` seconds (0 = no limit) with the engine's typed statement-timeout error.
@@ -444,7 +445,7 @@ pub trait Source: Send + std::any::Any {
         statement_timeout_s: u64,
     ) -> Result<Option<String>>;
 
-    /// Put `limits` on the statements this source sends to describe the export's query, from now on; an export brings its own.
+    /// Put `limits` on every question asked of this source from now on, the description of a query and [`Source::query_scalar`]; an export brings its own.
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()>;
 
     /// Leave this connection as a new one would be for the next export (no limits, pins or facts of the last one, its counters told to the server) and say whether it can be used again, after a question to the server when `ask`; `false` asks the caller to close it.

@@ -130,6 +130,52 @@ pub enum AbsentObject {
     Database,
 }
 
+/// The cause the run history groups a failure by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureGroup {
+    Deadlock,
+    LockTimeout,
+    StatementTimeout,
+    KeysetUnreadableKey,
+    SchemaDrift,
+    RelationNotFound,
+    DatabaseNotFound,
+    Privilege,
+    SourceAuth,
+    Connection,
+    Tls,
+    DiskFull,
+    OutOfMemory,
+}
+
+impl FailureGroup {
+    /// The group whose numbers in `table` hold `number`.
+    pub fn filed<N: PartialEq>(number: &N, table: &[(&[N], Self)]) -> Option<Self> {
+        table
+            .iter()
+            .find_map(|(numbers, group)| numbers.contains(number).then_some(*group))
+    }
+
+    /// The word the history stores.
+    pub fn label(self) -> &'static str {
+        match self {
+            FailureGroup::Deadlock => "deadlock",
+            FailureGroup::LockTimeout => "lock_timeout",
+            FailureGroup::StatementTimeout => "statement_timeout",
+            FailureGroup::KeysetUnreadableKey => "keyset_unreadable_key",
+            FailureGroup::SchemaDrift => "schema_drift",
+            FailureGroup::RelationNotFound => "relation_not_found",
+            FailureGroup::DatabaseNotFound => "database_not_found",
+            FailureGroup::Privilege => "privilege",
+            FailureGroup::SourceAuth => "source_auth",
+            FailureGroup::Connection => "connection",
+            FailureGroup::Tls => "tls",
+            FailureGroup::DiskFull => "disk_full",
+            FailureGroup::OutOfMemory => "out_of_memory",
+        }
+    }
+}
+
 /// How to read one link of an error chain that is a database driver's error: the crate that owns the driver answers, and answers nothing for any other link.
 #[derive(Debug)]
 pub struct Driver {
@@ -141,6 +187,8 @@ pub struct Driver {
     pub absent: fn(&(dyn StdError + 'static)) -> Option<AbsentObject>,
     /// Whether the server refused to convert a value.
     pub refuses_value: fn(&(dyn StdError + 'static)) -> bool,
+    /// The cause the server's own number names; an absent object and a lost connection are told by `absent` and `retry`.
+    pub group: fn(&(dyn StdError + 'static)) -> Option<FailureGroup>,
 }
 
 /// The reader of an error no database driver raised.
@@ -149,6 +197,7 @@ pub static NO_DRIVER: Driver = Driver {
     socket: |_| None,
     absent: |_| None,
     refuses_value: |_| false,
+    group: |_| None,
 };
 
 /// A failure: its chain of causes, the code of the surface that met a library error nobody above named better, and the reader of the driver that raised it.
