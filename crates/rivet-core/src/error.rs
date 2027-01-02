@@ -191,6 +191,21 @@ pub struct StatementDurationTimeout {
 }
 
 impl StatementDurationTimeout {
+    /// `error`, whose advice is the one for a question about the rows, where it is a stop at the statement limit: `mode: chunked` splits no such question.
+    pub fn of_a_question(error: anyhow::Error) -> anyhow::Error {
+        let stop = match error.downcast::<Self>() {
+            Ok(stop) => stop,
+            Err(other) => return other,
+        };
+        let met = stop.message.split(" — ").next().unwrap_or_default();
+        let message = format!(
+            "{met} — a question about the rows, such as the MIN and MAX of a key, cannot be \
+             answered within the budget; index the column it asks about, or raise \
+             `tuning.statement_timeout_s` (0 = no limit)"
+        );
+        Self { message }.into()
+    }
+
     /// MSSQL client-side statement-duration timeout (no server-side `SET`).
     pub fn mssql(seconds: u64) -> Self {
         Self {

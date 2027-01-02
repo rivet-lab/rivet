@@ -202,6 +202,16 @@ pub enum ExtractionStrategy {
 }
 
 impl ResolvedRunPlan {
+    /// A new connection to the source of this plan, whose every question keeps the plan's limits.
+    pub fn connect(
+        &self,
+        engines: crate::source::engine_interface::Engines,
+    ) -> crate::error::Result<Box<dyn crate::source::Source>> {
+        let mut src = engines.create_source(&self.source)?;
+        src.limit_statements(self.tuning.question_limits())?;
+        Ok(src)
+    }
+
     /// The SQL dialect of the source this plan reads, refused for a source that speaks no SQL.
     pub fn sql_engine(
         &self,

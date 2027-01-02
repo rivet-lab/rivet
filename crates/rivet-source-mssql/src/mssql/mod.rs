@@ -68,8 +68,8 @@ pub struct MssqlSource {
     proxy_kind: MssqlProxyKind,
     /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
     lock_timeout_applied: bool,
-    /// The limit on the statements that describe an export's query (0 = none), from [`Source::limit_statements`].
-    statement_timeout_s: u64,
+    /// The limits [`Source::limit_statements`] put on the statements outside an export.
+    limits: crate::tuning::StatementLimits,
     /// Whether an incremental read switched this session to `SNAPSHOT`, so `Drop` resets it.
     snapshot_applied: bool,
     /// Whether the locking-read warning was already emitted on this connection.
@@ -343,7 +343,7 @@ impl MssqlSource {
             config,
             proxy_kind: MssqlProxyKind::Direct,
             lock_timeout_applied: false,
-            statement_timeout_s: 0,
+            limits: Default::default(),
             snapshot_applied: false,
             locking_read_warned: false,
             server_counters: None,
@@ -419,12 +419,13 @@ impl MssqlSource {
         self.snapshot_applied = false;
     }
 
-    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 leaves it as it is.
+    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 takes back the one it was given.
     fn apply_lock_timeout(&mut self, seconds: u64) -> Result<()> {
-        if seconds == 0 {
-            return Ok(());
-        }
-        let set = format!("SET LOCK_TIMEOUT {}", seconds * 1000);
+        let set = match (seconds, self.lock_timeout_applied) {
+            (0, false) => return Ok(()),
+            (0, true) => "SET LOCK_TIMEOUT -1".to_string(),
+            _ => format!("SET LOCK_TIMEOUT {}", seconds * 1000),
+        };
         let (rt, client) = self.session()?;
         rt.block_on(session_set(client, &set)).map_err(|e| {
             crate::error::coded_driver(
@@ -434,7 +435,7 @@ impl MssqlSource {
                 e,
             )
         })?;
-        self.lock_timeout_applied = true;
+        self.lock_timeout_applied = seconds > 0;
         Ok(())
     }
 
@@ -512,9 +513,17 @@ impl MssqlSource {
         Ok(answer)
     }
 
-    /// The first value `sql` answers with, as text.
+    /// The first value `sql` answers with, as text, within the limit of a question.
     fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
-        self.answer_within(0, async |client| scalar_on(client, sql).await)
+        self.scalar_within(sql, self.limits.question_timeout_s)
+    }
+
+    /// The first value `sql` answers with, as text, within `statement_timeout_s` (0 = no limit).
+    fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
+        self.answer_within(statement_timeout_s, async |client| {
+            scalar_on(client, sql).await
+        })
+        .map_err(crate::source::StatementDurationTimeout::of_a_question)
     }
 
     /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
@@ -831,7 +840,7 @@ impl Catalog for MssqlSource {
         let catalog_hints = self.mssql_catalog_hints_opt(query);
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
         let overrides = column_overrides.clone();
-        self.answer_within(self.statement_timeout_s, async |client| {
+        self.answer_within(self.limits.statement_timeout_s, async |client| {
             let mut stream = client.query(wrapped.as_str(), &[]).await.map_err(|e| {
                 crate::error::coded_driver(
                     crate::error::codes::SOURCE_QUERY_FAILED,
@@ -1028,7 +1037,7 @@ impl Source for MssqlSource {
     }
 
     fn renew(&mut self, ask: bool) -> bool {
-        self.statement_timeout_s = 0;
+        self.limits = Default::default();
         self.told_once = ToldOnce::default();
         self.locking_read_warned = false;
         match self.undo().or(ask.then_some("SELECT 1")) {
@@ -1129,13 +1138,11 @@ impl Source for MssqlSource {
         sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
-        self.answer_within(statement_timeout_s, async |client| {
-            scalar_on(client, sql).await
-        })
+        self.scalar_within(sql, statement_timeout_s)
     }
 
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
-        self.statement_timeout_s = limits.statement_timeout_s;
+        self.limits = limits;
         self.apply_lock_timeout(limits.lock_timeout_s)
     }
 

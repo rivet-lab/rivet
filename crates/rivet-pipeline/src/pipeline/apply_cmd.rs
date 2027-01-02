@@ -325,7 +325,7 @@ fn admitted_config(
                 overrides,
                 path,
                 || {
-                    let mut src = assembly.engines.create_source(&plan.source)?;
+                    let mut src = plan.connect(assembly.engines)?;
                     crate::plan::type_probe::probe_mappings(
                         src.as_mut(),
                         crate::plan::type_probe::ReadAs::by(plan),
