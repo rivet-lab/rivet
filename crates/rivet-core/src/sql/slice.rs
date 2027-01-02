@@ -1,10 +1,8 @@
 //! Reads of a part of an export's rows, and of how many there are: a chunk window, a partition bucket, a time window, a count.
 
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::NaiveDate;
 
-use crate::sql::dialect::{
-    SqlEngine, below_date_literal, date_literal, derived, quote_ident, timestamp_literal,
-};
+use crate::sql::dialect::{SqlEngine, before_day, derived, from_day, quote_ident, since_day};
 use crate::sql::page::past;
 use crate::sql::statement::Statement;
 use crate::sql::{strip_select_star_from, strip_simple_projection_from};
@@ -21,7 +19,7 @@ pub enum ChunkWindow {
 /// Where a time window begins, in the unit its column counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Since {
-    Timestamp(NaiveDateTime),
+    Day(NaiveDate),
     UnixSeconds(i64),
 }
 
@@ -31,11 +29,16 @@ fn rows_where(engine: SqlEngine, base: &Statement, alias: &str, condition: &str)
     Statement::spelled(format!("SELECT * FROM ({base}) {from} WHERE {condition}"))
 }
 
-/// The values of the quoted column `col` from the day `from` up to the day `until`, which is not read; no upper bound when the engine holds no value that late.
-fn days_condition(engine: SqlEngine, col: &str, from: NaiveDate, until: NaiveDate) -> String {
-    let since = format!("{col} >= {}", date_literal(engine, from));
-    match below_date_literal(engine, until) {
-        Some(end) => [since, format!("{col} < {end}")].join(" AND "),
+/// The values of the quoted column `col` of `base` from the day `from` up to the day `until`, which is not read; no upper bound when the engine holds no day that late.
+fn between_days(
+    engine: SqlEngine,
+    base: &Statement,
+    col: &str,
+    (from, until): (NaiveDate, NaiveDate),
+) -> String {
+    let since = from_day(engine, col, base, from);
+    match before_day(engine, col, base, until) {
+        Some(end) => [since, end].join(" AND "),
         None => since,
     }
 }
@@ -50,7 +53,7 @@ pub fn chunk_sql(
     let col = quote_ident(engine, column);
     let condition = match window {
         ChunkWindow::Keys(start, end) => format!("{col} BETWEEN {start} AND {end}"),
-        ChunkWindow::Days(from, until) => days_condition(engine, &col, from, until),
+        ChunkWindow::Days(from, until) => between_days(engine, base, &col, (from, until)),
     };
     match strip_select_star_from(base) {
         Some(table) => Statement::spelled(format!("SELECT * FROM {table} WHERE {condition}")),
@@ -67,7 +70,7 @@ pub fn bucket_sql(
 ) -> Statement {
     let col = quote_ident(engine, column);
     let condition = match bounds {
-        Some((lo, hi)) => days_condition(engine, &col, lo, hi),
+        Some(days) => between_days(engine, base, &col, days),
         None => format!("{col} IS NULL"),
     };
     rows_where(engine, base, "_rivet_part", &condition)
@@ -81,11 +84,11 @@ pub fn time_window_sql(
     since: Since,
 ) -> Statement {
     let col = quote_ident(engine, column);
-    let from = match since {
-        Since::Timestamp(at) => timestamp_literal(engine, at),
-        Since::UnixSeconds(at) => at.to_string(),
+    let condition = match since {
+        Since::Day(day) => since_day(engine, &col, base, day),
+        Since::UnixSeconds(at) => format!("{col} >= {at}"),
     };
-    rows_where(engine, base, "_rivet", &format!("{col} >= {from}"))
+    rows_where(engine, base, "_rivet", &condition)
 }
 
 /// The rows of `base` whose `column` is past `lo` and up to `hi`; `base` itself when the window has no end.
@@ -145,7 +148,7 @@ pub fn chunk_count_sql(engine: SqlEngine, chunk: &Statement) -> Statement {
 mod tests {
     use chrono::NaiveDate;
 
-    use crate::sql::dialect::{SqlEngine, date_literal};
+    use crate::sql::dialect::{SqlEngine, before_day, from_day, since_day};
     use crate::sql::slice::{
         ChunkWindow, Since, bucket_sql, chunk_count_sql, chunk_sql, null_count_sql, row_count_sql,
         time_window_sql,
@@ -158,6 +161,14 @@ mod tests {
 
     fn day(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    /// `rows` between two days as SQL Server reads them, over the query `SELECT * FROM t`.
+    fn in_brackets(rows: &str, key: &str) -> String {
+        let (base, ms) = ("SELECT * FROM t", SqlEngine::Mssql);
+        let from = from_day(ms, key, base, day("2024-03-05"));
+        let until = before_day(ms, key, base, day("2024-04-01")).unwrap();
+        format!("{rows} WHERE {from} AND {until}")
     }
 
     /// A bare table is read by its own WHERE and any other query is wrapped; a day window ends before its second day.
@@ -190,13 +201,13 @@ mod tests {
             [
                 "SELECT * FROM t WHERE \"id\" >= '2024-03-05' AND \"id\" < '2024-04-01'",
                 "SELECT * FROM t WHERE `id` >= '2024-03-05' AND `id` < '2024-04-01'",
-                "SELECT * FROM t WHERE [id] >= CAST('20240305' AS date) AND [id] < CAST('20240401' AS date)",
+                &in_brackets("SELECT * FROM t", "[id]"),
                 "SELECT * FROM t WHERE \"id\" >= '2024-03-05' AND \"id\" < '2024-04-01'",
             ]
         );
     }
 
-    /// SQL Server must receive the UNSEPARATED date literal, and Oracle the keyword a session's date format cannot change.
+    /// A bucket is the two day conditions of the dialect, or the rows without a day.
     #[test]
     fn a_bucket_is_half_open_or_null_in_every_dialect() {
         let base = asked("SELECT * FROM t");
@@ -206,7 +217,7 @@ mod tests {
             [
                 "SELECT * FROM (SELECT * FROM t) AS _rivet_part WHERE \"d\" >= '2024-03-05' AND \"d\" < '2024-04-01'",
                 "SELECT * FROM (SELECT * FROM t) AS _rivet_part WHERE `d` >= '2024-03-05' AND `d` < '2024-04-01'",
-                "SELECT * FROM (SELECT * FROM t) AS _rivet_part WHERE [d] >= CAST('20240305' AS date) AND [d] < CAST('20240401' AS date)",
+                &in_brackets("SELECT * FROM (SELECT * FROM t) AS _rivet_part", "[d]"),
                 "SELECT * FROM (SELECT * FROM t) \"_rivet_part\" WHERE \"d\" >= '2024-03-05' AND \"d\" < '2024-04-01'",
             ]
         );
@@ -221,81 +232,100 @@ mod tests {
         );
     }
 
+    /// SQL Server reads a day without separators, which no `DATEFORMAT` turns around, and its text key as ISO text; the others read ISO.
     #[test]
-    fn the_date_helpers_are_engine_specific() {
+    fn a_day_is_spelled_for_the_engine_and_the_key() {
         let d = day("2024-02-29");
-        assert_eq!(date_literal(SqlEngine::Oracle, d), "'2024-02-29'");
-        assert_eq!(date_literal(SqlEngine::Postgres, d), "'2024-02-29'");
-        assert_eq!(
-            date_literal(SqlEngine::Mssql, d),
-            "CAST('20240229' AS date)"
+        for engine in [SqlEngine::Postgres, SqlEngine::Mysql, SqlEngine::Oracle] {
+            assert_eq!(from_day(engine, "k", "q", d), "k >= '2024-02-29'");
+            assert_eq!(before_day(engine, "k", "q", d).unwrap(), "k < '2024-02-29'");
+        }
+        let from = from_day(SqlEngine::Mssql, "k", "q", d);
+        let before = before_day(SqlEngine::Mssql, "k", "q", d).unwrap();
+        assert!(
+            from.starts_with("k >= ' 20240229' AND k >= ISNULL(("),
+            "{from}"
         );
+        assert!(
+            before.starts_with("k <= '20240229' AND k < ISNULL(("),
+            "{before}"
+        );
+        for bound in [from, before] {
+            assert!(bound.contains(", CAST('20240229' AS DATE))"), "{bound}");
+        }
+        let opens = |engine| since_day(engine, "k", "q", d);
+        assert_eq!(
+            opens(SqlEngine::Oracle),
+            "k >= TIMESTAMP '2024-02-29 00:00:00'"
+        );
+        assert_eq!(opens(SqlEngine::Mysql), "k >= '2024-02-29'");
     }
 
     /// Each engine is asked for both ends of its own dates: a year past 9999 or before year 1 as it writes it, and no bound past the last date it holds.
     #[test]
     fn a_day_window_reaches_both_ends_of_the_dates_of_every_engine() {
-        let base = asked("SELECT * FROM t");
-        let of = |from: NaiveDate, until: NaiveDate| {
+        let ymd = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let ends = |day| {
             SqlEngine::ALL.map(|e| {
-                let text = chunk_sql(e, &base, "d", ChunkWindow::Days(from, until)).into_text();
-                text.split_once(" WHERE ").unwrap().1.to_string()
+                [
+                    Some(from_day(e, "k", "q", day)),
+                    before_day(e, "k", "q", day),
+                ]
             })
         };
-        let ymd = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
-        assert_eq!(
-            of(ymd(9999, 12, 31), ymd(10000, 1, 1)),
+        let both = |literal: &str| {
             [
-                "\"d\" >= '9999-12-31' AND \"d\" < '10000-01-01'",
-                "`d` >= '9999-12-31'",
-                "[d] >= CAST('99991231' AS date)",
-                "\"d\" >= '9999-12-31'",
+                Some(format!("k >= {literal}")),
+                Some(format!("k < {literal}")),
             ]
-        );
+        };
+        let [pg, my, ms, or] = ends(ymd(10000, 1, 1));
+        assert_eq!(pg, both("'10000-01-01'"));
+        assert_eq!([&my[1], &ms[1], &or[1]], [&None; 3]);
+        let [pg, my, ms, or] = ends(ymd(9999, 12, 31));
+        for iso in [pg, my, or] {
+            assert_eq!(iso, both("'9999-12-31'"));
+        }
+        assert!(ms[1].as_ref().unwrap().contains("CAST('99991231' AS DATE)"));
+        let [pg, my, _, or] = ends(ymd(1, 1, 1));
+        for iso in [pg, my, or] {
+            assert_eq!(iso, both("'0001-01-01'"));
+        }
+        let [pg, _, _, or] = ends(ymd(-43, 3, 15));
+        assert_eq!(pg, both("'0044-03-15 BC'"));
+        assert_eq!(or, both("DATE '-0044-03-15'"));
+        let [pg, my, _, or] = ends(ymd(0, 2, 29));
+        assert_eq!(pg, both("'0001-02-29 BC'"));
+        assert_eq!(my, both("'0000-03-01'"));
+        assert_eq!(or, both("DATE '-0001-03-01'"));
         assert_eq!(
-            of(ymd(9999, 12, 30), ymd(9999, 12, 31)),
-            [
-                "\"d\" >= '9999-12-30' AND \"d\" < '9999-12-31'",
-                "`d` >= '9999-12-30' AND `d` < '9999-12-31'",
-                "[d] >= CAST('99991230' AS date) AND [d] < CAST(CAST('99991231' AS date) AS datetime2)",
-                "\"d\" >= '9999-12-30' AND \"d\" < '9999-12-31'",
-            ]
-        );
-        let bc = of(ymd(-43, 3, 15), ymd(0, 12, 31));
-        assert_eq!(
-            [&bc[0], &bc[3]],
-            [
-                "\"d\" >= '0044-03-15 BC' AND \"d\" < '0001-12-31 BC'",
-                "\"d\" >= DATE '-0044-03-15' AND \"d\" < DATE '-0001-12-31'",
-            ]
-        );
-        let leap = of(ymd(0, 2, 28), ymd(0, 2, 29));
-        assert_eq!(
-            [&leap[1], &leap[3]],
-            [
-                "`d` >= '0000-02-28' AND `d` < '0000-03-01'",
-                "\"d\" >= DATE '-0001-02-28' AND \"d\" < DATE '-0001-03-01'",
-            ],
-            "neither holds 29 February of that year"
-        );
-        let small = |until| of(ymd(2079, 6, 1), until)[2].clone();
-        assert_eq!(
-            small(ymd(2079, 6, 6)),
-            "[d] >= CAST('20790601' AS date) AND [d] < CAST('20790606' AS date)"
-        );
-        assert_eq!(
-            small(ymd(2079, 6, 7)),
-            "[d] >= CAST('20790601' AS date) AND [d] < CAST(CAST('20790607' AS date) AS datetime2)"
+            since_day(SqlEngine::Oracle, "k", "q", ymd(0, 2, 29)),
+            "k >= TIMESTAMP '-0001-03-01 00:00:00'"
         );
     }
 
+    /// A day past the last one of a `smalldatetime` is no value of that type, so SQL Server is not made to read it as one.
     #[test]
-    fn a_time_window_begins_at_a_moment_or_at_seconds() {
+    fn a_day_past_the_last_small_one_is_compared_with_no_smalldatetime() {
+        let before = |d| {
+            let until = NaiveDate::from_ymd_opt(2079, 6, d).unwrap();
+            before_day(SqlEngine::Mssql, "k", "q", until).unwrap()
+        };
+        assert!(before(6).starts_with("k <= '20790606' AND k < ISNULL(("));
+        let late = before(7);
+        assert!(late.starts_with("(DATALENGTH(ISNULL(("), "{late}");
+        assert!(late.contains(" = 4 OR k < ISNULL(("), "{late}");
+        let end = " = 4 THEN CAST('20790606' AS DATE) ELSE CAST('20790607' AS DATE) END))";
+        assert!(late.ends_with(end), "{late}");
+    }
+
+    #[test]
+    fn a_time_window_begins_at_a_day_or_at_seconds() {
         let base = asked("SELECT * FROM t");
-        let at = day("2024-03-05").and_hms_opt(1, 2, 3).unwrap();
+        let at = day("2024-03-05");
         assert_eq!(
-            time_window_sql(SqlEngine::Mysql, &base, "d", Since::Timestamp(at)),
-            "SELECT * FROM (SELECT * FROM t) AS _rivet WHERE `d` >= '2024-03-05 01:02:03'"
+            time_window_sql(SqlEngine::Mysql, &base, "d", Since::Day(at)),
+            "SELECT * FROM (SELECT * FROM t) AS _rivet WHERE `d` >= '2024-03-05'"
         );
         assert_eq!(
             time_window_sql(SqlEngine::Oracle, &base, "d", Since::UnixSeconds(7)),

@@ -213,7 +213,9 @@ labels of your own.
 a top-level `load:` block with `target: bigquery` — does both steps
 automatically. The view's key is the source primary key `rivet run` recorded
 (`pk: auto`, the default); `pk: [..]` overrides it and is required only when
-none was recorded (a `query:` export, a table without a primary key):
+none was recorded (a `query:` export, a table without a primary key, or one whose key the
+server does not hold over every row: switched off, never validated, or of a PostgreSQL
+parent table with `INHERITS` children or of a MySQL MERGE table):
 
 1. free `LOAD DATA` of the CDC Parquet into `<table>__changes` (the same
    native-schema batched loader, with `__op`/`__pos`/`__seq` in the schema);

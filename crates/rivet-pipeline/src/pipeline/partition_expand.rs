@@ -50,6 +50,7 @@ fn expand_one(
         .resolve_query(config_dir, params)?;
     let st = crate::sql::dialect::SqlEngine::try_from(source.source_type)?;
 
+    admit_partition_column(src.as_mut(), source.source_type, export, col, &base_query)?;
     let bounds = fetch_value_span(src.as_mut(), export, col, &base_query, st)?;
     let has_nulls = src
         .query_scalar(&crate::sql::null_count_sql(st, &base_query, col))?
@@ -74,6 +75,31 @@ fn expand_one(
         out.extend(children);
     }
     Ok(())
+}
+
+/// Refuse a `partition_by` column the server does not compare with a day, on an engine that has such a type.
+fn admit_partition_column(
+    src: &mut dyn crate::source::Source,
+    source: crate::config::SourceType,
+    export: &ExportConfig,
+    col: &str,
+    base_query: &crate::sql::Statement,
+) -> Result<()> {
+    use crate::config::capability::EngineCapabilities as _;
+    if source.keyset_rules().unordered_keys.is_empty() {
+        return Ok(());
+    }
+    let declared = crate::types::parse_column_overrides(&export.columns, &export.name)?;
+    let mappings = src.catalog().type_mappings(base_query, &declared)?;
+    match mappings.iter().find(|m| m.column_name == col) {
+        Some(mapping) => crate::pipeline::job::settle::refuse_day_split(
+            &export.name,
+            source,
+            "partition_by",
+            mapping,
+        ),
+        None => Ok(()),
+    }
 }
 
 /// Fetch the `[min, max]` day span of the partition column over `base_query`, or `None` when there are no non-NULL rows.
@@ -143,11 +169,10 @@ fn build_partition_children(
 /// The child of `parent` that runs under the stored name `name`, without the day bounds of its bucket; `None` when no partition of it bears that name.
 pub(crate) fn child_named(parent: &ExportConfig, name: &str) -> Option<ExportConfig> {
     let col = parent.partition_by.as_deref()?;
-    let label = name.strip_prefix(&parent.name)?.strip_prefix("__")?;
+    let label = crate::config::unit_name::partition_label(&parent.name, name)?;
     let path_value = match label {
         partition::NULL_BUCKET_LABEL => HIVE_NULL_PARTITION,
-        value if partition::is_child_label(value) => value,
-        _ => return None,
+        value => value,
     };
     Some(make_child(parent, col, path_value, label, None))
 }
@@ -178,11 +203,42 @@ fn make_child(
 mod tests {
     use crate::config::{DestinationConfig, DestinationType, ExportConfig, PartitionGranularity};
     use crate::pipeline::partition_expand::{
-        any_partitioned, build_partition_children, child_named, expand_partitioned_exports,
-        make_child,
+        admit_partition_column, any_partitioned, build_partition_children, child_named,
+        expand_partitioned_exports, make_child,
     };
     use crate::plan::partition::HIVE_NULL_PARTITION;
     use std::path::Path;
+
+    /// A partition column of a type that sorts by more than its value is refused where the engine has one; the other engines are not asked.
+    #[test]
+    fn a_partition_column_no_day_bounds_is_refused() {
+        use crate::config::SourceType::{Mssql, Postgres};
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        for (source, native, asked, refused) in [
+            (Mssql, "ssvariant", 1, true),
+            (Mssql, "datetime2", 1, false),
+            (Postgres, "timestamp", 0, false),
+        ] {
+            let column = SourceColumn::simple("created_at", native, false);
+            let mapping = TypeMapping::from_source(&column, RivetType::String);
+            let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping(vec![mapping]));
+            let export = part_export(true);
+            let asked_of = crate::sql::Statement::in_test("q");
+            let got = admit_partition_column(&mut src, source, &export, "created_at", &asked_of);
+            assert_eq!(src.catalog.seen_queries.len(), asked, "{native}");
+            if refused {
+                let err = got.unwrap_err();
+                crate::error::assert_coded(&err, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
+                assert!(
+                    err.to_string().contains("partition_by `created_at`"),
+                    "{err}"
+                );
+            } else {
+                got.unwrap();
+            }
+        }
+    }
 
     fn part_export(token_in_path: bool) -> ExportConfig {
         let mut e = ExportConfig {
