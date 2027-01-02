@@ -272,7 +272,8 @@ impl CellRefusal {
             (
                 crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
                 format!(
-                    "leave the column out of the capture, then: {}",
+                    "{}leave the column out of the capture, then: {}",
+                    text_of_a_list(column, dt),
                     crate::source::cdc::checkpoint_identity::RECOVER
                 ),
             )
@@ -288,6 +289,18 @@ impl CellRefusal {
             .to_string(),
         ))
     }
+}
+
+/// The way on for a column built as a list, whose refused value the server still prints as text; nothing for any other column.
+fn text_of_a_list(column: &str, dt: &DataType) -> String {
+    if !matches!(dt, DataType::List(_)) {
+        return String::new();
+    }
+    format!(
+        "Declare `{column}: text` under `columns:` and run again: the stream goes on from its \
+         position and delivers the server's text (a warehouse table that holds the column as a \
+         list is then built anew). Or "
+    )
 }
 
 /// The one flag rule: 0 is false, 1 is true, any other number is no flag.
@@ -2101,6 +2114,20 @@ mod tests {
         let r = build_column(&DataType::Date32, &[Some(&V::Int(1))]).unwrap_err();
         let err = r.into_error("c", &DataType::Date32, false);
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        assert!(!err.to_string().contains("Declare `c: text`"), "{err}");
+        let list =
+            DataType::List(arrow::datatypes::Field::new("item", DataType::Int32, true).into());
+        let nested = V::Bytes(b"{{1},{2}}".to_vec());
+        let err = build_column(&list, &[Some(&nested)])
+            .unwrap_err()
+            .into_error("c", &list, false);
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        assert!(
+            err.to_string().contains(
+                "Declare `c: text` under `columns:` and run again: the stream goes on from its position"
+            ),
+            "{err}"
+        );
         for (dt, v) in [
             (DataType::Date32, V::DateTime(midnight_plus)),
             (DataType::FixedSizeBinary(16), V::Bytes(vec![1; 15])),
