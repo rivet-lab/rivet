@@ -1696,6 +1696,14 @@ mod load_ledger_tests {
         load::missing_tables::refuse_missing_table(&plan, &state, &Looks::through(&fake), &runs)
             .unwrap();
         assert_eq!(*asked.borrow(), ["t"]);
+
+        let base = load::plan::CdcLayout::BaseAndBuffer;
+        let plan = plan_of(&dir, "t__changes", mode, base);
+        delivered_before(&state, &plan, "db.t__changes", "r-0", "incremental", 6);
+        asked.borrow_mut().clear();
+        load::missing_tables::refuse_missing_table(&plan, &state, &Looks::through(&fake), &runs)
+            .unwrap();
+        assert_eq!(*asked.borrow(), ["t__changes__changes"]);
     }
 
     /// The note comes only when there is something to load and every table the load serves is there and empty.
