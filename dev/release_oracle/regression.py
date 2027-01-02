@@ -68,8 +68,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import perf_table, scenarios
-from .journeys.stand import ENGINES as _STAND_ENGINES, Engine
+from .journeys.stand import ENGINES as _STAND_ENGINES, Engine as _StandEngine
 from ..pytools import registry
+from ..pytools.engines import Engine
 from ..pytools.duckcli import ARGV as DUCKDB
 from ..pytools.ab_regression import (
     CASE_TIMEOUT as _AB_CASE_TIMEOUT,
@@ -462,17 +463,17 @@ def _regr_cfg(src: str, envdir: Path, dest: Path | None = None) -> Path:
 def _table_cfg(engine: str, url: str, table: str, envdir: Path) -> Path:
     """A batch export of an EXISTING table — keyset for the SQL engines, full
     scan for Mongo — into its own env dir (per-binary isolation, as above)."""
-    tls = "\n  tls: { accept_invalid_certs: true }" if engine == "mssql" else ""
-    if engine == "mongo":
+    source = Engine.of(engine)
+    if source.documents:
         mode = "    mode: full"
     else:
-        mode = f"    mode: chunked\n    chunk_by_key: {perf_table.native(engine, 'id')}\n    chunk_size: 100000"
+        mode = f"    mode: chunked\n    chunk_by_key: {source.stored('id')}\n    chunk_size: 100000"
     (envdir / "out").mkdir(parents=True, exist_ok=True)
     cfg = envdir / "c.yaml"
     cfg.write_text(
         "source:\n"
         f"  type: {engine}\n"
-        f'  url: "{url}"{tls}\n'
+        f'  url: "{url}"{source.tls_yaml}\n'
         "exports:\n"
         f"  - name: {table}\n"
         f"    table: {table}\n"
@@ -745,7 +746,7 @@ _AB_MODULE = "dev.pytools.ab_regression"
 _AB_SLACK = 900.0
 
 
-def _ab_budget(engine: Engine) -> float:
+def _ab_budget(engine: _StandEngine) -> float:
     """How long the gate waits for one engine's comparison."""
     return _wrapper_budget(
         "RIVET_ORACLE_AB_TIMEOUT", _AB_CASE_TIMEOUT, _ab_runs(engine), _AB_SLACK

@@ -16,19 +16,27 @@ the head while idle) or MySQL (a checkpoint advances at commit boundaries), so i
 
 from __future__ import annotations
 
+import abc
 import json
 import os
-from typing import Protocol
+
+from ..pytools.per_engine import SomeEngines
 
 
-class Reader(Protocol):
+class Reader(SomeEngines):
     """One engine's view of the server's position."""
 
+    @abc.abstractmethod
     def head(self, ora, spec: dict) -> dict:
         """The server's current end position, shaped like the engine's `__pos`."""
 
     def refusals(self, ora, spec: dict, ckpt: dict, order) -> list[str]:
         """What else the server says against the stored position `ckpt` (`order` maps a position to its comparable text)."""
+        return []
+
+    def ungraded(self, ckpt: dict) -> str | None:
+        """What of `ckpt` cannot be compared; None when nothing is left out."""
+        return None
 
 
 def _lit(s: str) -> str:
@@ -36,8 +44,16 @@ def _lit(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
 
-class PostgresReader:
+class PostgresReader(Reader):
     """The WAL insert position and the slot's `confirmed_flush_lsn`."""
+
+    engine = "postgres"
+
+    def ungraded(self, ckpt: dict) -> str | None:
+        """A checkpoint without the mark that it is confirmed before its slot."""
+        if ckpt.get("confirmed_first") is True:
+            return None
+        return "the PostgreSQL checkpoint carries no confirmed_first mark (written by an older release): its slot is not compared"
 
     def head(self, ora, spec: dict) -> dict:
         """`pg_current_wal_insert_lsn()`, or on a standby, which has no insert position, the last replayed one."""
@@ -72,20 +88,19 @@ def mysql_binary_logs(url: str) -> list[tuple[str, int]]:
             return [(str(r[0]), int(r[1])) for r in cur.fetchall()]
 
 
-class MysqlReader:
+class MysqlReader(Reader):
     """The current binlog file and its size, from `SHOW BINARY LOGS` (the same statement on every server version)."""
 
-    def __init__(self, logs=mysql_binary_logs) -> None:
-        self.logs = logs
+    engine = "mysql"
 
     def head(self, ora, spec: dict) -> dict:
         """The last binlog file at its size."""
-        file, size = self.logs(spec["url"])[-1]
+        file, size = mysql_binary_logs(spec["url"])[-1]
         return {"file": file, "pos": size}
 
     def refusals(self, ora, spec: dict, ckpt: dict, order) -> list[str]:
         """The stored file must be one the server holds, and the offset inside it."""
-        sizes = dict(self.logs(spec["url"]))
+        sizes = dict(mysql_binary_logs(spec["url"]))
         file, pos = ckpt.get("file"), ckpt.get("pos")
         if file not in sizes:
             return [f"the stored checkpoint names binlog file {file!r}, which the server does not hold"]
@@ -94,8 +109,10 @@ class MysqlReader:
         return []
 
 
-class MssqlReader:
+class MssqlReader(Reader):
     """The higher of the capture job's max LSN and the newest capture instance's start, the two places an anchor may sit."""
+
+    engine = "mssql"
 
     def head(self, ora, spec: dict) -> dict:
         """The highest LSN a stored position may hold, as lowercase hex."""
@@ -108,20 +125,10 @@ class MssqlReader:
         ]
         return {"lsn": max((lsn for lsn in seen if lsn), default=None)}
 
-    def refusals(self, ora, spec: dict, ckpt: dict, order) -> list[str]:
-        """SQL Server has no second statement about a stored LSN."""
-        return []
 
-
-READERS: dict[str, Reader] = {}
-READERS["postgres"] = PostgresReader()
-READERS["mysql"] = MysqlReader()
-READERS["mssql"] = MssqlReader()
-
-
-def position_findings(ora, spec: dict, new_events: str | None, order_sql: str, partial: list[str], readers: dict[str, Reader] = READERS) -> list[str]:
+def position_findings(ora, spec: dict, new_events: str | None, order_sql: str, partial: list[str]) -> list[str]:
     """The disagreements between the stored checkpoint and the server; `new_events` is a relation of this run's change rows carrying `__ord`."""
-    reader = readers.get(spec["engine"])
+    reader = Reader.every().get(spec["engine"])
     ckpt_path = spec.get("checkpoint")
     if reader is None or not ckpt_path:
         return []
@@ -145,6 +152,6 @@ def position_findings(ora, spec: dict, new_events: str | None, order_sql: str, p
     if order(ckpt) > order(head):
         found.append(f"CHECKPOINT: the stored position {json.dumps(ckpt, sort_keys=True)} is ahead of the server's {json.dumps(head, sort_keys=True)}")
     found += [f"CHECKPOINT: {why}" for why in reader.refusals(ora, spec, ckpt, order)]
-    if spec["engine"] == "postgres" and ckpt.get("confirmed_first") is not True:
-        partial.append("the PostgreSQL checkpoint carries no confirmed_first mark (written by an older release): its slot is not compared")
+    if left_out := reader.ungraded(ckpt):
+        partial.append(left_out)
     return found

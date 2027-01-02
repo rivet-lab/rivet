@@ -11,6 +11,8 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine
 from . import core, engines
 
 SPEC = core.ROOT / "dev" / "stand" / "perf_table.yaml"
@@ -45,12 +47,12 @@ def streams_many(engine: str) -> bool:
 
 def native(engine: str, name: str) -> str:
     """`name` as the engine's catalog holds it."""
-    return name.upper() if engine == "oracle" else name
+    return Engine.of(engine).stored(name)
 
 
 def key(engine: str) -> str:
     """The id of an exported row, as DuckDB reads it from rivet's files."""
-    return f"CAST({'_id' if engine == 'mongo' else 'id'} AS BIGINT)"
+    return f"CAST({Engine.of(engine).row_key} AS BIGINT)"
 
 
 def _columns(engine: str, captured: bool) -> dict[str, list[str]]:
@@ -66,10 +68,128 @@ def _values(engine: str, captured: bool = False) -> list[str]:
     return [e["or_null"].format(r=nulls[c], x=x) if c in nulls else x for c, x in plain.items()]
 
 
+_JS_HEAD = """var D = db.getSiblingDB("rivet");
+
+// Drops collection `name`, then inserts the documents make(1..count) in batches of `batch`.
+function fill(name, count, make, batch) {
+  var c = D.getCollection(name);
+  c.drop();
+  for (var from = 1; from <= count; from += batch) {
+    var docs = [];
+    for (var i = from; i < from + batch && i <= count; i++) { docs.push(make(i)); }
+    c.insertMany(docs, {ordered: false});
+  }
+  return c;
+}
+"""
+
+
+class Form(PerEngine):
+    """How one engine's table is written, made, dropped and read back; the defaults are those of a SQL engine DuckDB attaches."""
+
+    suffix = "sql"
+
+    def names(self, columns: dict[str, list[str]]) -> list[str]:
+        """The name of each of the spec's columns in the table."""
+        return list(columns)
+
+    def drop(self, name: str) -> str:
+        """The statement that removes table `name`."""
+        return f"DROP TABLE IF EXISTS {name};"
+
+    def create(self, name: str, filled: list[str], captured: bool) -> list[str]:
+        """The statements that make table `name` anew and run `filled`."""
+        e = spec()["engines"][self.engine]
+        columns = ", ".join(f"{c} {t}{' PRIMARY KEY' if c == 'id' else '' if c in spec()['nulls'] else ' NOT NULL'}" for c, (t, _) in _columns(self.engine, captured).items())
+        capture = [s.format(t=name) for s in e.get("capture", ())] if captured else []
+        return [self.drop(name)[:-1], f"CREATE TABLE {name} ({columns})", *filled, e["after"].format(t=name, T=name.upper()), *capture]
+
+    def sampled(self, url: str, name: str, columns: list[str]) -> tuple[int, list[tuple]]:
+        """The rows `name` holds and, by id, every row whose id leaves 1 by `SAMPLE`, read by DuckDB or the engine's Python driver and never by rivet."""
+        from .duck import Oracle
+        from .value_diff import source_attach
+
+        attach, schema = source_attach(self.engine, url)
+        with Oracle(**attach) as ora:
+            ora.db.sql("SET TimeZone = 'UTC'")
+            listed = ", ".join(["id", "updated_at", *columns])
+            return ora.scalar(f"SELECT COUNT(*) FROM {schema}.{name}"), ora.rows(f"SELECT {listed} FROM {schema}.{name} WHERE id % {SAMPLE} = 1 ORDER BY id")
+
+    def seed(self, words: str) -> str:
+        """The text of the seed file, headed by `words`."""
+        return f"-- {words}\n" + "".join(f"{s};\n" for s in create(self.engine, table(), row_count()))
+
+
+class PostgresForm(Form):
+    """PostgreSQL."""
+
+    engine = "postgres"
+
+
+class MySqlForm(Form):
+    """MySQL."""
+
+    engine = "mysql"
+
+
+class SqlServerForm(Form):
+    """SQL Server."""
+
+    engine = "mssql"
+
+
+class OracleForm(Form):
+    """Oracle, which DuckDB does not attach."""
+
+    engine = "oracle"
+
+    def sampled(self, url: str, name: str, columns: list[str]) -> tuple[int, list[tuple]]:
+        """Through python-oracledb."""
+        import oracledb
+
+        u, listed = urlsplit(url), ", ".join(["id", "updated_at", *columns])
+        with oracledb.connect(user=unquote(u.username or ""), password=unquote(u.password or ""), dsn=f"{u.hostname}:{u.port}{u.path}") as conn, conn.cursor() as cur:
+            n = cur.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
+            return n, [tuple(r) for r in cur.execute(f"SELECT {listed} FROM {name} WHERE MOD(id, {SAMPLE}) = 1 ORDER BY id")]
+
+
+class MongoForm(Form):
+    """A collection: its fields carry the spec's type words as names, and nothing declares it."""
+
+    engine = "mongo"
+    suffix = "js"
+
+    def names(self, columns: dict[str, list[str]]) -> list[str]:
+        """The field each column is written to."""
+        return [field for field, _ in columns.values()]
+
+    def drop(self, name: str) -> str:
+        """Drop the collection."""
+        return f"db.{name}.drop();"
+
+    def create(self, name: str, filled: list[str], captured: bool) -> list[str]:
+        """Only a captured collection is made before its first document."""
+        return [self.drop(name)[:-1], *([spec()["engines"][self.engine]["create"].format(t=name)] if captured else []), *filled]
+
+    def sampled(self, url: str, name: str, columns: list[str]) -> tuple[int, list[tuple]]:
+        """Through pymongo."""
+        import pymongo
+
+        with pymongo.MongoClient(url) as client:
+            docs = client.get_default_database("rivet")[name]
+            found = docs.find({"$expr": {"$eq": [{"$mod": ["$_id", SAMPLE]}, 1]}}).sort("_id")
+            return docs.count_documents({}), [(d["_id"], d["updated_at"], *(d[c] for c in columns)) for d in found]
+
+    def seed(self, words: str) -> str:
+        """A mongosh script."""
+        fields = ",\n    ".join(f"{n}: {v}" for n, v in zip(self.names(spec()["engines"][self.engine]["columns"]), _values(self.engine)))
+        return f'// {words}\n{_JS_HEAD}\nfill("{table()}", {row_count()}, function (i) {{\n  return {{\n    {fields}}};\n}}, 10000);\n'
+
+
 def append(engine: str, name: str, lo: int, hi: int, captured: bool = False) -> list[str]:
     """The statements that add rows `lo`..`hi` to table `name`."""
     e, values = spec()["engines"][engine], _values(engine, captured)
-    names = [t if engine == "mongo" else c for c, (t, _) in _columns(engine, captured).items()]
+    names = Form.of(engine).names(_columns(engine, captured))
     body = e["insert"].format(t=name, lo=lo, hi=hi, n=hi - lo + 1, cols=", ".join(names), vals=",\n".join(values),
                               fields=", ".join(f"{n}: {v}" for n, v in zip(names, values)))
     return [*([e["before"]] if "before" in e else []), body]
@@ -77,7 +197,7 @@ def append(engine: str, name: str, lo: int, hi: int, captured: bool = False) -> 
 
 def drop(engine: str, name: str) -> str:
     """The statement that removes table `name`."""
-    return f"db.{name}.drop();" if engine == "mongo" else f"DROP TABLE IF EXISTS {name};"
+    return Form.of(engine).drop(name)
 
 
 def changes(engine: str, name: str, lo: int, hi: int) -> list[str]:
@@ -97,12 +217,7 @@ def released(engine: str, name: str) -> list[str]:
 
 def create(engine: str, name: str, rows: int, captured: bool = False) -> list[str]:
     """The statements that make table `name` anew with rows 1..`rows`, none of them when `rows` is 0; a `captured` one is ready for a CDC stream."""
-    e, filled = spec()["engines"][engine], append(engine, name, 1, rows, captured) if rows else []
-    if engine == "mongo":
-        return [drop(engine, name)[:-1], *([e["create"].format(t=name)] if captured else []), *filled]
-    columns = ", ".join(f"{c} {t}{' PRIMARY KEY' if c == 'id' else '' if c in spec()['nulls'] else ' NOT NULL'}" for c, (t, _) in _columns(engine, captured).items())
-    capture = [s.format(t=name) for s in e.get("capture", ())] if captured else []
-    return [drop(engine, name)[:-1], f"CREATE TABLE {name} ({columns})", *filled, e["after"].format(t=name, T=name.upper()), *capture]
+    return Form.of(engine).create(name, append(engine, name, 1, rows, captured) if rows else [], captured)
 
 
 def run(engine: str, url: str, statements: list[str]) -> str:
@@ -151,36 +266,9 @@ def _plain(column: str, value: object) -> object:
     return int(value) if isinstance(value, (int, Decimal)) else value
 
 
-def _sampled(engine: str, url: str, name: str) -> tuple[int, list[tuple]]:
-    """The rows `name` holds and, by id, every row whose id leaves 1 by `SAMPLE`, read by DuckDB or the engine's Python driver and never by rivet."""
-    columns = list(spec()["nulls"])
-    if engine == "mongo":
-        import pymongo
-
-        with pymongo.MongoClient(url) as client:
-            docs = client.get_default_database("rivet")[name]
-            found = docs.find({"$expr": {"$eq": [{"$mod": ["$_id", SAMPLE]}, 1]}}).sort("_id")
-            return docs.count_documents({}), [(d["_id"], d["updated_at"], *(d[c] for c in columns)) for d in found]
-    listed = ", ".join(["id", "updated_at", *columns])
-    if engine == "oracle":
-        import oracledb
-
-        u = urlsplit(url)
-        with oracledb.connect(user=unquote(u.username or ""), password=unquote(u.password or ""), dsn=f"{u.hostname}:{u.port}{u.path}") as conn, conn.cursor() as cur:
-            n = cur.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
-            return n, [tuple(r) for r in cur.execute(f"SELECT {listed} FROM {name} WHERE MOD(id, {SAMPLE}) = 1 ORDER BY id")]
-    from .duck import Oracle
-    from .value_diff import source_attach
-
-    attach, schema = source_attach(engine, url)
-    with Oracle(**attach) as ora:
-        ora.db.sql("SET TimeZone = 'UTC'")
-        return ora.scalar(f"SELECT COUNT(*) FROM {schema}.{name}"), ora.rows(f"SELECT {listed} FROM {schema}.{name} WHERE id % {SAMPLE} = 1 ORDER BY id")
-
-
 def problems(engine: str, url: str, name: str, rows: int) -> list[str]:
     """What table `name` holds that the spec does not say: a row count, a missing sampled row, or a sampled value."""
-    held, sample = _sampled(engine, url, name)
+    held, sample = Form.of(engine).sampled(url, name, list(spec()["nulls"]))
     out = [] if held == rows else [f"{engine}: {name} holds {held} rows, the spec writes {rows}"]
     wanted = [expected_row(i) for i in range(1, rows + 1, SAMPLE)]
     if [int(r[0]) for r in sample] != [w["id"] for w in wanted]:
@@ -201,35 +289,15 @@ def unfit(engine: str, url: str) -> str:
         return f"{engine}: {table()} cannot be read ({str(why)[:200]}): python3 -m dev.pytools.stand_seed --load-absent"
 
 
-_JS_HEAD = """var D = db.getSiblingDB("rivet");
-
-// Drops collection `name`, then inserts the documents make(1..count) in batches of `batch`.
-function fill(name, count, make, batch) {
-  var c = D.getCollection(name);
-  c.drop();
-  for (var from = 1; from <= count; from += batch) {
-    var docs = [];
-    for (var i = from; i < from + batch && i <= count; i++) { docs.push(make(i)); }
-    c.insertMany(docs, {ordered: false});
-  }
-  return c;
-}
-"""
-
-
 def seed_path(engine: str) -> Path:
     """The committed seed file of one engine."""
-    return SEEDS / f"{engine}.{'js' if engine == 'mongo' else 'sql'}"
+    return SEEDS / f"{engine}.{Form.of(engine).suffix}"
 
 
 def seed(engine: str) -> str:
     """The text of one engine's seed file."""
     words = "Generated by dev/release_oracle/perf_table.py --write from dev/stand/perf_table.yaml; do not edit."
-    if engine != "mongo":
-        return f"-- {words}\n" + "".join(f"{s};\n" for s in create(engine, table(), row_count()))
-    names = [name for name, _ in spec()["engines"][engine]["columns"].values()]
-    fields = ",\n    ".join(f"{n}: {v}" for n, v in zip(names, _values(engine)))
-    return f'// {words}\n{_JS_HEAD}\nfill("{table()}", {row_count()}, function (i) {{\n  return {{\n    {fields}}};\n}}, 10000);\n'
+    return Form.of(engine).seed(words)
 
 
 def self_test() -> None:
