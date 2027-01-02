@@ -227,7 +227,11 @@ impl Server {
             )
             .to_string()),
             false => {
-                let said = format!("ClickHouse (HTTP {status}): {}", trim_ch_error(&text));
+                let said = format!(
+                    "ClickHouse (HTTP {status}): {}{}",
+                    trim_ch_error(&text),
+                    way_out(code)
+                );
                 let status = status.as_u16();
                 Err(match is_overload(code, &text) {
                     true => (
@@ -378,6 +382,23 @@ pub(super) fn parse_pair(tsv: &str) -> Option<(u64, u64)> {
     Some((a.parse().ok()?, b.parse().ok()?))
 }
 
+/// `TOO_MANY_PARTS` in `X-ClickHouse-Exception-Code`.
+const TOO_MANY_PARTS: u32 = 252;
+
+/// What the operator changes for an answer whose own words do not say it.
+fn way_out(exception: Option<u32>) -> &'static str {
+    match exception {
+        Some(TOO_MANY_PARTS) => {
+            "\n  Hint: one insert touched too many partitions, or the table has too many unmerged \
+             parts. Set a coarser `granularity:` under the export's `load.partition:` (`month` for \
+             `day`) before the first load; for a table already loaded, whose partitions stay as \
+             they are, raise `max_partitions_per_insert_block` for the load's user. Or let the \
+             merges finish. Then load again"
+        }
+        _ => "",
+    }
+}
+
 /// The head of a ClickHouse error, without its stack trace.
 fn trim_ch_error(text: &str) -> String {
     text.lines()
@@ -393,9 +414,20 @@ fn trim_ch_error(text: &str) -> String {
 mod tests {
     use crate::clickhouse::server::{
         MAX_ATTEMPTS, Repeat, Server, http_client, never_a_duplicate, parse_pair, query_id,
-        retry_after, trim_ch_error,
+        retry_after, trim_ch_error, way_out,
     };
     use crate::scalar::to_u64;
+
+    /// Only a table with too many parts is answered with what to change.
+    #[test]
+    fn only_too_many_parts_gets_a_way_out() {
+        let said = way_out(Some(252));
+        assert!(
+            said.starts_with("\n  Hint: ") && said.contains("`max_partitions_per_insert_block`"),
+            "{said}"
+        );
+        assert_eq!([way_out(Some(60)), way_out(None)], ["", ""]);
+    }
 
     /// Two requests ask for no deduplication and carry different tokens.
     #[test]

@@ -3,6 +3,7 @@
 use crate::journal::{PlanSnapshot, RunEvent, RunJournal};
 use crate::manifest::ManifestPart;
 use crate::pipeline::ipc::{self, ChildEvent};
+use crate::pipeline::job::metrics::OwedRow;
 use crate::pipeline::keyset;
 use crate::pipeline::parent_ui;
 use crate::pipeline::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
@@ -13,7 +14,7 @@ use crate::scalar::{to_f64, to_i64, to_u64};
 fn plan_snapshot_from(plan: &ResolvedRunPlan) -> PlanSnapshot {
     PlanSnapshot {
         export_name: plan.export_name.clone(),
-        base_query: plan.base_query.clone(),
+        base_query: plan.base_query.to_string(),
         strategy: plan.strategy.mode_label().to_string(),
         format: plan.format.label().to_string(),
         compression: plan.compression.label().to_string(),
@@ -109,8 +110,8 @@ pub struct RunSummary {
     /// The columns the source declares finer than a microsecond, read at OPEN with the mappings.
     pub open_finer_than_microsecond: Vec<String>,
     pub error_message: Option<String>,
-    /// The `error_class` of the failed connect that stopped the run, by its cause; `None` for any other stop.
-    pub connect_class: Option<&'static str>,
+    /// The cause the history files the failure of the run under, when one is known.
+    pub failure: Option<crate::error::FailureGroup>,
     /// v18 failure forensics.
     pub offending_value: Option<String>,
     pub server_context_json: Option<String>,
@@ -186,6 +187,12 @@ pub(crate) fn run_scoped_tag(run_id: &str, export_name: &str) -> String {
     tag.strip_prefix(&prefix).unwrap_or(&tag).to_string()
 }
 
+/// The UTC day `run_id` was given to a run of `export_name`.
+pub(crate) fn run_day(run_id: &str, export_name: &str) -> Option<chrono::NaiveDate> {
+    let tag = run_scoped_tag(run_id, export_name);
+    chrono::NaiveDate::parse_from_str(tag.split_once('T')?.0, "%Y%m%d").ok()
+}
+
 /// The run-unique head of a part-name stamp, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>`.
 fn run_stamp_head(run_id: &str, export_name: &str) -> String {
     let tag = run_scoped_tag(run_id, export_name);
@@ -213,11 +220,15 @@ pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
 }
 
 impl RunSummary {
-    /// The class the history groups this failure under: the cause of a failed connect, else what the message says.
+    /// The `error_class` of the history row.
     pub(crate) fn error_class(&self) -> Option<&'static str> {
-        let said = self.error_message.as_deref();
-        self.connect_class
-            .or_else(|| said.and_then(crate::pipeline::job::error_class::classify_error_message))
+        self.failure.map(crate::error::FailureGroup::label)
+    }
+
+    /// Record `e` as the reason of the run: its line, with the credentials masked, and the cause the history files it under.
+    pub(crate) fn stopped_by(&mut self, e: &anyhow::Error) {
+        self.error_message = Some(crate::redact::coded_line(e));
+        self.failure = crate::error::failure_group(e);
     }
 
     /// Record the key a keyset run starts after, and whether that is the table's first page.
@@ -234,7 +245,14 @@ impl RunSummary {
         self.files_committed - self.adopted.len()
     }
 
+    /// A summary of a test, whose final row nobody writes.
+    #[cfg(test)]
     pub(super) fn new(plan: &ResolvedRunPlan) -> Self {
+        Self::owing(plan, &OwedRow::for_test())
+    }
+
+    /// The summary of a run that starts now: the parts recorded under it open a `running` metrics row, so its caller holds the row it `owes`.
+    pub(super) fn owing(plan: &ResolvedRunPlan, _owes: &OwedRow) -> Self {
         let run_id = fresh_run_id(&plan.export_name);
         let mut journal = RunJournal::new(&run_id, &plan.export_name);
         journal.record(RunEvent::PlanResolved(Box::new(plan_snapshot_from(plan))));
@@ -270,7 +288,7 @@ impl RunSummary {
             schema_changed: None,
             quality_passed: None,
             error_message: None,
-            connect_class: None,
+            failure: None,
             offending_value: None,
             server_context_json: None,
             key_native_type: None,
@@ -342,7 +360,7 @@ impl RunSummary {
             schema_changed: None,
             quality_passed: None,
             error_message: None,
-            connect_class: None,
+            failure: None,
             offending_value: None,
             server_context_json: None,
             key_native_type: None,

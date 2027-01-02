@@ -1,7 +1,6 @@
 //! The terminal status of a run and the reason it records.
 
-use crate::error::Result;
-use crate::pipeline::job::error_class::connect_class;
+use crate::error::{FailureGroup, Result};
 use crate::pipeline::manifest_writer::Delivery;
 use crate::pipeline::summary::{FailedAfterDelivery, RunSummary};
 use crate::pipeline::{manifest_writer, summary};
@@ -46,7 +45,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
         schema_changed: None,
         quality_passed: None,
         error_message: Some(crate::redact::coded_line(err)),
-        connect_class: connect_class(err),
+        failure: crate::error::failure_group(err),
         tuning_profile: "balanced (default)".into(),
         batch_size: 0,
         batch_size_memory_mb: None,
@@ -74,15 +73,20 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
 }
 
 /// May a successful run promote its status to `success`?
-fn promotes_to_success(current_status: &str) -> bool {
+pub(super) fn promotes_to_success(current_status: &str) -> bool {
     current_status == "running"
 }
 
 /// Fail `summary` for the manifest gap `why`.
-pub(super) fn fail_for_manifest_gap(summary: &mut RunSummary, why: &str) {
+pub(super) fn fail_for_manifest_gap(
+    summary: &mut RunSummary,
+    why: &str,
+    cause: Option<FailureGroup>,
+) {
     summary.status = "failed".into();
     let code = crate::error::codes::DEST_MANIFEST_NOT_WRITTEN.id;
     summary.error_message = Some(format!("[{code}] {}", crate::redact::redact_secrets(why)));
+    summary.failure = cause;
 }
 
 /// Record on the run why its prefix lacks a manifest (`gap`, a failed run) or only its marker (a delivery that keeps the reason).
@@ -92,10 +96,11 @@ pub(super) fn record_what_the_prefix_lacks(
     delivery: &Delivery,
 ) {
     if let Some(why) = gap {
-        fail_for_manifest_gap(summary, why);
+        fail_for_manifest_gap(summary, why, delivery.failure());
     }
     if let Some(why) = delivery.marker_missing() {
         summary.error_message = Some(manifest_writer::unmarked_record(why));
+        summary.failure = delivery.failure();
     }
 }
 
@@ -113,23 +118,22 @@ pub(crate) fn report_a_stopped_delivery_failed(summary: &mut RunSummary, settled
     } else if seeded!("stopped-delivery-reported-as-success", false, true) {
         summary.status = "failed".into();
         summary.failed_after_delivery = Some(FailedAfterDelivery::Gate);
-        summary.error_message = Some(crate::redact::coded_line(stop));
+        summary.stopped_by(stop);
     }
 }
 
 /// Keep on the record of a delivered run why `settled` stops it; a reason already there stays.
 pub(super) fn keep_the_reason(summary: &mut RunSummary, settled: &Result<()>) {
     if let (Err(stop), None) = (settled, &summary.error_message) {
-        summary.error_message = Some(crate::redact::coded_line(stop));
+        summary.stopped_by(stop);
     }
 }
 
 /// Mark the run failed by `e`, logging the error with its credentials masked.
 pub(super) fn mark_failed(summary: &mut RunSummary, kind: &str, e: &anyhow::Error) {
     summary.status = "failed".into();
-    let redacted = crate::redact::coded_line(e);
-    summary.error_message = Some(redacted.clone());
-    summary.connect_class = connect_class(e);
+    summary.stopped_by(e);
+    let redacted = summary.error_message.as_deref().unwrap_or_default();
     log::error!(target: "rivet_pipeline::pipeline::job", "{kind} '{}' failed: {redacted}", summary.export_name);
 }
 
@@ -429,7 +433,7 @@ mod tests {
     #[test]
     fn a_manifest_gap_fails_the_run_with_its_reason() {
         let mut summary = RunSummary::default();
-        fail_for_manifest_gap(&mut summary, "manifest gap: part 3 missing");
+        fail_for_manifest_gap(&mut summary, "manifest gap: part 3 missing", None);
         assert_eq!(summary.status, "failed");
         assert_eq!(
             summary.error_message.as_deref(),

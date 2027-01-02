@@ -23,10 +23,10 @@ macro_rules! source_methods {
                 KeySampler: "key_sampler gives MongoDB's own sampler: the highest `_id` past an anchor, ordered cuts below a ceiling and the UUID it read; an engine SQL seeks sample gives none"
                     => fn key_sampler(&mut self) -> Option<&mut dyn KeySampler>;
                 QueryScalar: "query_scalar returns a number as text and a NULL as none (MongoDB: the reconcile count, and none for any other scalar)"
-                    => fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
+                    => fn query_scalar(&mut self, sql: &Statement) -> Result<Option<String>>;
                 QueryScalarWithin: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value (MongoDB: the reconcile count, which is no timed statement)"
-                    => fn query_scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>>;
-                LimitStatements: "limit_statements makes the read of a locked table's columns stop at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: accepted and without effect, their column reads wait for no lock)"
+                    => fn query_scalar_within(&mut self, sql: &Statement, statement_timeout_s: u64) -> Result<Option<String>>;
+                LimitStatements: "limit_statements makes a slow query_scalar stop at the statement limit and the read of a locked table's columns at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: the lock limit is without effect, their column reads wait for no lock)"
                     => fn limit_statements(&mut self, limits: StatementLimits) -> Result<()>;
                 Renew: "renew tells that the connection can be used again, asked or not, and leaves none of the limits of the export before (MongoDB: a pinned collection incarnation is forgotten)"
                     => fn renew(&mut self, ask: bool) -> bool;
@@ -45,25 +45,27 @@ macro_rules! source_methods {
             }
             Catalog {
                 TypeMappings: "the catalog's type_mappings lists every column of the query in order with a native type and an Arrow type"
-                    => fn type_mappings(&mut self, query: &str, column_overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>>;
+                    => fn type_mappings(&mut self, query: &Statement, column_overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>>;
                 StatementMappings: "the catalog's statement_mappings lists every column of the query in order, typed as a run that sends the query itself reads it (MySQL: a literal is BIGINT there and INT in a derived table)"
-                    => fn statement_mappings(&mut self, query: &str, column_overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>>;
+                    => fn statement_mappings(&mut self, query: &Statement, column_overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>>;
                 PrimaryKey: "the catalog's primary_key answers the key columns in KEY order (a two-column key declared `(b, a)`), and unknown for a table without a key (MongoDB: always `_id`)"
                     => fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>>;
                 ReadableColumns: "the catalog's readable_columns answers every column of a table for an account with no column grants and the SELECT naming them (MongoDB: refused with RIVET_SOURCE_COLUMNS_UNREADABLE for a collection with no column-grant view)"
                     => fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>>;
                 ColumnNullable: "the catalog's column_nullable proves a NOT NULL column of a table, refutes a nullable one, and does not know a column the query lacks (MongoDB: always unknown)"
-                    => fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>>;
+                    => fn column_nullable(&mut self, query: &Statement, column: &str) -> Result<Answer<(), HoldsNull>>;
                 FinerThanMicrosecondColumns: "the catalog's finer_than_microsecond_columns names the timestamp columns of a table finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
                     => fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>>;
                 FinerThanMicrosecondInQuery: "the catalog's finer_than_microsecond_in_query names the timestamp columns of a query's result finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
-                    => fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>>;
+                    => fn finer_than_microsecond_in_query(&mut self, query: &Statement) -> Result<Vec<String>>;
                 RefuseRead: "the catalog's refuse_read lets a read of a whole table pass, and refuses the one the engine cannot carry (Oracle: a cursor finer than a microsecond, with RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND; MongoDB: a query that names fields, with RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED; the other engines have none)"
-                    => fn refuse_read(&mut self, query: &str, cursor: Option<&IncrementalCursorPlan>) -> Result<()>;
+                    => fn refuse_read(&mut self, query: &Statement, cursor: Option<&IncrementalCursorPlan>) -> Result<()>;
                 NativeColumnTypes: "the catalog's native_column_types adds the full type where the wire metadata lacks it (MySQL `datetime(6)`), and nothing elsewhere"
                     => fn native_column_types(&mut self, table: TableName<'_>) -> Result<Vec<(String, String)>>;
                 FilledWithoutAChange: "the catalog's filled_without_a_change names the added columns the server gives earlier rows a value of without logging it, each with that value when the server tells one for all of them (PostgreSQL, MySQL and Oracle: a default, NOT NULL, an identity, a generated value), never a nullable one without a default; none where the capture stops at the column or logs it (SQL Server, MongoDB, MySQL under `columns_from: grants`)"
                     => fn filled_without_a_change(&mut self, table: TableName<'_>, added: &[String], under_grants: bool, since: Since<'_>) -> Result<Vec<Filled>>;
+                HeldByOlderRows: "the catalog's held_by_older_rows names the added columns a batch export's older rows hold a value of, each with that value when the server tells one for all of them, never a nullable one without a default (MongoDB: none)"
+                    => fn held_by_older_rows(&mut self, table: TableName<'_>, added: &[String]) -> Result<Vec<Filled>>;
                 ColumnMarks: "the catalog's column_marks numbers every column of a table so that a renamed one keeps its number and one added again under its name gets another, and tells a type change that wrote the rows anew by both its marks (MySQL, SQL Server, Oracle and MongoDB: an empty list)"
                     => fn column_marks(&mut self, table: TableName<'_>) -> Result<Vec<ColumnMark>>;
                 CapturedRelations: "the catalog's captured_relations answers the relation a stream's table name stands for, and none for a name that finds nothing on PostgreSQL (Oracle: the name as its catalog spells it; the other engines: an empty list)"

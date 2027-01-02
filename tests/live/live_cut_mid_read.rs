@@ -35,6 +35,37 @@ fn a_connection_cut_mid_read_is_retried(kind: SourceType) {
     assert!(said.contains("retry 1/"), "the read was never cut:\n{said}");
 }
 
+/// A SQL Server connection lost at any point of a run's requests either leaves it whole or ends it with the exit code of a lost connection, whichever statement meets it first, and the next run delivers every row (graded against the source).
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_connection_lost_at_any_request_is_told_as_lost() {
+    const CUTS: usize = 24;
+    let _driven = Driven::stack(SourceType::Mssql);
+    let source = seeded_full(SourceType::Mssql, 50);
+    let (forward, _) = respelled_source(source.rig.cdc_source_url());
+    let rig = source
+        .rig
+        .source_url_through(&forward)
+        .export_line("tuning: { max_retries: 0 }");
+    rig.run_ok();
+    let whole = forward.sent_bytes();
+    let (mut lost, mut told) = (0, Vec::new());
+    for cut in 1..CUTS {
+        forward.cut_requests_after(forward.sent_bytes() + whole * cut / CUTS);
+        let out = rig.run();
+        forward.heal();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        match out.status.code() {
+            Some(2) => lost += 1,
+            Some(0) => {}
+            other => told.push(format!("cut {cut}: {other:?} {said}")),
+        }
+    }
+    assert!(told.is_empty(), "{}", told.join("\n"));
+    assert!(lost > CUTS / 2, "only {lost} cuts stopped a run");
+    rig.run_ok();
+}
+
 // @generated begin: live cells of RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix
 
 #[test]
