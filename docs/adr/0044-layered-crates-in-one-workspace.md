@@ -395,7 +395,7 @@ The rows held by the compiler each get a `compile_fail` test (part 6). No text g
 |---|---|
 | a runner, `load` or a command writes a cursor, part, range, run status, baseline, position or loaded run by itself | compiler: the write methods of `Cursors`, `PartLog`, `KeysetRanges`, `ChunkRuns`, `ChunkTasks`, `BaselineLog`, `Runs`, `Loads`, `Progression`, `Metrics`, `Progress`, the run shape, the load specs and the position become `pub(crate)` |
 | the final cursor moves before the manifest is written | compiler: `OpenRun` has no such method |
-| a stream's position moves before its parts and the running manifest, or past a change that was not delivered | compiler: `OpenStream` has `roll` and `quiet` only, and the write is not public |
+| a stream's position moves before its parts and the running manifest | compiler: `OpenStream` has `roll` and `quiet` only, and the write is not public |
 | a part is logged without its resume mark, or the other way round | compiler: one method takes both |
 | a reader builds its own list of due runs | compiler: the read methods those lists are built from become `pub(crate)`; the fields of `Promise`, `PromisedRun` and `Due` are private. `state files`, `state runs` and the other listings get rows of a type of their own, with private fields and no `==`, which can only be printed |
 | a new case of `Standing` is forgotten by a reader | compiler, and clippy `wildcard_enum_match_arm`, which is already denied |
@@ -405,7 +405,8 @@ The first three rows and the one on due runs each get a `compile_fail` test. Tes
 
 **What nothing holds.**
 - `publish(write)` and `roll(write)` trust their caller: a `write` that returns success and wrote nothing compiles. The crash and lost-manifest tests hold this.
-- `quiet(end)` trusts the end it is given, and `ack` can be called without the record. Two tests hold this, by name: `an_idle_drain_checkpoints_the_drained_frontier_but_a_max_events_stop_does_not`, in main, and a live one that step 4 adds, `a_quiet_stream_moves_its_position_and_its_slot_frees_wal`, for a stream that stays open.
+- Between step 1 and step 3 of this part the write of the position is public, because the code that calls it is outside `rivet-state` until `OpenStream` exists.
+- `quiet(end)` trusts the end it is given, so a call while changes are held moves past them, and `ack` can be called without the record. Two tests hold this, by name: `an_idle_drain_checkpoints_the_drained_frontier_but_a_max_events_stop_does_not`, in main, and a live one that step 4 adds, `a_quiet_stream_moves_its_position_and_its_slot_frees_wal`, for a stream that stays open.
 - The printed form of a listing can be parsed back.
 - Code that has a destination can read a manifest and decide by it. `ManifestDestination` cannot be closed, because `load` without a state needs it. Review and the seam map hold this.
 - A reader may ignore the runs marked "not told". The type makes them visible, not handled.
@@ -504,7 +505,7 @@ Not needed by, and not replaced by, this part: 2259, 2269, 2272 (which table and
 | an answer is dropped | `clippy::let_underscore_must_use`, in main |
 | a failed question becomes an empty answer | the rule "a failed question is not an empty answer" (clippy `disallowed-methods`), cited here, not repeated |
 
-**What nothing holds.** An engine can be sure and wrong: nothing stops it from writing `Evidence::Catalog` without asking the catalog, or `Evidence::Fact` for something that is not one. Only the live test of the question finds that, one per question, on every engine, against the rows the server holds. A caller can also write a `refuse` that treats "not known" as fine, or reach `Answer::proven` under another name, which ast-grep does not see; each is one visible line in a review.
+**What nothing holds.** An engine can be sure and wrong: nothing stops it from writing `Evidence::Catalog` without asking the catalog, or `Evidence::Fact` for something that is not one. Only the live test of the question finds that, one per question, on every engine, against the rows the server holds. A caller can also write a `refuse` that treats "not known" as fine, or reach `Answer::proven` under another name, which ast-grep does not see; each is one visible line in a review. The rule leaves out `rivet-source`, which is shared code too, because it makes answers for the engines (`catalog.rs`).
 
 **Cost.** A question moves without a new request: what an engine can say is read by the statement it already sends. Requests and connections stay at or below those of 0.35.0, by the gate's exact counts. No question reads the rows of a table to answer about the table. Two places do so now: the NULL search of `column_nullable`, which PR 2284 removes, and `held_in_rows` of PR 2252 (PostgreSQL CDC, only for a table that was rewritten after a column was added), which has to be settled before step 1 lands.
 
@@ -544,7 +545,9 @@ Not needed by, and not replaced by, this part: 2259, 2269, 2272 (which table and
 | SQL Server, every other export, requests | 1 above 0.35.0 | | step 2 |
 | MongoDB CDC, five tables, requests | 40 | 31 | step 2 |
 | 20 full exports on a PostgreSQL state, state requests | 1,103 | 983 | step 3 (PR 2285) |
-| a second load, state requests | 23 | 22 | step 3 (PR 2288) |
+| a second load, requests to ClickHouse | 23 | 22 | step 3 (PR 2288) |
+| a second incremental load, statements to a PostgreSQL state | 38 | 28 | step 3 (PR 2290: 28) |
+| a second CDC load with `initial: snapshot`, statements to a PostgreSQL state | 41 | 28 | step 3 (PR 2290: 30, so step 3 takes two more off) |
 
 **Tests that must not compile.** A ban that the compiler holds is proven by a `compile_fail` doc-test. No required CI job runs doc-tests today: nextest skips them, and `nightly-live.yml` runs the ignored ones only. So step 1 adds `cargo test --doc --workspace` to the required CI. A `compile_fail` test passes for any error, a typing mistake included, so each has a twin beside it that differs in the banned call alone and compiles.
 
