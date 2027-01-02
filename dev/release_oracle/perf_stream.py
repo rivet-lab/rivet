@@ -24,6 +24,8 @@ from .engines import sql
 
 #: The rows one drain carries: three measured drains together read as many as `rivet_perf` holds.
 CHANGES = perf_table.row_count() // 3
+#: SQL Server refuses two sessions that turn the capture of a database on at once.
+_CREATING = threading.Lock()
 NO_STATE = {"RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
 
 
@@ -252,7 +254,8 @@ def stream(engine: str, url: str, tables: int = 1, rows: int = 0) -> Iterator[St
     owner = owner_url(engine, url)
     s = Stream(engine, owner, url, [registry.mint("pstream") for _ in range(tables)])
     try:
-        must(engine, owner, [c for t in s.tables for c in perf_table.create(engine, t, rows, captured=True)])
+        with _CREATING:
+            must(engine, owner, [c for t in s.tables for c in perf_table.create(engine, t, rows, captured=True)])
         yield s
     finally:
         for reader in s.readers:
