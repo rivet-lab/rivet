@@ -1,7 +1,7 @@
 //! Why a connect failed and all that follows from it: a dial names one cause, and this file alone turns it into the code, the retry and the advice.
 
 use crate::error::retry::{PERMANENT, RetryClass, TRANSIENT_RECONNECT, transient};
-use crate::error::{Code, Coded, Driver, codes};
+use crate::error::{Code, Coded, Driver, FailureGroup, codes};
 
 crate::enum_with_all! {
 /// Why a connect failed: the closed list every dial answers from.
@@ -256,17 +256,19 @@ impl ConnectFailed {
         }
     }
 
-    /// The group the run history files the failure under; `None` leaves it to the driver's words.
-    pub fn history_class(&self) -> Option<&'static str> {
+    /// The cause the run history files the failure under; `None` when the driver names none.
+    pub fn group(&self) -> Option<FailureGroup> {
         match self.cause {
-            ConnectCause::LoginRefused => Some("source_auth"),
-            ConnectCause::DatabaseUnknown => Some("database_not_found"),
+            ConnectCause::LoginRefused => Some(FailureGroup::SourceAuth),
+            ConnectCause::DatabaseUnknown => Some(FailureGroup::DatabaseNotFound),
             ConnectCause::HostUnknown
             | ConnectCause::PortClosed
             | ConnectCause::NoAnswer
-            | ConnectCause::ServerBusy => Some("connection"),
-            ConnectCause::TlsFailed => Some("tls"),
-            ConnectCause::Other => None,
+            | ConnectCause::ServerBusy => Some(FailureGroup::Connection),
+            ConnectCause::TlsFailed => Some(FailureGroup::Tls),
+            ConnectCause::Other => {
+                (self.said.retry.is_transient()).then_some(FailureGroup::Connection)
+            }
         }
     }
 
@@ -362,7 +364,7 @@ mod tests {
         ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure,
     };
     use crate::error::retry::{PERMANENT, RetryClass, TRANSIENT_RECONNECT, transient};
-    use crate::error::{classify_exit, code_of, codes, error_code, stop_class};
+    use crate::error::{FailureGroup, classify_exit, code_of, codes, error_code, stop_class};
 
     const HINTS: ConnectHints = ConnectHints {
         tls: "the engine's TLS hint",
@@ -429,7 +431,7 @@ mod tests {
                 assert_eq!(code_of(&err), Some(codes::SOURCE_CONNECT_FAILED));
                 let seen = connect_failure(&err).expect("a failed connect");
                 assert_eq!((seen.cause(), seen.category().as_str()), (cause, category));
-                assert_eq!(seen.history_class(), history, "{cause:?}");
+                assert_eq!(seen.group().map(FailureGroup::label), history, "{cause:?}");
                 let dead = matches!(cause, HostUnknown | PortClosed);
                 assert_eq!(seen.is_dead_address(), dead, "{cause:?}");
             }
@@ -442,7 +444,8 @@ mod tests {
             assert_eq!(crate::error::retry::classify_error(&err), driver);
             let seen = connect_failure(&err).expect("a failed connect");
             assert_eq!(seen.category(), category);
-            assert_eq!(seen.history_class(), None);
+            let lost = driver.is_transient().then_some(FailureGroup::Connection);
+            assert_eq!(seen.group(), lost);
         }
     }
 

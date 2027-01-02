@@ -70,7 +70,7 @@ fn predict_history(
     }
     let attempts: Vec<crate::state::ExportMetric> = state
         .metrics()
-        .get_metrics(Some(scope), 25)
+        .whole_run_history(scope, 25)
         .ok()
         .into_iter()
         .flatten()

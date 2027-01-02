@@ -9,12 +9,20 @@ canonical form that two correct renderings of one value share.
 
 from __future__ import annotations
 
+import abc
 import contextlib
 import datetime as dt
 import decimal
 import json
 import re
+import sys
 import uuid
+from pathlib import Path
+from typing import ClassVar
+from urllib.parse import urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import PerEngine
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 
@@ -291,30 +299,186 @@ ZERO_DATE_TEXT = re.compile(r"\d{4}-(00-\d\d|\d\d-00)( .*)?")
 SOURCE_DATE_TEXT = "source_date_text"
 
 
+def _through(function: str, attached: str, inner: str) -> str:
+    """`inner` run by the engine itself through a DuckDB table function."""
+    return f"SELECT * FROM {function}('{attached}', '{inner.replace(chr(39), chr(39) * 2)}')"
+
+
+class Source(PerEngine):
+    """How the oracle reads one engine's table: the DuckDB attach, the engine's own text form of a column, and what its values need in the comparison."""
+
+    stages_dates: ClassVar[bool] = True
+    selects_staged_dates: ClassVar[bool] = False
+
+    @abc.abstractmethod
+    def attach(self, url: str) -> tuple[dict, str]:
+        """The `Oracle` keyword that attaches `url`, and the DuckDB schema prefix its tables live under; both empty where DuckDB has no attach."""
+
+    def text_select(self, schema: str, table: str, columns: list[str]) -> str | None:
+        """A query returning `id` and the engine's own text form of each of `columns`, or None where the engine has no text pass-through."""
+        return None
+
+    def numerics(self, ora, schema: str, table: str) -> frozenset:
+        """Columns graded by the engine's own text, since DuckDB's type of them is narrower."""
+        return frozenset()
+
+    def nanos(self, ora, table: str) -> frozenset:
+        """Columns finer than a microsecond that BigQuery holds as text."""
+        return frozenset()
+
+    def padded(self, ora, table: str) -> frozenset:
+        """Columns whose text the engine pads."""
+        return frozenset()
+
+    def bits(self, ora, schema: str, table: str) -> frozenset:
+        """Columns of bit strings."""
+        return frozenset()
+
+    def count(self, ora, url: str, prefix: str, table: str) -> int:
+        """The source table's row count."""
+        return ora.db.sql(f"SELECT count(*) FROM {prefix}.{table}").fetchone()[0]
+
+    def pairs(self, url: str, table: str) -> list[tuple[int, int]]:
+        """(id, v) of every row of `table`, by id, in a session of its own."""
+        from .duck import Oracle
+
+        attached, schema = self.attach(url)
+        with Oracle(**attached) as ora:
+            return sorted((int(i), int(v)) for i, v in ora.rows(f"SELECT id, v FROM {schema}.{table}"))
+
+    def tuples(self, ora, url: str, prefix: str, table: str, dest: str) -> tuple[int, list[str]]:
+        """`tuple_mismatches` of the source table against `dest`."""
+        return tuple_mismatches(ora, f"{prefix}.{table}", dest)
+
+    def rows(
+        self, ora, url: str, prefix: str, table: str, dest: str, declared_null: frozenset = frozenset(), lost: dict | None = None,
+        nanos: frozenset = frozenset(),
+    ) -> tuple[int, list[str]]:
+        """`diff_rows` of the source table against `dest`."""
+        return _rows_against_source(ora, self, prefix, table, dest, declared_null, lost, nanos)
+
+
+class PostgresSource(Source):
+    """The postgres extension."""
+
+    engine = "postgres"
+
+    def attach(self, url: str) -> tuple[dict, str]:
+        """The URL as it is."""
+        return {self.engine: url}, "pg.public"
+
+    def text_select(self, schema: str, table: str, columns: list[str]) -> str | None:
+        """`::text` through `postgres_query`."""
+        cols = ", ".join(f'"{c}"::text AS "{c}"' for c in columns)
+        return _through("postgres_query", "pg", f'SELECT "id", {cols} FROM "{schema}"."{table}"')
+
+    def numerics(self, ora, schema: str, table: str) -> frozenset:
+        """`numeric` columns."""
+        return pg_numeric_columns(ora, schema, table)
+
+    def padded(self, ora, table: str) -> frozenset:
+        """`char(n)` columns."""
+        return pg_padded_columns(ora, table)
+
+
+class MysqlSource(Source):
+    """The mysql extension, which reads a zero date as NULL: the staged text stands in."""
+
+    engine = "mysql"
+    selects_staged_dates = True
+
+    def attach(self, url: str) -> tuple[dict, str]:
+        """A DSN; the database only when the URL names one."""
+        u = urlparse(url)
+        db = u.path.lstrip("/")
+        dsn = f"host={u.hostname} port={u.port} user={u.username} password={u.password}" + (f" database={db}" if db else "")
+        return {self.engine: dsn}, f"my.{db}"
+
+    def text_select(self, schema: str, table: str, columns: list[str]) -> str | None:
+        """`CAST(.. AS CHAR)` through `mysql_query`."""
+        cols = ", ".join(f"CAST(`{c}` AS CHAR) AS `{c}`" for c in columns)
+        return _through("mysql_query", "my", f"SELECT `id`, {cols} FROM `{table}`")
+
+    def bits(self, ora, schema: str, table: str) -> frozenset:
+        """`bit(n)` columns."""
+        return mysql_bit_columns(ora, schema, table)
+
+
+class MssqlSource(Source):
+    """The mssql extension."""
+
+    engine = "mssql"
+    stages_dates = False
+
+    def attach(self, url: str) -> tuple[dict, str]:
+        """The URL under the extension's scheme."""
+        return {self.engine: "mssql://" + url.split("://", 1)[1]}, "ms.dbo"
+
+    def text_select(self, schema: str, table: str, columns: list[str]) -> str | None:
+        """Style 121 through `mssql_scan`."""
+        text = ", ".join(f"CONVERT(varchar(40), [{c}], 121) AS [{c}]" for c in columns)
+        return _through("mssql_scan", "ms", f"SELECT [id], {text} FROM [{schema}].[{table}]")
+
+    def nanos(self, ora, table: str) -> frozenset:
+        """Columns of seven fractional digits."""
+        return mssql_nanosecond_columns(ora, table)
+
+
+class MongoSource(Source):
+    """The mongo extension."""
+
+    engine = "mongo"
+
+    def attach(self, url: str) -> tuple[dict, str]:
+        """The server alone; the database is the schema."""
+        u = urlparse(url)
+        return {self.engine: f"mongodb://{u.netloc}"}, f"mg.{u.path.lstrip('/')}"
+
+    def tuples(self, ora, url: str, prefix: str, table: str, dest: str) -> tuple[int, list[str]]:
+        """The collection against the columns of the delivered document."""
+        source = f"{prefix}.{table}"
+        return tuple_mismatches(ora, source, mongo_document_columns(ora, source, dest))
+
+
+class OracleSource(Source):
+    """No DuckDB attach: python-oracledb reads it."""
+
+    engine = "oracle"
+
+    def attach(self, url: str) -> tuple[dict, str]:
+        """Nothing to attach."""
+        return {}, ""
+
+    def count(self, ora, url: str, prefix: str, table: str) -> int:
+        """The driver's count."""
+        return int(oracle_rows(url, f"SELECT COUNT(*) AS n FROM {table}")[0]["N"])
+
+    def pairs(self, url: str, table: str) -> list[tuple[int, int]]:
+        """The driver's rows."""
+        return sorted((int(r["ID"]), int(r["V"])) for r in oracle_rows(url, f"SELECT id, v FROM {table}"))
+
+    def tuples(self, ora, url: str, prefix: str, table: str, dest: str) -> tuple[int, list[str]]:
+        """The table registered in the session."""
+        return tuple_mismatches(ora, oracle_relation(ora, url, table), dest)
+
+    def rows(
+        self, ora, url: str, prefix: str, table: str, dest: str, declared_null: frozenset = frozenset(), lost: dict | None = None,
+        nanos: frozenset = frozenset(),
+    ) -> tuple[int, list[str]]:
+        """The driver's rows."""
+        return _oracle_against_dest(ora, url, table, dest)
+
+
 def source_text_select(engine: str, prefix: str, table: str, columns: list[str]) -> str | None:
     """A query returning `id` and the engine's own text form of each of `columns`, or None where the engine has no text pass-through."""
-    schema = prefix.split(".", 1)[1]
-    if engine == "mssql":
-        text = ", ".join(f"CONVERT(varchar(40), [{c}], 121) AS [{c}]" for c in columns)
-        inner = f"SELECT [id], {text} FROM [{schema}].[{table}]"
-        return f"SELECT * FROM mssql_scan('ms', '{inner.replace(chr(39), chr(39) * 2)}')"
-    cols = ", ".join(
-        f"CAST(`{c}` AS CHAR) AS `{c}`" if engine == "mysql" else f'"{c}"::text AS "{c}"' for c in columns
-    )
-    if engine == "mysql":
-        inner, fn, att = f"SELECT `id`, {cols} FROM `{table}`", "mysql_query", "my"
-    elif engine == "postgres":
-        inner, fn, att = f'SELECT "id", {cols} FROM "{schema}"."{table}"', "postgres_query", "pg"
-    else:
-        return None
-    return f"SELECT * FROM {fn}('{att}', '{inner.replace(chr(39), chr(39) * 2)}')"
+    return Source.of(engine).text_select(prefix.split(".", 1)[1], table, columns)
 
 
 def stage_date_text(ora, engine: str, prefix: str, table: str) -> list[tuple[str, str]]:
     """Read the engine's own text of each date or timestamp column once into a temp table; the (name, DuckDB type) of the columns staged, none where the engine has no text pass-through."""
     described = ora.db.sql(f"DESCRIBE SELECT * FROM {prefix}.{table}").fetchall()
     dates = [(r[0], str(r[1])) for r in described if str(r[1]).startswith(("DATE", "TIMESTAMP"))]
-    sql = source_text_select(engine, prefix, table, [c for c, _ in dates]) if dates and engine != "mssql" else None
+    sql = source_text_select(engine, prefix, table, [c for c, _ in dates]) if dates and Source.of(engine).stages_dates else None
     if sql is None:
         return []
     ora.db.sql(f"CREATE OR REPLACE TEMP TABLE {SOURCE_DATE_TEXT} AS {sql}")
@@ -392,6 +556,11 @@ def mssql_nanosecond_columns(ora, table: str) -> frozenset:
         f"WHERE c.object_id = OBJECT_ID('dbo.{table}') AND t.name IN ('datetime2', 'datetimeoffset') AND c.scale > 6"
     ).replace("'", "''")
     return frozenset(r[0] for r in ora.db.sql(f"SELECT * FROM mssql_scan('ms', '{inner}')").fetchall())
+
+
+def int64_columns(ora, rel: str) -> frozenset:
+    """The BIGINT columns of a relation: where BigQuery holds a nanosecond instant, a declared `timestamp_ns`."""
+    return frozenset(r[0] for r in ora.db.sql(f"DESCRIBE SELECT * FROM {rel}").fetchall() if r[1] == "BIGINT")
 
 
 def mysql_bit_columns(ora, database: str, table: str) -> frozenset:
@@ -560,20 +729,10 @@ def oracle_relation(ora, url: str, table: str) -> str:
 
 def source_attach(engine: str, url: str) -> tuple[dict, str]:
     """The `Oracle` keyword that attaches `url`, and the DuckDB schema prefix its tables live under."""
-    from urllib.parse import urlparse
-
-    u = urlparse(url)
-    db = u.path.lstrip("/")
-    if engine == "postgres":
-        return {"postgres": url}, "pg.public"
-    if engine == "mysql":
-        dsn = f"host={u.hostname} port={u.port} user={u.username} password={u.password}" + (f" database={db}" if db else "")
-        return {"mysql": dsn}, f"my.{db}"
-    if engine == "mssql":
-        return {"mssql": "mssql://" + url.split("://", 1)[1]}, "ms.dbo"
-    if engine == "mongo":
-        return {"mongo": f"mongodb://{u.netloc}"}, f"mg.{db}"
-    raise ValueError(f"no DuckDB source attach for {engine}")
+    attach, prefix = Source.of(engine).attach(url)
+    if not attach:
+        raise ValueError(f"no DuckDB source attach for {engine}")
+    return attach, prefix
 
 
 def tuple_mismatches(ora, source: str, dest: str) -> tuple[int, list[str]]:
@@ -722,19 +881,12 @@ def compare_to_parquet(engine: str, url: str, table: str, preamble: str, dest: s
     """`tuple_mismatches` between the source table and a parquet relation (`preamble` sets up its store)."""
     from .duck import Oracle
 
-    if engine == "oracle":
-        with Oracle() as ora:
-            if preamble:
-                ora.db.sql(preamble)
-            return tuple_mismatches(ora, oracle_relation(ora, url, table), dest)
-    attach, prefix = source_attach(engine, url)
+    source = Source.of(engine)
+    attach, prefix = source.attach(url)
     with Oracle(**attach) as ora:
         if preamble:
             ora.db.sql(preamble)
-        source = f"{prefix}.{table}"
-        if engine == "mongo":
-            dest = mongo_document_columns(ora, source, dest)
-        return tuple_mismatches(ora, source, dest)
+        return source.tuples(ora, url, prefix, table, dest)
 
 
 def chain_census(
@@ -743,7 +895,8 @@ def chain_census(
     """Source, declared manifests, parquet footers in GCS, rivet's ledger and BigQuery, counted in ONE DuckDB session for one run."""
     from .duck import Oracle
 
-    attach, src_prefix = ({}, "") if engine == "oracle" else source_attach(engine, url)
+    source = Source.of(engine)
+    attach, src_prefix = source.attach(url)
     root = f"gs://{bucket}/{prefix.strip('/')}"
     with Oracle(bigquery=True, bq_dataset=dataset, gcs=True, state=state, **attach) as ora:
         mans = fetch(ora, f"SELECT * FROM read_json_auto('{root}/manifest-*.json', union_by_name = true)")
@@ -760,7 +913,7 @@ def chain_census(
         one = lambda sql: ora.db.sql(sql).fetchone()[0]  # noqa: E731
         return {
             "run_ids": run_ids,
-            "source": int(oracle_rows(url, f"SELECT COUNT(*) AS n FROM {table}")[0]["N"]) if engine == "oracle" else one(f"SELECT count(*) FROM {src_prefix}.{table}"),
+            "source": source.count(ora, url, src_prefix, table),
             "manifest": sum(int(m.get("row_count") or 0) for m in ok),
             "footers": one(f"SELECT coalesce(sum(num_rows), 0) FROM parquet_file_metadata([{lst}])") if declared else 0,
             "undeclared": sorted(set(held) - set(declared)),
@@ -807,13 +960,12 @@ def compare_to_bigquery(
     """(warehouse rows, differences) between the source table and its BigQuery load (`warehouse_table`, default the same name), read by DuckDB on both sides."""
     from .duck import Oracle
 
-    if engine == "oracle":
-        with Oracle(bigquery=True, bq_dataset=dataset) as ora:
-            return _oracle_against_dest(ora, url, table, f"bq.{dataset}.{warehouse_table or table}")
-    attach, prefix = source_attach(engine, url)
+    source = Source.of(engine)
+    attach, prefix = source.attach(url)
     with Oracle(bigquery=True, bq_dataset=dataset, **attach) as ora:
-        nanos = mssql_nanosecond_columns(ora, table) if engine == "mssql" else frozenset()
-        return _rows_against_source(ora, engine, prefix, table, f"bq.{dataset}.{warehouse_table or table}", nanos=nanos)
+        dest = f"bq.{dataset}.{warehouse_table or table}"
+        nanos = source.nanos(ora, table)
+        return source.rows(ora, url, prefix, table, dest, nanos=nanos and nanos & int64_columns(ora, dest))
 
 
 def compare_rows_to_parquet(
@@ -822,33 +974,31 @@ def compare_rows_to_parquet(
     """(delivered rows, differences) between the source table and a `read_parquet(...)` relation, every value in canonical form; a typed source read that is NULL for a value the engine holds as text raises `OracleReadLost` unless the column is in `declared_null` and the text is a zero or partial date, whose per-column count lands in `lost`."""
     from .duck import Oracle
 
-    if engine == "oracle":
-        with Oracle() as ora:
-            return _oracle_against_dest(ora, url, table, f"(SELECT * FROM {parquet})")
-    attach, prefix = source_attach(engine, url)
+    source = Source.of(engine)
+    attach, prefix = source.attach(url)
     with Oracle(**attach) as ora:
-        return _rows_against_source(ora, engine, prefix, table, f"(SELECT * FROM {parquet})", declared_null, lost)
+        return source.rows(ora, url, prefix, table, f"(SELECT * FROM {parquet})", declared_null, lost)
 
 
 def _rows_against_source(
-    ora, engine: str, prefix: str, table: str, dest: str, declared_null: frozenset = frozenset(), lost: dict | None = None,
+    ora, source: Source, prefix: str, table: str, dest: str, declared_null: frozenset = frozenset(), lost: dict | None = None,
     nanos: frozenset = frozenset(),
 ) -> tuple[int, list[str]]:
     """`diff_rows` of the source table against `dest` in one session; unreadable text is a finding, a typed source NULL over a held value is `OracleReadLost`."""
     bad = invalid_text_columns(ora, dest)
     if bad:
         return 0, [f"STRING column(s) {bad} hold bytes that are not UTF-8 — unreadable as text"]
-    dates = stage_date_text(ora, engine, prefix, table)
-    src = fetch(ora, source_select(ora, f"{prefix}.{table}", dates if engine == "mysql" else []))
-    numerics = pg_numeric_columns(ora, prefix.split(".", 1)[1], table) if engine == "postgres" else frozenset()
+    dates, schema = stage_date_text(ora, source.engine, prefix, table), prefix.split(".", 1)[1]
+    src = fetch(ora, source_select(ora, f"{prefix}.{table}", dates if source.selects_staged_dates else []))
+    numerics = source.numerics(ora, schema, table)
     if numerics | nanos:
-        overlay_source_text(ora, engine, prefix, table, src, numerics | nanos)
+        overlay_source_text(ora, source.engine, prefix, table, src, numerics | nanos)
     counted = graded_losses(lost_values(ora, dates, src), declared_null)
     if lost is not None:
         lost.update(counted)
     dst = fetch(ora, f"SELECT * FROM {dest} ORDER BY id")
-    padded = pg_padded_columns(ora, table) if engine == "postgres" else frozenset()
-    bits = mysql_bit_columns(ora, prefix.split(".", 1)[1], table) if engine == "mysql" else frozenset()
+    padded = source.padded(ora, table)
+    bits = source.bits(ora, schema, table)
     return len(dst), diff_rows(src, dst, padded=padded, bits=bits, numerics=numerics, nanos=nanos)
 
 
@@ -914,10 +1064,12 @@ def _self_test() -> None:
 
     def graded(delivered: int) -> list[str]:
         """`_rows_against_source` over a SQL Server stand-in whose typed read stops at microseconds."""
-        return _rows_against_source(_SevenDigitSource(t, delivered), "mssql", "ms.dbo", "m", "bq.d.m", nanos=nine)[1]
+        return _rows_against_source(_SevenDigitSource(t, delivered), MssqlSource(), "ms.dbo", "m", "bq.d.m", nanos=nine)[1]
 
     assert not graded(seventh), "the exact INT64 nanoseconds of a datetime2(7) are the source instant"
     assert graded(seventh - 300), "a dropped 7th digit is a difference"
+    with_types = _SevenDigitSource(t, seventh)
+    assert int64_columns(with_types, "bq.d.m") == {"id"}, "only a BIGINT column holds a nanosecond count"
     nums = frozenset({"v"})
     for spec in NUMERIC_SPECIALS:
         assert not diff_rows([{"id": 1, "v": spec}], [{"id": 1, "v": spec}], numerics=nums)
@@ -1024,12 +1176,13 @@ def _self_test() -> None:
 
 def _cli(argv: list[str]) -> int:
     """`bigquery <engine> <source-url> <dataset> <source-table> <warehouse-table>` → JSON `{rows, diffs}` on stdout."""
-    import sys
+    import argparse
 
-    if argv[:1] != ["bigquery"] or len(argv) != 6:
-        print("usage: value_diff bigquery <engine> <url> <dataset> <table> <warehouse_table>", file=sys.stderr)
-        return 2
-    rows, diffs = compare_to_bigquery(*argv[1:])
+    parser = argparse.ArgumentParser(prog="value_diff")
+    command = parser.add_subparsers(required=True).add_parser("bigquery")
+    for name in ("engine", "url", "dataset", "table", "warehouse_table"):
+        command.add_argument(name)
+    rows, diffs = compare_to_bigquery(**vars(parser.parse_args(argv)))
     print(json.dumps({"rows": rows, "diffs": diffs}))
     return 0
 

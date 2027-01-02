@@ -65,8 +65,8 @@ server work.
 
 | The export | After a dropped connection or another transient error |
 |---|---|
-| `mode: full`, `incremental` and `time_window`, read as one query | The whole read starts again while no file is delivered. After the first delivered file the run stops with `RIVET_RUN_RETRY_WOULD_DUPLICATE` (exit 3): one query does not tell which rows are still missing |
-| `mode: chunked`, with and without `chunk_by_key`, any `parallel`, and MongoDB with `page_size` or `parallel` | Only the chunk or the page that was lost is read again, over a new connection. Each has its own `max_retries`. Before the first delivered file an export on one worker starts over instead |
+| `mode: full`, `incremental` and `time_window`, read as one query | The whole read starts again: its files are delivered after the read has ended. When `max_retries` is used up, the run ends with the error of the source (exit 2 for a lost connection). A transient error while the files are delivered stops the run with `RIVET_RUN_RETRY_WOULD_DUPLICATE` (exit 3); `rivet run` again delivers every row |
+| `mode: chunked`, with and without `chunk_by_key`, any `parallel`, and MongoDB with `page_size` or `parallel` | Only the chunk or the page that was lost is read again, over a new connection. Each has its own `max_retries`. Before the first delivered file an export on one worker starts over instead. The question for the key range has the same retries. When they are used up, the run ends with the error of the source (exit 2 for a lost connection) |
 | `mode: cdc`, and `rivet cdc` | Nothing inside the run: it stops with exit 2, and the next run goes on from the stored position, so no change is lost or delivered twice |
 
 ### When a server stops answering

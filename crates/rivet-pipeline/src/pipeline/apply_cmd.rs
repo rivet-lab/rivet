@@ -311,14 +311,14 @@ fn admitted_config(
                 .iter()
                 .find(|e| e.name == artifact.export_name)
             {
-                load_spec::refuse_recorded_microseconds(
+                load_spec::refuse_recorded_unit(
                     assembly, &config, export, state, plan_dir, None, overrides,
                 )?;
             }
             Ok(Some(config))
         }
         Err(why) => {
-            load_spec::refuse_unchecked_microseconds(
+            load_spec::refuse_unchecked_unit(
                 assembly.warehouses,
                 (&plan.source, &artifact.export_name),
                 state,

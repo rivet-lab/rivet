@@ -136,7 +136,7 @@ fn named<T: 'static>(guard: T, name: fn(&T) -> &str) -> (String, Box<dyn std::an
 }
 
 /// The statement that makes table `name` from `shape`, a column list or an engine's copy form.
-fn create_sql(name: &str, shape: &str) -> String {
+pub fn create_sql(name: &str, shape: &str) -> String {
     format!("CREATE TABLE {name} {shape}")
 }
 
@@ -145,8 +145,23 @@ pub fn drop_table_sql(name: &str) -> String {
     format!("DROP TABLE {name}")
 }
 
+/// Hashes of 64 characters in the text of one wide row.
+pub const WIDE_HASHES: usize = 47;
+
+/// The documents `1..=rows`, each as wide as a row of [`SqlEngine::wide_rows`].
+pub fn wide_documents(rows: i64) -> impl Iterator<Item = mongodb::bson::Document> {
+    let hash = |id: i64, k: usize| {
+        let text = format!("{id}-{k}");
+        let sum = openssl::hash::hash(openssl::hash::MessageDigest::sha256(), text.as_bytes());
+        let sum = sum.expect("sha256");
+        sum.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let pad = move |id: i64| (0..WIDE_HASHES).map(|k| hash(id, k)).collect::<String>();
+    (1..=rows).map(move |id| mongodb::bson::doc! { "_id": id, "pad": pad(id) })
+}
+
 /// The statement that adds `rows`, a VALUES list or a query, to `table`.
-fn add_rows_sql(table: &str, rows: &str) -> String {
+pub fn add_rows_sql(table: &str, rows: &str) -> String {
     format!("INSERT INTO {table} {rows}")
 }
 
@@ -851,6 +866,40 @@ impl SqlEngine {
         }
     }
 
+    /// The columns [`SqlEngine::wide_rows`] fills: a key, a time and a text.
+    pub fn wide_columns(self) -> String {
+        let (int, time, wide) = (self.range_int(), self.timestamp(), 64 * WIDE_HASHES);
+        format!("id {int} PRIMARY KEY, made {time}, pad VARCHAR({wide})")
+    }
+
+    /// The statement that gives `table` the rows `1..=rows`, at most 10,000, each dated now and as wide as [`WIDE_HASHES`] hashes, which no codec makes small.
+    pub fn wide_rows(self, table: &str, rows: i64) -> String {
+        let dual = if self.folds_upper() { " FROM dual" } else { "" };
+        let digits: Vec<String> = (0..10).map(|d| format!("SELECT {d} AS d{dual}")).collect();
+        let digits = digits.join(" UNION ALL ");
+        let n = "(a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 1)";
+        let hash = |k: usize| match self {
+            SqlEngine::Mssql => {
+                format!("CONVERT(VARCHAR(64), HASHBYTES('SHA2_256', CONCAT({n}, '-{k}')), 2)")
+            }
+            SqlEngine::Pg => format!("encode(sha256(CAST({n} || '-{k}' AS bytea)), 'hex')"),
+            SqlEngine::Mysql => format!("SHA2(CONCAT({n}, '-{k}'), 256)"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => format!("RAWTOHEX(STANDARD_HASH({n} || '-{k}', 'SHA256'))"),
+        };
+        let hashes: Vec<String> = (0..WIDE_HASHES).map(hash).collect();
+        let pad = if self.folds_upper() {
+            hashes.join(" || ")
+        } else {
+            format!("CONCAT({})", hashes.join(", "))
+        };
+        let select = format!(
+            "SELECT {n}, CURRENT_TIMESTAMP, {pad} FROM ({digits}) a CROSS JOIN ({digits}) b \
+             CROSS JOIN ({digits}) c CROSS JOIN ({digits}) e WHERE {n} <= {rows}"
+        );
+        add_rows_sql(table, &format!("(id, made, pad) {select}"))
+    }
+
     /// Append what `select` returns to `columns` of `table`.
     pub fn insert_select(self, table: &str, columns: &str, select: &str) {
         self.exec(&add_rows_sql(table, &format!("({columns}) {select}")));
@@ -858,15 +907,27 @@ impl SqlEngine {
 
     /// Make the catalog's row estimate of `table` its real row count: the engine's statistics command (SQL Server counts rows without one).
     pub fn refresh_row_estimate(self, table: &str) {
+        if let Some(sql) = self.row_estimate_sql(table) {
+            self.exec(&sql);
+        }
+    }
+
+    /// The statement behind [`SqlEngine::refresh_row_estimate`], for an engine that needs one.
+    pub fn row_estimate_sql(self, table: &str) -> Option<String> {
         match self {
-            SqlEngine::Mysql => self.exec(&format!("ANALYZE TABLE {table}")),
-            SqlEngine::Pg => self.exec(&format!("ANALYZE {table}")),
-            SqlEngine::Mssql => {}
+            SqlEngine::Mysql => Some(format!("ANALYZE TABLE {table}")),
+            SqlEngine::Pg => Some(format!("ANALYZE {table}")),
+            SqlEngine::Mssql => None,
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => self.exec(&format!(
+            SqlEngine::Oracle => Some(format!(
                 "BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, '{table}'); END;"
             )),
         }
+    }
+
+    /// Whether the server numbers columns on, and so proves a rename.
+    pub fn numbers_columns(self) -> bool {
+        matches!(self, SqlEngine::Pg | SqlEngine::Mssql)
     }
 
     /// `rig` restaged to `mode` with `lines`, each key column spelled as this engine's catalog holds it (Oracle: upper case).
@@ -1001,6 +1062,24 @@ impl Reader {
     /// The source URL that logs in as this reader.
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Let this login read the values the server keeps for the rows older than a column added with a default.
+    pub fn may_read_kept_defaults(&self) {
+        let n = &self.name;
+        match self.engine {
+            SqlEngine::Pg => {}
+            SqlEngine::Mysql => mysql_root_connect()
+                .query_drop(format!("GRANT PROCESS ON *.* TO '{n}'@'%'"))
+                .expect("mysql grant as root"),
+            SqlEngine::Mssql => self
+                .engine
+                .exec(&format!("ALTER ROLE db_owner ADD MEMBER {n}")),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                crate::common::ora_system_exec(&format!("GRANT SELECT ANY DICTIONARY TO {n}"));
+            }
+        }
     }
 
     /// `GRANT SELECT ... TO` or `REVOKE SELECT ... FROM` this reader on its table, as the engine's administrator.

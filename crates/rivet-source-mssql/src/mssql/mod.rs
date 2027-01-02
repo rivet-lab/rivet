@@ -1,5 +1,6 @@
 //! **Layer: Execution** — MSSQL / SQL Server source engine.
 
+mod added_columns;
 mod arrow_convert;
 mod capture_lag;
 pub(crate) mod cdc;
@@ -14,6 +15,7 @@ mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
+mod server_stats;
 use crate::mssql::errors::{MSSQL, Ms as _, rows_failed};
 use crate::scalar::count_u64;
 pub use interface::MssqlEngine;
@@ -27,6 +29,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
+use chrono::Timelike as _;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::runtime::Runtime;
 use tokio_util::compat::Compat;
@@ -34,7 +37,7 @@ use tokio_util::compat::Compat;
 use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
 use crate::answer::Answer;
-use crate::config::{TlsConfig, TlsMode};
+use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
 use crate::source::catalog::{Catalog, Declared, HoldsNull, declared_nullability, nullability};
@@ -203,7 +206,7 @@ pub(crate) fn tiberius_config(
     user: &str,
     password: &crate::secret::Secret,
     tls: Option<&TlsConfig>,
-) -> Config {
+) -> Result<Config> {
     let mut config = Config::new();
     config.host(host);
     config.port(port);
@@ -215,6 +218,7 @@ pub(crate) fn tiberius_config(
     match tls {
         Some(cfg) if mssql_trusts_cert_without_verify(cfg) => config.trust_cert(),
         Some(cfg) => {
+            crate::source::require_readable_ca(Some(cfg))?;
             if let Some(ca) = cfg.ca_file.as_deref() {
                 config.trust_cert_ca(ca);
             }
@@ -233,12 +237,12 @@ pub(crate) fn tiberius_config(
             config.trust_cert();
         }
     }
-    config
+    Ok(config)
 }
 
 /// Does this TLS posture mean "encrypt, but do NOT verify the certificate"?
 pub(crate) fn mssql_trusts_cert_without_verify(cfg: &TlsConfig) -> bool {
-    cfg.mode == TlsMode::Disable || cfg.mode == TlsMode::Require || cfg.accept_invalid_certs
+    !cfg.checks_certificate()
 }
 
 pub(crate) fn parse_mssql_url(url: &str) -> Result<MssqlUrl> {
@@ -326,7 +330,7 @@ impl MssqlSource {
             &parts.user,
             &parts.password,
             tls,
-        );
+        )?;
 
         let rt = crate::source::driver_runtime(
             "mssql",
@@ -603,8 +607,8 @@ impl MssqlSource {
             return Some(hints);
         }
         let mut complete = true;
-        let decimals = match self.fetch_mssql_decimal_catalog_hints(&table) {
-            Ok(m) => m.unwrap_or_default(),
+        let (numbers, decimals) = match self.fetch_column_facts(&table) {
+            Ok(facts) => facts,
             Err(e) => {
                 complete = false;
                 log::warn!(target: "rivet::source::mssql",
@@ -612,7 +616,7 @@ impl MssqlSource {
                      will fall back to first-batch inference (declare it with a `columns:` \
                      override if an all-NULL first batch truncates it): {e}"
                 );
-                HashMap::new()
+                Default::default()
             }
         };
         let fine_timestamps = match finer_than_microsecond_columns(self, TableName::written(&table))
@@ -647,6 +651,7 @@ impl MssqlSource {
             scales: HashMap::new(),
             fine_timestamps,
             fine_times,
+            numbers,
             from_statement: false,
             complete,
         });
@@ -663,7 +668,7 @@ impl MssqlSource {
         let name = TableName::written(table);
         let asked = format!(
             "{}; {}; {}",
-            decimal_digits_sql(name),
+            column_facts_sql(name),
             finer_than_microsecond_sql(name),
             finer_time_sql(name)
         );
@@ -677,11 +682,13 @@ impl MssqlSource {
                 .await
                 .ok()
         })?;
-        let [decimals, timestamps, times] = told.as_slice() else {
+        let [facts, timestamps, times] = told.as_slice() else {
             return None;
         };
+        let (numbers, decimals) = column_facts_of(facts).ok()?;
         Some(arrow_convert::CatalogHints {
-            decimals: decimals_of(decimals).ok()?,
+            numbers,
+            decimals,
             scales: HashMap::new(),
             fine_timestamps: joined_columns(timestamps).ok()?,
             fine_times: joined_columns(times).ok()?,
@@ -690,12 +697,9 @@ impl MssqlSource {
         })
     }
 
-    /// Probe `sys.columns` for each `decimal`/`numeric` column's declared `(precision, scale)`.
-    fn fetch_mssql_decimal_catalog_hints(
-        &mut self,
-        table: &str,
-    ) -> Result<Option<HashMap<String, (u8, i8)>>> {
-        let sql = decimal_digits_sql(TableName::written(table));
+    /// Probe `sys.columns` for what [`column_facts_sql`] tells of each column.
+    fn fetch_column_facts(&mut self, table: &str) -> Result<ColumnFacts> {
+        let sql = column_facts_sql(TableName::written(table));
         let (rt, client) = self.session()?;
         let rows = rt.block_on(async {
             client
@@ -721,8 +725,7 @@ impl MssqlSource {
                 })
         })?;
 
-        let map = decimals_of(&rows).ms()?;
-        Ok((!map.is_empty()).then_some(map))
+        column_facts_of(&rows).ms()
     }
 }
 
@@ -956,6 +959,14 @@ impl Catalog for MssqlSource {
         _under_grants: bool,
     ) -> Result<Vec<crate::source::catalog::Filled>> {
         Ok(Vec::new())
+    }
+
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        added_columns::held_by_older_rows(self, table, added)
     }
 
     fn column_marks(
@@ -1513,6 +1524,8 @@ struct BatchRead<'r, 's> {
     schema: Option<SchemaRef>,
     /// The first batch is held by its row count, because a column's type is read from its values.
     types_wait: bool,
+    /// A batch of this read ended on a cursor value finer than its column delivers.
+    cursor_is_cut: bool,
 }
 
 impl<'r, 's> BatchRead<'r, 's> {
@@ -1533,6 +1546,7 @@ impl<'r, 's> BatchRead<'r, 's> {
             ctl,
             schema: None,
             types_wait: false,
+            cursor_is_cut: false,
         }
     }
 
@@ -1594,14 +1608,41 @@ impl<'r, 's> BatchRead<'r, 's> {
 
     /// The held rows as one batch in the sink.
     fn emit(&mut self) -> Result<Option<FirstBatch>> {
-        emit_mssql_batch(
+        let first = emit_mssql_batch(
             (self.request, &self.uuid_keys),
             &self.columns,
             self.hints.as_deref(),
             &mut self.schema,
             self.held.rows(),
             self.sink,
-        )
+        )?;
+        self.tell_cut_cursor()?;
+        Ok(first)
+    }
+
+    /// Tell the sink the cursor with the digits its microsecond column cuts, for every batch from the first that cuts one.
+    fn tell_cut_cursor(&mut self) -> Result<()> {
+        let (Some(walks), Some(schema)) = (self.request.incremental, &self.schema) else {
+            return Ok(());
+        };
+        if seeded!(
+            "fine-cursor-cut-with-its-column",
+            true,
+            !self.request.key_rest.is_empty()
+        ) {
+            return Ok(());
+        }
+        let column = walks.column_for_storage_extract();
+        let overrides = self.request.column_overrides;
+        let last = arrow_convert::last_instant(schema, self.held.rows(), column, overrides)?;
+        if let Some(dt) = last {
+            self.cursor_is_cut |= dt.nanosecond() % 1_000 != 0;
+            if self.cursor_is_cut {
+                let text = crate::types::iso_timestamp_nanos(dt, false);
+                self.sink.set_source_cursor(text);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1824,31 +1865,35 @@ fn settings_told(told: &str) -> serde_json::Value {
     })
 }
 
-/// SQL for the declared digits of each `decimal` / `numeric` column of `table`.
-fn decimal_digits_sql(table: TableName<'_>) -> String {
+/// The `column_id` of each column of a table, and the declared digits of its `decimal` / `numeric` ones.
+type ColumnFacts = (HashMap<String, i64>, HashMap<String, (u8, i8)>);
+
+/// SQL for the number of each column of `table`, and the declared digits of a `decimal` / `numeric` one.
+fn column_facts_sql(table: TableName<'_>) -> String {
     format!(
-        "SELECT c.name, c.precision, c.scale \
+        "SELECT c.name, c.column_id, CASE WHEN t.name IN ('decimal', 'numeric') THEN c.precision END, c.scale \
          FROM sys.columns c \
          JOIN sys.types t ON t.user_type_id = c.user_type_id \
-         WHERE c.object_id = {} \
-         AND t.name IN ('decimal', 'numeric')",
+         WHERE c.object_id = {}",
         object_id(table)
     )
 }
 
-/// The digits in the rows of [`decimal_digits_sql`], by column.
-fn decimals_of(rows: &[tiberius::Row]) -> tiberius::Result<HashMap<String, (u8, i8)>> {
-    let mut told = HashMap::new();
+/// The facts in the rows of [`column_facts_sql`].
+fn column_facts_of(rows: &[tiberius::Row]) -> tiberius::Result<ColumnFacts> {
+    let mut told = ColumnFacts::default();
     for row in rows {
-        let cells = (
-            row.try_get::<&str, _>(0)?,
-            row.try_get::<u8, _>(1)?,
-            row.try_get::<u8, _>(2)?,
-        );
-        if let (Some(name), Some(precision), Some(scale)) = cells
+        let Some(name) = row.try_get::<&str, _>(0)? else {
+            continue;
+        };
+        if let Some(number) = row.try_get::<i32, _>(1)? {
+            told.0.insert(name.to_string(), i64::from(number));
+        }
+        let digits = (row.try_get::<u8, _>(2)?, row.try_get::<u8, _>(3)?);
+        if let (Some(precision), Some(scale)) = digits
             && let Some(digits) = catalog_decimal_to_params(precision, scale)
         {
-            told.insert(name.to_string(), digits);
+            told.1.insert(name.to_string(), digits);
         }
     }
     Ok(told)
@@ -2034,6 +2079,82 @@ mod tls_posture_tests {
 mod tests {
     use crate::error::Result;
     use crate::mssql::{declared_sql, is_set, rows_of_the_relation, time_limit, within};
+
+    /// Keeps the cursors a read tells its sink.
+    #[derive(Default)]
+    struct ToldCursors(Vec<String>);
+
+    impl crate::source::BatchSink for ToldCursors {
+        fn on_schema(&mut self, _: arrow::datatypes::SchemaRef) -> Result<()> {
+            Ok(())
+        }
+        fn on_batch(&mut self, _: &arrow::record_batch::RecordBatch) -> Result<()> {
+            Ok(())
+        }
+        fn set_source_cursor(&mut self, token: String) {
+            self.0.push(token);
+        }
+        fn note_nulled(&mut self, _: &str, _: u64) {}
+    }
+
+    /// The cursors an incremental read over `ticks` (100 ns steps past midnight, one batch each) of a `datetime2` tells, its column declared `declared`.
+    fn cursors_told(
+        ticks: &[Option<u64>],
+        declared: Option<crate::types::TimeUnit>,
+        key_rest: &[String],
+    ) -> Vec<String> {
+        use tiberius::time::{Date, DateTime2, Time};
+        use tiberius::{Column, ColumnData, ColumnType, Row};
+        let walks = crate::source::cursor_plan::IncrementalCursorPlan {
+            primary_column: "at".into(),
+            fallback_column: None,
+            mode: Default::default(),
+            settle: None,
+        };
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let overrides = declared
+            .map(|unit| {
+                let timezone = None;
+                (
+                    "at".to_string(),
+                    crate::types::RivetType::Timestamp { unit, timezone },
+                )
+            })
+            .into_iter()
+            .collect();
+        let query = crate::sql::Statement::in_test("SELECT at FROM t");
+        let mut request = crate::source::ExportRequest::unwrapped(&query, &tuning, &overrides)
+            .with_incremental(Some(&walks));
+        request.key_rest = key_rest;
+        let mut told = ToldCursors::default();
+        let mut read = crate::mssql::BatchRead::of((&request, Vec::new()), None, &mut told);
+        read.describe(vec![Column::new("at".into(), ColumnType::Datetime2)])
+            .unwrap();
+        for t in ticks {
+            let at = t.map(|t| DateTime2::new(Date::new(730_119), Time::new(t, 7)));
+            let row = Row::builder()
+                .column("at", ColumnType::Datetime2, ColumnData::DateTime2(at))
+                .build();
+            read.push(row).unwrap();
+            read.emit().unwrap();
+            read.held.clear();
+        }
+        told.0
+    }
+
+    /// A cursor cut by its microsecond column is told with every digit, from the batch that cuts one to the last.
+    #[test]
+    fn a_cut_cursor_is_told_with_the_digits_of_the_server() {
+        use crate::types::TimeUnit::{Microsecond, Nanosecond};
+        let at = |fraction: &str| format!("2000-01-01T00:00:00.{fraction}");
+        let ticks = [Some(10), Some(21), Some(30), None];
+        let cut = [at("000002100"), at("000003000")];
+        assert_eq!(cursors_told(&ticks, None, &[]), cut);
+        assert_eq!(cursors_told(&ticks, Some(Microsecond), &[]), cut);
+        assert!(cursors_told(&ticks, Some(Nanosecond), &[]).is_empty());
+        assert!(cursors_told(&ticks, None, &["id".to_string()]).is_empty());
+        assert!(cursors_told(&[Some(10), Some(20)], None, &[]).is_empty());
+    }
 
     /// A row whose uuid cursor the server sorts apart from the uuid is refused; the spaces a CHAR is filled with are not part of its text.
     #[test]

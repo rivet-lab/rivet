@@ -174,6 +174,8 @@ mod live_crash_recovery;
 
 #[path = "live/live_bare_table_name.rs"]
 mod live_bare_table_name;
+#[path = "live/live_changed_columns.rs"]
+mod live_changed_columns;
 #[path = "live/live_crash_soak.rs"]
 mod live_crash_soak;
 #[path = "live/live_cross_config.rs"]
@@ -385,6 +387,8 @@ mod live_three_cycles;
 mod live_type_fidelity;
 #[path = "live/live_type_policy.rs"]
 mod live_type_policy;
+#[path = "live/live_unfinished_upload.rs"]
+mod live_unfinished_upload;
 #[path = "live/live_validate_source.rs"]
 mod live_validate_source;
 #[path = "live/live_value_refusal_text_remedy.rs"]
@@ -446,6 +450,8 @@ mod sec_terminal_inject;
 mod sec_tls_defaults;
 #[path = "live/seek_order_matrix.rs"]
 mod seek_order_matrix;
+#[path = "live/server_scene.rs"]
+mod server_scene;
 #[path = "live/server_truth.rs"]
 mod server_truth;
 
@@ -491,3 +497,5 @@ mod live_state_session;
 mod live_stated_guarantees;
 #[path = "live/live_stop_class.rs"]
 mod live_stop_class;
+#[path = "live/live_way_out.rs"]
+mod live_way_out;

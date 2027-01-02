@@ -157,6 +157,9 @@ else:  # executed as a plain script: `python3 dev/pytools/e2e.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import shell  # type: ignore[no-redef]
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import SomeEngines  # noqa: E402
+
 ROOT = shell.ROOT
 
 # Paths stay RELATIVE strings because they appear verbatim in cell labels
@@ -996,33 +999,53 @@ _CONN_WARNING = re.compile(r"meets or exceeds|check skipped", re.I)
 
 
 _SMALL_LIMIT = 50
-_SMALL_PORT = {"postgres": 5498, "mysql": 3398}
-_SMALL_RUN = {
-    "postgres": (5432, ["-e", "POSTGRES_USER=rivet", "-e", "POSTGRES_PASSWORD=rivet"],
-                 ["-c", f"max_connections={_SMALL_LIMIT}"], ["pg_isready", "-h", "127.0.0.1", "-U", "rivet"]),
-    "mysql": (3306, ["-e", "MYSQL_ROOT_PASSWORD=rivet", "-e", "MYSQL_DATABASE=rivet",
-                     "-e", "MYSQL_USER=rivet", "-e", "MYSQL_PASSWORD=rivet"],
-              ["--default-authentication-plugin=mysql_native_password", f"--max-connections={_SMALL_LIMIT}"],
-              ["mysqladmin", "ping", "-h", "127.0.0.1", "-urivet", "-privet"]),
-}
+
+
+class _Small(SomeEngines):
+    """A throwaway server of one engine: its host and inner ports, container env, server arguments, readiness probe and URL scheme."""
+
+    port: int
+    inner: int
+    env: tuple[str, ...]
+    args: tuple[str, ...]
+    ready: tuple[str, ...]
+    scheme: str
+
+
+class _SmallPg(_Small):
+    """PostgreSQL."""
+
+    engine, scheme, port, inner = "postgres", "postgresql", 5498, 5432
+    env = ("-e", "POSTGRES_USER=rivet", "-e", "POSTGRES_PASSWORD=rivet")
+    args = ("-c", f"max_connections={_SMALL_LIMIT}")
+    ready = ("pg_isready", "-h", "127.0.0.1", "-U", "rivet")
+
+
+class _SmallMy(_Small):
+    """MySQL."""
+
+    engine, scheme, port, inner = "mysql", "mysql", 3398, 3306
+    env = ("-e", "MYSQL_ROOT_PASSWORD=rivet", "-e", "MYSQL_DATABASE=rivet",
+           "-e", "MYSQL_USER=rivet", "-e", "MYSQL_PASSWORD=rivet")
+    args = ("--default-authentication-plugin=mysql_native_password", f"--max-connections={_SMALL_LIMIT}")
+    ready = ("mysqladmin", "ping", "-h", "127.0.0.1", "-urivet", "-privet")
 
 
 @contextmanager
 def _small_server(service: str) -> Iterator[str]:
     """The URL of a throwaway `service` that admits `_SMALL_LIMIT` connections, below the most `parallel` takes."""
-    inner, env, args, ready = _SMALL_RUN[service]
-    port, name = _SMALL_PORT[service], f"rivet-e2e-small-{service}"
+    small, name = _Small.of(service), f"rivet-e2e-small-{service}"
     image = shell.compose("config", "--images", service).check(f"image of {service}").stdout.split()[0]
     shell.docker("rm", "-f", "-v", name)
     try:
-        shell.docker("run", "-d", "--name", name, *env, *shell.loopback_publish(port, inner), image,
-                     *args).check(f"docker run {image}")
+        shell.docker("run", "-d", "--name", name, *small.env, *shell.loopback_publish(small.port, small.inner), image,
+                     *small.args).check(f"docker run {image}")
         deadline = time.monotonic() + 120
-        while not shell.docker("exec", name, *ready).ok:
+        while not shell.docker("exec", name, *small.ready).ok:
             if time.monotonic() > deadline:
                 raise shell.Fail(f"{name} did not answer in 120 s")
             time.sleep(1)
-        yield f"{'postgresql' if service == 'postgres' else service}://rivet:rivet@127.0.0.1:{port}/rivet"
+        yield f"{small.scheme}://rivet:rivet@127.0.0.1:{small.port}/rivet"
     finally:
         shell.docker("rm", "-f", "-v", name)
 

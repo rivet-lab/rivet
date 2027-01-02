@@ -42,6 +42,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+mod server_stats;
 pub(crate) use document_text::DocumentText;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
@@ -183,6 +184,7 @@ impl MongoSession {
     /// Connect + `ping`.
     pub fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         crate::source::require_tls_or_loopback(url, tls)?;
+        crate::source::require_readable_ca(tls)?;
         let failed = |heard: &Heartbeat, e| dial_failed(url, is_tls_on(tls), heard, e);
         let shared = SharedClient::of(url, tls).map_err(|e| failed(&Heartbeat::default(), e))?;
         let pinged = shared.ping();
@@ -1057,6 +1059,14 @@ impl Catalog for MongoSource {
         _table: TableName<'_>,
         _added: &[String],
         _under_grants: bool,
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        Ok(Vec::new())
+    }
+
+    fn held_by_older_rows(
+        &mut self,
+        _table: TableName<'_>,
+        _added: &[String],
     ) -> Result<Vec<crate::source::catalog::Filled>> {
         Ok(Vec::new())
     }

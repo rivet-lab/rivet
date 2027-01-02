@@ -13,6 +13,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+mod server_stats;
 use crate::scalar::whole_i64;
 pub use interface::OracleEngine;
 mod kind;
@@ -130,7 +131,8 @@ fn failure_of_class(
     let stop = crate::error::CodedError::new(code, text)
         .over(class)
         .naming(number.and_then(errors::oracle_absent))
-        .refusing_value(number.is_some_and(errors::oracle_refuses_a_value));
+        .refusing_value(number.is_some_and(errors::oracle_refuses_a_value))
+        .in_group(number.and_then(errors::oracle_group));
     match number {
         Some(number) => stop.ruled(OraNumber(number)),
         None => stop,
@@ -1355,6 +1357,14 @@ impl Catalog for OracleSource {
         _under_grants: bool,
     ) -> Result<Vec<crate::source::catalog::Filled>> {
         added_columns::filled_without_a_change(self, table, added)
+    }
+
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        self.filled_without_a_change(table, added, false)
     }
 
     fn column_marks(

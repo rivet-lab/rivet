@@ -1161,14 +1161,6 @@ defects:
     oracle: { caught_by: ["cdc_rollover_zero_is_refused_on_the_flag_oracle"] }
     mongo: { caught_by: ["cdc_rollover_zero_is_refused_on_the_flag_mongo"] }
 
-  - id: fine-timestamp-lands-at-microseconds
-    what: "a SQL Server datetime2(7) or datetimeoffset(7) column is delivered as a microsecond timestamp and its 7th digit is dropped, on batch and CDC, and the keyset or chunk key refusal that the microsecond landing causes stays"
-    postgres: { na: "PostgreSQL timestamp and timestamptz are microsecond natively, so no digit is lost" }
-    mysql: { na: "MySQL datetime(6) and timestamp(6) are microsecond natively, so no digit is lost" }
-    mssql: { caught_by: ["mssql_cdc_delivers_values_as_batch_does", "a_datetime2_7_key_delivers_the_seeded_ids_once_at_its_own_precision_mssql", "lib:a_fine_timestamp_column_is_nanoseconds_and_its_neighbours_are_untouched"] }
-    oracle: { na: "2026-11-18: the Oracle TIMESTAMP(9) engine step (ADR-0038 CP1) is the follow-up PR; the seam lives on the SQL Server reader until it lands" }
-    mongo: { na: "a BSON date is millisecond natively, so no digit is lost" }
-
   - id: oracle-ltz-year-past-ceiling-delivered
     what: "an Oracle TIMESTAMP WITH LOCAL TIME ZONE value Oracle stored a year past either end of its own 4712 BC to 9999 range (a session whose zone is ahead of or behind UTC wrote a value within its offset of an end) is delivered as the instant 10000-12-31 23:59:59 UTC, exit 0, fidelity exact, instead of being refused by code"
     postgres: { na: "no PostgreSQL type is read through a session-zone conversion that can store a value past the type's ceiling; timestamptz is delivered as the server's UTC instant" }
@@ -2014,6 +2006,14 @@ defects:
     oracle: { caught_by: ["oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack"] }
     mongo: { caught_by: ["mongo_cdc_refuses_a_configured_collection_that_does_not_exist"] }
 
+  - id: cdc-object-logged-elsewhere-passes
+    what: "a change stream opens over an object whose changes the log names otherwise or not at all (an Oracle view, external or temporary table; a MySQL MERGE, FEDERATED, performance_schema or server log table, an information_schema view) and every run succeeds without them"
+    postgres: { na: "PostgreSQL judges every kind of relation in one place, which the seed cdc-table-not-checked-at-open turns off" }
+    mysql: { caught_by: ["roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table"] }
+    mssql: { na: "the server enables capture on a table only: sp_cdc_enable_table refuses a view, a synonym and a temporal history table (measured 2027-01-01)" }
+    oracle: { caught_by: ["oracle_cdc_refuses_a_view_before_the_first_ack"] }
+    mongo: { na: "a view and a time-series collection are judged by the listing of collections, a seed of its own" }
+
   - id: cdc-table-name-read-as-written
     what: "one reading of a change stream's `table:` takes the configured text instead of the relation the other readings resolved: another table's columns, baseline or changes reach the export"
     postgres: { caught_by: ["pg_cdc_classification_asks_about_the_resolved_relation_not_the_search_path_one"] }
@@ -2085,3 +2085,35 @@ defects:
     mssql: { caught_by: ["roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume"] }
     oracle: { na: "the Oracle reader marks the last row of a transaction itself, after the spill file; committed-every-event grades that place over a spilled transaction" }
     mongo: { na: "every MongoDB change is its own commit, so no transaction is held and none is spilled" }
+
+  - id: mongo-cdc-over-a-view-stays-empty
+    what: "a change stream is pointed at a name whose changes the log carries under another one, a view or a time series collection: the baseline arrives, no change ever does, and every command exits 0"
+    postgres: { na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED" }
+    mysql: { na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED" }
+    mssql: { na: "a stream reads a capture instance, which the server makes of a table only" }
+    oracle: { na: "a view has no supplemental logging, which the open requires" }
+    mongo: { caught_by: ["a_stream_over_a_view_is_refused_before_it_stays_empty"] }
+
+  - id: cdc-off-told-as-a-missing-grant
+    what: "change data capture that is off for the whole SQL Server database is told as a login without SELECT on the cdc schema, so the operator grants a right on a schema that is not there"
+    postgres: { na: "capture instances and the cdc schema are SQL Server objects" }
+    mysql: { na: "capture instances and the cdc schema are SQL Server objects" }
+    mssql: { caught_by: ["change_data_capture_off_for_the_database_is_named_as_that"] }
+    oracle: { na: "capture instances and the cdc schema are SQL Server objects" }
+    mongo: { na: "capture instances and the cdc schema are SQL Server objects" }
+
+  - id: stalled-stream-publishes
+    what: "a cdc run that lost its export lease publishes its manifest and moves the position, so the changes of the run that took over are delivered again, or on PostgreSQL the next run asks for a new baseline"
+    postgres: { caught_by: ["postgres_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mysql: { caught_by: ["mysql_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mssql: { caught_by: ["mssql_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    oracle: { caught_by: ["oracle_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+    mongo: { caught_by: ["mongo_cdc_that_lost_its_lease_stops", "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"] }
+
+  - id: expired-lease-not-taken-again
+    what: "a cdc run that slept longer than its lease stops although no other run took the lease, so a healthy stream ends with exit 2"
+    postgres: { caught_by: ["postgres_cdc_whose_lease_nobody_took_goes_on"] }
+    mysql: { caught_by: ["mysql_cdc_whose_lease_nobody_took_goes_on"] }
+    mssql: { caught_by: ["mssql_cdc_whose_lease_nobody_took_goes_on"] }
+    oracle: { caught_by: ["oracle_cdc_whose_lease_nobody_took_goes_on"] }
+    mongo: { caught_by: ["mongo_cdc_whose_lease_nobody_took_goes_on"] }

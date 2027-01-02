@@ -33,13 +33,13 @@ pub mod engine {
 pub mod error {
     pub use crate::error::{
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
-        Driver, ErrorKind, ExitClass, Finding, JobLeft, JobWaitTimeout, ManifestInconsistency,
-        NO_DRIVER, PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout,
-        Surface, absent_object, best_effort, classify_exit, code_of, coded, coded_driver,
-        coded_flat, coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code,
-        failed_connect_of, findings, is_config_fault, named_code, recoded, registered_code,
-        representative_failure_idx, rule_of, states_code, store_connect_failure,
-        values_unread_note, worst_typed_failure_idx,
+        Driver, ErrorKind, ExitClass, FailureGroup, Finding, JobLeft, JobWaitTimeout,
+        ManifestInconsistency, NO_DRIVER, PreclassifiedExit, Refused, Result, Retry, Said,
+        StatementDurationTimeout, Surface, absent_object, best_effort, classify_exit, code_of,
+        coded, coded_driver, coded_flat, coded_from, coded_io, coded_over, codes_markdown,
+        connect_failure, error_code, failed_connect_of, failure_group, findings, is_config_fault,
+        named_code, recoded, registered_code, representative_failure_idx, rule_of, states_code,
+        store_connect_failure, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, server_said, test_error};
@@ -104,10 +104,10 @@ pub mod error {
             PLAN_ARTIFACT_NO_CREDENTIALS, PLAN_ARTIFACT_STALE, PLAN_CHUNK_KEY_NULL,
             PLAN_CHUNK_KEY_SPARSE, PLAN_CHUNK_KEY_UNUSABLE, PLAN_CURSOR_NULLABLE,
             PLAN_CURSOR_TYPE_UNSUPPORTED, PLAN_NOTHING_TO_PLAN, PLAN_PARTITION_TOKEN_UNEXPANDED,
-            PLAN_REJECTED, PLAN_SOURCE_UNREADABLE, RUN_PART_NOT_WRITTEN, RUN_QUALITY_FAILED,
-            RUN_QUALITY_UNVERIFIED, RUN_RECONCILE_MISMATCH, RUN_RECONCILE_UNVERIFIED,
-            RUN_RETRY_WOULD_DUPLICATE, RUN_SCHEMA_DRIFT, RUN_UNITS_FAILED,
-            SOURCE_CDC_ANCHOR_NOT_RELEASED, SOURCE_CDC_CELL_UNSUPPORTED,
+            PLAN_REJECTED, PLAN_SOURCE_UNREADABLE, RUN_COLUMN_REPLACED, RUN_PART_NOT_WRITTEN,
+            RUN_QUALITY_FAILED, RUN_QUALITY_UNVERIFIED, RUN_RECONCILE_MISMATCH,
+            RUN_RECONCILE_UNVERIFIED, RUN_RETRY_WOULD_DUPLICATE, RUN_SCHEMA_DRIFT,
+            RUN_UNITS_FAILED, SOURCE_CDC_ANCHOR_NOT_RELEASED, SOURCE_CDC_CELL_UNSUPPORTED,
             SOURCE_CDC_CHECKPOINT_INVALID, SOURCE_CDC_CHECKPOINT_NOT_STORED,
             SOURCE_CDC_CHECKPOINT_SHARED, SOURCE_CDC_COLUMN_NOT_LOGGED,
             SOURCE_CDC_FOREIGN_CHECKPOINT, SOURCE_CDC_GRANTS_CHANGED, SOURCE_CDC_LOG_GAP,
@@ -119,13 +119,13 @@ pub mod error {
             SOURCE_KEYSET_KEY_COARSE, SOURCE_KEYSET_KEY_UNORDERED, SOURCE_OVERRIDE_WIRE_MISMATCH,
             SOURCE_PROBE_UNREADABLE, SOURCE_QUERY_COLUMN_UNREFERENCEABLE, SOURCE_QUERY_FAILED,
             SOURCE_RUNTIME_UNAVAILABLE, SOURCE_SESSION_TIME_ZONE_NOT_APPLIED,
-            SOURCE_TABLE_NOT_FOUND, SOURCE_VALUE_TOO_LARGE, SOURCE_VALUE_UNREPRESENTABLE,
-            STATE_ACCEPT_PARTITIONED, STATE_BACKEND_FAILED, STATE_BACKUP_FAILED,
-            STATE_CDC_TABLE_REJOINED, STATE_CHUNK_CHECKPOINT_GONE, STATE_CHUNK_PLAN_CHANGED,
-            STATE_CHUNK_RUN_MISSING, STATE_CHUNK_RUN_OWNER_UNKNOWN, STATE_CHUNK_RUN_SUPERSEDED,
-            STATE_CHUNK_RUN_UNFINISHED, STATE_CHUNK_WINDOWS_BROKEN, STATE_COPIED_AWAY,
-            STATE_COPY_BESIDE_LIVE_RUN, STATE_COPY_COUNT_MISMATCH, STATE_COPY_SOURCE_EMPTY,
-            STATE_COPY_TARGET_MISSING, STATE_COPY_TARGET_NOT_EMPTY,
+            SOURCE_STATEMENT_TIMEOUT, SOURCE_TABLE_NOT_FOUND, SOURCE_VALUE_TOO_LARGE,
+            SOURCE_VALUE_UNREPRESENTABLE, STATE_ACCEPT_PARTITIONED, STATE_BACKEND_FAILED,
+            STATE_BACKUP_FAILED, STATE_CDC_TABLE_REJOINED, STATE_CHUNK_CHECKPOINT_GONE,
+            STATE_CHUNK_PLAN_CHANGED, STATE_CHUNK_RUN_MISSING, STATE_CHUNK_RUN_OWNER_UNKNOWN,
+            STATE_CHUNK_RUN_SUPERSEDED, STATE_CHUNK_RUN_UNFINISHED, STATE_CHUNK_WINDOWS_BROKEN,
+            STATE_COPIED_AWAY, STATE_COPY_BESIDE_LIVE_RUN, STATE_COPY_COUNT_MISMATCH,
+            STATE_COPY_SOURCE_EMPTY, STATE_COPY_TARGET_MISSING, STATE_COPY_TARGET_NOT_EMPTY,
             STATE_CURSOR_DESTINATION_MISMATCH, STATE_CURSOR_INCOMPARABLE, STATE_CURSOR_NOT_STORED,
             STATE_CURSOR_OWNER_MISMATCH, STATE_CURSOR_PAST_MANIFEST, STATE_CURSOR_PAST_SOURCE,
             STATE_CURSOR_SOURCE_RESPELLED, STATE_CURSOR_STREAM_MISMATCH, STATE_EXPORT_RENAMED,
@@ -214,7 +214,7 @@ pub mod sql {
         relations_read, row_count_sql, row_estimate_sql, row_set, rows_of_one_relation,
         select_all_of, shared_text, single_relation, strip_select_star_from,
         strip_simple_projection_from, table_from_simple_query, time_window_sql, tuple_page_sql,
-        value_counts_sql,
+        value_counts_sql, without_values,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::sql::{first_rows_clause, row_at_clause};
@@ -253,7 +253,7 @@ pub mod test_stub {
     pub use crate::test_stub::{CLOSED_PORT, Listener, bind, socket_failed, stderr_of};
     pub mod http {
         pub use crate::test_stub::http::{
-            SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+            SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, Unfinished, json, url_of, within,
         };
     }
     pub mod pg_wire {
