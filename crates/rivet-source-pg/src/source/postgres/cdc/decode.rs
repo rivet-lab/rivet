@@ -8,7 +8,9 @@ use crate::source::postgres::cdc::label::{
     domain_base, label_is_unresolved, name_in_doubt, name_may_be_taken, owned_name, read_by_label,
     spells_only_its_own_text, unresolved_as_text,
 };
+use crate::source::postgres::cdc::spill::BROKEN;
 use crate::source::postgres::cdc::types::{ColumnNow, Domains};
+use crate::source::postgres::pgoutput::broken_text_refusal;
 use crate::source::postgres::td_line::split_qualified_ident;
 use crate::source::postgres::{column_grants, td_line};
 use serde_json::json;
@@ -56,6 +58,16 @@ fn undecodable_refusal(schema: &str, table: &str, cols: &[ParsedColumn]) -> Opti
             bad.join(", ")
         )
     })
+}
+
+/// Why a change is refused when a text's bytes are not UTF-8.
+fn broken_refusal(slot: &str, schema: &str, table: &str, cols: &[ParsedColumn]) -> Option<String> {
+    let broken: Vec<String> = cols
+        .iter()
+        .filter(|c| c.broken_text)
+        .map(|c| c.name.clone())
+        .collect();
+    (!broken.is_empty()).then(|| broken_text_refusal(slot, schema, table, &broken))
 }
 
 /// Why a change is refused when the source did not log a value it left unchanged.
@@ -159,7 +171,8 @@ pub(super) fn decode_line(
 
     let unrecovered = recover_unchanged_toast(&mut named, old_named.as_deref());
     let refused = |cols: &[ParsedColumn]| {
-        undecodable_refusal(&schema, &table, cols)
+        broken_refusal(&domains.slot, &schema, &table, cols)
+            .or_else(|| undecodable_refusal(&schema, &table, cols))
             .or_else(|| unresolved_label_refusal(&schema, &table, &domains.slot, cols))
             .or_else(|| shifted_label_refusal(&schema, &table, &domains.slot, cols))
     };
@@ -220,6 +233,7 @@ struct ParsedColumn {
     value: RivetValue,
     toast_unchanged: bool,
     unrepresentable: bool,
+    broken_text: bool,
     unresolved: Option<String>,
     shifted: Option<String>,
 }
@@ -362,6 +376,17 @@ fn map_columns(
         .map(|c| {
             let toast_unchanged = !c.quoted && c.value == "unchanged-toast-datum";
             let now = current.and_then(|m| m.get(&c.name));
+            if c.value.contains(BROKEN) {
+                return ParsedColumn {
+                    name: c.name,
+                    value: RivetValue::Null,
+                    toast_unchanged: false,
+                    unrepresentable: false,
+                    broken_text: true,
+                    unresolved: None,
+                    shifted: None,
+                };
+            }
             if label_is_unresolved(domains, &c, toast_unchanged) {
                 let text = unresolved_as_text(&c, now);
                 return ParsedColumn {
@@ -370,6 +395,7 @@ fn map_columns(
                     value: text.unwrap_or(RivetValue::Null),
                     toast_unchanged,
                     unrepresentable: false,
+                    broken_text: false,
                     shifted: None,
                 };
             }
@@ -390,6 +416,7 @@ fn map_columns(
                         value,
                         toast_unchanged,
                         unrepresentable: false,
+                        broken_text: false,
                         unresolved: None,
                     };
                 }
@@ -407,6 +434,7 @@ fn map_columns(
                 value: mapped.unwrap_or(RivetValue::Null),
                 toast_unchanged,
                 unrepresentable: refused && !shifted,
+                broken_text: false,
                 unresolved: None,
             }
         })
@@ -426,11 +454,12 @@ fn recover_unchanged_toast(
         let recovered = before.and_then(|b| {
             b.iter()
                 .find(|pre| pre.name == col.name && !pre.toast_unchanged)
-                .map(|pre| pre.value.clone())
+                .map(|pre| (pre.value.clone(), pre.broken_text))
         });
         match recovered {
-            Some(v) => {
-                col.value = v;
+            Some((value, broken)) => {
+                col.value = value;
+                col.broken_text = broken;
                 col.toast_unchanged = false;
             }
             None => unrecovered.push(col.name.clone()),
@@ -459,6 +488,30 @@ mod tests {
     use crate::source::postgres::td_line;
     use serde_json::json;
     use std::collections::HashMap;
+
+    /// Bytes that are not UTF-8 refuse the change by column in the image that holds them, and in the new one when it takes them unchanged from the old; a change without them is delivered.
+    #[test]
+    fn a_text_with_bytes_that_are_not_utf8_is_refused_by_its_column() {
+        let parsed = |line: &[u8]| {
+            let text = crate::source::postgres::cdc::spill::wire_text(line).unwrap();
+            let change = parse_test_decoding("0/1", &text, &Domains::default());
+            change.unwrap().expect("a change")
+        };
+        let told =
+            |why: Option<String>| why.is_some_and(|w| w.contains("column(s) [v] hold a text"));
+        let sound = parsed(b"table public.t: INSERT: id[integer]:1 v[text]:'\xc3\xa9'");
+        assert_eq!((sound.poison, sound.before_poison), (None, None));
+        let new = parsed(b"table public.t: INSERT: id[integer]:1 v[text]:'a\xe9'");
+        assert!(told(new.poison));
+        let old = parsed(
+            b"table public.t: UPDATE: old-key: id[integer]:1 v[text]:'\xe9' new-tuple: id[integer]:1 v[text]:'x'",
+        );
+        assert!(old.poison.is_none() && told(old.before_poison));
+        let kept = parsed(
+            b"table public.t: UPDATE: old-key: id[integer]:1 v[text]:'\xe9' new-tuple: id[integer]:1 v[text]:unchanged-toast-datum",
+        );
+        assert!(told(kept.poison));
+    }
 
     /// Under `text` a date, time, timestamp or array keeps the server's own text, a domain over one too; the same table's other columns stay typed.
     #[test]

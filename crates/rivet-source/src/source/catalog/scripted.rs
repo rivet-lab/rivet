@@ -217,7 +217,7 @@ fn failure(message: &Option<String>) -> Result<()> {
 impl Catalog for ScriptedCatalog {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         self.seen_queries.push(query.to_string());
@@ -226,7 +226,7 @@ impl Catalog for ScriptedCatalog {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -244,7 +244,11 @@ impl Catalog for ScriptedCatalog {
         Ok(self.readable.answer.get(table.as_written()).cloned())
     }
 
-    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Answer<(), HoldsNull>> {
+    fn column_nullable(
+        &mut self,
+        _query: &crate::sql::Statement,
+        _column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         failure(&self.nullable.error)?;
         Ok(nullability(self.nullable.answer))
     }
@@ -253,7 +257,10 @@ impl Catalog for ScriptedCatalog {
         Ok(self.finer_columns.clone())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         self.finer_in_query_reads += 1;
         failure(&self.finer_in_query.error)?;
         Ok(self.finer_in_query.answer.clone())
@@ -261,7 +268,7 @@ impl Catalog for ScriptedCatalog {
 
     fn refuse_read(
         &mut self,
-        _query: &str,
+        _query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         Ok(())
@@ -506,13 +513,17 @@ impl Source for ScriptedSource {
         (self.export)(request, sink)
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
         self.seen_timeouts.push(None);
         self.seen_sql.push(sql.to_string());
         (self.scalar)(sql)
     }
 
-    fn query_scalar_within(&mut self, sql: &str, seconds: u64) -> Result<Option<String>> {
+    fn query_scalar_within(
+        &mut self,
+        sql: &crate::sql::Statement,
+        seconds: u64,
+    ) -> Result<Option<String>> {
         let nth = self.seen_timeouts.len();
         self.seen_timeouts.push(Some(seconds));
         if self.expire_at == Some(nth) {
