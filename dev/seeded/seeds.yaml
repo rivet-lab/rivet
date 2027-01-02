@@ -14555,6 +14555,24 @@ seeds:
         cells:
           - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
 
+  - name: check-takes-two-columns-of-one-name
+    class: "`check` passes two columns whose names differ only in letter case, and `load` refuses them after the whole export ran, because the target takes them for one"
+    history: "2027-01-01 - PostgreSQL into Iceberg, by a hand run on main"
+    scope: target
+    switch: check-takes-two-columns-of-one-name
+    engines:
+      bigquery:
+        cells:
+          - "lib:a_shape_with_two_columns_the_warehouse_takes_for_one_is_refused"
+      snowflake:
+        cells:
+          - "lib:a_shape_with_two_columns_the_warehouse_takes_for_one_is_refused"
+      clickhouse:
+        na: "ClickHouse tells column names apart by letter case, so both columns land"
+      iceberg:
+        cells:
+          - "lib:a_shape_with_two_columns_the_warehouse_takes_for_one_is_refused"
+
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"
     history: "2026-12-24 - MongoDB `source.mongo.resume` into BigQuery, seen by a hand run; `keyset_incremental` shares the path"

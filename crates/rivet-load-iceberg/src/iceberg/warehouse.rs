@@ -84,6 +84,10 @@ impl Warehouse for Iceberg {
         None
     }
 
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        crate::iceberg::schema::one_name(a, b)
+    }
+
     fn dedups_within_a_partition_only(&self) -> bool {
         false
     }

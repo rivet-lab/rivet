@@ -463,6 +463,46 @@ load:
         }
     }
 
+    /// `check` refuses two columns that differ only by letter case where the load does, and one of them alone passes.
+    #[test]
+    fn a_shape_with_two_columns_the_warehouse_takes_for_one_is_refused() {
+        let cfg: crate::config::Config = serde_json::from_value(serde_json::json!({
+            "source": { "type": "postgres", "url": "postgresql://h/db" },
+            "exports": [{ "name": "users", "table": "users", "format": "parquet",
+                "destination": { "type": "gcs", "bucket": "b", "prefix": "e/{table}" } }]
+        }))
+        .unwrap();
+        for target in crate::targets::tests::every_target() {
+            let name = target.name();
+            let folds = crate::targets::targets()
+                .warehouse_of(&target)
+                .same_column("v", "V");
+            assert_eq!(folds, name != "clickhouse", "{name}");
+            let load: LoadSection = serde_json::from_value(serde_json::json!({
+                "target": "bigquery", "project": "p", "dataset": "d"
+            }))
+            .unwrap();
+            let load = LoadSection { target, ..load };
+            let said = |names: &[&str]| {
+                let columns = names.iter().map(|c| col(c, TargetStatus::Ok)).collect();
+                crate::targets::admit_load_shape(
+                    &cfg,
+                    &load,
+                    vec![report("users", columns)],
+                    &RecordedKeys::new(),
+                )
+            };
+            said(&["id", "v"]).expect(name);
+            let both = said(&["id", "v", "V"]);
+            assert_eq!(both.is_err(), folds, "{name}: {both:?}");
+            if let Err(e) = both {
+                crate::error::assert_coded(&e, "RIVET_LOAD_TARGET_COLLISION", 1);
+                let named = "the columns `v` and `V`, which are one column in `users`";
+                assert!(e.to_string().contains(named), "{name}: {e}");
+            }
+        }
+    }
+
     /// The reserved `__` vocabulary is one predicate, and it holds all four names.
     #[test]
     fn a_source_column_in_rivets_reserved_namespace_is_refused() {

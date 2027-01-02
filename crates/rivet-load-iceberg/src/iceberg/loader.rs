@@ -13,7 +13,6 @@ use crate::iceberg::expire::sweep;
 use crate::iceberg::merge::{Part, Sources, parts_at, rows_in, vectors_of};
 use crate::iceberg::names::Names;
 use crate::iceberg::rewrite::compact;
-use crate::iceberg::schema::one_name;
 use crate::iceberg::table::{Held, Place};
 use crate::iceberg::warehouse::Iceberg;
 use crate::load::GcsStore;
@@ -366,10 +365,6 @@ impl TargetLoader for IcebergLoader {
         Ok(fields.map_or_else(Vec::new, |s| {
             s.fields.iter().map(|c| c.name.clone()).collect()
         }))
-    }
-
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        one_name(a, b)
     }
 
     fn row_count(&self, _table: &str) -> Result<u64> {

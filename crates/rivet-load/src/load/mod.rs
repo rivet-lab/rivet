@@ -197,7 +197,9 @@ pub trait TargetLoader {
     fn column_names(&self, table: &str) -> Result<Vec<String>>;
 
     /// Whether the warehouse takes both for one column.
-    fn same_column(&self, a: &str, b: &str) -> bool;
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        self.warehouse().same_column(a, b)
+    }
 
     /// Row count of `table`.
     fn row_count(&self, table: &str) -> Result<u64>;

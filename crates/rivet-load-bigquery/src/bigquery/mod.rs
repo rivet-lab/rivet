@@ -341,10 +341,6 @@ impl TargetLoader for BigQueryLoader {
         Ok(held.into_iter().map(|c| c.name).collect())
     }
 
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a.eq_ignore_ascii_case(b)
-    }
-
     fn row_count(&self, table: &str) -> Result<u64> {
         self.count_rows(table)
     }
@@ -1153,6 +1149,10 @@ impl crate::load::target::Warehouse for BigQuery {
         (!clusterable(t)).then_some(
             "INT64, NUMERIC, BIGNUMERIC, STRING, BOOL, DATE, DATETIME, TIMESTAMP, GEOGRAPHY and RANGE",
         )
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
     }
 
     fn dedups_within_a_partition_only(&self) -> bool {

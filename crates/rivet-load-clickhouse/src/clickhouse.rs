@@ -573,10 +573,6 @@ impl TargetLoader for ClickhouseLoader {
         Ok(held.into_iter().map(|c| c.name).collect())
     }
 
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a == b
-    }
-
     fn row_count(&self, table: &str) -> Result<u64> {
         self.server
             .number(&format!("SELECT count() FROM {}", self.quoted(table)))

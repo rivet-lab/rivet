@@ -117,6 +117,10 @@ impl Warehouse for Answers {
         unreachable!("no pipeline code asks a warehouse this")
     }
 
+    fn same_column(&self, _a: &str, _b: &str) -> bool {
+        unreachable!("no pipeline code asks a warehouse this")
+    }
+
     fn dedups_within_a_partition_only(&self) -> bool {
         unreachable!("no pipeline code asks a warehouse this")
     }

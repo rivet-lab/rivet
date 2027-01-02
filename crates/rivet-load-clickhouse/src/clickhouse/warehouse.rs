@@ -178,6 +178,10 @@ impl Warehouse for ClickHouse {
         None
     }
 
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
     fn dedups_within_a_partition_only(&self) -> bool {
         true
     }
