@@ -597,17 +597,17 @@ fn a_load_whose_warehouse_goes_away_fails_and_the_next_one_delivers() {
             Away::Reply => WHOLE - forward.replies_left(),
         };
         let points = match away {
-            Away::Request | Away::RequestAndTables => [8, 16, 24],
-            Away::Reply => [4, 12, 15],
+            Away::Request | Away::RequestAndTables => [16, 32, 48],
+            Away::Reply => [8, 24, 33],
         };
         for point in points {
             let (mut s, forward) = through_a_forwarder(pipeline);
-            let at = format!("{away:?} cut at {point}/32 of {whole} bytes");
+            let at = format!("{away:?} cut at {point}/64 of {whole} bytes");
             match away {
                 Away::Request | Away::RequestAndTables => {
-                    forward.cut_requests_after(whole * point / 32)
+                    forward.cut_requests_after(whole * point / 64)
                 }
-                Away::Reply => forward.cut_replies_after(whole * point / 32),
+                Away::Reply => forward.cut_replies_after(whole * point / 64),
             }
             for _ in 0..2 {
                 let out = s.export_rig().load_args_env(&[], &s.w.load_envs());
@@ -624,7 +624,7 @@ fn a_load_whose_warehouse_goes_away_fails_and_the_next_one_delivers() {
             let named = left
                 .iter()
                 .any(|o| o["name"] == s.export_rig().export_name());
-            assert_eq!(named, matches!((away, point), (Away::Reply, 15)), "{at}");
+            assert_eq!(named, matches!((away, point), (Away::Reply, 33)), "{at}");
             if named {
                 let out = s.export_rig().load_args_env(&[], &s.w.load_envs());
                 let said = String::from_utf8_lossy(&out.stderr);
