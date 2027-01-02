@@ -51,20 +51,19 @@ fn moved(
             continue;
         };
         let unlogged = match source.catalog().same_table(name, was, now)?.settle(|no| no) {
-            Ok(_) | Err(No::Cause(Replaced::Logged)) => continue,
+            Ok(_) | Err(No::Cause(Replaced::Logged) | No::NotKnown(Why::CopyUntold)) => {
+                continue;
+            }
             Err(No::Cause(Replaced::Renumbered)) => false,
             Err(No::NotKnown(Why::NotLogged)) => true,
             Err(No::NotKnown(why)) => {
                 let why = match why {
                     Why::LogUnread(why) => format!(" ({why})"),
-                    Why::CopyUntold => {
-                        " (a table named like the copy of a schema-change tool took its name, and \
-                         the log read does not show the tool)"
-                            .to_string()
-                    }
-                    Why::NotLogged | Why::NotSaid | Why::NotListed(_) | Why::LeftToTheRun => {
-                        String::new()
-                    }
+                    Why::CopyUntold
+                    | Why::NotLogged
+                    | Why::NotSaid
+                    | Why::NotListed(_)
+                    | Why::LeftToTheRun => String::new(),
                 };
                 log::warn!(
                     "cdc: export '{export}': the captured table `{table}` was altered or created \

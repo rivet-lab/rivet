@@ -334,7 +334,9 @@ impl MysqlChangeStream {
         }
         let mode = DrainMode::BoundedAtOpen;
         let mut stream = Self::open(url, look_id(), file, pos, mode, tls, tables.to_vec())?;
-        stream.place.quiet.expected_started = saved.as_ref().and_then(file_started);
+        if let Some(saved) = &saved {
+            stream.go_on(saved);
+        }
         for change in stream {
             match change {
                 Ok(_) => {}
@@ -434,7 +436,7 @@ impl MysqlChangeStream {
                 configured_tables,
             )
             .map(with_dir)?;
-            stream.place.quiet.expected_started = file_started(&pos);
+            stream.go_on(&pos);
             return Ok(stream);
         }
         if !projecting && seeded!("cdc-anchor-written-before-the-refusal", false, true) {
@@ -474,6 +476,12 @@ impl MysqlChangeStream {
         .map(with_dir)
     }
 
+    /// Go on from what the checkpoint `from` recorded beside its place in the log.
+    fn go_on(&mut self, from: &Position) {
+        self.place.quiet.expected_started = file_started(from);
+        self.scope.copies.go_on(from);
+    }
+
     /// Release the buffered transaction at `log_pos`, or end the stream when the commit sits past the open-time ceiling.
     fn close_transaction_at(&mut self, log_pos: u64, commit: Json) -> bool {
         self.grants.in_transaction = false;
@@ -483,6 +491,7 @@ impl MysqlChangeStream {
             return false;
         }
         let commit = self.place.commit_position_at(log_pos, commit);
+        let commit = self.scope.copies.beside(commit);
         let place = &mut self.place;
         match self
             .tx
@@ -552,7 +561,10 @@ impl MysqlChangeStream {
             &self.scope.named,
             &self.scope.databases,
         )
-        .or_else(|| self.scope.copies.take_in(&text, event_mode(qe), at));
+        .or_else(|| match self.place.is_past(log_pos) {
+            true => None,
+            false => self.scope.copies.take_in(&text, event_mode(qe), at),
+        });
         refusal.map_or(Ok(()), |r| Err(r.into_error()))
     }
 
@@ -680,6 +692,7 @@ impl MysqlChangeStream {
         match data {
             Some(EventData::RotateEvent(re)) => {
                 self.place.file = re.name().to_string();
+                self.scope.copies.file_starts();
             }
             Some(EventData::TableMapEvent(tme)) => {
                 self.maps
@@ -836,7 +849,13 @@ impl ChangeStream for MysqlChangeStream {
             identity,
             ..
         } = &self.place;
-        quiet.frontier(bound.as_ref(), identity)
+        let copies = &self.scope.copies;
+        let at_start = matches!(bound, Some((_, BINLOG_START)));
+        let at = quiet.frontier(bound.as_ref(), identity)?;
+        Some(match at_start {
+            true => copies.beside_file_start(at),
+            false => copies.beside(at),
+        })
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
