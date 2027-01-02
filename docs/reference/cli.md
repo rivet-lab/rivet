@@ -655,7 +655,7 @@ What `init` writes is meant to run unedited, and `init` says what a run would re
 
 - A relative path given to `--source-file`, `--tls-ca`, `--gcs-credentials-file` or `--snowflake-private-key-path` is written as an absolute one when `-o` puts the config in another directory, because a run looks for a relative path beside the config. A value that holds `${VAR}` is written as given.
 - A config made over a loopback address has a comment that names the `source.tls` a run against any other host needs; `init` against a remote host asks for `--tls`.
-- With `--mode cdc`, `init` prints a warning when the source is not ready for change capture or the login may not read the change log, with the text of the refusal `rivet run` would give; of several refused streams it tells the first and names the rest. The config is written all the same.
+- With `--mode cdc`, `init` prints a warning when the source is not ready for change capture or the login may not read the change log, with the text of the refusal `rivet run` would give; of several refusals it tells the first, and `rivet check` tells when nothing is left. The config is written all the same.
 
 With `-o` and `RIVET_STATE_URL` set, `init` first asks that state whether it answers and writes no config when it does not: every run of the config opens that state, and the primary keys `init` records there are what `rivet load` keys a `query:` export by.
 
