@@ -368,33 +368,64 @@ impl LogRead {
         followed.verdict()
     }
 
-    /// Read on from where the last read ended to the end of the log now, or say why it cannot be read.
-    fn read_on(mut self, mut conn: mysql::Conn) -> Result<std::result::Result<Self, String>> {
+    /// Read on from where the last read ended to the end of the log now; why it cannot be read, if it cannot.
+    fn read_on(&mut self, mut conn: mysql::Conn) -> Result<Option<String>> {
         if let Some(why) = unreadable(&mut conn, &self.to)? {
-            return Ok(Err(why));
+            return Ok(Some(why));
         }
-        let statements = &mut self.statements;
-        let read = each_statement(conn, (&self.to.file, self.to.pos), |said, mode, ends| {
-            let toks = significant(said.sql, mode);
-            let of_tables = ["alter", "create", "drop", "rename", "optimize"];
-            if of_tables.iter().any(|word| word_is(&toks, 0, word)) {
-                statements.push(Logged {
-                    sql: said.sql.to_string(),
-                    db: said.db.to_string(),
-                    mode,
-                    at: said.at,
-                    ends: (ends.0.to_string(), ends.1),
-                });
+        Ok(match statements_from(conn, &self.to, None)? {
+            Ok((more, to)) => {
+                self.statements.extend(more);
+                self.to = to;
+                None
             }
-        })?;
-        Ok(match read {
-            Ok((file, pos)) => {
-                (self.to.file, self.to.pos) = (file, pos);
-                Ok(self)
-            }
-            Err(refused) => Err(format!("{refused}; {LET_IT_READ}")),
+            Err(why) => Some(why),
         })
     }
+
+    /// Read the part from the earlier `place` up to what was read before; why it cannot be read, if it cannot.
+    fn read_before(&mut self, place: &LogPlace, mut conn: mysql::Conn) -> Result<Option<String>> {
+        if let Some(why) = unreadable(&mut conn, place)? {
+            return Ok(Some(why));
+        }
+        Ok(match statements_from(conn, place, Some(&self.from))? {
+            Ok((earlier, _)) => {
+                self.statements.splice(..0, earlier);
+                self.from = place.clone();
+                None
+            }
+            Err(why) => Some(why),
+        })
+    }
+}
+
+/// The statements about tables in the log from `place` on, up to `until` or its end now, and where the read ended; or why the server does not send it.
+fn statements_from(
+    conn: mysql::Conn,
+    place: &LogPlace,
+    until: Option<&LogPlace>,
+) -> Result<std::result::Result<(Vec<Logged>, LogPlace), String>> {
+    let mut statements = Vec::new();
+    let read = each_statement(conn, (&place.file, place.pos), until, |said, mode, ends| {
+        let toks = significant(said.sql, mode);
+        let of_tables = ["alter", "create", "drop", "rename", "optimize"];
+        if of_tables.iter().any(|word| word_is(&toks, 0, word)) {
+            statements.push(Logged {
+                sql: said.sql.to_string(),
+                db: said.db.to_string(),
+                mode,
+                at: said.at,
+                ends: (ends.0.to_string(), ends.1),
+            });
+        }
+    })?;
+    Ok(match read {
+        Ok((file, pos)) => {
+            let server = place.server.clone();
+            Ok((statements, LogPlace { server, file, pos }))
+        }
+        Err(refused) => Err(format!("{refused}; {LET_IT_READ}")),
+    })
 }
 
 /// Whether the table seen `now` is the one seen as `was`: `conn` gives the connection the log is read over, asked for only when the table was altered since, and only for the part of the log that `asked` does not hold, so the tables of one run share one read. An `ALTER` that began before the look and ended after it is logged beyond the part held, so what that part leaves open is read on for.
@@ -410,42 +441,41 @@ pub(super) fn answered(
     let Some(place) = Kept::read(was.log.as_deref()).at else {
         return Ok(Answer::unknown(Why::LogUnread(no_place(&mut conn()?)?)));
     };
-    let end = Kept::read(now.log.as_deref()).at;
-    let mut kept = held(&asked.read);
-    let shared = kept.take().filter(|log| {
-        log.starts_by(&place) && seeded!("mysql-log-read-again-for-every-table", false, true)
-    });
     let table = schema_and_table(own, table);
     let altered_at = chrono::DateTime::parse_from_rfc3339(&now.number).ok();
     let altered_at = altered_at.map(|at| at.timestamp());
-    let mut read_on = |held: Option<LogRead>| -> Result<(Answer<(), Replaced>, Option<LogRead>)> {
-        let mut conn = conn()?;
-        let log = match held {
-            Some(log) => log,
-            None => LogRead::none_yet(&mut conn, place.clone())?,
-        };
-        Ok(match log.read_on(conn)? {
-            Ok(log) => {
-                let told = log.verdict(table, &place, altered_at);
-                (told, Some(log))
+    let unread = |why| Ok(Answer::unknown(Why::LogUnread(why)));
+    let mut kept = held(&asked.read);
+    let known = kept.take().filter(|log| {
+        log.from.server == place.server
+            && seeded!("mysql-log-read-again-for-every-table", false, true)
+    });
+    let mut dialled = None;
+    let mut log = match known {
+        Some(log) => log,
+        None => LogRead::none_yet(dialled.insert(conn()?), place.clone())?,
+    };
+    if !log.starts_by(&place)
+        && let Some(why) = log.read_before(&place, conn()?)?
+    {
+        *kept = Some(log);
+        return unread(why);
+    }
+    let told = match log.reaches(Kept::read(now.log.as_deref()).at.as_ref()) {
+        true => log.verdict(table, &place, altered_at),
+        false => Answer::unknown(Why::NotLogged),
+    };
+    let mut cut = false;
+    let told = told.or_ask(|_| -> Result<_> {
+        match log.read_on(dialled.map_or_else(conn, Ok)?)? {
+            Some(why) => {
+                cut = true;
+                unread(why)
             }
-            Err(why) => (Answer::unknown(Why::LogUnread(why)), None),
-        })
-    };
-    let (told, log) = match shared {
-        Some(log) if log.reaches(end.as_ref()) => {
-            let told = log.verdict(table, &place, altered_at);
-            let mut log = Some(log);
-            let told = told.or_ask(|_| -> Result<_> {
-                let (told, longer) = read_on(log.take())?;
-                log = longer;
-                Ok(told)
-            });
-            (told?, log)
+            None => Ok(log.verdict(table, &place, altered_at)),
         }
-        shared => read_on(shared)?,
-    };
-    *kept = log;
+    })?;
+    *kept = (!cut).then_some(log);
     Ok(told)
 }
 
@@ -503,10 +533,11 @@ pub(super) struct Said<'a> {
     pub(super) at: i64,
 }
 
-/// Hand every statement the binary log holds from `file:pos` to its end now to `each`, with its SQL mode and where it ends, and tell where the log ended; the inner error is the server's refusal to send the log.
+/// Hand every statement the binary log holds from `file:pos` to `until`, or to its end now, to `each`, with its SQL mode and where it ends, and tell where the log ended; the inner error is the server's refusal to send the log.
 pub(super) fn each_statement(
     conn: mysql::Conn,
     (file, pos): (&str, u64),
+    until: Option<&LogPlace>,
     mut each: impl FnMut(Said<'_>, SqlMode, (&str, u64)),
 ) -> Result<std::result::Result<(String, u64), mysql::MySqlError>> {
     static READERS: AtomicU32 = AtomicU32::new(0);
@@ -523,6 +554,9 @@ pub(super) fn each_statement(
     };
     let (mut file, mut pos) = (file.to_string(), pos);
     for event in log {
+        if until.is_some_and(|end| end.is_by(&file, pos)) {
+            break;
+        }
         let event = match event {
             Ok(event) => event,
             Err(mysql::Error::MySqlError(refused)) => return Ok(Err(refused)),
@@ -690,7 +724,7 @@ mod tests {
     use crate::mysql::column_alters::Watched;
     use crate::mysql::same_table::{
         Followed, Kept, LogAsked, LogEnd, LogPlace, LogRead, Logged, Look, answered, found, held,
-        literal, no_place,
+        literal, no_place, statements_from,
     };
     use crate::mysql::statement::SqlMode;
     use crate::source::catalog::Replaced;
@@ -921,6 +955,22 @@ mod tests {
         assert!(asked(8).is_recent() && !asked(10).is_recent());
     }
 
+    /// A read of an earlier part of the log ends where the part read before begins, one without such a part at the end of the log.
+    #[test]
+    fn an_earlier_part_of_the_log_is_read_up_to_the_one_held() {
+        let files = &[("b.1", 1), ("b.2", 2), ("b.3", 3)];
+        let held = place("b.2", 4);
+        for (until, ends) in [(Some(&held), "b.2"), (None, "b.3")] {
+            let url = crate::mysql::fake_server::dumping_quiet_files(("b.3", "4"), files);
+            let conn = crate::mysql::dial_conn(&url, None).unwrap();
+            let (said, to) = statements_from(conn, &place("b.1", 4), until)
+                .unwrap()
+                .unwrap();
+            assert!(said.is_empty());
+            assert_eq!((to.file.as_str(), to.pos), (ends, 4));
+        }
+    }
+
     /// Every source of one login shares what was asked of its log; another login, server or a URL without a login does not.
     #[test]
     fn the_exports_of_one_login_share_what_was_asked_of_the_log() {
@@ -1100,13 +1150,7 @@ mod tests {
             Some(on_another),
             None,
         ] {
-            let kept = asked(LogRead {
-                from: place("b.9", 50),
-                to: place("b.10", 90),
-                statements: Vec::new(),
-                folds: false,
-                tells_the_statement: true,
-            });
+            let kept = asked(read());
             let now = seen(7, end);
             let told = answered(no_dial, &kept, ("d", &named(&["t"])), (&was, &now));
             assert!(told.is_err(), "a log that grew is read on: {now:?}");

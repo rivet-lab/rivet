@@ -976,7 +976,7 @@ fn a_login_that_cannot_tell_a_new_table_is_warned(e: SqlEngine) {
     }
 }
 
-/// Two MySQL tables with the same columns, made in one second and read by two exports of one run, in turn or at once: while neither is altered a run in turn opens one connection, as with no progress to bind, and after both were altered a run opens one more, over which the log is read for both.
+/// Two MySQL tables with the same columns, made in one second and read by two exports of one run, in turn or at once: while neither is altered a run in turn opens one connection, as with no progress to bind, and after both were altered a run opens one more, over which the log is read for both. A table last read before the others has the earlier part of the log read for it, and is refused when that part holds its replacement.
 fn altered_tables_of_one_run_share_one_read_of_the_log(e: SqlEngine) {
     let (table, _guard) = e.range_table("mode_transition");
     let other = e.twin_made_at_once(&table);
@@ -1011,6 +1011,24 @@ fn altered_tables_of_one_run_share_one_read_of_the_log(e: SqlEngine) {
         });
         assert_eq!(opened[1], opened[0] + 1, "at once: {at_once}");
         assert!(at_once || opened[0] == 1, "{opened:?}");
+    }
+    e.drop_and_create_again(&other);
+    for (run, refused) in [(&["--export", &table][..], false), (&[], true)] {
+        e.exec(&format!("ALTER TABLE {table} ENGINE = InnoDB"));
+        let out = rig.run_args(run);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("does not tell"), "{said}");
+        assert_eq!(
+            said.contains(&format!(
+                "table `rivet.{other}` was dropped and created again"
+            )),
+            refused
+        );
+        assert_eq!(out.status.success(), !refused, "{said}");
+        assert!(
+            !said.contains(&format!("table `rivet.{table}` was")),
+            "{said}"
+        );
     }
 }
 
