@@ -454,7 +454,7 @@ mod tests {
             max_attempts: 1,
         };
         plan.strategy = ExtractionStrategy::Chunked(cp.clone());
-        let dest = crate::destination::create_destination(&plan.destination).unwrap();
+        let (dest, _) = crate::pipeline::frame::RunnerFrame::open_shared(&plan).unwrap();
         let left = |run_id: &str, kept: Option<&str>| {
             let runs = store.chunk_runs();
             runs.open_chunk_run(&plan.progress_key(), run_id, "h", 1, &[(1, 9)])
@@ -474,7 +474,7 @@ mod tests {
                     plan: &plan,
                     cp: &cp,
                 },
-                dest: &*dest,
+                dest: &**dest,
                 tally: &Default::default(),
                 idle_sources: &idle,
                 fan: &fan,
