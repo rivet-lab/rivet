@@ -7,7 +7,7 @@ use crate::source::catalog::{ColumnAlter, ColumnMark};
 use crate::source::oracle::cdc::tables::bound_columns_sql;
 use crate::source::oracle::ddl::{Token, tokens, words_at};
 use crate::source::oracle::{
-    OracleSource, TextRows, captured_relation, object_sql, owner_and_table, rows_about,
+    NAMED_OR_CURRENT_SCHEMA, OracleSource, TextRows, captured_relation, owner_and_table, rows_about,
 };
 use crate::sql::TableName;
 
@@ -16,49 +16,51 @@ pub(super) fn marks(src: &mut OracleSource, table: TableName<'_>) -> Result<Vec<
     let Some((owner, name)) = owner_and_table(&captured_relation(table.as_written())) else {
         return Ok(Vec::new());
     };
-    let (object, columns) = (object_sql(), bound_columns_sql());
-    let ask = |sql: &str| rows_about(&src.conn, sql, owner.as_deref(), &name);
-    marks_of(&mut || ask(&object), &mut || ask(&columns), &mut || {
-        std::thread::sleep(Duration::from_secs(1))
-    })
+    let sql = altered_columns_sql();
+    marks_of(
+        &mut || rows_about(&src.conn, &sql, owner.as_deref(), &name),
+        &mut || std::thread::sleep(Duration::from_secs(1)),
+    )
 }
 
-/// The marks from the rows of `columns`, which count only between two equal answers of `object` to when the table was last altered; `wait` passes while that second is not over.
+/// The [`bound_columns_sql`] rows of a table, each followed by the second the table was last altered in and `Y` once that second is over; one statement, so both are of one moment.
+fn altered_columns_sql() -> String {
+    format!(
+        "SELECT c.*, o.altered, CASE WHEN o.altered < TO_CHAR(SYSDATE, 'YYYY-MM-DD:HH24:MI:SS') THEN 'Y' END \
+         FROM ({}) c CROSS JOIN (SELECT MAX(timestamp) AS altered FROM all_objects \
+         WHERE owner = {NAMED_OR_CURRENT_SCHEMA} AND object_name = :tab AND object_type = 'TABLE') o",
+        bound_columns_sql()
+    )
+}
+
+/// The marks from the rows of `columns`, which count once the second the table was last altered in is over; `wait` passes while it is not.
 fn marks_of(
-    object: &mut dyn FnMut() -> Result<TextRows>,
     columns: &mut dyn FnMut() -> Result<TextRows>,
     wait: &mut dyn FnMut(),
 ) -> Result<Vec<ColumnMark>> {
-    let mut altered = last_altered(object()?);
     loop {
-        let Some((second, over)) = altered else {
+        let described = columns()?;
+        let Some((second, over)) = described.first().and_then(|row| last_altered(row)) else {
             return Ok(Vec::new());
         };
-        if !over {
-            wait();
-        }
-        let described = columns()?;
-        altered = last_altered(object()?);
-        if altered
-            .as_ref()
-            .is_some_and(|(now, over)| *over && *now == second)
-        {
+        if over {
             return Ok(described
                 .into_iter()
                 .filter_map(|row| mark(row, &second))
                 .collect());
         }
+        wait();
     }
 }
 
-/// The second a table was last altered in, and whether it is over, from its [`object_sql`] rows; `None` for anything but a table.
-fn last_altered(rows: TextRows) -> Option<(String, bool)> {
-    let mut cells = rows.into_iter().next()?.into_iter().skip(1);
-    let second = cells.next()??;
-    Some((second, cells.next().flatten().as_deref() == Some("Y")))
+/// The second a table was last altered in, and whether it is over, from a row of [`altered_columns_sql`]; `None` for anything but a table.
+fn last_altered(row: &[Option<String>]) -> Option<(String, bool)> {
+    let mut cells = row.iter().skip(8);
+    let second = cells.next()?.clone()?;
+    Some((second, cells.next()?.as_deref() == Some("Y")))
 }
 
-/// The mark of one [`bound_columns_sql`] row of a table last altered in `second`; a fixed-length text type is told with its length.
+/// The mark of one [`altered_columns_sql`] row of a table last altered in `second`; a fixed-length text type is told with its length.
 fn mark(row: Vec<Option<String>>, second: &str) -> Option<ColumnMark> {
     let mut cells = row.into_iter().skip(2);
     let column = cells.next()??;
@@ -304,44 +306,55 @@ mod tests {
         cells.split('|').map(cell).collect()
     }
 
-    /// The marks read where the table answers each of `stamps` in turn, with what was asked in order: `o` the object, `c` the columns, `w` a wait.
-    fn marked(stamps: &[&str], columns: &[&str]) -> (Vec<String>, String) {
-        let asked = RefCell::new(String::new());
-        let mut stamps = stamps.iter();
+    /// The marks read where the table answers each of `reads` in turn, with what was done in order: `c` the columns, `w` a wait.
+    fn marked(reads: &[&[&str]]) -> (Vec<String>, String) {
+        let done = RefCell::new(String::new());
+        let mut reads = reads.iter();
         let marks = marks_of(
             &mut || {
-                asked.borrow_mut().push('o');
-                Ok(stamps.next().map(|s| row(s)).into_iter().collect())
+                done.borrow_mut().push('c');
+                let rows = reads.next().into_iter().flat_map(|rows| rows.iter());
+                Ok(rows.map(|c| row(c)).collect())
             },
-            &mut || {
-                asked.borrow_mut().push('c');
-                Ok(columns.iter().map(|c| row(c)).collect())
-            },
-            &mut || asked.borrow_mut().push('w'),
+            &mut || done.borrow_mut().push('w'),
         )
         .unwrap();
         let shown = |m: crate::source::catalog::ColumnMark| {
             format!("{} {} {}", m.column, m.definition, m.rows)
         };
-        (marks.into_iter().map(shown).collect(), asked.into_inner())
+        (marks.into_iter().map(shown).collect(), done.into_inner())
     }
 
-    /// The columns count only between two equal stamps whose second is over.
+    /// The columns count only when they are read after the second the table was last altered in.
     #[test]
-    fn marks_are_taken_between_two_equal_stamps_of_a_second_that_is_over() {
-        let column = ["A|T|C|NUMBER|NO|NO|0|-"];
-        let at = |second: &str| vec![format!("C NUMBER {second}")];
-        for (stamps, second, asked) in [
-            (&["A|s1|Y", "A|s1|Y"][..], "s1", "oco"),
-            (&["A|s1|-", "A|s1|Y"][..], "s1", "owco"),
-            (&["A|s1|Y", "A|s2|Y", "A|s2|Y"][..], "s2", "ococo"),
-            (&["A|s1|-", "A|s1|-", "A|s1|Y"][..], "s1", "owcowco"),
-        ] {
-            assert_eq!(marked(stamps, &column), (at(second), asked.to_string()));
+    fn marks_are_taken_once_the_second_of_the_last_alter_is_over() {
+        let (early, late) = (
+            ["A|T|C|NUMBER|NO|NO|0|-|s1|-"],
+            ["A|T|D|NUMBER|NO|NO|0|-|s1|Y"],
+        );
+        let told = |done: &str| (vec!["D NUMBER s1".to_string()], done.to_string());
+        assert_eq!(marked(&[&late]), told("c"));
+        assert_eq!(marked(&[&early, &late]), told("cwc"));
+        assert_eq!(marked(&[&early, &early, &late]), told("cwcwc"));
+        for gone in [&[][..], &["A|V|C|NUMBER|NO|NO|0|-|-|-"][..]] {
+            assert_eq!(marked(&[gone]), (Vec::new(), "c".to_string()));
         }
-        for gone in [&[][..], &["A|-|-"][..], &["-|-|-"][..]] {
-            assert_eq!(marked(gone, &column), (Vec::new(), "o".to_string()));
-        }
+    }
+
+    /// The columns and the time of the last alter are asked for in one statement, in which a row's stamp follows the cells of the column.
+    #[test]
+    fn the_columns_and_their_stamp_are_one_question() {
+        let sql = crate::source::oracle::column_alters::altered_columns_sql();
+        let columns = crate::source::oracle::cdc::tables::bound_columns_sql();
+        assert!(sql.starts_with("SELECT c.*, o.altered, CASE "), "{sql}");
+        assert!(
+            sql.contains(&format!("FROM ({columns}) c CROSS JOIN")),
+            "{sql}"
+        );
+        assert_eq!(
+            columns.split(" FROM ").next().map(|c| c.split(',').count()),
+            Some(8)
+        );
     }
 
     /// A fixed-length text type is told with its length and unit, any other as the catalog names it.
@@ -355,7 +368,7 @@ mod tests {
             ("NUMBER|YES|NO|0|-", "NUMBER"),
         ] {
             let definition = type_at(&tokens(told), 0).unwrap();
-            let (marks, _) = marked(&["A|s|Y", "A|s|Y"], &[&format!("A|T|C|{described}")]);
+            let (marks, _) = marked(&[&[&format!("A|T|C|{described}|s|Y")]]);
             assert_eq!(marks, [format!("C {definition} s")]);
         }
     }

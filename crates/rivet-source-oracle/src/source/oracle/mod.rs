@@ -1195,14 +1195,11 @@ fn declared_column(
 /// The schema a name is looked up in: the one it carries, or the session's.
 const NAMED_OR_CURRENT_SCHEMA: &str = "NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'))";
 
-/// What `all_objects` says of a table, view or materialized view: its owner and number, and for a table the second it was last altered in and `Y` once that second is over; one text for every caller, because parsing a read of `all_objects` is among the dearest of the dictionary.
+/// What `all_objects` says of a table, view or materialized view: its owner, and the number of a table.
 fn object_sql() -> String {
     format!(
         "SELECT NVL2(MIN(o.owner), MIN(o.owner) || CHR(30) \
-         || MAX(DECODE(o.object_type, 'TABLE', o.object_id)), NULL), \
-         MAX(DECODE(o.object_type, 'TABLE', o.timestamp)), \
-         CASE WHEN MAX(DECODE(o.object_type, 'TABLE', o.timestamp)) \
-         < TO_CHAR(SYSDATE, 'YYYY-MM-DD:HH24:MI:SS') THEN 'Y' END FROM all_objects o \
+         || MAX(DECODE(o.object_type, 'TABLE', o.object_id)), NULL) FROM all_objects o \
          WHERE o.owner = {NAMED_OR_CURRENT_SCHEMA} AND o.object_name = :tab \
          AND o.object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW')"
     )
