@@ -205,7 +205,7 @@ pub mod skip_log {
 pub mod sql {
     pub use crate::sql::{
         BuiltQuery, COALESCED_CURSOR, ChunkWindow, CursorColumns, CursorEdge, FoundRelation,
-        KeyBound, KeyEnd, KeySeeks, KeySide, NamePart, Projection, Reach, Settling, Since,
+        Indexed, KeyBound, KeyEnd, KeySeeks, KeySide, NamePart, Projection, Settling, Since,
         Statement, TableName, UNHELD_KEY, aggregate_sql, answering_sql, answers_of,
         bare_column_source, bounded_count_sql, bucket_sql, chunk_count_sql, chunk_sql,
         cursor_edge_sql, first_relation, first_row_sql, incremental_rows_sql, incremental_sql,

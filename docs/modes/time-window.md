@@ -46,29 +46,24 @@ rivet run --config events.yaml --validate
 3. Exports all matching rows as a fresh file
 4. No cursor is stored -- each run re-evaluates the window
 
-A text `time_column` is compared as text, so its days must be written `YYYY-MM-DD`. Before the run rivet
-looks below the window for a text that means a day but sorts on the wrong side of it, and refuses the
-export with `RIVET_CONFIG_MODE_SETTING_INVALID` when it finds one: a day or a month written first
-(`01/12/2026`), a day behind a space or a quote, seconds since 1970, a column of `2026/12/05` where the
-server sorts that below `2026-12-01`, or a column of months (`2026-12`). One old stray (`01/01/1900`), a
-zero date (`0000-00-00`) and a text that is no day (`n/a`, `-`, `0`, an empty one) do not stop the run; a
-text built like a day (`10:30:00`, `1.2.3`) or a second old stray does.
+A text `time_column` is compared as text, so its days must be written `YYYY-MM-DD`. A day in another form
+can sort below the window and is then left out, whatever day it means.
 
-The look never reads the table once more, so how far it sees depends on the column:
+Rivet looks for such a text before the run where the look costs the source nothing: the query reads every
+row of one table, the column as it is, and an index starts with that column. It makes at most five index
+seeks and refuses the export with `RIVET_CONFIG_MODE_SETTING_INVALID` when it finds a day or a month
+written first (`01/12/2026`), a day behind a space or a quote, or a count of seconds since 1970. One old
+stray (`01/01/1900`), a zero date (`0000-00-00`) and a text that is no day (`n/a`, `-`, `0`, an empty one)
+do not stop the run; a text built like a day (`10:30:00`, `1.2.3`) or a second old stray does.
 
-| The query reads | The look |
-|---|---|
-| every row of a table, the column as it is, with an index that starts with the column | the whole column, by at most five index seeks |
-| any other query of one table: no such index, a `WHERE`, an expression | the first 100 rows the server meets |
-| a view, a join, a subquery, a `GROUP BY`; on MySQL also a `WHERE` or an expression over a table with a `LONGTEXT`, `LONGBLOB` or `JSON` column | none |
+Everywhere else it does not look, because that would read the table once more, and the run warns that the
+days were not checked: no such index, a `WHERE`, a `LIMIT` or an expression in `query:`, a join, a view, a
+partitioned table, a table with row security (PostgreSQL). To be sure, read the column as a date through
+`query:`.
 
-So without an index a column written in another form throughout is refused, but a day written otherwise
-only further down the table is left out without a word, as is any such day of a view or a join. Keep an
-index on the column, or read it as a date through `query:`.
-
-It does not find a stray such as `2026 12 30`, `2026/12/30` or `2026-12` in a column that is otherwise
-`YYYY-MM-DD`: such a text can sort below the window and is then left out. Nor does it find every day
-behind other marks (`"20261231"`, `+1767312000`, a tab on some collations).
+Even with the index it does not find a text that starts with a year in another form (`2026/12/30`,
+`2026 12 30`, `2026-12`), which can sort below the window too, nor every day behind other marks
+(`"20261231"`, `+1767312000`, a tab on some collations).
 
 Oracle reads the text as a time in its own format and stops on any other.
 

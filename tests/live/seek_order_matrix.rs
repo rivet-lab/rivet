@@ -620,6 +620,7 @@ fn grade_days(engine: SqlEngine) -> Vec<String> {
                     let (table, _guard) = engine.create("oes_day", &columns);
                     insert_keys(engine, &table, &column.keys, 0);
                     let passed = if *by == Days::Window {
+                        engine.exec(&format!("CREATE INDEX {table}_k ON {table} (k)"));
                         column.before
                     } else {
                         0
@@ -672,18 +673,17 @@ fn a_window_over_a_number_is_refused(engine: SqlEngine) {
     assert_eq!((ids.into_iter().collect::<Vec<_>>(), rows), (vec![0], 1));
 }
 
-/// A day written day first behind 300 days of a text column is found by the index that starts with the column, where the first rows do not show it.
-fn a_window_seeks_the_index_of_its_text(engine: SqlEngine) {
+/// A window over text that no index starts with reads nothing more: the run delivers and says that the days were not checked.
+fn a_window_without_an_index_is_not_checked(engine: SqlEngine) {
     let columns = format!("k VARCHAR(40) NOT NULL, id {} PRIMARY KEY", engine.int32());
     let (table, _guard) = engine.create("oes_ind", &columns);
     let today = chrono::Utc::now().date_naive();
-    let days = (0..300).map(|n| format!("'{}'", today - chrono::Duration::days(n)));
-    let keys: Vec<String> = days.chain(["'01/12/2999'".to_string()]).collect();
-    insert_keys(engine, &table, &keys, 0);
-    engine.exec(&format!("CREATE INDEX {table}_k ON {table} (k)"));
+    insert_keys(engine, &table, &[format!("'{today}'")], 0);
     let window = ["time_column: k", "days_window: 5"];
     let rig = engine.staged(engine.rig(&table), "time_window", &window);
-    assert_refused(&rig.run(), Refused::by_code(NO_DAYS.0, NO_DAYS.1));
+    let said = rig.run_ok_capture();
+    let warned = "whether it holds its days as `YYYY-MM-DD` was not checked";
+    assert!(said.contains(warned), "{said}");
 }
 
 /// An empty table with a key `k` and an `id` constrained as `(k, id)` says, or keyed by both in [`Mode::Composite`]; the rig that exports it in `mode`, and the table's guard.
@@ -789,7 +789,7 @@ fn grade(engine: SqlEngine) {
     red.extend(walk);
     let windows: [(&str, Window); 2] = [
         ("number", a_window_over_a_number_is_refused),
-        ("index", a_window_seeks_the_index_of_its_text),
+        ("no index", a_window_without_an_index_is_not_checked),
     ];
     let columns = day_columns(engine, chrono::Utc::now().date_naive());
     let compares_text = columns.iter().any(|c| c.refused.contains(&Days::Window));

@@ -8,11 +8,14 @@ use crate::plan::{ExtractionStrategy, ResolvedRunPlan, build};
 use crate::source::Source;
 use crate::source::engine_interface::EngineInterface;
 use crate::sql::dialect::SqlEngine;
-use crate::sql::{KeyBound, KeySeeks, KeySide, Reach, Statement};
+use crate::sql::{Indexed, KeyBound, KeySeeks, KeySide, Statement};
 use crate::types::{ColumnOverrides, RivetType};
 
 /// Most seeks one window is judged by.
 const SEEKS: usize = 5;
+
+/// Where the seeks end. A day or a month written first, a mark before the year and a count of seconds sort below it; days of this century do not, and a seek past those deleted a moment ago reads each of them.
+const END: &str = "200";
 
 /// A text below the window that means a day, or belongs to a column written so, in a form the comparison leaves out.
 #[derive(Debug, PartialEq, Eq)]
@@ -96,23 +99,14 @@ fn counts_time(text: &str) -> bool {
     matches!(text.len() - rest.len(), 10 | 13) && !packed
 }
 
-/// `day` in the form of `text` when that one starts with a year but sorts otherwise than `YYYY-MM-DD`, names a month, or counts seconds or milliseconds since 1970.
-fn written_as(text: &str, day: chrono::NaiveDate) -> Option<String> {
-    let text = text.trim_end();
-    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
-    let instant = || day.and_time(chrono::NaiveTime::MIN).and_utc();
-    match (text.len() - rest.len(), rest.chars().next()) {
-        (4, Some('-')) if text.len() == 7 => Some(day.format("%Y-%m").to_string()),
-        (6, None) => Some(day.format("%Y%m").to_string()),
-        (4, Some(joint)) if joint != '-' && !joint.is_alphanumeric() => {
-            let day = day.format("%Y-%m-%d").to_string();
-            Some(day.replace('-', &joint.to_string()))
-        }
-        (10, _) if counts_time(text) => Some(instant().timestamp().to_string()),
-        (13, _) if counts_time(text) => Some(instant().timestamp_millis().to_string()),
-        (8 | 10 | 12 | 14, _) => Some(day.format("%Y%m%d").to_string()),
-        _ => None,
-    }
+/// `day` as the count of seconds or milliseconds since 1970 that `text` starts with, `None` for a text that counts neither.
+fn counted_as(text: &str, day: chrono::NaiveDate) -> Option<String> {
+    let instant = day.and_time(chrono::NaiveTime::MIN).and_utc();
+    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    counts_time(text).then(|| match digits {
+        10 => instant.timestamp().to_string(),
+        _ => instant.timestamp_millis().to_string(),
+    })
 }
 
 /// The seconds a next statement may take when `spent` of `seconds` are gone, 0 = no limit.
@@ -123,7 +117,7 @@ fn seconds_left(seconds: u64, spent: u64) -> Option<u64> {
     }
 }
 
-/// Where the next seek starts after `text`, the first one past `from`; a proof or a refusal ends the question.
+/// Where the next seek starts after `text`, the first one past `from`; a refusal ends the question.
 fn after(
     text: String,
     from: &KeyBound,
@@ -139,19 +133,14 @@ fn after(
             )),
             _ => Err(Answer::refuted(OtherForm(text))),
         },
-        Text::Year(year) => {
-            let last = year / 100 >= opens.year() / 100;
-            let counts = counts_time(&text);
-            match written_as(&text, opens).filter(|_| last || counts) {
-                Some(day) if from.at == day => Err(Answer::refuted(OtherForm(text))),
-                Some(day) => Ok(KeyBound::new(KeySide::From, day)),
-                None if last => Err(Answer::proven((), Evidence::Rows)),
-                None => Ok(KeyBound::new(
-                    KeySide::From,
-                    format!("{:02}", year / 100 + 1),
-                )),
-            }
-        }
+        Text::Year(year) => match counted_as(&text, opens) {
+            Some(day) if from.at == day => Err(Answer::refuted(OtherForm(text))),
+            Some(day) => Ok(KeyBound::new(KeySide::From, day)),
+            None => Ok(KeyBound::new(
+                KeySide::From,
+                format!("{:02}", year / 100 + 1),
+            )),
+        },
         Text::Other if !from.at.is_empty() && !text.starts_with(|c: char| c.is_ascii_digit()) => {
             Ok(KeyBound::new(KeySide::From, "0"))
         }
@@ -159,28 +148,23 @@ fn after(
     }
 }
 
-/// What the days of `window` are judged over at no pass over its table: the whole column where an index sorts it, the first rows of any other table, nothing for a view, a join or a group.
-fn judged_rows(
+/// The column of `window` over every row of its table when an index sorts it, so a seek reads no more than a few entries; `None` for any other query.
+fn sorted_rows(
     src: &mut dyn Source,
     engine: SqlEngine,
     window: &Window<'_>,
 ) -> Result<Option<Statement>> {
-    let Some(reach) = Reach::of(engine, window.query, window.column) else {
+    let Some(indexed) = Indexed::of(engine, window.query, window.column) else {
         return Ok(None);
     };
-    let Some(kind) = reach.kind_sql() else {
+    let Some(question) = indexed.index_sql() else {
         return Ok(None);
     };
-    Ok(
-        match src.query_scalar_within(&kind, window.seconds)?.as_deref() {
-            Some("I") => reach.every_row(),
-            Some(_) => reach.head(),
-            None => None,
-        },
-    )
+    let index = src.query_scalar_within(&question, window.seconds)?;
+    Ok(index.map(|_| indexed.rows()))
 }
 
-/// Whether the texts of `rows` the window leaves out are days it may leave out, asked by the first text of each century below it; not known when the seeks or the seconds run out.
+/// Whether the texts of `rows` below the window and [`END`] are days it may leave out, asked by the first text of each century; not known when the seeks or the seconds run out.
 fn iso_days(
     src: &mut dyn Source,
     engine: SqlEngine,
@@ -192,7 +176,8 @@ fn iso_days(
     }
     let asked = std::time::Instant::now();
     let seeks = KeySeeks::of(engine, rows, window.column);
-    let until = KeyBound::new(KeySide::Below, window.opens.format("%Y-%m-%d").to_string());
+    let opens = window.opens.format("%Y-%m-%d").to_string();
+    let until = KeyBound::new(KeySide::Below, opens.min(END.to_string()));
     let (mut from, mut passed) = (KeyBound::new(KeySide::Past, ""), false);
     for _ in 0..SEEKS {
         let Some(seconds) = seconds_left(window.seconds, asked.elapsed().as_secs()) else {
@@ -227,13 +212,14 @@ fn refuse_other_day_form(
         return Ok(());
     }
     let engine = SqlEngine::try_from(source)?;
-    let Some(rows) = judged_rows(src, engine, window)? else {
-        return Ok(());
+    let judged = match sorted_rows(src, engine, window)? {
+        Some(rows) => iso_days(src, engine, window, &rows)?,
+        None => Answer::unknown(Why::NotSaid),
     };
-    match iso_days(src, engine, window, &rows)?.settle(|no| no) {
+    match judged.settle(|no| no) {
         Ok(_) => Ok(()),
         Err(No::NotKnown(_)) => {
-            let why = "the texts below the window were not read to an end";
+            let why = "a few seeks on an index that starts with it do not answer";
             log::warn!(target: "rivet::plan::day_admission", "{}", not_checked(window, why));
             Ok(())
         }
@@ -252,7 +238,9 @@ fn refuse_other_day_form(
 /// What a run says when the days of `window` were not judged, by `why`.
 fn not_checked(window: &Window<'_>, why: &str) -> String {
     format!(
-        "export '{}': whether time_column `{}` holds its days as `YYYY-MM-DD` was not checked: {why}",
+        "export '{}': time_column `{}` is text, and whether it holds its days as `YYYY-MM-DD` was not \
+         checked: {why}. A day written otherwise may be left out; to be sure, read the column as a \
+         date through `query:`",
         window.export, window.column
     )
 }
@@ -344,8 +332,8 @@ mod tests {
     use crate::plan::ExtractionStrategy;
     use crate::plan::contract::window_opens;
     use crate::plan::day_admission::{
-        Text, Window, admit_window, groups, not_checked, read_text, readmit_sealed_window,
-        seconds_left, written_as,
+        Text, Window, admit_window, counted_as, groups, not_checked, read_text,
+        readmit_sealed_window, seconds_left,
     };
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::types::{RivetType, SourceColumn, TypeMapping};
@@ -355,9 +343,9 @@ mod tests {
         landing_in(Some("I"), own, texts)
     }
 
-    /// A source whose relation is of `kind`, whose column `d` is read as `own` unless `columns:` declares it, and whose seeks land on `texts` in turn.
+    /// A source whose catalog answers `index` about an index, whose column `d` is read as `own` unless `columns:` declares it, and whose seeks land on `texts` in turn.
     fn landing_in(
-        kind: Option<&'static str>,
+        index: Option<&'static str>,
         own: RivetType,
         texts: &[&'static str],
     ) -> ScriptedSource {
@@ -369,7 +357,7 @@ mod tests {
         let (texts, at) = (texts.to_vec(), std::cell::Cell::new(0));
         ScriptedSource::over(catalog).scalar_with(move |sql| {
             if !sql.contains("ORDER BY") {
-                return Ok(kind.map(str::to_string));
+                return Ok(index.map(str::to_string));
             }
             at.set(at.get() + 1);
             Ok(texts.get(at.get() - 1).map(|t| t.to_string()))
@@ -420,15 +408,12 @@ mod tests {
                 true,
                 2,
             ),
-            (RivetType::String, &["2999010110"], false, 2),
+            (RivetType::String, &["1999010110"], false, 2),
             (RivetType::String, &["01/12/99"], true, 1),
             (RivetType::String, &[" 2999-12-31"], true, 1),
-            (RivetType::String, &[" 1999-12-31", "2018-03-01"], false, 2),
+            (RivetType::String, &[" 1999-12-31", "1970-01-01"], false, 3),
             (RivetType::String, &["01/01/1900", "02/01/1900"], true, 2),
             (RivetType::String, &["01/01/1900"], false, 2),
-            (RivetType::String, &["2018/03/01", "2999/03/01"], true, 2),
-            (RivetType::String, &["2018/03/01", "2018-03-01"], false, 2),
-            (RivetType::String, &["2018/03/01"], false, 2),
             (RivetType::String, &["1700000000", "9999999999"], true, 2),
             (
                 RivetType::String,
@@ -436,9 +421,8 @@ mod tests {
                 true,
                 2,
             ),
-            (RivetType::String, &["2018-03", "2999-01"], true, 2),
-            (RivetType::String, &["0000-00-00", "2018-03-01"], false, 2),
-            (RivetType::String, &["-", "-1", "0", "2026-1-5"], false, 4),
+            (RivetType::String, &["0000-00-00", "1970-01-01"], false, 3),
+            (RivetType::String, &["-", "-1", "0", "1970-1-5"], false, 5),
             (
                 RivetType::String,
                 &["-", "0001-01-01", "1999-12-31T00:00"],
@@ -446,7 +430,7 @@ mod tests {
                 4,
             ),
             (RivetType::String, &[], false, 1),
-            (RivetType::String, &["2018-03-01"], false, 1),
+            (RivetType::String, &["1970-01-01"], false, 2),
             (RivetType::Date, day_first, false, 0),
         ] {
             let mut src = landing(own.clone(), texts);
@@ -495,7 +479,7 @@ mod tests {
             assert_eq!(src.seen_sql.len(), 4, "{texts:?}");
             for (sql, from) in src.seen_sql.iter().skip(1).zip(starts) {
                 assert!(
-                    sql.contains(&format!("WHERE \"d\" {from} AND \"d\" < E'2")),
+                    sql.contains(&format!("WHERE \"d\" {from} AND \"d\" < E'200'")),
                     "{sql}"
                 );
                 assert!(sql.ends_with("ORDER BY \"d\" LIMIT 1"), "{sql}");
@@ -503,43 +487,27 @@ mod tests {
         }
     }
 
-    /// An index is sought over the whole column, a table without one over its first rows alone, and a view or a join not at all.
+    /// The table is sought only on an index that sorts the column; without one, or for a query that is no plain read of a table, nothing is read and the run goes on.
     #[test]
-    fn no_question_reads_the_table_once_more() {
+    fn a_table_is_read_by_its_index_or_not_at_all() {
         let config = config_of("postgres", WINDOW);
-        let ask = |kind, query: &str| {
-            let mut src = landing_in(kind, RivetType::String, &["01/12/2999"]);
+        for (index, query, refused, asked) in [
+            (Some("I"), "SELECT d FROM t", true, 2),
+            (None, "SELECT d FROM t", false, 1),
+            (Some("I"), "SELECT d FROM t WHERE a = 1", false, 0),
+            (Some("I"), "SELECT d FROM t, u", false, 0),
+        ] {
+            let mut src = landing_in(index, RivetType::String, &["01/12/2999"]);
             let query = crate::sql::Statement::in_test(query);
             let none = |_| panic!("the plan's own connection is asked");
             let of = (&config, &config.exports[0]);
-            let refused = admit_window(Some(&mut src), none, of, &query, 7).is_err();
-            (refused, src.seen_sql)
-        };
-        for (kind, query, over) in [
-            (
-                Some("I"),
-                "SELECT d FROM t",
-                Some("(SELECT d AS \"d\" FROM t)"),
-            ),
-            (Some("T"), "SELECT d FROM t", Some("FROM t LIMIT 100)")),
-            (
-                Some("T"),
-                "SELECT d FROM t WHERE a = 1",
-                Some("(SELECT * FROM t LIMIT 100) t WHERE a = 1)"),
-            ),
-            (None, "SELECT d FROM v", None),
-        ] {
-            let (refused, asked) = ask(kind, query);
-            assert_eq!(refused, over.is_some(), "{query}");
-            assert_eq!(asked.len(), 1 + usize::from(refused), "{query}");
-            let sought = asked.get(1).zip(over);
-            assert!(
-                sought.is_none_or(|(sql, over)| sql.contains(over)),
-                "{asked:?}"
+            let got = admit_window(Some(&mut src), none, of, &query, 7);
+            assert_eq!(
+                (got.is_err(), src.seen_sql.len()),
+                (refused, asked),
+                "{query}"
             );
         }
-        let join = ask(Some("I"), "SELECT d FROM t JOIN u ON t.id = u.id");
-        assert_eq!(join, (false, Vec::new()));
     }
 
     /// A text is read by its first digits: a year, a day or a month before the year, or no day.
@@ -580,33 +548,21 @@ mod tests {
         assert_eq!(groups(" 5é-12"), [(" ", "5"), (" 5", "é"), (" 5é-", "12")]);
     }
 
-    /// The day a window opens with is written as the column writes its own, where that form sorts otherwise; the seconds of the question are shared by its seeks.
+    /// The day a window opens with is counted as the column counts its own; the seconds of the question are shared by its seeks.
     #[test]
-    fn a_day_is_written_as_the_column_writes_it() {
+    fn a_day_is_counted_as_the_column_counts_it() {
         let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
         for (text, want) in [
-            ("2018/01/31", Some("2026/12/05")),
-            ("2018 01 31", Some("2026 12 05")),
-            ("20180131", Some("20261205")),
-            ("20180131T10", Some("20261205")),
             ("1700000000", Some("1796428800")),
             ("1700000000000", Some("1796428800000")),
             ("1700000000.25", Some("1796428800")),
-            ("2018013110", Some("20261205")),
-            ("1800010110", Some("1796428800")),
-            ("201801311059", Some("20261205")),
-            ("2018013110590", None),
-            ("20180131105900", Some("20261205")),
-            ("170000000000", Some("20261205")),
-            ("17000000000", None),
             ("1700000000   ", Some("1796428800")),
-            ("201801", Some("202612")),
-            ("2018-01", Some("2026-12")),
+            ("1800010110", Some("1796428800")),
+            ("2018013110", None),
+            ("17000000000", None),
             ("2018-01-31", None),
-            ("2018W01", None),
-            ("2018", None),
         ] {
-            assert_eq!(written_as(text, day).as_deref(), want, "{text}");
+            assert_eq!(counted_as(text, day).as_deref(), want, "{text}");
         }
         let query = crate::sql::Statement::in_test("SELECT d FROM t");
         let window = Window {
@@ -616,8 +572,8 @@ mod tests {
             opens: day,
             seconds: 7,
         };
-        let said =
-            "export 'o': whether time_column `d` holds its days as `YYYY-MM-DD` was not checked: w";
+        let said = "export 'o': time_column `d` is text, and whether it holds its days as `YYYY-MM-DD` was not checked: w. \
+             A day written otherwise may be left out; to be sure, read the column as a date through `query:`";
         assert_eq!(not_checked(&window, "w"), said);
         for (seconds, spent, left) in [
             (0, 9, Some(0)),
