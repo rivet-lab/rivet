@@ -11,6 +11,7 @@ use crate::load::plan::{
     KeyColumns, LoadMode, LoadPlan, base_carries_delete_flag, file_name, folded, key_with_types,
 };
 use crate::load::renamed::{Renames, oldest_first};
+use crate::load::run_specs::RunSpecs;
 use crate::load::target_range::map_footers;
 use crate::load::{GcsStore, ObjectKind, TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
@@ -147,13 +148,16 @@ enum OnRecord {
 /// What the loaded runs of `plan` recorded about its key.
 fn key_on_record(
     plan: &LoadPlan,
-    state: &StateStore,
+    specs: &RunSpecs<'_>,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     renames: &Renames,
 ) -> Result<OnRecord> {
-    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
+    let unit = plan.unit.as_deref();
     let now = |c: &String| renames.name_of_loaded(c);
-    if let Some(read) = specs.last_loaded_read_key(&plan.export_name, unit, target)? {
+    if let Some(read) = specs
+        .all
+        .last_loaded_read_key(&plan.export_name, unit, target)?
+    {
         let read: Vec<String> = read.iter().map(now).collect();
         return Ok(match is_rekeyed(plan, &read) {
             true => OnRecord::MayLackIt,
@@ -168,7 +172,7 @@ fn key_on_record(
             .collect();
         !held.is_empty() && !key_in(plan, &held, same).1.is_empty()
     };
-    let loaded = specs.loaded_columns(&plan.export_name, unit, target)?;
+    let loaded = specs.all.loaded_columns(&plan.export_name, unit, target)?;
     Ok(if loaded.iter().any(lacks) {
         OnRecord::MayLackIt
     } else if loaded.is_empty() || loaded.iter().any(Vec::is_empty) {
@@ -181,7 +185,7 @@ fn key_on_record(
 /// Refuse a load that folds rows by a key some of them have no value of: the tables it writes to that keep their rows, and the `runs` it reads from `store`.
 pub(crate) fn refuse_rows_without_the_key(
     plan: &LoadPlan,
-    (state, store): (&StateStore, &GcsStore),
+    (specs, store): (&RunSpecs<'_>, &GcsStore),
     (looks, target): (&Looks<'_>, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
@@ -197,7 +201,7 @@ pub(crate) fn refuse_rows_without_the_key(
             keyless_rows_refusal(&fqtn, plan, &holder, absent),
         ))
     };
-    let record = before_write(key_on_record(plan, state, (loader, target), renames))?;
+    let record = before_write(key_on_record(plan, specs, (loader, target), renames))?;
     let kept = match record {
         OnRecord::HasTheKey => Vec::new(),
         OnRecord::MayLackIt | OnRecord::Untold => {
@@ -220,11 +224,10 @@ pub(crate) fn refuse_rows_without_the_key(
             }
         }
     }
-    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
     let mut read_by_another = Vec::new();
     for one in runs.iter().filter(|(_, run)| run.row_count > 0) {
         let (manifest, run) = one;
-        let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, &run.run_id))?;
+        let spec = specs.of_run(&run.run_id)?;
         let Some(spec) = spec.filter(|s| !s.columns.is_empty()) else {
             continue;
         };
@@ -256,7 +259,7 @@ pub(crate) fn refuse_rows_without_the_key(
         return Ok(());
     }
     for (spec, run_id, own) in read_by_another {
-        before_write(specs.record_folded_by(&spec, run_id, &own))?;
+        before_write(specs.all.record_folded_by(&spec, run_id, &own))?;
     }
     Ok(())
 }
@@ -353,29 +356,28 @@ fn changed_key_refusal(fqtn: &str, export: &str, (was, now): (&[String], &[Strin
 /// Refuse to build one table from runs that recorded different keys or a key whose values they do not tell apart: the `runs` to load, and the last loaded one while the warehouse holds its rows.
 pub(crate) fn refuse_changed_key(
     plan: &LoadPlan,
-    state: &StateStore,
+    specs: &RunSpecs<'_>,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
     if !follows_the_source_key(plan) {
         return Ok(());
     }
-    let specs = state.load_specs();
     let mut keys = Vec::new();
     let mut untold = None;
     for (manifest, run) in before_write(oldest_first(runs))? {
-        let spec = before_write(specs.load_spec_of_run(
-            &plan.export_name,
-            plan.unit.as_deref(),
-            &run.run_id,
-        ))?;
+        let spec = specs.of_run(&run.run_id)?;
         let name_now = |c: &str| renames.name_now(manifest, c);
         untold = untold.or_else(|| spec.as_ref().and_then(|spec| untold_key(plan, spec)));
         keys.extend(spec.and_then(|spec| key_of(plan, spec, name_now)));
     }
     let mut change = first_change(&keys);
-    let loaded = before_write(specs.last_loaded(&plan.export_name, plan.unit.as_deref(), target))?
-        .and_then(|spec| Loaded::of(plan, spec, renames));
+    let loaded = before_write(specs.all.last_loaded(
+        &plan.export_name,
+        plan.unit.as_deref(),
+        target,
+    ))?
+    .and_then(|spec| Loaded::of(plan, spec, renames));
     if let Some(was) = loaded.as_ref().filter(|_| untold.is_none())
         && was.untold.is_some()
         && before_write(holds_rows(plan, loader, false))?
@@ -445,25 +447,27 @@ fn wider_key_refusal(
 /// Refuse to load a stream keyed by a column that its `runs`, or the last loaded one while the warehouse holds its rows, were not read by.
 pub(crate) fn refuse_wider_key(
     plan: &LoadPlan,
-    state: &StateStore,
+    specs: &RunSpecs<'_>,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
     if plan.mode != LoadMode::Cdc || seeded!("load-by-a-key-the-runs-did-not-read", true, false) {
         return Ok(());
     }
-    let specs = state.load_specs();
     let unit = plan.unit.as_deref();
     let mut read: Vec<Vec<String>> = Vec::new();
     for (manifest, run) in runs {
-        let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, &run.run_id))?;
+        let spec = specs.of_run(&run.run_id)?;
         if let Some(key) = spec.and_then(|s| s.read_key()) {
             read.push(key.iter().map(|c| renames.name_now(manifest, c)).collect());
         }
     }
-    let loaded: Option<Vec<String>> =
-        before_write(specs.last_loaded_read_key(&plan.export_name, unit, target))?
-            .map(|key| key.iter().map(|c| renames.name_of_loaded(c)).collect());
+    let loaded: Option<Vec<String>> = before_write(specs.all.last_loaded_read_key(
+        &plan.export_name,
+        unit,
+        target,
+    ))?
+    .map(|key| key.iter().map(|c| renames.name_of_loaded(c)).collect());
     if let Some(key) = loaded.as_ref().filter(|key| !covers(key, &plan.pk))
         && before_write(keeps_older_rows(plan, loader, runs))?
     {

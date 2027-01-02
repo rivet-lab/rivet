@@ -2935,6 +2935,37 @@ mod load_ledger_tests {
         }
     }
 
+    /// What a run recorded is read from the state once per load, also where it recorded nothing.
+    #[test]
+    fn a_load_reads_the_record_of_a_run_once() {
+        use load::plan::{CdcLayout::LogAndView, LoadMode::Incremental};
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = plan_of(&dir, "once", Incremental, LogAndView);
+        let record = |names: &[&str]| {
+            let (export, columns) = (&plan.export_name, texts(names));
+            let specs = state.load_specs();
+            specs
+                .record_load_spec(export, None, "", &columns, None, "r-1")
+                .unwrap();
+        };
+        let held = |specs: &load::run_specs::RunSpecs<'_>, run: &str| {
+            specs.of_run(run).unwrap().map(|s| s.columns.len())
+        };
+        let before = load::run_specs::RunSpecs::of(&plan, &state);
+        assert_eq!(held(&before, "r-1"), None);
+        record(&["id"]);
+        assert_eq!(held(&before, "r-1"), None, "asked once");
+        let first = load::run_specs::RunSpecs::of(&plan, &state);
+        assert_eq!(held(&first, "r-1"), Some(1));
+        record(&["id", "v"]);
+        assert_eq!(held(&first, "r-1"), Some(1), "asked once");
+        assert_eq!(
+            held(&load::run_specs::RunSpecs::of(&plan, &state), "r-1"),
+            Some(2)
+        );
+    }
+
     /// A run read by one key and loaded by another leaves the key its rows were folded by on record; other runs, and change streams, keep the key they were read by.
     #[test]
     fn the_key_a_load_folded_by_is_the_one_on_record() {

@@ -131,6 +131,17 @@ pub(crate) type Journal = std::rc::Rc<RefCell<Vec<String>>>;
 /// What a fake warehouse runs when a name is probed.
 type ProbeHook = Box<dyn Fn(&str)>;
 
+/// What a test runs at the calls of a fake warehouse.
+#[derive(Default)]
+struct Hooks {
+    /// Runs at each `object_kind` probe: what a test observes, or dies at, mid-load.
+    on_probe: Option<ProbeHook>,
+    /// Runs at each count of a table's rows.
+    on_count: Option<ProbeHook>,
+    /// Runs at each call that changes the warehouse: the extract that commits while the jobs run.
+    on_write: Option<ProbeHook>,
+}
+
 /// Records every call and returns a canned row count.
 #[derive(Default)]
 pub(crate) struct FakeLoader {
@@ -140,11 +151,7 @@ pub(crate) struct FakeLoader {
     log: FakeLog,
     /// The append itself fails, which no question before the rename can tell.
     append_fails: bool,
-    /// Runs at each `object_kind` probe: what a test observes, or dies at, mid-load.
-    on_probe: Option<ProbeHook>,
-    on_count: Option<ProbeHook>,
-    /// Runs at each call that changes the warehouse: the extract that commits while the jobs run.
-    on_write: Option<ProbeHook>,
+    hooks: Hooks,
     /// The dialect the fake speaks; BigQuery when unset.
     dialect: Option<&'static dyn target::Warehouse>,
     /// The columns of each table, for a warehouse that renames them.
@@ -329,13 +336,13 @@ impl FakeLoader {
 
     /// The same warehouse, calling `hook` with each table whose rows are counted.
     pub(crate) fn counting(mut self, hook: impl Fn(&str) + 'static) -> Self {
-        self.on_count = Some(Box::new(hook));
+        self.hooks.on_count = Some(Box::new(hook));
         self
     }
 
     /// Run `hook` at every `object_kind` probe.
     pub(crate) fn probing(mut self, hook: impl Fn(&str) + 'static) -> Self {
-        self.on_probe = Some(Box::new(hook));
+        self.hooks.on_probe = Some(Box::new(hook));
         self
     }
 
@@ -347,7 +354,7 @@ impl FakeLoader {
 
     /// Run `hook` at every call that changes the warehouse.
     pub(crate) fn writing(mut self, hook: impl Fn(&str) + 'static) -> Self {
-        self.on_write = Some(Box::new(hook));
+        self.hooks.on_write = Some(Box::new(hook));
         self
     }
 
@@ -357,7 +364,7 @@ impl FakeLoader {
     }
 
     fn wrote(&self, what: String) {
-        if let Some(hook) = &self.on_write {
+        if let Some(hook) = &self.hooks.on_write {
             hook(&what);
         }
         self.seen.writes.borrow_mut().push(what);
@@ -426,7 +433,7 @@ impl TargetLoader for FakeLoader {
         Ok(self.held.prior_changes)
     }
     fn object_kind(&self, table: &str) -> Result<ObjectKind> {
-        if let Some(hook) = &self.on_probe {
+        if let Some(hook) = &self.hooks.on_probe {
             hook(table);
         }
         if let Some(e) = &self.held.kind_error {
@@ -461,7 +468,7 @@ impl TargetLoader for FakeLoader {
         a == b || (self.held.folds_names && a.eq_ignore_ascii_case(b))
     }
     fn row_count(&self, table: &str) -> Result<u64> {
-        if let Some(hook) = &self.on_count {
+        if let Some(hook) = &self.hooks.on_count {
             hook(table);
         }
         Ok(self.held.counts.borrow().get(table).copied().unwrap_or(0))

@@ -16,6 +16,7 @@ use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partitio
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::renamed::{self, Renames};
 use crate::load::result::{TableDone, Work};
+use crate::load::run_specs::RunSpecs;
 use crate::load::staging::{
     StagedCleanup, bucket_writers, maybe_gc_orphans, writers_at_record, writers_before_fetch,
 };
@@ -1327,13 +1328,14 @@ fn prepare_for_target(
         }
         if let Some(i) = &inputs {
             let warehouse = (&*job.loader, target);
-            refuse_columns_of_one_name(job.plan, job.state, &*job.loader, &i.runs)?;
-            refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_wider_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
-            refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            let specs = &RunSpecs::of(job.plan, job.state);
+            refuse_columns_of_one_name(job.plan, specs, &*job.loader, &i.runs)?;
+            refuse_changed_key(job.plan, specs, warehouse, (&i.runs, &i.renames))?;
+            refuse_wider_key(job.plan, specs, warehouse, (&i.runs, &i.renames))?;
+            refuse_retyped_columns(job.plan, specs, warehouse, (&i.runs, &i.renames))?;
             refuse_lost_columns(job.plan, job.state, (looks, target), (&i.runs, &i.renames))?;
             let (seen, given) = ((looks, target), (&i.runs[..], &i.renames));
-            refuse_rows_without_the_key(job.plan, (job.state, &job.store), seen, given)?;
+            refuse_rows_without_the_key(job.plan, (specs, &job.store), seen, given)?;
         }
         Ok(inputs)
     })
