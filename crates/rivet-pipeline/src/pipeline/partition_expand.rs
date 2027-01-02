@@ -7,6 +7,7 @@ use crate::config::{ExportConfig, SourceConfig};
 use crate::destination::placeholder;
 use crate::error::Result;
 use crate::plan::partition::{self, HIVE_NULL_PARTITION};
+use crate::sql::{KeyEnd, Statement, aggregate_sql};
 
 /// Replace every `partition_by` export in `selected` with its per-bucket child exports.
 pub(crate) fn expand_partitioned_exports(
@@ -51,7 +52,7 @@ fn expand_one(
 
     let bounds = fetch_value_span(src.as_mut(), export, col, &base_query, st)?;
     let has_nulls = src
-        .query_scalar(&partition::build_null_count_query(&base_query, col, st))?
+        .query_scalar(&crate::sql::null_count_sql(st, &base_query, col))?
         .and_then(|s| s.trim().parse::<i64>().ok())
         .unwrap_or(0)
         > 0;
@@ -80,7 +81,7 @@ fn fetch_value_span(
     src: &mut dyn crate::source::Source,
     export: &ExportConfig,
     col: &str,
-    base_query: &str,
+    base_query: &Statement,
     st: crate::sql::dialect::SqlEngine,
 ) -> Result<Option<(chrono::NaiveDate, chrono::NaiveDate)>> {
     if seeded!("partition-by-sees-no-rows", true, false) {
@@ -89,8 +90,8 @@ fn fetch_value_span(
     if seeded!("partition-by-span-is-the-epoch", true, false) {
         return Ok(Some(Default::default()));
     }
-    let min_raw = src.query_scalar(&crate::sql::aggregate_sql(st, "min", col, base_query))?;
-    let max_raw = src.query_scalar(&crate::sql::aggregate_sql(st, "max", col, base_query))?;
+    let min_raw = src.query_scalar(&aggregate_sql(st, KeyEnd::Min, col, base_query))?;
+    let max_raw = src.query_scalar(&aggregate_sql(st, KeyEnd::Max, col, base_query))?;
     let (Some(min_s), Some(max_s)) = (min_raw.as_deref(), max_raw.as_deref()) else {
         return Ok(None);
     };

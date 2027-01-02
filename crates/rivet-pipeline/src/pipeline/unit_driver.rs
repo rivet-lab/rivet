@@ -115,7 +115,7 @@ pub(super) fn drive_unit(
     let (parts, wrote) = commit::write_sink_parts(
         dest.as_ref(),
         &mut sink,
-        plan.validate.then_some(plan.format),
+        commit::Uploads::of(plan),
         |idx, count| part_file_name(&plan.export_name, &stamp, idx, count, ext),
     );
     let checksums = wrote.map(|()| sink.take_checksums());
@@ -319,7 +319,7 @@ pub(super) fn read_chunk(
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::wrapped(&query, &plan.base_query, &tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref());
+            .with_catalog_hint_query(plan.catalog_query.as_ref());
     let sink = read_into_sink(src, plan, &request, Feed::Chunk(ticks))?;
     Ok(ReadChunk { sink, chunk })
 }
@@ -359,12 +359,10 @@ impl ReadChunk {
         };
         let base =
             commit::chunk_part_filename(chunk.run_mark, &plan.export_name, chunk.index, &ext);
-        let (parts, wrote) = commit::write_sink_parts(
-            dest,
-            &mut sink,
-            plan.validate.then_some(plan.format),
-            |idx, count| commit::part_indexed_name(&base, idx, count),
-        );
+        let (parts, wrote) =
+            commit::write_sink_parts(dest, &mut sink, commit::Uploads::of(plan), |idx, count| {
+                commit::part_indexed_name(&base, idx, count)
+            });
         let shape = sink.take_shape();
         Ok(SealedChunk {
             rows,
@@ -479,7 +477,7 @@ pub(crate) fn read_page(
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::unwrapped(&plan.base_query, &tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref())
+            .with_catalog_hint_query(plan.catalog_query.as_ref())
             .with_incremental(Some(spec.key_plan))
             .with_cursor(cursor_state.as_ref())
             .with_upper_bound(spec.upper)
@@ -505,12 +503,10 @@ impl ReadPage {
         let mut sink = self.sink;
         let rows = sink.total_rows;
         let observed = sink.take_observations();
-        let (parts, wrote) = commit::write_sink_parts(
-            dest,
-            &mut sink,
-            plan.validate.then_some(plan.format),
-            |idx, count| commit::part_indexed_name(part_base, idx, count),
-        );
+        let (parts, wrote) =
+            commit::write_sink_parts(dest, &mut sink, commit::Uploads::of(plan), |idx, count| {
+                commit::part_indexed_name(part_base, idx, count)
+            });
         let page = wrote.map(|()| {
             Some(KeysetPage {
                 rows,
@@ -997,7 +993,6 @@ mod tests {
 
     /// The phases, in table order, one three-row run of `plan` reaches through the dispatch and the job's cursor commit; the dispatch's error where it cannot run on the held source.
     fn traced(plan: &mut ResolvedRunPlan) -> std::result::Result<Vec<UnitPhase>, String> {
-        let engines = crate::pipeline::TEST_ENGINES;
         let out = tempfile::tempdir().map_err(|e| e.to_string())?;
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         let state = StateStore::open_in_memory().map_err(|e| e.to_string())?;
@@ -1010,7 +1005,7 @@ mod tests {
         let _ = reached::take();
         single::run_export(
             single::Reader {
-                engines,
+                assembly: crate::pipeline::TEST_ASSEMBLY,
                 src: &mut src,
                 types: TypesFrom::Question,
             },

@@ -10,6 +10,7 @@ use crate::pipeline::sink;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
 use crate::source::engine_interface::Engines;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, Source};
+use crate::sql::{Projection, Statement};
 use crate::state::{ProgressKey, StateStore};
 use crate::types::CursorState;
 
@@ -46,7 +47,7 @@ impl BatchSink for EdgeSink<'_> {
 
 /// Where the rows a stored cursor walks are looked for.
 struct Place {
-    query: String,
+    query: Statement,
     /// The table `query` reads whole; `None` for the export's own query, whose filter can hide a row that is still there.
     table: Option<String>,
 }
@@ -71,16 +72,6 @@ fn whole_table(plan: &ResolvedRunPlan, cursor: &IncrementalCursorPlan) -> Option
     let [name] = crate::sql::relations_read(&crate::sql::shared_text(engine, &plan.base_query))
         .try_into()
         .ok()?;
-    let written: Vec<String> = name
-        .iter()
-        .map(|part| {
-            if part.quoted {
-                crate::sql::quote_ident(engine, &part.name)
-            } else {
-                part.name.clone()
-            }
-        })
-        .collect();
     let settle = cursor.settle.as_ref().and_then(|s| s.column.as_deref());
     let mut columns: Vec<String> = Vec::new();
     for column in [
@@ -91,15 +82,14 @@ fn whole_table(plan: &ResolvedRunPlan, cursor: &IncrementalCursorPlan) -> Option
     .into_iter()
     .flatten()
     {
-        let column = crate::sql::quote_ident(engine, column);
-        if !columns.contains(&column) {
-            columns.push(column);
+        if !columns.iter().any(|c| c == column) {
+            columns.push(column.to_string());
         }
     }
-    let table = written.join(".");
+    let read = Projection::of_named(engine, &name, &columns);
     Some(Place {
-        query: format!("SELECT {} FROM {table}", columns.join(", ")),
-        table: Some(table),
+        query: read.statement(),
+        table: Some(read.relation().to_string()),
     })
 }
 
@@ -313,7 +303,7 @@ mod tests {
     fn plan(query: &str) -> ResolvedRunPlan {
         let mut plan = crate::plan::test_support::test_plan();
         plan.export_name = "orders".into();
-        plan.base_query = query.into();
+        plan.base_query = crate::sql::Statement::in_test(query);
         plan.strategy = ExtractionStrategy::Incremental(IncrementalCursorPlan {
             primary_column: "id".into(),
             fallback_column: None,
@@ -398,7 +388,7 @@ mod tests {
             "{empty}"
         );
         let mut partition = plan(TABLE);
-        partition.catalog_query = Some(TABLE.into());
+        partition.catalog_query = Some(crate::sql::Statement::in_test(TABLE));
         let part = said(&partition, source(&[6], None)).expect("a partition");
         assert!(
             part.contains("at `6`") && !part.contains("state accept"),

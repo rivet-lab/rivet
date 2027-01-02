@@ -116,9 +116,10 @@ Credential redaction is split across two layers (v0.7.2 P0.3):
   `scheme://user:password@host` URL it finds to
   `scheme://REDACTED@host`, and every `password=` / `pwd=` pair of a
   keyword/value connection string (libpq, ADO, JDBC properties) to
-  `password=***`.  Applied as an *invariant* at every
-  boundary where an `anyhow::Error` becomes an operator-visible
-  artifact:
+  `password=***`, and every registered credential to `***`.  Every
+  error rivet shows, logs or stores renders its text through it, so a
+  key that a server repeats in its answer is masked too.  These
+  boundaries apply it again:
   - `RunSummary::error_message` (→ `summary.json` / `summary.md` /
     Slack / webhook payloads),
   - run-journal `RetryAttempted::reason` and `ChunkFailed::error`

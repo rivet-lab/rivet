@@ -406,6 +406,11 @@ server, just without topology discovery.
 | `read_concern` | `server` \| `snapshot` | `server` | `snapshot` gives a point-in-time read (5.0+ replica set) |
 | `no_cursor_timeout` | `bool` | `true` | keep a slow scan's cursor alive |
 
+`tuning.statement_timeout_s` has no default on MongoDB. A value you write goes to the server
+as `maxTimeMS` on each read: it counts the time the server works, not the time rivet takes
+to write, and with `page_size` each page is a read of its own. A read the server cuts ends
+with `RIVET_SOURCE_STATEMENT_TIMEOUT`.
+
 Everything else is the shared surface: `parallel` (an `_id`-range fan-out for
 Mongo), `mode: cdc`, `cdc.{checkpoint, initial, until_current, max_events}`, and
 `--target` / `--format` / `--validate` / `--reconcile` on the CLI.
@@ -442,6 +447,19 @@ paths:
 **Guidance:** for a Snowflake/BigQuery target, `relaxed` is safe and the better
 default. Choose `canonical` if a downstream f64 JSON parser will touch large
 integers.
+
+### A string that is not UTF-8
+
+MongoDB stores a string or a field name with any bytes, also bytes that are not valid
+UTF-8, and JSON cannot hold them. Rivet does not replace characters: the run stops with
+exit 5 and names the `_id` of the document and the path of the field.
+
+- **Batch:** `RIVET_SOURCE_VALUE_UNREPRESENTABLE`. Correct the document, or export a view
+  without the field: `db.createView("orders_readable", "orders", [{ $unset: "note" }])`.
+  The message offers the view only where it works: a broken `_id`, or a field name that is not
+  plain letters, digits and `_`, is corrected at the source.
+- **CDC:** `RIVET_SOURCE_CDC_CELL_UNSUPPORTED`. The oplog keeps the old document, so correct
+  it, then [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream.
 
 ### Checking the text
 
@@ -603,7 +621,7 @@ The batch read path carries the same reliability surface as the SQL engines
 | **crash-recovery** | a crash mid-export (any commit window) + a clean re-run loses **nothing** — every `_id` is present — at **at-least-once**: a keyset full export keeps no mid-run checkpoint, so the re-run removes the dead run's pages and rescans. With `resume: true` the re-run adopts what the dead run finished and reads the rest, each `_id` once. |
 | **reconcile** | `rivet run --reconcile` — source `count_documents` vs destination rows, reports `MATCH`. |
 | **resume** | `source.mongo.resume: true` — the export persists the keyset cursor; the next run reads only `_id` greater than last time (incremental append-by-`_id`, no rescan), on `parallel` workers too; a document written late is skipped ([Documents written late](#late-documents)). As with `mode: incremental`, `manifest.json` counts the rows of the latest run only (`from_first_key: false`); each earlier run keeps its own `manifest-<run_id>.json`, and `rivet load` takes the parts of every run. |
-| **harm metrics** | source-impact counters come from `serverStatus` (needs the `clusterMonitor` role / `serverStatus` action). A read-only login without it degrades gracefully — the counters are simply absent, the export is unaffected. |
+| **harm metrics** | source-impact counters come from `serverStatus` (needs the `clusterMonitor` role / `serverStatus` action). A read-only login without it degrades gracefully — the counters are simply absent, `rivet doctor` says so, the export is unaffected. |
 
 Deliberately **N/A** (not gaps):
 

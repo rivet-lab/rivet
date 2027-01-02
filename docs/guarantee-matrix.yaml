@@ -628,7 +628,7 @@ guarantees:
     held_by:
       oracle: { test: oracle_cdc_a_primary_key_update_is_a_delete_then_an_insert, asserts: "3 -> 9 is the old row's delete then the new row's insert at one position" }
       postgres: { test: pg_cdc_pk_changing_update_captures_and_does_not_brick, asserts: "one position, the insert after the delete" }
-      every_engine: { gate: verify_cdc_differential, asserts: '_DIFFERENTIAL_SCENARIOS = ("crud", "wide-txn", "mid-stream-table", "key-update")' }
+      every_engine: { gate: verify_cdc_differential, asserts: '_DIFFERENTIAL_SCENARIOS = ("crud", "wide-txn", "mid-stream-table", "key-update", "mid-run")' }
 
   - id: a_bounded_drain_stops_at_the_log_end_as_of_open
     stated:

@@ -132,6 +132,7 @@ Each entry in the `exports` list defines one export job.
 | `verify` | `size` \| `content` | no | `size` | Integrity depth required of `--validate`. `content` checks every part's MD5 against the store's listing (no download) and **fails** validation for any part only size-verified — e.g. a GCS or Azure part too large to upload in one request (see [Verification depth](#verification-depth) for the way out). On a local or S3 destination `--validate`, `--reconcile` and `rivet validate` refuse it (`RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE`). See [Verification depth](#verification-depth) below. |
 | `skip_empty` | boolean | no | `false` | Record a 0-row batch run as `skipped` instead of `success` (no file is written for 0 rows either way; a full load then keeps the previous data). Not read by `mode: cdc` |
 | `max_file_size` | string | no | — | Split output: `"256MB"`, `"1GB"`, etc. |
+| `upload_parallelism` | integer | no | `1` | How many finished files of one read are uploaded at once, at most 16. It helps an export that makes several files (`max_file_size`) and a store that answers slowly; every worker of `parallel` uploads its own files this way |
 | `wave` | integer | no | — | Advisory execution wave (1 = highest priority, runs first). Written by `rivet plan` from the source-aware prioritization score ([ADR-0006](../adr/0006-source-aware-prioritization.md)); consumed by `rivet apply <config>`, which runs exports wave-by-wave in ascending order (no `wave:` runs last). Hand-editable; a later `rivet plan` refreshes it. |
 | `parallel_safe` | boolean | no | — | Whether this export is cheap enough (cost class `Low`, < ~100K rows, and not `isolate_on_source`) to run concurrently with its wave-mates under `rivet apply --parallel-export-processes`. Written by `rivet plan`; a heavier export runs alone in its wave (it already chunk-parallelizes internally). Hand-editable. |
 | `meta_columns` | object | no | — | Extra columns added to output |
@@ -185,7 +186,9 @@ records it in the manifest; GCS and Azure compute their own for a part uploaded
 as a single PUT and return it in object listings. `--validate` compares the two
 with **no download**. Parts large enough to stream as multipart / block-list get
 no checksum, and neither does S3 (its ETag is not an MD5 under SSE-KMS / SSE-C, so
-rivet does not trust it) or local FS. Under `verify: content` on GCS / Azure, set
+rivet does not trust it) or local FS. `rivet load` compares the size and, where
+listed, the MD5 of each part the same way before it writes, and refuses a part that
+was changed after its run (`RIVET_LOAD_RUN_NOT_LOADABLE`). Under `verify: content` on GCS / Azure, set
 `destination.oneshot_budget_mb` (default 64 MB) comfortably above your part size:
 the budget is shared by concurrent uploads, so a part one-shots only if it fits
 what is free at that moment.
@@ -313,7 +316,10 @@ surface). Key shapes: a bare column name applies to every captured table that
 has the column — on a multi-table CDC export that means ALL of them; a
 qualified `"table.column"` key targets one table and **wins** over the bare
 key there. A qualified key naming a table the export does not capture — or
-used on a query-shaped export — is a config error at load.
+used on a query-shaped export — is a config error at load. A key that names no
+column of any table it applies to stops `check`, `doctor`, `plan` and `run` with
+`RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN` before anything is written; remove the key
+when the column is dropped from the source.
 
 Example:
 
@@ -560,6 +566,8 @@ Any string value can reference environment variables:
 source:
   url: "postgresql://${DB_USER}:${DB_PASS}@${DB_HOST}:5432/mydb"
 ```
+
+A placeholder is replaced by one value, and the value never changes the config around it: a password with `: `, ` #`, a quote or a line break is that password, and a value such as `text, id: text` or `[a, b]` is one string, not a second key or a list. A placeholder that stands alone without quotes keeps the type YAML gives its value (`parallel: ${WORKERS}` is a number, `null` is no value); in quotes it is text. A value its place cannot hold is refused with `RIVET_CONFIG_VALUE_OUT_OF_RANGE`; write that key's value in double quotes. A placeholder inside a YAML comment is not processed, so its variable need not be set.
 
 The config text is substituted once: a value that itself holds `${...}`, such as a password, is used as it is. The URL that `url_env`, `url_file` or `url_secret` names is substituted once too, so write a literal `${` inside its password as `%24%7B`. The values of `password_env` and `password_secret` are never substituted.
 

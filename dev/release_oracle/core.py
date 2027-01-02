@@ -777,7 +777,7 @@ HARNESS_ENV: frozenset[str] = frozenset((
     "RIVET_ORACLE_VERSIONS", "RIVET_ORACLE_WITHOUT_PREV_RELEASE", "RIVET_ORACLE_WITHOUT_REPLICA_TOPOLOGIES",
     "RIVET_ORACLE_WORK",
     "RIVET_NO_DEBRIS_AFTER_STOP_CELLS",
-    "RIVET_PLAN_PIN_BASE_REQUIRED", "RIVET_PREV_RELEASE_BIN", "RIVET_REGENERATE_FIXTURES",
+    "RIVET_PERF_PINNED_BIN", "RIVET_PLAN_PIN_BASE_REQUIRED", "RIVET_PREV_RELEASE_BIN", "RIVET_REGENERATE_FIXTURES",
     "RIVET_STATE_COPY_FROM_BIN", "RIVET_REGRESSION_SOURCE_URL",
     "RIVET_SF_CONNECTION", "RIVET_SF_DATABASE", "RIVET_SF_SCHEMA", "RIVET_SF_STORAGE_INTEGRATION",
     "RIVET_SEEDED_DIR", "RIVET_SF_WAREHOUSE", "RIVET_SKIP_LOG", "RIVET_SNOWFLAKE_ACCOUNT", "RIVET_SNOWFLAKE_KEY",
@@ -793,8 +793,7 @@ HARNESS_ENV: frozenset[str] = frozenset((
 GRADING_KNOBS: frozenset[str] = frozenset((
     "RIVET_GATE_SHARED_STATE", "RIVET_HARM_SLACK", "RIVET_HARM_TOL", "RIVET_JOURNEY_SEED", "RIVET_LOSS_RATIO",
     "RIVET_PERF_BQ_WALL_TOL",
-    "RIVET_PERF_CPU_TOL", "RIVET_PERF_RSS_TOL", "RIVET_PERF_WALL_TOL", "RIVET_REGRESSION_WALL_TOL", "RIVET_SCALE_CHUNK",
-    "RIVET_SCALE_RSS_TOL",
+    "RIVET_PERF_CPU_TOL", "RIVET_PERF_RSS_TOL", "RIVET_PERF_WALL_TOL", "RIVET_REGRESSION_WALL_TOL",
 ))
 #: The per-engine URL families (`RIVET_CDC_<ENGINE>_URL`, `RIVET_ORACLE_<ENGINE>_URL`), read by name.
 HARNESS_ENV_FAMILY = re.compile(r"^RIVET_(CDC|ORACLE)_[A-Z0-9]+_URL$")
@@ -1020,9 +1019,6 @@ SKIP_ALLOWED: dict[str, str] = {
     "live_clickhouse_load::a_cdc_stream_staged_on_real_gcs_is_pulled_by_clickhouse":
         "2026-11-02: needs a GCS HMAC key pair (RIVET_TEST_GCS_HMAC_ID / _SECRET) that no gate host holds, "
         "and minting one is an owner action; closes when the keys are provisioned and the gate env exports them (review 2027-02-01)",
-    "live_load_key_admission::an_oracle_number_cursor_is_refused_into_clickhouse":
-        "2026-12-04: the refuse-then-remedy copy-back (tests/common/rig/remedy.rs) cannot restore a cloud destination to the refused state; "
-        "0.34 ships it ungraded, 0.34.1 closes it (review 2027-01-15)",
 }
 
 

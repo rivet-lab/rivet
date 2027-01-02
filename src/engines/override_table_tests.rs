@@ -1048,7 +1048,13 @@ fn a_json_override_over_bytes_is_the_batch_tables_pair_and_over_a_bit_on_mysql_o
             src = src.typed(of(engine));
         }
         let declared = one("v", RivetType::Json);
-        crate::source::cdc::refuse_by_override_table(&mut src, "q", &[m], &declared).is_err()
+        crate::source::cdc::refuse_by_override_table(
+            &mut src,
+            &crate::sql::Statement::in_test("q"),
+            &[m],
+            &declared,
+        )
+        .is_err()
     };
     for (engine, native, t, want) in [
         (Some(S::Mysql), "varbinary", RivetType::Binary, true),
@@ -1068,4 +1074,15 @@ fn a_json_override_over_bytes_is_the_batch_tables_pair_and_over_a_bit_on_mysql_o
             "{engine:?} {native}"
         );
     }
+}
+
+/// Only a document store tells a column's type from its values, so a load compares the types of every other engine.
+#[test]
+fn every_engine_but_a_document_store_declares_its_types() {
+    let observed: Vec<SourceType> = SourceType::ALL
+        .into_iter()
+        .filter(|engine| !of(*engine).declares_types())
+        .collect();
+    assert_eq!(observed, [SourceType::Mongo]);
+    assert!(UnreadTypes(SourceType::Mongo).declares_types());
 }

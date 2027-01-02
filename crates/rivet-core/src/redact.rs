@@ -157,8 +157,18 @@ fn base64_runs(value: &str) -> Vec<String> {
     runs
 }
 
-/// Register a credential value so [`redact_secrets`] masks its raw and percent-encoded forms.
+/// The words of an error as rivet shows, logs and stores them.
+fn error_words(words: &str) -> String {
+    seeded!(
+        "error-shows-a-credential-a-server-repeats",
+        words.to_string(),
+        redact_secrets(words)
+    )
+}
+
+/// Register a credential value so [`redact_secrets`] and every error shown mask its raw and percent-encoded forms.
 pub fn mask_value_in_output(value: &str) {
+    anyhow::show_errors_through(error_words);
     let mut known = MASKED.lock().unwrap_or_else(|e| e.into_inner());
     let before = known.values.len();
     for form in registered_forms(value) {
@@ -774,6 +784,23 @@ impl log::Log for UiRoutedLogger {
 #[cfg(test)]
 mod logger_tests {
     use crate::redact::redact_secrets;
+
+    /// A key a server repeats in its error is in no form of that error, and the error keeps its type.
+    #[test]
+    fn an_error_never_shows_a_registered_key_the_server_repeats() {
+        const KEY: &str = "QxErrorKey0000001";
+        crate::secret::Secret::new(KEY).mask_in_output();
+        let said = std::io::Error::other(format!("403 Credential={KEY}/20270101"));
+        let err = anyhow::Error::surfaced(&crate::error::codes::RUN_UNITS_FAILED, said);
+        assert_eq!(err.to_string(), "403 Credential=***/20270101");
+        let err = err.context("list");
+        assert_eq!(format!("{err:#}"), "list: 403 Credential=***/20270101");
+        for shown in [format!("{err:?}"), format!("{err:#?}")] {
+            assert!(shown.contains("list") && shown.contains("403"), "{shown}");
+            assert!(!shown.contains(KEY), "{shown}");
+        }
+        assert!(err.downcast_ref::<std::io::Error>().is_some());
+    }
 
     /// A registered secret is masked wherever it sits in text, raw or percent-encoded; short values, unregistered text and keyed query pairs are untouched.
     #[test]

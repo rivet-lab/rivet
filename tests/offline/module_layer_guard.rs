@@ -9,6 +9,10 @@ use std::path::Path;
 const LAYERS: &[(&str, &str)] = &[
     ("engine", "the engine identity every layer names"),
     (
+        "answer",
+        "what an engine answers about an object, with its evidence",
+    ),
+    (
         "host_env",
         "EnvVar, every env name the product reads, and the one module that reads the environment",
     ),
@@ -115,17 +119,19 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("plan", "the resolved plan of a run and its artifacts"),
     ("preflight", "check and doctor diagnostics"),
-    ("init", "config scaffolding from a live source"),
     (
         "load",
         "the warehouse-neutral load driver and its interface",
     ),
+    ("init", "config scaffolding from a live source"),
     ("bq_rest", "the BigQuery REST client"),
     ("bigquery", "the BigQuery target"),
     ("snowflake_rest", "the Snowflake REST client"),
     ("snowflake", "the Snowflake target"),
     ("clickhouse", "the ClickHouse target"),
     ("iceberg", "the Iceberg target"),
+    ("notify", "run notifications"),
+    ("pipeline", "the coordinator that runs an export end to end"),
     (
         "targets",
         "the target assembly: the one place a `load:` target becomes its warehouse and loader",
@@ -134,8 +140,6 @@ const LAYERS: &[(&str, &str)] = &[
         "load_tests",
         "the shared load code graded over each warehouse",
     ),
-    ("notify", "run notifications"),
-    ("pipeline", "the coordinator that runs an export end to end"),
     (
         "pipeline_tests",
         "the pipeline graded over the real engines",

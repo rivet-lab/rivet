@@ -14,7 +14,7 @@
 //! which holds a single unbounded `SELECT` open with no MySQL server cursor.
 //!
 //! Reuses the incremental machinery: the driver builds the page via
-//! [`crate::source::query::build_keyset_query`] with the same injection-safe
+//! [`crate::sql::keyset_page_sql`] with the same injection-safe
 //! value handling as incremental, and [`ExportSink`] tracks the per-page max
 //! key in `last_cursor_value` (its `cursor_extract_column` resolves to the
 //! keyset key), which the loop reads to advance to the next page.

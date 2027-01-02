@@ -8,26 +8,22 @@ use crate::pipeline::chunked::math::{
 use crate::scalar::count_usize;
 use crate::scalar::{parse_date_flexible, parse_scalar_i64};
 use crate::source::Source;
+use crate::sql::{KeyEnd, Statement, aggregate_sql, row_count_sql};
 
-/// `SELECT COUNT(*) FROM (<base>) AS _rivet_rowcnt`, with a fast path when `base_query` is the `SELECT * FROM <ident>` shape produced by the `table:` shortcut.
+/// The rows of `base_query`, counted by the server.
 fn query_wrapped_row_count(
     src: &mut dyn Source,
-    base_query: &str,
+    base_query: &Statement,
     engine: crate::sql::dialect::SqlEngine,
 ) -> Result<i64> {
-    let sql = match strip_simple_projection_from(base_query) {
-        Some(table_ident) => format!("SELECT COUNT(*) FROM {table_ident}"),
-        None => format!(
-            "SELECT COUNT(*) FROM ({base_query}) {}",
-            crate::sql::derived(engine, "_rivet_rowcnt")
-        ),
-    };
-    let raw = src.query_scalar(&sql)?.ok_or_else(|| {
-        crate::error::coded(
-            crate::error::codes::INTERNAL_RUN_INVARIANT,
-            "COUNT(*) returned no row",
-        )
-    })?;
+    let raw = src
+        .query_scalar(&row_count_sql(engine, base_query))?
+        .ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                "COUNT(*) returned no row",
+            )
+        })?;
     parse_scalar_i64(&raw)
 }
 
@@ -37,20 +33,20 @@ const EMPTY_WINDOW: (i64, i64) = (0, 0);
 /// The `min`/`max` text of `chunk_column` over `base_query`.
 fn read_key_span(
     src: &mut dyn Source,
-    base_query: &str,
+    base_query: &Statement,
     chunk_column: &str,
     export_name: &str,
     engine: crate::sql::dialect::SqlEngine,
 ) -> Result<Option<(String, String)>> {
-    let min = src.query_scalar(&crate::sql::aggregate_sql(
+    let min = src.query_scalar(&aggregate_sql(
         engine,
-        "min",
+        KeyEnd::Min,
         chunk_column,
         base_query,
     ))?;
-    let max = src.query_scalar(&crate::sql::aggregate_sql(
+    let max = src.query_scalar(&aggregate_sql(
         engine,
-        "max",
+        KeyEnd::Max,
         chunk_column,
         base_query,
     ))?;
@@ -101,7 +97,7 @@ fn holds_fractions(t: &crate::types::RivetType) -> bool {
 /// Refuse a range-sliced `chunk_column` whose result type holds fractions.
 fn bail_if_fractional(
     src: &mut dyn Source,
-    base_query: &str,
+    base_query: &Statement,
     chunk_column: &str,
     export_name: &str,
 ) -> Result<()> {
@@ -130,7 +126,7 @@ fn bail_if_fractional(
 /// rows silently.
 fn bail_if_null_keyed(
     src: &mut dyn Source,
-    base_query: &str,
+    base_query: &Statement,
     chunk_column: &str,
     export_name: &str,
     engine: crate::sql::dialect::SqlEngine,
@@ -290,7 +286,7 @@ fn sparse_chunk_action(
 /// The windows of `days_per_chunk` days a date key spans.
 fn date_chunks(
     src: &mut dyn Source,
-    base_query: &str,
+    base_query: &Statement,
     chunk_column: &str,
     export_name: &str,
     days_per_chunk: u32,
@@ -354,7 +350,7 @@ fn whole_i64(text: &str) -> Option<i64> {
 /// The catalog's row estimate of the one table `base_query` reads.
 fn estimated_rows(
     src: &mut dyn Source,
-    base_query: &str,
+    base_query: &Statement,
     engine: crate::sql::dialect::SqlEngine,
 ) -> Option<i64> {
     strip_simple_projection_from(base_query)
@@ -371,7 +367,7 @@ fn estimated_rows(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn detect_and_generate_chunks(
     src: &mut dyn Source,
-    base_query: &str,
+    base_query: &Statement,
     chunk_column: &str,
     chunk_size: usize,
     chunk_count: Option<usize>,
@@ -536,8 +532,13 @@ mod tests {
     #[test]
     fn a_fractional_chunk_column_is_refused_by_code_naming_its_type() {
         use crate::types::RivetType as T;
-        let err = bail_if_fractional(&mut described(T::Float64), "SELECT k FROM t", "k", "e")
-            .expect_err("a float key is refused");
+        let err = bail_if_fractional(
+            &mut described(T::Float64),
+            &crate::sql::Statement::in_test("SELECT k FROM t"),
+            "k",
+            "e",
+        )
+        .expect_err("a float key is refused");
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER")
@@ -547,9 +548,23 @@ mod tests {
                 .contains("chunk_column 'k' (the query returns it as double precision)"),
             "{err:#}"
         );
-        assert!(bail_if_fractional(&mut described(T::Int64), "SELECT k FROM t", "k", "e").is_ok());
         assert!(
-            bail_if_fractional(&mut described(T::Float64), "SELECT k FROM t", "other", "e").is_ok(),
+            bail_if_fractional(
+                &mut described(T::Int64),
+                &crate::sql::Statement::in_test("SELECT k FROM t"),
+                "k",
+                "e"
+            )
+            .is_ok()
+        );
+        assert!(
+            bail_if_fractional(
+                &mut described(T::Float64),
+                &crate::sql::Statement::in_test("SELECT k FROM t"),
+                "other",
+                "e"
+            )
+            .is_ok(),
             "a column the query does not describe is left to the bound read"
         );
     }
@@ -592,7 +607,7 @@ mod tests {
     ) -> Result<Vec<(i64, i64)>> {
         detect_and_generate_chunks(
             src,
-            "SELECT * FROM orders",
+            &crate::sql::Statement::in_test("SELECT * FROM orders"),
             "id",
             chunk_size,
             None,
@@ -618,7 +633,7 @@ mod tests {
     ) -> Result<Vec<(i64, i64)>> {
         detect_and_generate_chunks(
             src,
-            "SELECT * FROM orders",
+            &crate::sql::Statement::in_test("SELECT * FROM orders"),
             "id",
             chunk_size,
             chunk_count,
@@ -785,7 +800,13 @@ mod tests {
     fn read_key_span_reads_bounds_and_counts_only_when_one_is_absent() {
         let span = |replies: Vec<Result<Option<String>>>| {
             let mut src = scripted(replies);
-            let got = read_key_span(&mut src, "SELECT * FROM t", "k", "e", SqlEngine::Postgres);
+            let got = read_key_span(
+                &mut src,
+                &crate::sql::Statement::in_test("SELECT * FROM t"),
+                "k",
+                "e",
+                SqlEngine::Postgres,
+            );
             (got, src.seen_sql)
         };
         let (got, seen) = span(vec![ok("1"), ok("9")]);
@@ -832,7 +853,7 @@ mod tests {
     ) -> Result<Vec<(i64, i64)>> {
         detect_and_generate_chunks(
             src,
-            "SELECT * FROM orders",
+            &crate::sql::Statement::in_test("SELECT * FROM orders"),
             "id",
             100_000,
             Some(chunk_count),
@@ -874,7 +895,7 @@ mod tests {
 
     fn detect_with_base(
         src: &mut ScriptedSource,
-        base_query: &str,
+        base_query: &crate::sql::Statement,
         chunk_by_days: Option<u32>,
     ) -> Result<Vec<(i64, i64)>> {
         detect_and_generate_chunks(
@@ -892,7 +913,12 @@ mod tests {
     #[test]
     fn fast_path_select_star_emits_min_max_estimate_without_subquery_wrap() {
         let mut src = scripted([ok("1"), ok("1000"), ok("500")]);
-        let _ = detect_with_base(&mut src, "SELECT * FROM public.users", None).unwrap();
+        let _ = detect_with_base(
+            &mut src,
+            &crate::sql::Statement::in_test("SELECT * FROM public.users"),
+            None,
+        )
+        .unwrap();
         for sql in &src.seen_sql {
             assert!(
                 !sql.contains("_rivet") && !sql.contains("FROM ("),
@@ -920,7 +946,12 @@ mod tests {
     #[test]
     fn range_path_uses_scanfree_estimate_never_full_count() {
         let mut src = scripted([ok("1"), ok("1000000"), ok("950000")]);
-        let _ = detect_with_base(&mut src, "SELECT * FROM warranty", None).unwrap();
+        let _ = detect_with_base(
+            &mut src,
+            &crate::sql::Statement::in_test("SELECT * FROM warranty"),
+            None,
+        )
+        .unwrap();
         assert!(
             src.seen_sql.iter().any(|s| s.contains("reltuples")
                 || s.contains("sys.partitions")
@@ -942,7 +973,7 @@ mod tests {
         let mut src = scripted([ok("1"), ok("1000000")]);
         let chunks = detect_and_generate_chunks(
             &mut src,
-            "SELECT * FROM warranty",
+            &crate::sql::Statement::in_test("SELECT * FROM warranty"),
             "id",
             100_000,
             None,
@@ -969,8 +1000,12 @@ mod tests {
     #[test]
     fn fallback_curated_query_wraps_minmax_and_skips_count_scan() {
         let mut src = scripted([ok("1"), ok("1000"), ok("500")]);
-        let _ =
-            detect_with_base(&mut src, "SELECT id FROM public.users WHERE active", None).unwrap();
+        let _ = detect_with_base(
+            &mut src,
+            &crate::sql::Statement::in_test("SELECT id FROM public.users WHERE active"),
+            None,
+        )
+        .unwrap();
         assert!(
             src.seen_sql.iter().any(|s| s.contains("AS _rivet")),
             "min/max should still wrap for a curated query: {:?}",
@@ -988,7 +1023,12 @@ mod tests {
     #[test]
     fn fast_path_chunk_by_days_also_unwraps() {
         let mut src = scripted([ok("2024-01-01"), ok("2024-12-31")]);
-        let _ = detect_with_base(&mut src, "SELECT * FROM public.events", Some(7)).unwrap();
+        let _ = detect_with_base(
+            &mut src,
+            &crate::sql::Statement::in_test("SELECT * FROM public.events"),
+            Some(7),
+        )
+        .unwrap();
         for sql in &src.seen_sql {
             assert!(
                 !sql.contains("_rivet") && !sql.contains("FROM ("),
@@ -1124,7 +1164,7 @@ mod tests {
         let mut src = scripted([null()]);
         let err = query_wrapped_row_count(
             &mut src,
-            "SELECT * FROM t",
+            &crate::sql::Statement::in_test("SELECT * FROM t"),
             crate::sql::dialect::SqlEngine::Postgres,
         )
         .unwrap_err();

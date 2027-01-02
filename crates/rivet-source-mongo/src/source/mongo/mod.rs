@@ -1,7 +1,9 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
+use crate::answer::Answer;
 use crate::error::codes;
 use crate::scalar::{to_i64, whole_i64};
+use crate::source::mongo::broken_text::{Reader, readable};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::{Arc, Weak};
@@ -11,6 +13,7 @@ use arrow::datatypes::{Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use futures_util::TryStreamExt;
 use mongodb::Client;
+use mongodb::action::Action as _;
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{Bson, Document, RawDocumentBuf, doc};
 use mongodb::options::{ClientOptions, CollectionOptions, ReadConcern};
@@ -20,13 +23,14 @@ use crate::config::{MongoConfig, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
 use crate::secret::Secret;
 use crate::source::batch_controller::{AdaptiveBatchController, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, HoldsNull, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, KeySampler, Source};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 use crate::unreachable::cause_by_wire;
 
+mod broken_text;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod doctor;
@@ -40,6 +44,8 @@ pub(crate) use document_text::DocumentText;
 pub use interface::MongoEngine;
 pub(crate) mod id_types;
 mod stored;
+mod stream_cursor;
+use stream_cursor::{HeldStream, PoolTraffic};
 
 /// Map rivet's [`TlsConfig`] onto the mongodb driver's `Tls`, mirroring the SQL engines' posture.
 fn tls_to_mongo(cfg: &TlsConfig) -> mongodb::options::Tls {
@@ -62,6 +68,8 @@ struct SharedClient {
     /// Database resolved from the connection URL path (`mongodb://…/<db>`).
     db: String,
     heartbeat: KeptHeartbeat,
+    /// What its connection pool does; `None` behind a load balancer.
+    traffic: Option<Arc<PoolTraffic>>,
 }
 
 /// The server a [`SharedClient`] talks to: its URL and TLS policy.
@@ -106,7 +114,7 @@ impl SharedClient {
         )?;
         let heartbeat = KeptHeartbeat::default();
         let kept = Arc::clone(&heartbeat);
-        let (client, db) = rt.block_on(async {
+        let (client, db, traffic) = rt.block_on(async {
             let mut opts = ClientOptions::parse(url).await.mongo()?;
             default_server_selection_timeout(&mut opts);
             default_pool_ceiling(&mut opts);
@@ -114,6 +122,7 @@ impl SharedClient {
                 opts.tls = Some(tls_to_mongo(cfg));
             }
             opts.sdam_event_handler = Some(keep_heartbeat(kept));
+            let traffic = PoolTraffic::watched(&mut opts);
             let db = opts.default_database.clone().ok_or_else(|| {
                 crate::error::coded(
                     crate::error::codes::CONFIG_SOURCE_URL_INVALID,
@@ -121,13 +130,14 @@ impl SharedClient {
                         .to_string(),
                 )
             })?;
-            Ok::<_, anyhow::Error>((Client::with_options(opts).mongo()?, db))
+            Ok::<_, anyhow::Error>((Client::with_options(opts).mongo()?, db, traffic))
         })?;
         Ok(Self {
             rt,
             client,
             db,
             heartbeat,
+            traffic,
         })
     }
 
@@ -183,6 +193,13 @@ impl MongoSession {
     }
     pub fn db(&self) -> &str {
         &self.shared.db
+    }
+    /// `driver`, a change stream of this session, as one that is over at the server once dropped.
+    fn held<T: serde::de::DeserializeOwned>(
+        &self,
+        driver: mongodb::change_stream::ChangeStream<T>,
+    ) -> HeldStream<T> {
+        HeldStream::new(driver, self.shared.traffic.clone())
     }
     /// Drive a future to completion on the client's runtime.
     pub fn block_on<T>(&self, fut: impl std::future::Future<Output = T>) -> T {
@@ -563,6 +580,29 @@ impl MongoSource {
         Ok(())
     }
 
+    /// The row count `sql` asks for, counted within `limit_s` seconds (0 = no limit); `None` for any other question.
+    fn counted_within(&self, sql: &crate::sql::Statement, limit_s: u64) -> Result<Option<String>> {
+        if !sql.to_ascii_lowercase().contains("count(") {
+            return Ok(None);
+        }
+        let Some(coll_name) = last_from_identifier(sql) else {
+            return Ok(None);
+        };
+        let coll = self
+            .session
+            .client()
+            .database(self.session.db())
+            .collection::<Document>(coll_name);
+        let count = coll
+            .count_documents(doc! {})
+            .optional(server_limit(limit_s), |read, t| read.max_time(t));
+        let n = self
+            .session
+            .block_on(async { count.await })
+            .within(limit_s)?;
+        Ok(Some(n.to_string()))
+    }
+
     /// The `_id`s of a random sample of `collection` between the bounds of `window`, in order; without a `floor` the server draws it by its random cursor.
     fn sampled_ids(
         &self,
@@ -570,6 +610,7 @@ impl MongoSource {
         window: Document,
         floor: bool,
         n: usize,
+        limit_s: u64,
     ) -> Result<Vec<Bson>> {
         let sample = doc! { "$sample": { "size": sample_size(n) } };
         let within = doc! { "$match": window };
@@ -582,7 +623,7 @@ impl MongoSource {
             .session
             .client()
             .database(self.session.db())
-            .collection::<Document>(collection);
+            .collection::<RawDocumentBuf>(collection);
         self.session.block_on(async move {
             let mut cursor = coll
                 .aggregate([
@@ -591,15 +632,24 @@ impl MongoSource {
                     doc! { "$sort": { "_id": 1 } },
                     doc! { "$project": { "_id": 1 } },
                 ])
+                .optional(server_limit(limit_s), |read, t| read.max_time(t))
                 .await
-                .mongo()?;
+                .within(limit_s)?
+                .with_type::<RawDocumentBuf>();
             let mut ids = Vec::new();
-            while let Some(d) = cursor.try_next().await.mongo()? {
+            while let Some(raw) = cursor.try_next().await.within(limit_s)? {
+                let d = broken_text::document(&raw, Reader::Collection(collection))?;
                 ids.extend(d.get("_id").cloned());
             }
             Ok(ids)
         })
     }
+}
+
+/// The limit a read of `limit_s` seconds gives the server; `None` for 0, no limit.
+fn server_limit(limit_s: u64) -> Option<std::time::Duration> {
+    (limit_s > 0 && seeded!("mongo-statement-timeout-not-sent", false, true))
+        .then(|| std::time::Duration::from_secs(limit_s))
 }
 
 /// How many documents a sample draws to cut a read into `parts` ranges.
@@ -608,7 +658,12 @@ fn sample_size(parts: usize) -> i64 {
 }
 
 impl KeySampler for MongoSource {
-    fn key_ceiling(&mut self, relation: &str, anchor: Option<&str>) -> Result<Option<String>> {
+    fn key_ceiling(
+        &mut self,
+        relation: &str,
+        anchor: Option<&str>,
+        limit_s: u64,
+    ) -> Result<Option<String>> {
         self.confirm_collection(relation)?;
         self.guard_id_type(relation)?;
         let after = anchor.map(decode_id_cursor).transpose()?;
@@ -616,13 +671,20 @@ impl KeySampler for MongoSource {
             .session
             .client()
             .database(self.session.db())
-            .collection::<Document>(relation);
+            .collection::<RawDocumentBuf>(relation);
         let newest = coll
             .find_one(id_filter("$gt", after.as_ref(), None))
             .sort(doc! { "_id": -1 })
-            .projection(doc! { "_id": 1 });
-        let newest = self.session.block_on(async { newest.await }).mongo()?;
+            .projection(doc! { "_id": 1 })
+            .optional(server_limit(limit_s), |read, t| read.max_time(t));
+        let newest = self
+            .session
+            .block_on(async { newest.await })
+            .within(limit_s)?;
+        let reading = Reader::Collection(relation);
+        let newest = newest.map(|raw| broken_text::document(&raw, reading));
         newest
+            .transpose()?
             .and_then(|d| d.get("_id").map(encode_id_cursor))
             .transpose()
     }
@@ -633,6 +695,7 @@ impl KeySampler for MongoSource {
         parts: usize,
         floor: Option<&str>,
         ceil: Option<&str>,
+        limit_s: u64,
     ) -> Result<Vec<String>> {
         self.confirm_collection(relation)?;
         self.guard_id_type(relation)?;
@@ -642,7 +705,7 @@ impl KeySampler for MongoSource {
         let after = floor.map(decode_id_cursor).transpose()?;
         let last = ceil.map(decode_id_cursor).transpose()?;
         let window = id_filter("$gt", after.as_ref(), last.as_ref());
-        let ids = self.sampled_ids(relation, window, after.is_some(), parts)?;
+        let ids = self.sampled_ids(relation, window, after.is_some(), parts, limit_s)?;
         let cuts = (1..parts).filter_map(|i| ids.get(i * ids.len() / parts));
         let mut bounds = cuts
             .filter(|cut| last.as_ref() != Some(*cut))
@@ -909,7 +972,7 @@ impl Catalog for MongoSource {
     /// The JSON-blob model has a fixed two-column schema; the flat `_id` is labelled by the BSON types the named collection holds.
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         self.flat_mappings(
@@ -922,7 +985,7 @@ impl Catalog for MongoSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -936,21 +999,28 @@ impl Catalog for MongoSource {
         column_grants::readable_columns_for_batch(&self.session, table.as_written()).map(Some)
     }
 
-    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
-        Ok(None)
+    fn column_nullable(
+        &mut self,
+        _query: &crate::sql::Statement,
+        _column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
+        Ok(nullability(None))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         let collection = collection_of(crate::sql::strip_select_star_from(query), query)?;
@@ -1038,10 +1108,10 @@ impl Source for MongoSource {
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
-        _statement_timeout_s: u64,
+        sql: &crate::sql::Statement,
+        statement_timeout_s: u64,
     ) -> Result<Option<String>> {
-        self.query_scalar(sql)
+        self.counted_within(sql, statement_timeout_s)
     }
 
     fn renew(&mut self, _ask: bool) -> bool {
@@ -1148,6 +1218,7 @@ impl Source for MongoSource {
             None => self.warn_if_heterogeneous_id(coll_name, span),
         }
 
+        let limit_s = request.tuning.statement_timeout_s;
         let total = self.session.block_on(async {
             let filter = id_filter(past, after_id.as_ref(), last_id.as_ref());
             let mut find = coll.find(filter);
@@ -1159,7 +1230,10 @@ impl Source for MongoSource {
             if no_cursor_timeout {
                 find = find.no_cursor_timeout(true);
             }
-            let mut cursor = find.await.mongo()?;
+            if let Some(limit) = server_limit(limit_s) {
+                find = find.max_time(limit);
+            }
+            let mut cursor = find.await.within(limit_s)?;
             let mut out = Documents {
                 schema,
                 most: batch_rows,
@@ -1169,10 +1243,15 @@ impl Source for MongoSource {
                 sink,
             };
             let mut max_id: Option<Bson> = None;
-            while let Some(raw) = cursor.try_next().await.mongo()? {
-                let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
-                let id = id.map(document_text::bson_of).transpose()?;
-                let json = text.render(&raw)?;
+            while let Some(raw) = cursor.try_next().await.within(limit_s)? {
+                let read = || {
+                    let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
+                    Ok((
+                        id.map(document_text::bson_of).transpose()?,
+                        text.render(&raw)?,
+                    ))
+                };
+                let (id, json) = readable(&raw, Reader::Collection(coll_name), read())?;
                 let id_text = id_to_string(id.as_ref());
                 if page_limit.is_some() {
                     max_id = id;
@@ -1197,23 +1276,8 @@ impl Source for MongoSource {
     }
 
     /// The only scalar rivet asks a `mode: full` source is the reconcile row count.
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        if !sql.to_ascii_lowercase().contains("count(") {
-            return Ok(None);
-        }
-        let Some(coll_name) = last_from_identifier(sql) else {
-            return Ok(None);
-        };
-        let coll = self
-            .session
-            .client()
-            .database(self.session.db())
-            .collection::<Document>(coll_name);
-        let n = self
-            .session
-            .block_on(async move { coll.count_documents(doc! {}).await })
-            .mongo()?;
-        Ok(Some(n.to_string()))
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
+        self.counted_within(sql, 0)
     }
 
     fn server_context(&mut self) -> Option<String> {
@@ -1300,6 +1364,20 @@ fn harm_from_server_status(status: &Document) -> Vec<(String, i64)> {
 }
 
 impl MongoSession {
+    /// Whether this login may run `serverStatus`, the command the harm metrics are read from; `None` when the server gave another answer.
+    pub(crate) fn may_read_server_status(&self) -> Option<bool> {
+        let db = self.client().database(self.db());
+        let asked = self.block_on(async { db.run_command(doc! { "serverStatus": 1 }).await });
+        match asked {
+            Ok(_) => Some(true),
+            Err(e) => not_allowed(&e).then_some(seeded!(
+                "mongo-doctor-silent-without-server-status",
+                true,
+                false
+            )),
+        }
+    }
+
     /// The connections the server can still take, from `serverStatus`; `None` when the account may not ask.
     pub(crate) fn available_connections(&self) -> Option<u32> {
         self.block_on(async {
@@ -2016,7 +2094,8 @@ mod collection_identity_tests {
         tuning: &SourceTuning,
     ) -> (Result<()>, usize) {
         let overrides = ColumnOverrides::default();
-        let mut request = ExportRequest::unwrapped("SELECT * FROM t", tuning, &overrides);
+        let whole = crate::sql::Statement::in_test("SELECT * FROM t");
+        let mut request = ExportRequest::unwrapped(&whole, tuning, &overrides);
         request.page_limit = page_limit;
         let mut sink = Rows::default();
         let outcome = source.export(&request, &mut sink);
@@ -2105,7 +2184,7 @@ mod collection_identity_tests {
         let mut mongo = source(&fake);
         assert_eq!(
             mongo
-                .query_scalar_within("SELECT count(*) FROM t", 1)
+                .query_scalar_within(&crate::sql::Statement::in_test("SELECT count(*) FROM t"), 1)
                 .unwrap(),
             Some("5".to_string())
         );
@@ -2320,18 +2399,18 @@ mod collection_identity_tests {
     fn the_key_bounds_are_the_quantiles_of_a_sample_of_the_window() {
         let fake = FakeMongo::serving(&FIRST, documents(8));
         let mut run = source(&fake);
-        let bounds = run.key_bounds("t", 4, None, None).unwrap();
+        let bounds = run.key_bounds("t", 4, None, None, 0).unwrap();
         assert_eq!(bounds, [key(2), key(4), key(6)]);
-        assert_eq!(run.key_bounds("t", 2, None, None).unwrap(), [key(4)]);
+        assert_eq!(run.key_bounds("t", 2, None, None, 0).unwrap(), [key(4)]);
         let after = ["$sample", "$match", "$sort", "$project"].map(str::to_string);
         assert_eq!(sampled(&fake), (after.to_vec(), doc! {}));
-        let bounds = run.key_bounds("t", 4, None, Some(&key(6))).unwrap();
+        let bounds = run.key_bounds("t", 4, None, Some(&key(6)), 0).unwrap();
         assert_eq!(bounds, [key(2), key(4)], "a cut at the ceiling is no cut");
         assert_eq!(
             sampled(&fake),
             (after.to_vec(), doc! { "_id": { "$lte": 6 } })
         );
-        run.key_bounds("t", 4, Some(&key(1)), Some(&key(6)))
+        run.key_bounds("t", 4, Some(&key(1)), Some(&key(6)), 0)
             .unwrap();
         let before = ["$match", "$sample", "$sort", "$project"].map(str::to_string);
         assert_eq!(
@@ -2339,7 +2418,7 @@ mod collection_identity_tests {
             (before.to_vec(), doc! { "_id": { "$gt": 1, "$lte": 6 } })
         );
         assert_eq!(
-            run.key_bounds("t", 1, None, None).unwrap(),
+            run.key_bounds("t", 1, None, None, 0).unwrap(),
             Vec::<String>::new()
         );
         assert!(
@@ -2348,7 +2427,7 @@ mod collection_identity_tests {
         );
         fake.shelf.lock().unwrap().docs = documents(1);
         assert_eq!(
-            run.key_bounds("t", 4, None, None).unwrap(),
+            run.key_bounds("t", 4, None, None, 0).unwrap(),
             [key(0)],
             "one document cuts at itself: the ranges past it are empty"
         );
@@ -2367,7 +2446,10 @@ mod collection_identity_tests {
             }
         }));
         let mut run = source(&fake);
-        assert_eq!(run.key_ceiling("t", Some(&key(3))).unwrap(), Some(key(0)));
+        assert_eq!(
+            run.key_ceiling("t", Some(&key(3)), 0).unwrap(),
+            Some(key(0))
+        );
         let last = asked.lock().unwrap().last().cloned().unwrap();
         assert_eq!(
             last.get_document("filter").unwrap(),
@@ -2375,9 +2457,9 @@ mod collection_identity_tests {
         );
         assert_eq!(last.get_document("sort").unwrap(), &doc! { "_id": -1 });
         fake.shelf.lock().unwrap().docs.clear();
-        assert_eq!(run.key_ceiling("t", None).unwrap(), None);
+        assert_eq!(run.key_ceiling("t", None, 0).unwrap(), None);
         fake.shelf.lock().unwrap().uuid = None;
-        let gone = source(&fake).key_ceiling("t", None).map(drop);
+        let gone = source(&fake).key_ceiling("t", None, 0).map(drop);
         assert_eq!(code(gone), Some("RIVET_SOURCE_COLLECTION_NOT_FOUND"));
         let mixed = FakeMongo::serving(&FIRST, documents(1));
         mixed.shelf.lock().unwrap().on_find = Some(Box::new(|shelf, _| {
@@ -2386,9 +2468,43 @@ mod collection_identity_tests {
                 _ => doc! { "_id": "one" },
             }];
         }));
-        let refused = source(&mixed).key_bounds("t", 4, None, None).map(drop);
+        let refused = source(&mixed).key_bounds("t", 4, None, None, 0).map(drop);
         assert_eq!(code(refused), Some("RIVET_SOURCE_KEYSET_KEY_UNORDERED"));
         assert!(mixed.shelf.lock().unwrap().sampled.is_none());
+    }
+
+    /// Every read of an export carries the limit it was given, and the server's cut is the statement timeout's code; no limit, and the count of `--reconcile`, carry none.
+    #[test]
+    fn a_read_past_its_limit_is_cut_by_the_server() {
+        let fake = FakeMongo::serving(&FIRST, documents(3));
+        fake.shelf.lock().unwrap().works_ms = 5_000;
+        let count = &crate::sql::Statement::in_test("SELECT COUNT(*) FROM t");
+        let within = |limit_s: u64| {
+            let mut run = source(&fake);
+            let tuning = SourceTuning {
+                statement_timeout_s: limit_s,
+                ..SourceTuning::from_config(None)
+            };
+            let overrides = ColumnOverrides::default();
+            let base = crate::sql::Statement::in_test("SELECT * FROM t");
+            let request = ExportRequest::unwrapped(&base, &tuning, &overrides);
+            [
+                run.export(&request, &mut Rows::default()).map(drop),
+                run.key_ceiling("t", None, limit_s).map(drop),
+                run.key_bounds("t", 2, None, None, limit_s).map(drop),
+                run.query_scalar_within(count, limit_s).map(drop),
+            ]
+        };
+        for cut in within(1) {
+            assert_eq!(code(cut), Some("RIVET_SOURCE_STATEMENT_TIMEOUT"));
+        }
+        for limit_s in [0, 6] {
+            for read in within(limit_s) {
+                read.expect("the server has the time");
+            }
+        }
+        let counted = source(&fake).query_scalar(count).unwrap();
+        assert_eq!(counted, Some("3".to_string()));
     }
 
     /// A range worker's page is bounded on both sides, and its `_id` types are checked once.
@@ -2409,7 +2525,8 @@ mod collection_identity_tests {
             cursor_column: None,
             last_run_at: None,
         };
-        let request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides)
+        let whole = crate::sql::Statement::in_test("SELECT * FROM t");
+        let request = ExportRequest::unwrapped(&whole, &tuning, &overrides)
             .with_cursor(Some(&from))
             .with_upper_bound(Some(&ceil))
             .with_page_limit(10);
