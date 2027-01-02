@@ -133,9 +133,25 @@ pub struct StatementLimits {
     pub lock_timeout_s: u64,
     /// The limit of a question about the rows, such as the `MIN` of a key.
     pub question_timeout_s: u64,
+    /// The lock limit of the read that follows, which a session that has it keeps where `lock_timeout_s` is off.
+    pub lock_timeout_kept_s: u64,
 }
 
 impl StatementLimits {
+    /// Whether these limits stop no statement.
+    pub fn are_off(self) -> bool {
+        self.statement_timeout_s + self.lock_timeout_s + self.question_timeout_s == 0
+    }
+
+    /// These limits on a session whose lock limit is `held` seconds: a limit the next read needs again is not taken off for a question in between.
+    pub fn on_a_session_with(self, held: u64) -> Self {
+        let keeps = self.lock_timeout_s == 0 && held == self.lock_timeout_kept_s;
+        Self {
+            lock_timeout_s: if keeps { held } else { self.lock_timeout_s },
+            ..self
+        }
+    }
+
     /// These limits with the one of a question on every statement.
     pub fn for_questions(self) -> Self {
         Self {
@@ -152,6 +168,7 @@ impl SourceTuning {
             statement_timeout_s: self.statement_timeout_s,
             lock_timeout_s: self.lock_timeout_s,
             question_timeout_s: self.question_timeout_s,
+            lock_timeout_kept_s: 0,
         }
     }
 
@@ -168,6 +185,7 @@ impl SourceTuning {
         let limits = self.probe_limits().for_questions();
         StatementLimits {
             lock_timeout_s: limits.lock_timeout_s.min(self.question_lock_timeout_s),
+            lock_timeout_kept_s: limits.lock_timeout_s,
             ..limits
         }
     }
@@ -458,6 +476,38 @@ mod tests {
         assert_eq!(limits(Some(&written)), (7, 0));
         let written = only(|c| c.lock_timeout_s = Some(3));
         assert_eq!(limits(Some(&written)), (0, 3));
+    }
+
+    /// A session under the default lock limit keeps it for a question before the read; any other limit gives way to what the config writes.
+    #[test]
+    fn a_question_leaves_the_lock_limit_the_next_read_needs() {
+        let on = |cfg: Option<&TuningConfig>, held| {
+            let limits = SourceTuning::from_config(cfg).question_limits();
+            limits.on_a_session_with(held).lock_timeout_s
+        };
+        assert_eq!([on(None, 30), on(None, 1), on(None, 0)], [30, 0, 0]);
+        let off = only(|c| c.lock_timeout_s = Some(0));
+        assert_eq!(on(Some(&off), 30), 0);
+        let written = only(|c| c.lock_timeout_s = Some(3));
+        assert_eq!(on(Some(&written), 30), 3);
+        let read = SourceTuning::from_config(None).limits();
+        assert_eq!(read.on_a_session_with(1).lock_timeout_s, 30);
+    }
+
+    /// Limits are off only when no statement is stopped by one.
+    #[test]
+    fn one_limit_is_enough_to_be_on() {
+        let off = |cfg: Option<&TuningConfig>| {
+            let limits = SourceTuning::from_config(cfg).question_limits();
+            limits.are_off()
+        };
+        assert!(off(None));
+        for written in [
+            only(|c| c.lock_timeout_s = Some(3)),
+            only(|c| c.statement_timeout_s = Some(7)),
+        ] {
+            assert!(!off(Some(&written)));
+        }
     }
 
     #[test]

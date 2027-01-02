@@ -69,9 +69,9 @@ pub struct MssqlSource {
     config: Config,
     /// Pooler/gateway classification, sampled once at connect time.
     proxy_kind: MssqlProxyKind,
-    /// Whether the export issued `SET LOCK_TIMEOUT` on this connection, so the `Drop` teardown knows to reset it (Epic 18 B2.
-    lock_timeout_applied: bool,
-    /// The limits [`Source::limit_statements`] put on the statements outside an export.
+    /// The `SET LOCK_TIMEOUT` in seconds `client` has from this source; 0 when it has none to take back.
+    lock_timeout_set_s: u64,
+    /// The limits of the next statement; [`MssqlSource::session`] gives the session its lock limit once a statement needs it.
     limits: crate::tuning::StatementLimits,
     /// Whether an incremental read switched this session to `SNAPSHOT`, so `Drop` resets it.
     snapshot_applied: bool,
@@ -124,6 +124,14 @@ async fn session_set(client: &mut MssqlClient, set: &str) -> tiberius::Result<()
         .map(drop)
 }
 
+/// The `SET` that turns a session's lock limit from `has` into `wanted` seconds (0 = none); `None` when it has it.
+fn lock_timeout_change(has: u64, wanted: u64) -> Option<String> {
+    (wanted != has).then(|| match wanted {
+        0 => "SET LOCK_TIMEOUT -1".to_string(),
+        seconds => format!("SET LOCK_TIMEOUT {}", seconds * 1000),
+    })
+}
+
 /// Whether the catalog of the one table `query` reads, `found` or not, types every column it returns: the table is read whole.
 fn catalog_types_every_column(found: bool, query: &str) -> bool {
     let whole = found && crate::sql::strip_select_star_from(query).is_some();
@@ -156,7 +164,7 @@ impl Drop for MssqlSource {
 impl MssqlSource {
     /// The statement that takes back what this source set on its session, `None` when it set nothing.
     fn undo(&self) -> Option<&'static str> {
-        match (self.lock_timeout_applied, self.snapshot_applied) {
+        match (self.lock_timeout_set_s > 0, self.snapshot_applied) {
             (false, false) => None,
             (true, false) => Some("SET LOCK_TIMEOUT -1"),
             (false, true) => Some("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"),
@@ -182,7 +190,7 @@ impl MssqlSource {
             Err(late) => crate::error::best_effort::<()>("mssql: resetting the session", Err(late)),
         }
         if taken {
-            self.lock_timeout_applied = false;
+            self.lock_timeout_set_s = 0;
             self.snapshot_applied = false;
         }
         taken
@@ -346,7 +354,7 @@ impl MssqlSource {
             client: Some(client),
             config,
             proxy_kind: MssqlProxyKind::Direct,
-            lock_timeout_applied: false,
+            lock_timeout_set_s: 0,
             limits: Default::default(),
             snapshot_applied: false,
             locking_read_warned: false,
@@ -379,8 +387,27 @@ impl MssqlSource {
         source.kept.give(Box::new(self));
     }
 
-    /// The runtime and the open connection, opened again when a cancelled read closed it.
+    /// The runtime and the open connection with the lock limit of the next statement.
     pub(crate) fn session(&mut self) -> Result<(&Runtime, &mut MssqlClient)> {
+        let limits = self.limits.on_a_session_with(self.lock_timeout_set_s);
+        let seconds = limits.lock_timeout_s;
+        if let Some(set) = lock_timeout_change(self.lock_timeout_set_s, seconds) {
+            let (rt, client) = self.connection()?;
+            rt.block_on(session_set(client, &set)).map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
+                    "mssql: SET LOCK_TIMEOUT failed",
+                    e,
+                )
+            })?;
+            self.lock_timeout_set_s = seconds;
+        }
+        self.connection()
+    }
+
+    /// The runtime and the open connection, opened again when a cancelled read closed it.
+    fn connection(&mut self) -> Result<(&Runtime, &mut MssqlClient)> {
         let client = match self.client.take() {
             Some(open) => open,
             None => {
@@ -407,7 +434,7 @@ impl MssqlSource {
         if let Some(answer) = answer {
             return answer;
         }
-        let (rt, client) = self.session()?;
+        let (rt, client) = self.connection()?;
         crate::error::best_effort(
             "mssql: cancelling a query past its limit",
             rt.block_on(async { tokio::time::timeout(CANCEL_WAIT, client.cancel_query()).await }),
@@ -419,28 +446,8 @@ impl MssqlSource {
     /// Close the connection with whatever answer is still on its way, which the server then stops sending.
     fn hang_up(&mut self) {
         self.client = None;
-        self.lock_timeout_applied = false;
+        self.lock_timeout_set_s = 0;
         self.snapshot_applied = false;
-    }
-
-    /// Give this session `SET LOCK_TIMEOUT` of `seconds`; 0 takes back the one it was given.
-    fn apply_lock_timeout(&mut self, seconds: u64) -> Result<()> {
-        let set = match (seconds, self.lock_timeout_applied) {
-            (0, false) => return Ok(()),
-            (0, true) => "SET LOCK_TIMEOUT -1".to_string(),
-            _ => format!("SET LOCK_TIMEOUT {}", seconds * 1000),
-        };
-        let (rt, client) = self.session()?;
-        rt.block_on(session_set(client, &set)).map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                "mssql: SET LOCK_TIMEOUT failed",
-                e,
-            )
-        })?;
-        self.lock_timeout_applied = seconds > 0;
-        Ok(())
     }
 
     /// Expose the proxy classification for diagnostics (preflight, integration tests).
@@ -1087,7 +1094,8 @@ impl Source for MssqlSource {
         let built: BuiltQuery = build_export_query(request, crate::sql::dialect::SqlEngine::Mssql)?;
         let sql = built.sql.clone();
         let statement_timeout_s = request.tuning.statement_timeout_s;
-        self.apply_lock_timeout(request.tuning.lock_timeout_s)?;
+        self.limits.lock_timeout_s = request.tuning.lock_timeout_s;
+        self.limits.lock_timeout_kept_s = 0;
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
         let catalog_hints = self.mssql_catalog_hints_opt(hint_query);
@@ -1154,7 +1162,7 @@ impl Source for MssqlSource {
 
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
         self.limits = limits;
-        self.apply_lock_timeout(limits.lock_timeout_s)
+        Ok(())
     }
 
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
@@ -2095,6 +2103,17 @@ mod tests {
             self.0.push(token);
         }
         fn note_nulled(&mut self, _: &str, _: u64) {}
+    }
+
+    /// A session is sent its lock limit once: again only when the next statement needs another one.
+    #[test]
+    fn a_lock_limit_is_sent_only_when_it_changes() {
+        use crate::mssql::lock_timeout_change;
+        let sent = |has, wanted| lock_timeout_change(has, wanted);
+        assert_eq!([sent(0, 0), sent(30, 30)], [None, None]);
+        assert_eq!(sent(0, 30).as_deref(), Some("SET LOCK_TIMEOUT 30000"));
+        assert_eq!(sent(30, 1).as_deref(), Some("SET LOCK_TIMEOUT 1000"));
+        assert_eq!(sent(30, 0).as_deref(), Some("SET LOCK_TIMEOUT -1"));
     }
 
     /// The cursors an incremental read over `ticks` (100 ns steps past midnight, one batch each) of a `datetime2` tells, its column declared `declared`.

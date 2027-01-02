@@ -433,7 +433,16 @@ const LOCK_LIMIT: StatementLimits = StatementLimits {
     statement_timeout_s: 0,
     question_timeout_s: 0,
     lock_timeout_s: 1,
+    lock_timeout_kept_s: 0,
 };
+
+/// How many requests the session has sent, as SQL Server counts them.
+const MSSQL_REQUESTS: &str = "SELECT CAST(num_reads AS VARCHAR(20)) FROM sys.dm_exec_connections \
+                              WHERE session_id = @@SPID";
+
+/// How many statements the session has sent, as MySQL counts them.
+const MYSQL_REQUESTS: &str = "SELECT VARIABLE_VALUE FROM performance_schema.session_status \
+                              WHERE VARIABLE_NAME = 'Questions'";
 
 /// The columns of a table another session holds locked are refused at the lock limit, and those of a free table are read under it; the length of the wait is not asked of SQL Server, whose own timer can run several times too fast, but the limit its session holds is.
 fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
@@ -448,6 +457,12 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
         s.catalog()
             .type_mappings(&Statement::in_test(&query), &Default::default())
     };
+    if matches!(engine, SqlEngine::Mysql) {
+        keeps_the_limit_the_next_read_needs(s, MYSQL_REQUESTS, 4);
+    }
+    if matches!(engine, SqlEngine::Mssql) {
+        keeps_the_limit_the_next_read_needs(s, MSSQL_REQUESTS, 2);
+    }
     s.limit_statements(LOCK_LIMIT).unwrap();
     assert_eq!(described(s).unwrap().len(), 2);
     if let Some(_held) = crate::live_stop_class::locked_against_readers(engine, &table) {
@@ -467,10 +482,41 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
                 .query_scalar(&Statement::in_test("SELECT @@LOCK_TIMEOUT"))
                 .unwrap();
             assert_eq!(set.as_deref(), Some("-1"), "no limit of the export before");
+            sends_no_limit_the_session_has(s);
         } else {
             assert!(waited >= 500, "waited {waited} ms");
         }
     }
+}
+
+/// A lock limit taken back and given again before the next statement costs the SQL Server of `s` no request, as the server counts them.
+fn sends_no_limit_the_session_has(s: &mut Noted) {
+    s.limit_statements(LOCK_LIMIT).unwrap();
+    let [before, after] = [(); 2].map(|()| {
+        s.limit_statements(Default::default()).unwrap();
+        s.limit_statements(LOCK_LIMIT).unwrap();
+        let told = s.query_scalar(&Statement::in_test(MSSQL_REQUESTS)).unwrap();
+        told.expect("a count").parse::<i64>().expect("a number")
+    });
+    assert_eq!(after - before, 1, "the question alone is sent");
+}
+
+/// The lock limit of a read stays on the session of `s` through the questions between two reads, so neither is sent a `SET`, as the server counts in `sql`; `asked` is what two questions take, on MySQL each with one about the clock.
+fn keeps_the_limit_the_next_read_needs(s: &mut Noted, sql: &str, asked: i64) {
+    let read = StatementLimits {
+        lock_timeout_s: 30,
+        ..Default::default()
+    };
+    let question = StatementLimits {
+        lock_timeout_kept_s: 30,
+        ..Default::default()
+    };
+    let [before, _, after] = [read, question, read].map(|limits| {
+        s.limit_statements(limits).unwrap();
+        let told = s.query_scalar(&Statement::in_test(sql)).unwrap();
+        told.expect("a count").parse::<i64>().expect("a number")
+    });
+    assert_eq!(after - before, asked, "only the questions are sent");
 }
 
 /// A renewed source waits for a lock past the limit of the export before, and on PostgreSQL another session is told at once what it had read.

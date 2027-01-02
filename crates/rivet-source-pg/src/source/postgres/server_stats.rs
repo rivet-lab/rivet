@@ -192,6 +192,7 @@ impl PgStats {
             statement_timeout_s: seconds,
             lock_timeout_s: seconds,
             question_timeout_s: seconds,
+            lock_timeout_kept_s: 0,
         };
         let rows = read_pinned_within(&mut self.0, limits, |c| {
             c.batch_execute(ONLY_THE_SERVERS_OWN)?;
