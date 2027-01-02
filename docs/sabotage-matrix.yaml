@@ -1722,6 +1722,27 @@ scenarios:
     varies: none
     cell: { test: a_run_whose_state_server_falls_silent_stops_and_runs_again }
 
+  - id: killed_export_upload
+    what: "a batch run of each mode killed with SIGKILL while it sends a part in pieces, in S3 and, for `mode: full`, in GCS: a run started beside it takes nothing from it, the next run aborts every upload the killed one left and none of another name, and each row is delivered once"
+    postgres: { test: a_killed_export_leaves_no_upload_postgres }
+    mysql: { test: a_killed_export_leaves_no_upload_mysql }
+    mssql: { test: a_killed_export_leaves_no_upload_mssql }
+    oracle: { test: a_killed_export_leaves_no_upload_oracle }
+    mongo: { test: a_killed_export_leaves_no_upload_mongo }
+
+  - id: killed_stream_upload
+    what: "a `mode: cdc` run killed with SIGKILL while it sends a part in pieces to S3: the next run aborts the upload and none of another name, and each change is delivered once"
+    postgres: { test: a_killed_stream_leaves_no_upload_postgres }
+    mysql: { test: a_killed_stream_leaves_no_upload_mysql }
+    mssql: { test: a_killed_stream_leaves_no_upload_mssql }
+    oracle: { test: a_killed_stream_leaves_no_upload_oracle }
+    mongo: { test: a_killed_stream_leaves_no_upload_mongo }
+
+  - id: live_run_upload
+    what: "an export started a second time while its first run sends a part in pieces: the second run is refused and aborts nothing, the first one delivers every row"
+    varies: none
+    cell: { test: a_live_run_keeps_its_upload_and_delivers }
+
   - id: takeaway_postgres_state_of_a_load
     what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows"
     varies: none
