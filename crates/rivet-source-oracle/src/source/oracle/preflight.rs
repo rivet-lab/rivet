@@ -12,6 +12,7 @@ use crate::source::preflight::{
 };
 use crate::sql::strip_select_star_from;
 use crate::sql::table_from_simple_query;
+use crate::tuning::StatementLimits;
 
 /// Oracle's preflight probe over one connection.
 struct OracleProbe {
@@ -28,7 +29,8 @@ pub(super) fn open(source: ProbedSource<'_>) -> Result<Box<dyn ExportProbe>> {
 }
 
 impl ExportProbe for OracleProbe {
-    fn facts(&mut self, export: &ExportConfig) -> Result<ProbeFacts> {
+    fn facts(&mut self, export: &ExportConfig, limits: StatementLimits) -> Result<ProbeFacts> {
+        self.conn.limit_statements(limits)?;
         facts_oracle(&mut self.conn, export, self.grants)
     }
 

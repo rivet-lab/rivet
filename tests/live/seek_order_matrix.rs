@@ -422,12 +422,13 @@ const ALL_DAYS: &[Days] = &[Days::Window, Days::Chunks, Days::Partitions];
 /// The code and exit of a mode whose column cannot be compared with a day.
 const NO_DAYS: (&str, i32) = ("RIVET_CONFIG_MODE_SETTING_INVALID", 1);
 
-/// A column compared with days: literals of which the first `before` lie before the window, the type `columns:` declares it, empty for none, the code and exit a split by it is refused by, the ways a run delivers it in and the ways it is refused in.
+/// A column compared with days: literals of which the first `before` lie before the window, the type `columns:` declares it, empty for none, why the second reader cannot read it, empty when it can, the code and exit a split by it is refused by, the ways a run delivers it in and the ways it is refused in.
 struct DayColumn {
     column_type: &'static str,
     keys: Vec<String>,
     before: usize,
     declared: &'static str,
+    unread: &'static str,
     unsplit: (&'static str, i32),
     delivered: &'static [Days],
     refused: &'static [Days],
@@ -445,6 +446,7 @@ fn day_column(
         keys: keys.to_vec(),
         before: 1,
         declared: "",
+        unread: "",
         unsplit: ("RIVET_SOURCE_PROBE_UNREADABLE", 5),
         delivered,
         refused,
@@ -477,6 +479,7 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
     };
     let strays = || DayColumn {
         before: 4,
+        unread: "the oracle reads a window over text as timestamps, and a text that is none stops it",
         ..day_column(
             "VARCHAR(60)",
             &texts(&["-", "0", "0000-00-00", "01/01/1900"]),
@@ -551,12 +554,12 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
     }
 }
 
-/// A run that compares `k` of `table`, as `declared` has it, with days: refused by the code `refused`, else the ids and rows it delivers, those before `days` ago left out by a window.
+/// A run that compares `k` of `table`, as `column` declares it, with days: refused by the code `refused`, else the ids and rows it delivers, those before `days` ago left out by a window.
 fn read_by_days(
     engine: SqlEngine,
     table: &str,
     days: u32,
-    (by, declared): (Days, &str),
+    (by, column): (Days, &DayColumn),
     refused: Option<(&str, i32)>,
 ) -> (usize, usize) {
     let export = if let SqlEngine::Pg = engine {
@@ -571,8 +574,11 @@ fn read_by_days(
         Days::Chunks => ("chunked", vec!["chunk_column: k", "chunk_by_days: 1"]),
         Days::Partitions => ("full", vec!["partition_by: k"]),
     };
-    lines.extend((!declared.is_empty()).then_some(declared));
+    lines.extend((!column.declared.is_empty()).then_some(column.declared));
     let mut rig = engine.staged(engine.rig(&export), mode, &lines);
+    if !column.unread.is_empty() {
+        rig = rig.no_oracle(column.unread);
+    }
     if by == Days::Partitions {
         rig = rig.dest_path(root.path().join("{partition}"));
     }
@@ -628,7 +634,7 @@ fn grade_days(engine: SqlEngine) -> Vec<String> {
                         Days::Chunks | Days::Partitions => column.unsplit,
                     };
                     let refusal = refused.then_some(code);
-                    let got = read_by_days(engine, &table, DAYS, (*by, column.declared), refusal);
+                    let got = read_by_days(engine, &table, DAYS, (*by, &column), refusal);
                     assert_eq!(got, (want, want));
                 }));
                 if day == first() {

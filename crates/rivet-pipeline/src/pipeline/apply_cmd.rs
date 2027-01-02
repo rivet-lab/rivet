@@ -311,21 +311,21 @@ fn admitted_config(
                 .iter()
                 .find(|e| e.name == artifact.export_name)
             {
-                load_spec::refuse_recorded_microseconds(
+                load_spec::refuse_recorded_unit(
                     assembly, &config, export, state, plan_dir, None, overrides,
                 )?;
             }
             Ok(Some(config))
         }
         Err(why) => {
-            load_spec::refuse_unchecked_microseconds(
+            load_spec::refuse_unchecked_unit(
                 assembly.warehouses,
                 (&plan.source, &artifact.export_name),
                 state,
                 overrides,
                 path,
                 || {
-                    let mut src = assembly.engines.create_source(&plan.source)?;
+                    let mut src = plan.connect(assembly.engines)?;
                     crate::plan::type_probe::probe_mappings(
                         src.as_mut(),
                         crate::plan::type_probe::ReadAs::by(plan),

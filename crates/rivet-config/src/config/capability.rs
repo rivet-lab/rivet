@@ -426,8 +426,8 @@ pub trait EngineCapabilities {
     /// Whether the server describes the columns of a statement wrapped in a cursor window as it describes those of the statement itself.
     fn window_keeps_column_types(self) -> bool;
 
-    /// Whether an earlier release loaded this engine's times at microseconds where this one delivers nanoseconds.
-    fn gained_nanoseconds(self) -> bool;
+    /// Whether an earlier release loaded this engine's times at another unit than this one delivers.
+    fn changed_time_units(self) -> bool;
 
     /// What `until_current: false` means on this engine, said in the continuous-model warning.
     fn continuous_shape(self) -> String;
@@ -736,7 +736,7 @@ impl EngineCapabilities for SourceType {
         }
     }
 
-    fn gained_nanoseconds(self) -> bool {
+    fn changed_time_units(self) -> bool {
         match self {
             SourceType::Mssql => true,
             SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
@@ -1136,9 +1136,9 @@ mod tests {
         );
     }
 
-    /// One server pins its log for a reader and one engine gained nanoseconds; every other engine answers no.
+    /// One server pins its log for a reader and one engine changed the unit of its times; every other engine answers no.
     #[test]
-    fn one_engine_pins_its_log_and_one_gained_nanoseconds() {
+    fn one_engine_pins_its_log_and_one_changed_its_time_units() {
         let those = |ask: fn(SourceType) -> bool| -> Vec<SourceType> {
             SourceType::ALL.into_iter().filter(|e| ask(*e)).collect()
         };
@@ -1146,7 +1146,7 @@ mod tests {
             those(SourceType::pins_log_for_reader),
             [SourceType::Postgres]
         );
-        assert_eq!(those(SourceType::gained_nanoseconds), [SourceType::Mssql]);
+        assert_eq!(those(SourceType::changed_time_units), [SourceType::Mssql]);
     }
 
     /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with; where the login picks the schema, progress is tied to it.

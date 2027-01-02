@@ -226,7 +226,7 @@ pub(crate) fn admission(
         column,
         fallback: coalesced.then_some(fallback).flatten(),
     };
-    let tuning = build::batch_tuning(config, config.source.tuning_of(export).as_ref());
+    let tuning = build::batch_tuning(&config.source, config.source.tuning_of(export).as_ref());
     let seconds = tuning.probe_limits().statement_timeout_s;
     let engine = SqlEngine::try_from(config.source.source_type)?;
     match free_of_null(src, engine, query, &cursor, seconds) {

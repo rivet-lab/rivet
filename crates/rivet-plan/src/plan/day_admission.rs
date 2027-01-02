@@ -38,20 +38,18 @@ enum Text<'a> {
     Other,
 }
 
-/// The runs of digits and of letters in `text`, each with where it starts.
-fn groups(text: &str) -> Vec<(usize, &str)> {
+/// The runs of digits and of letters in `text`, each with what precedes it.
+fn groups(text: &str) -> Vec<(&str, &str)> {
     let kind = |c: char| (c.is_ascii_digit(), c.is_alphanumeric());
-    let mut runs: Vec<(usize, &str)> = Vec::new();
-    for (at, c) in text.char_indices() {
-        let end = at + c.len_utf8();
-        match runs.last_mut() {
-            Some((start, run)) if run.chars().next().map(kind) == Some(kind(c)) => {
-                *run = &text[*start..end];
-            }
-            _ => runs.push((at, &text[at..end])),
+    let (mut rest, mut runs) = (text, Vec::new());
+    while let Some(first) = rest.chars().next() {
+        let after = rest.trim_start_matches(|c| kind(c) == kind(first));
+        let run = rest.strip_suffix(after).unwrap_or(rest);
+        if first.is_alphanumeric() {
+            runs.push((text.strip_suffix(rest).unwrap_or_default(), run));
         }
+        rest = after;
     }
-    runs.retain(|(_, run)| run.starts_with(char::is_alphanumeric));
     runs
 }
 
@@ -59,44 +57,48 @@ fn groups(text: &str) -> Vec<(usize, &str)> {
 fn read_text(text: &str) -> Text<'_> {
     let year_of = |run: &str| run.parse().ok().filter(|_| run.len() == 4);
     let groups = groups(text);
-    let first = match groups.first() {
-        Some((_, run)) if text.trim_start().starts_with(|c: char| c.is_ascii_digit()) => *run,
+    let (head, first) = match groups.first() {
+        Some((head, run))
+            if head.trim_start().is_empty() && run.starts_with(|c: char| c.is_ascii_digit()) =>
+        {
+            (*head, *run)
+        }
         _ => return Text::Other,
     };
     let packed = |form| chrono::NaiveDate::parse_from_str(first, form).is_ok();
-    if first.len() == 8 && !packed("%Y%m%d") && (packed("%d%m%Y") || packed("%m%d%Y")) {
+    let Some((four, rest)) = first.split_at_checked(4) else {
+        return match groups.get(2) {
+            Some((head, run)) if first.len() < 3 => Text::DayFirst {
+                head,
+                year: year_of(run),
+            },
+            _ => Text::Other,
+        };
+    };
+    if rest.len() == 4 && !packed("%Y%m%d") && (packed("%d%m%Y") || packed("%m%d%Y")) {
         return Text::DayFirst {
-            head: &first[..4],
-            year: year_of(&first[4..]),
+            head: four,
+            year: year_of(rest),
         };
     }
-    match (first.len(), groups.get(2)) {
-        (1 | 2, Some((at, run))) => Text::DayFirst {
-            head: &text[..*at],
-            year: year_of(run),
-        },
-        (4.., _) if text.starts_with(first) => first[..4].parse().map_or(Text::Other, Text::Year),
-        (4.., _) => Text::DayFirst {
-            head: &text[..text.len() - text.trim_start().len()],
-            year: year_of(&first[..4]),
-        },
-        _ => Text::Other,
+    match (head, year_of(four)) {
+        ("", Some(year)) => Text::Year(year),
+        (_, year) => Text::DayFirst { head, year },
     }
 }
 
 /// `day` in the form of `text` when that one starts with a year but sorts otherwise than `YYYY-MM-DD`, names a month, or counts seconds or milliseconds since 1970.
 fn written_as(text: &str, day: chrono::NaiveDate) -> Option<String> {
     let text = text.trim_end();
-    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
     let instant = || day.and_time(chrono::NaiveTime::MIN).and_utc();
-    match (digits, text[digits..].chars().next()) {
+    match (text.len() - rest.len(), rest.chars().next()) {
         (4, Some('-')) if text.len() == 7 => Some(day.format("%Y-%m").to_string()),
         (6, None) => Some(day.format("%Y%m").to_string()),
-        (4, Some(joint)) if joint != '-' && !joint.is_alphanumeric() => Some(
-            day.format("%Y-%m-%d")
-                .to_string()
-                .replace('-', &joint.to_string()),
-        ),
+        (4, Some(joint)) if joint != '-' && !joint.is_alphanumeric() => {
+            let day = day.format("%Y-%m-%d").to_string();
+            Some(day.replace('-', &joint.to_string()))
+        }
         (8, _) => Some(day.format("%Y%m%d").to_string()),
         (10, None) => Some(instant().timestamp().to_string()),
         (13, None) => Some(instant().timestamp_millis().to_string()),
@@ -240,7 +242,10 @@ pub(crate) fn admit_window(
         export: &export.name,
         query,
         column,
-        opens: window_opens(export.days_window.unwrap_or_default()),
+        opens: window_opens(
+            chrono::Utc::now().date_naive(),
+            export.days_window.unwrap_or_default(),
+        ),
         seconds,
     };
     let judge = |src: &mut dyn Source| refuse_other_day_form(src, source, &window);
@@ -272,7 +277,7 @@ pub(crate) fn readmit_sealed_window(src: &mut dyn Source, plan: &ResolvedRunPlan
         export: &plan.export_name,
         query: plan.typed_query(),
         column,
-        opens: window_opens(*days_window),
+        opens: window_opens(plan.window_day.get(), *days_window),
         seconds: plan.tuning.probe_limits().statement_timeout_s,
     };
     or_go_on(refuse_other_day_form(src, source, &window), &window)
@@ -399,7 +404,9 @@ mod tests {
     /// Each seek goes on from the next century, past the punctuation at once, and from the year of the window after an old day written day first.
     #[test]
     fn a_seek_goes_on_from_where_a_day_could_be_left_out() {
-        let year = window_opens(7).format("%Y").to_string();
+        let year = window_opens(chrono::Utc::now().date_naive(), 7)
+            .format("%Y")
+            .to_string();
         let day_first = format!(">= E'01/02/{year}'");
         for (texts, starts) in [
             (
@@ -449,7 +456,7 @@ mod tests {
         ] {
             assert_eq!(read_text(text), read, "{text}");
         }
-        assert_eq!(groups(" 5é-12"), [(1, "5"), (2, "é"), (5, "12")]);
+        assert_eq!(groups(" 5é-12"), [(" ", "5"), (" 5", "é"), (" 5é-", "12")]);
     }
 
     /// The day a window opens with is written as the column writes its own, where that form sorts otherwise; the seconds of the question are shared by its seeks.
