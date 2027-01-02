@@ -12,7 +12,7 @@ use crate::source::catalog::Filled;
 use crate::source::cdc::value::RivetValue;
 use crate::source::engine_interface::Engines;
 use crate::sql::TableName;
-use crate::state::{CatalogMark, SchemaColumn, StateStore};
+use crate::state::{CatalogMark, PendingBaselines, SchemaColumn, StateStore};
 use crate::types::TypeMapping;
 
 /// What the rows delivered before this run hold under the columns it reads.
@@ -52,11 +52,19 @@ pub(super) fn numbered_columns(mappings: &[TypeMapping]) -> Vec<SchemaColumn> {
 
 /// The interrupted run that the next one of `plan` continues, and whether any row was delivered before.
 fn progress_of(state: &StateStore, plan: &ResolvedRunPlan) -> Result<(Option<String>, bool)> {
-    let (export, source) = (&plan.export_name, plan.source.state_key());
-    let open = state.cursors().get_resume_run_id(export, &source)?;
-    let cursor = state.cursors().get(export, &source)?.last_cursor_value;
-    let delivered = open.is_some() || cursor.is_some();
-    Ok((open, delivered))
+    let source = plan.source.state_key();
+    state.cursors().standing(&plan.export_name, &source)
+}
+
+/// Read what is on record for the export of `plan` once for the whole run; a record that cannot be read is told where it is needed.
+pub(super) fn learn_recorded(plan: &ResolvedRunPlan, state: &StateStore, summary: &mut RunSummary) {
+    if table_read_on(plan).is_none() {
+        return;
+    }
+    let (held, export) = (&mut summary.pending_baselines, plan.export_name.as_str());
+    if let Err(e) = held.learn(state, [export, &gone_key(export)]) {
+        log::debug!("export '{export}': the recorded columns are asked for again: {e:#}");
+    }
 }
 
 /// The columns recorded with the rows delivered before.
@@ -74,9 +82,8 @@ fn gone_key(export: &str) -> String {
 }
 
 impl Recorded {
-    /// What is on record for `plan`, `None` without the columns of a delivered row.
-    fn of(plan: &ResolvedRunPlan, state: &StateStore) -> Result<Option<Self>> {
-        let (baselines, export) = (schema_drift::baselines_of(plan), &plan.export_name);
+    /// What `baselines` and `state` hold for `export`, `None` without the columns of a delivered row.
+    fn of(baselines: &PendingBaselines, state: &StateStore, export: &str) -> Result<Option<Self>> {
         let Some(last) = baselines.effective(state, export)? else {
             return Ok(None);
         };
@@ -126,15 +133,22 @@ impl Recorded {
 type Since = Option<(Recorded, Moves)>;
 
 /// What became of the recorded columns of `plan` by `now`, refused when a name stands for another column than it did.
-fn moves_since(plan: &ResolvedRunPlan, state: &StateStore, now: &[SchemaColumn]) -> Result<Since> {
+fn moves_since(
+    plan: &ResolvedRunPlan,
+    (baselines, state): (&PendingBaselines, &StateStore),
+    now: &[SchemaColumn],
+) -> Result<Since> {
+    let Some(was) = Recorded::of(baselines, state, &plan.export_name)? else {
+        return Ok(None);
+    };
+    let moves = was.moves(now);
+    if moves == Moves::default() && was.gone.is_empty() {
+        return Ok(Some((was, moves)));
+    }
     let (interrupted, delivered) = progress_of(state, plan)?;
     if !delivered {
         return Ok(None);
     }
-    let Some(was) = Recorded::of(plan, state)? else {
-        return Ok(None);
-    };
-    let moves = was.moves(now);
     if !moves.replaced.is_empty() {
         return Err(replaced_refusal(plan, &moves.replaced));
     }
@@ -151,7 +165,10 @@ pub(super) fn refuse_replaced(
     open: &[TypeMapping],
 ) -> Result<()> {
     match table_read_on(plan) {
-        Some(_) => moves_since(plan, state, &numbered_columns(open)).map(|_| ()),
+        Some(_) => {
+            let held = schema_drift::baselines_of(plan);
+            moves_since(plan, (&held, state), &numbered_columns(open)).map(|_| ())
+        }
         None => Ok(()),
     }
 }
@@ -163,28 +180,27 @@ fn start_over(
     now: &[SchemaColumn],
     summary: &mut RunSummary,
 ) -> Result<()> {
-    let Some(was) = Recorded::of(plan, state)? else {
+    let (held, export) = (&mut summary.pending_baselines, &plan.export_name);
+    let Some(was) = Recorded::of(held, state, export)? else {
         return Ok(());
     };
     if was.moves(now) == Moves::default() && was.gone.is_empty() {
         return Ok(());
     }
-    record(plan, state, now, &[])?;
-    summary.pending_baselines.set(&plan.export_name, was.last);
+    record((held, state), export, now, &[])?;
+    held.set(export, was.last);
     Ok(())
 }
 
-/// Store `now` as the columns the rows of `plan` were delivered with, and `gone` as the ones only older rows were.
+/// Store `now` as the columns the rows of `export` were delivered with, and `gone` as the ones only older rows were.
 fn record(
-    plan: &ResolvedRunPlan,
-    state: &StateStore,
+    (baselines, state): (&mut PendingBaselines, &StateStore),
+    export: &str,
     now: &[SchemaColumn],
     gone: &[SchemaColumn],
 ) -> Result<()> {
-    let (baselines, export) = (schema_drift::baselines_of(plan), &plan.export_name);
-    let schemas = state.schemas();
-    schemas.store_schema(&baselines.stored_key(export), now)?;
-    schemas.store_schema(&baselines.stored_key(&gone_key(export)), gone)
+    baselines.store(state, export, now)?;
+    baselines.store(state, &gone_key(export), gone)
 }
 
 /// Settle what the rows delivered before the run of `plan` hold under the columns `open`, and keep it in `summary`; refused when a name stands for another column.
@@ -198,7 +214,8 @@ pub(super) fn settle(
         return Ok(());
     }
     let columns = numbered_columns(open);
-    let Some((was, moves)) = moves_since(plan, state, &columns)? else {
+    let Some((was, moves)) = moves_since(plan, (&summary.pending_baselines, state), &columns)?
+    else {
         start_over(plan, state, &columns, summary)?;
         summary.earlier_rows = EarlierRows {
             columns: Some(columns),
@@ -444,12 +461,14 @@ fn accept_columns(
     open: &[TypeMapping],
 ) -> Result<Option<String>> {
     let now = numbered_columns(open);
-    let was = Recorded::of(plan, state)?.unwrap_or_default();
+    let (mut held, export) = (schema_drift::baselines_of(plan), &plan.export_name);
+    let was = Recorded::of(&held, state, export)?.unwrap_or_default();
     let moves = was.moves(&now);
     if moves.replaced.is_empty() {
         return Ok(None);
     }
-    record(plan, state, &now, &was.gone_by(&now, &moves))?;
+    let gone = was.gone_by(&now, &moves);
+    record((&mut held, state), export, &now, &gone)?;
     Ok(Some(format!(
         "the export goes on with the column(s) `{}` as they are now, and every row delivered \
          before keeps what it holds, by `rivet state accept`",
@@ -463,7 +482,8 @@ mod tests {
     use crate::pipeline::TEST_ENGINES;
     use crate::pipeline::changed_columns::{
         EarlierRows, accept, accept_columns, ask_of_added, gone_key, hold_for_the_next,
-        numbered_columns, refuse_replaced, renamed_lines, settle, values_of, ways_out,
+        learn_recorded, numbered_columns, refuse_replaced, renamed_lines, settle, values_of,
+        ways_out,
     };
     use crate::pipeline::connecting_engine::Connecting;
     use crate::pipeline::schema_drift::baselines_of;
@@ -745,6 +765,27 @@ mod tests {
             state.cursors().set_resume_run_id(&key, "r1").unwrap();
             refuse_replaced(&plan, &state, &now).unwrap();
             assert!(refuse_replaced(&plan, &state, &changed).is_err());
+        }
+    }
+
+    /// What is on record is read once for a run that reads on, and not for one that reads its table anew.
+    #[test]
+    fn the_recorded_columns_are_read_once() {
+        let full = ResolvedRunPlan {
+            strategy: ExtractionStrategy::Snapshot,
+            ..plan()
+        };
+        for (plan, want) in [(plan(), "b"), (full, "x")] {
+            let state = delivered(&plan, &[("b", 2)]);
+            let mut summary = RunSummary::new(&plan);
+            learn_recorded(&plan, &state, &mut summary);
+            let other = numbered_columns(&open(&[("x", 3)]));
+            let mut held = baselines_of(&plan);
+            held.store(&state, &plan.export_name, &other).unwrap();
+            let read = summary
+                .pending_baselines
+                .in_force(&state, &plan.export_name);
+            assert_eq!(names(&read.unwrap()), [want]);
         }
     }
 
