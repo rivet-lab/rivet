@@ -93,6 +93,8 @@ impl SchemaChange {
 #[derive(Debug, Clone, Default)]
 pub struct PendingBaselines {
     held: std::collections::BTreeMap<String, Vec<SchemaColumn>>,
+    /// The stored baselines whose types an older rivet named otherwise, under today's names.
+    relabelled: std::collections::BTreeMap<String, Vec<SchemaColumn>>,
     /// What the state holds for the keys [`Self::learn`] asked for.
     known: std::collections::BTreeMap<String, Option<Vec<SchemaColumn>>>,
     /// The source and destination whose baselines these are; empty when the keys name them already.
@@ -104,6 +106,7 @@ impl PendingBaselines {
     pub fn of(source: &str, destination: &str) -> Self {
         Self {
             held: Default::default(),
+            relabelled: Default::default(),
             known: Default::default(),
             place: seeded!(
                 "schema-baseline-shared-by-name",
@@ -179,9 +182,20 @@ impl PendingBaselines {
         self.held.insert(key.to_string(), columns);
     }
 
-    /// Hold no new baseline of `key`: the stored one stays.
+    /// Hold `columns`, the stored baseline of `key` under the type names of this rivet: nothing the run found.
+    pub fn relabel(&mut self, key: &str, columns: Vec<SchemaColumn>) {
+        self.relabelled.insert(key.to_string(), columns.clone());
+        self.set(key, columns);
+    }
+
+    /// Hold nothing the run found of `key`: the stored baseline stays, under the type names of this rivet.
     pub fn forget(&mut self, key: &str) {
-        self.held.remove(key);
+        match self.relabelled.remove(key) {
+            Some(columns) => self.set(key, columns),
+            None => {
+                self.held.remove(key);
+            }
+        }
     }
 
     /// Store every held baseline, a failure logged and not raised, then forget them.

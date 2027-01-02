@@ -219,34 +219,12 @@ impl BigQueryApi {
     }
 
     /// The `tables.get` answer for `dataset.table`, `None` when it names nothing.
-    fn resource(&self, dataset: &str, table: &str) -> Result<Option<Value>> {
+    pub(crate) fn resource(&self, dataset: &str, table: &str) -> Result<Option<Value>> {
         let url = format!(
             "{}/bigquery/v2/projects/{}/datasets/{dataset}/tables/{table}",
             self.endpoint, self.project
         );
         self.get_json_if_found(&url, "tables.get")
-    }
-
-    /// What `dataset.table` names and, for a table, its metadata, from one answer.
-    pub(crate) fn kind_and_metadata(
-        &self,
-        dataset: &str,
-        table: &str,
-    ) -> Result<(crate::load::ObjectKind, Option<Value>)> {
-        let resource = self.resource(dataset, table)?;
-        Ok((
-            kind_of_resource(resource.as_ref())?,
-            resource.filter(is_table),
-        ))
-    }
-
-    /// What `dataset.table` names, from `tables.get`: metadata, no query job.
-    pub(crate) fn object_kind(
-        &self,
-        dataset: &str,
-        table: &str,
-    ) -> Result<crate::load::ObjectKind> {
-        kind_of_resource(self.resource(dataset, table)?.as_ref())
     }
 
     /// The row access policies of this project's tables.
@@ -1270,7 +1248,7 @@ fn location_query(location: Option<&str>) -> String {
 }
 
 /// Whether a `tables.get` resource describes a TABLE — a view (or anything else) is not one.
-fn is_table(meta: &Value) -> bool {
+pub(crate) fn is_table(meta: &Value) -> bool {
     meta.get("type").and_then(Value::as_str) == Some("TABLE")
 }
 

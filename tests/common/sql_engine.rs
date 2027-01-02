@@ -136,7 +136,7 @@ fn named<T: 'static>(guard: T, name: fn(&T) -> &str) -> (String, Box<dyn std::an
 }
 
 /// The statement that makes table `name` from `shape`, a column list or an engine's copy form.
-fn create_sql(name: &str, shape: &str) -> String {
+pub fn create_sql(name: &str, shape: &str) -> String {
     format!("CREATE TABLE {name} {shape}")
 }
 
@@ -919,12 +919,19 @@ impl SqlEngine {
 
     /// Make the catalog's row estimate of `table` its real row count: the engine's statistics command (SQL Server counts rows without one).
     pub fn refresh_row_estimate(self, table: &str) {
+        if let Some(sql) = self.row_estimate_sql(table) {
+            self.exec(&sql);
+        }
+    }
+
+    /// The statement behind [`SqlEngine::refresh_row_estimate`], for an engine that needs one.
+    pub fn row_estimate_sql(self, table: &str) -> Option<String> {
         match self {
-            SqlEngine::Mysql => self.exec(&format!("ANALYZE TABLE {table}")),
-            SqlEngine::Pg => self.exec(&format!("ANALYZE {table}")),
-            SqlEngine::Mssql => {}
+            SqlEngine::Mysql => Some(format!("ANALYZE TABLE {table}")),
+            SqlEngine::Pg => Some(format!("ANALYZE {table}")),
+            SqlEngine::Mssql => None,
             #[cfg(feature = "oracle")]
-            SqlEngine::Oracle => self.exec(&format!(
+            SqlEngine::Oracle => Some(format!(
                 "BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, '{table}'); END;"
             )),
         }

@@ -1,5 +1,6 @@
 //! An incremental export whose table had columns renamed, exchanged, replaced or added with a value between two runs, and what ClickHouse serves of the rows delivered before.
 
+use crate::common::need::needs_source;
 use crate::common::*;
 use crate::live_load_missing_part::Pipeline;
 use crate::live_load_missing_table::{Feed, Served, run_beside};
@@ -210,6 +211,7 @@ fn a_replaced_column_stops_the_export(served: Option<Served>) {
 
 /// A view is made anew with a column left out, with one put between the others, and, where the server tells a view from a table, with two in another order: the export goes on without a word, and its manifest names no renamed column.
 fn a_view_made_anew_is_read_on(kind: SourceType) {
+    needs_source::<()>(kind);
     let LiveSource::Sql(e) = LiveSource::of(kind) else {
         panic!("an engine with views");
     };
@@ -239,6 +241,7 @@ fn a_view_made_anew_is_read_on(kind: SourceType) {
 
 /// A column of a partitioned export is replaced: every partition with new rows stops, and the one way out it names starts every partition over.
 fn a_replaced_column_stops_a_partitioned_export(kind: SourceType) {
+    needs_source::<()>(kind);
     let LiveSource::Sql(e) = LiveSource::of(kind) else {
         panic!("an engine with columns");
     };
