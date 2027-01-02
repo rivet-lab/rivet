@@ -9725,6 +9725,23 @@ seeds:
       mongo:
         na: "MongoDB keyset paging is not a SQL path"
 
+  - name: day-window-in-iso-years
+    class: "the bound of a day window is written with the signed year of ISO 8601, which no engine reads: past 9999-12-31 and before year 1 the run fails, and on Oracle a year BC is taken for the next one, so a partition delivers no row at exit 0"
+    history: "2027-01-01 - 96 of 148 cases on 0.35.0: both ends of every date type by chunk_by_days and partition_by on four engines"
+    scope: source
+    switch: day-window-in-iso-years
+    engines:
+      postgres:
+        cells: [stand_chunk_by_days_postgres, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
+      mysql:
+        cells: [stand_chunk_by_days_mysql, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
+      mssql:
+        cells: [stand_chunk_by_days_mssql, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
+      oracle:
+        cells: [stand_chunk_by_days_oracle, "lib:a_day_window_reaches_both_ends_of_the_dates_of_every_engine"]
+      mongo:
+        na: "a MongoDB export has neither chunk_by_days nor partition_by: both are refused when the config loads"
+
   - name: mssql-day-compared-as-text
     class: "a day literal is the digits YYYYMMDD, and SQL Server compares a text column with them as text: day chunks and partitions over ISO dates deliver no row, a window leaves out its first day, exit 0"
     history: "found 2027-01-01 on 0.35.0: chunk_by_days over a VARCHAR of ISO dates delivered 0 of 5 rows"

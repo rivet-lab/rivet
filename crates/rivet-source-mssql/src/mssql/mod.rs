@@ -1716,7 +1716,7 @@ fn scalar_to_string(row: &tiberius::Row) -> Option<String> {
     scalar_text(row.cells().next().map(|(_, d)| d)?)
 }
 
-/// A scalar cell as text SQL Server casts back to its own type: the shared ISO renderer for every type with no arm of its own.
+/// A scalar cell as text SQL Server casts back to its own type: a `datetimeoffset` in UTC, the zone it is compared in, and the shared ISO renderer for every type with no arm of its own.
 fn scalar_text(cell: &tiberius::ColumnData<'static>) -> Option<String> {
     use tiberius::{ColumnData, FromSql};
     #[expect(clippy::wildcard_enum_match_arm)]

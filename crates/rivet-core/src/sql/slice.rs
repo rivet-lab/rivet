@@ -29,18 +29,18 @@ fn rows_where(engine: SqlEngine, base: &Statement, alias: &str, condition: &str)
     Statement::spelled(format!("SELECT * FROM ({base}) {from} WHERE {condition}"))
 }
 
-/// The values of the quoted column `col` of `base` from the day `from` up to the day `until`, which is not read.
+/// The values of the quoted column `col` of `base` from the day `from` up to the day `until`, which is not read; no upper bound when the engine holds no day that late.
 fn between_days(
     engine: SqlEngine,
     base: &Statement,
     col: &str,
     (from, until): (NaiveDate, NaiveDate),
 ) -> String {
-    [
-        from_day(engine, col, base, from),
-        before_day(engine, col, base, until),
-    ]
-    .join(" AND ")
+    let since = from_day(engine, col, base, from);
+    match before_day(engine, col, base, until) {
+        Some(end) => [since, end].join(" AND "),
+        None => since,
+    }
 }
 
 /// The rows of `base` whose `column` falls into `window`; a bare table is read without a derived table.
@@ -167,7 +167,7 @@ mod tests {
     fn in_brackets(rows: &str, key: &str) -> String {
         let (base, ms) = ("SELECT * FROM t", SqlEngine::Mssql);
         let from = from_day(ms, key, base, day("2024-03-05"));
-        let until = before_day(ms, key, base, day("2024-04-01"));
+        let until = before_day(ms, key, base, day("2024-04-01")).unwrap();
         format!("{rows} WHERE {from} AND {until}")
     }
 
@@ -238,10 +238,10 @@ mod tests {
         let d = day("2024-02-29");
         for engine in [SqlEngine::Postgres, SqlEngine::Mysql, SqlEngine::Oracle] {
             assert_eq!(from_day(engine, "k", "q", d), "k >= '2024-02-29'");
-            assert_eq!(before_day(engine, "k", "q", d), "k < '2024-02-29'");
+            assert_eq!(before_day(engine, "k", "q", d).unwrap(), "k < '2024-02-29'");
         }
         let from = from_day(SqlEngine::Mssql, "k", "q", d);
-        let before = before_day(SqlEngine::Mssql, "k", "q", d);
+        let before = before_day(SqlEngine::Mssql, "k", "q", d).unwrap();
         assert!(
             from.starts_with("k >= ' 20240229' AND k >= ISNULL(("),
             "{from}"
@@ -259,6 +259,64 @@ mod tests {
             "k >= TIMESTAMP '2024-02-29 00:00:00'"
         );
         assert_eq!(opens(SqlEngine::Mysql), "k >= '2024-02-29'");
+    }
+
+    /// Each engine is asked for both ends of its own dates: a year past 9999 or before year 1 as it writes it, and no bound past the last date it holds.
+    #[test]
+    fn a_day_window_reaches_both_ends_of_the_dates_of_every_engine() {
+        let ymd = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let ends = |day| {
+            SqlEngine::ALL.map(|e| {
+                [
+                    Some(from_day(e, "k", "q", day)),
+                    before_day(e, "k", "q", day),
+                ]
+            })
+        };
+        let both = |literal: &str| {
+            [
+                Some(format!("k >= {literal}")),
+                Some(format!("k < {literal}")),
+            ]
+        };
+        let [pg, my, ms, or] = ends(ymd(10000, 1, 1));
+        assert_eq!(pg, both("'10000-01-01'"));
+        assert_eq!([&my[1], &ms[1], &or[1]], [&None; 3]);
+        let [pg, my, ms, or] = ends(ymd(9999, 12, 31));
+        for iso in [pg, my, or] {
+            assert_eq!(iso, both("'9999-12-31'"));
+        }
+        assert!(ms[1].as_ref().unwrap().contains("CAST('99991231' AS DATE)"));
+        let [pg, my, _, or] = ends(ymd(1, 1, 1));
+        for iso in [pg, my, or] {
+            assert_eq!(iso, both("'0001-01-01'"));
+        }
+        let [pg, _, _, or] = ends(ymd(-43, 3, 15));
+        assert_eq!(pg, both("'0044-03-15 BC'"));
+        assert_eq!(or, both("DATE '-0044-03-15'"));
+        let [pg, my, _, or] = ends(ymd(0, 2, 29));
+        assert_eq!(pg, both("'0001-02-29 BC'"));
+        assert_eq!(my, both("'0000-03-01'"));
+        assert_eq!(or, both("DATE '-0001-03-01'"));
+        assert_eq!(
+            since_day(SqlEngine::Oracle, "k", "q", ymd(0, 2, 29)),
+            "k >= TIMESTAMP '-0001-03-01 00:00:00'"
+        );
+    }
+
+    /// A day past the last one of a `smalldatetime` is no value of that type, so SQL Server is not made to read it as one.
+    #[test]
+    fn a_day_past_the_last_small_one_is_compared_with_no_smalldatetime() {
+        let before = |d| {
+            let until = NaiveDate::from_ymd_opt(2079, 6, d).unwrap();
+            before_day(SqlEngine::Mssql, "k", "q", until).unwrap()
+        };
+        assert!(before(6).starts_with("k <= '20790606' AND k < ISNULL(("));
+        let late = before(7);
+        assert!(late.starts_with("(DATALENGTH(ISNULL(("), "{late}");
+        assert!(late.contains(" = 4 OR k < ISNULL(("), "{late}");
+        let end = " = 4 THEN CAST('20790606' AS DATE) ELSE CAST('20790607' AS DATE) END))";
+        assert!(late.ends_with(end), "{late}");
     }
 
     #[test]

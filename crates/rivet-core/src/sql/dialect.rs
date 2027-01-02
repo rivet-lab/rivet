@@ -3,6 +3,7 @@
 use crate::engine::SourceType;
 use crate::sql::lexis::Lexis;
 use crate::sql::statement::Statement;
+use chrono::Datelike;
 
 /// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
 pub const PROBE_BATCH_SIZE: usize = 500;
@@ -399,6 +400,7 @@ pub(crate) fn from_day(
     base_query: &str,
     day: chrono::NaiveDate,
 ) -> String {
+    let day = day_held(engine, day);
     let literal = day_literal(engine, key, base_query, day);
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
@@ -406,25 +408,58 @@ pub(crate) fn from_day(
         }
         SqlEngine::Mssql => format!(
             "{key} >= ' {}' AND {key} >= {literal}",
-            day.format("%Y%m%d")
+            dated(engine, day, "%m%d")
         ),
     }
 }
 
-/// The condition that `key`, a column of `base_query`, holds a day before `day`, compared as [`from_day`] compares it.
+/// The condition that `key`, a column of `base_query`, holds a day before `day`, compared as [`from_day`] compares it, or `None` when `engine` holds no day that late.
 pub(crate) fn before_day(
     engine: SqlEngine,
     key: &str,
     base_query: &str,
     day: chrono::NaiveDate,
-) -> String {
+) -> Option<String> {
+    let day = day_held(engine, day);
+    let iso_years = seeded!("day-window-in-iso-years", true, false);
     let literal = day_literal(engine, key, base_query, day);
     match engine {
-        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
-            format!("{key} < {literal}")
+        SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle
+            if day.year() > 9999 && !iso_years =>
+        {
+            None
         }
-        SqlEngine::Mssql => format!("{key} <= '{}' AND {key} < {literal}", day.format("%Y%m%d")),
+        SqlEngine::Mssql if (day.year(), day.month(), day.day()) > LAST_SMALL_DAY && !iso_years => {
+            Some(mssql_before_late_day(
+                key,
+                base_query,
+                &dated(engine, day, "%m%d"),
+            ))
+        }
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
+            Some(format!("{key} < {literal}"))
+        }
+        SqlEngine::Mssql => Some(format!(
+            "{key} <= '{}' AND {key} < {literal}",
+            dated(engine, day, "%m%d")
+        )),
     }
+}
+
+/// The last day a `smalldatetime` of SQL Server holds.
+const LAST_SMALL_DAY: (i32, u32, u32) = (2079, 6, 6);
+
+/// The condition that `key` is before the day `YYYYMMDD`, one past [`LAST_SMALL_DAY`]: every `smalldatetime`, the date type of four bytes, is, and no such literal is converted to it.
+fn mssql_before_late_day(key: &str, base_query: &str, day: &str) -> String {
+    let (year, month, date) = LAST_SMALL_DAY;
+    let last = format!("CAST('{year}{month:02}{date:02}' AS DATE)");
+    let small = format!("DATALENGTH({}) = 4", mssql_as_key(&last, base_query, key));
+    let end = mssql_as_key(
+        &format!("CASE WHEN {small} THEN {last} ELSE CAST('{day}' AS DATE) END"),
+        base_query,
+        key,
+    );
+    format!("({small} OR {key} < {end})")
 }
 
 /// The condition that `key`, a column of `base_query`, lies in a window that opens with `day`: as [`from_day`], and on Oracle with an instant, which reads a text key as one.
@@ -438,14 +473,43 @@ pub(crate) fn since_day(
         SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => {
             from_day(engine, key, base_query, day)
         }
-        SqlEngine::Oracle => format!("{key} >= TIMESTAMP '{} 00:00:00'", day.format("%Y-%m-%d")),
+        SqlEngine::Oracle => {
+            let day = dated(engine, day_held(engine, day), "-%m-%d");
+            format!("{key} >= TIMESTAMP '{day} 00:00:00'")
+        }
+    }
+}
+
+/// `date` with its month and day as `tail` writes them, and its year as `engine` counts it: no sign past 9999, year 0 on MySQL, and the year before year 1 is 1 BC elsewhere.
+fn dated(engine: SqlEngine, date: chrono::NaiveDate, tail: &str) -> String {
+    let (year, tail) = (date.year(), date.format(tail));
+    if seeded!("day-window-in-iso-years", true, false) {
+        return format!("{}{tail}", date.format("%Y"));
+    }
+    let era = before_year_one_suffix(engine).unwrap_or_default();
+    match engine {
+        SqlEngine::Oracle if year < 1 => format!("-{:04}{tail}", 1 - year),
+        SqlEngine::Postgres if year < 1 => format!("{:04}{tail}{era}", 1 - year),
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle => {
+            format!("{year:04}{tail}")
+        }
+    }
+}
+
+/// The day `engine` reads `date` as: MySQL and Oracle have no 29 February of the year before year 1, and the day after it is the next one they hold.
+fn day_held(engine: SqlEngine, date: chrono::NaiveDate) -> chrono::NaiveDate {
+    let no_such_day = (date.year(), date.month(), date.day()) == (0, 2, 29);
+    match engine {
+        SqlEngine::Mysql | SqlEngine::Oracle if no_such_day => date.succ_opt().unwrap_or(date),
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql | SqlEngine::Oracle => date,
     }
 }
 
 /// `day` as the literal a key column of `base_query` is compared with: SQL Server reads `YYYYMMDD` under any `DATEFORMAT`, and its text key takes the ISO form.
 fn day_literal(engine: SqlEngine, key: &str, base_query: &str, day: chrono::NaiveDate) -> String {
-    let (iso, compact) = (day.format("%Y-%m-%d"), day.format("%Y%m%d"));
+    let (iso, compact) = (dated(engine, day, "-%m-%d"), dated(engine, day, "%m%d"));
     match engine {
+        SqlEngine::Oracle if day.year() < 1 => format!("DATE '{iso}'"),
         SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => format!("'{iso}'"),
         SqlEngine::Mssql if seeded!("mssql-day-compared-as-text", true, false) => {
             format!("'{compact}'")

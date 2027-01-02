@@ -438,14 +438,31 @@ def _render(row: dict) -> dict:
     return (row.get("today_render") if row.get("known_defect") else None) or row.get("render") or {}
 
 
+#: A date or timestamp text of PostgreSQL with its era where DuckDB reads it (`0044-03-15 BC` is `0044-03-15 (BC)` there).
+PG_ERA = "regexp_replace({c}::text, '^(\\S+)(.*) BC$', '\\1 (BC)\\2')"
+
+
+def _pg_dated(native: str) -> str | None:
+    """The DuckDB type of a PostgreSQL date or timestamp column, `None` for another type."""
+    if native == "DATE":
+        return "DATE"
+    stamp = re.fullmatch(r"(TIMESTAMP(?:TZ)?)(\(\d\))?", native)
+    return stamp.group(1) if stamp else None
+
+
 def _pg_projection(table: str, native: dict, renders: dict, enum_arrays: frozenset = frozenset()) -> str:
-    """A server-side SELECT rendering each column the ledger renders server-side, and every numeric, with PostgreSQL's own text (the scanner reads a wide one as DOUBLE, and a NaN has no DECIMAL); an array of a user enum is cast to text[] (the scanner returns its literal)."""
-    cols = []
+    """A server-side SELECT rendering each column the ledger renders server-side, and every numeric, with PostgreSQL's own text (the scanner reads a wide one as DOUBLE, and a NaN has no DECIMAL); an array of a user enum is cast to text[] (the scanner returns its literal); a date or timestamp keeps its era (the scanner's text protocol drops ` BC`)."""
+    cols, dated = [], []
     for name, nat in native.items():
         q = _qi(name)
+        if nat not in renders and (to := _pg_dated(nat)):
+            cols.append(f"{PG_ERA.replace('{c}', q)} AS {q}")
+            dated.append(f"CAST({q} AS {to}) AS {q}")
+            continue
         expr = renders.get(nat) or (pg_text() if nat == "NUMERIC[]" or re.fullmatch(r"NUMERIC(\(.*\))?", nat) else "{c}::text[]" if name in enum_arrays else "{c}")
         cols.append(f"{expr.replace('{c}', q)} AS {q}")
-    return f"postgres_query('pg', {_lit('SELECT ' + ', '.join(cols) + ' FROM ' + table)})"
+    sent = f"postgres_query('pg', {_lit('SELECT ' + ', '.join(cols) + ' FROM ' + table)})"
+    return f"(SELECT * REPLACE ({', '.join(dated)}) FROM {sent})" if dated else sent
 
 
 def oracle_ds_iso(td: "dt.timedelta") -> str:
@@ -1575,11 +1592,19 @@ def csv_text(cols: list[tuple[str, str]]) -> str:
     return ", ".join(one(c, t) for c, t in cols) or "1"
 
 
+def iso_years(v: str) -> str:
+    """The text `v` of a date or timestamp with the signed year of ISO 8601, as rivet labels a partition: `0044-03-15 (BC)` is `-0043-03-15`, year 10000 is `+10000`."""
+    year = f"CAST(regexp_extract({v}, '^\\d+') AS INTEGER)"
+    return (f"CASE WHEN {v} LIKE '% (BC)%' THEN CASE WHEN {year} = 1 THEN '' ELSE '-' END || lpad(CAST({year} - 1 AS VARCHAR), 4, '0') || "
+            f"regexp_replace(replace({v}, ' (BC)', ''), '^\\d+', '') "
+            f"WHEN regexp_matches({v}, '^\\d{{5,}}-\\d\\d-\\d\\d') THEN '+' || {v} ELSE {v} END")
+
+
 def misfiled(ora, parts: list[str], col: str) -> list[str]:
     """A partition_by part whose `<col>=<label>` directory does not label its rows' values (the label is a prefix of the value's text; the NULL bucket holds NULLs only)."""
     label = f"regexp_extract(filename, {_lit('/' + re.escape(col) + '=([^/]+)/')}, 1)"
     n = ora.scalar(
-        f"SELECT count(*) FROM (SELECT CAST({_qi(col)} AS VARCHAR) AS v, {label} AS b FROM "
+        f"SELECT count(*) FROM (SELECT {iso_years(f'CAST({_qi(col)} AS VARCHAR)')} AS v, {label} AS b FROM "
         f"read_parquet({_plist(parts)}, filename = true, hive_partitioning = false, union_by_name = true)) "
         f"WHERE b = '' OR CASE WHEN b = {_lit(HIVE_NULL)} THEN v IS NOT NULL ELSE v IS NULL OR NOT starts_with(v, b) END"
     )
@@ -3965,6 +3990,12 @@ def _layout_self_test() -> None:
     assert "format(''%s'', \"n\")" in _pg_projection("t", {"n": "NUMERIC(18,2)"}, {}), "a bounded NUMERIC is read as text: NaN has no DECIMAL"
     assert '"e"::text[] AS "e"' in _pg_projection("t", {"e": "status[]", "n": "TEXT[]"}, {}, frozenset({"e"})), "an array of a user enum is read as text[]"
     assert '"n"::text[]' not in _pg_projection("t", {"e": "status[]", "n": "TEXT[]"}, {}, frozenset({"e"})), "another array keeps its own read"
+    dated = _pg_projection("t", {"d": "DATE", "z": "TIMESTAMPTZ", "n": "INTEGER"}, {})
+    assert 'CAST("d" AS DATE) AS "d", CAST("z" AS TIMESTAMPTZ) AS "z"' in dated and "(BC)" in dated, "a date keeps its era: the scanner's text protocol drops ` BC`"
+    assert _pg_dated("TIMESTAMP(3)") == "TIMESTAMP" and _pg_dated("TSRANGE") is None
+    with _Mem() as ora:
+        for text, label in (("0044-03-15 (BC)", "-0043-03-15"), ("0001-12-30 (BC) 01:02:03", "0000-12-30 01:02:03"), ("10000-01-01", "+10000-01-01"), ("9999-12-31", "9999-12-31"), ("status", "status")):
+            assert ora.scalar(f"SELECT {iso_years(_lit(text))}") == label, f"{text} is labelled {label}"
     with tempfile.TemporaryDirectory() as d:
         with _Mem() as ora:
             ora.db.sql("CREATE TABLE src AS SELECT * FROM (VALUES (1, true, '\\x0A\\xFF'::BLOB, '', NULL::VARCHAR, 1.50::DECIMAL(10,2), 'a,\"b'), "

@@ -86,7 +86,12 @@ pub fn parse_date_flexible(s: &str) -> Option<chrono::NaiveDate> {
                 .map(|dt| dt.date())
         })
         .or_else(|| {
+            let day = s.split([' ', 'T']).next()?;
+            NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()
+        })
+        .or_else(|| {
             s.get(..10)
+                .filter(|head| head.starts_with(|c: char| c.is_ascii_digit()))
                 .and_then(|head| NaiveDate::parse_from_str(head, "%Y-%m-%d").ok())
         })
 }
@@ -179,6 +184,18 @@ mod tests {
             parse_date_flexible("2024-12-30 00:00:00.123456+00"),
             Some(d("2024-12-30"))
         );
+    }
+
+    /// A signed year has five or more characters, so its day is not cut at the tenth.
+    #[test]
+    fn a_date_with_a_signed_year_keeps_its_whole_day() {
+        let of = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d);
+        for tail in ["", " 01:02:03", " 01:02:03.123456", "T01:02:03.123456"] {
+            let read = |day: &str| parse_date_flexible(&format!("{day}{tail}"));
+            assert_eq!(read("-0043-03-15"), of(-43, 3, 15), "{tail}");
+            assert_eq!(read("+12345-06-17"), of(12345, 6, 17), "{tail}");
+        }
+        assert_eq!(parse_date_flexible("-0043-03-15x"), None);
     }
 
     #[test]

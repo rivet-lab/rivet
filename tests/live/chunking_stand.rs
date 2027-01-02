@@ -1065,15 +1065,14 @@ fn run_chunk_count(kind: SourceType) {
 fn create_dated(eng: Eng) -> (String, StandCleanup) {
     let table = eng.table_name("stand_dated");
     let guard = StandCleanup(eng, table.clone());
-    let ddl = format!("CREATE TABLE {table} (id BIGINT PRIMARY KEY, d DATE NOT NULL)");
-    match eng {
-        Eng::Pg => pg_connect().batch_execute(&ddl).unwrap(),
-        Eng::My => mysql_connect().query_drop(ddl).unwrap(),
-        Eng::Ms => mssql_exec(&ddl),
-        Eng::Or => ora(&format!(
-            "CREATE TABLE {table} (id NUMBER(18) PRIMARY KEY, d DATE NOT NULL)"
-        )),
-    }
+    let id = match eng {
+        Eng::Or => "NUMBER(18)",
+        Eng::Pg | Eng::My | Eng::Ms => "BIGINT",
+    };
+    run_on(
+        eng,
+        &format!("CREATE TABLE {table} (id {id} PRIMARY KEY, d DATE NOT NULL)"),
+    );
     (table, guard)
 }
 
@@ -1132,7 +1131,7 @@ fn seed_dated(eng: Eng, rows: i64, days: i64) -> (String, StandCleanup) {
 }
 
 /// `chunk_by_days: 7` on a 35-day span → 5 weekly windows → 5 part files. Assert
-/// the run succeeds and emits exactly 5 parts on every engine.
+/// the run succeeds and emits exactly 5 parts on every engine. Fix cell of #2273.
 fn run_chunk_by_days(kind: SourceType) {
     let eng = Eng::of(kind);
     eng.require_with::<DuckDb>();
@@ -1170,6 +1169,151 @@ fn run_chunk_by_days(kind: SourceType) {
     // Distinct-on-`id` separates the two: a dropped boundary day shows up in the
     // row total, a double-covered one only in the distinct count.
     rig.assert_complete("id", ROWS, "chunk_by_days over a 35-day span");
+    date_windows_reach_both_ends(kind);
+}
+
+/// The ends of this engine's date types, and an edge of its zoned types and of a text that holds days, as `(type, the end, a day about three days inside)`, each a literal the engine reads.
+fn date_ends(eng: Eng) -> Vec<(&'static str, String, String)> {
+    let plain = |(ty, end, inside): (&'static str, &str, &str)| {
+        (ty, format!("'{end}'"), format!("'{inside}'"))
+    };
+    match eng {
+        Eng::Pg => [
+            ("DATE", "4713-01-01 BC", "4713-01-04 BC"),
+            ("DATE", "9999-12-31", "9999-12-28"),
+            ("DATE", "10000-01-01", "10000-01-04"),
+            ("TIMESTAMP", "0044-03-15 01:02:03.5 BC", "0044-03-18 BC"),
+            (
+                "TIMESTAMPTZ",
+                "2024-03-10 00:30:00+05",
+                "2024-03-13 12:00:00+00",
+            ),
+            (
+                "TIMESTAMPTZ",
+                "2024-03-10 23:30:00-05",
+                "2024-03-07 12:00:00+00",
+            ),
+            ("TEXT", "2024-03-10 23:30:00", "2024-03-07"),
+        ]
+        .map(plain)
+        .to_vec(),
+        Eng::My => [
+            ("DATE", "0000-02-27", "0000-03-02"),
+            ("DATETIME", "0000-12-31 23:59:59", "0001-01-03"),
+            ("DATE", "1000-01-01", "1000-01-04"),
+            ("DATE", "9999-12-31", "9999-12-28"),
+            ("DATETIME", "9999-12-31 23:59:59", "9999-12-28"),
+            ("TIMESTAMP", "2038-01-19 03:14:07", "2038-01-16"),
+            ("VARCHAR(30)", "2024-03-10 23:30:00", "2024-03-07"),
+        ]
+        .map(plain)
+        .to_vec(),
+        Eng::Ms => [
+            ("DATE", "0001-01-01", "0001-01-04"),
+            ("DATE", "9999-12-31", "9999-12-28"),
+            ("DATETIME", "9999-12-31T23:59:59", "9999-12-28T00:00:00"),
+            ("SMALLDATETIME", "2079-06-06", "2079-06-03"),
+            (
+                "DATETIMEOFFSET(6)",
+                "2024-03-10T00:30:00+05:00",
+                "2024-03-13T12:00:00+00:00",
+            ),
+            (
+                "DATETIMEOFFSET(6)",
+                "2024-03-10T23:30:00-05:00",
+                "2024-03-07T12:00:00+00:00",
+            ),
+            ("VARCHAR(30)", "2024-03-10", "2024-03-07"),
+            ("NVARCHAR(30)", "2024-03-10 23:30:00", "2024-03-07"),
+        ]
+        .map(plain)
+        .to_vec(),
+        Eng::Or => [
+            ("DATE", "DATE '-4712-01-01'", "DATE '-4712-01-04'"),
+            ("DATE", "DATE '-0044-03-15'", "DATE '-0044-03-18'"),
+            ("DATE", "DATE '-0001-02-27'", "DATE '-0001-03-02'"),
+            ("DATE", "DATE '9999-12-31'", "DATE '9999-12-28'"),
+            (
+                "TIMESTAMP WITH TIME ZONE",
+                "TIMESTAMP '2024-03-10 00:30:00 +05:00'",
+                "TIMESTAMP '2024-03-13 12:00:00 +00:00'",
+            ),
+            (
+                "TIMESTAMP WITH TIME ZONE",
+                "TIMESTAMP '2024-03-10 23:30:00 -05:00'",
+                "TIMESTAMP '2024-03-07 12:00:00 +00:00'",
+            ),
+            ("VARCHAR2(30)", "'2024-03-10 23:30:00'", "'2024-03-07'"),
+        ]
+        .map(|(ty, end, inside)| (ty, end.to_string(), inside.to_string()))
+        .to_vec(),
+    }
+}
+
+/// `chunk_by_days` and `partition_by` deliver a row at each end of the engine's date types once.
+fn date_windows_reach_both_ends(kind: SourceType) {
+    let eng = Eng::of(kind);
+    let mut wrong = Vec::new();
+    for (ty, end, inside) in date_ends(eng) {
+        let table = eng.table_name("stand_date_ends");
+        let _guard = StandCleanup(eng, table.clone());
+        let d = eng.col("d");
+        run_on(
+            eng,
+            &format!("CREATE TABLE {table} (id INT PRIMARY KEY, d {ty} NOT NULL)"),
+        );
+        sql(kind).insert_rows(&table, "id, d", 1..=2, |id| {
+            format!("({id}, {})", if id == 1 { &end } else { &inside })
+        });
+        for lines in [
+            vec![format!("chunk_column: {d}"), "chunk_by_days: 2".to_string()],
+            vec![
+                format!("partition_by: {d}"),
+                "partition_granularity: day".to_string(),
+            ],
+            vec![
+                format!("partition_by: {d}"),
+                "partition_granularity: year".to_string(),
+            ],
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let chunked = lines[0].starts_with("chunk_column");
+            let (mode, path) = match chunked {
+                true => ("chunked", root.path().join("out")),
+                false => ("full", root.path().join("{partition}")),
+            };
+            let rig = lines.iter().fold(eng.rig(&table).mode(mode), |rig, line| {
+                rig.export_line(line)
+            });
+            let rig = rig.dest_path(path);
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.run()));
+            let mut ids: Vec<i64> = files_under(root.path())
+                .iter()
+                .filter(|f| f.extension().is_some_and(|e| e == "parquet"))
+                .flat_map(|f| parquet_ids(f))
+                .collect();
+            ids.sort_unstable();
+            if !ran.is_ok_and(|out| out.status.success()) || ids != [1, 2] {
+                wrong.push(format!("{ty} {end} by {lines:?}: delivered ids {ids:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} cases:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Run one statement on the stand's server of `eng`.
+fn run_on(eng: Eng, sql: &str) {
+    match eng {
+        Eng::Pg => pg_connect().batch_execute(sql).unwrap(),
+        Eng::My => mysql_connect().query_drop(sql).unwrap(),
+        Eng::Ms => mssql_exec(sql),
+        Eng::Or => ora(sql),
+    }
 }
 
 /// The rows of `table`, counted by the source itself.
