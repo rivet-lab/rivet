@@ -46,6 +46,7 @@ macro_rules! test_ensure {
 
 mod absent;
 mod connect;
+mod group;
 pub(crate) mod retry;
 #[cfg(any(test, feature = "testkit"))]
 mod server_said;
@@ -56,6 +57,7 @@ pub use connect::{
     ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure, failed_connect_of,
     store_connect_failure,
 };
+pub use group::{FailureGroup, failure_group};
 #[cfg(any(test, feature = "testkit"))]
 pub use server_said::server_said;
 
@@ -471,6 +473,7 @@ pub struct CodedError {
     cause: Option<retry::RetryClass>,
     absent: Option<AbsentObject>,
     value_refused: bool,
+    group: Option<FailureGroup>,
     rule: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
@@ -483,6 +486,7 @@ impl CodedError {
             cause: None,
             absent: None,
             value_refused: false,
+            group: None,
             rule: None,
         }
     }
@@ -514,6 +518,17 @@ impl CodedError {
     pub fn refusing_value(mut self, refused: bool) -> Self {
         self.value_refused = refused;
         self
+    }
+
+    /// This stop over a cause the run history files under `group`.
+    pub fn in_group(mut self, group: Option<FailureGroup>) -> Self {
+        self.group = group;
+        self
+    }
+
+    /// The cause the run history files this stop under, when the site that raised it kept one.
+    pub(crate) fn group(&self) -> Option<FailureGroup> {
+        self.group
     }
 
     /// Whether the cause of this stop is the server's refusal to convert a value.
@@ -575,7 +590,12 @@ pub fn coded_over(code: Code, message: impl Into<String>, cause: &anyhow::Error)
         CodedError::new(code, message)
             .over(retry::classify_error(cause))
             .naming(absent_object(cause))
-            .refusing_value(retry::is_value_conversion(cause)),
+            .refusing_value(retry::is_value_conversion(cause))
+            .in_group(seeded!(
+                "stop-loses-the-cause-the-history-files",
+                None,
+                failure_group(cause)
+            )),
     )
 }
 
@@ -586,7 +606,11 @@ pub fn coded_from(
     message: impl Into<String>,
     cause: &(dyn std::error::Error + 'static),
 ) -> anyhow::Error {
-    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_driver(driver, cause)))
+    anyhow::Error::new(
+        CodedError::new(code, message)
+            .over(retry::classify_driver(driver, cause))
+            .in_group(group::group_of_driver(driver, cause)),
+    )
 }
 
 /// [`coded_over`] an error `cause` of `driver`, the message `what: cause`.
