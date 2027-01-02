@@ -4573,7 +4573,7 @@ fn a_cdc_baseline_under_reconcile_is_not_counted(kind: SourceType) {
     let (hold, spare, key) = match LiveSource::of(kind) {
         LiveSource::Mongo => {
             let port = mongo_rs_port();
-            let hold = WireHold::holding(port, the_count_or_a_resumed_stream);
+            let hold = WireHold::holding(port, the_count_or_a_resumed_stream_past_the_scan());
             let url = s.rig.cdc_source_url();
             let through = url.replace(&format!(":{port}/"), &format!(":{}/", hold.port()));
             s.rig = s.rig.source_url(&through);
