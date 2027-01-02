@@ -107,18 +107,80 @@ fn a_rename_taken_back_and_no_rename_read_every_part_as_it_is() {
     assert_eq!(none, [(owned(&["gs://b/p/a1"]), owned(&["w"]))]);
 }
 
-/// Only a change stream carries a rename: a full load makes its table anew under the names of now, and runs without one need no order.
+/// A change stream and an incremental load carry a rename: a full load makes its table anew under the names of now, and runs without one need no order.
 #[test]
 fn a_full_load_carries_no_rename() {
     let runs = [run("a", 1, &["a1"], &[("w", "x", None)])];
     let mut full = plan(&["x"]);
-    assert!(!Renames::of(&full, &runs).unwrap().is_empty());
+    for mode in [LoadMode::Cdc, LoadMode::Incremental] {
+        full.mode = mode;
+        assert!(!Renames::of(&full, &runs).unwrap().is_empty());
+    }
     full.mode = LoadMode::Full;
     assert!(Renames::of(&full, &runs).unwrap().is_empty());
     let mut undated = [run("a", 1, &["a1"], &[])];
     undated[0].1.finished_at = "then".into();
     let none = Renames::of(&plan(&["x"]), &undated);
     assert!(none.unwrap().is_empty(), "no rename, no order to ask for");
+}
+
+/// Whether an incremental load into `target` carries the rename of a run that started in minute 2, when a whole pass started in minute `pass`.
+fn carries_over(target: &LoadTarget, pass: u32) -> bool {
+    let started = |(key, mut m): Run, at: u32| {
+        m.started_at = format!("2026-12-26T10:{at:02}:00+00:00");
+        (key, m)
+    };
+    let mut whole = run("p", pass, &["p1"], &[]);
+    let reads = crate::manifest::ExtractionMetadata {
+        strategy: "keyset".into(),
+        cursor_column: None,
+        cursor_type: None,
+        cursor_low: Some("1".into()),
+        cursor_high: None,
+        source_row_count: None,
+        from_first_key: Some(true),
+    };
+    whole.1.source.extraction = Some(reads.clone());
+    let mut renaming = run("b", 2, &["b1"], &[("w", "x", None)]);
+    renaming.1.source.extraction = Some(crate::manifest::ExtractionMetadata {
+        from_first_key: None,
+        ..reads
+    });
+    let mut plan = plan(&["x"]);
+    plan.mode = LoadMode::Incremental;
+    plan.load.target = target.clone();
+    !Renames::of(&plan, &[started(whole, pass), started(renaming, 2)])
+        .unwrap()
+        .is_empty()
+}
+
+/// A whole pass after a rename makes it past for a warehouse that renames no column, and only for it.
+#[test]
+fn a_later_whole_pass_outdates_a_rename_the_warehouse_cannot_take() {
+    let iceberg = LoadTarget::Iceberg;
+    let bigquery = plan(&[]).load.target;
+    assert!(carries_over(&iceberg, 1));
+    assert!(!carries_over(&iceberg, 2) && !carries_over(&iceberg, 3));
+    assert!(carries_over(&bigquery, 3));
+}
+
+/// A rename the tables cannot take names the way out of the load's own mode.
+#[test]
+fn a_refused_rename_names_the_way_out_of_its_mode() {
+    let mut now = plan(&["id", "x"]);
+    for (mode, says) in [
+        (LoadMode::Cdc, "baseline"),
+        (LoadMode::Incremental, "rivet state reset"),
+    ] {
+        now.mode = mode;
+        let said = refused_by_a_warehouse_that_renames_nothing(&now, &["w"], "x", false);
+        let said = said.unwrap();
+        assert!(said.contains(says), "{said}");
+        assert_eq!(
+            said.contains("under its names of now"),
+            mode != LoadMode::Cdc
+        );
+    }
 }
 
 /// A told value follows its column to the name it has now.
@@ -210,12 +272,47 @@ fn a_rename_the_table_cannot_take_is_refused() {
     let loader = FakeLoader::default().with_columns(&log, vec![held]);
     let err = renames.owed(&unsafe_name, &loader).unwrap_err();
     crate::error::assert_coded(&err, "RIVET_LOAD_IDENTIFIER_UNSAFE", 1);
-    let cannot = renames
-        .owed(&unsafe_name, &FakeLoader::default())
-        .unwrap_err();
-    crate::error::assert_coded(&cannot, CONFLICT, 5);
-    let said = format!("{cannot:#}");
-    assert!(said.contains("`w` to `x y`"), "{said}");
+}
+
+/// What a warehouse that renames nothing says of a rename of `w` to `to`, its table holding `held`, and an older part waiting or not.
+fn refused_by_a_warehouse_that_renames_nothing(
+    plan: &LoadPlan,
+    held: &[&str],
+    to: &str,
+    waits: bool,
+) -> Option<String> {
+    let column = |name: &&str| HeldColumn {
+        name: (*name).into(),
+        lays_out: false,
+    };
+    let loader = FakeLoader::default()
+        .with_columns(&plan.table, held.iter().map(column).collect())
+        .that_renames_nothing()
+        .that_folds_column_names();
+    let parts: &[&str] = if waits { &["a1"] } else { &[] };
+    let runs = [
+        run("a", 1, parts, &[]),
+        run("b", 2, &["b1"], &[("w", to, None)]),
+    ];
+    let owed = Renames::of(plan, &runs).unwrap().owed(plan, &loader);
+    let refused = owed.map(|owed| assert_eq!(owed, [])).err()?;
+    crate::error::assert_coded(&refused, "RIVET_LOAD_TARGET_OBJECT_CONFLICT", 5);
+    Some(format!("{refused:#}"))
+}
+
+/// A warehouse that renames nothing stops while its table or a waiting part holds the older name, and not at a name it takes for the same one or a table that has the new name already.
+#[test]
+fn a_warehouse_that_renames_nothing_stops_only_while_the_older_name_is_held() {
+    let now = plan(&["id", "x"]);
+    let stops = |held: &[&str], to: &str, waits: bool| {
+        refused_by_a_warehouse_that_renames_nothing(&now, held, to, waits)
+    };
+    for (held, waits) in [(&["id", "w"][..], false), (&["id"], true), (&["x"], true)] {
+        let said = stops(held, "x", waits).unwrap();
+        assert!(said.contains("`w` to `x`"), "{said}");
+    }
+    assert_eq!(stops(&["id", "x"], "x", false), None);
+    assert_eq!(stops(&["id", "w"], "W", true), None);
 }
 
 /// Where the source has a new column under the old name, a table with the old name after the new one took the rename in an earlier load.

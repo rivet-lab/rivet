@@ -112,6 +112,11 @@ impl Fills {
         })
     }
 
+    /// The values as a manifest states them.
+    pub(crate) fn stated(self) -> Vec<ColumnFill> {
+        self.stated
+    }
+
     /// These fills with the columns `renamed` since the stream last read the table.
     pub(crate) fn under_new_names(self, renamed: Vec<ColumnRename>) -> Self {
         Self { renamed, ..self }
@@ -1771,6 +1776,7 @@ mod partition_budget_tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let arrays: Vec<ArrayRef> = (0..5i64)
             .map(|k| crate::test_arrow::array_ref(Int64Array::from(vec![k * 10 + 1, k * 10 + 2])))
@@ -1803,6 +1809,7 @@ mod partition_budget_tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let r = crate::plan::rollover::PartitionRollover {
             column: "created_at".into(),
@@ -2619,6 +2626,7 @@ mod tests {
             delivery: Delivery::Text(TextForm::IsoTimestampNanos),
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         for (native, year, ns, want) in [
             (
@@ -2680,6 +2688,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let events = [ChangeEvent {
             after: Some(vec![RivetValue::TimeNanos(5_100)]),
@@ -2734,6 +2743,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let cells = |rules: &value::CellRules, native: &str, dt: &DataType| {
             column_cells(&events, &col(native), (rules, dt, false), &[], None).expect("no refusal")
@@ -3581,6 +3591,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }]
     }
 
@@ -3599,6 +3610,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }];
         let day = |n: u32| {
             let mut e = insert(i64::from(n));
@@ -4364,6 +4376,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }
     }
 
@@ -5271,6 +5284,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }];
         let day = |n: u32| {
             let mut e = insert(i64::from(n));
@@ -6194,6 +6208,7 @@ mod tests {
         config.outputs[0].fills = c_was_old();
         let (manifests, r) = run_to_files(&mut stream, config);
         r.unwrap();
+        assert_eq!(manifests[0].filled_columns, Some(c_was_old().stated()));
         let stated = manifests[0].filled_columns.as_ref().unwrap();
         assert_eq!(stated.len(), 1);
         assert_eq!(

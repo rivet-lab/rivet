@@ -17,12 +17,13 @@ directly — never rivet's report.
 from __future__ import annotations
 
 from ..pytools import registry
+from ..pytools.engines import Engine
 from .core import Ledger
 from .shared_state import run_rig_tests
 
 STREAMED = {
-    f"a_{'sql_server' if e == 'mssql' else e}_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source": f"cdc:{e}"
-    for e in registry.cdc_services() if e != "mongo"
+    f"a_{Engine.of(e).spoken}_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source": f"cdc:{e}"
+    for e in registry.cdc_services() if not Engine.of(e).documents
 }
 CELLS = {
     **STREAMED,

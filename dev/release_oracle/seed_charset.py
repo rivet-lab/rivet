@@ -6,10 +6,14 @@ re-encodes the stream is seen. Expected bytes come from the seed text, never fro
 
 from __future__ import annotations
 
+import abc
 import ast
 import re
 from pathlib import Path
 
+from dev.pytools.per_engine import SomeEngines
+
+from .core import mysql_client
 from .engines import SQL_SOURCES as SQL_ENGINES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,29 +37,68 @@ def literals(seed_text: str) -> list[str]:
     return found
 
 
+class ReadBack(SomeEngines):
+    """One SQL engine's read-back of a literal: the hex of the bytes the server holds, tagged."""
+
+    head = ""
+    codec = "utf-8"
+
+    @abc.abstractmethod
+    def select(self, tag: str, lit: str) -> str:
+        """The statement that prints `tag` and the hex of `lit`."""
+
+
+class PostgresReadBack(ReadBack):
+    """psql."""
+
+    engine = "postgres"
+
+    def select(self, tag: str, lit: str) -> str:
+        """`convert_to`."""
+        return f"SELECT '{tag}' || encode(convert_to('{lit}', 'UTF8'), 'hex');\n"
+
+
+class MysqlReadBack(ReadBack):
+    """The mysql client."""
+
+    engine = "mysql"
+
+    def select(self, tag: str, lit: str) -> str:
+        """`HEX`."""
+        return f"SELECT CONCAT('{tag}', HEX(CONVERT('{lit}' USING utf8mb4))) AS seed_probe;\n"
+
+
+class MssqlReadBack(ReadBack):
+    """sqlcmd; an N'' literal is UTF-16LE."""
+
+    engine = "mssql"
+    codec = "utf-16-le"
+
+    def select(self, tag: str, lit: str) -> str:
+        """`varbinary`."""
+        return f"SELECT '{tag}' + CONVERT(varchar(max), CONVERT(varbinary(max), N'{lit}'), 2);\nGO\n"
+
+
+class OracleReadBack(ReadBack):
+    """sqlplus, which wraps and titles unless told not to."""
+
+    engine = "oracle"
+    head = "SET LINESIZE 2000 PAGESIZE 0 FEEDBACK OFF DEFINE OFF\n"
+
+    def select(self, tag: str, lit: str) -> str:
+        """`RAWTOHEX`."""
+        return f"SELECT '{tag}' || RAWTOHEX(UTL_RAW.CAST_TO_RAW('{lit}')) FROM dual;\n"
+
+
 def statements(engine: str, lits: list[str]) -> str:
     """SQL appended to the seed stream: one SELECT per literal returning the hex of the bytes the server holds."""
-    if engine not in SQL_ENGINES:
-        raise ValueError(f"no seed read-back for engine {engine!r}")
-    out = ["\n"]
-    if engine == "oracle":
-        out.append("SET LINESIZE 2000 PAGESIZE 0 FEEDBACK OFF DEFINE OFF\n")
-    for i, lit in enumerate(lits):
-        tag = f"{MARK}:{i}:"
-        if engine == "postgres":
-            out.append(f"SELECT '{tag}' || encode(convert_to('{lit}', 'UTF8'), 'hex');\n")
-        elif engine == "mysql":
-            out.append(f"SELECT CONCAT('{tag}', HEX(CONVERT('{lit}' USING utf8mb4))) AS seed_probe;\n")
-        elif engine == "mssql":
-            out.append(f"SELECT '{tag}' + CONVERT(varchar(max), CONVERT(varbinary(max), N'{lit}'), 2);\nGO\n")
-        else:
-            out.append(f"SELECT '{tag}' || RAWTOHEX(UTL_RAW.CAST_TO_RAW('{lit}')) FROM dual;\n")
-    return "".join(out)
+    back = ReadBack.of(engine)
+    return "".join(("\n", back.head, *(back.select(f"{MARK}:{i}:", lit) for i, lit in enumerate(lits))))
 
 
 def expected_hex(engine: str, lit: str) -> str:
     """The hex of `lit` as the engine must hold it: UTF-16LE for SQL Server's N'' literal, UTF-8 elsewhere."""
-    return lit.encode("utf-16-le" if engine == "mssql" else "utf-8").hex()
+    return lit.encode(ReadBack.of(engine).codec).hex()
 
 
 def verify(engine: str, lits: list[str], out: str) -> str:
@@ -73,11 +116,11 @@ def verify(engine: str, lits: list[str], out: str) -> str:
 
 def hand_spelled_mysql_clients(source: str) -> list[int]:
     """Lines of a `mysql -u…` argv written without the utf8mb4 flag (the harness builds it with `mysql_client`)."""
-    lines: list[int] = []
+    program, lines = mysql_client()[0], []
     for node in ast.walk(ast.parse(source)):
         elts = node.elts if isinstance(node, (ast.List, ast.Tuple)) else node.args if isinstance(node, ast.Call) else []
         consts = [e.value for e in elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-        if "mysql" in consts and "mysqladmin" not in consts and any(c.startswith("-u") for c in consts) and CHARSET_FLAG not in consts:
+        if program in consts and f"{program}admin" not in consts and any(c.startswith("-u") for c in consts) and CHARSET_FLAG not in consts:
             lines.append(node.lineno)
     return lines
 

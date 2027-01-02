@@ -3,4 +3,6 @@
 pub struct ServerRows {
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// What the rows do not show by themselves, such as sessions the login may not see.
+    pub note: Option<String>,
 }
