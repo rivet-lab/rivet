@@ -589,6 +589,25 @@ impl MongoTest {
 }
 
 impl MongoTest {
+    /// How many reads of collection `name` the server is asked while `work` runs.
+    pub fn finds_during(&self, name: &str, work: impl FnOnce()) -> usize {
+        let profile = |level: i32| {
+            self.run_command_on(&self.db, doc! { "profile": level })
+                .expect("mongo: profile");
+        };
+        let told = || {
+            let asked = doc! { "count": "system.profile", "query": { "command.find": name } };
+            let told = self.run_command_on(&self.db, asked);
+            told.and_then(|t| t.get_i32("n").map_err(|e| e.to_string()))
+                .expect("mongo: count of the profile")
+        };
+        let before = told();
+        profile(2);
+        work();
+        profile(0);
+        usize::try_from(told() - before).unwrap()
+    }
+
     /// How many cursors nobody reads the server holds open over this database.
     pub fn idle_cursors(&self) -> usize {
         self.rt.block_on(async {

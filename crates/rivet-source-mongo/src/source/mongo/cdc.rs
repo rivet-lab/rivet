@@ -17,7 +17,7 @@ use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
-    ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
+    ChangeEvent, ChangeOp, ChangeStream, DrainMode, OpenedKeys, Position, ReadableColumns, Waiting,
 };
 use crate::source::mongo::broken_text::{Reader, readable};
 use crate::source::mongo::stored::StoredEvent;
@@ -52,6 +52,8 @@ pub(crate) struct MongoChangeStream {
     ids: IdWatch,
     /// Orders events that share a clusterTime.
     clock: OrdinalClock,
+    /// What the open read of the collections, for the schema.
+    opened: OpenedKeys,
 }
 
 /// How far a stream reads.
@@ -792,6 +794,30 @@ fn no_token_now() -> anyhow::Error {
     ))
 }
 
+/// `known` with the `_id` types the collections `of` the stream hold, the keyed ones refused as [`id_types::guard_keyed`] does, and the schema of each one read whose rows carry no type.
+fn read_id_types(
+    session: &MongoSession,
+    known: id_types::IdTypes,
+    of: (&[String], &[String]),
+    anew: bool,
+) -> Result<(id_types::IdTypes, OpenedKeys)> {
+    let (configured, keyed) = of;
+    let mut spans = Vec::new();
+    let mut ask = |c: &str| {
+        let span = id_types::id_span_on(session, c)?;
+        spans.push((c.to_string(), span.clone()));
+        Ok(span)
+    };
+    let types = id_types::guard_keyed(known, keyed, anew, &mut ask)?;
+    let types = id_types::note_unkeyed(types, configured, keyed, &mut ask);
+    let untyped = spans.into_iter().filter(|(c, _)| {
+        !types.is_typed(c) && seeded!("mongo-cdc-asks-the-id-range-again", false, true)
+    });
+    let told = untyped.map(|(c, span)| mongo::facts_of_span(&span).map(|facts| (c, facts)));
+    let opened = OpenedKeys::with_facts(told.collect::<Result<Vec<_>>>()?);
+    Ok((types, opened))
+}
+
 impl MongoChangeStream {
     /// Open a database-wide change stream, resuming from `checkpoint` when one exists (else starting at the current oplog position).
     #[allow(clippy::too_many_arguments)]
@@ -826,12 +852,8 @@ impl MongoChangeStream {
             .map(|pos| id_types::IdTypes::from_checkpoint(&pos.0))
             .unwrap_or_default();
         let anew = checkpoint.is_some() && loaded.is_none();
-        let id_types = id_types::guard_keyed(known, keyed_tables, anew, |c| {
-            id_types::id_span_on(&session, c)
-        })?;
-        let id_types = id_types::note_unkeyed(id_types, configured_tables, keyed_tables, |c| {
-            id_types::id_span_on(&session, c)
-        });
+        let (id_types, opened) =
+            read_id_types(&session, known, (configured_tables, keyed_tables), anew)?;
         let place = loaded.as_ref().and_then(|pos| token_data(&pos.0));
         let cap = probe_capability_on(&session);
         cap.log_tier();
@@ -883,6 +905,7 @@ impl MongoChangeStream {
                 warned: false,
             },
             clock,
+            opened,
         };
         if is_fresh
             && let Some(ckpt) = checkpoint
@@ -1544,8 +1567,8 @@ impl ChangeStream for MongoChangeStream {
         Ok(())
     }
 
-    fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
-        &crate::source::cdc::OpenedKeys::NOT_READ
+    fn opened_keys(&self) -> &OpenedKeys {
+        &self.opened
     }
 
     fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
@@ -2595,6 +2618,15 @@ mod stream_answer_tests {
         fake: &FakeMongo,
         checkpoint: Option<&std::path::Path>,
     ) -> crate::error::Result<MongoChangeStream> {
+        stream_of(fake, checkpoint, &["t".to_string()])
+    }
+
+    /// The stream of the collection `t` of `fake`, with the `keyed` ones merged by `_id`.
+    fn stream_of(
+        fake: &FakeMongo,
+        checkpoint: Option<&std::path::Path>,
+        keyed: &[String],
+    ) -> crate::error::Result<MongoChangeStream> {
         MongoChangeStream::open(
             &fake.url("shop"),
             None,
@@ -2602,7 +2634,7 @@ mod stream_answer_tests {
             DocumentText::default(),
             DrainMode::Continuous,
             &["t".to_string()],
-            &["t".to_string()],
+            keyed,
             None,
         )
     }
@@ -2627,6 +2659,40 @@ mod stream_answer_tests {
             let err = keyed_stream(&fake, checkpoint).err().expect("a refusal");
             crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
         }
+    }
+
+    /// The ends of the ids are asked once, at the open, which hands on what the catalog would answer of a collection whose rows carry no type; a second question is put to the server.
+    #[test]
+    fn the_open_hands_on_the_schema_of_what_it_asked() {
+        use crate::source::cdc::CdcSchemaResolver;
+        let overrides = crate::types::ColumnOverrides::new();
+        for (ids, native) in [
+            (vec![], "objectid"),
+            (vec![1, 2], "number (int, long, double or decimal)"),
+        ] {
+            let docs = ids.iter().map(|id| doc! { "_id": id }).collect();
+            let fake = FakeMongo::serving(&[1; 16], docs);
+            let stream = stream_of(&fake, None, &[]).unwrap();
+            let asked = fake.shelf.lock().unwrap().finds;
+            let facts = stream.opened_keys().facts("t").unwrap().clone();
+            assert!(stream.opened_keys().facts("other").is_none());
+            let engine = &crate::source::mongo::MongoEngine;
+            let mut resolver =
+                CdcSchemaResolver::connect_as(engine, &[], &fake.url("shop"), None).unwrap();
+            resolver.tell("t", facts);
+            let told = resolver.resolve("t", &overrides, None).unwrap();
+            assert_eq!(fake.shelf.lock().unwrap().finds, asked, "{native}");
+            assert_eq!(told[0].source_native_type, native);
+            let (marks, key) = resolver.take_told("t").unwrap();
+            assert!(marks.is_empty());
+            assert_eq!(key, Some(vec!["_id".to_string()]));
+            let again = resolver.resolve("t", &overrides, None).unwrap();
+            assert_eq!(fake.shelf.lock().unwrap().finds, asked + 2, "{native}");
+            assert_eq!(format!("{again:?}"), format!("{told:?}"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let typed = keyed_stream(&mixed_ids(), Some(&dir.path().join("o.ckpt"))).unwrap();
+        assert!(typed.opened_keys().facts("t").is_none());
     }
 
     /// The types an owed collection holds join the checkpoint the run anchored at; without an owed one it stays as it is.

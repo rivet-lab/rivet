@@ -555,13 +555,7 @@ impl MongoSource {
                 Some(span) => span,
                 None => self.id_span(c)?,
             };
-            if let Some((lo, hi)) = told.insert(span)
-                && let (Some(lo_id), Some(hi_id)) = (lo.get("_id"), hi.get("_id"))
-            {
-                let (native, fidelity) = id_types::flat_id_label(lo_id, hi_id);
-                id.source_native_type = native.to_string();
-                id.fidelity = fidelity;
-            }
+            label_flat_id(id, told.insert(span));
         }
         Ok((mappings, told))
     }
@@ -764,6 +758,30 @@ fn blob_mappings(overrides: &ColumnOverrides, typed: bool) -> Result<Vec<TypeMap
         ))
     })
     .collect()
+}
+
+/// Label the flat `_id` by the BSON types at both ends of `span`; an empty collection leaves it as it is.
+fn label_flat_id(id: &mut TypeMapping, span: &IdSpan) {
+    if let Some((lo, hi)) = span
+        && let (Some(lo_id), Some(hi_id)) = (lo.get("_id"), hi.get("_id"))
+    {
+        let (native, fidelity) = id_types::flat_id_label(lo_id, hi_id);
+        id.source_native_type = native.to_string();
+        id.fidelity = fidelity;
+    }
+}
+
+/// What the catalog answers of a collection read whole, once its `span` is known.
+fn facts_of_span(span: &IdSpan) -> Result<crate::source::catalog::CapturedFacts> {
+    let mut mappings = blob_mappings(&ColumnOverrides::new(), false)?;
+    if let Some(id) = mappings.first_mut() {
+        label_flat_id(id, span);
+    }
+    Ok(crate::source::catalog::CapturedFacts {
+        mappings: Some(mappings),
+        marks: Vec::new(),
+        key: Some(vec!["_id".to_string()]),
+    })
 }
 
 /// Arrow schema for the JSON-blob model of `mappings`.

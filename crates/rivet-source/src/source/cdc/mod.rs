@@ -435,22 +435,44 @@ fn raise_deferred(poison: &Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// The primary keys the open of a stream read of its catalog, by the configured name of the table.
+/// What the open of a stream read of its catalog, by the configured name of the table: the primary keys alone, or all its schema is resolved from.
 #[derive(Debug)]
-pub struct OpenedKeys(Option<std::collections::HashMap<String, Vec<String>>>);
+pub struct OpenedKeys {
+    keys: Option<HashMap<String, Vec<String>>>,
+    facts: Option<HashMap<String, CapturedFacts>>,
+}
 
 impl OpenedKeys {
     /// Of a stream whose open asks for no key.
-    pub const NOT_READ: Self = Self(None);
+    pub const NOT_READ: Self = Self {
+        keys: None,
+        facts: None,
+    };
 
     /// The key columns of each table in key order, empty for a table without a key.
     pub fn of(read: impl IntoIterator<Item = (String, Vec<String>)>) -> Self {
-        Self(Some(read.into_iter().collect()))
+        Self {
+            keys: Some(read.into_iter().collect()),
+            facts: None,
+        }
+    }
+
+    /// Of a stream whose open was answered all its schema is resolved from, for the tables of `read`.
+    pub fn with_facts(read: impl IntoIterator<Item = (String, CapturedFacts)>) -> Self {
+        Self {
+            keys: None,
+            facts: Some(read.into_iter().collect()),
+        }
+    }
+
+    /// The facts read of `configured`; `None` leaves them to the resolver's own questions.
+    pub fn facts(&self, configured: &str) -> Option<&CapturedFacts> {
+        self.facts.as_ref()?.get(configured)
     }
 
     /// The key read of `configured`; `None` leaves it to [`crate::source::catalog::Catalog::primary_key`].
     pub fn told(&self, configured: &str) -> Option<Vec<String>> {
-        self.0.as_ref()?.get(configured).cloned()
+        self.keys.as_ref()?.get(configured).cloned()
     }
 }
 
@@ -1137,6 +1159,11 @@ impl<'s> CdcSchemaResolver<'s> {
                 "the captured tables are asked about one by one: {e:#}"
             ),
         }
+    }
+
+    /// Take the `facts` the open of the stream read of `table` in place of a question.
+    pub fn tell(&mut self, table: &str, facts: CapturedFacts) {
+        self.told.insert(table.to_string(), facts);
     }
 
     /// The marks and the primary key told of `table`, once; the inner `None` is a table without a key.
