@@ -69,6 +69,19 @@ fn left_of(own: &CdcPositionRow, now: &[String]) -> Vec<CdcPositionRow> {
     left
 }
 
+/// Whether the stream read as `was` may be the one read as `now` before an edit: not one of another value of a variable, which keeps a checkpoint or a slot of its own.
+fn is_of_one_log(now: &CdcReader, was: &CdcReader) -> bool {
+    let here = was.config == now.config;
+    let (ours, theirs) = (&now.spelling, &was.spelling);
+    !(here
+        && seeded!(
+            "cdc-checkpoint-variable-not-told-apart",
+            false,
+            ours.keeps_apart(theirs)
+        ))
+        && (was.slot == now.slot || (here && !theirs.is_beside(ours)))
+}
+
 /// Where `stream` delivers, its name in the place of the token for it.
 fn place_of(stream: &CdcStream) -> String {
     named_place(&stream.destination, &stream.export)
@@ -355,8 +368,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             .filter_map(|mut row| {
                 let by = row.reader.as_mut()?;
                 by.tables.retain(|was| !is_read(was));
-                let apart = self.reader.spelling.keeps_apart(&by.spelling);
-                (!apart && !by.tables.is_empty()).then_some(row)
+                (!by.tables.is_empty() && is_of_one_log(&self.reader, by)).then_some(row)
             })
             .collect()
     }
@@ -521,21 +533,12 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
 
     /// Whether the stream `row` may be this one before an edit: it read a table of this one, through the same slot or by this config; through another slot under another value of a variable it is a stream beside this one, and so it is under another value of one the checkpoint takes.
     fn was_read_here(&self, row: &CdcPositionRow) -> bool {
-        let same_log = |was: &CdcReader| {
-            let here = was.config == self.reader.config;
-            let (ours, theirs) = (&self.reader.spelling, &was.spelling);
-            !(here
-                && seeded!(
-                    "cdc-checkpoint-variable-not-told-apart",
-                    false,
-                    ours.keeps_apart(theirs)
-                ))
-                && (was.slot == self.reader.slot || (here && !theirs.is_beside(ours)))
-        };
         seeded!(
             "cdc-position-taken-from-another-stream",
             row.reader.is_some(),
-            row.reader.as_ref().is_some_and(same_log)
+            row.reader
+                .as_ref()
+                .is_some_and(|was| is_of_one_log(&self.reader, was))
                 && self.reader.tables.iter().any(|table| reads(row, table))
         )
     }
@@ -1547,6 +1550,30 @@ mod tests {
                     place.save(&at(step)).unwrap();
                 }
             }
+        });
+    }
+
+    /// Two values of a variable that names the slot are two streams: a new one starts on its own slot, and none of them takes the tables of the other for tables that were left.
+    #[test]
+    fn two_values_of_a_variable_slot_are_two_streams() {
+        each_backend(|state, dir| {
+            let of = |value: &str| {
+                let of = Of {
+                    engine: PINNED,
+                    slot: "${D}",
+                    out: "${D}",
+                    ..O
+                };
+                let path = dir.join(of.file).display().to_string();
+                std::fs::write(&path, yaml_of(dir, of)).unwrap();
+                let params = [("D".to_string(), value.to_string())].into();
+                let config = Config::load_with_params(&path, Some(&params)).unwrap();
+                StreamPosition::of(&config, &config.exports[0], &path, Some(state))
+            };
+            of("a").save(&at(3)).unwrap();
+            assert_eq!(of("b").load().unwrap(), None, "a new value");
+            of("b").save(&at(5)).unwrap();
+            assert_eq!(of("a").load().unwrap(), Some(at(3)));
         });
     }
 
