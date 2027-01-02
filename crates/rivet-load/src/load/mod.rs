@@ -9,9 +9,11 @@ pub(crate) mod cdc;
 pub(crate) mod compact;
 pub(crate) mod key_change;
 pub(crate) mod ledger;
+pub(crate) mod lost_column;
 pub(crate) mod merge;
 pub(crate) mod missing_tables;
 pub(crate) mod move_target;
+pub(crate) mod one_column;
 pub(crate) mod orchestrate;
 pub(crate) mod part_lists;
 pub(crate) mod part_pos;
@@ -186,6 +188,12 @@ pub trait TargetLoader {
 
     /// `(columns in table, how many of them are among names)`, compared case-insensitively.
     fn column_overlap(&self, table: &str, names: &[&str]) -> Result<(u64, u64)>;
+
+    /// The names of the columns of `table`; none when it is absent or no table.
+    fn column_names(&self, table: &str) -> Result<Vec<String>>;
+
+    /// Whether the warehouse takes both for one column.
+    fn same_column(&self, a: &str, b: &str) -> bool;
 
     /// Row count of `table`.
     fn row_count(&self, table: &str) -> Result<u64>;

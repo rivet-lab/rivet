@@ -11,15 +11,15 @@ use std::rc::Rc;
 const CHANGED: Refused<'_> = Refused::by_code("RIVET_LOAD_COLUMN_TYPE_CHANGED", 5);
 
 /// How the export under test delivers its whole table again.
-struct Again {
-    db: String,
-    files: Files,
-    resets: bool,
+pub(crate) struct Again {
+    pub(crate) db: String,
+    pub(crate) files: Files,
+    pub(crate) resets: bool,
 }
 
 impl Again {
     /// One more run of the export.
-    fn run(&self, rig: &Rig) {
+    pub(crate) fn run(&self, rig: &Rig) {
         match self.resets {
             true => run_beside(&self.files, rig, false),
             false => rig.run_ok(),
@@ -36,7 +36,7 @@ impl Again {
     }
 
     /// What the refusal names: its tables dropped, a new prefix, and the whole table run again; a stream without the declaration, which the baseline of two engines refuses.
-    fn deliver(&self, rig: &mut Rig) {
+    pub(crate) fn deliver(&self, rig: &mut Rig) {
         for object in objects_of(&self.db) {
             let name = object["name"].as_str().expect("a name");
             clickhouse_drop(&format!("{}.{name}", self.db));
