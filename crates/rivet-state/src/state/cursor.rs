@@ -2000,6 +2000,7 @@ impl<'a> Progress<'a> {
 #[cfg(test)]
 mod tests {
     use crate::error::Result;
+    use crate::sql::Sighting;
     use crate::state::cursor::{
         Accepted, CHUNKED, FoundTable, Landing, ProgressClaim, ProgressKey,
         descriptor_cursor_column, identity_matches, incarnation_of_tables, lacks_the_incarnation,
@@ -4323,6 +4324,114 @@ mod tests {
             s.progress().claim(found_in(&["mta.t"])),
             "RIVET_STATE_CURSOR_STREAM_MISMATCH",
         );
+    }
+
+    /// A table kept as the one it was has its first number and the last look beside it where that tells more; one in its place is told apart even under the same number, and only the run that ends stores a look.
+    #[test]
+    fn the_last_look_at_a_table_is_kept_beside_its_first_number() {
+        let look = |number: &str, log: Option<&str>| Sighting {
+            number: number.into(),
+            log: log.map(str::to_string),
+        };
+        let seen = |number: &str, log: Option<&str>| FoundTable {
+            seen: Some(look(number, log)),
+            ..table("d.t#1")
+        };
+        let was = table("d.t#1");
+        assert_eq!(was.sighting(), Some(look("1", None)));
+        for (now, kept) in [
+            (table("d.t#1"), None),
+            (table("d.t#2"), Some(look("2", None))),
+            (seen("1", Some("b.1:4")), Some(look("1", Some("b.1:4")))),
+        ] {
+            let same = now.clone().kept_as(&was);
+            assert_eq!(same.number, was.number);
+            assert_eq!(same.seen, kept);
+            let told = now.in_place_of(&was).number;
+            assert_ne!(told, was.number);
+        }
+        assert_eq!(table("d.t#2").in_place_of(&was).number, Some("2".into()));
+
+        let of = |query: &str, table: FoundTable| {
+            let rows = incarnation_of_tables(&[table]);
+            reading("orders", "", &population_of(query.into(), rows.as_deref()))
+        };
+        let s = store();
+        let stored = || bound(&s)[0].clone();
+        let (first, later) = (of("q", was), of("q", seen("1", Some("b.1:4"))));
+        s.cursors().update_with_column(&first, "10").unwrap();
+        let begun = stored();
+        let claimed = s.progress().claim(later).expect("the same table");
+        assert_eq!(stored(), begun);
+        claimed.keep_last_look().unwrap();
+        assert!(stored().contains("b.1:4"), "{}", stored());
+        let ended = stored();
+        let plain = s.progress().claim(first).expect("the same table");
+        plain.keep_last_look().unwrap();
+        assert_eq!(
+            stored(),
+            ended,
+            "a run that looked no further stores nothing"
+        );
+    }
+
+    /// The tables of the stored progress are read back as they were seen, past a row that names none.
+    #[test]
+    fn the_tables_of_the_stored_progress_are_read_back() {
+        let s = store();
+        let found = FoundTable {
+            seen: Some(Sighting {
+                number: "7".into(),
+                log: Some("b.1:4".into()),
+            }),
+            ..table("d.t#1")
+        };
+        let rows = incarnation_of_tables(std::slice::from_ref(&found));
+        let named = reading("orders", "", &population_of("q".into(), rows.as_deref()));
+        let untold = reading("orders", "", &population_of("q".into(), None));
+        let read = || s.progress().tables_read(&named).unwrap();
+        assert!(read().is_empty(), "nothing is stored");
+        s.cursors().update_with_column(&untold, "10").unwrap();
+        assert!(read().is_empty(), "the stored row names no table");
+        s.cursors().update_with_column(&named, "10").unwrap();
+        assert_eq!(read(), [found]);
+    }
+
+    /// A run that goes on keeps the look it was opened with through its pages; another run, other rows, or a row that told of no table takes the look of now.
+    #[test]
+    fn a_run_that_goes_on_keeps_the_look_it_was_opened_with() {
+        let of = |query: &str, number: Option<&str>| {
+            let found = number.map(|number| {
+                let log = Some("b.1:4".to_string());
+                let number = number.to_string();
+                FoundTable {
+                    seen: Some(Sighting { number, log }),
+                    ..table("d.t#1")
+                }
+            });
+            let rows = found.and_then(|found| incarnation_of_tables(&[found]));
+            reading("orders", "", &population_of(query.into(), rows.as_deref()))
+        };
+        let (first, later) = (of("q", Some("1")), of("q", Some("2")));
+        for (opened, run, now, kept) in [
+            (&first, "r1", &later, true),
+            (&first, "r2", &later, false),
+            (&first, "r1", &of("other", Some("2")), false),
+            (&of("q", None), "r1", &later, false),
+        ] {
+            let s = store();
+            s.cursors().set_resume_run_id(opened, "r1").unwrap();
+            s.cursors().set_resume_run_id(now, run).unwrap();
+            s.cursors().update_with_column(now, "10").unwrap();
+            let want = if kept { opened } else { now };
+            let held = column(&s, "SELECT population FROM export_state");
+            assert_eq!(held, [want.population.clone()], "{run}");
+        }
+        let s = store();
+        s.cursors().update_with_column(&first, "10").unwrap();
+        s.cursors().update_with_column(&later, "11").unwrap();
+        let held = column(&s, "SELECT population FROM export_state");
+        assert_eq!(held, [later.population.clone()], "no run is unfinished");
     }
 
     /// Another spelling of the database is another stream, told by the databases and never as a table created again, until accepted; progress that names no database takes the first it meets, and a run that names none continues.
