@@ -677,7 +677,7 @@ mod tests {
             (col("c", "Utf8"), true),
         ] {
             assert_eq!(
-                holds_another_type(&[stored.clone()], &now),
+                holds_another_type(std::slice::from_ref(&stored), &now),
                 other,
                 "{stored:?}"
             );
