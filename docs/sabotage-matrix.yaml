@@ -927,6 +927,33 @@ scenarios:
     oracle: { test: a_lost_column_stops_a_stream_load_oracle }
     mongo: { test: a_lost_column_stops_a_stream_load_mongo }
 
+  - id: source_key_renamed__incremental
+    what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the key column of an incremental export, which is its cursor too, is renamed in the source and in the config after two loads, `state reset` has the whole table read again: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the whole table delivered again has each source row once, for the next round too"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_incremental]
+    postgres: { test: a_renamed_key_stops_an_incremental_load_postgres }
+    mysql: { test: a_renamed_key_stops_an_incremental_load_mysql }
+    mssql: { test: a_renamed_key_stops_an_incremental_load_mssql }
+    oracle: { test: a_renamed_key_stops_an_incremental_load_oracle }
+
+  - id: source_key_renamed__keyset_incremental
+    what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the key column of a `keyset_incremental` export is renamed in the source and in the config after two loads, `state reset` has the whole table read again: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the whole table delivered again has each source row once, for the next round too"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_chunked]
+    postgres: { test: a_renamed_key_stops_a_keyset_load_postgres }
+    mysql: { test: a_renamed_key_stops_a_keyset_load_mysql }
+    mssql: { test: a_renamed_key_stops_a_keyset_load_mssql }
+    oracle: { test: a_renamed_key_stops_a_keyset_load_oracle }
+
+  - id: source_key_renamed__incremental_other_cursor
+    what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the key column of an incremental export, which is not its cursor, is renamed in the source and in the config after two loads: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the whole table delivered again has each source row once, for the next round too"
+    code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
+    needs: [mode_incremental]
+    postgres: { test: a_renamed_key_beside_the_cursor_stops_the_load_postgres }
+    mysql: { test: a_renamed_key_beside_the_cursor_stops_the_load_mysql }
+    mssql: { test: a_renamed_key_beside_the_cursor_stops_the_load_mssql }
+    oracle: { test: a_renamed_key_beside_the_cursor_stops_the_load_oracle }
+
   - id: warehouse_table_dropped__incremental
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of an incremental export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
     code: [RIVET_LOAD_TARGET_MISSING]

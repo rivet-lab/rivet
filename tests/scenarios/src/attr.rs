@@ -9023,6 +9023,33 @@ define_scenarios! {
         needs: CDC_LOADED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_column.rs", body: "a_lost_column_stops_a_stream_load", stem: "a_lost_column_stops_a_stream_load" }),
     };
+    SabotageSourceKeyRenamedIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "source_key_renamed__incremental",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the key column of an incremental export, which is its cursor too, is renamed in the source and in the config after two loads, `state reset` has the whole table read again: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the whole table delivered again has each source row once, for the next round too",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_renamed_key.rs", body: "a_renamed_key_stops_an_incremental_load", stem: "a_renamed_key_stops_an_incremental_load" }),
+    };
+    SabotageSourceKeyRenamedKeyset => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "source_key_renamed__keyset_incremental",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the key column of a `keyset_incremental` export is renamed in the source and in the config after two loads, `state reset` has the whole table read again: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the whole table delivered again has each source row once, for the next round too",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_renamed_key.rs", body: "a_renamed_key_stops_a_keyset_load", stem: "a_renamed_key_stops_a_keyset_load" }),
+    };
+    SabotageSourceKeyRenamedBesideCursor => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "source_key_renamed__incremental_other_cursor",
+        what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT into ClickHouse: the key column of an incremental export, which is not its cursor, is renamed in the source and in the config after two loads: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and the whole table delivered again has each source row once, for the next round too",
+        codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_renamed_key.rs", body: "a_renamed_key_beside_the_cursor_stops_the_load", stem: "a_renamed_key_beside_the_cursor_stops_the_load" }),
+    };
     SabotageWarehouseTableDroppedIncremental => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],

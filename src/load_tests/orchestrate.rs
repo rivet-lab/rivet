@@ -2494,6 +2494,143 @@ mod load_ledger_tests {
         }
     }
 
+    /// A load that folds by `id` stops with nothing written, also in a whole pass, when a table it adds to or a waiting run has rows and no `id`; not when those hold `id`, hold no row, or the export is a full one.
+    #[test]
+    fn rows_without_the_key_stop_every_load_that_folds_by_it() {
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        use load::plan::LoadMode::{Cdc, Full, Incremental};
+        const TABLE: &str = "keyless";
+        const LOG: &str = "`db.keyless__changes` holds rows without it";
+        const BASE: &str = "`db.keyless` holds rows without it";
+        const RUN: &str = "run `r-1` holds rows without it";
+        let ids: &[&str] = &["id", "v"];
+        let old: &[&str] = &["was", "v"];
+        let none: &[&str] = &[];
+        for (why, (mode, layout), (log, base), held, (waiting, rows), want) in [
+            (
+                "log",
+                (Incremental, LogAndView),
+                (old, none),
+                3,
+                (ids, 2),
+                Some(LOG),
+            ),
+            (
+                "log",
+                (Cdc, LogAndView),
+                (old, none),
+                3,
+                (ids, 2),
+                Some(LOG),
+            ),
+            (
+                "base",
+                (Cdc, BaseAndBuffer),
+                (ids, old),
+                3,
+                (ids, 2),
+                Some(BASE),
+            ),
+            (
+                "run",
+                (Incremental, LogAndView),
+                (none, none),
+                3,
+                (old, 2),
+                Some(RUN),
+            ),
+            (
+                "run",
+                (Cdc, LogAndView),
+                (ids, none),
+                3,
+                (old, 2),
+                Some(RUN),
+            ),
+            (
+                "no row in the log",
+                (Incremental, LogAndView),
+                (old, none),
+                0,
+                (ids, 2),
+                None,
+            ),
+            (
+                "no row in the run",
+                (Incremental, LogAndView),
+                (ids, none),
+                3,
+                (old, 0),
+                None,
+            ),
+            (
+                "held",
+                (Incremental, LogAndView),
+                (ids, none),
+                3,
+                (ids, 2),
+                None,
+            ),
+            ("full", (Full, LogAndView), (old, none), 3, (old, 2), None),
+        ] {
+            let legs = match mode {
+                Incremental => vec!["incremental", "full"],
+                Cdc | Full => vec![mode.ledger_str()],
+            };
+            for leg in legs {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let plan = retyped_plan(&dir, TABLE, (mode, layout), "r-2");
+                for (run, names, rows) in [("r-1", waiting, rows), ("r-2", ids, 2)] {
+                    stage_ended(&dir, run, leg, 0, None);
+                    if rows == 0 {
+                        stage_no_row(&dir, run);
+                    }
+                    state
+                        .load_specs()
+                        .record_load_spec(&plan.export_name, None, "", &texts(names), None, run)
+                        .unwrap();
+                }
+                let changes = format!("{TABLE}__changes");
+                let served = match base.is_empty() {
+                    true => load::ObjectKind::View,
+                    false => load::ObjectKind::Table,
+                };
+                let columns = |names: &[&str]| {
+                    let column = |name: &&str| load::renamed::HeldColumn {
+                        name: (*name).into(),
+                        lays_out: false,
+                    };
+                    names.iter().map(column).collect::<Vec<_>>()
+                };
+                let mut fake = crate::load_tests::fake_loader(1)
+                    .with_kind(TABLE, served)
+                    .with_columns(&changes, columns(log))
+                    .with_columns(TABLE, columns(base))
+                    .holding(&changes, held)
+                    .holding(TABLE, held);
+                if !log.is_empty() {
+                    fake = fake.with_kind(&changes, load::ObjectKind::Table);
+                }
+                let seen = match layout {
+                    BaseAndBuffer => cdc_base_cycle(&dir, &state, &plan, "L", fake),
+                    LogAndView => cycle(&dir, &state, &plan, "L", fake),
+                };
+                let said = |r: &String| want.is_some_and(|w| r.contains(w) && r.contains("`id`"));
+                let refused = seen.refusal.as_ref().is_some_and(said)
+                    && seen.exit == Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")))
+                    && seen.writes.is_empty();
+                let told = |r: &String| r.contains("rows without it");
+                let any = seen.refusal.as_ref().is_some_and(told);
+                assert_eq!(
+                    (refused, any),
+                    (want.is_some(), want.is_some()),
+                    "{why} {leg}: {seen:?}"
+                );
+            }
+        }
+    }
+
     /// Two columns the target takes for one stop every load with nothing written, also when only a waiting older run has both; a target that tells them apart takes them.
     #[test]
     fn two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one() {

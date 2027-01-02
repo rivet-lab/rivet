@@ -3,7 +3,7 @@
 use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::load;
-use crate::load::key_change::refuse_changed_key;
+use crate::load::key_change::{refuse_changed_key, refuse_rows_without_the_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
 use crate::load::lost_column::refuse_lost_columns;
 use crate::load::missing_tables::{
@@ -1332,6 +1332,8 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
             refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            let given = (&i.runs[..], &i.renames);
+            refuse_rows_without_the_key(job.plan, job.state, &*job.loader, given)?;
         }
         Ok(inputs)
     })

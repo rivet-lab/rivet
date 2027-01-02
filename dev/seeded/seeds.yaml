@@ -13479,6 +13479,36 @@ seeds:
       mongo:
         na: "a collection lands as its `_id` and one document column, which is text under every type `columns:` takes; a_load_of_types_that_read_equal_is_not_stopped asserts its runs load together"
 
+  - name: load-over-rows-without-the-key
+    class: "the key column of a batch export is renamed in the source: the rows loaded before have no column of the new name, so `rivet load` serves them all as one row, or beside the same rows read again, exit 0"
+    history: "2027-01-01 - the critic of the rule for changed columns: 2 rows of 4 served without a reset, 4 of 3 after one, on the four SQL engines into ClickHouse, 0.35.0 too"
+    scope: source
+    switch: load-over-rows-without-the-key
+    engines:
+      postgres:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_postgres
+          - a_renamed_key_stops_a_keyset_load_postgres
+          - a_renamed_key_beside_the_cursor_stops_the_load_postgres
+          - "lib:rows_without_the_key_stop_every_load_that_folds_by_it"
+      mysql:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_mysql
+          - a_renamed_key_stops_a_keyset_load_mysql
+          - a_renamed_key_beside_the_cursor_stops_the_load_mysql
+      mssql:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_mssql
+          - a_renamed_key_stops_a_keyset_load_mssql
+          - a_renamed_key_beside_the_cursor_stops_the_load_mssql
+      oracle:
+        cells:
+          - a_renamed_key_stops_an_incremental_load_oracle
+          - a_renamed_key_stops_a_keyset_load_oracle
+          - a_renamed_key_beside_the_cursor_stops_the_load_oracle
+      mongo:
+        na: "the key of a collection is `_id`, which no command renames"
+
   - name: load-adds-a-lost-column-again
     class: "a column of the warehouse table that earlier loads filled is dropped or renamed by hand, and `rivet load` adds it again as a new one: every row loaded before reads NULL there, exit 0"
     history: "2027-01-01 - the walk of changes between two commands: a dropped column on five engines and a renamed one on the four SQL engines into ClickHouse, 0.35.0 too"
