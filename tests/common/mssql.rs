@@ -262,6 +262,32 @@ impl Drop for MssqlOpenTransaction {
     }
 }
 
+/// A connection to the SQL Server on a port that stays open.
+pub struct MssqlSession {
+    rt: tokio::runtime::Runtime,
+    client: Client<Compat<TcpStream>>,
+}
+
+impl MssqlSession {
+    /// Connect to the server on `port`.
+    pub fn open(port: u16) -> Self {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("mssql: tokio runtime");
+        let client = rt.block_on(connect_at(port));
+        Self { rt, client }
+    }
+
+    /// Run `sql`; the first cell of its first row, when it answers one of text.
+    pub fn ask(&mut self, sql: &str) -> Option<String> {
+        let Self { rt, client } = self;
+        let row = rt.block_on(async { client.simple_query(sql).await?.into_row().await });
+        let row = row.unwrap_or_else(|e: tiberius::error::Error| panic!("mssql: {sql}: {e}"))?;
+        row.get::<&str, _>(0).map(str::to_string)
+    }
+}
+
 /// As [`mssql_exec`], but against the CDC `mssql-cdc` instance (`:1434`); a batch that enables a capture instance enables CDC on the database first.
 pub fn mssql_cdc_exec(sql: &str) {
     if sql.contains("sp_cdc_enable_table") {

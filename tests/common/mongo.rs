@@ -67,6 +67,30 @@ impl MongoTest {
         })
     }
 
+    /// A transaction that has changed the document `id` of `name` and stays open until [`MongoTest::abort`].
+    pub fn open_transaction(&self, name: &str, id: i64) -> mongodb::ClientSession {
+        self.rt.block_on(async {
+            let mut session = self.client.start_session().await.expect("a session");
+            session.start_transaction().await.expect("a transaction");
+            let change = doc! { "$set": { "v": "held" } };
+            let coll = self.coll(name);
+            let changed = coll
+                .update_one(doc! { "_id": id }, change)
+                .session(&mut session)
+                .await;
+            assert_eq!(changed.expect("mongo: update").modified_count, 1);
+            session
+        })
+    }
+
+    /// End the transaction of `session` without its changes.
+    pub fn abort(&self, mut session: mongodb::ClientSession) {
+        let ended = self
+            .rt
+            .block_on(async { session.abort_transaction().await });
+        ended.expect("mongo: abort");
+    }
+
     /// Store `doc` in `name` with every `ZZ` of its bytes made two bytes no UTF-8 text holds.
     pub fn store_broken(&self, name: &str, doc: Document) {
         let command = doc! { "insert": name, "documents": [doc] };

@@ -15,6 +15,7 @@ mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
+mod server_stats;
 use crate::mssql::errors::{MSSQL, Ms as _, rows_failed};
 use crate::scalar::count_u64;
 pub use interface::MssqlEngine;
