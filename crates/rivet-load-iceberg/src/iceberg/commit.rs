@@ -12,7 +12,7 @@ use crate::iceberg::avro::{
     ColumnBound, ColumnCount, Content, Entry, EntryFile, FieldSummary, ManifestCounts,
     ManifestFile, manifest, manifest_list, value_bytes,
 };
-use crate::iceberg::layout::{Bound, adopt, knows_partitions, record_fields, spec_fields};
+use crate::iceberg::layout::{Bound, adopt, at, knows_partitions, record_fields, spec_fields};
 use crate::iceberg::metadata::{History, Layout, Schemas, Snapshot, TableMetadata, WRITER};
 use crate::iceberg::names::{NAME_MAPPING, Names};
 use crate::iceberg::schema::{Column, Ids, Schema, StructKind, Type, columns_of, one_name};
@@ -227,12 +227,13 @@ fn summaries(entries: &[Entry], fields: &[Value]) -> Option<Vec<FieldSummary>> {
         (a, b) => a.as_str().cmp(&b.as_str()),
     };
     let of = fields.iter().map(|f| {
-        let name = f["name"].as_str().unwrap_or_default();
+        let name = at(f, "name").as_str().unwrap_or_default();
         let value = |e: &Entry| e.data_file.partition.get(name).cloned().unwrap_or_default();
         let (nulls, held): (Vec<Value>, Vec<Value>) =
             entries.iter().map(value).partition(Value::is_null);
-        let signed = f["type"][1]["logicalType"] == "decimal";
-        let bound = |v: Option<&Value>| single_value(v.filter(|_| !signed)?, &f["type"][1]);
+        let ty = at(f, "type").get(1).unwrap_or(&Value::Null);
+        let signed = at(ty, "logicalType") == "decimal";
+        let bound = |v: Option<&Value>| single_value(v.filter(|_| !signed)?, ty);
         FieldSummary {
             contains_null: !nulls.is_empty(),
             lower_bound: bound(held.iter().min_by(|a, b| order(a, b))),

@@ -188,13 +188,21 @@ fn spec(table: &TableMetadata, id: i32) -> Option<&Value> {
     table.layout.partition_specs.iter().find(own)
 }
 
+/// What `of` holds under `key`, null when it holds nothing there.
+pub(super) fn at<'a>(of: &'a Value, key: &str) -> &'a Value {
+    of.get(key).unwrap_or(&Value::Null)
+}
+
 /// Whether rivet knows every partition transform `table` has, and its default spec is there.
 pub(crate) fn knows_partitions(table: &TableMetadata) -> bool {
     let specs = &table.layout.partition_specs;
-    let fields = specs.iter().flat_map(|s| s["fields"].as_array()).flatten();
+    let fields = specs
+        .iter()
+        .filter_map(|s| at(s, "fields").as_array())
+        .flatten();
     spec(table, table.layout.default_spec_id).is_some()
         && fields
-            .flat_map(|f| f["transform"].as_str())
+            .filter_map(|f| at(f, "transform").as_str())
             .all(|t| Transform::named(t).is_some())
 }
 
@@ -208,16 +216,16 @@ pub(crate) fn spec_fields(table: &TableMetadata, id: i32) -> Vec<Value> {
 pub(crate) fn record_fields(table: &TableMetadata, id: i32) -> Result<Vec<Value>> {
     let columns = || table.schema.schemas.iter().rev().flat_map(|s| &s.fields);
     let fields = spec_fields(table, id).into_iter().map(|f| {
-        let source = f["source-id"].as_i64();
+        let source = at(&f, "source-id").as_i64();
         let column = columns().find(|c| Some(i64::from(c.id)) == source);
         let ty = column.and_then(|c| match &c.ty {
-            Type::Primitive(ty) => value_type(Transform::named(f["transform"].as_str()?)?, ty),
+            Type::Primitive(ty) => value_type(Transform::named(at(&f, "transform").as_str()?)?, ty),
             Type::List(_) => None,
         });
         match ty {
             Some(ty) => Ok(
-                json!({"name": f["name"], "type": ["null", ty], "default": null,
-                "field-id": f["field-id"]}),
+                json!({"name": at(&f, "name"), "type": ["null", ty], "default": null,
+                "field-id": at(&f, "field-id")}),
             ),
             None => rivet_bail!(
                 codes::CONFIG_LOAD_PARTITION_UNSUPPORTED,
@@ -239,7 +247,7 @@ pub(crate) fn adopt(
         .layout
         .partition_specs
         .iter()
-        .flat_map(|s| s["fields"].as_array().cloned().unwrap_or_default())
+        .flat_map(|s| at(s, "fields").as_array().cloned().unwrap_or_default())
         .collect();
     for field in layout.iter().flat_map(|l| &l.fields) {
         let Some(column) = schema
@@ -254,14 +262,18 @@ pub(crate) fn adopt(
                 field.column
             );
         };
-        let mut new = json!({"source-id": column.id, "name": field.name(),
+        let new = json!({"source-id": column.id, "name": field.name(),
             "transform": field.transform.name()});
         let same = |k: &&Value| {
             ["source-id", "name", "transform"]
                 .iter()
-                .all(|n| k[*n] == new[*n])
+                .all(|n| at(k, n) == at(&new, n))
         };
-        let id = match known.iter().find(same).and_then(|k| k["field-id"].as_i64()) {
+        let id = match known
+            .iter()
+            .find(same)
+            .and_then(|k| at(k, "field-id").as_i64())
+        {
             Some(id) => id,
             None => {
                 let next = table.layout.last_partition_id.max(FIRST_FIELD - 1) + 1;
@@ -269,23 +281,24 @@ pub(crate) fn adopt(
                 i64::from(next)
             }
         };
-        new["field-id"] = json!(id);
-        wanted.push(new);
+        let mut new = new.as_object().cloned().unwrap_or_default();
+        new.insert("field-id".to_string(), json!(id));
+        wanted.push(Value::Object(new));
     }
     let wanted = Value::Array(wanted);
     let held = table
         .layout
         .partition_specs
         .iter()
-        .find(|s| s["fields"] == wanted);
-    let id = match held.and_then(|s| i32::try_from(s["spec-id"].as_i64()?).ok()) {
+        .find(|s| *at(s, "fields") == wanted);
+    let id = match held.and_then(|s| i32::try_from(at(s, "spec-id").as_i64()?).ok()) {
         Some(id) => id,
         None => {
             let ids = table
                 .layout
                 .partition_specs
                 .iter()
-                .filter_map(|s| s["spec-id"].as_i64());
+                .filter_map(|s| at(s, "spec-id").as_i64());
             let id = i32::try_from(ids.max().unwrap_or(-1) + 1)
                 .or_code(&codes::INTERNAL_LOAD_INVARIANT)?;
             table
@@ -305,14 +318,14 @@ pub(crate) fn layout_of(table: &TableMetadata) -> Option<PartitionLayout> {
     let fields = spec_fields(table, table.layout.default_spec_id)
         .into_iter()
         .map(|f| {
-            let source = f["source-id"].as_i64();
+            let source = at(&f, "source-id").as_i64();
             let column = schema
                 .fields
                 .iter()
                 .find(|c| Some(i64::from(c.id)) == source)?;
             Some(PartitionField {
                 column: column.name.clone(),
-                transform: Transform::named(f["transform"].as_str()?)?,
+                transform: Transform::named(at(&f, "transform").as_str()?)?,
             })
         });
     let fields = fields.collect::<Option<Vec<_>>>()?;

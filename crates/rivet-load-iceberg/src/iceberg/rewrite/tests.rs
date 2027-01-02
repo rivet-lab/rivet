@@ -299,7 +299,7 @@ fn small_files_are_glued_when_there_are_five() {
     let file = |n: i64| d.rows(&format!("{n}.parquet"), &[n], "v");
     let four: Vec<String> = (1..5).map(file).collect();
     d.load(Some(&four), &[], 4);
-    assert!(count_chosen(&d.held()) == 0);
+    assert_eq!(count_chosen(&d.held()), 0);
     d.load(None, &[file(5)], 1);
     let mut held = d.held();
     held.files[0].data_file.file_size_in_bytes = SMALL_BYTES;

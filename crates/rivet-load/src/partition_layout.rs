@@ -236,10 +236,10 @@ impl PartitionField {
                     .iter()
                     .map(|v| v.map(|v| v - v.rem_euclid(w)))
                     .collect();
-                match t {
-                    DataType::Int64 => Arc::new(cut),
-                    _ => cast(&cut, &DataType::Int32)
-                        .or_code(&codes::LOAD_COLUMN_TYPE_UNSUPPORTED)?,
+                if *t == DataType::Int64 {
+                    Arc::new(cut)
+                } else {
+                    cast(&cut, &DataType::Int32).or_code(&codes::LOAD_COLUMN_TYPE_UNSUPPORTED)?
                 }
             }
             (t, ty) => return unsupported(&format!("`{}` of `{}` ({ty})", t.name(), self.column)),
@@ -275,9 +275,10 @@ fn bucket(v: i64, per: i64, granularity: Granularity) -> Result<i32> {
 
 /// An integer, date or timestamp column as 64-bit integers.
 pub fn whole(column: &ArrayRef) -> Result<Int64Array> {
-    let days = match column.data_type() {
-        DataType::Date32 => cast(column, &DataType::Int32),
-        _ => Ok(Arc::clone(column)),
+    let days = if *column.data_type() == DataType::Date32 {
+        cast(column, &DataType::Int32)
+    } else {
+        Ok(Arc::clone(column))
     };
     let same = days
         .and_then(|c| cast(&c, &DataType::Int64))
@@ -412,8 +413,11 @@ impl PartitionLayout {
     /// The partition the footer note `note` names, `None` for one of another partitioning.
     pub fn noted(&self, note: &str) -> Option<Map<String, Value>> {
         let note: Value = serde_json::from_str(note).ok()?;
-        let same = note["by"].as_str() == Some(self.signature().as_str());
-        note["in"].as_object().filter(|_| same).cloned()
+        let same = note.get("by").and_then(Value::as_str) == Some(self.signature().as_str());
+        note.get("in")
+            .and_then(Value::as_object)
+            .filter(|_| same)
+            .cloned()
     }
 
     /// The rows of `batch` by partition.
