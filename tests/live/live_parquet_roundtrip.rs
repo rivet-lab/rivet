@@ -11,7 +11,7 @@
 //!   - No row loss.
 //!   - Null handling matches source expectations.
 
-use crate::common::need::{DuckDb, Postgres, needs};
+use crate::common::need::{DuckDb, Postgres, PostgresCdc, needs};
 use crate::common::*;
 use arrow::array::{Array, AsArray, StringArray};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -373,44 +373,65 @@ fn a_bool_override_on_an_integer_column_is_refused_by_name() {
     );
 }
 
-/// Invalid UTF-8 from a SQL_ASCII database (query-side client_encoding switch) is refused by name, not a panic.
+/// A text with no UTF-8 form, unchecked bytes of a SQL_ASCII database or an unassigned byte of a WIN1252 one, stops a batch export in every mode by code and by its column; the cast the text names delivers the server's bytes, and the corrected value the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_text_value_that_is_not_utf8_is_refused_by_name_not_a_panic() {
-    let _pg = needs::<Postgres>();
-    let db = SqlEngine::Pg.scratch_database_with(
-        "rivet_sqlascii",
-        "ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0",
-    );
-    let t = "note_bytes";
-    postgres::Client::connect(&db.url(), postgres::NoTls)
-        .expect("connect to the SQL_ASCII database")
-        .batch_execute(&format!(
-            r"CREATE TABLE {t} (id int8 PRIMARY KEY, note text);
-              INSERT INTO {t} VALUES (1, 'ok'), (2, E'caf\351');"
-        ))
-        .expect("seed SQL_ASCII table");
-    let out = Rig::pg_batch(t)
-        .source_url(&db.url())
-        .query(&format!(
-            "SELECT * FROM {t} WHERE set_config('client_encoding', 'SQL_ASCII', false) IS NOT NULL"
-        ))
-        .run();
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_ne!(out.status.code(), Some(101), "rivet panicked:\n{said}");
-    assert_ne!(
-        out.status.code(),
-        Some(0),
-        "invalid UTF-8 must fail the export:\n{said}"
-    );
-    assert!(
-        said.contains("column `note` (text) holds a value that is not valid UTF-8"),
-        "the refusal must name the column and the cause:\n{said}"
-    );
+    let (_pg, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
+    let same = Refused::by_code("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    for (encoding, byte) in [("SQL_ASCII", 0xe9_u8), ("WIN1252", 0x81)] {
+        let db = SqlEngine::encoded_database(encoding);
+        let store = |text: &str| db.exec(&format!("UPDATE t SET note = {text} WHERE id = 50"));
+        let broken = format!(r"E'c\\\x{byte:02x}'");
+        store(&broken);
+        let on = || Rig::pg_batch("t").source_url(&db.url());
+        for (mode, line) in [
+            ("chunked", "chunk_by_key: id"),
+            ("chunked", "chunk_column: id"),
+            ("incremental", "cursor_column: id"),
+        ] {
+            assert_refused(&on().restage(mode, &[line]).run(), same);
+        }
+        let mut rig = on();
+        let said = rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                Remedy::wrong("runs again as it is", Then::Refuses(same), |_| {}),
+                Remedy::new(
+                    "Correct the value at the source",
+                    Then::DeliversTheSource,
+                    |_| store("'x'"),
+                ),
+            ],
+        );
+        let cast = r#"convert_to(CAST("note" AS text), getdatabaseencoding()) AS "note""#;
+        assert!(
+            said.contains("column `note`") && said.contains(&format!("`{cast}`")),
+            "{encoding}: {said}"
+        );
+        store(&broken);
+        let bytes = on().query(&format!("SELECT id, {cast} FROM t WHERE id = 50"));
+        assert!(
+            bytes.run().status.success(),
+            "{encoding}: the cast delivers"
+        );
+        let parts = read_all_parts(&bytes.out_dir());
+        let held = parts.last().and_then(|b| b.column_by_name("note"));
+        let held = held
+            .expect("the cast column")
+            .as_any()
+            .downcast_ref::<arrow::array::BinaryArray>()
+            .expect("bytes");
+        assert_eq!(held.value(0), [b'c', b'\\', byte], "{encoding}");
+        db.exec("ALTER TABLE t ALTER note TYPE json USING '{}'");
+        store(&format!(r#"E'{{"k":"\x{byte:02x}"}}'"#));
+        let json = on().run();
+        assert_refused(&json, same);
+        let said = String::from_utf8_lossy(&json.stderr);
+        assert!(said.contains("column `note`"), "{encoding}: {said}");
+    }
 }
 
 /// A uuid column read as text through a `string` override lands as PostgreSQL's own `u::text`.
