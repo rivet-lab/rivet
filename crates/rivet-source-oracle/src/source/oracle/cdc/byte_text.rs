@@ -1,7 +1,6 @@
 //! Texts whose bytes are not UTF-8: LogMiner drops a character cut at the end of a value, and the driver cannot read one inside it.
 
 use crate::error::Result;
-use crate::scalar::to_u32;
 use crate::source::oracle::Ora;
 use crate::source::oracle::cdc::query::lit;
 use crate::source::oracle::cdc::redo_text::{NoUtf8, Printed};
@@ -49,7 +48,7 @@ pub(super) fn second_piece() -> String {
     format!("TO_NCHAR(SUBSTR(SQL_REDO, {}))", PIECE + 1)
 }
 
-/// The functions the contents query declares, one a table with byte texts: a character a text, whose code is one more than the bytes the database stores.
+/// The functions the contents query declares, one a table with byte texts: the bytes the database stores of each, joined by commas, a NULL being empty.
 pub(super) fn functions(tables: &[Captured]) -> String {
     let each: String = with_byte_texts(tables)
         .map(|(i, t)| {
@@ -59,13 +58,13 @@ pub(super) fn functions(tables: &[Captured]) -> String {
                 .filter_map(|j| t.columns.get(*j))
                 .map(|(c, _)| {
                     let spec = lit(&mined_column(&t.owner, &t.table, c));
-                    format!("NCHR(1 + NVL(LENGTHB(SYS.DBMS_LOGMNR.MINE_VALUE(v, {spec})), 0))")
+                    format!("LENGTHB(SYS.DBMS_LOGMNR.MINE_VALUE(v, {spec}))")
                 })
                 .collect();
             format!(
-                "FUNCTION {FUNCTION}{i}(v NUMBER) RETURN NVARCHAR2 IS PRAGMA UDF; \
+                "FUNCTION {FUNCTION}{i}(v NUMBER) RETURN VARCHAR2 IS PRAGMA UDF; \
                  BEGIN RETURN {}; END; ",
-                lengths.join(" || ")
+                lengths.join(" || ',' || ")
             )
         })
         .collect();
@@ -124,8 +123,7 @@ pub(super) fn legible<T>(read: std::result::Result<T, oracledb::Error>) -> Resul
 /// The byte lengths one image stores for the byte texts of a table.
 pub(super) struct Stored<'a> {
     columns: &'a [usize],
-    /// One more than the bytes of each, 0 where none was asked for.
-    lengths: Vec<u32>,
+    lengths: Vec<usize>,
     /// Whether the text was read with its broken characters marked.
     marked: bool,
 }
@@ -141,9 +139,13 @@ impl<'a> Stored<'a> {
         ))
     }
 
-    /// The lengths `answer` holds for `columns`, one character each.
+    /// The lengths `answer` lists for `columns`, a NULL being empty.
     fn read(columns: &'a [usize], answer: Option<&str>, marked: bool) -> Self {
-        let lengths = answer.unwrap_or_default().chars().map(u32::from).collect();
+        let lengths = answer
+            .unwrap_or_default()
+            .split(',')
+            .map(|n| n.parse().unwrap_or(0))
+            .collect();
         Self {
             columns,
             lengths,
@@ -160,11 +162,7 @@ impl<'a> Stored<'a> {
         printed.map(|value| {
             let value = value?;
             let text = value.as_deref().unwrap_or_default();
-            let cut = seeded!(
-                "oracle-cdc-cut-text-delivered",
-                false,
-                to_u32(text.len()) + 1 < stored
-            );
+            let cut = seeded!("oracle-cdc-cut-text-delivered", false, text.len() < stored);
             if cut || (self.marked && text.contains(MARK)) {
                 return Err(NoUtf8::Bytes);
             }
@@ -194,7 +192,7 @@ mod tests {
         let columns = [1, 3];
         let value = |text: &str| Some(Ok(Some(text.to_string())));
         let refused = Some(Err(NoUtf8::Bytes));
-        let plain = Stored::read(&columns, Some("\u{5}\u{1}"), false);
+        let plain = Stored::read(&columns, Some("4,"), false);
         assert_eq!(plain.whole(1, value("Jos")), refused);
         assert_eq!(plain.whole(1, value("Jos\u{e9}")), value("Jos\u{e9}"));
         assert_eq!(plain.whole(1, Some(Ok(None))), refused);
@@ -202,7 +200,7 @@ mod tests {
         assert_eq!(plain.whole(2, value("")), value(""));
         assert_eq!(plain.whole(1, None), None);
         assert_eq!(plain.whole(1, value("a\u{fffd}")), value("a\u{fffd}"));
-        let marked = Stored::read(&columns, Some("\u{5}\u{3}"), true);
+        let marked = Stored::read(&columns, Some("4,2"), true);
         assert_eq!(marked.whole(1, value("a\u{fffd}")), refused);
         assert_eq!(marked.whole(3, value("ab")), value("ab"));
         assert_eq!(

@@ -397,14 +397,11 @@ mod tests {
                 )
             );
         }
-        let of = |c: &str| {
-            format!(
-                "NCHR(1 + NVL(LENGTHB(SYS.DBMS_LOGMNR.MINE_VALUE(v, '\"APP\".\"T\".\"{c}\"')), 0))"
-            )
-        };
+        let of =
+            |c: &str| format!("LENGTHB(SYS.DBMS_LOGMNR.MINE_VALUE(v, '\"APP\".\"T\".\"{c}\"'))");
         let declared = format!(
-            "WITH FUNCTION rivet_lengths_1(v NUMBER) RETURN NVARCHAR2 IS PRAGMA UDF; \
-             BEGIN RETURN {} || {}; END; SELECT ",
+            "WITH FUNCTION rivet_lengths_1(v NUMBER) RETURN VARCHAR2 IS PRAGMA UDF; \
+             BEGIN RETURN {} || ',' || {}; END; SELECT ",
             of("K"),
             of("W")
         );
