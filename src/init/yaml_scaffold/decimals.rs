@@ -111,7 +111,7 @@ mod tests {
         cdc_multiplex_column_lines, decimal_override_lines,
     };
     use crate::init::yaml_scaffold::generate_config;
-    use crate::init::yaml_scaffold::test_support::{HOSTILE_ENGINES, col, decimal_col, make_table};
+    use crate::init::yaml_scaffold::test_support::{col, decimal_col, hostile_engines, make_table};
     use crate::init::{ColumnInfo, InitYamlDestination};
 
     fn unbounded_col(name: &str) -> ColumnInfo {
@@ -244,7 +244,7 @@ mod tests {
             "amt\n  \"q\": 1",
         ];
         let dest = InitYamlDestination::default();
-        for (engine, url, schema) in HOSTILE_ENGINES {
+        for (engine, url, schema) in hostile_engines() {
             for name in names {
                 for bounded in [true, false] {
                     for mode in [None, Some("chunked"), Some("incremental")] {

@@ -88,7 +88,6 @@ fn the_harm_snapshot_is_the_sources_named_counters_and_nothing_when_it_cannot_co
         ("pg_tup_fetched", 14),
         ("pg_temp_files", 15),
         ("pg_deadlocks", 16),
-        (crate::source::PG_TEMP_BYTES_KEY, 17),
         ("pg_slot_spill_txns", 18),
         ("pg_slot_spill_bytes", 19),
         ("pg_slot_decoded_bytes", 20),
@@ -96,8 +95,7 @@ fn the_harm_snapshot_is_the_sources_named_counters_and_nothing_when_it_cannot_co
     .into_iter()
     .map(|(name, value)| (name.to_string(), value))
     .collect();
-    assert_eq!(
-        harm_snapshot(crate::engines::ENGINES, &source),
-        Some(counters)
-    );
+    let told = harm_snapshot(crate::engines::ENGINES, &source).expect("the counters");
+    assert_eq!(told.named, counters);
+    assert_eq!(told.temp_spill.map(|spill| spill.bytes), Some(17));
 }

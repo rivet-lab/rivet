@@ -1,5 +1,6 @@
 //! Tables and columns the tests of the scaffold share.
 
+use crate::config::SourceType;
 use crate::init::yaml_scaffold::generate_config;
 use crate::init::{ColumnInfo, InitYamlDestination, TableInfo};
 
@@ -79,12 +80,17 @@ pub(super) fn chunked_table(rows: i64, cols: Vec<ColumnInfo>) -> TableInfo {
     }
 }
 
-pub(super) const HOSTILE_ENGINES: &[(&str, &str, &str)] = &[
-    ("postgres", "postgresql://u:p@h/d", "audit"),
-    ("mysql", "mysql://u:p@h/d", "db"),
-    ("mssql", "sqlserver://u:p@h/d", "dbo"),
-    ("oracle", "oracle://u:p@h/d", "OWNER"),
-];
+/// The label, a URL and a schema of every engine with SQL identifiers to quote.
+pub(super) fn hostile_engines() -> Vec<(&'static str, &'static str, &'static str)> {
+    let answer = |engine| match engine {
+        SourceType::Postgres => Some(("postgres", "postgresql://u:p@h/d", "audit")),
+        SourceType::Mysql => Some(("mysql", "mysql://u:p@h/d", "db")),
+        SourceType::Mssql => Some(("mssql", "sqlserver://u:p@h/d", "dbo")),
+        SourceType::Oracle => Some(("oracle", "oracle://u:p@h/d", "OWNER")),
+        SourceType::Mongo => None,
+    };
+    SourceType::ALL.into_iter().filter_map(answer).collect()
+}
 
 const HOSTILE_COLUMN: &str = "c\nd: \"x\" #y";
 

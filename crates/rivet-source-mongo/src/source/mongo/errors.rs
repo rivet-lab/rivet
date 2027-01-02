@@ -40,7 +40,7 @@ impl<T> Mongo<T> for std::result::Result<T, mongodb::error::Error> {
         const MAX_TIME_MS_EXPIRED: i32 = 50;
         match self {
             Err(e) if limit_s > 0 && command_code(&e) == Some(MAX_TIME_MS_EXPIRED) => {
-                Err(crate::error::StatementDurationTimeout::mongo(limit_s).into())
+                Err(statement_timed_out(limit_s).into())
             }
             other => other.mongo(),
         }
@@ -70,6 +70,16 @@ fn mongo_group(err: &mongodb::error::Error) -> Option<FailureGroup> {
             (&[14031], FailureGroup::DiskFull),
         ],
     )
+}
+
+/// The stop of a read the server cut by `maxTimeMS`, which `tuning.statement_timeout_s` set to `seconds`.
+fn statement_timed_out(seconds: u64) -> crate::error::StatementDurationTimeout {
+    crate::error::StatementDurationTimeout::new(format!(
+        "mongodb: statement timeout after {seconds}s (tuning.statement_timeout_s) — \
+         the server worked on this read longer than that; read the collection in pages \
+         with `source.mongo.page_size` (each page is a read of its own) or raise \
+         `tuning.statement_timeout_s`"
+    ))
 }
 
 /// The number of the command error `e` is, if it is one.
@@ -130,7 +140,7 @@ mod tests {
     use crate::error::retry::{
         PERMANENT, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_error,
     };
-    use crate::source::mongo::errors::MONGO;
+    use crate::source::mongo::errors::{MONGO, Mongo};
 
     /// A MongoDB lock wait that timed out keeps the connection; another command number is final.
     #[test]
@@ -186,6 +196,19 @@ mod tests {
             let refused = mongodb::error::ErrorKind::Command(refused.expect("a command error"));
             let met = anyhow::Error::uncoded_of(&MONGO, mongodb::error::Error::from(refused));
             assert_eq!(crate::error::failure_group(&met), want, "{code}");
+        }
+    }
+
+    /// Only the server's stop of a read rivet limited is told as the statement timeout.
+    #[test]
+    fn only_a_limited_read_cut_by_the_server_is_a_statement_timeout() {
+        for (code, limit_s, told) in [(50, 7, true), (50, 0, false), (26, 7, false)] {
+            let refused = serde_json::from_value(serde_json::json!({ "code": code }));
+            let refused = mongodb::error::ErrorKind::Command(refused.expect("a command error"));
+            let met: Result<(), _> = Err(mongodb::error::Error::from(refused));
+            let stop = met.within(limit_s).expect_err("a failed read");
+            let timeout = stop.downcast_ref::<crate::error::StatementDurationTimeout>();
+            assert_eq!(timeout.is_some(), told, "{code} under {limit_s}: {stop:#}");
         }
     }
 }

@@ -339,7 +339,7 @@ impl SnowflakeApi {
             Ok((sent, Polled::Running(_))) => JobLeft::MayStillRun(sent),
             Err(e) => JobLeft::MayStillRun(format!("the cancellation failed: {e:#}")),
         };
-        Err(crate::load::JobWaitTimeout::snowflake(&handle, budget.as_secs(), left).into())
+        Err(wait_expired(&handle, budget.as_secs(), left).into())
     }
 
     /// Ask for the result again while the statement runs, for `budget` at most.
@@ -533,6 +533,16 @@ fn transient_reply(status: u16, body: &str) -> anyhow::Error {
         codes::LOAD_WAREHOUSE_UNAVAILABLE,
         format!("Snowflake {} (transient)", error_detail(status, body)),
     )
+}
+
+/// The stop of a wait for the statement `handle` that ran out after `seconds`.
+fn wait_expired(handle: &str, seconds: u64, left: JobLeft) -> crate::load::JobWaitTimeout {
+    let check = format!(
+        "SELECT execution_status, error_message FROM \
+         TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER()) WHERE query_id = '{handle}'"
+    );
+    let job = ("snowflake", "statement");
+    crate::load::JobWaitTimeout::of(job, handle, seconds, left, &check)
 }
 
 /// A non-success answer of the statements API, coded by what its status says.

@@ -153,8 +153,8 @@ pub struct RunSummary {
     pub compression: String,
     /// Where the files were written, as an operator would type it to find them again (`./output`, `s3://bucket/prefix`, …).
     pub destination_uri: Option<String>,
-    /// Postgres `pg_stat_database.temp_bytes` delta around the run.
-    pub pg_temp_bytes_delta: Option<i64>,
+    /// The bytes the source wrote to temporary files around the run, where it counts them.
+    pub temp_spill: Option<crate::source::harm::TempSpill>,
     /// Human-readable parenthetical attached to `status.
     pub skip_reason: Option<SkipReason>,
     /// Source COUNT(*) result for reconciliation (None = not requested or not applicable).
@@ -328,7 +328,7 @@ impl RunSummary {
                 crate::config::DestinationType::Stdout
             ))
             .then(|| crate::pipeline::finalize::destination_uri_for_manifest(&plan.destination)),
-            pg_temp_bytes_delta: None,
+            temp_spill: None,
             skip_reason: None,
             source_count: None,
             reconciled: None,
@@ -397,7 +397,7 @@ impl RunSummary {
             mode: "snapshot".into(),
             compression: "zstd".into(),
             destination_uri: None,
-            pg_temp_bytes_delta: None,
+            temp_spill: None,
             skip_reason: None,
             source_count: None,
             reconciled: None,
@@ -563,7 +563,7 @@ impl RunSummary {
         rows.extend(self.bytes_row());
         rows.push(("duration", fmt_duration_ms(self.duration_ms)));
         rows.extend(self.peak_rss_row());
-        rows.extend(self.pg_temp_spill_row());
+        rows.extend(self.temp_spill_row());
         rows.extend(self.compression_row());
         rows.extend(self.retries_row());
         rows.extend(dest_retries_row());
@@ -662,22 +662,14 @@ impl RunSummary {
         }
     }
 
-    /// `pg temp spill` — PostgreSQL temp-file spill around the run.
-    fn pg_temp_spill_row(&self) -> Option<Row> {
-        let temp = self.pg_temp_bytes_delta?;
-        if temp <= 0 {
-            return None;
+    /// The source's temporary-file spill around the run, under its engine's label.
+    fn temp_spill_row(&self) -> Option<Row> {
+        let spill = self.temp_spill.filter(|spill| spill.bytes > 0)?;
+        let mut told = format!("{:.1} MB", to_f64(spill.bytes) / (1024.0 * 1024.0));
+        if spill.bytes > crate::pipeline::job::harm::LARGE_SPILL {
+            told.push_str(&format!(" ⚠ {}", spill.words.large));
         }
-        let temp_mb = to_f64(temp) / (1024.0 * 1024.0);
-        let label = if temp > 100 * 1024 * 1024 {
-            format!(
-                "{:.1} MB ⚠ a sort or hash of the query outgrows work_mem",
-                temp_mb
-            )
-        } else {
-            format!("{:.1} MB", temp_mb)
-        };
-        Some(("pg temp spill", label))
+        Some((spill.words.summary_row, told))
     }
 
     /// `compression` — only when it differs from the parquet default (zstd).
@@ -1458,29 +1450,25 @@ mod tests {
         );
     }
 
+    /// The spill row stands for real spill alone, under its engine's label, and a large one adds the engine's words.
     #[test]
-    fn pg_temp_spill_row_only_for_real_spill_and_annotates_large() {
+    fn a_temp_spill_row_is_for_real_spill_and_annotates_a_large_one() {
+        use crate::source::harm::{TEST_SPILL_WORDS, TempSpill};
+        const MB: i64 = 1024 * 1024;
         let mut s = RunSummary::stub_for_testing("r", "orders");
-        assert_eq!(s.pg_temp_spill_row(), None, "no delta → no row");
-        s.pg_temp_bytes_delta = Some(0);
-        assert_eq!(s.pg_temp_spill_row(), None, "zero spill → no row");
-        s.pg_temp_bytes_delta = Some(-5);
-        assert_eq!(s.pg_temp_spill_row(), None, "negative delta → no row");
-
-        s.pg_temp_bytes_delta = Some(50 * 1024 * 1024);
-        let (label, value) = s.pg_temp_spill_row().expect("50MB spill → row");
-        assert_eq!(label, "pg temp spill");
-        assert!(
-            value.contains("50.0 MB") && !value.contains('⚠'),
-            "small spill is plain info: {value:?}"
-        );
-
-        s.pg_temp_bytes_delta = Some(200 * 1024 * 1024);
-        let (_, value) = s.pg_temp_spill_row().expect("200MB spill → row");
-        assert!(
-            value.contains('⚠') && value.contains("work_mem"),
-            "spill over 100 MB carries the tuning hint: {value:?}"
-        );
+        assert_eq!(s.temp_spill_row(), None, "no delta, no row");
+        for (bytes, want) in [
+            (0, None),
+            (-5, None),
+            (50 * MB, Some("50.0 MB")),
+            (100 * MB, Some("100.0 MB")),
+            (200 * MB, Some("200.0 MB ⚠ too large")),
+        ] {
+            let words = &TEST_SPILL_WORDS;
+            s.temp_spill = Some(TempSpill { bytes, words });
+            let want = want.map(|told| ("test spill", told.to_string()));
+            assert_eq!(s.temp_spill_row(), want, "{bytes}");
+        }
     }
 
     /// The fidelity row appears only when a zero or partial date was written as NULL, with each column and its count.

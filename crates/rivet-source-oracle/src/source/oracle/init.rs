@@ -358,12 +358,29 @@ fn scan(req: &init::ScanRequest<'_>, unreadable: &mut Vec<String>) -> Result<Vec
     Ok(out)
 }
 
+/// The discovery scope of a schema scan; needs no connection.
+fn schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
+    let owner = init::named_schema(schema).unwrap_or("(current schema)");
+    Ok(format!("Oracle schema \"{owner}\""))
+}
+
 /// What `rivet init` reads from and writes for Oracle.
 pub(super) fn answers() -> init::InitEngine {
     init::InitEngine {
         introspect_table,
         scan,
-        ..init::oracle_without_driver()
+        schema_scope,
+        table_scope: init::quoted_schema_table,
+        header_names_schema: true,
+        relation_names_schema: true,
+        path_names_schema: false,
+        unquoted: init::Unquoted::FoldsUpper,
+        cdc_baseline: init::CdcBaseline::Snapshot,
+        cdc_stream: init::CdcStream::LogMiner,
+        full_reads_table: false,
+        table_only: false,
+        standby_drains_unbounded: false,
+        wide_rows_one_worker: false,
     }
 }
 

@@ -110,7 +110,7 @@ pub(crate) fn build_metric_row(
         reconciled: summary.reconciled,
         source_count: summary.source_count,
         quality_passed: summary.quality_passed,
-        pg_temp_bytes_delta: summary.pg_temp_bytes_delta,
+        pg_temp_bytes_delta: summary.temp_spill.map(|spill| spill.bytes),
         batch_size: to_i64(summary.batch_size),
         batch_size_memory_mb: summary.batch_size_memory_mb.map(to_i64),
         skip_reason: summary.skip_reason.as_ref().map(ToString::to_string),
@@ -310,7 +310,10 @@ mod tests {
         summary.reconciled = Some(true);
         summary.source_count = Some(49_999);
         summary.quality_passed = Some(true);
-        summary.pg_temp_bytes_delta = Some(1_048_576);
+        summary.temp_spill = Some(crate::source::harm::TempSpill {
+            bytes: 1_048_576,
+            words: &crate::source::harm::TEST_SPILL_WORDS,
+        });
         summary.batch_size = 32_000;
         summary.batch_size_memory_mb = Some(256);
         summary.skip_reason = Some(SkipReason::NoRows);

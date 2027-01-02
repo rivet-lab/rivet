@@ -1,0 +1,51 @@
+id: no-engine-name-in-shared-crate
+language: rust
+severity: error
+message: "a shared crate names a function, constant, type or module after one engine or warehouse: what one engine does lives in its own crate and is reached through the trait or capability that every engine answers (ADR-0042)"
+files:
+  - "crates/rivet-error/src/**/*.rs"
+  - "crates/rivet-core/src/error.rs"
+  - "crates/rivet-core/src/error/retry.rs"
+  - "crates/rivet-core/src/error/failure.rs"
+  - "crates/rivet-delivery/src/**/*.rs"
+  - "crates/rivet-load/src/**/*.rs"
+  - "crates/rivet-pipeline/src/**/*.rs"
+  - "crates/rivet-plan/src/**/*.rs"
+  - "crates/rivet-source/src/**/*.rs"
+ignores:
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+  - "**/tests/**"
+  - "**/test_support.rs"
+rule:
+  any:
+    - kind: identifier
+    - kind: type_identifier
+  regex: '(?i:(^|_)(pg|postgres|postgresql|mysql|mariadb|mssql|sqlserver|sql_server|oracle|mongo|mongodb|bq|bigquery|snowflake|clickhouse)(_|$))|(^|[a-z])(Pg|Bq|Postgres|PostgreSql|Mysql|MySql|MySQL|Mariadb|MariaDb|Mssql|SqlServer|Oracle|Mongo|MongoDb|Bigquery|BigQuery|Snowflake|Clickhouse|ClickHouse)([A-Z]|$)'
+  inside:
+    field: name
+    any:
+      - kind: function_item
+      - kind: function_signature_item
+      - kind: const_item
+      - kind: static_item
+      - kind: struct_item
+      - kind: enum_item
+      - kind: trait_item
+      - kind: type_item
+      - kind: mod_item
+      - kind: macro_definition
+  not:
+    any:
+      - inside:
+          kind: mod_item
+          stopBy: end
+          follows:
+            kind: attribute_item
+            regex: 'cfg\((any\()?test'
+      - inside:
+          kind: function_item
+          stopBy: end
+          follows:
+            kind: attribute_item
+            regex: 'cfg\((any\()?test'

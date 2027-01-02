@@ -1,0 +1,23 @@
+id: no-engine-name-in-shared-crate
+valid:
+  - 'fn temp_spill_row() {}'
+  - 'struct Args { mongo: Option<MongoConfig> }'
+  - 'fn f(engine: SourceType) -> bool { engine == SourceType::Mssql }'
+  - 'fn upgrade_label() {}'
+  - |
+    #[cfg(test)]
+    mod cases { fn a_mysql_key_is_refused() {} }
+  - |
+    #[cfg(test)]
+    fn engines() { static POSTGRES: u8 = 1; }
+invalid:
+  - 'fn pg_temp_spill_row() {}'
+  - 'fn refuse_mysql_uuid_key() {}'
+  - 'fn postgres() {}'
+  - 'trait T { fn oracle_scope(&self); }'
+  - 'const PG_TEMP_BYTES_KEY: &str = "x";'
+  - 'static SNOWFLAKE: u8 = 1;'
+  - 'struct OracleFeatureMissing;'
+  - 'enum BqType { A }'
+  - 'mod clickhouse {}'
+  - 'macro_rules! mssql { () => {} }'

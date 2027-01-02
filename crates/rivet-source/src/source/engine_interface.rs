@@ -449,7 +449,28 @@ impl EngineInterface for ReadsNothing {
     }
 
     fn init(&self) -> InitEngine {
-        crate::source::init::oracle_without_driver()
+        InitEngine {
+            introspect_table: |req| {
+                let _ = req.cdc;
+                Err(test_anyhow!("the test engine reads nothing"))
+            },
+            scan: |req, _| {
+                let _ = req.cdc;
+                Err(test_anyhow!("the test engine reads nothing"))
+            },
+            schema_scope: |_, _| Ok("test schema".to_string()),
+            table_scope: crate::source::init::quoted_schema_table,
+            header_names_schema: true,
+            relation_names_schema: true,
+            path_names_schema: false,
+            unquoted: crate::source::init::Unquoted::FoldsUpper,
+            cdc_baseline: crate::source::init::CdcBaseline::Snapshot,
+            cdc_stream: crate::source::init::CdcStream::LogMiner,
+            full_reads_table: false,
+            table_only: false,
+            standby_drains_unbounded: false,
+            wide_rows_one_worker: false,
+        }
     }
 
     fn server_stats(&self, _source: SourceLink<'_>) -> Result<Box<dyn ServerStats>> {

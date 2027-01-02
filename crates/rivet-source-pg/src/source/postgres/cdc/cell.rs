@@ -92,7 +92,7 @@ pub(super) fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetVa
             parse_pg_interval(val)
                 .map(|(months, days, us)| {
                     RivetValue::Bytes(
-                        crate::source::interval_iso::pg_interval_to_iso8601(months, days, us)
+                        crate::source::interval_iso::interval_to_iso8601(months, days, us)
                             .into_bytes(),
                     )
                 })

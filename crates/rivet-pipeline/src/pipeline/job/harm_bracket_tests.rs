@@ -12,7 +12,8 @@ static TEMP_FILES: AtomicI64 = AtomicI64::new(0);
 /// An engine whose every connect reports 500 more temp files than the one before.
 const SPILLING: Connecting = Connecting(|| {
     let files = TEMP_FILES.fetch_add(500, Ordering::SeqCst);
-    ScriptedSource::default().harm_with(move || Some(vec![("pg_temp_files".to_string(), files)]))
+    ScriptedSource::default()
+        .harm_with(move || Some(vec![("pg_temp_files".to_string(), files)].into()))
 });
 
 /// The bracket reads the source before and after the window and WARNs the spills between them.

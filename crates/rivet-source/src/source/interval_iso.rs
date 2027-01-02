@@ -1,7 +1,7 @@
 //! The ISO 8601 duration text of an interval of months, days and a part of a day, shared by the PostgreSQL and Oracle readers.
 
-/// Serialise a PostgreSQL INTERVAL to an ISO 8601 duration string; the all-maximum and all-minimum fields are the server's `infinity` and `-infinity`.
-pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> String {
+/// Serialise an interval to an ISO 8601 duration string; the all-maximum and all-minimum fields are PostgreSQL's `infinity` and `-infinity`.
+pub fn interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> String {
     if let Some(endless) = seeded!(
         "pg-infinite-interval-printed-as-a-duration",
         None,
@@ -23,7 +23,7 @@ pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> Stri
 /// Serialise an interval of `days` and `nanoseconds` to an ISO 8601 duration string; a fraction finer than a microsecond is written in nine digits.
 pub fn day_interval_to_iso8601(days: i32, nanoseconds: i64) -> String {
     if nanoseconds % 1_000 == 0 {
-        return pg_interval_to_iso8601(0, days, nanoseconds / 1_000);
+        return interval_to_iso8601(0, days, nanoseconds / 1_000);
     }
     IsoDuration {
         months: 0,
@@ -92,22 +92,22 @@ fn endless_interval(months: i32, days: i32, microseconds: i64) -> Option<&'stati
 
 #[cfg(test)]
 mod interval_render_tests {
-    use crate::source::interval_iso::{day_interval_to_iso8601, pg_interval_to_iso8601};
+    use crate::source::interval_iso::{day_interval_to_iso8601, interval_to_iso8601};
 
     /// Only the all-maximum and the all-minimum fields are infinite; one field short of them is a duration.
     #[test]
     fn an_infinite_interval_is_named_as_the_server_names_it() {
         let (m, d, us) = (i32::MAX, i32::MAX, i64::MAX);
-        assert_eq!(pg_interval_to_iso8601(m, d, us), "infinity");
+        assert_eq!(interval_to_iso8601(m, d, us), "infinity");
         assert_eq!(
-            pg_interval_to_iso8601(i32::MIN, i32::MIN, i64::MIN),
+            interval_to_iso8601(i32::MIN, i32::MIN, i64::MIN),
             "-infinity"
         );
         for (m, d, us) in [(m - 1, d, us), (m, d - 1, us), (m, d, us - 1), (m, d, -us)] {
-            let said = pg_interval_to_iso8601(m, d, us);
+            let said = interval_to_iso8601(m, d, us);
             assert!(said.starts_with('P'), "{said}");
         }
-        assert!(pg_interval_to_iso8601(i32::MIN, i32::MIN, 0).starts_with('P'));
+        assert!(interval_to_iso8601(i32::MIN, i32::MIN, 0).starts_with('P'));
     }
 
     /// Nine digits only where six would drop one, so a microsecond value keeps the text it always had.
@@ -125,25 +125,25 @@ mod interval_render_tests {
         ] {
             assert_eq!(day_interval_to_iso8601(days, nanoseconds), iso);
         }
-        let widest = pg_interval_to_iso8601(0, 0, i64::MAX);
+        let widest = interval_to_iso8601(0, 0, i64::MAX);
         assert_eq!(widest, "PT2562047788H54.775807S");
     }
 
-    /// `pg_interval_to_iso8601` is a pure renderer with seven arithmetic steps and, until now, no direct test.
+    /// `interval_to_iso8601` is a pure renderer with seven arithmetic steps and, until now, no direct test.
     #[test]
     fn interval_render_pins_every_arithmetic_step() {
         assert_eq!(
-            pg_interval_to_iso8601(25, 5, 3_723_456_789),
+            interval_to_iso8601(25, 5, 3_723_456_789),
             "P2Y1M5DT1H2M3.456789S"
         );
         assert_eq!(
-            pg_interval_to_iso8601(25, 5, -3_723_456_789),
+            interval_to_iso8601(25, 5, -3_723_456_789),
             "P2Y1M5DT-1H-2M-3.456789S"
         );
-        assert_eq!(pg_interval_to_iso8601(0, 0, 456_789), "PT0.456789S");
-        assert_eq!(pg_interval_to_iso8601(0, 0, 3_000_000), "PT3S");
-        assert_eq!(pg_interval_to_iso8601(0, 0, 3_600_000_000), "PT1H");
-        assert_eq!(pg_interval_to_iso8601(0, 0, 0), "PT0S");
-        assert_eq!(pg_interval_to_iso8601(24, 0, 0), "P2Y");
+        assert_eq!(interval_to_iso8601(0, 0, 456_789), "PT0.456789S");
+        assert_eq!(interval_to_iso8601(0, 0, 3_000_000), "PT3S");
+        assert_eq!(interval_to_iso8601(0, 0, 3_600_000_000), "PT1H");
+        assert_eq!(interval_to_iso8601(0, 0, 0), "PT0S");
+        assert_eq!(interval_to_iso8601(24, 0, 0), "P2Y");
     }
 }

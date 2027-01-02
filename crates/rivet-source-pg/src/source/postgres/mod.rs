@@ -51,6 +51,7 @@ use crate::source::catalog::{
     Catalog, Declared, HoldsNull, column_named, declared_nullability, nullability,
 };
 use crate::source::cdc::ReadableColumns;
+use crate::source::harm::{HarmCounters, SpillWords, TempSpill};
 use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::TableName;
 use crate::sql::dialect::SqlEngine;
@@ -285,7 +286,7 @@ fn timed_out(e: anyhow::Error, statement_timeout_s: u64) -> anyhow::Error {
                     && *code == postgres::error::SqlState::IN_FAILED_SQL_TRANSACTION)
         });
     if cancelled && statement_timeout_s > 0 {
-        return crate::source::StatementDurationTimeout::postgres(statement_timeout_s).into();
+        return crate::source::StatementDurationTimeout::of("postgres", statement_timeout_s).into();
     }
     e
 }
@@ -1301,7 +1302,7 @@ impl crate::source::Source for PostgresSource {
     }
 
     /// Snapshot the source-harm counters from `pg_stat_database` for the current database.
-    fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
+    fn harm_counters(&mut self) -> Option<crate::source::harm::HarmCounters> {
         let answer = self
             .client
             .simple_query(&format!("{DATABASE_COUNTERS_SQL}; {SLOT_COUNTERS_SQL}"))
@@ -1392,20 +1393,60 @@ const COUNTER_NAMES: [&str; 10] = [
     "pg_tup_fetched",
     "pg_temp_files",
     "pg_deadlocks",
-    crate::source::PG_TEMP_BYTES_KEY,
+    TEMP_BYTES,
     "pg_slot_spill_txns",
     "pg_slot_spill_bytes",
     "pg_slot_decoded_bytes",
 ];
 
+/// The name of the counter of `pg_stat_database.temp_bytes`, which is told as the spill and not recorded by name.
+const TEMP_BYTES: &str = "pg_temp_bytes";
+
 /// The counters in the rows of `answer`, by name.
-fn counters_of(answer: &[postgres::SimpleQueryMessage]) -> Vec<(String, i64)> {
-    let cells = text_rows(answer).flatten();
-    COUNTER_NAMES
-        .iter()
-        .zip(cells)
-        .filter_map(|(name, value)| Some(((*name).to_string(), value?.parse().ok()?)))
-        .collect()
+fn counters_of(answer: &[postgres::SimpleQueryMessage]) -> HarmCounters {
+    let mut told = HarmCounters::default();
+    for (name, value) in COUNTER_NAMES.iter().zip(text_rows(answer).flatten()) {
+        let Some(value) = value.and_then(|v| v.parse().ok()) else {
+            continue;
+        };
+        if *name == TEMP_BYTES {
+            told.temp_spill = Some(TempSpill {
+                bytes: value,
+                words: &SPILL_WORDS,
+            });
+        } else {
+            told.named.push(((*name).to_string(), value));
+        }
+    }
+    told
+}
+
+/// How a `temp_bytes` growth is told.
+static SPILL_WORDS: SpillWords = SpillWords {
+    summary_row: "pg temp spill",
+    large: "a sort or hash of the query outgrows work_mem",
+    report_line: "PG temp spill",
+    warning: spill_warning,
+};
+
+/// The warning of an export whose run grew `temp_bytes` by `mb` MB; the counter is database-wide, so beside other exports it blames none.
+fn spill_warning(export_name: &str, mb: f64, concurrent_siblings: bool) -> String {
+    let remedy = "The read itself writes none, so look for a sort, a hash or a join of the \
+                  export's query that outgrows PG's `work_mem`: index the column it orders \
+                  by, or raise `work_mem` for the export's role.";
+    if concurrent_siblings {
+        format!(
+            "export '{export_name}': PG temp_bytes spill +{mb:.1} MB during this export's \
+             window — real source pressure, but `pg_stat_database.temp_bytes` is \
+             database-wide and concurrent sibling exports share the window, so per-export \
+             attribution is unknown. If it tracks this export: {remedy}"
+        )
+    } else {
+        format!(
+            "export '{export_name}': PG temp_bytes spill +{mb:.1} MB during run — \
+             cursor / sort overflow. {remedy}"
+        )
+    }
 }
 
 /// When the query is a single-table `SELECT … FROM rel` (no joins, no subquery in `FROM`), PostgreSQL result metadata does not carry `NUMERIC` typmod.
@@ -1668,10 +1709,29 @@ mod tests {
         ));
         let mut source = postgres::PostgresSource::connect(&url).unwrap();
         let told = source.harm_counters().unwrap();
+        assert_eq!(told.temp_spill.map(|spill| spill.bytes), Some(5));
+        let told = told.named;
         assert_eq!(told.first(), Some(&("pg_blks_read".to_string(), 5)));
         assert_eq!(told.last(), Some(&("pg_slot_decoded_bytes".to_string(), 5)));
-        assert_eq!(told.len(), 9, "{told:?}");
-        assert!(told.iter().all(|(name, _)| name != "pg_tup_returned"));
+        assert_eq!(told.len(), 8, "{told:?}");
+        for left_out in ["pg_tup_returned", "pg_temp_bytes"] {
+            assert!(told.iter().all(|(name, _)| name != left_out), "{left_out}");
+        }
+    }
+
+    /// `pg_stat_database.temp_bytes` is database-wide, so the warning beside other exports stays loud about the volume and blames none.
+    #[test]
+    fn a_spill_warning_hedges_attribution_under_concurrent_siblings() {
+        let solo = postgres::spill_warning("orders", 250.0, false);
+        assert!(
+            solo.contains("during run —") && solo.contains("+250.0 MB"),
+            "{solo}"
+        );
+        let beside = postgres::spill_warning("orders", 250.0, true);
+        for told in ["+250.0 MB", "database-wide", "attribution is unknown"] {
+            assert!(beside.contains(told), "{told}: {beside}");
+        }
+        assert!(!beside.contains("during run —"), "{beside}");
     }
 
     /// A cancelled read is the typed timeout only when it ran under a statement limit, and any other refusal keeps its own error.

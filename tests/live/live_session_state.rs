@@ -46,16 +46,21 @@ impl Drop for OddPgRole {
     }
 }
 
-/// An SQL Server login whose language is British (DATEFORMAT dmy); dropped on `Drop`.
+/// An SQL Server login with a day-first language of its own (DATEFORMAT dmy); dropped on `Drop`.
 struct DayFirstLogin(String);
 
 impl DayFirstLogin {
     fn create() -> Self {
+        Self::speaking("British")
+    }
+
+    /// A login the server answers in `language`.
+    fn speaking(language: &str) -> Self {
         let login = unique_name("rivet_dmy");
         let me = Self(login.clone());
         me.drop_principal();
         mssql_exec(&format!(
-            "CREATE LOGIN {login} WITH PASSWORD = '{PW}', CHECK_POLICY = OFF, DEFAULT_LANGUAGE = British; \
+            "CREATE LOGIN {login} WITH PASSWORD = '{PW}', CHECK_POLICY = OFF, DEFAULT_LANGUAGE = {language}; \
              CREATE USER {login} FOR LOGIN {login}; ALTER ROLE db_datareader ADD MEMBER {login};"
         ));
         me
@@ -247,6 +252,32 @@ fn mssql_date_window_chunks_read_each_row_once_for_a_day_first_login() {
         .export_line("chunk_by_days: 20");
     rig.run_ok();
     assert_eq!(declared_rows(&rig), (300, 300));
+}
+
+/// `check` names a column the query does not have by the server's error number, whatever language the server answers in.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn mssql_check_names_a_missing_column_to_a_login_the_server_answers_in_german() {
+    let _mssql = needs::<Mssql>();
+    let (t, _g) = mssql_dt_table("ss_lang", 3);
+    let login = DayFirstLogin::speaking("German");
+    let rig = Rig::mssql_batch(&t)
+        .source_url(&login.url())
+        .query(&format!("SELECT id, totl FROM {t}"));
+    let out = rig
+        .run_after(&["check"], &[], Pairing::SameRefusal)
+        .preflight;
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(said.contains("Ungültiger Spaltenname"), "{said}");
+    assert!(
+        said.contains("a column in the export's query does not exist (error 207)")
+            && !said.contains("ACCEPTABLE"),
+        "{said}"
+    );
 }
 
 /// A day the query computes from a `timestamptz` is the UTC day in the bound probe and in the

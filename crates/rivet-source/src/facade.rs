@@ -10,18 +10,23 @@ pub mod source {
     pub use crate::source::at_fault::first_at_fault;
     pub use crate::source::server_rows::ServerRows;
     pub use crate::source::{
-        BatchSink, CursorEdge, Described, ExportRequest, Finer, Judge, KeySampler,
-        PG_TEMP_BYTES_KEY, Source, TableIntrospection, TypedBy, code_a_missing_relation,
-        code_read_failure, keyset_keys_primary_first, missing_relation_refusal,
-        names_a_missing_relation, non_empty_keys, oracle_feature_missing, primitive_column,
-        read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
-        refuse_unbuildable_override, split_key_list, stored_mappings, unheld_decimal,
-        unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
+        BatchSink, CursorEdge, Described, ExportRequest, Finer, Judge, KeySampler, Source,
+        TableIntrospection, TypedBy, code_a_missing_relation, code_read_failure, feature_missing,
+        keyset_keys_primary_first, missing_relation_refusal, names_a_missing_relation,
+        non_empty_keys, primitive_column, read_export, refuse_decimal_overflow, refuse_non_json,
+        refuse_override_wire_mismatch, refuse_unbuildable_override, split_key_list,
+        stored_mappings, unheld_decimal, unsafe_mapping_refusal, value_within_ceiling,
+        verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
         pub use crate::source::batch_controller::{
             AdaptiveBatchController, CapRule, FirstBatch, Held,
         };
+    }
+    pub mod harm {
+        #[cfg(any(test, feature = "testkit"))]
+        pub use crate::source::harm::TEST_SPILL_WORDS;
+        pub use crate::source::harm::{HarmCounters, SpillWords, TempSpill};
     }
     pub mod catalog {
         pub use crate::source::catalog::{
@@ -117,9 +122,8 @@ pub mod source {
         pub use crate::source::init::{
             CdcBaseline, CdcStream, ColumnInfo, InitEngine, Introspected, ScanRequest, TableFilter,
             TableInfo, TableRequest, Unquoted, catalog_order, is_coarse_stamp_type,
-            is_integer_type, is_timestamp_type, named_schema, oracle_without_driver,
-            probe_keyset_refusals, quoted_schema_table, require_readable, retain_filtered,
-            scan_step, table_not_found,
+            is_integer_type, is_timestamp_type, named_schema, probe_keyset_refusals,
+            quoted_schema_table, require_readable, retain_filtered, scan_step, table_not_found,
         };
         pub mod density {
             pub use crate::source::init::density::{
@@ -131,7 +135,7 @@ pub mod source {
         pub use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
     }
     pub mod interval_iso {
-        pub use crate::source::interval_iso::{day_interval_to_iso8601, pg_interval_to_iso8601};
+        pub use crate::source::interval_iso::{day_interval_to_iso8601, interval_to_iso8601};
     }
     pub mod key_landing {
         pub use crate::source::key_landing::KeyLanding;

@@ -72,7 +72,7 @@ Survivors come from two causes, and the second is the one worth naming because
 the code LOOKS covered. Of 64 closed on 2026-08-02:
 
 - **62 had no test at all** — `parse_time_str_to_micros`, the `Value::Time` arm
-  of `RivetValue::from_mysql`, `pg_interval_to_iso8601`, `pg_type_to_rivet`.
+  of `RivetValue::from_mysql`, `interval_to_iso8601`, `pg_type_to_rivet`.
   Pure functions reachable only through a live export, so the `--lib` cycle
   never touched them. `crates/rivet-source-pg/src/source/postgres/arrow_convert.rs` — 1059 lines — had
   no `#[cfg(test)]` module whatsoever.
@@ -112,7 +112,7 @@ type. Two traps inside that:
 Do not write a test per mutant. A single well-chosen fixture kills a whole
 function's arithmetic, measured four times in a row on 2026-08-02:
 `parse_time_str_to_micros` 13/13, `RivetValue::from_mysql` 10/10,
-`pg_interval_to_iso8601` 11/11, `pg_type_to_rivet` 12/12 — zero survivors each.
+`interval_to_iso8601` 11/11, `pg_type_to_rivet` 12/12 — zero survivors each.
 
 ### Count kills by MEASURING, never by reasoning
 

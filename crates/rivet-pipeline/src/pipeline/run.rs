@@ -1173,7 +1173,7 @@ fn run_harm_verdict(deltas: &[(String, i64)], window: HarmWindow) -> Option<Stri
 pub(crate) struct RunHarmBracket<'a> {
     engines: crate::source::engine_interface::Engines,
     source: &'a crate::config::SourceConfig,
-    before: Option<Vec<(String, i64)>>,
+    before: Option<crate::source::harm::HarmCounters>,
 }
 
 /// Probe FIRST, stamp SECOND — the open-side mirror of the `finished_at` rule.
@@ -1205,7 +1205,8 @@ impl<'a> RunHarmBracket<'a> {
         if let (Some(before), Some(after)) = (
             &self.before,
             job::harm::harm_snapshot(self.engines, self.source),
-        ) && let Some(line) = run_harm_verdict(&job::harm::harm_deltas(before, &after), window)
+        ) && let Some(line) =
+            run_harm_verdict(&job::harm::harm_deltas(&before.named, &after.named), window)
         {
             log::warn!("{line}");
         }

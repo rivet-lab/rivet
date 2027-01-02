@@ -31,7 +31,7 @@ use crate::source::schema_build::SchemaBuild;
 use crate::types::kind::CommonKind;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
-use crate::source::interval_iso::pg_interval_to_iso8601;
+use crate::source::interval_iso::interval_to_iso8601;
 use crate::source::{primitive_column, unheld_decimal, value_within_ceiling};
 
 /// A PostgreSQL `uuid` as its canonical 16 bytes, borrowed from the row.
@@ -781,7 +781,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
                 _ => None,
             },
             Type::INTERVAL => side_a(pg_cell::<PgInterval>(r, col, "string")).map(|iv| {
-                Cow::Owned(pg_interval_to_iso8601(iv.months, iv.days, iv.microseconds).into_bytes())
+                Cow::Owned(interval_to_iso8601(iv.months, iv.days, iv.microseconds).into_bytes())
             }),
             ref t if matches!(t.kind(), Kind::Enum(_)) => {
                 side_a(pg_cell::<AnyAsStr<'_>>(r, col, "string"))
@@ -1045,7 +1045,7 @@ fn build_pg_text_array(
             for row in rows {
                 match pg_cell::<PgInterval>(row, col_idx, "string")? {
                     Some(iv) => {
-                        b.append_value(pg_interval_to_iso8601(iv.months, iv.days, iv.microseconds))
+                        b.append_value(interval_to_iso8601(iv.months, iv.days, iv.microseconds))
                     }
                     None => b.append_null(),
                 }
@@ -1167,7 +1167,7 @@ fn read_utf8_list(
     match utf8_list_read(pg_array_element(pg_type)) {
         Utf8ListRead::Json => text_elements::<PgJsonText>(row, col, |v| v.0),
         Utf8ListRead::Interval => text_elements::<PgInterval>(row, col, |v| {
-            pg_interval_to_iso8601(v.months, v.days, v.microseconds)
+            interval_to_iso8601(v.months, v.days, v.microseconds)
         }),
         Utf8ListRead::Enum => text_elements::<AnyAsString>(row, col, |v| v.0),
         Utf8ListRead::Text => text_elements::<String>(row, col, |v| v),
@@ -2212,7 +2212,7 @@ mod numeric_string_path_tests {
 
 #[cfg(test)]
 mod renderer_twins {
-    use crate::source::postgres::arrow_convert::pg_interval_to_iso8601;
+    use crate::source::postgres::arrow_convert::interval_to_iso8601;
     use crate::types::{iso8601_duration, uuid36};
 
     /// Inputs on which the PG interval renderer and the canonical one agree.
@@ -2236,7 +2236,7 @@ mod renderer_twins {
     fn pg_interval_matches_the_canonical_duration() {
         for &(m, d, us) in AGREE {
             assert_eq!(
-                pg_interval_to_iso8601(m, d, us),
+                interval_to_iso8601(m, d, us),
                 iso8601_duration(m, d, us),
                 "({m}, {d}, {us})"
             );
@@ -2249,7 +2249,7 @@ mod renderer_twins {
     fn pg_interval_fraction_matches_the_canonical_duration() {
         for &(m, d, us) in &[(0, 0, 500_000), (0, 0, -1_500_000), (14, 3, 14_706_789_000)] {
             assert_eq!(
-                pg_interval_to_iso8601(m, d, us),
+                interval_to_iso8601(m, d, us),
                 iso8601_duration(m, d, us),
                 "({m}, {d}, {us})"
             );

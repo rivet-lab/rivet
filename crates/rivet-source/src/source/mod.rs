@@ -5,6 +5,7 @@ pub(crate) mod cdc;
 pub(crate) mod column_grants;
 pub(crate) mod cursor_plan;
 pub(crate) mod engine_interface;
+pub(crate) mod harm;
 pub(crate) mod init;
 pub(crate) mod interval_iso;
 pub(crate) mod json_text;
@@ -395,9 +396,6 @@ impl<'a> ExportRequest<'a> {
     }
 }
 
-/// The harm-counter key PostgreSQL reports `pg_stat_database.temp_bytes` under.
-pub const PG_TEMP_BYTES_KEY: &str = "pg_temp_bytes";
-
 /// How a source whose keys SQL cannot seek cuts a parallel keyset read; keys are the tokens its own cursor carries.
 pub trait KeySampler {
     /// The highest key of `relation` past `anchor` now, asked within `limit_s` seconds (0 = no limit); `None` when there is none.
@@ -470,7 +468,7 @@ pub trait Source: Send + std::any::Any {
     fn sample_governor_pressure(&mut self) -> Option<u64>;
 
     /// The Tier-2 source-harm counter snapshot (locks, rows read, buffer misses, temp spills) the pipeline deltas around a run window and stores in `export_harm`.
-    fn harm_counters(&mut self) -> Option<Vec<(String, i64)>>;
+    fn harm_counters(&mut self) -> Option<harm::HarmCounters>;
 
     /// A best-effort JSON snapshot of the source SERVER's forensic context.
     fn server_context(&mut self) -> Option<String>;
@@ -487,11 +485,12 @@ pub fn split_key_list(joined: Option<String>) -> Option<Vec<String>> {
     )
 }
 
-/// The refusal for `source.type: oracle` in a build without the `oracle` feature.
-pub fn oracle_feature_missing() -> anyhow::Error {
+/// The refusal for a source of `engine` in a build without the feature of its name.
+pub fn feature_missing(engine: crate::config::SourceType) -> anyhow::Error {
+    let engine = engine.label();
     crate::error::coded(
         crate::error::codes::CONFIG_SOURCE_FEATURE_MISSING,
-        "source.type: oracle — this rivet was built without the `oracle` feature".to_string(),
+        format!("source.type: {engine} — this rivet was built without the `{engine}` feature"),
     )
 }
 
@@ -1120,13 +1119,13 @@ mod introspection_tests {
 #[cfg(test)]
 mod error_code_tests {
     use crate::source::{
-        oracle_feature_missing, unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns,
+        feature_missing, unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns,
     };
 
     /// The shared source seams: a missing build feature, the unsafe-mapping refusal every engine raises, the per-value ceiling, and a column list that changed under the read.
     #[test]
     fn the_shared_source_refusals_carry_their_codes() {
-        let err = oracle_feature_missing();
+        let err = feature_missing(crate::config::SourceType::Oracle);
         crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_FEATURE_MISSING", 1);
         let err = unsafe_mapping_refusal("2 column(s) have no safe Rivet mapping".into());
         crate::error::assert_coded(&err, "RIVET_TYPE_UNSAFE_MAPPING", 1);

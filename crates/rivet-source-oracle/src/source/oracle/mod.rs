@@ -386,6 +386,11 @@ fn harm_views_readable(parse: impl Fn(&str) -> Result<()>) -> Result<bool> {
     Ok(readable)
 }
 
+/// The stop of a read that outlasted the `seconds` of `tuning.statement_timeout_s`.
+fn statement_timed_out(seconds: u64) -> crate::source::StatementDurationTimeout {
+    crate::source::StatementDurationTimeout::of("oracle", seconds)
+}
+
 /// Whether a statement has used its whole time budget.
 fn budget_spent(elapsed: std::time::Duration, budget: std::time::Duration) -> bool {
     elapsed >= budget
@@ -902,7 +907,7 @@ impl OracleSource {
         self.conn.set_call_timeout(stmt_timeout).ora()?;
         let timed_out = |e: anyhow::Error| match stmt_timeout {
             Some(budget) if budget_spent(started.elapsed(), budget) => {
-                crate::source::StatementDurationTimeout::oracle(budget.as_secs()).into()
+                statement_timed_out(budget.as_secs()).into()
             }
             _ => e,
         };
@@ -965,9 +970,7 @@ impl OracleSource {
             if let Some(budget) = stmt_timeout
                 && budget_spent(started.elapsed(), budget)
             {
-                return Err(
-                    crate::source::StatementDurationTimeout::oracle(budget.as_secs()).into(),
-                );
+                return Err(statement_timed_out(budget.as_secs()).into());
             }
             let bytes = long_cells.row_bytes(&row);
             if held.takes(row, bytes, ctl.target()) {
@@ -1482,7 +1485,7 @@ impl Source for OracleSource {
         let started = std::time::Instant::now();
         let read = self.first_cell(sql).map_err(|e| {
             if budget_spent(started.elapsed(), budget) {
-                let stop = crate::source::StatementDurationTimeout::oracle(statement_timeout_s);
+                let stop = statement_timed_out(statement_timeout_s);
                 crate::source::StatementDurationTimeout::of_a_question(stop.into())
             } else {
                 e
@@ -1493,8 +1496,8 @@ impl Source for OracleSource {
     }
 
     /// Source-harm counters over the run window (needs SELECT on V$SYSSTAT / V$SYSTEM_EVENT, e.g.
-    fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
-        self.named_counters(HARM_COUNTERS_SQL)
+    fn harm_counters(&mut self) -> Option<crate::source::harm::HarmCounters> {
+        self.named_counters(HARM_COUNTERS_SQL).map(Into::into)
     }
 
     /// Foreign redo-write pressure for the governor.

@@ -390,7 +390,7 @@ pub(crate) fn value_from_binary(
         1186 => {
             let iv = de::<arrow_convert::PgInterval>(&ty, raw, "interval")?;
             V::Bytes(
-                crate::source::interval_iso::pg_interval_to_iso8601(
+                crate::source::interval_iso::interval_to_iso8601(
                     iv.months,
                     iv.days,
                     iv.microseconds,

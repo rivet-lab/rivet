@@ -70,7 +70,7 @@ pub(crate) fn text_refused(
 /// The failed read `e` of a query's rows, told as `what` unless a value is at fault.
 pub(crate) fn rows_failed(what: &str, e: tiberius::error::Error) -> anyhow::Error {
     text_refused(codes::SOURCE_VALUE_UNREPRESENTABLE, bytes_remedy, e)
-        .unwrap_or_else(|e| crate::error::coded_driver(codes::SOURCE_QUERY_FAILED, &MSSQL, what, e))
+        .unwrap_or_else(|e| crate::mssql::scalar_failed(what, e))
 }
 
 /// How an export delivers a column whose text has no UTF-8 form.
