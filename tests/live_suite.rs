@@ -405,6 +405,8 @@ mod live_wave_apply;
 mod live_zero_date_fidelity;
 #[path = "live/mcp_receivers.rs"]
 mod mcp_receivers;
+#[path = "live/mcp_receivers_log.rs"]
+mod mcp_receivers_log;
 #[path = "live/preflight_missing_table.rs"]
 mod preflight_missing_table;
 #[path = "live/preflight_target_fail_note.rs"]
