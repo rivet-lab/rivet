@@ -26,6 +26,7 @@ mod source;
 mod text;
 pub(crate) mod unit_name;
 pub(crate) mod url;
+mod yaml_words;
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::http::ca_certificates;
@@ -50,6 +51,7 @@ use quantity::Knob;
 use rule::RaisedBy;
 use schemars::JsonSchema;
 use serde::Deserialize;
+use yaml_words::YamlWords;
 
 /// Top-level Rivet configuration root.
 ///
@@ -357,14 +359,14 @@ impl Config {
 
     pub fn from_yaml(yaml: &str) -> crate::error::Result<Self> {
         if let Err(e) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml) {
-            let m = e.to_string();
-            if let Some(hint) = text::unquoted_template_brace_hint(yaml, &m) {
+            let words = YamlWords::from(&e);
+            if let Some(hint) = text::unquoted_template_brace_hint(yaml, &words) {
                 return Err(lints::yaml_invalid(format!("{e}\n  {hint}")));
             }
-            if let Some(hint) = text::tab_indent_hint(yaml, &m) {
+            if let Some(hint) = text::tab_indent_hint(yaml, &words) {
                 return Err(lints::yaml_invalid(format!("{e}\n  {hint}")));
             }
-            return Err(lints::yaml_invalid(m));
+            return Err(lints::yaml_invalid(e.to_string()));
         }
         text::check_misplaced_tuning_fields(yaml)?;
         text::check_csv_compression(yaml)?;
@@ -372,7 +374,7 @@ impl Config {
         text::check_snowflake_connection(yaml)?;
         let (parsed, noted) = ConfigRule::noted(|| serde_yaml_ng::from_str::<Config>(yaml));
         let config = parsed.map_err(|e| {
-            if let Some(hint) = text::unquoted_template_brace_hint(yaml, &e.to_string()) {
+            if let Some(hint) = text::unquoted_template_brace_hint(yaml, &YamlWords::from(&e)) {
                 lints::yaml_invalid_by(noted, format!("{e}\n  {hint}"))
             } else {
                 lints::enhance_parse_error(e, noted)

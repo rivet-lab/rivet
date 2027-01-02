@@ -651,14 +651,17 @@ fn denied(resp: reqwest::blocking::Response, what: &str) -> Result<RowPolicies> 
 
 /// The error of a non-2xx answer to `what`, coded by its status, or as a busy service when BigQuery documents the reason in `body` as retryable: a rate limit comes as HTTP 403.
 fn api_refusal(status: u16, body: &str, what: &str) -> anyhow::Error {
-    let said = format!("BigQuery {what} failed: {}", api_error_detail(status, body));
-    let busy = api_error_reasons(body)
+    let detail = api_error_detail(status, body);
+    let reasons = api_error_reasons(body);
+    let refusal = Refusal::of(reasons.first().map(String::as_str), &detail);
+    let busy = reasons
         .iter()
         .any(|r| TRANSIENT_JOB_REASONS.contains(&r.as_str()));
-    match busy {
-        true => crate::error::coded(codes::LOAD_WAREHOUSE_UNAVAILABLE, said),
-        false => crate::load::warehouse_http_error(status, said),
-    }
+    let code = match busy {
+        true => codes::LOAD_WAREHOUSE_UNAVAILABLE,
+        false => crate::load::warehouse_http_code(status),
+    };
+    Refusal::stop(refusal, code, format!("BigQuery {what} failed: {detail}"))
 }
 
 /// Which token source wins, given what is available.
@@ -1084,12 +1087,45 @@ const TRANSIENT_JOB_REASONS: [&str; 6] = [
     "jobRateLimitExceeded",
 ];
 
+/// What BigQuery's answer says of a failure rivet acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// A name of the statement is not there.
+    NotFound,
+    /// The job touches more partitions than one job may; BigQuery says it in words alone.
+    PartitionLimit,
+}
+
+impl Refusal {
+    /// The refusal in an answer of `reason` and the words `detail`.
+    pub(crate) fn of(reason: Option<&str>, detail: &str) -> Option<Self> {
+        if reason == Some("notFound") {
+            return Some(Self::NotFound);
+        }
+        let words = detail.to_lowercase();
+        let over = crate::error::states_code(&words, "4000")
+            || words.contains("quota")
+            || words.contains("exceed");
+        (words.contains("partition") && over).then_some(Self::PartitionLimit)
+    }
+
+    /// The stop under `code` with `message`, marked with what the answer refused.
+    fn stop(refusal: Option<Self>, code: crate::error::Code, message: String) -> anyhow::Error {
+        let stop = crate::error::CodedError::new(code, message);
+        anyhow::Error::new(match refusal {
+            Some(refusal) => stop.ruled(refusal),
+            None => stop,
+        })
+    }
+}
+
 /// A job that reached DONE with an `errorResult`.
-fn job_failed(job_id: &str, detail: &str, job: &Value) -> anyhow::Error {
+pub(crate) fn job_failed(job_id: &str, detail: &str, job: &Value) -> anyhow::Error {
     let message = job_failed_message(job_id, detail);
     let reason = job
         .pointer("/status/errorResult/reason")
         .and_then(Value::as_str);
+    let refusal = Refusal::of(reason, detail);
     match reason.filter(|r| {
         seeded!(
             "bigquery-transient-job-error-final",
@@ -1097,11 +1133,16 @@ fn job_failed(job_id: &str, detail: &str, job: &Value) -> anyhow::Error {
             TRANSIENT_JOB_REASONS.contains(r)
         )
     }) {
-        Some(reason) => crate::error::coded(
+        Some(reason) => Refusal::stop(
+            refusal,
             crate::error::codes::LOAD_WAREHOUSE_UNAVAILABLE,
             format!("{message} (reason {reason}, which BigQuery documents as retryable)"),
         ),
-        None => crate::error::coded(crate::error::codes::LOAD_WAREHOUSE_REJECTED, message),
+        None => Refusal::stop(
+            refusal,
+            crate::error::codes::LOAD_WAREHOUSE_REJECTED,
+            message,
+        ),
     }
 }
 

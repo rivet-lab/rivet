@@ -157,13 +157,7 @@ impl EngineInterface for MongoEngine {
                 &opts.keyed_tables,
                 opts.resolved_grants.as_deref(),
             )
-            .map_err(|e| {
-                if cdc::error_names_its_own_cause(&e) {
-                    e
-                } else {
-                    with_setup_hint(e, MONGO_CDC_HINT)
-                }
-            })?,
+            .map_err(|e| with_setup_hint(e, MONGO_CDC_HINT))?,
         ))
     }
     fn cdc_baseline_reads(

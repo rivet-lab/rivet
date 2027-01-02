@@ -731,8 +731,7 @@ fn refused_read(
     e: tiberius::error::Error,
 ) -> anyhow::Error {
     let unread = |e| {
-        crate::error::coded_driver(
-            crate::error::codes::SOURCE_QUERY_FAILED,
+        crate::source::cdc::step_failed(
             &MSSQL,
             &format!(
                 "sqlserver cdc: reading {table} for capture instance '{ci}' (the login needs \
@@ -801,8 +800,7 @@ pub(crate) fn source_object_of(
         })
         .map_err(|e| catalog_unread("cdc.change_tables", capture_instance, e))?;
     let row = rt.block_on(async { rows.into_row().await }).map_err(|e| {
-        crate::error::coded_driver(
-            crate::error::codes::SOURCE_QUERY_FAILED,
+        crate::source::cdc::step_failed(
             &MSSQL,
             &format!(
                 "sqlserver cdc: reading the cdc.change_tables row for capture \

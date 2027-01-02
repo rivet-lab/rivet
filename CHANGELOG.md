@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Errors, exit codes and retries
+
+- **`rivet doctor` could name a wrong cause for a failed destination check.** An object store that answered with HTTP
+  301, 400, 409, 429 or 5xx was called a `connectivity error`, with a hint about host and port. A GCS login refused
+  with 401 was called that too, and an unset variable with the S3 or Azure keys was a plain `error` without a hint.
+  **Now** the cause comes from the status or code of the answer: the first group is an `error`, the other two are an
+  `auth error` with its hint. The exit code stays 1. **What to do:** nothing.
+
 ## 0.35.0 — 2027-01-01
 
 rivet 0.35.0 loads into ClickHouse as a supported target, streams Oracle CDC into ClickHouse and BigQuery, reads new
