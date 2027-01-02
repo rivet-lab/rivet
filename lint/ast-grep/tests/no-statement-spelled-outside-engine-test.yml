@@ -1,0 +1,13 @@
+id: no-statement-spelled-outside-engine
+valid:
+  - 'fn f(base: &Statement) { let s = crate::sql::row_count_sql(engine, base); }'
+  - 'fn f() { let s = Statement::in_test("SELECT 1"); }'
+  - '// Statement::spelled_by_owner("SELECT 1")'
+  - 'fn f() { let s = "spelled_by_owner"; }'
+invalid:
+  - 'fn f() { let s = Statement::spelled_by_owner("SELECT 1"); }'
+  - 'fn f() { let s = crate::sql::Statement::spelled_by_owner(format!("SELECT {c}")); }'
+  - 'fn f() { let s = text.map(Statement::spelled_by_owner); }'
+  - 'fn f() { let s = <Statement>::spelled_by_owner("SELECT 1"); }'
+  - 'fn f() { let s = Statement::r#spelled_by_owner("SELECT 1"); }'
+  - 'macro_rules! m { () => { Statement::spelled_by_owner("SELECT 1") } }'

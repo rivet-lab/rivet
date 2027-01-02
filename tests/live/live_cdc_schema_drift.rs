@@ -2054,7 +2054,7 @@ fn an_interval_reaches_the_earlier_rows_and_widens(mut scn: CdcScenario, db: &Db
     held(&[&one, &two, &three]);
 }
 
-/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`. Fix cell of #1951 (postgres, mysql, mssql).
+/// The CDC row `cdc_added_column_the_server_fills` on the source `kind`. Fix cell of #1951 (postgres, mysql, mssql). Fix cell of #2233 (mysql).
 fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
     const COLS: &str = "id BIGINT PRIMARY KEY, v BIGINT";
     let add = |name: &str, filled: bool| {

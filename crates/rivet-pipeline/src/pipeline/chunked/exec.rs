@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::pipeline::chunked::{self, attempt};
 use crate::pipeline::commit::UnitId;
-use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, read_chunk};
+use crate::pipeline::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, commit_debris, read_chunk};
 use crate::pipeline::{RunSummary, progress::ChunkProgress};
 use crate::plan::ResolvedRunPlan;
 use crate::resource;
@@ -73,8 +73,12 @@ pub(crate) fn run_chunked_sequential(
         let sealed = reader
             .read_unit(plan, &unit, summary, |src| {
                 read_chunk(src, plan, cp, spec, (&pb.handle(), &streamed_rows))
-            })?
-            .seal(plan, ChunkDest::Fresh, Fingerprint::Summary(summary))?;
+            })
+            .and_then(|read| read.seal(plan, ChunkDest::Fresh, Fingerprint::Summary(summary)));
+        let sealed = match sealed {
+            Ok(sealed) => sealed,
+            Err(e) => return commit_debris(plan, summary, state, chunk_index, Vec::new(), e),
+        };
         pb.inc(summary.total_rows + sealed.rows());
         log::info!(
             "export '{}': chunk {} -- {} rows",
@@ -88,28 +92,6 @@ pub(crate) fn run_chunked_sequential(
     pb.finish(summary.total_rows);
     log::info!("export '{}': all chunks completed", plan.export_name);
     Ok(())
-}
-
-/// The ranges to read: detected now, or as the plan artifact fixed them.
-fn ranges_to_read(
-    meta: &mut crate::pipeline::job::meta_conn::MetaConn<'_>,
-    plan: &ResolvedRunPlan,
-    state: &StateStore,
-    summary: &mut RunSummary,
-    chunk_source: chunked::ChunkSource,
-) -> Result<Vec<(i64, i64)>> {
-    match chunk_source {
-        chunked::ChunkSource::Detect => {
-            chunked::prepare_chunk_plan(meta.require()?, plan, Some(state), summary)
-        }
-        chunked::ChunkSource::Precomputed(ranges) => {
-            summary.chunks_precomputed = true;
-            if chunked::precomputed_ranges_need_the_drift_gate(&ranges) {
-                chunked::check_drift_only(meta.require()?, plan, Some(state), summary)?;
-            }
-            Ok(ranges)
-        }
-    }
 }
 
 /// The error of a run some of whose chunks failed.
@@ -162,7 +144,7 @@ impl ChunkWorkers<'_> {
         let mut debris = Vec::new();
         let landed = sealed.settle(&mut debris);
         for rec in debris {
-            self.fan.part(UnitId::Chunk(chunk_index), rec);
+            self.fan.debris(UnitId::Chunk(chunk_index), rec);
         }
         landed?.give_to_fan(self.fan, chunk_index);
         let done = count_done(&self.completed);
@@ -189,7 +171,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     summary.state_backed = true;
     let cp = crate::pipeline::chunked::chunked_plan(plan)?;
 
-    let chunks = ranges_to_read(meta, plan, state, summary, chunk_source)?;
+    let chunks = chunked::planned_ranges(meta, plan, state, summary, &chunk_source)?;
 
     let total_chunks = chunks.len();
     let parallel = cp.parallel.min(total_chunks);
@@ -237,7 +219,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
             let semaphore = &semaphore;
             let spec = ChunkSpec::new(&summary.run_id, (chunk_index, *start, *end), None);
 
-            fan.spawn(s, format!("chunk {chunk_index}"), move || {
+            fan.spawn(s, UnitId::Chunk(chunk_index), move || {
                 let _permit = crate::pipeline::governor::TaskPermit::adopt(semaphore);
                 crate::test_hook::maybe_error_at_index("chunk_export", chunk_index)?;
 
@@ -300,7 +282,7 @@ mod tests {
 
     fn chunked_plan_struct() -> ResolvedRunPlan {
         ResolvedRunPlan {
-            base_query: "SELECT id FROM orders".into(),
+            base_query: crate::sql::Statement::in_test("SELECT id FROM orders"),
             strategy: ExtractionStrategy::Chunked(ChunkedPlan {
                 column: "id".into(),
                 chunk_size: 100,

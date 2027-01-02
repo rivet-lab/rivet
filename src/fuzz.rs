@@ -92,10 +92,16 @@ pub fn sql_query_text(data: &[u8]) {
     drop(crate::sql::single_relation(query, false));
     drop(crate::sql::table_from_simple_query(query));
     drop(crate::sql::relations_read(query));
+    let yaml = serde_json::json!({"name": "f", "format": "csv", "destination": {"type": "stdout"}, "query": query});
+    let Ok(export) = serde_json::from_value::<crate::config::ExportConfig>(yaml) else {
+        return;
+    };
+    let asked = export.unresolved_query();
     for engine in crate::sql::dialect::SqlEngine::ALL {
-        drop(crate::sql::aggregate_sql(engine, "min", "id", query));
-        drop(crate::sql::null_key_probe_sql(engine, "id", query));
-        drop(crate::sql::select_over(engine, "COUNT(*)", query, "r"));
+        let min = crate::sql::KeyEnd::Min;
+        drop(crate::sql::aggregate_sql(engine, min, "id", &asked));
+        drop(crate::sql::null_key_probe_sql(engine, "id", &asked));
+        drop(crate::sql::reconcile_count_sql(engine, &asked));
         drop(crate::sql::bounded_count_sql(engine, query, 6));
     }
 }

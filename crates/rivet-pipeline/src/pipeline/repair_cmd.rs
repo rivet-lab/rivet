@@ -5,11 +5,12 @@ use crate::pipeline::chunked;
 use crate::pipeline::commit;
 use crate::pipeline::finalize;
 use crate::pipeline::incarnation;
+use crate::pipeline::job;
 use crate::pipeline::manifest_writer;
 use crate::pipeline::open_columns;
 use crate::pipeline::planning;
 use crate::scalar::to_u32;
-use anyhow::OrCode as _;
+use anyhow::{Context as _, OrCode as _};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -20,7 +21,7 @@ use crate::plan::{
     ExtractionStrategy, ReconcileReport, RepairAction, RepairOutcome, RepairPlan, RepairReport,
     ResolvedRunPlan,
 };
-use crate::state::StateStore;
+use crate::state::{REPAIR_MODE, StateStore};
 
 use crate::pipeline::RunSummary;
 use crate::pipeline::chunked::{ChunkSource, run_chunked_sequential};
@@ -101,9 +102,18 @@ pub fn run_repair_command(
         return Ok(());
     }
 
-    let report = execute_repair(assembly, &mut plan, &state, repair_plan, config_path)?;
+    let (report, every_chunk) =
+        execute_repair(assembly, &mut plan, &state, repair_plan, config_path)?;
     emit_report(&report, &format)?;
-    Ok(())
+    if seeded!("repair-of-a-failed-chunk-exits-0", true, false) {
+        return Ok(());
+    }
+    every_chunk.with_context(|| {
+        format!(
+            "repair: {} of {} chunks of '{export_name}' could not be exported again and are still owed: repair again without `--report`, or from a new `rivet reconcile` report; the first error",
+            report.summary.failed, report.summary.planned
+        )
+    })
 }
 
 /// Refuse an export whose latest chunk run is unfinished (as a plain run does), then one whose prefix has no manifest.
@@ -199,17 +209,15 @@ fn carry_chunk_index(
     }
 }
 
+/// Export the chunks of `repair_plan` again and record them: the report, and the first error of a chunk that failed while the others were repaired.
 pub fn execute_repair(
     assembly: crate::pipeline::Assembly,
     plan: &mut ResolvedRunPlan,
     state: &StateStore,
     repair_plan: RepairPlan,
     config_path: &str,
-) -> Result<RepairReport> {
+) -> Result<(RepairReport, Result<()>)> {
     let engines = assembly.engines;
-    let mut results: Vec<(RepairAction, RepairOutcome)> =
-        Vec::with_capacity(repair_plan.actions.len());
-
     let _run_lease = if seeded!("repair-rewrites-chunks-beside-a-live-run", false, true) {
         Some(chunked::claim_export_progress(
             state,
@@ -220,6 +228,9 @@ pub fn execute_repair(
     } else {
         None
     };
+    state
+        .metrics()
+        .interrupt_open_rows(&plan.export_name, &plan.source.state_key())?;
     let run_id = state
         .progress()
         .claim(plan.progress_key())?
@@ -229,55 +240,25 @@ pub fn execute_repair(
     require_finished_export(plan, state, config_path, &*dest)?;
 
     let mut src = engines.create_source(&plan.source)?;
-    let mut summary = RunSummary::new(plan);
-
-    let mut repaired: Vec<(i64, Vec<ManifestPart>)> = Vec::new();
-
-    for a in &repair_plan.actions {
-        let (Ok(start), Ok(end)) = (a.start_key.parse::<i64>(), a.end_key.parse::<i64>()) else {
-            results.push((
-                a.clone(),
-                RepairOutcome::Skipped {
-                    reason: format!("unparseable chunk keys [{}..{}]", a.start_key, a.end_key),
-                },
-            ));
-            continue;
-        };
-
-        let rows_before = summary.total_rows;
-        let parts_before = summary.manifest_parts.len();
-        let outcome = run_chunked_sequential(
-            single::Reader {
-                assembly,
-                src: &mut src,
-                types: open_columns::TypesFrom::Question,
-            },
-            plan,
-            &mut summary,
-            Some(state),
-            ChunkSource::Precomputed(vec![(start, end)]),
-        );
-        match outcome {
-            Ok(()) => {
-                let rows = summary.total_rows - rows_before;
-                let mut chunk_parts: Vec<ManifestPart> = summary
-                    .manifest_parts
-                    .get(parts_before..)
-                    .ok_or_else(|| missing_part(parts_before, summary.manifest_parts.len()))?
-                    .to_vec();
-
-                carry_chunk_index(&*dest, &mut chunk_parts, a.chunk_index);
-                repaired.push((a.chunk_index, chunk_parts));
-                results.push((a.clone(), RepairOutcome::Executed { rows_written: rows }));
+    let mut results = Vec::with_capacity(repair_plan.actions.len());
+    let mut every_chunk = Ok(());
+    job::metrics::recorded(state, plan, REPAIR_MODE, |summary| {
+        let repaired = export_chunks_again(
+            (plan, state, &*dest),
+            (assembly, &mut src),
+            &repair_plan.actions,
+            summary,
+            (&mut results, &mut every_chunk),
+        )?;
+        if repaired.is_empty() {
+            if let Some((_, RepairOutcome::Skipped { reason })) = results.last()
+                && summary.error_message.is_none()
+            {
+                summary.status = "skipped".into();
+                summary.skip_reason = Some(reason.clone());
             }
-            Err(e) => {
-                let msg = crate::redact::redact_error(&e);
-                results.push((a.clone(), RepairOutcome::Failed { error: msg }));
-            }
+            return Ok(());
         }
-    }
-
-    if !repaired.is_empty() {
         crate::test_hook::maybe_panic_at("repair_after_parts");
         settle_repair(
             plan,
@@ -285,14 +266,76 @@ pub fn execute_repair(
             &repaired,
             run_id.as_deref(),
             &summary.ledger.integrity,
-        )?;
-    }
+        )
+    })?;
 
-    Ok(RepairReport::new(
+    let report = RepairReport::new(
         repair_plan,
         format!("repair-{}", chrono::Utc::now().format("%Y%m%dT%H%M%S")),
         results,
-    ))
+    );
+    Ok((report, every_chunk))
+}
+
+/// The parts of one chunk a repair exported again, under the index of that chunk.
+type RepairedChunk = (i64, Vec<ManifestPart>);
+
+/// Export the chunk range of every action again; `results` takes how each ended, `every_chunk` and `summary` the first error.
+fn export_chunks_again(
+    (plan, state, dest): (
+        &ResolvedRunPlan,
+        &StateStore,
+        &dyn crate::destination::Destination,
+    ),
+    (assembly, src): (
+        crate::pipeline::Assembly,
+        &mut Box<dyn crate::source::Source>,
+    ),
+    actions: &[RepairAction],
+    summary: &mut RunSummary,
+    (results, every_chunk): (&mut Vec<(RepairAction, RepairOutcome)>, &mut Result<()>),
+) -> Result<Vec<RepairedChunk>> {
+    let mut repaired = Vec::new();
+    for a in actions {
+        let (Ok(start), Ok(end)) = (a.start_key.parse::<i64>(), a.end_key.parse::<i64>()) else {
+            let reason = format!("unparseable chunk keys [{}..{}]", a.start_key, a.end_key);
+            results.push((a.clone(), RepairOutcome::Skipped { reason }));
+            continue;
+        };
+
+        let parts_before = summary.manifest_parts.len();
+        let outcome = run_chunked_sequential(
+            single::Reader {
+                assembly,
+                src,
+                types: open_columns::TypesFrom::Question,
+            },
+            plan,
+            summary,
+            Some(state),
+            ChunkSource::Precomputed(vec![(start, end)]),
+        );
+        if let Err(e) = outcome {
+            let error = crate::redact::redact_error(&e);
+            results.push((a.clone(), RepairOutcome::Failed { error }));
+            if every_chunk.is_ok() {
+                summary.status = "failed".into();
+                summary.stopped_by(&e);
+                *every_chunk = Err(e);
+            }
+            continue;
+        }
+        let mut parts = summary
+            .manifest_parts
+            .get(parts_before..)
+            .ok_or_else(|| missing_part(parts_before, summary.manifest_parts.len()))?
+            .to_vec();
+        carry_chunk_index(dest, &mut parts, a.chunk_index);
+        let rows_written = parts.iter().map(|part| part.rows).sum();
+        repaired.push((a.chunk_index, parts));
+        results.push((a.clone(), RepairOutcome::Executed { rows_written }));
+    }
+    Ok(repaired)
 }
 
 /// Record the repair in the manifest and only then in the chunk state, so a repair the manifest does not name is still owed.
@@ -563,8 +606,6 @@ fn superseded_checksums(
     manifest: &RunManifest,
     superseded: &[usize],
 ) -> Option<BTreeMap<String, u64>> {
-    use std::io::Write;
-
     if superseded.is_empty() || manifest.column_checksums.is_none() {
         return Some(Default::default());
     }
@@ -572,10 +613,7 @@ fn superseded_checksums(
     for &i in superseded {
         let path = &manifest.parts.get(i)?.path;
         let written = dest.read(path).and_then(|body| {
-            let mut tmp = tempfile::NamedTempFile::new().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            tmp.write_all(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            tmp.flush().or_code(&codes::RUN_PART_NOT_WRITTEN)?;
-            Ok(tmp)
+            crate::destination::ScratchFile::holding(&body).or_code(&codes::RUN_PART_NOT_WRITTEN)
         });
         match written {
             Ok(tmp) => tmps.push(tmp),
