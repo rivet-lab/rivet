@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::error::Result;
 use crate::load::key_change::keeps_older_rows;
-use crate::load::missing_tables::remedy;
+use crate::load::missing_tables::whole_table_again;
 use crate::load::plan::{LoadMode, LoadPlan};
 use crate::load::renamed::{Renames, oldest_first};
 use crate::load::{TargetLoader, before_write, refused};
@@ -37,15 +37,18 @@ fn spelled(column: &LoadSpecColumn) -> String {
     format!("{} ({})", column.rivet_type.label(), column.source_type)
 }
 
-/// The columns `older` and `now` both name whose types `same` tells apart.
+/// The columns `older` and `now` both name, as `loader` matches names, whose types `same` tells apart.
 fn retyped(
+    loader: &dyn TargetLoader,
     run: Option<&str>,
     older: &[LoadSpecColumn],
     now: &[LoadSpecColumn],
     same: impl Fn(&LoadSpecColumn, &LoadSpecColumn) -> bool,
 ) -> Vec<Retyped> {
     let changed = |was: &LoadSpecColumn| {
-        let now = now.iter().find(|n| n.name == was.name)?;
+        let now = now
+            .iter()
+            .find(|n| loader.same_column(&n.name, &was.name))?;
         (!same(was, now)).then(|| Retyped {
             run: run.map(Into::into),
             column: was.name.clone(),
@@ -67,22 +70,11 @@ fn renamed(mut columns: Vec<LoadSpecColumn>, name: impl Fn(&str) -> String) -> V
 /// The refusal text: each column with both types, what would go wrong, and the way on.
 fn refusal(fqtn: &str, plan: &LoadPlan, changes: &[Retyped]) -> String {
     let told: Vec<String> = changes.iter().map(Retyped::told).collect();
-    let drop = format!(
-        "drop `{fqtn}__changes` and `{fqtn}` where they exist and deliver the whole table again:"
-    );
     let again = match plan.mode {
         LoadMode::Full => "let the change at the source finish, then run the split again without \
              `--resume`, so that every part of it is read again, then `rivet load`"
             .to_string(),
-        LoadMode::Incremental => format!(
-            "{drop} set a new `destination.prefix` for this export, not one inside the old prefix, then {}",
-            remedy(plan.mode, &plan.export_name)
-        ),
-        LoadMode::Cdc => format!(
-            "{drop} give the export `cdc.initial: snapshot` if it has neither that nor `cdc.backfill:`, \
-             then {}",
-            remedy(plan.mode, &plan.export_name)
-        ),
+        LoadMode::Incremental | LoadMode::Cdc => whole_table_again(fqtn, plan),
     };
     format!(
         "`{fqtn}`: {}. Values written under the older type are not the same values under the new \
@@ -99,7 +91,7 @@ fn still_held(plan: &LoadPlan, loader: &dyn TargetLoader, column: &str) -> Resul
     };
     for table in control.tables_with_rows(&plan.table) {
         let held = control.held_columns(&table)?;
-        if held.iter().any(|h| control.same_column(&h.name, column)) {
+        if held.iter().any(|h| loader.same_column(&h.name, column)) {
             return Ok(true);
         }
     }
@@ -149,8 +141,9 @@ pub(crate) fn refuse_retyped_columns(
         }
     }
     for (run, older) in waiting.into_iter().rev() {
-        changes.extend(retyped(Some(&run), &older, &now, reads_equal));
-        let gone = |was: &LoadSpecColumn| !now.iter().any(|n| n.name == was.name);
+        changes.extend(retyped(loader, Some(&run), &older, &now, reads_equal));
+        let gone =
+            |was: &LoadSpecColumn| !now.iter().any(|n| loader.same_column(&n.name, &was.name));
         let gone: Vec<_> = older.into_iter().filter(gone).collect();
         now.extend(gone);
     }
@@ -165,7 +158,7 @@ pub(crate) fn refuse_retyped_columns(
     for (older_loads, columns) in loaded.into_iter().enumerate() {
         let mut columns = renamed(columns, |name| renames.name_of_loaded(name));
         columns.retain(|c| compared.insert(c.name.clone()));
-        for change in retyped(None, &columns, &now, |was, now| {
+        for change in retyped(loader, None, &columns, &now, |was, now| {
             was.is_kind_of(now) || reads_equal(was, now)
         }) {
             if older_loads == 0 || before_write(still_held(plan, loader, &change.column))? {
