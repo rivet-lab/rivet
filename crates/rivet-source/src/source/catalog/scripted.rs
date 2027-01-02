@@ -314,7 +314,12 @@ impl Catalog for ScriptedCatalog {
         table: TableName<'_>,
         added: &[String],
     ) -> Result<Vec<Filled>> {
-        self.filled_without_a_change(table, added, false, super::Since::default())
+        self.filled_without_a_change(
+            table,
+            added,
+            false,
+            crate::source::catalog::Since::default(),
+        )
     }
 
     fn column_marks(&mut self, _table: TableName<'_>) -> Result<Vec<ColumnMark>> {
