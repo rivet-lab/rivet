@@ -68,6 +68,9 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
     /// The clusterable types, named, when a column of type `t` cannot be clustered on.
     fn unclusterable(&self, t: &TargetType) -> Option<&'static str>;
 
+    /// Whether the warehouse, or a reader of its tables, takes the column names `a` and `b` for one.
+    fn same_column(&self, a: &str, b: &str) -> bool;
+
     /// Whether a change log keeps only one version per key within a partition, never across partitions.
     fn dedups_within_a_partition_only(&self) -> bool;
 

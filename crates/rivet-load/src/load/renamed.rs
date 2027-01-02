@@ -232,9 +232,11 @@ impl Renames {
         let mut held = loader.column_names(&plan.table)?;
         held.extend(loader.column_names(&format!("{}__changes", plan.table))?);
         let owed = |(at, (from, to)): &(usize, &Rename)| {
-            let in_table = held.iter().any(|name| loader.same_column(name, from));
+            let in_table = held
+                .iter()
+                .any(|name| loader.warehouse().same_column(name, from));
             let in_part = self.older_parts.values().any(|since| since <= at);
-            !loader.same_column(from, to) && (in_table || in_part)
+            !loader.warehouse().same_column(from, to) && (in_table || in_part)
         };
         let steps = self.steps.iter().enumerate().filter(owed);
         Ok(steps.map(|(_, step)| step).collect())
@@ -255,13 +257,16 @@ fn take(
     held: &mut [HeldColumn],
     (from, to): &Rename,
 ) -> Result<bool> {
-    let place = |name: &str| held.iter().position(|c| loader.same_column(&c.name, name));
-    let Some(at) = place(from).filter(|_| !loader.same_column(from, to)) else {
+    let place = |name: &str| {
+        held.iter()
+            .position(|c| loader.warehouse().same_column(&c.name, name))
+    };
+    let Some(at) = place(from).filter(|_| !loader.warehouse().same_column(from, to)) else {
         return Ok(false);
     };
     if let Some(taken) = place(to) {
         let wanted = |name: &str| {
-            let named = |s: &TargetColumnSpec| loader.same_column(&s.column_name, name);
+            let named = |s: &TargetColumnSpec| loader.warehouse().same_column(&s.column_name, name);
             plan.specs.iter().any(named)
         };
         if taken < at && wanted(from) && wanted(to) {

@@ -387,10 +387,6 @@ impl TargetLoader for SnowflakeLoader {
         ))
     }
 
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a.eq_ignore_ascii_case(b)
-    }
-
     fn row_count(&self, table: &str) -> Result<u64> {
         let sql = format!(
             "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
@@ -1196,6 +1192,10 @@ impl crate::load::target::Warehouse for Snowflake {
         let refused = matches!(t, TargetType::Snowflake(SfType::Variant | SfType::Array));
         (refused && !seeded!("snowflake-clusters-on-semi-structured", true, false))
             .then_some("all but VARIANT, ARRAY, OBJECT and GEOGRAPHY")
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b)
     }
 
     fn dedups_within_a_partition_only(&self) -> bool {
@@ -2398,7 +2398,10 @@ mod tests {
         let stand = Stand::scripted(&[("AS COLUMN_", 0, answer, "")]);
         let loader = stand.loader();
         assert_eq!(loader.column_names("orders").unwrap(), ["ID", "V"]);
-        assert!(loader.same_column("ID", "id") && !loader.same_column("ID", "V"));
+        assert!(
+            loader.warehouse().same_column("ID", "id")
+                && !loader.warehouse().same_column("ID", "V")
+        );
         let sql = loader.build_column_names_sql("orders");
         for part in [
             "C.TABLE_SCHEMA = UPPER('SC') AND C.TABLE_NAME = UPPER('orders')",

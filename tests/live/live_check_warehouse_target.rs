@@ -537,6 +537,24 @@ fn check_refuses_two_columns_of_one_name_as_the_load_does() {
     }
 }
 
+/// `check` refuses two columns that differ only by letter case as the load does, before anything is exported.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_refuses_two_columns_a_reader_takes_for_one_as_the_load_does() {
+    let (rig, _table) = staged_rig("load: { target: iceberg, pk: [id] }");
+    let rig = rig
+        .export_named(&unique_name("casetwins"))
+        .query("SELECT 1 AS id, 'left' AS v, 'right' AS \"V\"");
+    let checked = rig.cli(&["check"]);
+    rig.run_ok();
+    for out in [checked, rig.load_args_env(&[], &[])] {
+        let err = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert_eq!(code_of(&err), "RIVET_LOAD_TARGET_COLLISION", "{err}");
+        assert!(err.contains("the columns `v` and `V`"), "{err}");
+    }
+}
+
 /// Two exports whose tables differ only by letter case are one table in Snowflake, and `check` refuses them. Fix cell of #2108.
 #[test]
 #[ignore = "live: requires docker compose stand"]

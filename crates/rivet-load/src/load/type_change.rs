@@ -48,7 +48,7 @@ fn retyped(
     let changed = |was: &LoadSpecColumn| {
         let now = now
             .iter()
-            .find(|n| loader.same_column(&n.name, &was.name))?;
+            .find(|n| loader.warehouse().same_column(&n.name, &was.name))?;
         (!same(was, now)).then(|| Retyped {
             run: run.map(Into::into),
             column: was.name.clone(),
@@ -86,7 +86,10 @@ fn still_held(plan: &LoadPlan, loader: &dyn TargetLoader, column: &str) -> Resul
     };
     for table in control.tables_with_rows(&plan.table) {
         let held = control.held_columns(&table)?;
-        if held.iter().any(|h| loader.same_column(&h.name, column)) {
+        if held
+            .iter()
+            .any(|h| loader.warehouse().same_column(&h.name, column))
+        {
             return Ok(true);
         }
     }

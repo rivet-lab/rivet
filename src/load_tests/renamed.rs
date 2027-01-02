@@ -287,8 +287,7 @@ fn refused_by_a_warehouse_that_renames_nothing(
     };
     let loader = FakeLoader::default()
         .with_columns(&plan.table, held.iter().map(column).collect())
-        .that_renames_nothing()
-        .that_folds_column_names();
+        .that_renames_nothing();
     let parts: &[&str] = if waits { &["a1"] } else { &[] };
     let runs = [
         run("a", 1, parts, &[]),
