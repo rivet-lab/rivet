@@ -491,9 +491,17 @@ impl MssqlSource {
         }
     }
 
-    /// The first value `sql` answers with, as text.
+    /// The first value `sql` answers with, as text, within the limit of a question.
     fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
-        self.answer_within(0, async |client| scalar_on(client, sql).await)
+        self.scalar_within(sql, self.limits.question_timeout_s)
+    }
+
+    /// The first value `sql` answers with, as text, within `statement_timeout_s` (0 = no limit).
+    fn scalar_within(&mut self, sql: &str, statement_timeout_s: u64) -> Result<Option<String>> {
+        self.answer_within(statement_timeout_s, async |client| {
+            scalar_on(client, sql).await
+        })
+        .map_err(crate::source::StatementDurationTimeout::of_a_question)
     }
 
     /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
@@ -1093,7 +1101,7 @@ impl Source for MssqlSource {
     }
 
     fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
-        self.query_scalar_within(sql, self.limits.question_timeout_s)
+        self.scalar_read(sql)
     }
 
     fn query_scalar_within(
@@ -1101,10 +1109,7 @@ impl Source for MssqlSource {
         sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
-        self.answer_within(statement_timeout_s, async |client| {
-            scalar_on(client, sql).await
-        })
-        .map_err(crate::source::StatementDurationTimeout::of_a_question)
+        self.scalar_within(sql, statement_timeout_s)
     }
 
     fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {

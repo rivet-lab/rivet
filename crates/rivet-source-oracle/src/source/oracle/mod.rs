@@ -830,8 +830,14 @@ fn cell_text(row: &Row, idx: usize) -> Result<Option<String>> {
 }
 
 impl OracleSource {
-    /// The first cell of `sql`'s first row.
+    /// The first cell of `sql`'s first row, within the limit of a question.
     fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
+        let asked = crate::sql::Statement::spelled_by_owner(sql);
+        self.query_scalar_within(&asked, self.question_timeout_s)
+    }
+
+    /// The first cell of `sql`'s first row, under the call timeout the connection has.
+    fn first_cell(&mut self, sql: &str) -> Result<Option<String>> {
         let sql = self.projected(sql)?.sql;
         let mut cursor = self.conn.query(&sql, &[]).ora()?;
         match cursor.next() {
@@ -1410,7 +1416,7 @@ impl Source for OracleSource {
     }
 
     fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
-        self.query_scalar_within(sql, self.question_timeout_s)
+        self.scalar_read(sql)
     }
 
     fn query_scalar_within(
@@ -1419,12 +1425,12 @@ impl Source for OracleSource {
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         if statement_timeout_s == 0 {
-            return self.scalar_read(sql);
+            return self.first_cell(sql);
         }
         let budget = std::time::Duration::from_secs(statement_timeout_s);
         self.conn.set_call_timeout(Some(budget)).ora()?;
         let started = std::time::Instant::now();
-        let read = self.scalar_read(sql).map_err(|e| {
+        let read = self.first_cell(sql).map_err(|e| {
             if budget_spent(started.elapsed(), budget) {
                 let stop = crate::source::StatementDurationTimeout::oracle(statement_timeout_s);
                 crate::source::StatementDurationTimeout::of_a_question(stop.into())
