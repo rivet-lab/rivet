@@ -3,14 +3,68 @@
 use crate::config::SourceType;
 use crate::error::Result;
 use crate::pipeline::job::open_columns_check::key_descriptor_json;
+use crate::pipeline::job::status::promotes_to_success;
+use crate::pipeline::manifest_writer::landed;
 use crate::pipeline::nulled_dates::zero_date_warning;
 use crate::pipeline::summary::RunSummary;
 use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
 use crate::scalar::to_i64;
 use crate::state::StateStore;
 
+/// The final metrics row a run owes from its start: [`RunSummary::owing`] asks for it, [`record_metrics`] takes it, and only this directory makes one.
+#[must_use]
+pub(crate) struct OwedRow(());
+
+impl OwedRow {
+    /// The final row a run of `plan` that starts now owes, and the summary it is written from.
+    pub(super) fn opened(plan: &ResolvedRunPlan) -> (Self, RunSummary) {
+        let owed = Self(());
+        let summary = RunSummary::owing(plan, &owed);
+        (owed, summary)
+    }
+
+    /// A summary that tells of runs already recorded: no part is recorded under it, so it owes no row.
+    pub(crate) fn none_for(plan: &ResolvedRunPlan) -> RunSummary {
+        Self::opened(plan).1
+    }
+
+    /// The row of a test's run.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self(())
+    }
+}
+
+/// Do `work` as a run recorded in `mode`, and store the final row of that run however `work` ends.
+pub(crate) fn recorded(
+    state: &StateStore,
+    plan: &ResolvedRunPlan,
+    mode: &str,
+    work: impl FnOnce(&mut RunSummary) -> Result<()>,
+) -> Result<()> {
+    let meter = RunMeter::running();
+    let (owed, mut summary) = OwedRow::opened(plan);
+    summary.mode = mode.to_string();
+    let done = work(&mut summary);
+    meter.record_on(plan, &mut summary);
+    if let Err(e) = &done {
+        summary.stopped_by(e);
+    }
+    if !landed(&done) {
+        summary.status = "failed".into();
+    } else if promotes_to_success(&summary.status) {
+        summary.status = "success".into();
+    }
+    if seeded!("repair-row-left-open", true, false) {
+        return done;
+    }
+    let stored = record_metrics(owed, state, &summary, plan);
+    settled_and_recorded(done, stored, &summary, mode)
+}
+
 /// Store the `export_metrics` row of the finished run.
 pub(super) fn record_metrics(
+    _owed: OwedRow,
     state: &StateStore,
     summary: &RunSummary,
     plan: &ResolvedRunPlan,
@@ -167,11 +221,46 @@ pub(super) fn warn_unstored_journal(stored: Result<()>, summary: &RunSummary, ki
 mod tests {
     use crate::config::SourceType;
     use crate::pipeline::job;
-    use crate::pipeline::job::metrics::{build_metric_row, record_metrics, warn_nulled_cells};
+    use crate::pipeline::job::metrics::{
+        OwedRow, build_metric_row, record_metrics, recorded, warn_nulled_cells,
+    };
     use crate::pipeline::job::test_support::chunked_plan_with_quality;
     use crate::pipeline::summary::RunSummary;
     use crate::plan::{ChunkedPlan, ExtractionStrategy};
     use crate::state::StateStore;
+
+    /// Work recorded as a run leaves one closed row, whether it passed, failed, skipped or only its `_SUCCESS` is missing, and its own result.
+    #[test]
+    fn recorded_work_closes_its_row_however_it_ends() {
+        use crate::error::{coded, codes};
+        let unmarked = codes::DEST_SUCCESS_MARKER_NOT_WRITTEN;
+        for (fails, skips, status) in [
+            (None, false, "success"),
+            (None, true, "skipped"),
+            (Some(unmarked), false, "success"),
+            (Some(codes::DEST_MANIFEST_NOT_WRITTEN), false, "failed"),
+        ] {
+            let plan = chunked_plan_with_quality(None);
+            let state = StateStore::open_in_memory().unwrap();
+            let done = recorded(&state, &plan, "repair", |summary| {
+                let (run, export) = (&summary.run_id, &summary.export_name);
+                let metrics = state.metrics();
+                metrics.project_running_aggregate(run, export, &summary.mode, "parquet")?;
+                if skips {
+                    summary.status = "skipped".into();
+                }
+                fails.map_or(Ok(()), |code| Err(coded(code, "why")))
+            });
+            assert_eq!(done.is_err(), fails.is_some());
+            let rows = state.metrics().get_metrics(None, 9).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                (rows[0].status.as_str(), rows[0].mode.as_deref()),
+                (status, Some("repair"))
+            );
+            assert_eq!(rows[0].error_message.is_some(), fails.is_some());
+        }
+    }
 
     /// The summary keeps the largest of the three sizes, and a size past `i64::MAX` saturates instead of wrapping negative.
     #[test]
@@ -187,7 +276,13 @@ mod tests {
     fn a_finished_run_is_stored_in_the_metrics() {
         let state = StateStore::open_in_memory().unwrap();
         let summary = RunSummary::stub_for_testing("run-rm", "orders");
-        record_metrics(&state, &summary, &chunked_plan_with_quality(None)).unwrap();
+        record_metrics(
+            OwedRow::for_test(),
+            &state,
+            &summary,
+            &chunked_plan_with_quality(None),
+        )
+        .unwrap();
         let stored = state.metrics().get_metrics(None, 10).unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].export_name, "orders");

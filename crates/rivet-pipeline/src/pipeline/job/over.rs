@@ -6,6 +6,7 @@ use crate::pipeline::finalize::{
     destination_of_run, may_replace_the_manifest, published_manifest, seal_an_unmarked_run,
 };
 use crate::pipeline::job::gates::validate_run_gate;
+use crate::pipeline::job::metrics::OwedRow;
 use crate::pipeline::single::commit_incremental_cursor;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::{finalize, manifest_writer::Delivery};
@@ -108,7 +109,7 @@ pub(super) fn close_a_delivered_run(
         destination: destination_of_run(state, plan, family, &run)?,
         ..plan.clone()
     };
-    let mut summary = RunSummary::new(&own);
+    let (_owed, mut summary) = OwedRow::opened(&own);
     summary.run_id.clone_from(&run);
     summary.cursor_high = ended.high;
     summary.cursor_low = state.cursors().get(export, &source)?.last_cursor_value;

@@ -8,9 +8,9 @@ pub mod state {
         KeysetRanges, Landing, Leases, LoadLease, LoadRecord, LoadSpec, LoadSpecColumn, LoadSpecs,
         LoadStatus, Loads, MetricRow, Metrics, NOTHING_DONE, OnLeaseLoss, PartLog,
         PendingBaselines, Progress, ProgressClaim, ProgressKey, Progression, Promise, PromisedRun,
-        ReadRange, RecordedRun, RunAggregate, RunAggregateEntry, RunScope, RunShape, Runs, RunsAt,
-        SchemaChange, SchemaColumn, Schemas, SlotPositions, SlotStream, Standing, StateRef,
-        StateStore, StrategySnapshot, TargetTable, arrow_schema_to_columns, file_token,
+        REPAIR_MODE, ReadRange, RecordedRun, RunAggregate, RunAggregateEntry, RunScope, RunShape,
+        Runs, RunsAt, SchemaChange, SchemaColumn, Schemas, SlotPositions, SlotStream, Standing,
+        StateRef, StateStore, StrategySnapshot, TargetTable, arrow_schema_to_columns, file_token,
         incarnation_of_tables, joins_capture, lock_wait_s, population_of, schema_change_between,
         schema_fingerprint, set_lock_wait, shown_source, source_table_field, split_giant,
     };

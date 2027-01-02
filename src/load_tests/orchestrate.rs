@@ -1801,6 +1801,70 @@ mod load_ledger_tests {
         assert_eq!(wrong, Vec::<String>::new());
     }
 
+    /// A JSON column the warehouse holds in the other form stops every load that would add rows beside it, in the log, the base or the leftover of a merge, with both ways on and nothing written; a whole-table load replaces the column.
+    #[test]
+    fn a_json_column_of_the_other_form_stops_a_load_that_adds_rows() {
+        use crate::types::target::BqType;
+        use load::plan::{CdcLayout, LoadMode};
+        let array = BqType::Array(Box::new(BqType::String));
+        let keep = "declare `doc: json` under `columns:` of export `orders` and load again";
+        let back = "take `doc: json` out of `columns:` of export `orders` and load again";
+        let drop = "drop `db.held__changes` and `db.held` where they exist";
+        let (native, text) = (BqType::Json, BqType::String);
+        let arrays = BqType::Array(Box::new(BqType::Json));
+        let mut wrong = Vec::new();
+        for (ty, held, told) in [
+            (BqType::String, native.clone(), Some(keep)),
+            (array.clone(), arrays, Some(drop)),
+            (BqType::Json, text.clone(), Some(back)),
+            (BqType::String, text.clone(), None),
+            (BqType::Json, native.clone(), None),
+            (array.clone(), array, None),
+            (BqType::Int64, native, None),
+        ] {
+            for (mode, layout) in [
+                (LoadMode::Incremental, CdcLayout::LogAndView),
+                (LoadMode::Cdc, CdcLayout::LogAndView),
+                (LoadMode::Cdc, CdcLayout::BaseAndBuffer),
+                (LoadMode::Full, CdcLayout::LogAndView),
+            ] {
+                for at in ["held", "held__changes", "held__changes__merging", "other"] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let state = StateStore::open_in_memory().unwrap();
+                    let mut plan = plan_of(&dir, "held", mode, layout);
+                    plan.specs[0].column_name = "doc".into();
+                    plan.specs[0].target_type = ty.clone().into();
+                    stage_incremental_run(&dir, "r-1", "2026-08-22T00:00:00Z", None);
+                    let mut fake = crate::load_tests::fake_loader(1).that_folds_column_names();
+                    fake.held.types = vec![load::HeldType {
+                        table: at.into(),
+                        column: "DOC".into(),
+                        held: held.clone().into(),
+                    }];
+                    let seen = cycle(&dir, &state, &plan, "L1", fake);
+                    let stops = mode != LoadMode::Full && at != "other";
+                    let want = told.filter(|_| stops);
+                    let coded = seen.exit == Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")));
+                    let said = seen.refusal.clone().unwrap_or_default();
+                    let fits = match want {
+                        Some(way) => {
+                            let all =
+                                [way, drop, "column `doc` of `db.held", "Nothing was written"];
+                            coded
+                                && all.iter().all(|part| said.contains(part))
+                                && seen.stopped_saying("deliver the whole table again")
+                        }
+                        None => !said.contains("one column cannot hold both"),
+                    };
+                    if !fits {
+                        wrong.push(format!("{ty} {held:?} {mode:?} {layout:?} {at}: {seen:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
     /// Record `key` as the source key run `run` of `plan` read under.
     fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
         let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());
