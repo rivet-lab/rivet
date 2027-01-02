@@ -418,7 +418,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
     /// Bring the position of an old checkpoint file onto the stream's own row before a run reads it, and rename the file; the row of an earlier name or source is left as it is and read until the run keeps a position of its own.
     pub fn settle(&self) -> Result<()> {
         if let Some(row) = self.checked_row()? {
-            self.take_over(&row)?;
+            self.say_another_place(&row);
         } else {
             match self.found()? {
                 Found::InFile(position) => self.save(&position)?,
@@ -434,15 +434,14 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         self.file.retire(&self.named())
     }
 
-    /// Write this config on `row`, the stream's own, where it says another or another place.
-    fn take_over(&self, row: &CdcPositionRow) -> Result<()> {
-        let ours = &self.reading.by;
-        let Some(was) = row.reader.as_ref().filter(|was| *was != ours) else {
-            return Ok(());
+    /// Say that the stream of `row` goes on into another place than before.
+    fn say_another_place(&self, row: &CdcPositionRow) {
+        let (Some(was), ours) = (&row.reader, &self.reading.by) else {
+            return;
         };
         let name = &self.stream.export;
-        let place = |written: &str| named_place(written, name);
-        if !continues_at(&place(&was.destination), &ours.destination, name) {
+        let place = named_place(&was.destination, name);
+        if !continues_at(&place, &ours.destination, name) {
             log::info!(
                 "cdc: export '{name}' goes on into another place: the changes delivered before \
                  this run stay in {}, and none of them is written to {} again",
@@ -450,20 +449,22 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
                 ours.destination
             );
         }
-        let positions = self.keeper()?.cdc_positions();
-        positions.read_by(&self.stream, ours)?;
-        self.saw_own(row.position.as_deref());
-        Ok(())
     }
 
-    /// Keep `from`, where a run that ended well went on from, when it kept nothing else, `None` for the beginning.
+    /// Keep `from`, where a run that ended well went on from, when it kept nothing else, `None` for the beginning; a row that says another config or another place is this config's now.
     pub fn keep_the_start(&self, from: Option<&Position>) -> Result<()> {
-        if self.rows()?.own.is_some()
-            || seeded!("cdc-idle-first-run-keeps-no-position", true, false)
-        {
-            return Ok(());
+        let ours = &self.reading.by;
+        match self.rows()?.own {
+            Some(row) if row.reader.as_ref() == Some(ours) => Ok(()),
+            Some(row) => {
+                let positions = self.keeper()?.cdc_positions();
+                positions.read_by(&self.stream, ours)?;
+                self.saw_own(row.position.as_deref());
+                Ok(())
+            }
+            None if seeded!("cdc-idle-first-run-keeps-no-position", true, false) => Ok(()),
+            None => self.keep(from.map(|at| at.json().to_string()).as_deref()),
         }
-        self.keep(from.map(|at| at.json().to_string()).as_deref())
     }
 
     /// The file an earlier run moved this stream's position out of, when the state keeps no position of it.
@@ -517,10 +518,11 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         })
     }
 
-    /// Move the row on from the position it was last seen at to `position`, by one statement; `false` where it held none, would go back or stands elsewhere by now.
+    /// Move the row on from the position it was last seen at to `position`, by one statement; `false` where it held none or another config wrote it, and where it would go back or stands elsewhere by now.
     fn move_on(&self, position: &Position) -> Result<bool> {
         let own = self.seen.held().as_ref().and_then(|rows| rows.own.clone());
-        let Some(from) = own.and_then(|row| row.position) else {
+        let ours = own.filter(|row| row.reader.as_ref() == Some(&self.reading.by));
+        let Some(from) = ours.and_then(|row| row.position) else {
             return Ok(false);
         };
         if stands_before(position.json(), self.read(&from)?.json()) {
@@ -780,6 +782,29 @@ mod tests {
             assert_eq!(b.load().unwrap(), Some(at(6)));
             b.start_over().unwrap();
             assert_eq!(a.load().unwrap(), None);
+        });
+    }
+
+    /// A run that stops after an edit leaves the row as it was; one that keeps a position, or ends well with nothing to read, writes the edit on it.
+    #[test]
+    fn an_edit_is_written_by_the_run_that_ends_well() {
+        each_backend(|state, dir| {
+            let first = position(dir, F, state);
+            let tables = || first.rows().unwrap().own.unwrap().reader.unwrap().tables;
+            for (n, table, reads) in [(1, "t", true), (2, "u", false)] {
+                first.save(&at(n)).unwrap();
+                let edited = position(dir, Of { table, ..F }, state);
+                edited.settle().unwrap();
+                assert_eq!(tables(), ["orders"], "a stop here leaves it");
+                if reads {
+                    edited.save(&at(n + 5)).unwrap();
+                } else {
+                    edited.keep_the_start(None).unwrap();
+                }
+                assert_eq!(tables(), [table]);
+                assert_eq!(edited.load().unwrap(), Some(at(6)));
+                position(dir, F, state).keep_the_start(None).unwrap();
+            }
         });
     }
 
