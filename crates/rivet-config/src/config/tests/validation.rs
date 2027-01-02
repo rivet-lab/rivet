@@ -694,6 +694,21 @@ fn the_config_check_reads_the_capability_answer_on_every_engine() {
     );
 }
 
+#[test]
+fn a_checkpointless_cdc_resume_leads_with_the_engine_and_the_checkpoint_key() {
+    for engine in [SourceType::Mysql, SourceType::Oracle, SourceType::Mongo] {
+        let yaml =
+            crate::config::capability_cells::probe(engine, Capability::CdcResumeWithoutCheckpoint)
+                .expect("every engine has the probe");
+        let said = format!(
+            "{:#}",
+            Config::from_yaml(&yaml).expect_err("must be refused")
+        );
+        let lead = format!("{engine:?} `mode: cdc` requires `cdc.checkpoint:` — ");
+        assert!(said.contains(&lead), "{said}");
+    }
+}
+
 /// A `source.mongo:` block MongoDB refuses is ignored on every engine that does not honour it.
 #[test]
 fn a_mongo_block_is_read_only_by_the_engine_that_honours_it() {
@@ -891,24 +906,37 @@ exports:
 }
 
 #[test]
-fn initial_mode_loads_with_and_without_a_checkpoint_on_every_engine() {
-    for (engine, url, own) in [
-        ("postgres", "postgresql://localhost/test", ""),
+fn initial_mode_without_a_server_side_anchor_requires_a_checkpoint() {
+    let yaml = |engine: &str, url: &str, extra: &str| {
+        format!(
+            "source: {{ type: {engine}, url: \"{url}\" }}\n\
+             exports:\n  - name: c\n    table: orders\n    mode: cdc\n    format: parquet\n    \
+             cdc: {{ initial: snapshot{extra} }}\n    \
+             destination: {{ type: local, path: ./out }}\n"
+        )
+    };
+    for (engine, url, sid) in [
         ("mysql", "mysql://localhost/test", ", server_id: 5001"),
         ("mssql", "mssql://sa:p@localhost/test", ""),
-        ("mongo", "mongodb://localhost/test", ""),
-        ("oracle", "oracle://u@localhost/test", ""),
     ] {
-        for checkpoint in ["", ", checkpoint: /tmp/a.ckpt"] {
-            let yaml = format!(
-                "source: {{ type: {engine}, url: \"{url}\" }}\n\
-                 exports:\n  - name: c\n    table: orders\n    mode: cdc\n    format: parquet\n    \
-                 cdc: {{ initial: snapshot{checkpoint}{own} }}\n    \
-                 destination: {{ type: local, path: ./out }}\n"
-            );
-            Config::from_yaml(&yaml).unwrap_or_else(|e| panic!("{engine}{checkpoint}: {e:#}"));
-        }
+        let msg = format!(
+            "{:#}",
+            Config::from_yaml(&yaml(engine, url, sid)).unwrap_err()
+        );
+        assert!(
+            msg.contains("cdc.checkpoint") && msg.contains("cdc.initial"),
+            "{engine} `initial:` without a checkpoint must be refused at config load, \
+             naming the setting that is missing; got: {msg}"
+        );
+        Config::from_yaml(&yaml(
+            engine,
+            url,
+            &format!(", checkpoint: /tmp/a.ckpt{sid}"),
+        ))
+        .unwrap_or_else(|e| panic!("{engine} `initial:` + checkpoint must load: {e:#}"));
     }
+    Config::from_yaml(&yaml("postgres", "postgresql://localhost/test", ""))
+        .expect("postgres anchors in the slot, so no checkpoint file is required");
 }
 
 proptest::proptest! {

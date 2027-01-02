@@ -16,7 +16,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rivet_config::facade::config::Config;
-use rivet_config::facade::config::SourceType;
 
 fn parse_err(yaml: &str) -> String {
     let err = Config::from_yaml(yaml).expect_err("config must fail to parse");
@@ -200,21 +199,66 @@ exports:
 
 // ── mongo semantic validation (bug-hunt find) ─────────────────────────────────
 
-/// The state database keeps the position of every stream, so no engine asks for a `cdc.checkpoint:` line, with or without a baseline.
 #[test]
-fn a_change_stream_needs_no_checkpoint_line_on_any_engine() {
-    for engine in SourceType::ALL.map(|e| format!("{e:?}").to_lowercase()) {
-        for baseline in ["", ", initial: snapshot"] {
-            let yaml = format!(
-                "source:\n  type: {engine}\n  url_env: U\nexports:\n  - name: t\n    table: t\n    \
-                 mode: cdc\n    format: parquet\n    cdc: {{ until_current: true{baseline} }}\n    \
-                 destination: {{ type: local, path: /tmp/x }}\n"
-            );
-            let config = Config::from_yaml(&yaml).unwrap_or_else(|e| panic!("{engine}: {e:#}"));
-            let cdc = config.exports[0].cdc.as_ref().unwrap();
-            assert_eq!(cdc.checkpoint, None, "{engine}");
-        }
-    }
+fn roast_mongo_cdc_requires_checkpoint() {
+    // A change stream has no server-side resume anchor, so `mode: cdc` without
+    // `cdc.checkpoint:` re-anchors at "now" every run and silently loses all
+    // changes between runs. Must be rejected at load (bug-hunt find).
+    let yaml = r#"
+source:
+  type: mongo
+  url: "mongodb://localhost:27017/db"
+exports:
+  - name: t
+    table: t
+    mode: cdc
+    format: parquet
+    cdc: { until_current: true }
+    destination: { type: local, path: "/tmp/x" }
+"#;
+    let err = parse_err(yaml);
+    assert!(
+        err.contains("checkpoint"),
+        "the error must require cdc.checkpoint; got: {err}"
+    );
+}
+
+#[test]
+fn roast_mysql_cdc_requires_checkpoint() {
+    // Same anchor model as mongo, same total loss, and it was left out when the
+    // mongo rule was added. The binlog has no server-side resume anchor: without
+    // `cdc.checkpoint:` each run reads the CURRENT coordinates and the ceiling
+    // moments later, so the covered window is milliseconds wide and everything
+    // committed since the previous cycle sits below it, unread, forever.
+    //
+    // Nothing downstream catches it. The `cdc.initial.is_some()` rule does not
+    // apply (no `initial:` here), and the run-time backstop `ensure_anchor` — which
+    // does demand a checkpoint for Mysql|Mssql|Mongo — is unreachable, because its
+    // only production caller sits inside `AdmittedStream::begin`, which skips it
+    // when `cdc.initial` is absent. Measured before the fix: two runs with
+    // three changes between them captured ZERO events, both exiting 0, while
+    // `rivet doctor` on the same config printed the exact diagnosis nobody sees
+    // because `run` does not invoke it.
+    //
+    // SQL Server is deliberately NOT in this rule: a missing from-LSN floors at
+    // the change table's min-LSN, which over-reads rather than skips.
+    let yaml = r#"
+source:
+  type: mysql
+  url: "mysql://u:p@localhost:3306/db"
+exports:
+  - name: t
+    table: t
+    mode: cdc
+    format: parquet
+    cdc: { until_current: true }
+    destination: { type: local, path: "/tmp/x" }
+"#;
+    let err = parse_err(yaml);
+    assert!(
+        err.contains("checkpoint"),
+        "the error must require cdc.checkpoint; got: {err}"
+    );
 }
 
 /// `cdc.backfill` names the exports that supply the baseline. Each refusal below
@@ -243,6 +287,13 @@ fn cdc_backfill_is_refused_when_it_cannot_mean_one_baseline() {
         "the refusal must name both baselines; got: {err}"
     );
 
+    // The anchor is what makes the baseline safe, and on MySQL it is the file.
+    let err = parse_err(&cfg("{ backfill: auto }", orders));
+    assert!(
+        err.contains("checkpoint"),
+        "the refusal must require the anchor; got: {err}"
+    );
+
     // A captured table with no export to read it.
     let err = parse_err(&cfg("{ checkpoint: /tmp/ck, backfill: auto }", ""));
     assert!(
@@ -252,13 +303,9 @@ fn cdc_backfill_is_refused_when_it_cannot_mean_one_baseline() {
 
     // The valid shape parses — a gate that refuses everything is the bug that
     // replaces the one it fixed.
-    for cdc in [
-        "{ backfill: auto }",
-        "{ checkpoint: /tmp/ck, backfill: auto }",
-    ] {
-        let ok = Config::from_yaml(&cfg(cdc, orders)).expect("a resolvable backfill must parse");
-        assert_eq!(ok.exports.len(), 2);
-    }
+    let ok = Config::from_yaml(&cfg("{ checkpoint: /tmp/ck, backfill: auto }", orders))
+        .expect("a resolvable backfill must parse");
+    assert_eq!(ok.exports.len(), 2);
 }
 
 /// Both baselines write the reserved `snapshot/` sub-prefix, so the collision

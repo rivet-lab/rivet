@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::place::Layout;
-use crate::egress::{is_loopback_host, request_host};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -208,17 +207,6 @@ impl DestinationConfig {
             .to_string_lossy()
             .into_owned();
         Some(written)
-    }
-
-    /// Whether every host that writes here writes to one place: neither a folder or the output of the host, nor a store that runs on it.
-    pub fn is_one_for_every_host(&self) -> bool {
-        let on_the_host = |url: &str| request_host(url).is_some_and(|host| is_loopback_host(&host));
-        match self.destination_type {
-            DestinationType::Local | DestinationType::Stdout => false,
-            DestinationType::S3 | DestinationType::Gcs | DestinationType::Azure => {
-                !self.endpoint.as_deref().is_some_and(on_the_host)
-            }
-        }
     }
 
     /// The state key of a CDC table's snapshot baseline: its destination.

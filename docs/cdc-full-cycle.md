@@ -12,12 +12,12 @@ The same sequence runs unattended as
 
 ## 0. Prerequisites per engine
 
-| engine | what the log needs | anchor model |
-|---|---|---|
-| MySQL | `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` (MINIMAL is refused), a user with `REPLICATION SLAVE, REPLICATION CLIENT`; on RDS/Aurora: automated backups ON (retention > 0, else `log_bin=0`, ERROR 1381) and `CALL mysql.rds_set_configuration('binlog retention hours', N)` (ERROR 1236 otherwise) | the state DB — `{file, pos, server_uuid, gtid_executed}` |
-| PostgreSQL | `wal_level=logical`, `max_replication_slots ≥ 1`, a role with `REPLICATION`; on 14 and newer a publication of the captured tables (rivet creates it when its account may, else prints the statement) | server-side slot |
-| SQL Server | SQL Server Agent running, `sys.sp_cdc_enable_db`, `sys.sp_cdc_enable_table` per table (one `cdc:` export per table — `tables:` is refused) | the state DB — from-LSN floored at `fn_cdc_get_min_lsn` |
-| MongoDB | a replica set (change streams), `directConnection` if port-mapped | the state DB — resume token |
+| engine | what the log needs | anchor model | `cdc.checkpoint:` |
+|---|---|---|---|
+| MySQL | `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` (MINIMAL is refused), a user with `REPLICATION SLAVE, REPLICATION CLIENT`; on RDS/Aurora: automated backups ON (retention > 0, else `log_bin=0`, ERROR 1381) and `CALL mysql.rds_set_configuration('binlog retention hours', N)` (ERROR 1236 otherwise) | the state DB — `{file, pos, server_uuid, gtid_executed}` | **required** for any `mode: cdc` |
+| PostgreSQL | `wal_level=logical`, `max_replication_slots ≥ 1`, a role with `REPLICATION`; on 14 and newer a publication of the captured tables (rivet creates it when its account may, else prints the statement) | server-side slot | not needed (the slot is the anchor) |
+| SQL Server | SQL Server Agent running, `sys.sp_cdc_enable_db`, `sys.sp_cdc_enable_table` per table (one `cdc:` export per table — `tables:` is refused) | the state DB — from-LSN floored at `fn_cdc_get_min_lsn` | required for a baseline |
+| MongoDB | a replica set (change streams), `directConnection` if port-mapped | the state DB — resume token | **required** for any `mode: cdc` |
 
 `rivet doctor --config cfg.yaml` checks the log-side state it can read (PostgreSQL: the slot;
 MySQL: binlog mode and whether the stored position is still retained; SQL Server: the Agent and
@@ -42,6 +42,7 @@ exports:
     tables: [orders]
     mode: cdc
     cdc:
+      checkpoint: ./cdc/stream.ckpt    # names the position in the state DB
       backfill: auto                   # baseline through the recipe, after the anchor
       until_current: true
     destination: { type: gcs, bucket: my-bucket, prefix: "exports/stream/" }

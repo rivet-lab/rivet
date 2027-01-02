@@ -186,14 +186,15 @@ exports:
     format: parquet
     cdc:
       initial: snapshot            # first run: anchor → full snapshot → drain stream
+      checkpoint: {{CKPT_DIR}}/{{NAME}}.ckpt   # names the position in the state DB; required for a baseline on every engine but PostgreSQL, and on MySQL/MongoDB/Oracle for any mode: cdc
       until_current: true          # default: drain to the log end as of open, then exit
       {{CDC_PARAM}}
       # rollover: 100000           # rows per part (≈ drain memory)
     destination: {{CDC_DEST}}
 ```
 
-> With several `mode: cdc` exports, each one needs its own `slot` or
-> `server_id`. The defaults collide, and config validation rejects them.
+> With several `mode: cdc` exports, each one needs its own `slot`, `server_id`
+> and `checkpoint`. The defaults collide, and config validation rejects them.
 
 ### 1.3 One config for the whole cycle: extract → load → compact
 

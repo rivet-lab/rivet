@@ -55,7 +55,7 @@ pub mod source {
             pub use crate::source::cdc::checkpoint_identity::{
                 ALTER_BACK, CheckpointOwner, IdentityVerdict, RECOVER, canonical_place,
                 checkpoint_invalid, claim_checkpoint, drop_owner, log_gap, lost_position, owner_of,
-                refuse_a_shared_checkpoint, refuse_the_checkpoint_of, truncated, undecodable,
+                refuse_a_shared_checkpoint, truncated, undecodable,
             };
         }
         pub mod identity {

@@ -1,5 +1,8 @@
 //! The SQLite-vs-Postgres dispatch seam for the state layer.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
 use crate::config::dial::postgres::Pg as _;
 use crate::error::Result;
 use crate::error::codes;
@@ -397,9 +400,10 @@ impl Db {
     /// What `statement` answers on `session`, opened again first only when no unit of work is open.
     pub(super) fn ask<T: Send + 'static, E: Send + 'static>(
         &self,
-        session: &crate::state::pg_session::PgSession,
+        session: &Mutex<crate::state::pg_session::PgSession>,
         statement: impl FnOnce(&mut postgres::Client) -> std::result::Result<T, E> + Send + 'static,
     ) -> Result<std::result::Result<T, E>> {
+        let session = session.lock().unwrap_or_else(PoisonError::into_inner);
         session.ask(!self.in_tx.get(), statement)
     }
 
@@ -413,6 +417,22 @@ impl Db {
                     .pg_as(&codes::STATE_BACKEND_FAILED)
             }
         }
+    }
+}
+
+/// Whether a unit of work is open on a connection; the clones are one.
+#[derive(Clone, Default)]
+pub(crate) struct OpenUnit(Arc<AtomicBool>);
+
+impl OpenUnit {
+    /// Whether one is open.
+    fn get(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Say whether one is open.
+    fn set(&self, open: bool) {
+        self.0.store(open, Ordering::SeqCst);
     }
 }
 

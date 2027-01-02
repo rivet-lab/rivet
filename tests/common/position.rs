@@ -56,7 +56,7 @@ impl Holder {
     fn put(&self, position: &str) -> bool {
         self.state().is_some_and(|(state, [export, config])| {
             state.execute(
-                "UPDATE cdc_position SET position = $3 WHERE export_name = $1 AND config = $2",
+                "UPDATE cdc_position SET position = $3 WHERE export_name = $1 AND '/' || CAST($2 AS TEXT) LIKE '%/' || config",
                 &[&export, &config, position],
             ) > 0
         })
@@ -66,7 +66,7 @@ impl Holder {
     fn delete(&self) -> bool {
         self.state().is_some_and(|(state, [export, config])| {
             state.execute(
-                "DELETE FROM cdc_position WHERE export_name = $1 AND config = $2",
+                "DELETE FROM cdc_position WHERE export_name = $1 AND '/' || CAST($2 AS TEXT) LIKE '%/' || config",
                 &[&export, &config],
             ) > 0
         })
@@ -146,7 +146,7 @@ fn opened(at: StateAt) -> Option<StateDb> {
 
 /// The position `state` keeps last for `export` of `config`.
 fn row_of(state: &StateDb, export: &str, config: &str) -> Option<String> {
-    let sql = "SELECT position FROM cdc_position WHERE export_name = $1 AND config = $2 ORDER BY updated_at DESC LIMIT 1";
+    let sql = "SELECT position FROM cdc_position WHERE export_name = $1 AND '/' || CAST($2 AS TEXT) LIKE '%/' || config ORDER BY updated_at DESC LIMIT 1";
     let row = state.row(sql, &[export, config])?;
     row.get::<Option<String>>(0)
 }
@@ -183,11 +183,6 @@ pub fn edit(ckpt: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
     let mut v = kept_json(ckpt);
     edit(&mut v);
     keep(ckpt, &v.to_string());
-}
-
-/// Make the config of the stream `ckpt` names say `checkpoint:` from its next materialization on, as a config written for an older release does.
-pub fn name_the_file(ckpt: &Path) {
-    std::fs::write(format!("{}.moved-to-state", ckpt.display()), "").expect("mark the file");
 }
 
 /// Leave the stream `ckpt` names as a release before 0.36 does: its position in the file with its owner record, and no row.

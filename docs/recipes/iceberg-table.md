@@ -18,7 +18,7 @@ exports:
     table: public.orders
     mode: cdc
     format: parquet
-    cdc: { slot: orders_slot, initial: snapshot, until_current: true }
+    cdc: { slot: orders_slot, checkpoint: ./orders.ckpt, initial: snapshot, until_current: true }
     destination: { type: s3, bucket: my-bucket, prefix: raw/orders/, region: eu-central-1 }
 ```
 

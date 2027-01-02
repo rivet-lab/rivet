@@ -803,7 +803,7 @@
       "type": "object",
       "properties": {
         "initial": {
-          "description": "First-run behaviour: `snapshot` = anchor → full snapshot → drain (see\n[`CdcInitialMode`]). Omitted ⇒ capture changes only, with no anchor step\n(the default; the operator owns the initial load).\n\nThis doc line is what the generated config reference renders, so every\naccepted value must be explained HERE: the reference lists the variants\nfrom the enum but describes only this sentence, so an explanation left on\na variant alone documents a value the reader is told exists and never told\nthe meaning of.",
+          "description": "First-run behaviour: `snapshot` = anchor → full snapshot → drain (see\n[`CdcInitialMode`]). Omitted ⇒ capture changes only, with no anchor step\n(the default; the operator owns the initial load).\n\n`snapshot` anchors, and on every engine but PostgreSQL, whose slot is the\nanchor, that makes `checkpoint:` mandatory: it names the anchor in the state DB.\n\nThis doc line is what the generated config reference renders, so every\naccepted value must be explained HERE: the reference lists the variants\nfrom the enum but describes only this sentence, so an explanation left on\na variant alone documents a value the reader is told exists and never told\nthe meaning of.",
           "anyOf": [
             {
               "$ref": "#/$defs/CdcInitialMode"
@@ -815,7 +815,7 @@
           "default": null
         },
         "checkpoint": {
-          "description": "The file releases before 0.36 kept the stream's log position in. The\nposition is kept in the state DB now, with or without this key: when the\nfile is there, the first run reads the position from it and renames it to\n`<file>.moved-to-state`. Omit it in a new config, unless the state is in\nPostgreSQL, the destination is a local folder, stdout or a store on localhost\nand the source is not PostgreSQL: such a run is refused without it. While it is set, the path\nnames the stream in the state DB (with a PostgreSQL state by a small file\n`<file>.stream`, which holds an id), and the files a large transaction\nspills to go beside it.",
+          "description": "The name of the stream's log position, written as a path. The position is kept in\nthe state DB under the export, the source and this line, and no file is made. A file\nof a release before 0.36 at the path is read once and renamed to\n`<file>.moved-to-state`. Required on MySQL, Oracle and MongoDB, and for a baseline\n(`initial:`, `backfill:`) on SQL Server too. Without it the position is named by the\ndestination. A large transaction spills to disk beside this path.",
           "type": [
             "string",
             "null"
@@ -902,7 +902,7 @@
       "description": "What the FIRST CDC run does before draining changes.",
       "oneOf": [
         {
-          "description": "Anchor-then-snapshot: pin the resume anchor (the PostgreSQL slot, the\nlog position of every other engine in the state DB) FIRST, then run a\nfull batch snapshot of each table into `<destination>[/<table>]/snapshot/`,\nthen drain CDC. Because the anchor predates the snapshot read, anything\nchanged during the snapshot also appears in the change stream — an\noverlap (dedupe by PK + `__op`), never a gap. The safe switch ordering,\nenforced by construction instead of operator discipline.",
+          "description": "Anchor-then-snapshot: create the resume anchor (PostgreSQL slot /\nposition in the state DB) FIRST, then run a\nfull batch snapshot of each table into `<destination>[/<table>]/snapshot/`,\nthen drain CDC. Because the anchor predates the snapshot read, anything\nchanged during the snapshot also appears in the change stream — an\noverlap (dedupe by PK + `__op`), never a gap. The safe switch ordering,\nenforced by construction instead of operator discipline.",
           "type": "string",
           "const": "snapshot"
         }

@@ -1794,14 +1794,14 @@ define_scenarios! {
             test: "a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes",
         }),
     };
-    RefusalInitCdcNameTakenAScaffoldNamingAnotherStreamsDestinationIsRefused => {
+    RefusalInitCdcNameTakenAScaffoldNamingAnotherStreamsCheckpointOrDestinationIsRefused => {
         matrix: FailLoud,
-        id: "refusal_init_cdc_name_taken__a_scaffold_naming_another_streams_destination_is_refused",
+        id: "refusal_init_cdc_name_taken__a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused",
         what: "the condition of row `refusal_init_cdc_name_taken`, graded by this body.",
         codes: &[codes::INIT_CDC_NAME_TAKEN],
         body: Body::External(External {
             file: "src/init/mod.rs",
-            test: "a_scaffold_naming_another_streams_destination_is_refused",
+            test: "a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused",
         }),
     };
     RefusalInitNothingExportable => {
@@ -9914,21 +9914,6 @@ define_scenarios! {
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_new_stream_beside_a_dead_one_starts_on_its_own", stem: "a_new_stream_beside_a_dead_one_starts_on_its_own" }),
     };
-    SabotageCdcPositionJoined => {
-        matrix: Sabotage,
-        id: "cdc_position_of_joined_streams",
-        what: "two CDC exports of one config joined into one `tables:` export under the name of the one that stands further in the log: it goes on from the older position and delivers what the other had not read, and on PostgreSQL, where each had its own slot, it is refused (RIVET_SOURCE_CDC_LOG_GAP, exit 5) until `rivet state reset`",
-        codes: &[],
-        needs: CDC_TABLES,
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_table_that_joins_a_stream_brings_its_position", stem: "a_table_that_joins_a_stream_brings_its_position" }),
-    };
-    SabotageCdcPositionOfAVariable => {
-        matrix: Sabotage,
-        id: "cdc_position_of_two_values_of_a_variable",
-        what: "one CDC config read into two places by a variable, in turns, with an edit elsewhere in the file between: each place goes on from its own position and holds every change",
-        codes: &[],
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "two_values_of_a_variable_are_two_streams", stem: "two_values_of_a_variable_are_two_streams" }),
-    };
     SabotageCdcPositionOfACheckpointVariable => {
         matrix: Sabotage,
         id: "cdc_position_of_a_checkpoint_variable",
@@ -9936,26 +9921,19 @@ define_scenarios! {
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_variable_of_the_checkpoint_keeps_its_values_apart", stem: "a_variable_of_the_checkpoint_keeps_its_values_apart" }),
     };
-    SabotageCdcPositionOfAParam => {
-        matrix: Sabotage,
-        id: "cdc_position_of_two_exports_with_a_param",
-        what: "two CDC exports over one table in one config whose variable only `--param` gives, run in turns: each goes on from its own position and delivers every change",
-        codes: &[],
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "two_exports_of_a_config_with_a_param_are_two_streams", stem: "two_exports_of_a_config_with_a_param_are_two_streams" }),
-    };
     SabotageCdcPositionOfAValueThatComesBack => {
         matrix: Sabotage,
         id: "cdc_position_of_a_value_that_comes_back",
-        what: "a CDC destination takes a variable whose values come back, as the days of a week do, and `cdc.checkpoint` does not: on a state one host holds each value goes on from the last one and repeats nothing, on a shared one from its own",
+        what: "a CDC destination takes a variable whose values come back, as the days of a week do, and `cdc.checkpoint` does not: each value goes on from the last one and repeats nothing",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_value_that_comes_back_goes_on_from_the_last", stem: "a_value_that_comes_back_goes_on_from_the_last" }),
     };
     SabotageCdcPositionOfHostsThatShareAState => {
         matrix: Sabotage,
         id: "cdc_position_of_hosts_that_share_a_state",
-        what: "hosts with one config at one path, one state in PostgreSQL and a place each by a variable are upgraded from 0.35, and one more host joins them: each place gets every change",
+        what: "a CDC config run on a second host with an empty disk over the PostgreSQL state of the first, in turns, then over another place: the one stream is delivered once, and the other place is refused (RIVET_SOURCE_CDC_CHECKPOINT_SHARED, exit 5) until its export has a name of its own",
         codes: &[],
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "hosts_that_share_a_state_read_apart", stem: "hosts_that_share_a_state_read_apart" }),
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "any_host_goes_on_from_the_position_in_the_state", stem: "any_host_goes_on_from_the_position_in_the_state" }),
     };
     SabotageCdcPositionNotStored => {
         matrix: Sabotage,

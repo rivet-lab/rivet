@@ -275,11 +275,10 @@ mod tests {
     use crate::error::{Result, codes};
     use crate::secret::Secret;
     use crate::state::pg_session::{Patience, PgSession, Wire};
-    use std::cell::Cell;
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, mpsc};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
     /// What the stub server does with a statement that holds the word.
@@ -483,17 +482,22 @@ mod tests {
         drop(answer);
     }
 
+    /// A state database at `url`.
+    fn db_at(url: &str) -> crate::state::Db {
+        crate::state::Db {
+            conn: crate::state::StateConn::Postgres(Arc::new(Mutex::new(
+                PgSession::open_with(url, PATIENCE).unwrap(),
+            ))),
+            state_ref: crate::state::StateRef::Postgres(url.into()),
+            in_tx: Default::default(),
+        }
+    }
+
     /// The state opens a closed session again between units of work, and never inside one.
     #[test]
     fn a_unit_of_work_keeps_the_session_it_began_on() {
         let (url, dialled, _) = stub();
-        let db = crate::state::Db {
-            conn: crate::state::StateConn::Postgres(Box::new(
-                PgSession::open_with(&url, PATIENCE).unwrap(),
-            )),
-            state_ref: crate::state::StateRef::Postgres(url.as_str().into()),
-            in_tx: Cell::default(),
-        };
+        let db = db_at(&url);
         db.batch("close").unwrap_err();
         db.batch("SELECT 1").unwrap();
         assert_eq!(dialled.load(Ordering::SeqCst), 2);
@@ -505,5 +509,23 @@ mod tests {
         assert_eq!(dialled.load(Ordering::SeqCst), 2);
         db.batch("SELECT 1").unwrap();
         assert_eq!(dialled.load(Ordering::SeqCst), 3);
+    }
+
+    /// A second handle of a store asks over the first one's session, and is inside the unit of work the first began.
+    #[test]
+    fn a_second_handle_opens_no_connection() {
+        let (url, dialled, _) = stub();
+        let store = crate::state::StateStore { db: db_at(&url) };
+        let other = store.another_handle().unwrap();
+        other.db.batch("SELECT 1").unwrap();
+        assert_eq!(dialled.load(Ordering::SeqCst), 1);
+        let cut = store.db.transaction(|| {
+            store.db.batch("close").unwrap_err();
+            other.db.batch("SELECT 1")
+        });
+        assert_eq!(refusal(&cut.unwrap_err()), RETRYABLE);
+        drop(store);
+        other.db.batch("SELECT 1").unwrap();
+        assert_eq!(dialled.load(Ordering::SeqCst), 2);
     }
 }

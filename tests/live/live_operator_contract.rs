@@ -2834,7 +2834,6 @@ fn stream_with_column(
 
 /// Run `other.yaml`, written beside the config of `rig`, and leave its position in the checkpoint file both name, as a release before 0.36 does: the same stream under an export, a destination and (PostgreSQL) a slot of its own.
 pub(crate) fn another_config_reads_the_checkpoint(rig: &Rig) -> Option<Slot> {
-    position::name_the_file(&rig.checkpoint());
     let config = rig.config_path();
     let dir = config.parent().expect("the rig's directory").to_path_buf();
     let mine = std::fs::read_to_string(&config).expect("the rendered config");

@@ -162,12 +162,6 @@ impl Rig {
         self.dir.path().join(format!("cdc_{name}.ckpt"))
     }
 
-    /// Whether the config names `ckpt`: an older release keeps or kept the position there, or the test put one there.
-    pub(super) fn names_checkpoint(&self, ckpt: &std::path::Path) -> bool {
-        let moved = std::path::PathBuf::from(format!("{}.moved-to-state", ckpt.display()));
-        self.bin.is_some() || ckpt.exists() || moved.exists()
-    }
-
     /// Append a `cdc:` entry over the same config path, for a second stage that gives the stream a knob it ran without.
     pub fn amend_cdc_line(&mut self, line: &str) -> PathBuf {
         self.cdc_lines.push(line.to_string());

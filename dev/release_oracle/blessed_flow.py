@@ -1050,7 +1050,7 @@ def _run_chain(led: Ledger, cell: Cell, url: str, state_url: str, work: Path,
 
     if cell.pipeline == "cdc":
         kept = _state_sql(cell, work, state_url, "SELECT COUNT(*) FROM cdc_position "
-                          f"WHERE position IS NOT NULL AND config LIKE '{work.resolve()}/%'")
+                          f"WHERE position IS NOT NULL AND (config LIKE '{work.resolve()}/%' OR config NOT LIKE '/%')")
         # A CDC run that captured but kept no position resumes from a NEWER
         # position next cycle and silently skips everything between — the
         # anchor, not the capture, is what makes the second run correct.

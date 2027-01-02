@@ -709,6 +709,13 @@ impl Rig {
 
     /// Keep the config, and so the SQLite state beside it, in `dir` instead of the rig's tempdir.
     pub fn config_dir(mut self, dir: PathBuf) -> Self {
+        let was = (self.config_dir_override.as_deref()).unwrap_or(self.dir.path());
+        let ckpt = self.ckpt_override.as_ref();
+        if let Some(rel) = ckpt.and_then(|ckpt| ckpt.strip_prefix(was).ok())
+            && (self.cdc_lines).contains(&format!("checkpoint: \"{}\"", rel.display()))
+        {
+            self.ckpt_override = Some(dir.join(rel));
+        }
         self.config_dir_override = Some(dir);
         self
     }
@@ -850,7 +857,11 @@ impl Rig {
     ///
     /// `cdc` lines are rendered verbatim into the map.
     pub fn also_cdc_export(mut self, name: &str, table: &str, cdc: &[&str]) -> Self {
-        let cdc_lines: Vec<String> = cdc.iter().map(|l| l.to_string()).collect();
+        let mut cdc_lines: Vec<String> = cdc.iter().map(|l| l.to_string()).collect();
+        if !cdc.iter().any(|l| l.starts_with("checkpoint:")) {
+            let ckpt = self.checkpoint_of(name);
+            cdc_lines.push(format!("checkpoint: \"{}\"", ckpt.display()));
+        }
         self.extra_exports.push(SecondaryExport {
             name: name.to_string(),
             query: String::new(),

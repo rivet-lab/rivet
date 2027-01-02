@@ -492,6 +492,7 @@ pub fn plan_run_over(
             export,
             config_path,
             kept: sessions,
+            seen: None,
         };
         if let Some(Err(e)) = state
             .as_ref()

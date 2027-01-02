@@ -627,7 +627,7 @@ fn a_crash_at(kind: SourceType, hook: CdcHook) {
     assert_eq!(statuses, ["success", "interrupted", "success"]);
 }
 
-/// A stream of `kind` that keeps its position where the engine keeps it by default: in the state, with no `checkpoint:` in its config.
+/// A stream of `kind` that keeps its position where the engine keeps it by default: in the state, under the `checkpoint:` line of its config where the engine asks for one.
 fn own_position(
     kind: SourceType,
     label: &str,

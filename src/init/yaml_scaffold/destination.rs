@@ -32,11 +32,19 @@ fn export_dir(info: &TableInfo, source_type: SourceType, mode: &str, stem: Optio
     }
 }
 
-/// `dir` under `<stem>/` when an `-o` stem names the config, so two configs never deliver one stream's place.
+/// `dir` under `<stem>/` when an `-o` stem names the config.
 fn stem_dir(stem: Option<&str>, dir: &str) -> String {
-    match seeded!("init-cdc-stream-shared-by-name", None, stem) {
+    match stem {
         Some(s) => format!("{s}/{dir}"),
         None => dir.to_string(),
+    }
+}
+
+/// `name` prefixed with the `-o` stem (`<stem>_<name>`), so two configs never name one checkpoint.
+pub(super) fn stemmed(stem: Option<&str>, name: &str) -> String {
+    match seeded!("init-cdc-checkpoint-shared-by-name", None, stem) {
+        Some(s) => format!("{s}_{name}"),
+        None => name.to_string(),
     }
 }
 

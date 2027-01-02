@@ -42,6 +42,7 @@
       ['slot', 'Slot', (g) => 'rivet_' + name(g), { engine: ['postgres'] }],
       ['server_id', 'server_id', '4271', { engine: ['mysql'] }],
       ['capture', 'Capture instance', (g) => g('schema') + '_' + name(g), { engine: ['mssql'] }],
+      ['ckpt', 'Checkpoint dir', '/var/lib/rivet'],
     ]],
     ['Load', [
       ['load', 'Target', ['bigquery', 'snowflake', 'clickhouse']],
@@ -260,7 +261,7 @@
     const ctx = { bucket, p, member, sa };
     return {
       SOURCE_TYPE: e, TABLE: t, NAME: n, SCHEMA: schema, TLS: g('tls'), PK: g('pk'), CURSOR: g('cursor'),
-      SLOT: g('slot'), LOAD_KIND: g('load'),
+      SLOT: g('slot'), CKPT_DIR: g('ckpt'), LOAD_KIND: g('load'),
       URL: `${SCHEME[e]}://${encodeURIComponent(user)}:\${DB_PASS}@${g('host')}:${g('port')}/${db}`,
       DSN: `host=${g('host')} port=${g('port')} ${dsnDb}=${db} user=${user} password=$DB_PASS`,
       VERIFY_TYPE: ['postgres', 'mysql'].includes(e) ? e : 'unsupported',

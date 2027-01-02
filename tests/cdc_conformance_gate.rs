@@ -973,14 +973,13 @@ fn oracle_class_census_is_pinned() {
 // 145 -> 208 (2026-12-31): a generated cell counts by the body it calls, and the bodies of the per-engine CDC cells read the parts with DuckDB.
 // 208 -> 209 (2026-12-31): the SQL Server cell of a capture job that has not scanned yet reads the parts with DuckDB.
 // 209 -> 211 (2027-01-01): main and the 0.36 branch together, the two cells of main above beside the generated ones.
-// 211 -> 212 (2027-01-01): the cell of a stream whose relative path moved reads the parts with DuckDB.
-// 212 -> 238 (2027-01-01): the cells of the position a state keeps, one body per case on five engines, read the delivered ids with DuckDB.
-// 238 -> 240 (2027-01-01): the two MongoDB cells of main, an event over 16 MB and a position on a collection no longer captured.
-// 250 -> 252 (2027-01-01): the SQL Server and Oracle cells of main, a captured text with no UTF-8 form compares the re-baselined table with DuckDB.
-// 257 -> 267 (2027-01-02): two more cases of the kept position on five engines, a variable given by `--param` and a value that comes back, read the delivered ids with DuckDB.
-// 267 -> 268 (2027-01-01): the PostgreSQL cell of main, a captured text that is not UTF-8 is graded against the source by DuckDB and by the source's own row count.
-// 268 -> 273 (2027-01-02): hosts that share a state, one body on five engines, read the delivered ids with DuckDB.
-const PIN_INDEPENDENT: usize = 273; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 211 -> 212 (2027-01-01): the MongoDB cell of an event over 16 MB counts the whole documents with DuckDB.
+// 212 -> 213 (2027-01-01): the MongoDB cell of a checkpoint on an event of a collection no longer captured counts the changes with DuckDB.
+// 213 -> 215 (2027-01-01): the SQL Server and Oracle cells of a captured text with no UTF-8 form compare the re-baselined table with DuckDB.
+// 215 -> 216 (2027-01-01): the PostgreSQL cell of a captured text that is not UTF-8 is graded against the source by DuckDB and by the source's own row count.
+// 216 -> 217 (2027-01-02): the cell of a stream whose relative path moved reads the parts with DuckDB.
+// 217 -> 263 (2027-01-02): the cells of the position the state keeps, one body per case on five engines, read the delivered ids with DuckDB.
+const PIN_INDEPENDENT: usize = 263; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.

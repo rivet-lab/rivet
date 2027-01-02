@@ -3,14 +3,14 @@
 pub mod state {
     pub use crate::state::{
         Accepted, BaselineLog, Boundary, CatalogMark, CdcPositionRow, CdcPositions, CdcReader,
-        CdcStream, ChunkRuns, ChunkTaskInfo, ChunkTasks, ContinuedRun, Cursors, DeliveredRun,
-        DurablePart, ExportMetric, ExportProgression, FilePart, FileRecord, FinishOutcome,
-        FoundTable, Journals, KeysetRangePart, KeysetRangeRow, KeysetRanges, Landing, Leases,
-        LoadLease, LoadRecord, LoadSpec, LoadSpecColumn, LoadSpecs, LoadStatus, Loads, MetricRow,
-        Metrics, NOTHING_DONE, OnLeaseLoss, PartLog, PendingBaselines, Progress, ProgressClaim,
-        ProgressKey, Progression, REPAIR_MODE, RecordedRun, RunAggregate, RunAggregateEntry,
-        RunScope, RunShape, Runs, RunsAt, SchemaChange, SchemaColumn, Schemas, StateRef,
-        StateStore, StrategySnapshot, TargetTable, WentOnFrom, arrow_schema_to_columns, file_token,
+        CdcRows, CdcStream, ChunkRuns, ChunkTaskInfo, ChunkTasks, ContinuedRun, Cursors,
+        DeliveredRun, DurablePart, ExportMetric, ExportProgression, FilePart, FileRecord,
+        FinishOutcome, FoundTable, Journals, KeysetRangePart, KeysetRangeRow, KeysetRanges,
+        Landing, Leases, LoadLease, LoadRecord, LoadSpec, LoadSpecColumn, LoadSpecs, LoadStatus,
+        Loads, MetricRow, Metrics, NOTHING_DONE, OnLeaseLoss, PartLog, PendingBaselines, Progress,
+        ProgressClaim, ProgressKey, Progression, REPAIR_MODE, RecordedRun, RunAggregate,
+        RunAggregateEntry, RunScope, RunShape, Runs, RunsAt, SchemaChange, SchemaColumn, Schemas,
+        StateRef, StateStore, StrategySnapshot, TargetTable, arrow_schema_to_columns, file_token,
         incarnation_of_tables, joins_capture, lock_wait_s, population_of, schema_change_between,
         schema_fingerprint, set_lock_wait, shown_source, source_table_field, split_giant,
     };

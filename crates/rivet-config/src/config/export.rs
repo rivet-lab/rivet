@@ -211,9 +211,6 @@ pub struct ExportConfig {
     /// The inline `query:` as the config file spells it, `${...}` placeholders in place.
     #[serde(skip)]
     pub query_as_written: Option<String>,
-    /// What tells one spelling of this export's name, source and destination in the file from another; empty outside [`super::Config::load`].
-    #[serde(skip)]
-    pub spelling: crate::config::Spelling,
     #[serde(default)]
     pub query: Option<String>,
     pub query_file: Option<String>,
@@ -989,7 +986,6 @@ pub fn sample_export(name: &str) -> ExportConfig {
         split: None,
         partition_window: None,
         query_as_written: None,
-        spelling: crate::config::Spelling::default(),
         name: name.into(),
         target: None,
         load: None,

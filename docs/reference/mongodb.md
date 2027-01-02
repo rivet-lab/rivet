@@ -204,6 +204,7 @@ exports:
     mode: cdc
     format: parquet
     cdc:
+      checkpoint: "./orders.ckpt"   # names the stream's position in the state DB
       initial: snapshot             # copy pre-existing docs first, then stream
       until_current: true           # bounded: drain the backlog, then exit
     destination:
@@ -411,7 +412,7 @@ to write, and with `page_size` each page is a read of its own. A read the server
 with `RIVET_SOURCE_STATEMENT_TIMEOUT`.
 
 Everything else is the shared surface: `parallel` (an `_id`-range fan-out for
-Mongo), `mode: cdc`, `cdc.{initial, until_current, max_events}`, and
+Mongo), `mode: cdc`, `cdc.{checkpoint, initial, until_current, max_events}`, and
 `--target` / `--format` / `--validate` / `--reconcile` on the CLI.
 
 ---

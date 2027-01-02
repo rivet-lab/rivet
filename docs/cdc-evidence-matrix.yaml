@@ -557,51 +557,11 @@ defects:
 
   - id: cdc-position-taken-from-another-stream
     what: "a new CDC stream goes on from the position of another one that nothing reads any more, whatever tables and slot that one read, so a healthy stream is refused over a log it never needed or delivers rows from before its start"
-    postgres: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
-    mysql: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
-    mssql: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
-    oracle: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
-    mongo: { caught_by: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"] }
-
-  - id: cdc-edit-taken-back-goes-on-from-the-old-row
-    what: "an export name edited and edited back over one destination: the stream goes on from the row it left at the first edit, so what was delivered between is delivered again, or refused on PostgreSQL as read by another"
-    postgres: { caught_by: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"] }
-    mysql: { caught_by: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"] }
-    mssql: { caught_by: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"] }
-    oracle: { caught_by: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"] }
-    mongo: { caught_by: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"] }
-
-  - id: cdc-position-follows-a-stream-into-another-place
-    what: "two hosts read one source into two places on one state, each from a config at the same path and with the same export name: one goes on from where the other stands, so the changes only the other read never reach its place, exit 0; an edit of the destination taken back is the same state"
-    postgres: { caught_by: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", "an_edited_stream_goes_on_from_its_position_postgres"] }
-    mysql: { caught_by: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", "an_edited_stream_goes_on_from_its_position_mysql"] }
-    mssql: { caught_by: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", "an_edited_stream_goes_on_from_its_position_mssql"] }
-    oracle: { caught_by: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", "an_edited_stream_goes_on_from_its_position_oracle"] }
-    mongo: { caught_by: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", "an_edited_stream_goes_on_from_its_position_mongo"] }
-
-  - id: cdc-value-that-comes-back-goes-on-from-its-old-row
-    what: "a destination takes a variable whose values come back (a weekday) and `cdc.checkpoint` does not: each value goes on from its own last run, so the changes the other values delivered are delivered again, or the run is refused on PostgreSQL as read by another"
-    postgres: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_postgres"] }
-    mysql: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mysql"] }
-    mssql: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mssql"] }
-    oracle: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_oracle"] }
-    mongo: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mongo"] }
-
-  - id: cdc-hosts-without-a-checkpoint-share-a-position
-    what: "hosts with one config, no `cdc.checkpoint`, a local folder each and one state in PostgreSQL: the state takes them for one stream, so each host loses what the other read, exit 0"
-    postgres: { na: "the server holds the log for one slot, so hosts with one config read one stream whatever the state says" }
-    mysql: { caught_by: ["lib:hosts_no_checkpoint_tells_apart_are_refused", "an_edited_stream_goes_on_from_its_position_mysql"] }
-    mssql: { caught_by: ["lib:hosts_no_checkpoint_tells_apart_are_refused", "an_edited_stream_goes_on_from_its_position_mssql"] }
-    oracle: { caught_by: ["lib:hosts_no_checkpoint_tells_apart_are_refused", "an_edited_stream_goes_on_from_its_position_oracle"] }
-    mongo: { caught_by: ["lib:hosts_no_checkpoint_tells_apart_are_refused", "an_edited_stream_goes_on_from_its_position_mongo"] }
-
-  - id: cdc-reset-takes-the-positions-of-other-streams
-    what: "`rivet state reset` of one stream of an export clears the positions of all its streams, those of other values of a variable and of other hosts that share the state: they start at the current end of the log and lack what was written since their last run, exit 0"
-    postgres: { na: "its server holds the log for the slot, so a stream that starts over reads on from there" }
-    mysql: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", "hosts_that_share_a_state_read_apart_mysql", "a_variable_of_the_checkpoint_keeps_its_values_apart_mysql"] }
-    mssql: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", "hosts_that_share_a_state_read_apart_mssql", "a_variable_of_the_checkpoint_keeps_its_values_apart_mssql"] }
-    oracle: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", "hosts_that_share_a_state_read_apart_oracle", "a_variable_of_the_checkpoint_keeps_its_values_apart_oracle"] }
-    mongo: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", "hosts_that_share_a_state_read_apart_mongo", "a_variable_of_the_checkpoint_keeps_its_values_apart_mongo"] }
+    postgres: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
+    mysql: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
+    mssql: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
+    oracle: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
+    mongo: { caught_by: ["lib:a_new_stream_takes_nothing_from_another"] }
 
   - id: cdc-checkpoint-file-of-another-host-ignored
     what: "hosts share one folder with a SQLite state and keep a checkpoint file each on a disk of their own: the upgrade moves the file of the first, and the file of the next is renamed unread, so that host skips what the first read past it, exit 0"
@@ -613,59 +573,27 @@ defects:
 
   - id: cdc-checkpoint-kept-by-another-config-taken
     what: "two configs in one folder name one checkpoint and the first has moved its position into the state: the second goes on from it over its own tables, so each skips what the other read, exit 0"
-    postgres: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
-    mysql: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
-    mssql: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
-    oracle: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
-    mongo: { caught_by: ["lib:a_checkpoint_two_configs_name_is_refused_while_the_first_reads_it"] }
-
-  - id: cdc-variable-taken-for-an-edit
-    what: "one CDC config read into two places by a variable, then any line of it edited: the stream of one value takes the position of the other for its own after an edit, so the changes only that one read are never delivered, exit 0"
-    postgres: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
-    mysql: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
-    mssql: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
-    oracle: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
-    mongo: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
+    postgres: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
+    mysql: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
+    mssql: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
+    oracle: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
+    mongo: { caught_by: ["lib:another_config_under_the_same_name_is_refused_over_other_work"] }
 
   - id: cdc-checkpoint-variable-not-told-apart
     what: "one config whose cdc.checkpoint takes a variable, a file for each value: the first run of a new value is taken for the old one moved elsewhere and starts where that one stopped, so on SQL Server it never gets the changes captured before, exit 0"
-    postgres: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
-    mysql: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
-    mssql: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
-    oracle: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
-    mongo: { caught_by: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"] }
-
-  - id: cdc-config-that-does-not-load-counts-as-gone
-    what: "two CDC exports over one table in a config whose variable comes from `--param`: the config is read again without the value, cannot be loaded, and counts as one that reads no stream any more, so the second export goes on from the first and delivers nothing, exit 0"
-    postgres: { caught_by: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", "two_exports_of_a_config_with_a_param_are_two_streams_postgres"] }
-    mysql: { caught_by: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", "two_exports_of_a_config_with_a_param_are_two_streams_mysql"] }
-    mssql: { caught_by: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", "two_exports_of_a_config_with_a_param_are_two_streams_mssql"] }
-    oracle: { caught_by: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", "two_exports_of_a_config_with_a_param_are_two_streams_oracle"] }
-    mongo: { caught_by: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", "two_exports_of_a_config_with_a_param_are_two_streams_mongo"] }
-
-  - id: cdc-variables-edited-goes-on-from-the-last-row
-    what: "one config read into two places by a variable, and an edit changes which variables the place takes: no earlier row takes the new set, so the last one written is gone on from, and a value that stood behind it skips the changes between, exit 0"
-    postgres: { na: "each value reads a slot of its own there, and the slot holds the log for it" }
-    mysql: { caught_by: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"] }
-    mssql: { caught_by: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"] }
-    oracle: { caught_by: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"] }
-    mongo: { caught_by: ["lib:an_edit_of_the_variables_skips_no_change_of_either_value"] }
+    postgres: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
+    mysql: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
+    mssql: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
+    oracle: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
+    mongo: { caught_by: ["lib:a_variable_of_the_line_keeps_its_values_apart"] }
 
   - id: cdc-idle-first-run-keeps-no-position
     what: "a CDC stream that goes on from the row of another one and finds no change in its first run writes no row of its own, so its next run goes on from wherever the other stands by then and never delivers what that one read between, exit 0"
-    postgres: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
-    mysql: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
-    mssql: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
-    oracle: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
-    mongo: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }
-
-  - id: cdc-joined-table-loses-its-position
-    what: "a table another CDC stream read is added to an export that keeps its own name: only that export's row is asked, so the changes of the table between the two positions are never delivered, exit 0"
-    postgres: { caught_by: ["lib:a_table_that_joins_a_stream_brings_its_position"] }
-    mysql: { caught_by: ["lib:a_table_that_joins_a_stream_brings_its_position"] }
-    mssql: { na: "SQL Server takes no `tables:`, so no export gains a table" }
-    oracle: { caught_by: ["lib:a_table_that_joins_a_stream_brings_its_position"] }
-    mongo: { caught_by: ["lib:a_table_that_joins_a_stream_brings_its_position"] }
+    postgres: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
+    mysql: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
+    mssql: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
+    oracle: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
+    mongo: { caught_by: ["lib:an_idle_first_run_keeps_where_it_started"] }
 
   - id: cdc-frontier-passes-an-undelivered-change
     what: "a drained CDC stream saves the end of the log as its position though a change it handed out was not taken to the end of its transaction, so the change is never delivered"

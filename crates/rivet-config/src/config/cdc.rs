@@ -6,7 +6,7 @@ use crate::config::quantity::Knob;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::capability::{Capability, TableNames, cdc_resources, table_names};
+use crate::config::capability::{Capability, Refusal, TableNames, cdc_resources, table_names};
 use crate::config::{Config, DestinationType, ExportConfig, ExportMode, overlapping_table_pair};
 
 /// `until_current` defaults to `true` — the OSS model is the BOUNDED, scheduler- driven drain ("read to the log end and exit").
@@ -61,8 +61,8 @@ impl CdcResource {
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CdcInitialMode {
-    /// Anchor-then-snapshot: pin the resume anchor (the PostgreSQL slot, the
-    /// log position of every other engine in the state DB) FIRST, then run a
+    /// Anchor-then-snapshot: create the resume anchor (PostgreSQL slot /
+    /// position in the state DB) FIRST, then run a
     /// full batch snapshot of each table into `<destination>[/<table>]/snapshot/`,
     /// then drain CDC. Because the anchor predates the snapshot read, anything
     /// changed during the snapshot also appears in the change stream — an
@@ -81,6 +81,9 @@ pub struct CdcExportConfig {
     /// [`CdcInitialMode`]). Omitted ⇒ capture changes only, with no anchor step
     /// (the default; the operator owns the initial load).
     ///
+    /// `snapshot` anchors, and on every engine but PostgreSQL, whose slot is the
+    /// anchor, that makes `checkpoint:` mandatory: it names the anchor in the state DB.
+    ///
     /// This doc line is what the generated config reference renders, so every
     /// accepted value must be explained HERE: the reference lists the variants
     /// from the enum but describes only this sentence, so an explanation left on
@@ -88,15 +91,12 @@ pub struct CdcExportConfig {
     /// the meaning of.
     #[serde(default)]
     pub initial: Option<CdcInitialMode>,
-    /// The file releases before 0.36 kept the stream's log position in. The
-    /// position is kept in the state DB now, with or without this key: when the
-    /// file is there, the first run reads the position from it and renames it to
-    /// `<file>.moved-to-state`. Omit it in a new config, unless the state is in
-    /// PostgreSQL, the destination is a local folder, stdout or a store on localhost
-    /// and the source is not PostgreSQL: such a run is refused without it. While it is set, the path
-    /// names the stream in the state DB (with a PostgreSQL state by a small file
-    /// `<file>.stream`, which holds an id), and the files a large transaction
-    /// spills to go beside it.
+    /// The name of the stream's log position, written as a path. The position is kept in
+    /// the state DB under the export, the source and this line, and no file is made. A file
+    /// of a release before 0.36 at the path is read once and renamed to
+    /// `<file>.moved-to-state`. Required on MySQL, Oracle and MongoDB, and for a baseline
+    /// (`initial:`, `backfill:`) on SQL Server too. Without it the position is named by the
+    /// destination. A large transaction spills to disk beside this path.
     pub checkpoint: Option<String>,
     /// Catch up to the source's current end and exit (a bounded run), instead of
     /// streaming indefinitely — ideal for a scheduler. For MySQL this is a
@@ -257,6 +257,31 @@ impl CdcExportConfig {
     pub fn captures_changes_only(&self) -> bool {
         !self.has_baseline()
     }
+}
+
+/// Why a baseline on this engine needs `cdc.checkpoint:`, or `None` when it does not.
+pub(crate) fn baseline_checkpoint_refusal(
+    export: &ExportConfig,
+    source_type: crate::config::SourceType,
+) -> Option<Refusal> {
+    let cdc = export.cdc.as_ref()?;
+    let declared = if cdc.backfill.is_some() {
+        "`cdc.backfill:`"
+    } else if cdc.initial.is_some() {
+        "`cdc.initial:`"
+    } else {
+        return None;
+    };
+    if cdc.checkpoint.is_some() {
+        return None;
+    }
+    source_type
+        .refusal(Capability::BaselineWithoutCheckpoint)
+        .map(|r| {
+            r.prefixed(&format!(
+                "{declared} on {source_type:?} requires `cdc.checkpoint:` — "
+            ))
+        })
 }
 
 /// The `columns:` a `mode: cdc` export resolves types with.
@@ -684,9 +709,8 @@ impl Config {
                 crate::config_bail!(
                     crate::error::codes::CONFIG_CDC_RESOURCE_CONFLICT,
                     "exports '{prev}' and '{}': same checkpoint path '{ckpt}' (compared \
-                     case-insensitively: on macOS and Windows two spellings are one file) — \
-                     each export must own its resume position or they overwrite each \
-                     other's. Set a distinct `cdc.checkpoint:` per export.",
+                     case-insensitively: on macOS and Windows two spellings are one path) — \
+                     each export must have a resume position of its own. Set a distinct `cdc.checkpoint:` per export.",
                     e.name
                 );
             }
@@ -842,6 +866,10 @@ impl Config {
             }
         }
 
+        if let Some(r) = baseline_checkpoint_refusal(export, self.source.source_type) {
+            return Err(r.raise_in_export(&export.name));
+        }
+
         if export.cdc.as_ref().is_some_and(|c| c.runs_until_stopped())
             && let Some(r) = self.source.source_type.refusal(Capability::ContinuousCdc)
         {
@@ -866,6 +894,25 @@ impl Config {
             self.validate_backfill(export)?;
         }
 
+        if export.mode == ExportMode::Cdc
+            && export
+                .cdc
+                .as_ref()
+                .and_then(|c| c.checkpoint.as_ref())
+                .is_none()
+            && let Some(r) = self
+                .source
+                .source_type
+                .refusal(Capability::CdcResumeWithoutCheckpoint)
+        {
+            let engine = self.source.source_type;
+            return Err(r
+                .prefixed(&format!(
+                    "{engine:?} `mode: cdc` requires `cdc.checkpoint:` — "
+                ))
+                .raise_in_export(&export.name));
+        }
+
         Ok(())
     }
 }
@@ -874,8 +921,9 @@ impl Config {
 mod tests {
     use crate::config::cdc::{
         AutoWord, CdcBackfill, CdcExportConfig, CdcInitialMode, any_declares_columns,
-        backfill_recipe_for, backfill_recipe_names, batch_plan_skip_reason, declared_types,
-        effective_columns, resolve_backfill, without_backfill_recipes,
+        backfill_recipe_for, backfill_recipe_names, baseline_checkpoint_refusal,
+        batch_plan_skip_reason, declared_types, effective_columns, resolve_backfill,
+        without_backfill_recipes,
     };
     use crate::config::export::sample_export;
     use crate::config::{ExportConfig, ExportMode};
@@ -1299,6 +1347,62 @@ mod tests {
                 Some("decimal(12,4)")
             );
         }
+    }
+
+    /// One predicate for "a baseline on this engine needs a checkpoint".
+    #[test]
+    fn baseline_checkpoint_refusal_is_one_rule_for_both_baselines() {
+        use crate::config::{CdcInitialMode, SourceType};
+        let with = |initial: Option<CdcInitialMode>, backfill: Option<CdcBackfill>, ckpt: bool| {
+            let mut e = stream(&["orders"], CdcBackfill::Auto(AutoWord::Auto));
+            e.cdc = Some(CdcExportConfig {
+                initial,
+                backfill,
+                checkpoint: ckpt.then(|| "/tmp/ck".to_string()),
+                ..Default::default()
+            });
+            e
+        };
+        let snap = Some(CdcInitialMode::Snapshot);
+        let auto = Some(CdcBackfill::Auto(AutoWord::Auto));
+
+        for (e, engine) in [
+            (with(snap, None, false), SourceType::Mysql),
+            (with(None, auto.clone(), false), SourceType::Mysql),
+            (with(snap, None, false), SourceType::Mssql),
+            (with(None, auto.clone(), false), SourceType::Mongo),
+        ] {
+            let why = baseline_checkpoint_refusal(&e, engine)
+                .expect("must refuse")
+                .why;
+            assert!(why.contains("cdc.checkpoint"), "{why}");
+        }
+        let lead = |e: &ExportConfig, engine| {
+            baseline_checkpoint_refusal(e, engine)
+                .expect("must refuse")
+                .why
+                .split(" — ")
+                .next()
+                .map(str::to_string)
+        };
+        assert_eq!(
+            lead(&with(snap, None, false), SourceType::Mysql).as_deref(),
+            Some("`cdc.initial:` on Mysql requires `cdc.checkpoint:`")
+        );
+        assert_eq!(
+            lead(&with(None, auto.clone(), false), SourceType::Oracle).as_deref(),
+            Some("`cdc.backfill:` on Oracle requires `cdc.checkpoint:`")
+        );
+        assert!(
+            baseline_checkpoint_refusal(&with(snap, None, false), SourceType::Postgres).is_none()
+        );
+        assert!(
+            baseline_checkpoint_refusal(&with(None, auto.clone(), false), SourceType::Postgres)
+                .is_none()
+        );
+        assert!(baseline_checkpoint_refusal(&with(snap, None, true), SourceType::Mysql).is_none());
+        assert!(baseline_checkpoint_refusal(&with(None, auto, true), SourceType::Mssql).is_none());
+        assert!(baseline_checkpoint_refusal(&with(None, None, false), SourceType::Mysql).is_none());
     }
 
     /// The run loop asks this to avoid reading one table twice in one invocation.

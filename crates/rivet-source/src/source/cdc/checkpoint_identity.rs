@@ -206,18 +206,6 @@ pub fn refuse_a_shared_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) 
     }
 }
 
-/// Refuse `me` the checkpoint `ckpt` while the stream `held`, which kept the last position there, still reads it.
-pub fn refuse_the_checkpoint_of(
-    held: &CheckpointOwner,
-    ckpt: &std::path::Path,
-    me: &CheckpointOwner,
-) -> Result<()> {
-    match held != me && still_reads(held, ckpt) {
-        true => Err(shared(ckpt, held, me)),
-        false => Ok(()),
-    }
-}
-
 /// Claim the checkpoint `ckpt` for the stream `me`.
 pub fn claim_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) -> Result<()> {
     let record = owner_path(ckpt);

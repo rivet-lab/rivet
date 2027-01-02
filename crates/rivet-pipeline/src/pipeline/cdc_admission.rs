@@ -19,7 +19,8 @@ use crate::source::engine_interface::{
     CdcAnchor, EngineInterface, Engines, KeptConnections, NoKeyTypes, NothingKept, RecordedKeyTypes,
 };
 use crate::state::{ProgressKey, StateStore};
-use rivet_load::facade::cdc_position::StreamPosition;
+use rivet_load::facade::cdc_position::{SeenRows, StreamPosition};
+use std::borrow::Borrow;
 
 /// One CDC export and what its admission is asked against.
 #[derive(Clone, Copy)]
@@ -31,6 +32,8 @@ pub struct Stream<'a> {
     pub config_path: &'a str,
     /// The connections its questions are asked over.
     pub kept: &'a dyn KeptConnections,
+    /// The rows of its position its run has read, `None` outside a run.
+    pub seen: Option<&'a SeenRows>,
 }
 
 impl<'a> Stream<'a> {
@@ -48,12 +51,14 @@ impl<'a> Stream<'a> {
             export,
             config_path,
             kept: &NothingKept,
+            seen: None,
         }
     }
 
     /// Where the position of this stream is kept in `state`.
-    pub(super) fn position(self, state: Option<&StateStore>) -> StreamPosition<&StateStore> {
+    pub(super) fn position<S: Borrow<StateStore>>(self, state: Option<S>) -> StreamPosition<S> {
         StreamPosition::of(self.config, self.export, self.config_path, state)
+            .over(self.seen.cloned().unwrap_or_default())
     }
 }
 

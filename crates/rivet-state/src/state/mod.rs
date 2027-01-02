@@ -1,6 +1,8 @@
 use crate::config::dial::postgres::POSTGRES;
 use lite::Lite as _;
+use row::OpenUnit;
 use rusqlite::Connection;
+use std::sync::{Arc, Mutex};
 
 use crate::error::Result;
 
@@ -40,7 +42,7 @@ mod schema;
 mod shape;
 mod write_turn;
 
-pub use cdc_position_store::{CdcPositionRow, CdcPositions, CdcReader, CdcStream, WentOnFrom};
+pub use cdc_position_store::{CdcPositionRow, CdcPositions, CdcReader, CdcRows, CdcStream};
 pub use cdc_snapshot_store::BaselineLog;
 pub use checkpoint::ChunkRuns;
 pub use checkpoint::ChunkTasks;
@@ -168,7 +170,8 @@ fn state_url_tls(url: &str) -> Result<Option<crate::config::TlsConfig>> {
 /// Internal storage for the active database connection.
 pub(super) enum StateConn {
     Sqlite(rusqlite::Connection),
-    Postgres(Box<pg_session::PgSession>),
+    /// One session, however many handles of this process share it.
+    Postgres(Arc<Mutex<pg_session::PgSession>>),
 }
 
 crate::engine::enum_with_variant_names! {
@@ -423,8 +426,8 @@ pub(super) struct Db {
     pub(super) conn: StateConn,
     /// Serialisable reference for reconnection (parallel chunk workers).
     pub(super) state_ref: StateRef,
-    /// Whether a [`Db::transaction`] is open on `conn`.
-    pub(super) in_tx: std::cell::Cell<bool>,
+    /// Whether a [`Db::transaction`] is open on `conn`, for every handle that shares it.
+    pub(super) in_tx: OpenUnit,
 }
 
 impl StateStore {
@@ -532,6 +535,20 @@ impl StateStore {
         Ok(format!("sqlite {}", path.display()))
     }
 
+    /// Another handle of this store that outlives it: over the same session of a PostgreSQL state, over a connection of its own to a SQLite file.
+    pub fn another_handle(&self) -> Result<Self> {
+        let StateConn::Postgres(session) = &self.db.conn else {
+            return Self::open_at_ref(self.state_ref());
+        };
+        Ok(Self {
+            db: Db {
+                conn: StateConn::Postgres(Arc::clone(session)),
+                state_ref: self.state_ref().clone(),
+                in_tx: self.db.in_tx.clone(),
+            },
+        })
+    }
+
     /// Reopen the store a [`StateRef`] points at.
     pub fn open_at_ref(state_ref: &StateRef) -> Result<Self> {
         match state_ref {
@@ -589,7 +606,7 @@ impl StateStore {
         session.ask(false, migrate_pg)??;
         Ok(Self {
             db: Db {
-                conn: StateConn::Postgres(Box::new(session)),
+                conn: StateConn::Postgres(Arc::new(Mutex::new(session))),
                 state_ref: StateRef::Postgres(url.into()),
                 in_tx: Default::default(),
             },

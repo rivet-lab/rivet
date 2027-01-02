@@ -1,7 +1,7 @@
 //! The public surface of rivet-load: every item named outside the crate, by module path.
 
 pub mod cdc_position {
-    pub use crate::cdc_position::StreamPosition;
+    pub use crate::cdc_position::{SeenRows, StreamPosition};
 }
 
 pub mod load {

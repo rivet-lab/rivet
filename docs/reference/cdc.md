@@ -75,6 +75,7 @@ exports:
     mode: cdc
     format: parquet
     cdc:
+      checkpoint: /var/lib/rivet/orders.ckpt   # names the position in the state DB; no file is made
       until_current: true        # drain to now and exit — for a scheduler
       # per-engine, all optional:
       server_id: 4271            # MySQL replica id
@@ -104,14 +105,16 @@ a run that crashes mid-snapshot re-snapshots on retry (the anchor stays put, so
 nothing is lost). A first run that ends in an error before anything was delivered (no baseline done, no part written) releases the anchor it created: it drops the PostgreSQL slot and forgets the position and the captured-tables record, so the next run starts the stream clean; a slot or position that existed before the run is never dropped. A PostgreSQL slot that existed is moved to the present before the baseline when the stream starts over (no position, no baseline taken or half-taken, no file at the destination): the changes it held are older than the rows the baseline reads, and replayed after it they would put older values back. The move waits for the transactions open at that moment, as the creation of a slot does. A first run whose baseline wrote a part and then stopped (its `manifest.json` could not be written, a later chunk failed, it did not pass `--validate`) keeps the anchor and says so, so the next run takes the table again and captures every change made since, a delete included. A kept PostgreSQL slot holds WAL until a run succeeds; to give the export up, run the command the warning prints. If the release itself fails the run keeps its exit code and prints `RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED` with the object and the command that removes it. Once any snapshot completed, a MISSING server-side anchor
 (a dropped PostgreSQL slot) is a loud error, never a silent re-anchor — see
 "A vanished slot" below. Load order downstream: the snapshot prefix as the base table,
-then MERGE the CDC parts.
+then MERGE the CDC parts. Every engine but PostgreSQL, which anchors in the slot, requires
+`cdc.checkpoint:` with `initial: snapshot`: it names the anchor in the
+[state database](state.md#the-position-of-a-cdc-stream-v45).
 
 ```yaml
   - name: orders_cdc
     table: orders
     mode: cdc
     format: parquet
-    cdc: { initial: snapshot, until_current: true }
+    cdc: { initial: snapshot, checkpoint: /var/lib/rivet/orders.ckpt, until_current: true }
     destination: { type: gcs, bucket: my-bucket, prefix: cdc/orders }
 ```
 
@@ -145,6 +148,7 @@ exports:
     mode: cdc
     format: parquet
     cdc:
+      checkpoint: /var/lib/rivet/app.ckpt
       backfill: auto             # or: [orders, …]
     destination: { type: gcs, bucket: my-bucket, prefix: cdc/ }
 ```
@@ -177,9 +181,9 @@ both describe the first run's baseline, so config load refuses the pair.
 
 **Multiple CDC exports: each owns its stream resources.** A PostgreSQL slot has
 ONE consumer (a shared slot is advanced past changes the other export never
-read), a MySQL `server_id` has ONE connection (the server kills the older one).
-Config validation rejects two `mode: cdc`
-exports that resolve to the same slot / `server_id` — **including
+read), a MySQL `server_id` has ONE connection (the server kills the older one),
+and a checkpoint names ONE position. Config validation rejects two `mode: cdc`
+exports that resolve to the same slot / `server_id` / checkpoint — **including
 the defaults** (`rivet_slot`, `4271`): a multi-table CDC config must set them
 explicitly per export:
 
@@ -188,12 +192,12 @@ exports:
   - name: orders_cdc
     table: orders
     mode: cdc
-    cdc: { slot: rivet_orders }
+    cdc: { slot: rivet_orders, checkpoint: /var/lib/rivet/orders.ckpt }
     ...
   - name: users_cdc
     table: users
     mode: cdc
-    cdc: { slot: rivet_users }
+    cdc: { slot: rivet_users, checkpoint: /var/lib/rivet/users.ckpt }
     ...
 ```
 
@@ -210,7 +214,7 @@ exports:
     tables: [orders, users, payments]
     mode: cdc
     format: parquet
-    cdc: { slot: rivet_app, until_current: true }
+    cdc: { slot: rivet_app, checkpoint: /var/lib/rivet/app.ckpt, until_current: true }
     destination: { type: local, path: /data/cdc }   # → /data/cdc/orders/, /data/cdc/users/, …
 ```
 
@@ -1537,8 +1541,10 @@ needs its own stream objects and its own state, or the two configs consume each 
   the binlog itself is not consumed by a reader, so a second config loses
   nothing from it.
 - **Every engine**: its own state (a state DB of its own, or a config directory of its own for the
-  SQLite file), or on a shared state its own export name or destination. Two configs that share all
-  three and capture other tables are refused, `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5).
+  SQLite file), or on a shared state an export name of its own. A second config with the name, the source and the
+  `checkpoint:` line of the first that captures other tables or delivers elsewhere is refused,
+  `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5)
+  ([whose position it is](state.md#the-position-of-a-cdc-stream-v45)).
 
 ### Recovery, in one line
 

@@ -1102,7 +1102,7 @@ pub(crate) mod codes {
         /// A CDC checkpoint is the one another stream (another config's export, or a `rivet cdc` command) still reads.
         pub const SOURCE_CDC_CHECKPOINT_SHARED: Code = refusal(
             "RIVET_SOURCE_CDC_CHECKPOINT_SHARED",
-            "give the export a name, a destination or a `cdc.checkpoint` of its own, as the message names (the `rivet cdc` command a `--checkpoint`), and keep the other stream's position; with `cdc.initial: snapshot` an export's first run re-reads every table",
+            "give the export a name of its own (or a `cdc.checkpoint`, as the message names; the `rivet cdc` command a `--checkpoint`), and keep the other stream's position; with `cdc.initial: snapshot` an export's first run re-reads every table",
         );
         pub const SOURCE_CDC_CHECKPOINT_INVALID: Code = refusal(
             "RIVET_SOURCE_CDC_CHECKPOINT_INVALID",

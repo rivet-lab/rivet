@@ -370,9 +370,9 @@ impl StateDb {
         self.allow_writes("lost_end", "export_metrics");
     }
 
-    /// Make the state refuse every position a CDC stream keeps.
+    /// Make the state refuse every position a CDC stream keeps after its first.
     pub fn refuse_positions(&self) {
-        self.fail_writes("lost_position", "insert", "cdc_position", "1 = 1");
+        self.fail_writes("lost_position", "update", "cdc_position", "1 = 1");
     }
 
     /// Undo [`StateDb::refuse_positions`].

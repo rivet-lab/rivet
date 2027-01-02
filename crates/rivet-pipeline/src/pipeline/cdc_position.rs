@@ -1,7 +1,6 @@
 //! When a run keeps, forgets or refuses to go without the position of a change stream.
 
 use crate::config::capability::EngineCapabilities as _;
-use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::manifest::RunManifest;
 use crate::pipeline::cdc_admission::Stream;
@@ -11,17 +10,10 @@ use crate::source::cdc::{KeptPosition, PositionStore as _};
 use crate::state::{ProgressKey, RunScope, StateStore};
 use rivet_load::facade::cdc_position::StreamPosition;
 
-/// The position an open stream keeps, over a connection of its own to `state`.
+/// The position an open stream keeps, over the connection of `state`.
 pub(super) fn kept_by_a_stream(stream: Stream<'_>, state: &StateStore) -> Result<KeptPosition> {
-    let Stream {
-        config,
-        export,
-        config_path,
-        ..
-    } = stream;
-    let own = StateStore::open_at_ref(state.state_ref())?;
-    let position = StreamPosition::of(config, export, config_path, Some(own));
-    Ok(KeptPosition::in_store(position))
+    let own = state.another_handle()?;
+    Ok(KeptPosition::in_store(stream.position(Some(own))))
 }
 
 /// A stream whose server holds the log for it, and of which the state held no position before its run.
@@ -32,13 +24,9 @@ pub(super) struct Unrecorded<'a> {
 
 impl<'a> Unrecorded<'a> {
     /// The stream of `export` in `state`, before the run records its position.
-    pub(super) fn of(
-        config: &Config,
-        export: &ExportConfig,
-        config_path: &str,
-        state: &'a StateStore,
-    ) -> Self {
-        let position = StreamPosition::of(config, export, config_path, Some(state));
+    pub(super) fn of(stream: Stream<'_>, state: &'a StateStore) -> Self {
+        let Stream { config, export, .. } = stream;
+        let position = stream.position(Some(state));
         let none =
             config.source.source_type.pins_log_for_reader() && matches!(position.load(), Ok(None));
         Self {
@@ -203,7 +191,7 @@ mod tests {
         std::fs::write(dir.join("manifest.json"), text).unwrap();
     }
 
-    /// An open stream records over a connection of its own into the state its run uses.
+    /// An open stream records into the state its run uses.
     #[test]
     fn an_open_stream_records_into_the_state_of_its_run() {
         let dir = tempfile::tempdir().unwrap();
@@ -239,7 +227,10 @@ mod tests {
             if before {
                 position.save(&at(1)).unwrap();
             }
-            let unrecorded = Unrecorded::of(&config, &export, &path, &state);
+            let unrecorded = Unrecorded::of(
+                Stream::alone(TEST_ASSEMBLY, &config, &export, &path),
+                &state,
+            );
             position.save(&at(2)).unwrap();
             if delivered {
                 state

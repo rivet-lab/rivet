@@ -553,19 +553,16 @@ const MIGRATIONS: &[(i64, &str)] = &[
         r#"CREATE TABLE cdc_position (
             export_name TEXT NOT NULL,
             source TEXT NOT NULL,
-            destination TEXT NOT NULL,
-            checkpoint TEXT NOT NULL DEFAULT '',
+            kept_as TEXT NOT NULL,
             config TEXT,
-            config_mark TEXT,
+            destination TEXT NOT NULL,
             tables TEXT,
-            slot TEXT,
             position TEXT,
-            came_from TEXT,
             updated_at TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (export_name, source, destination, checkpoint)
+            PRIMARY KEY (export_name, source, kept_as)
         );
-        INSERT INTO cdc_position (export_name, source, destination, position)
-            SELECT export_name, source, destination,
+        INSERT INTO cdc_position (export_name, source, kept_as, destination, position)
+            SELECT export_name, source, 'into ' || destination, destination,
                    '{"lsn":"' || lsn || '","confirmed_first":true}'
             FROM cdc_slot_position;
         DROP TABLE cdc_slot_position;"#,
@@ -1051,20 +1048,17 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         r#"CREATE TABLE IF NOT EXISTS cdc_position (
             export_name TEXT NOT NULL,
             source TEXT NOT NULL,
-            destination TEXT NOT NULL,
-            checkpoint TEXT NOT NULL DEFAULT '',
+            kept_as TEXT NOT NULL,
             config TEXT,
-            config_mark TEXT,
+            destination TEXT NOT NULL,
             tables TEXT,
-            slot TEXT,
             position TEXT,
-            came_from TEXT,
             updated_at TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (export_name, source, destination, checkpoint)
+            PRIMARY KEY (export_name, source, kept_as)
         );
         DO $$ BEGIN IF to_regclass('cdc_slot_position') IS NOT NULL THEN
-        INSERT INTO cdc_position (export_name, source, destination, position)
-            SELECT export_name, source, destination,
+        INSERT INTO cdc_position (export_name, source, kept_as, destination, position)
+            SELECT export_name, source, 'into ' || destination, destination,
                    '{"lsn":"' || lsn || '","confirmed_first":true}'
             FROM cdc_slot_position;
         DROP TABLE cdc_slot_position;
@@ -2327,8 +2321,8 @@ mod tests {
     const SLOT_ROW: &str = "INSERT INTO cdc_slot_position (export_name, source, destination, slot, lsn) \
          VALUES ('orders', 'postgres://h:5432/app', 'file:///out', 's', '0/16B3748');";
     const POSITION_ROW: &str = "SELECT export_name || ' ' || source || ' ' || destination || ' ' || \
-         COALESCE(config, 'no config') || ' ' || position FROM cdc_position";
-    const KEPT_ROW: &str = r#"orders postgres://h:5432/app file:///out no config {"lsn":"0/16B3748","confirmed_first":true}"#;
+         COALESCE(config, 'no config') || ' ' || kept_as || ' ' || position FROM cdc_position";
+    const KEPT_ROW: &str = r#"orders postgres://h:5432/app file:///out no config into file:///out {"lsn":"0/16B3748","confirmed_first":true}"#;
 
     /// v45 keeps the slot position of a v44 state as the stream's position, without a config, and drops the old table.
     #[test]

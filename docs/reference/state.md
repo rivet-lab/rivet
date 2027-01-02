@@ -135,80 +135,31 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
 
 - **The upgrade.** The first run of a stream after the upgrade reads the file `cdc.checkpoint` names,
   writes its position into the state and renames the file to `<file>.moved-to-state`. Nothing is to be
-  done. The `checkpoint:` line can stay in the config or go; when it goes before that first run, the
-  position in the file is not found. `check`, `doctor` and `plan` read the file and move nothing.
-- **Whose position it is.** A `checkpoint:` line names the position, as it named the file before: whatever
-  the export name, the destination, the address or the values of variables are, a run goes on from what
-  the last run kept under that path. With the state in a SQLite file the path itself is the name. Two paths
-  are one when they lead to one place (`./ck`, `ck`, the full path), and a folder that is moved with its
-  config and state keeps its positions. A state in PostgreSQL may serve several hosts, each with that path on
-  a disk of its own, so there the first run leaves a small file beside it, `<checkpoint>.stream`. It holds an
-  id and no position, and the position is kept under that id. Without a `checkpoint:` line a stream is
-  an export name, a source (engine, host, port and database) and a destination with its variables filled in,
-  and no file is left.
-- **A stream without a position of its own** takes over an earlier one only when all of this holds: the
-  config did not change more than one of the name, the source and the destination, the earlier stream read
-  one of its tables, no config reads that stream any more, and it read through the same slot or from this
-  config file. The `checkpoint:` line may be changed, added or taken out. A config that cannot be
-  loaded where the run is (a variable or a secret only another job has) reads its streams as long as its
-  text names them. So an edited name, destination or address goes on, and of two streams joined
-  into one, under a new name or an old one, the position that stands first in the log counts: a change
-  may be delivered twice, none is skipped.
-- **Hosts that share a state.** With a `checkpoint:` line and a state in PostgreSQL each host keeps its own
-  position, told by the `.stream` file on its disk. A run that finds no such file, and no old checkpoint
-  file, looks at what the state holds. A stream of the same name, source and destination in a bucket is taken
-  over, as a worker that keeps no disk needs it. On a PostgreSQL source the slot says where to go on. Any
-  other earlier stream that read the same may be another host's, so the run is refused,
-  `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), and says what to do: give this host an export name of its
-  own, put the file back, take the `checkpoint:` line out where no disk outlives a run, or start anew with
-  `rivet state reset`, which starts over the one stream it is run for. The same happens when the path in `checkpoint:` is changed after its `.stream` file was
-  deleted. Do not copy that file to another host: the two would be one stream, and each would get only what
-  the other did not read. Hosts that mount one folder with the config and a SQLite state are one stream too;
-  one whose old file holds another position than the state is refused with the same code.
-- **Hosts without a `checkpoint:` line.** With the state in PostgreSQL and a destination of one host alone (a
-  local folder, stdout or a store on localhost) nothing would tell two hosts with one config apart, and each would skip what the
-  other read. So on MySQL, SQL Server, Oracle and MongoDB such a run is refused before it reads,
-  `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1), also on a single host: add `checkpoint: ./cdc.ckpt` under
-  `cdc:`. No position is kept there, only the `.stream` file. A SQLite state or a destination in a bucket
-  needs no such line, and on PostgreSQL the slot has one reader: give each host a slot of its own. Name a
-  checkpoint too where each host has a store of its own under one address (`http://minio:9000` in a compose
-  file): rivet cannot see that these are two.
-- **An edit taken back.** With a position named by `checkpoint:` the run just goes on from it.
-  Without that line an edited name put back goes on from where the stream stands by then, as the
-  destination holds what was read in between. A destination put back goes on from its own position, and
-  gets the changes the other place was given too: the state cannot tell this from two hosts that each run
-  a config at the same path into a place of its own, where anything else would skip changes. For the same
-  reason a name put back over a local folder goes on from its own position when the state is in PostgreSQL.
-  On a PostgreSQL source the slot no longer holds those changes, so the run is refused,
-  `RIVET_SOURCE_CDC_LOG_GAP` (exit 5), and names the other place: move its files, then run `rivet state
-  reset`. The `endpoint` and the `account_name` are part of the place, so another address of the same
-  store that is taken back counts as another place too. A second place begins where the first one stands,
-  also on SQL Server, where 0.35 gave it every retained change.
-- **Streams joined, split and told apart.** On PostgreSQL each slot has its own log, so a changes-only
-  stream that joins streams of several slots is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5): put the
-  earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is
-  a new stream and starts as a first run does; an edit of the name and the destination at once is one.
-  One config file run into several places by a variable in `name:` or in the destination (`out/${D}`) is
-  a stream for each value. After an edit rivet may not be able to tell which of these streams a place was
-  (a renamed variable, a new value, a variable taken out). It then goes on from the earliest position any
-  of them stands at, so a place may get a change twice and never skips one. A place that is named anew
-  each day should use `{date}`, which is one stream; a variable whose value begins with a date
-  (`2027-01-31`, `20270131`) is read the same way, each day from where the day before stopped, and so is
-  any variable of a config whose `checkpoint:` line does not take it, also when its values come back, as
-  weekdays do. Without a `checkpoint:` line a value that comes back goes on from its own position: its place
-  gets the changes of the other values too, and on a PostgreSQL source with one slot the run is refused,
-  `RIVET_SOURCE_CDC_LOG_GAP` (exit 5). Use `{date}` for the day there, or name a checkpoint. A variable
-  the checkpoint does take (`checkpoint: ./ck_${REGION}`)
-  keeps a position for each value, also when the destination takes another variable in its place: a new
-  value starts as a new stream does, and with a destination
-  `out/${REGION}/${RUN}` each run goes on from the last one of its region. So keep a `checkpoint:` line
-  that takes a variable, also once its files are moved into the state.
-  A table moved out of an export that keeps its name (`shop: [t1, t2]` becomes `shop: [t1]` and
-  `moved: [t2]`) is not covered: its new export starts at the current position with a warning, so the
-  changes to that table since the last run of `shop` are not delivered. Run `shop` once more before the
-  edit, with no writes to the table until the new export has run, or give the new export
-  `initial: snapshot`. After a changed destination the run warns that the changes
-  delivered before stay in the old place: move those files too, or take a new baseline.
+  done. Keep the `checkpoint:` line: the position in the file is found by it. `check`, `doctor` and
+  `plan` read the file and move nothing.
+- **Whose position it is.** A stream is an export name, a source (engine, host, port and database) and its
+  `checkpoint:` line with the variables filled in. The line is a name now: no file is made at the path. It is
+  required where it was before (MySQL, Oracle and MongoDB; on SQL Server for a baseline). A stream without
+  the line is named by its destination instead. A variable in the line (`checkpoint: ./ck_${REGION}`) keeps a
+  position for each value.
+- **Any host goes on.** What a host has on its disk does not matter: a run on a new worker with the same
+  config finds the row and goes on from it. For two copies of one source that are read apart, give the two
+  exports different names. Containers that run one config path (`/app/rivet.yaml`) with one export name on one
+  state are one stream to rivet, whatever differs inside: each gets only what the other did not read.
+- **A config that is edited.** With a `checkpoint:` line the tables and the destination may change: the run
+  goes on, and what was delivered before stays in the old place. A changed export name or source address goes
+  on too, as long as the line stays, and so does a changed line, as long as the name, the source and the destination
+  stay. Any other edit of these makes a new stream, which starts as a first run does (on PostgreSQL where the
+  slot stands).
+- **Another config under the same name.** A config that gives an export the name, the source and the line of
+  another config's stream, and reads other tables or delivers to another place, is refused before it reads,
+  `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5): give the export a name of its own. An old checkpoint file
+  that holds another position than the state (two hosts that each kept a file under 0.35) is refused with
+  `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5) and the same way out.
+- **Streams joined and split.** An export that takes over the table of another stream goes on from its own
+  position, and so misses the changes to that table between the two, as in 0.35. A table moved into a new
+  export starts at the current position. Run both once more before such an edit, with no writes to the table
+  until the next run, or give the new export `initial: snapshot`.
 - **Another server at the address.** The position names its server's log (on MongoDB, a place only that
   log holds), so a stream whose address now leads to another server is refused. On PostgreSQL that is
   what a missing slot is refused by, so a failover to a server without the slot stops instead of losing
@@ -222,8 +173,6 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   A damaged record of the captured tables stops the run too, `RIVET_STATE_RECORD_UNREADABLE` (exit 1),
   with the same ways out.
   On PostgreSQL the slot still holds the position, so the stream goes on.
-- **Two configs on one stream.** Two configs that give one export name, source and destination to other
-  tables are refused, `RIVET_SOURCE_CDC_CHECKPOINT_SHARED` (exit 5).
 
 On PostgreSQL the row is what the slot is compared with: a slot that stands past it is refused with
 `RIVET_SOURCE_CDC_LOG_GAP`, as another reader took the changes between. The v45 migration moves the rows

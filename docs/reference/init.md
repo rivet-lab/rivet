@@ -137,13 +137,14 @@ keeps `rivet_<table>` and `server_id: 4271` and says beside each that it is one 
 CDC export of a table is named `<table>_cdc` and writes to `exports/<table>_cdc/`, beside the
 batch export of the table, never inside it.
 
-The CDC destination is named after the file too (since 0.32.2): `-o rivet.yaml` writes the destination `./output/rivet/<table>_cdc/` (`exports/rivet/<table>_cdc/`
-in a bucket, `rivet/cdc/` / `./output/rivet/cdc/` for a whole-schema stream). init refuses
-`RIVET_INIT_CDC_NAME_TAKEN` (exit 5), writing nothing, when another config in the directory names the
-same destination: write the config under another `-o` name. The scaffold has no `checkpoint:` line: the
-position of the stream is kept in the [state database](state.md#the-position-of-a-cdc-stream-v45). Add one
-when the state is in PostgreSQL and the destination is a local folder (not for a PostgreSQL source): the run
-is refused without it.
+The checkpoint line and the CDC destination are named after the file too (since 0.32.2): `-o
+rivet.yaml` writes `checkpoint: ./cdc/rivet_<table>.ckpt` (`./cdc/rivet_<schema>_cdc.ckpt` for a
+whole-schema stream) and the destination `./output/rivet/<table>_cdc/` (`exports/rivet/<table>_cdc/`
+in a bucket, `rivet/cdc/` / `./output/rivet/cdc/` for a whole-schema stream). The line names the position
+of the stream in the [state database](state.md#the-position-of-a-cdc-stream-v45); no file is made there. init
+refuses `RIVET_INIT_CDC_NAME_TAKEN` (exit 5), writing nothing, when a checkpoint file of an older release is
+there or another config in the directory names the same checkpoint or destination: write the config under
+another `-o` name.
 
 `rivet cdc --checkpoint <file>` keeps its position in that file and records itself as its owner
 (`<file>.owner`). It is refused the file of an export, and an export the file a `rivet cdc` command

@@ -20,12 +20,11 @@ impl Rig {
         let cdc_lines: Vec<String> = self
             .cdc_lines
             .iter()
-            .filter_map(|l| {
-                let ckpt = self.checkpoint();
-                match l == "__CKPT__" {
-                    false => Some(l.clone()),
-                    true => (self.ckpt_override.is_some() || self.names_checkpoint(&ckpt))
-                        .then(|| format!("checkpoint: \"{}\"", ckpt.display())),
+            .map(|l| {
+                if l == "__CKPT__" {
+                    format!("checkpoint: \"{}\"", self.checkpoint().display())
+                } else {
+                    l.clone()
                 }
             })
             .collect();
