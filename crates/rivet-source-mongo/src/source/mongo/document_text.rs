@@ -239,8 +239,27 @@ fn sorted(options: &str) -> Vec<char> {
     letters
 }
 
-/// The ids and texts a batch was built from, as the value checksum reads them.
-pub(super) struct MongoCellSource<'a>(pub(super) &'a [(String, String)]);
+/// One document a batch holds.
+pub(super) struct Row {
+    /// The text of the `_id`.
+    pub(super) id: String,
+    /// The type of the `_id`, for a read whose rows carry it.
+    pub(super) id_type: Option<&'static str>,
+    pub(super) document: String,
+}
+
+impl Row {
+    /// The cells of the row, in the order of the columns.
+    pub(super) fn cells(&self) -> impl Iterator<Item = &str> {
+        let id_type = self.id_type.into_iter();
+        std::iter::once(self.id.as_str())
+            .chain(id_type)
+            .chain(std::iter::once(self.document.as_str()))
+    }
+}
+
+/// The rows a batch was built from, as the value checksum reads them.
+pub(super) struct MongoCellSource<'a>(pub(super) &'a [Row]);
 
 impl MongoCellSource<'_> {
     /// Refuses `batch` when a column of it holds another text than the one held.
@@ -257,12 +276,7 @@ impl CellSource for MongoCellSource<'_> {
     }
 
     fn utf8(&self, col: usize, row: usize) -> Option<Cow<'_, [u8]>> {
-        let (id, text) = self.0.get(row)?;
-        let cell = match col {
-            0 => id,
-            1 => text,
-            _ => return None,
-        };
+        let cell = self.0.get(row)?.cells().nth(col)?;
         Some(Cow::Borrowed(cell.as_bytes()))
     }
 
@@ -341,7 +355,7 @@ mod tests {
 
     use crate::config::{MongoConfig, MongoJsonMode};
     use crate::error::Result;
-    use crate::source::mongo::document_text::{DocumentText, MongoCellSource};
+    use crate::source::mongo::document_text::{DocumentText, MongoCellSource, Row};
     use crate::source::value_checksum::CellSource;
     use arrow::array::RecordBatch;
     use arrow::datatypes::{DataType, SchemaRef};
@@ -551,9 +565,26 @@ mod tests {
         assert_eq!(of(&verify), (false, true));
     }
 
+    /// A held row of these cells.
+    fn row(id: &str, id_type: Option<&'static str>, document: &str) -> Row {
+        Row {
+            id: id.to_string(),
+            id_type,
+            document: document.to_string(),
+        }
+    }
+
+    /// The type of an `_id` stands between it and the document, where the row carries one.
+    #[test]
+    fn a_row_gives_its_cells_in_the_order_of_the_columns() {
+        let cells = |row: Row| row.cells().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(cells(row("1", None, "{}")), ["1", "{}"]);
+        assert_eq!(cells(row("1", Some("string"), "{}")), ["1", "string", "{}"]);
+    }
+
     #[test]
     fn a_document_has_no_cell_of_another_type_or_place() {
-        let held = [("1".to_string(), "{}".to_string())];
+        let held = [row("1", None, "{}")];
         let cells = MongoCellSource(&held);
         assert!(cells.utf8(1, 0).is_some_and(|text| *text == *b"{}"));
         assert!(cells.utf8(2, 0).is_none() && cells.utf8(0, 1).is_none());
@@ -569,7 +600,7 @@ mod tests {
 
     #[test]
     fn a_batch_is_refused_beside_other_ids_or_texts() {
-        let held = [("1", "{}"), ("2", "[]")].map(|(i, d)| (i.to_string(), d.to_string()));
+        let held = [row("1", None, "{}"), row("2", None, "[]")];
         let field = |name| Field::new(name, DataType::Utf8, false);
         let schema: SchemaRef = Arc::new(Schema::new(vec![field("_id"), field("document")]));
         let said = |ids: [&str; 2], docs: [&str; 2]| {

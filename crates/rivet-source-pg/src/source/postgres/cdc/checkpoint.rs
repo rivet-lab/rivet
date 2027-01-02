@@ -504,6 +504,7 @@ mod tests {
             checkpoint: Some(file),
             position: Some(&position),
             prior: Default::default(),
+            keys_owed: &[],
             anew: false,
             export_args: None,
         });
