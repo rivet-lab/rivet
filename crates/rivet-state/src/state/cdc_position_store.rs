@@ -309,13 +309,13 @@ impl CdcPositions<'_> {
         )
     }
 
-    /// Have every stream of `export` on `source` start over but those `kept` by another; how many were kept.
+    /// Have every stream of `export` on `source` start over but those `kept`; which of those go on from a position.
     pub fn start_over(
         &self,
         export: &str,
         source: &str,
         kept: impl Fn(&CdcStream) -> bool,
-    ) -> Result<usize> {
+    ) -> Result<Vec<CdcStream>> {
         let rows = self.store.db.query(
             &format!("SELECT {COLUMNS} FROM cdc_position WHERE export_name = ?1 AND source = ?2"),
             &[export.into(), source.into()],
@@ -331,7 +331,8 @@ impl CdcPositions<'_> {
                 &[export, source, destination, checkpoint, now],
             )?;
         }
-        Ok(others.len())
+        let goes_on = others.into_iter().filter(|row| row.position.is_some());
+        Ok(goes_on.map(|row| row.stream).collect())
     }
 
     /// Record `position` as where `stream` goes on from, in the place of what its checkpoint held under another name, source or destination, `None` when it starts over, and `came_from` as the rows it went on from.
@@ -509,7 +510,7 @@ mod tests {
             }
             let left = s.cdc_positions();
             let left = left.start_over(&e, &gone.source, |of| !of.checkpoint.is_empty());
-            assert_eq!(left.unwrap(), 1);
+            assert_eq!(left.unwrap(), std::slice::from_ref(&another));
             let at = |of: &CdcStream| s.cdc_positions().of(of).unwrap().unwrap().position;
             assert_eq!(at(&gone), None);
             assert_eq!(at(&kept).as_deref(), Some("1"));

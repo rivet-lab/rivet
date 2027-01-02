@@ -161,7 +161,7 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   other earlier stream that read the same may be another host's, so the run is refused,
   `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), and says what to do: give this host an export name of its
   own, put the file back, take the `checkpoint:` line out where no disk outlives a run, or start anew with
-  `rivet state reset`, which leaves the positions of the other hosts as they are. The same happens when the path in `checkpoint:` is changed after its `.stream` file was
+  `rivet state reset`, which starts over the one stream it is run for. The same happens when the path in `checkpoint:` is changed after its `.stream` file was
   deleted. Do not copy that file to another host: the two would be one stream, and each would get only what
   the other did not read. Hosts that mount one folder with the config and a SQLite state are one stream too;
   one whose old file holds another position than the state is refused with the same code.

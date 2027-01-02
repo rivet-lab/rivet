@@ -154,83 +154,80 @@ fn an_edited_stream_goes_on_from_its_position(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
         let one_host = url.is_none() && state_url_under_test().is_none();
-        let named = naming_a_file(kind, "pos_edited", url.clone());
-        edit_and_take_back(kind, named, [true; 2]);
-        let unnamed = keeping_no_file(kind, "pos_edited", url);
-        edit_and_take_back(kind, unnamed, [false, one_host]);
+        for is_named in [true, false] {
+            let mut scn = match is_named {
+                true => naming_a_file(kind, "pos_edited", url.clone()),
+                false => keeping_no_file(kind, "pos_edited", url.clone()),
+            };
+            let (one_for_places, one_for_names) = (is_named, is_named || one_host);
+            scn.rig.rebuilt(|rig| {
+                rig.no_oracle(
+                    "the oracle names a stream by what this cell edits; the ids are read below",
+                )
+            });
+            scn.rig.run_ok();
+            deliver(&mut scn, 1);
+            let (first, named) = (scn.rig.out_dir(), scn.rig.export_name().to_string());
+            let address = scn.rig.cdc_source_url().to_string();
+            scn.insert(2);
+            scn.rig.rebuilt(|rig| rig.export_named("renamed"));
+            deliver(&mut scn, 3);
+            assert_eq!(delivered(kind, &first), [1, 2, 3], "renamed");
+            let second = first.with_file_name("second");
+            scn.insert(4);
+            scn.rig.rebuilt(|rig| rig.dest_path(second.clone()));
+            let said = scn.rig.run_ok_capture();
+            let stay = format!(
+                "the changes delivered before this run stay in {}",
+                first.display()
+            );
+            assert!(said.contains(&stay), "{kind:?}: {said}");
+            deliver(&mut scn, 5);
+            assert_eq!(delivered(kind, &second), [4, 5], "another destination");
+            scn.insert(6);
+            let url = address.replace("127.0.0.1", "localhost");
+            scn.rig.rebuilt(|rig| rig.source_url(&url));
+            deliver(&mut scn, 7);
+            assert_eq!(delivered(kind, &second), [4, 5, 6, 7], "another address");
+            assert_eq!(delivered(kind, &first), [1, 2, 3]);
+            scn.insert(8);
+            scn.rig.rebuilt(|rig| rig.dest_path(first.clone()));
+            deliver(&mut scn, 9);
+            scn.insert(10);
+            scn.rig.rebuilt(|rig| rig.source_url(&address));
+            if one_for_places {
+                deliver(&mut scn, 11);
+            } else {
+                deliver_again(kind, &mut scn, 11, &second);
+            }
+            let sorted = || {
+                let mut ids = delivered(kind, &first);
+                ids.sort_unstable();
+                ids
+            };
+            let mut back: Vec<i64> = vec![1, 2, 3, 8, 9, 10, 11];
+            let pinned = kind.pins_log_for_reader();
+            if !one_for_places && !pinned {
+                back.extend(4..10);
+            }
+            back.sort_unstable();
+            assert_eq!(sorted(), back, "the place and the address taken back");
+            scn.insert(12);
+            scn.rig.rebuilt(|rig| rig.export_named(&named));
+            if one_for_names {
+                deliver(&mut scn, 13);
+            } else {
+                deliver_again(kind, &mut scn, 13, &first);
+            }
+            back.extend([12, 13]);
+            if !one_for_names && !pinned {
+                back.extend(2..12);
+            }
+            back.sort_unstable();
+            assert_eq!(sorted(), back, "every edit taken back");
+            assert_eq!(delivered(kind, &second), [4, 5, 6, 7]);
+        }
     });
-}
-
-/// The edits of one stream, and the changes each place gets; whether it has one position for both places, and for both names in one place.
-fn edit_and_take_back(
-    kind: SourceType,
-    mut scn: CdcScenario,
-    [one_for_places, one_for_names]: [bool; 2],
-) {
-    scn.rig.rebuilt(|rig| {
-        rig.no_oracle("the oracle names a stream by what this cell edits; the ids are read below")
-    });
-    scn.rig.run_ok();
-    deliver(&mut scn, 1);
-    let (first, named) = (scn.rig.out_dir(), scn.rig.export_name().to_string());
-    let address = scn.rig.cdc_source_url().to_string();
-    scn.insert(2);
-    scn.rig.rebuilt(|rig| rig.export_named("renamed"));
-    deliver(&mut scn, 3);
-    assert_eq!(delivered(kind, &first), [1, 2, 3], "renamed");
-    let second = first.with_file_name("second");
-    scn.insert(4);
-    scn.rig.rebuilt(|rig| rig.dest_path(second.clone()));
-    let said = scn.rig.run_ok_capture();
-    let stay = format!(
-        "the changes delivered before this run stay in {}",
-        first.display()
-    );
-    assert!(said.contains(&stay), "{kind:?}: {said}");
-    deliver(&mut scn, 5);
-    assert_eq!(delivered(kind, &second), [4, 5], "another destination");
-    scn.insert(6);
-    let url = address.replace("127.0.0.1", "localhost");
-    scn.rig.rebuilt(|rig| rig.source_url(&url));
-    deliver(&mut scn, 7);
-    assert_eq!(delivered(kind, &second), [4, 5, 6, 7], "another address");
-    assert_eq!(delivered(kind, &first), [1, 2, 3]);
-    scn.insert(8);
-    scn.rig.rebuilt(|rig| rig.dest_path(first.clone()));
-    deliver(&mut scn, 9);
-    scn.insert(10);
-    scn.rig.rebuilt(|rig| rig.source_url(&address));
-    if one_for_places {
-        deliver(&mut scn, 11);
-    } else {
-        deliver_again(kind, &mut scn, 11, &second);
-    }
-    let sorted = || {
-        let mut ids = delivered(kind, &first);
-        ids.sort_unstable();
-        ids
-    };
-    let mut back: Vec<i64> = vec![1, 2, 3, 8, 9, 10, 11];
-    let pinned = kind.pins_log_for_reader();
-    if !one_for_places && !pinned {
-        back.extend(4..10);
-    }
-    back.sort_unstable();
-    assert_eq!(sorted(), back, "the place and the address taken back");
-    scn.insert(12);
-    scn.rig.rebuilt(|rig| rig.export_named(&named));
-    if one_for_names {
-        deliver(&mut scn, 13);
-    } else {
-        deliver_again(kind, &mut scn, 13, &first);
-    }
-    back.extend([12, 13]);
-    if !one_for_names && !pinned {
-        back.extend(2..12);
-    }
-    back.sort_unstable();
-    assert_eq!(sorted(), back, "every edit taken back");
-    assert_eq!(delivered(kind, &second), [4, 5, 6, 7]);
 }
 
 /// One config read into two places by a variable is two streams, each with a slot of its own where the server holds the log: an edit elsewhere in the file, or one that adds a variable to the place, moves neither onto the position of the other.
@@ -290,7 +287,7 @@ fn two_values_of_a_variable_are_two_streams(kind: SourceType) {
     });
 }
 
-/// A place new in each run goes on from the one before it, of its own value of the variable the checkpoint takes: each value gets each change once, and another value moves neither.
+/// A place new in each run goes on from the one before it, of its own value of the variable the checkpoint takes: each value gets each change once, and neither another value nor its `rivet state reset` moves it.
 fn a_variable_of_the_checkpoint_keeps_its_values_apart(kind: SourceType) {
     needs_stream::<PostgresState>(kind);
     each_state(|url| {
@@ -310,15 +307,15 @@ fn a_variable_of_the_checkpoint_keeps_its_values_apart(kind: SourceType) {
                 }
             })
         });
-        let run = |scn: &CdcScenario, value: &str, run: i64| {
-            let ran = scn.rig.cli_env(
-                &["run"],
-                &[("D", value), ("T", value), ("RUN", &format!("r{run}"))],
-            );
-            assert!(
-                ran.status.success(),
-                "{kind:?}, {value}, run {run}: {ran:?}"
-            );
+        let on = |scn: &CdcScenario, value: &str, run: i64, args: &[&str]| {
+            let run = format!("r{run}");
+            let values = [("D", value), ("T", value), ("RUN", run.as_str())];
+            let ran = scn.rig.cli_env(args, &values);
+            assert!(ran.status.success(), "{kind:?}, {value}, {run}: {ran:?}");
+            String::from_utf8_lossy(&ran.stderr).into_owned()
+        };
+        let run = |scn: &CdcScenario, value: &str, n: i64| {
+            on(scn, value, n, &["run"]);
         };
         let [a, b] = values.each_ref().map(String::as_str);
         run(&scn, a, 0);
@@ -333,13 +330,20 @@ fn a_variable_of_the_checkpoint_keeps_its_values_apart(kind: SourceType) {
                 run(&scn, value, id);
             }
         }
-        for value in [a, b] {
-            let runs = (0..5).map(|n| out.join(value).join(format!("r{n}")));
+        scn.insert(5);
+        scn.settle();
+        let reset = ["state", "reset", "--export", scn.rig.export_name()];
+        let said = on(&scn, a, 5, &reset);
+        let other = out.join(b).display().to_string();
+        assert!(said.contains(&other), "{kind:?}: {said}");
+        run(&scn, b, 5);
+        for (value, every) in [(a, 1..=4), (b, 1..=5)] {
+            let runs = (0..6).map(|n| out.join(value).join(format!("r{n}")));
             let ids: Vec<_> = runs
                 .filter(|d| d.is_dir())
                 .flat_map(|d| delivered(kind, &d))
                 .collect();
-            assert_eq!(ids, [1, 2, 3, 4], "{kind:?}, {value}");
+            assert_eq!(ids, every.collect::<Vec<i64>>(), "{kind:?}, {value}");
         }
     });
 }

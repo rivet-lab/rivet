@@ -259,12 +259,14 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         {
             let mut before = state.before_a_change_of(&self.stream.now())?;
             before.retain(|row| !rows.iter().any(|ours| ours.stream == row.stream));
-            before.retain(|row| !has_own || !is_apart(row));
             before.retain(|row| {
                 gained.iter().any(|table| reads(row, table))
                     && self.was_read_here(row)
                     && self.still_read(row).is_none()
             });
+            if has_own || !before.iter().all(is_apart) {
+                before.retain(|row| !is_apart(row));
+            }
             rows.extend(before);
         }
         ended.extend(rows.iter().cloned());
@@ -696,21 +698,29 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         self.file.retire(&self.stream.in_the_state())
     }
 
-    /// Record that every stream the export has on this source starts over, whatever its place is, but one that another disk marks: that may be another host's, which reads on.
-    pub fn start_every_stream_over(&self) -> Result<()> {
+    /// Record on the operator's word that the stream starts over, and say which others of the export read on: those of other values of a variable, of other hosts and of earlier places.
+    pub fn reset(&self) -> Result<()> {
         self.start_over()?;
+        let mine = self.stream.now();
         let of_another = |of: &CdcStream| {
-            StreamMark::is_elsewhere(&of.checkpoint)
-                && !seeded!("cdc-reset-takes-the-positions-of-other-hosts", true, false)
+            of != &mine
+                && !seeded!(
+                    "cdc-reset-takes-the-positions-of-other-streams",
+                    true,
+                    false
+                )
         };
-        let (export, source) = (&self.stream.named.export, &self.stream.named.source);
         let rows = self.keeper()?.cdc_positions();
-        let left = rows.start_over(export, source, of_another)?;
-        if left > 0 {
+        let left = rows.start_over(&mine.export, &mine.source, of_another)?;
+        if !left.is_empty() {
+            let places: Vec<&str> = left.iter().map(|of| of.destination.as_str()).collect();
             log::warn!(
-                "cdc: export '{export}' keeps {left} more position(s) in the state DB that other \
-                 hosts marked; they were left as they are. Run `rivet state reset` on the host \
-                 whose stream is to start over"
+                "cdc: export '{}' starts over into {}. Its other streams keep their positions in \
+                 the state DB: {}. To start one of those over, run `rivet state reset` with the \
+                 values of its variables, on its host",
+                mine.export,
+                mine.destination,
+                places.join(", ")
             );
         }
         Ok(())
@@ -1583,6 +1593,9 @@ mod tests {
         }
     }
 
+    /// The value by which [`of_host`] is told another checkpoint.
+    const CK: &str = "CK";
+
     /// The config of `engine` in `dir`, which takes the values `of` and names a checkpoint, as a run on the host of that folder reads it.
     fn of_host<'s>(
         dir: &std::path::Path,
@@ -1600,10 +1613,14 @@ mod tests {
             out,
             host: engine,
             slot,
+            ck: of.iter().find(|(k, _)| *k == CK).map_or(F.ck, |(_, v)| v),
             ..F
         };
         std::fs::write(&path, yaml_of(up, of_engine)).unwrap();
-        let params = of.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        let params = of
+            .iter()
+            .filter(|(k, _)| *k != CK)
+            .map(|(k, v)| (k.to_string(), v.to_string()));
         let config = Config::load_with_params(&path, Some(&params.collect())).unwrap();
         StreamPosition::of(&config, &config.exports[0], &path, Some(state))
     }
@@ -1677,6 +1694,19 @@ mod tests {
                     let gone = dir.join(format!("{host}.elsewhere"));
                     std::fs::rename(dir.join(host), gone).unwrap();
                 }
+                if engine != PINNED && !out.contains('H') {
+                    std::fs::rename(dir.join("h1.elsewhere"), dir.join("h1")).unwrap();
+                    let values = [("R", "r17"), (CK, "./new.ckpt")];
+                    let mut edited = of_host(&dir.join("h1"), engine, out, &values, state);
+                    edited.reader.slot = "s".into();
+                    let stands = edited.load().unwrap();
+                    assert_eq!(
+                        stands,
+                        Some(at(15)),
+                        "{engine}, {out}: another checkpoint path"
+                    );
+                    std::fs::rename(dir.join("h1"), dir.join("h1.elsewhere")).unwrap();
+                }
                 let joined = run("h3", 17);
                 if engine == PINNED {
                     assert!(joined.load().is_ok(), "its server holds the log");
@@ -1685,7 +1715,7 @@ mod tests {
                 let refused = joined.settle().unwrap_err();
                 crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
                 assert!(refused.to_string().contains("o.ckpt.stream"), "{refused}");
-                joined.start_every_stream_over().unwrap();
+                joined.reset().unwrap();
                 let anew = run("h3", 18);
                 anew.settle().unwrap();
                 assert_eq!(anew.load().unwrap(), None, "told to start over");
@@ -1871,6 +1901,10 @@ mod tests {
                     );
                     one.save(&at(run + 1)).unwrap();
                     last[place] = Some(run + 1);
+                    if run == 5 {
+                        one.reset().unwrap();
+                        last[place] = None;
+                    }
                 }
             }
         });

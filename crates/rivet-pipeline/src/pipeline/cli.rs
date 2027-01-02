@@ -371,7 +371,7 @@ pub fn reset_state(config_path: &str, export_name: &str) -> Result<()> {
         ),
         Owner::Declared(_) | Owner::PartitionChild(_) => None,
     };
-    let start_over = || position.map_or(Ok(()), |position| position.start_every_stream_over());
+    let start_over = || position.map_or(Ok(()), |position| position.reset());
     reset_family(&state, &source, &family, config_path, || {}, start_over)?;
     println!("{}", reset_report(&family));
     Ok(())

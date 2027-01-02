@@ -4377,25 +4377,25 @@ seeds:
         switch: cdc-position-of-another-disk-taken
         cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_oracle]
 
-  - name: cdc-reset-takes-the-positions-of-other-hosts
-    class: "`rivet state reset` on one host of several that share a state in PostgreSQL clears the positions of all: the others start at the current end of the log and lack what was written since their last run, exit 0"
-    history: "0.36 before its release: found by the live cell of PR 2209, 2027-01-02; 0.35.0 left the checkpoint file of each host alone"
+  - name: cdc-reset-takes-the-positions-of-other-streams
+    class: "`rivet state reset` of one stream of an export clears the positions of all its streams, those of other values of a variable and of other hosts that share the state: they start at the current end of the log and lack what was written since their last run, exit 0"
+    history: "0.36 before its release: found by a live cell and an independent check of PR 2209, 2027-01-02; 0.35.0 left the other checkpoint files alone"
     scope: source
     engines:
       postgres:
         na: "its server holds the log for the slot, so a stream that starts over reads on from there"
       mysql:
-        switch: cdc-reset-takes-the-positions-of-other-hosts
-        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mysql]
+        switch: cdc-reset-takes-the-positions-of-other-streams
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", hosts_that_share_a_state_read_apart_mysql, a_variable_of_the_checkpoint_keeps_its_values_apart_mysql]
       mssql:
-        switch: cdc-reset-takes-the-positions-of-other-hosts
-        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mssql]
+        switch: cdc-reset-takes-the-positions-of-other-streams
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", hosts_that_share_a_state_read_apart_mssql, a_variable_of_the_checkpoint_keeps_its_values_apart_mssql]
       mongo:
-        switch: cdc-reset-takes-the-positions-of-other-hosts
-        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_mongo]
+        switch: cdc-reset-takes-the-positions-of-other-streams
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", hosts_that_share_a_state_read_apart_mongo, a_variable_of_the_checkpoint_keeps_its_values_apart_mongo]
       oracle:
-        switch: cdc-reset-takes-the-positions-of-other-hosts
-        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", hosts_that_share_a_state_read_apart_oracle]
+        switch: cdc-reset-takes-the-positions-of-other-streams
+        cells: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", hosts_that_share_a_state_read_apart_oracle, a_variable_of_the_checkpoint_keeps_its_values_apart_oracle]
 
   - name: cdc-checkpoint-file-of-another-host-ignored
     class: "hosts share one folder with a SQLite state and keep a checkpoint file each on a disk of their own: the upgrade moves the file of the first, and the file of the next is renamed unread, so that host skips what the first read past it, exit 0"

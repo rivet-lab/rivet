@@ -18,7 +18,7 @@
   holds what the other left (docs/reference/state.md, "Whose position it is"). One config file run into two places by a variable
   stays two streams. `rivet state reset` clears it. A position that stands before the one kept is never written over it, on any source. A SQL Server
   export without a `checkpoint:` line, which read every retained change again in each run, now goes on from
-  where the last run stopped. `rivet cdc --checkpoint` keeps its file. **What to do:** nothing for most setups: the first
+  where the last run stopped. `rivet cdc --checkpoint` keeps its file. `rivet state reset` starts over the one stream it is run for and names the others of the export, those of other values of a variable and of other hosts, which read on. **What to do:** nothing for most setups: the first
   run moves the position out of the old file and renames it to `<file>.moved-to-state`, which is the way
   back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
   every stream ran once, and for good where it takes a variable (`./ck_${REGION}`), as it then says which

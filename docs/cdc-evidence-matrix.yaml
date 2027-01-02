@@ -587,13 +587,13 @@ defects:
     oracle: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_oracle"] }
     mongo: { caught_by: ["lib:a_checkpoint_keeps_one_position_as_its_file_did", "lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mongo"] }
 
-  - id: cdc-reset-takes-the-positions-of-other-hosts
-    what: "`rivet state reset` on one host of several that share a state in PostgreSQL clears the positions of all: the others start at the current end of the log and lack what was written since their last run, exit 0"
+  - id: cdc-reset-takes-the-positions-of-other-streams
+    what: "`rivet state reset` of one stream of an export clears the positions of all its streams, those of other values of a variable and of other hosts that share the state: they start at the current end of the log and lack what was written since their last run, exit 0"
     postgres: { na: "its server holds the log for the slot, so a stream that starts over reads on from there" }
-    mysql: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "hosts_that_share_a_state_read_apart_mysql"] }
-    mssql: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "hosts_that_share_a_state_read_apart_mssql"] }
-    oracle: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "hosts_that_share_a_state_read_apart_oracle"] }
-    mongo: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "hosts_that_share_a_state_read_apart_mongo"] }
+    mysql: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", "hosts_that_share_a_state_read_apart_mysql", "a_variable_of_the_checkpoint_keeps_its_values_apart_mysql"] }
+    mssql: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", "hosts_that_share_a_state_read_apart_mssql", "a_variable_of_the_checkpoint_keeps_its_values_apart_mssql"] }
+    oracle: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", "hosts_that_share_a_state_read_apart_oracle", "a_variable_of_the_checkpoint_keeps_its_values_apart_oracle"] }
+    mongo: { caught_by: ["lib:hosts_that_share_a_state_are_told_apart_by_their_disks", "lib:a_variable_of_the_checkpoint_keeps_its_values_apart", "hosts_that_share_a_state_read_apart_mongo", "a_variable_of_the_checkpoint_keeps_its_values_apart_mongo"] }
 
   - id: cdc-checkpoint-file-of-another-host-ignored
     what: "hosts share one folder with a SQLite state and keep a checkpoint file each on a disk of their own: the upgrade moves the file of the first, and the file of the next is renamed unread, so that host skips what the first read past it, exit 0"
