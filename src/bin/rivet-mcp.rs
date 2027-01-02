@@ -12,8 +12,7 @@
 //!   "mcpServers": {
 //!     "rivet": {
 //!       "command": "rivet-mcp",
-//!       "args": ["--stdio"],
-//!       "env": { "DATABASE_URL": "postgresql://user:pass@localhost/db" }
+//!       "args": ["--config", "/path/to/rivet.yaml"]
 //!     }
 //!   }
 //! }
@@ -22,7 +21,7 @@
 //! ## Claude Code
 //!
 //! ```bash
-//! claude mcp add rivet -- rivet-mcp --stdio
+//! claude mcp add rivet -- rivet-mcp --config rivet.yaml
 //! ```
 
 #![cfg_attr(
@@ -54,18 +53,23 @@
 )]
 
 use clap::Parser;
+use rivet::mcp::Database;
 use rivet_env::facade::host_env;
 
 #[derive(Parser)]
 #[command(
     name = "rivet-mcp",
     version,
-    about = "MCP (Model Context Protocol) server: read-only PG/MySQL/pgBouncer diagnostics over JSON-RPC stdio"
+    about = "MCP (Model Context Protocol) server: read-only questions to PostgreSQL, MySQL, SQL Server, Oracle, MongoDB and pgBouncer over JSON-RPC stdio"
 )]
 struct Args {
     /// Use stdio transport (the only supported transport; flag kept for symmetry with other MCP servers).
     #[arg(long, default_value_t = true)]
     stdio: bool,
+
+    /// Rivet config whose `source:` is the database to ask, of any engine and with the login rivet reads it by. It is asked instead of a URL of the same engine.
+    #[arg(long, value_name = "PATH")]
+    config: Option<String>,
 
     /// Postgres connection URL (overrides DATABASE_URL env var).
     #[arg(long, env = host_env::EnvVar::DatabaseUrl.name(), value_name = "URL")]
@@ -78,14 +82,24 @@ struct Args {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    rivet::mcp::run_stdio(
-        args.pg_url
-            .as_ref()
-            .map(rivet_core::facade::secret::Secret::expose),
-        args.mysql_url
-            .as_ref()
-            .map(rivet_core::facade::secret::Secret::expose),
-    )
+    let config = args
+        .config
+        .as_deref()
+        .map(Database::of_config)
+        .transpose()?;
+    let urls = [args.pg_url, args.mysql_url];
+    let urls = urls.iter().flatten().map(Database::at);
+    let mut databases = Vec::new();
+    for database in config.map(Ok).into_iter().chain(urls) {
+        let database = database?;
+        if databases
+            .iter()
+            .all(|d: &Database| !d.is_of_engine_of(&database))
+        {
+            databases.push(database);
+        }
+    }
+    rivet::mcp::run_stdio(&databases)
 }
 
 #[cfg(test)]
