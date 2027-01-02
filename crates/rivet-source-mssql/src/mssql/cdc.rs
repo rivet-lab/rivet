@@ -965,13 +965,15 @@ fn admit_held_types(
         match unless_denied(source.sets(&sql), tiberius::error::Error::code)? {
             Some(sets) => sets.iter().flatten().for_each(|row| held.take(row)),
             None => log::warn!(target: "rivet::source::mssql::cdc",
-                "mssql cdc: this login may not read `{}.{}`, so rivet cannot see which types                      its `sql_variant` key holds already; those of its changes are still checked",
+                "mssql cdc: this login may not read `{}.{}`, so rivet cannot see which types \
+                 its `sql_variant` key holds already; those of its changes are still checked",
                 relation.schema, relation.table
             ),
         }
     }
     keys.admit(&held, &relation.table)
 }
+
 /// Record in the `checkpoint` file that the rows of the table `keyed` by a load, whose baseline is taken next, carry the type of each `sql_variant` key.
 pub(crate) fn record_variant_keys(
     source: SourceLink<'_>,
@@ -986,6 +988,28 @@ pub(crate) fn record_variant_keys(
         true => Ok(()),
         false => stamped.save(checkpoint),
     }
+}
+
+/// Record in the `checkpoint` file the types each `sql_variant` column of the primary key of `table` holds now, for a stream no load keys yet, whose baseline is taken next: a load keyed later is told them by the files.
+pub(crate) fn record_held_types(
+    source: SourceLink<'_>,
+    (capture_instance, table): (&str, &[String]),
+    checkpoint: &std::path::Path,
+) -> Result<()> {
+    let Some(position) = Position::load(checkpoint)? else {
+        return Ok(());
+    };
+    let mut session = MssqlSource::lent(source)?;
+    let layout = layout_on(&mut session, capture_instance)?;
+    let mut keys = StreamKeys::new(VariantKeys::default(), None, Layout::default());
+    let unread = keys.follow(&layout);
+    if !unread.is_empty() {
+        let relation = captured_relation(&mut session, capture_instance, table)?;
+        admit_held_types(&mut session, &relation, &mut keys, &unread)?;
+        keys.recorded.stamped(&position).save(checkpoint)?;
+    }
+    session.leave(source);
+    Ok(())
 }
 
 /// What a stream that starts over now records of the `sql_variant` keys of the table `keyed` by a load.
@@ -1009,12 +1033,14 @@ pub(crate) fn refuse_untold_keys(
         return Ok(());
     };
     let mut session = MssqlSource::lent(source)?;
-    let relation = captured_relation(&mut session, ci, std::slice::from_ref(&keyed.name))?;
     let layout = layout_on(&mut session, ci)?;
-    let mut keys = StreamKeys::new(recorded, Some(keyed.clone()), Layout::default());
     let all = layout.variant_keys(Some(keyed));
-    keys.follow(&layout);
-    admit_held_types(&mut session, &relation, &mut keys, &all)?;
+    if !all.is_empty() {
+        let relation = captured_relation(&mut session, ci, std::slice::from_ref(&keyed.name))?;
+        let mut keys = StreamKeys::new(recorded, Some(keyed.clone()), Layout::default());
+        keys.follow(&layout);
+        admit_held_types(&mut session, &relation, &mut keys, &all)?;
+    }
     session.leave(source);
     Ok(())
 }
@@ -2022,18 +2048,20 @@ fn refuse_cdc_off(enabled: bool) -> Result<()> {
     )
 }
 
-/// T-SQL: the position before every change instance `@P1` will hold when the capture job has not reached its start, otherwise the end of the scanned log.
+/// T-SQL: the position before every change instance `@P1` will hold when the capture job has not reached its start, otherwise the end of the scanned log; and how many `sql_variant` columns the instance captures.
 const ANCHOR_SQL: &str = "DECLARE @max binary(10) = sys.fn_cdc_get_max_lsn(); \
     SELECT CONVERT(varchar(24), ISNULL((SELECT sys.fn_cdc_decrement_lsn(start_lsn) \
         FROM cdc.change_tables WHERE capture_instance = @P1 AND (@max IS NULL OR start_lsn > @max)), \
-        @max), 1)";
+        @max), 1), \
+        (SELECT COUNT(*) FROM sys.columns WHERE system_type_id = 98 AND object_id = \
+            (SELECT object_id FROM cdc.change_tables WHERE capture_instance = @P1))";
 
-/// Persist the anchor for `cdc.initial: snapshot` to `ckpt`, BEFORE the snapshot read.
+/// Persist the anchor for `cdc.initial: snapshot` to `ckpt`, BEFORE the snapshot read; whether the instance captures a `sql_variant` column.
 pub(crate) fn pin_checkpoint_at_max_lsn(
     source: SourceLink<'_>,
     capture_instance: &str,
     ckpt: &std::path::Path,
-) -> Result<()> {
+) -> Result<bool> {
     let mut src = MssqlSource::lent(source)?;
     let probe = src.cdc_health(None)?;
     refuse_cdc_off(probe.cdc_enabled)?;
@@ -2047,11 +2075,11 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
             .into_row()
             .await
             .ms()?
-            .and_then(|r| r.get::<&str, _>(0).map(bare_lsn));
+            .and_then(|r| Some((bare_lsn(r.get::<&str, _>(0)?), r.get::<i32, _>(1))));
         Ok::<_, anyhow::Error>((identity, anchor))
     })?;
     src.leave(source);
-    let anchor = anchor.ok_or_else(|| {
+    let (anchor, variants) = anchor.ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::SOURCE_CDC_PREREQUISITE,
             format!(
@@ -2065,7 +2093,8 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
         &Position::new(serde_json::json!({ "lsn": anchor })),
         identity.as_ref(),
     )
-    .save(ckpt)
+    .save(ckpt)?;
+    Ok(variants.is_some_and(|variants| variants > 0))
 }
 
 /// A server-rendered LSN (`0x…`) as the bare lowercase hex a checkpoint stores.

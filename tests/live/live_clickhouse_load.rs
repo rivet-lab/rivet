@@ -582,7 +582,7 @@ fn a_variant_key_of_several_types_delivers_every_row() {
     }
 }
 
-/// A stream whose rows carry no key type goes on over keys of one type, also from a checkpoint that records none, and is refused, by `check` and by each run, once a second type comes, even one deleted since; a new baseline delivers every row, and a load keyed after unkeyed runs of two types is refused.
+/// A stream whose rows carry no key type goes on over keys of one type, also from a checkpoint that records none, and is refused, by `check` and by each run, once a second type comes, even one deleted since; a new baseline delivers every row, and a load keyed after an unkeyed baseline of two types is refused.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_variant_key_stream_without_types_is_refused_at_a_second_type_and_walked_out() {

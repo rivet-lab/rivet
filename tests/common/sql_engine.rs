@@ -136,7 +136,7 @@ fn named<T: 'static>(guard: T, name: fn(&T) -> &str) -> (String, Box<dyn std::an
 }
 
 /// The statement that makes table `name` from `shape`, a column list or an engine's copy form.
-fn create_sql(name: &str, shape: &str) -> String {
+pub fn create_sql(name: &str, shape: &str) -> String {
     format!("CREATE TABLE {name} {shape}")
 }
 

@@ -408,6 +408,7 @@ pub fn refuse_mixed_id_types(
     export: &ExportConfig,
     config_dir: &std::path::Path,
     owed: &[String],
+    kept: &dyn crate::source::engine_interface::KeptConnections,
 ) -> Result<()> {
     let mut keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
     keyed.retain(|table| !owed.contains(&table.name));
@@ -415,10 +416,11 @@ pub fn refuse_mixed_id_types(
         return Ok(());
     }
     recorded_key_types(engines, config, export, config_dir, &keyed)?.refuse_mixed_on_source(
-        crate::source::engine_interface::SourceLink::alone(
-            config.source.resolve_url()?.expose(),
-            config.source.tls.as_ref(),
-        ),
+        crate::source::engine_interface::SourceLink {
+            url: config.source.resolve_url()?.expose(),
+            tls: config.source.tls.as_ref(),
+            kept,
+        },
     )
 }
 

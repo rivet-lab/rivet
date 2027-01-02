@@ -1794,6 +1794,16 @@ define_scenarios! {
             test: "a_default_pk_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes",
         }),
     };
+    RefusalSourceIdTypesMixedAVariantKeyStreamWithoutTypesIsRefusedAtASecondTypeAndWalkedOut => {
+        matrix: FailLoud,
+        id: "refusal_source_id_types_mixed__a_variant_key_stream_without_types_is_refused_at_a_second_type_and_walked_out",
+        what: "the condition of row `refusal_source_id_types_mixed`, graded by this body.",
+        codes: &[codes::SOURCE_ID_TYPES_MIXED],
+        body: Body::External(External {
+            file: "tests/live/live_clickhouse_load.rs",
+            test: "a_variant_key_stream_without_types_is_refused_at_a_second_type_and_walked_out",
+        }),
+    };
     RefusalInitCdcNameTakenAScaffoldNamingAnotherStreamsCheckpointOrDestinationIsRefused => {
         matrix: FailLoud,
         id: "refusal_init_cdc_name_taken__a_scaffold_naming_another_streams_checkpoint_or_destination_is_refused",

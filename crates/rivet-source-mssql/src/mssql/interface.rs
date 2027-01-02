@@ -98,16 +98,22 @@ impl EngineInterface for MssqlEngine {
     }
 
     fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
+        let (mut variants, mut pinned) = (true, false);
         ensure_checkpoint_anchor(SourceType::Mssql, anchor.checkpoint, anchor.prior, |ckpt| {
-            cdc::pin_checkpoint_at_max_lsn(
-                anchor.source,
-                anchor.capture_instance.unwrap_or_default(),
-                ckpt,
-            )
+            let ci = anchor.capture_instance.unwrap_or_default();
+            variants = cdc::pin_checkpoint_at_max_lsn(anchor.source, ci, ckpt)?;
+            pinned = true;
+            Ok(())
         })?;
-        match (anchor.keys_owed, anchor.checkpoint) {
-            ([keyed, ..], Some(ckpt)) => cdc::record_variant_keys(anchor.source, keyed, ckpt),
-            ([..], _) => Ok(()),
+        if !variants {
+            return Ok(());
+        }
+        match (anchor.keys_owed, anchor.checkpoint, anchor.capture_instance) {
+            ([keyed, ..], Some(ckpt), _) => cdc::record_variant_keys(anchor.source, keyed, ckpt),
+            ([], Some(ckpt), Some(ci)) if pinned => {
+                cdc::record_held_types(anchor.source, (ci, anchor.tables), ckpt)
+            }
+            ([..], ..) => Ok(()),
         }
     }
 

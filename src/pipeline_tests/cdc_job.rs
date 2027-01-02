@@ -5,6 +5,7 @@ use crate::destination::dest_for_table;
 use crate::engines::ENGINES;
 use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream, pending_legs};
 use crate::pipeline::cdc_job::{refuse_mixed_id_types, resolve_grants};
+use crate::source::engine_interface::NothingKept;
 use crate::state::StateStore;
 
 /// The path of the config file in `dir`.
@@ -182,7 +183,7 @@ fn a_keyed_mongo_table_with_a_baseline_is_asked_for_a_second_id_type() {
     let (config, export) = keyed_cdc(dir.path(), "mongo", DEAD_MONGO, "pk: [_id]");
     write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0]}}));
     let ask = |config: &_, export: &_, owed: &[String]| {
-        refuse_mixed_id_types(ENGINES, config, export, dir.path(), owed)
+        refuse_mixed_id_types(ENGINES, config, export, dir.path(), owed, &NothingKept)
     };
     let err = ask(&config, &export, &[]).unwrap_err();
     assert_eq!(
@@ -206,7 +207,7 @@ fn a_keyed_export_of_another_engine_is_not_asked_for_id_types() {
         "pk: [id]",
     );
     write_ckpt(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
-    refuse_mixed_id_types(ENGINES, &config, &export, dir.path(), &[]).unwrap();
+    refuse_mixed_id_types(ENGINES, &config, &export, dir.path(), &[], &NothingKept).unwrap();
 }
 
 /// A postgres `mode: cdc` config over `orders` with `cdc_lines` under `cdc:`, writing to `out`.

@@ -97,6 +97,7 @@ impl<'a> AdmittedStream<'a> {
             config,
             export,
             config_path,
+            kept,
             ..
         } = stream;
         let mut admitted = Self::surveyed(stream, state)?;
@@ -107,7 +108,7 @@ impl<'a> AdmittedStream<'a> {
         }
         if baseline_first || asker == Asker::Rehearsal {
             let owed = admitted.owed()?;
-            refuse_mixed_id_types(engines, config, export, dir_of(config_path), &owed)?;
+            refuse_mixed_id_types(engines, config, export, dir_of(config_path), &owed, kept)?;
         }
         admitted.opens_at_once = asker != Asker::Rehearsal && !baseline_first;
         if !admitted.opens_at_once {
