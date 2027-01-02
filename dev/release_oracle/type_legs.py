@@ -53,6 +53,8 @@ def self_test() -> None:
                 for t in ("bigquery", "snowflake", "clickhouse", "duckdb"):
                     assert leg(engine, r, t).get("type"), (engine, r["native_type"], t)
     assert leg("postgres", {"native_type": "INET"}, "bigquery") == {}, "a row without delivery has no leg"
-    declared = {"native_type": "TEXT", "delivery": "Utf8", "bigquery": {"type": "JSON"}}
-    assert leg("postgres", declared, "bigquery") == {"type": "JSON"}, "a declared row keeps its own leg"
-    assert leg("postgres", {**declared, "bigquery": None}, "bigquery") == {"type": "STRING"}, "a ledger row derives its leg"
+    plain = {"native_type": "TEXT", "delivery": "Utf8"}
+    for target in ("bigquery", "snowflake", "clickhouse", "duckdb"):
+        assert leg("postgres", {**plain, target: {"type": "JSON"}}, target) == {"type": "JSON"}, "a declared row keeps its own leg"
+        assert leg("postgres", {**plain, target: None}, target) == leg("postgres", plain, target) != {"type": "JSON"}, "a ledger row derives its leg"
+    assert leg("postgres", plain, "bigquery") == {"type": "STRING"}
