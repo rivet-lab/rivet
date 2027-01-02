@@ -2106,7 +2106,7 @@ mod tests {
             .with_incremental(Some(&walks));
         request.key_rest = key_rest;
         let mut told = ToldCursors::default();
-        let mut read = crate::mssql::BatchRead::of(&request, None, &mut told);
+        let mut read = crate::mssql::BatchRead::of((&request, Vec::new()), None, &mut told);
         read.describe(vec![Column::new("at".into(), ColumnType::Datetime2)])
             .unwrap();
         for t in ticks {
