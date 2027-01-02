@@ -65,6 +65,7 @@ pub use load_spec_store::{LoadSpec, LoadSpecColumn};
 pub use metrics::ExportMetric;
 pub use metrics::MetricRow;
 pub use metrics::Metrics;
+pub use metrics::REPAIR_MODE;
 pub use progression::Progression;
 #[allow(unused_imports)]
 pub use progression::{Boundary, ExportProgression};
