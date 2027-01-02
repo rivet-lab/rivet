@@ -110,6 +110,13 @@ git clone https://github.com/rivet-lab/rivet.git && cd rivet
 cargo build --release          # target/release/rivet
 ```
 
+`cargo install` builds with the MySQL and SQL Server drivers of crates.io, without the fixes that the binaries, the
+wheels and the image carry: `tls.ca_file` is trusted beside the system store; a negative MySQL `TIME(1)` or `TIME(2)` with a
+fraction is read wrongly from the binlog; a SQL Server table with `money` or `smallmoney` is refused until the column is
+cast to `decimal(19,4)` in the export's `query:`; a SQL Server text that is not valid in its encoding stops the run without
+the name of the column (exit 1), and a lost SQL Server connection is not retried in every case. Clone and build, as above, to get
+them from source.
+
 Running the test suites: [CONTRIBUTING.md § Running tests](CONTRIBUTING.md#running-tests).
 </details>
 

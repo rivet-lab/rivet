@@ -39,16 +39,26 @@ impl<T> Ms<T> for std::result::Result<T, tiberius::error::Error> {
     }
 }
 
+/// What the driver of crates.io answers where rivet's fork of it has a method of the same name: it does not tell the column of a broken text.
+trait TextColumn {
+    /// The column whose value is not valid text.
+    fn invalid_text_column(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl TextColumn for tiberius::error::Error {}
+
 /// The refusal under `code` of a text the driver could not read, naming its column and `remedy`; any other error `e` comes back.
 pub(crate) fn text_refused(
     code: Code,
     remedy: impl FnOnce(&str) -> String,
     e: tiberius::error::Error,
 ) -> std::result::Result<anyhow::Error, tiberius::error::Error> {
-    let tiberius::error::Error::InvalidText {
-        column: Some(column),
-    } = e
-    else {
+    let told = e
+        .invalid_text_column()
+        .or_else(|| TextColumn::invalid_text_column(&e));
+    let Some(column) = told.map(str::to_string) else {
         return Err(e);
     };
     if seeded!("mssql-broken-text-unnamed", true, false) {
