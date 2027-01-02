@@ -5,12 +5,12 @@ use crate::config::quantity::DEFAULT_COUNT;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::cdc;
-use crate::pipeline::cdc::{CaptureMeta, CdcCapture, run_capture};
+use crate::pipeline::cdc::{CaptureMeta, CdcCapture, Hold, run_capture};
 use crate::pipeline::cdc_admission;
 use crate::pipeline::cdc_position;
+use crate::pipeline::dead_parts;
 use crate::pipeline::finalize;
 use crate::pipeline::finalize::finalize_run_report;
-use crate::pipeline::job::error_class::connect_class;
 use crate::pipeline::job::harm::{HarmBracket, run_diagnosis};
 use crate::pipeline::job::ledger::ledger_begin_run;
 use crate::pipeline::job::metrics::peak_rss_mb;
@@ -22,7 +22,7 @@ use crate::pipeline::summary;
 use crate::pipeline::summary::RunSummary;
 use crate::scalar::{to_i64, to_usize};
 use crate::source::cdc::{CdcConfig, CdcOpts, DrainMode, PositionStore};
-use crate::state::StateStore;
+use crate::state::{LoadLease, RunScope, StateStore};
 
 /// The mode a change-stream run is recorded with.
 pub(super) const MODE_LABEL: &str = "cdc";
@@ -147,20 +147,21 @@ fn failed_to_begin(
         elapsed_ms(started),
         Some(crate::redact::coded_line(e)),
     );
-    summary.connect_class = connect_class(e);
+    summary.failure = crate::error::failure_group(e);
     summary
 }
 
 pub(super) fn run_cdc_export(
-    config_path: &str,
     config: &Config,
     export: &ExportConfig,
     state: &StateStore,
     opts: &crate::pipeline::RunOptions<'_>,
     admitted: &cdc_admission::AdmittedStream<'_>,
     meta: Option<Box<dyn crate::source::Source>>,
+    lease: Option<&LoadLease<'_>>,
 ) -> (Result<()>, RunSummary) {
     let strict = opts.strict;
+    let config_path = admitted.stream().config_path;
     warn_of_ignored_settings(export);
     let started = std::time::Instant::now();
     let run_id = summary::fresh_run_id(&export.name);
@@ -170,6 +171,11 @@ pub(super) fn run_cdc_export(
     let export = &expanded_export;
 
     let begun = marked.and_then(|()| {
+        dead_parts::abort_dead_uploads(
+            state,
+            RunScope::new(&export.name, &config.source.state_key()),
+            &export.destination,
+        );
         ledger_begin_run(
             state,
             &export.name,
@@ -199,7 +205,7 @@ pub(super) fn run_cdc_export(
         &run_id,
         state,
         &read_bytes,
-        config_path,
+        lease,
         meta.as_deref_mut(),
         strict,
         admitted,
@@ -237,7 +243,7 @@ pub(super) fn run_cdc_export(
             false => crate::redact::coded_line(e),
         }),
     );
-    summary.connect_class = outcome.as_ref().err().and_then(connect_class);
+    summary.failure = outcome.as_ref().err().and_then(crate::error::failure_group);
     summary.peak_rss_mb = peak_rss_mb;
     summary.server_context_json = server_context;
     let harm_deltas = harm.close_on(meta.as_deref_mut(), state, &mut summary);
@@ -318,7 +324,7 @@ pub(super) fn refused_run(
     }
     let why = Some(crate::redact::coded_line(stopped));
     let mut summary = cdc_summary(&run_id, export, "failed", 0, 0, 0, 0, 0, why);
-    summary.connect_class = connect_class(stopped);
+    summary.failure = crate::error::failure_group(stopped);
     if let Err(e) = publish_run(config_path, config, export, state, &mut summary, Ok(())) {
         log::warn!("{e:#}");
     }
@@ -334,20 +340,30 @@ fn expanded(export: &ExportConfig) -> ExportConfig {
     expanded
 }
 
-/// Refuse a run whose keyed tables already mix key types, before any snapshot writes.
+/// The key types the `position` of `export` records for the `keyed` tables.
+pub(super) fn recorded_key_types(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    position: &dyn PositionStore,
+    keyed: &[String],
+) -> Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>> {
+    (engines.of)(config.source.source_type).recorded_cdc_key_types(position, keyed)
+}
+
+/// Refuse a run whose keyed tables already mix key types, before any snapshot writes; a table among the `owed` has its types recorded with its baseline instead.
 pub fn refuse_mixed_id_types(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     position: &dyn PositionStore,
+    owed: &[String],
 ) -> Result<()> {
-    let engine = (engines.of)(config.source.source_type);
-    let keyed = engine.cdc_keyed_tables(config, export);
+    let mut keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
+    keyed.retain(|table| !owed.contains(table));
     if keyed.is_empty() {
         return Ok(());
     }
-    let known = engine.recorded_cdc_key_types(position, &keyed)?;
-    known.refuse_mixed_on_source(
+    recorded_key_types(engines, config, position, &keyed)?.refuse_mixed_on_source(
         config.source.resolve_url()?.expose(),
         config.source.tls.as_ref(),
     )
@@ -490,11 +506,16 @@ pub(super) fn snapshot_leg(
     target: &SnapshotTarget,
     recipes: &[(String, &ExportConfig)],
     grants: Option<&RunGrants>,
+    key_types: &dyn crate::source::engine_interface::RecordedKeyTypes,
     anchor_pos: Option<&str>,
 ) -> Result<ExportConfig> {
     let label = &target.label;
     let mut synth = synth_snapshot_export(export, label, &target.read, &target.dcfg);
-    synth.table_select = grants.and_then(|g| g.get(label)).map(|r| r.select.clone());
+    let granted = grants.and_then(|g| g.get(label)).map(|r| r.select.clone());
+    let whole = crate::sql::TableName::written(&target.read).select_all();
+    synth.table_select = key_types
+        .typed_read(label, granted.as_deref().unwrap_or(&whole))
+        .or(granted);
     if let Some(recipe) = crate::config::backfill_recipe_for(recipes, label) {
         apply_backfill_recipe(&mut synth, recipe, export, label)?;
     }
@@ -554,15 +575,15 @@ fn link<'a>(
 }
 
 /// Ask the engine of `stream` `what` of the anchor it reads from, with the evidence `prior` runs left.
-pub(super) fn at_the_anchor(
+pub(super) fn at_the_anchor<T>(
     stream: cdc_admission::Stream<'_>,
     prior: crate::source::cdc::PriorRun,
     position: &dyn PositionStore,
     what: impl FnOnce(
         &dyn crate::source::engine_interface::EngineInterface,
         &crate::source::engine_interface::CdcAnchor<'_>,
-    ) -> Result<()>,
-) -> Result<()> {
+    ) -> Result<T>,
+) -> Result<T> {
     let cdc_admission::Stream {
         engines,
         config,
@@ -583,6 +604,7 @@ pub(super) fn at_the_anchor(
             capture_instance: cdc.capture_instance.as_deref(),
             checkpoint: Some(position),
             prior,
+            keys_owed: &[],
             anew: false,
             export_args: Some(&export_args(config_path, &export.name)),
         },
@@ -820,12 +842,13 @@ fn run_cdc_inner(
     run_id: &str,
     state: &StateStore,
     read_bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-    config_path: &str,
+    lease: Option<&LoadLease<'_>>,
     meta: Option<&mut (dyn crate::source::Source + 'static)>,
     strict: bool,
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
-    let (config_dir, stream) = (dir_of(config_path), admitted.stream());
+    let stream = admitted.stream();
+    let config_dir = dir_of(stream.config_path);
     let place = stream.position(Some(state));
     let kept = cdc_position::kept_by_a_stream(stream, state);
     let opened = || Ok((config.source.resolve_url()?, kept?, place.load()?));
@@ -845,7 +868,6 @@ fn run_cdc_inner(
         Err(e) => return (Vec::new(), Err(e)),
     };
     let outputs = capture_outputs(config, export, &wired, &all_overrides);
-    let now = chrono::Utc::now().to_rfc3339();
 
     if cdc.runs_until_stopped() {
         warn_of_the_continuous_model(config);
@@ -894,7 +916,7 @@ fn run_cdc_inner(
                     admitted.grants(),
                     &all_overrides,
                 )
-                .of_export(export_args(config_path, &export.name)),
+                .of_export(export_args(stream.config_path, &export.name)),
             },
             outputs,
             overrides: all_overrides.clone(),
@@ -903,7 +925,7 @@ fn run_cdc_inner(
             rollover: cdc.rollover.unwrap_or(DEFAULT_COUNT),
             rollover_memory_bytes: cdc_rollover_memory_bytes(cdc.rollover_memory_mb),
             run_id: run_id.to_string(),
-            started_at: now,
+            started_at: chrono::Utc::now().to_rfc3339(),
             state: Some(state),
             kept: stream.kept,
             schema_gate: Some(&schema_gate),
@@ -913,6 +935,7 @@ fn run_cdc_inner(
                 CaptureMeta::Lent,
             ),
             policy: crate::types::policy::TypePolicy::from_strict(strict),
+            hold: Hold::of(lease, &export.name),
         },
         read_bytes,
     );
@@ -1233,7 +1256,7 @@ mod tests {
         let run = Asker::Run { validated: false };
         let admitted = AdmittedStream::of(stream, Some(&state), None, run).unwrap();
         let (outcome, summary) =
-            cdc_job::run_cdc_export(&path, &config, &export, &state, &opts, &admitted, None);
+            cdc_job::run_cdc_export(&config, &export, &state, &opts, &admitted, None, None);
         let reason = format!("{:#}", outcome.unwrap_err());
         assert!(reason.contains("the test engine reads nothing"), "{reason}");
         assert_eq!((summary.status.as_str(), summary.total_rows), ("failed", 0));
@@ -1409,7 +1432,7 @@ mod tests {
     #[test]
     fn cdc_metric_row_classifies_a_failure_the_way_the_batch_path_does() {
         let export = crate::config::sample_export("t");
-        let failed = cdc_job::cdc_summary(
+        let mut failed = cdc_job::cdc_summary(
             "r1",
             &export,
             "failed",
@@ -1420,6 +1443,7 @@ mod tests {
             50,
             Some("Deadlock found when trying to get lock".to_string()),
         );
+        failed.failure = Some(crate::error::FailureGroup::Deadlock);
         let row = cdc_job::cdc_metric_row(&failed, Some("mysql".into()), Some("local".into()));
         assert_eq!(
             row.error_class.as_deref(),

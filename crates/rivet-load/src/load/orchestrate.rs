@@ -1,15 +1,16 @@
 //! The `rivet load` ORCHESTRATOR — evicted wholesale from `cli/dispatch.rs` (arch-roast 2026-08-21, Strong, challenge-confirmed).
 
-use crate::cdc_position::StreamPosition;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::BaseSupport;
 use crate::error::Result;
 use crate::load;
 use crate::load::key_change::{refuse_changed_key, refuse_wider_key};
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of, target_of};
+use crate::load::lost_column::refuse_lost_columns;
 use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
 };
+use crate::load::one_column::refuse_columns_of_one_name;
 use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::renamed::{self, Renames};
@@ -21,6 +22,7 @@ use crate::load::type_change::refuse_retyped_columns;
 use crate::state::LoadStatus;
 use crate::state::{LoadRecord, StateRef, StateStore, TargetTable};
 use anyhow::{Context as _, OrCode as _};
+use rivet_core::facade::sql::UNHELD_KEY;
 
 pub struct LoadArgs {
     pub config: String,
@@ -77,13 +79,6 @@ impl TableLoads<'_> {
         match plan.mode {
             load::plan::LoadMode::Cdc => {
                 let pk = require_pk(plan, "cdc")?;
-                refuse_unloadable_checkpoint_keys(
-                    args.engines,
-                    self.cfg,
-                    plan,
-                    &args.config,
-                    state,
-                )?;
                 let engine = cdc_engine(self.engine, plan)?;
                 match load_one_cdc(run, pk, engine)? {
                     Some(report) => {
@@ -721,26 +716,6 @@ pub(crate) fn lease_still_held(held: bool, target_fqtn: &str, written: bool) -> 
     }
 }
 
-/// Refuse a keyed CDC table whose checkpoint records keys its engine cannot dedup as one, before any append.
-pub fn refuse_unloadable_checkpoint_keys(
-    engines: fn(
-        crate::config::SourceType,
-    ) -> &'static dyn crate::source::engine_interface::EngineInterface,
-    cfg: &crate::config::Config,
-    plan: &load::plan::LoadPlan,
-    config_path: &str,
-    state: &StateStore,
-) -> Result<()> {
-    let Some(export) = cfg.exports.iter().find(|e| e.name == plan.export_name) else {
-        return Ok(());
-    };
-    let Some(collection) = plan.unit.as_deref().or(export.table.as_deref()) else {
-        return Ok(());
-    };
-    let position = StreamPosition::of(cfg, export, config_path, Some(state));
-    engines(cfg.source.source_type).refuse_unloadable_checkpoint_keys(&position, collection)
-}
-
 /// The resolved dedup key for an append mode (`cdc` / `incremental`).
 pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a [String]> {
     if plan.pk.is_empty() {
@@ -755,13 +730,14 @@ pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a 
                 "its `load:` block sets `pk: none`, so name the key there instead (e.g. `pk: [id]`)"
             }
             load::plan::KeyColumns::Auto | load::plan::KeyColumns::Columns(_) => {
-                "`rivet run` recorded none (a `query:` export, or a table without one), so \
-                 declare it in the export's `load:` block (e.g. `pk: [id]`)"
+                "`rivet run` recorded none (a `query:` export, or a table without a key that \
+                 holds over every row), so declare the columns that tell its rows apart in the \
+                 export's `load:` block (e.g. `pk: [id]`)"
             }
         };
         crate::rivet_bail!(
             crate::error::codes::LOAD_PRIMARY_KEY_MISSING,
-            "export `{}` {what} but has no primary key for the current-state dedup view — {why}",
+            "export `{}` {what} but has no primary key for the current-state dedup view — {why}. {UNHELD_KEY}",
             plan.export_name
         );
     }
@@ -1335,9 +1311,11 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
         }
         if let Some(i) = &inputs {
             let warehouse = (&*job.loader, target);
+            refuse_columns_of_one_name(job.plan, job.state, &*job.loader, &i.runs)?;
             refuse_changed_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_wider_key(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
             refuse_retyped_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
+            refuse_lost_columns(job.plan, job.state, warehouse, (&i.runs, &i.renames))?;
         }
         Ok(inputs)
     })
@@ -1360,6 +1338,9 @@ fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
                     inputs.ownership.clone(),
                 ))
             )
+        })
+        .and_then(|()| {
+            load::held_types::refuse_held_clash(loader, job.plan, &inputs.specs, &inputs.renames)
         })
         .and_then(|()| {
             load::before_write(parts_fit_target(

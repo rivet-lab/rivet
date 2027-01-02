@@ -197,14 +197,6 @@ pub mod without_oracle {
             Err(oracle_feature_missing())
         }
 
-        fn refuse_unloadable_checkpoint_keys(
-            &self,
-            _checkpoint: &dyn PositionStore,
-            _collection: &str,
-        ) -> Result<()> {
-            Ok(())
-        }
-
         fn cdc_baseline_reads(
             &self,
             _source: SourceLink<'_>,
@@ -303,13 +295,12 @@ mod without_oracle_tests {
                 .cdc_keyed_tables(&config, export)
                 .is_empty()
         );
-        OracleFeatureMissing
-            .recorded_cdc_key_types(
-                &crate::source::cdc::CheckpointFile("./e.ckpt".into()),
-                &tables,
-            )
-            .expect("key types")
-            .refuse_mixed_on_source(URL, None)
+        let at = crate::source::cdc::CheckpointFile("./e.ckpt".into());
+        let recorded = OracleFeatureMissing.recorded_cdc_key_types(&at, &tables);
+        let anew = recorded.expect("key types").as_recorded_anew(URL, None);
+        let anew = anew.expect("nothing to ask");
+        assert_eq!(anew.typed_read("t", "SELECT * FROM t"), None);
+        anew.refuse_mixed_on_source(URL, None)
             .expect("nothing to refuse");
         assert_eq!(
             OracleFeatureMissing
@@ -317,12 +308,6 @@ mod without_oracle_tests {
                 .expect("incarnation"),
             None
         );
-        OracleFeatureMissing
-            .refuse_unloadable_checkpoint_keys(
-                &crate::source::cdc::CheckpointFile("./e.ckpt".into()),
-                "t",
-            )
-            .expect("no checkpoint keys");
     }
 
     /// A build without the `oracle` feature reads no grants and resolves no capture instance of an Oracle source.
@@ -368,6 +353,7 @@ mod without_oracle_tests {
             capture_instance: None,
             checkpoint: None,
             prior: crate::source::cdc::PriorRun::default(),
+            keys_owed: &[],
             anew: false,
             export_args: None,
         };
@@ -817,6 +803,7 @@ mod pipeline_answer_tests {
                     capture_instance: None,
                     checkpoint: None,
                     prior: Default::default(),
+                    keys_owed: &[],
                     anew: false,
                     export_args: None,
                 };
@@ -830,17 +817,24 @@ mod pipeline_answer_tests {
             if !collections {
                 assert_eq!(incarnation.unwrap(), None, "{engine:?}");
             }
-            let known = e
-                .recorded_cdc_key_types(
-                    &crate::source::cdc::CheckpointFile("./e.ckpt".into()),
-                    &tables,
-                )
-                .unwrap();
+            let at = crate::source::cdc::CheckpointFile("./e.ckpt".into());
+            let known = e.recorded_cdc_key_types(&at, &tables).unwrap();
             assert_eq!(
                 known.refuse_mixed_on_source(url, None).is_err(),
                 collections,
                 "{engine:?}"
             );
+            let recorded = e.recorded_cdc_key_types(&at, &tables).unwrap();
+            assert_eq!(recorded.typed_read("orders", "SELECT * FROM orders"), None);
+            let checkpoint = serde_json::json!({"at": 7, "idt": {"orders": [0]}});
+            let row_position =
+                recorded.row_position(&crate::source::cdc::Position::new(checkpoint.clone()));
+            let bare = serde_json::json!({"at": 7}).to_string();
+            let whole = checkpoint.to_string();
+            let want = if collections { bare } else { whole };
+            assert_eq!(row_position, want, "{engine:?}");
+            let anew = recorded.as_recorded_anew(url, None);
+            assert_eq!(anew.is_err(), collections, "{engine:?}");
             let dir = tempfile::tempdir().unwrap();
             let config = keyed_cdc(dir.path(), engine);
             let keyed = e.cdc_keyed_tables(&config, &config.exports[0]);
@@ -876,6 +870,7 @@ mod pipeline_answer_tests {
                 capture_instance: None,
                 checkpoint: None,
                 prior: Default::default(),
+                keys_owed: &[],
                 anew: false,
                 export_args: None,
             };
@@ -924,6 +919,7 @@ mod pipeline_answer_tests {
                 capture_instance: Some("dbo_orders"),
                 checkpoint: Some(&checkpoint),
                 prior: Default::default(),
+                keys_owed: &[],
                 anew: false,
                 export_args: None,
             });

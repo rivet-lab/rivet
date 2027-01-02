@@ -428,6 +428,7 @@ fn derived_capture_marker_set_is_pinned() {
         "apply_env(",
         "cli(",
         "cli_as_written(",
+        "cli_bounded(",
         "cli_cdc(",
         "cli_cdc_ndjson(",
         "cli_cdc_raw(",
@@ -978,7 +979,8 @@ fn oracle_class_census_is_pinned() {
 // 250 -> 252 (2027-01-01): the SQL Server and Oracle cells of main, a captured text with no UTF-8 form compares the re-baselined table with DuckDB.
 // 257 -> 267 (2027-01-02): two more cases of the kept position on five engines, a variable given by `--param` and a value that comes back, read the delivered ids with DuckDB.
 // 267 -> 268 (2027-01-01): the PostgreSQL cell of main, a captured text that is not UTF-8 is graded against the source by DuckDB and by the source's own row count.
-const PIN_INDEPENDENT: usize = 268; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
+// 268 -> 273 (2027-01-02): hosts that share a state, one body on five engines, read the delivered ids with DuckDB.
+const PIN_INDEPENDENT: usize = 273; // ratchet-pin: cdc-census-independent (review 2027-02-01) min
 // 2026-09-28, source connection ceilings: +3 shared codec — the run's captured row is the
 // fixture check; the oracle is the server's own connection counter.
 // 2026-09-29: +2 shared codec — the Oracle TRUNCATE refusal on re-run and the uncaptured-truncate cell.

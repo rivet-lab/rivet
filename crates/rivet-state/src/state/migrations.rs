@@ -554,6 +554,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             export_name TEXT NOT NULL,
             source TEXT NOT NULL,
             destination TEXT NOT NULL,
+            checkpoint TEXT NOT NULL DEFAULT '',
             config TEXT,
             config_mark TEXT,
             tables TEXT,
@@ -561,7 +562,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             position TEXT,
             came_from TEXT,
             updated_at TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (export_name, source, destination)
+            PRIMARY KEY (export_name, source, destination, checkpoint)
         );
         INSERT INTO cdc_position (export_name, source, destination, position)
             SELECT export_name, source, destination,
@@ -1052,6 +1053,7 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
             export_name TEXT NOT NULL,
             source TEXT NOT NULL,
             destination TEXT NOT NULL,
+            checkpoint TEXT NOT NULL DEFAULT '',
             config TEXT,
             config_mark TEXT,
             tables TEXT,
@@ -1059,7 +1061,7 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
             position TEXT,
             came_from TEXT,
             updated_at TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (export_name, source, destination)
+            PRIMARY KEY (export_name, source, destination, checkpoint)
         );
         DO $$ BEGIN IF to_regclass('cdc_slot_position') IS NOT NULL THEN
         INSERT INTO cdc_position (export_name, source, destination, position)
@@ -1540,9 +1542,11 @@ fn write_lock_not_taken(db: Option<&str>, e: rusqlite::Error) -> anyhow::Error {
             crate::error::codes::STATE_FILE_CORRUPT,
             format!(
                 "state: {msg} — the state DB file is CORRUPT (or not a SQLite file at \
-             all), not locked. Move it aside and re-run (rivet rebuilds state; \
-             incremental cursors and skip-ledgers start fresh), or restore it from \
-             a backup."
+             all), not locked. Restore it from a backup, or move it aside and re-run: rivet \
+             rebuilds the state, and an export that reads past a stored cursor then stops and \
+             says how to keep its progress or start it over. One with `{{date}}` in its destination \
+             does not find the files of an earlier day: it reads the whole table again and delivers \
+             it beside them."
             ),
         );
     }

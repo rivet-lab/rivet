@@ -33,7 +33,7 @@ pub mod plan {
         pub use crate::plan::build::{
             build_plan_on, cdc_partition_rollover, chunk_column_not_integer,
             chunked_without_table_error, connect_source, expand_destination_templates,
-            export_as_planned, parse_column_overrides_pub, project_table_read,
+            export_as_planned, parse_column_overrides_pub, project_table_read, question_limits,
         };
         pub use rivet_load::facade::load_settings::continued_key;
     }
@@ -41,7 +41,7 @@ pub mod plan {
         pub use crate::plan::campaign::recommend_campaign;
     }
     pub mod cursor_admission {
-        pub use crate::plan::cursor_admission::{Admission, admit_exports, cursor_renders};
+        pub use crate::plan::cursor_admission::{Admission, admit_exports, readmit_sealed_seek};
     }
     pub mod diagnostic {
         pub use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict, Severity, Warning};
@@ -70,9 +70,10 @@ pub mod plan {
     }
     pub mod type_probe {
         pub use crate::plan::type_probe::{
-            CapturedUnit, OnUnresolvedCapture, ReadAs, ReportUnit, SourceReach, capture_load_units,
-            described_mappings, finer_than_microsecond_of, is_stream, on_source, probe_mappings,
-            refuse_override_wire_mismatch_on, report_units, resolved_units, unit_overrides,
+            CapturedUnit, ConfigAt, OnUnresolvedCapture, ReadAs, ReportUnit, SourceReach,
+            capture_load_units, described_mappings, finer_than_microsecond_of, is_stream,
+            on_source, probe_mappings, refuse_override_wire_mismatch_on, report_units,
+            resolved_units, unit_overrides,
         };
     }
     pub mod validate {

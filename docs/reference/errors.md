@@ -25,7 +25,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_CDC_CONTINUOUS_UNSUPPORTED` | usage | 1 | omit `cdc.until_current` (or `--stream`) and run the bounded drain on a schedule |
 | `RIVET_CONFIG_CSV_LOAD_UNSUPPORTED` | usage | 1 | use `format: parquet` for an export with a `load:` section |
 | `RIVET_CONFIG_LOAD_PARTITION_UNSUPPORTED` | usage | 1 | partition by a date or time `column` + `granularity`, and drop the options the target refuses |
-| `RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED` | usage | 1 | use a mode this source supports (MongoDB: `full`) |
+| `RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED` | usage | 1 | use a mode this source supports (MongoDB: `full` and `cdc`) |
 | `RIVET_CONFIG_SOURCE_URL_SCHEME_MISMATCH` | usage | 1 | make `source.type` and the URL scheme name the same engine |
 | `RIVET_CONFIG_KEYSET_KEY_UUID_OVERRIDE` | usage | 1 | key the keyset on another unique column, or use `mode: full` for this table |
 | `RIVET_CONFIG_CURSOR_COLUMN_CASE` | usage | 1 | spell `cursor_column` exactly as the result set names the column |
@@ -102,7 +102,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_STATE_CHUNK_WINDOWS_BROKEN` | refusal | 5 | `rivet state reset-chunks -c <config> --export <name>` abandons the run; the next run plans the export again and reads every key |
 | `RIVET_STATE_LEASE_KEEPER_UNAVAILABLE` | environment | 2 if its cause is transient, else 1 | free a connection on the state database (rivet holds one per worker plus one for the lease keeper), raise the open-file limit, or lower `--pool`, then run again; nothing ran under the lease |
 | `RIVET_STATE_LEASE_LOST` | busy | 2 | wait for the other `rivet load` or `rivet compact` of that table to end, then run again; nothing was written to the warehouse |
-| `RIVET_STATE_RUN_LEASE_LOST` | busy | 2 | run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS` |
+| `RIVET_STATE_RUN_LEASE_LOST` | busy | 2 | run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS` after that |
 | `RIVET_PLAN_SOURCE_UNREADABLE` | environment | 2 if its cause is transient, else 1 | fix what the message names (the connection, the credentials, or the table the export reads), then run `rivet plan` again |
 | `RIVET_SOURCE_COLLECTION_NOT_FOUND` | environment | 1 | correct the export's `table:` (a dotted collection name is written whole), or create the collection |
 | `RIVET_SOURCE_TABLE_NOT_FOUND` | environment | 1 | correct the export's `table:` (or the relation its `query:` reads), or remove the export from `exports:` if the table was dropped on purpose |
@@ -112,15 +112,15 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE` | refusal | 5 | the warehouse type cannot hold this value; declare a wider type (e.g. String) for the column, or fix the source value |
 | `RIVET_LOAD_COUNT_MISMATCH` | integrity | 3 | compare the counts the message names with the run's manifest before re-running; the source is kept |
 | `RIVET_LOAD_LEASE_LOST_DURING_WRITE` | integrity | 3 | compare the warehouse table with the source before relying on it: another load or compact may have written it at the same time; the next `rivet load` loads the same runs again |
-| `RIVET_LOAD_ADOPTION_COLUMN_MISMATCH` | refusal | 5 | add the export's new columns to the table (`ALTER TABLE … ADD COLUMN`) and re-run; do not rename it aside |
+| `RIVET_LOAD_ADOPTION_COLUMN_MISMATCH` | refusal | 5 | give the table the columns the message names (its old name back to a renamed one, or `ALTER TABLE … ADD COLUMN`) and re-run; do not rename the table aside |
 | `RIVET_LOAD_TARGET_NOT_RIVETS` | refusal | 5 | the warehouse object exists and this state DB has no record of a successful rivet load into it: run `rivet state move-target` when its server has a new address, else drop it, or rename it when it is a table, or load into another table |
 | `RIVET_LOAD_IDENTIFIER_UNSAFE` | usage | 1 | rename the column or table in the source, or alias it in the export's `query:`, to a plain identifier ([A-Za-z_][A-Za-z0-9_]*) |
 | `RIVET_LOAD_KEY_COLUMN_INVALID` | usage | 1 | name only columns the export delivers, in a type and number the target takes, under `pk:` / `cluster_by:` / `partition:` in the export's `load:` block (or add the column to the export's SELECT), as the message names |
-| `RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT` | refusal | 5 | declare the column under `columns:` with a type that keeps its order and every digit (`int64`, `decimal(p,s)`, `timestamp_ns`), or cast it in the export's `query:`, as the message names |
+| `RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT` | refusal | 5 | declare the column under `columns:` with a type that keeps its order and every digit (`decimal(p,s)`, `timestamp_ns`), or cast it in the export's `query:`, as the message names |
 | `RIVET_LOAD_PRIMARY_KEY_MISSING` | usage | 1 | declare the key under the export's `load:` block, e.g. `pk: [id]` |
 | `RIVET_LOAD_RESERVED_COLUMN` | usage | 1 | rename or exclude the column in the export's query, or load the table with `mode: full` |
 | `RIVET_LOAD_LOOKALIKE_COLUMN` | usage | 1 | rename the column with Cyrillic look-alike letters in the source to Latin letters, as the message names |
-| `RIVET_LOAD_TARGET_COLLISION` | usage | 1 | give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own |
+| `RIVET_LOAD_TARGET_COLLISION` | usage | 1 | give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own; of two columns with one name, rename one in the source or in a `query:` |
 | `RIVET_LOAD_STAGING_PREFIX_INVALID` | usage | 1 | set a non-empty `destination.prefix` with no `{date}` or `{run_id}` above `{partition}`, and a literal segment before `{partition}` |
 | `RIVET_LOAD_DESTINATION_TYPE_UNSUPPORTED` | usage | 1 | stage the export to a destination the target reads (GCS; ClickHouse also S3 and Azure), or drop the `load:` block |
 | `RIVET_LOAD_PARTITION_BUDGET_EXCEEDED` | usage | 1 | partition by a coarser `granularity`, or export a narrower range per run, as the message names |
@@ -132,7 +132,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_STAGING_OBJECT_UNSAFE` | refusal | 5 | investigate the staging bucket: remove the object the message names, then re-run the export and the load |
 | `RIVET_LOAD_SOURCES_SHARED` | refusal | 5 | give each export and each source its own destination prefix and its own target table |
 | `RIVET_LOAD_COLUMN_RESPELLED` | refusal | 5 | load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged |
-| `RIVET_LOAD_COLUMN_UNIT_CHANGED` | refusal | 5 | declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written |
+| `RIVET_LOAD_COLUMN_UNIT_CHANGED` | refusal | 5 | declare the columns the message names under the export's `columns:` with the type it prints for each; nothing was written |
 | `RIVET_LOAD_COLUMN_TYPE_CHANGED` | refusal | 5 | drop the tables the message names where they exist and deliver the whole table again under a new `destination.prefix`, as the message describes; nothing was written |
 | `RIVET_LOAD_TARGET_OBJECT_CONFLICT` | refusal | 5 | drop or rename the warehouse object the message names, or align the config with it; nothing was written |
 | `RIVET_LOAD_COMPACT_BASE_MISSING` | refusal | 5 | load the backfill first (the `cdc.backfill:` export builds the base), or drop the buffer and set a new `destination.prefix` to discard its changes |
@@ -142,7 +142,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_LOAD_TARGET_MISSING` | refusal | 5 | put the table or the `load:` database back, or deliver the whole table again as the message names, then load |
 | `RIVET_LOAD_CDC_POSITION_UNORDERABLE` | refusal | 5 | re-baseline the stream as the message names (it starts with `rivet state reset` for the export), then run and load again; nothing was written |
 | `RIVET_LOAD_TABLE_BUSY` | busy | 2 | wait for the other `rivet load` or `rivet compact` of that table to end, then run again |
-| `RIVET_LOAD_MANIFEST_INCONSISTENT` | integrity | 3 | investigate the run's manifest and parts before loading; re-run the export to replace them |
+| `RIVET_LOAD_MANIFEST_INCONSISTENT` | integrity | 3 | investigate the run's manifest and parts before loading: restore them, else deliver the rows again as `rivet validate` prints for the export's mode |
 | `RIVET_LOAD_SOURCE_FILE_MISMATCH` | integrity | 3 | investigate the extract before loading; to accept the drift, set `allow_source_drift: true` in the export's `load:` block |
 | `RIVET_LOAD_COPY_COUNT_MISMATCH` | integrity | 3 | compare the tables the message names before re-running; rivet left them for inspection |
 | `RIVET_LOAD_LEDGER_UNREADABLE` | environment | 2 if its cause is transient, else 1 | restore the state backend (lower `--pool` if workers could not reconnect), then re-run |
@@ -179,14 +179,14 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_PLAN_CHUNK_KEY_SPARSE` | usage | 1 | set an explicit `chunk_count:` (or a larger `chunk_size:`), page by `chunk_by_key:`, or use `mode: full` |
 | `RIVET_PLAN_CHUNK_KEY_NULL` | refusal | 5 | chunk on a NOT NULL column, drop the NULL rows with `WHERE <column> IS NOT NULL` in the query, or use `mode: full` |
 | `RIVET_PLAN_CURSOR_NULLABLE` | refusal | 5 | make the cursor column NOT NULL, leave its NULL rows out as the message says, or set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` that grows together with the cursor and run `rivet state reset -c <config> --export <name>` once |
-| `RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED` | refusal | 5 | use an integer, decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: chunked` or `mode: full` |
+| `RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED` | refusal | 5 | use an integer, decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: full`, or `mode: chunked` where the table has a key |
 | `RIVET_CONFIG_SETTLE_COLUMN_NOT_TEMPORAL` | usage | 1 | point `settle.column` at a date or timestamp column, or omit it to settle on the cursor |
 | `RIVET_CONFIG_VERIFY_CONTENT_UNAVAILABLE` | usage | 1 | set `verify: size`, or do not ask for the validation (`run` without `--validate` / `--reconcile`; `validate --depth light`) |
 | `RIVET_CONFIG_SPLIT_PREFIX_UNSTABLE` | usage | 1 | give the split export a destination without run-varying placeholders (`{export}` and `{table}` are stable) |
 | `RIVET_CONFIG_EXPORT_NAME_RESERVED` | usage | 1 | rename the export: `<name>#<n>` names are reserved for split units |
 | `RIVET_CONFIG_CDC_CAPTURE_INSTANCE_MISMATCH` | usage | 1 | set `table:` to the relation the capture instance emits, or point `capture_instance:` at the table you meant |
 | `RIVET_SOURCE_VALUE_TOO_LARGE` | usage | 1 | raise `tuning.max_value_mb`, or set it to 0 to disable the guard |
-| `RIVET_SOURCE_KEYSET_KEY_COARSE` | refusal | 5 | page on a unique key rivet reads exactly: an integer, text, uuid or date column, or a timestamp at microsecond precision or coarser (cast it in a curated query) |
+| `RIVET_SOURCE_KEYSET_KEY_COARSE` | refusal | 5 | page on a unique key rivet reads exactly: an integer, text, uuid or date column, or a timestamp at microsecond precision or coarser; else use `mode: full` |
 | `RIVET_STATE_CHUNK_RUN_MISSING` | usage | 1 | set `chunk_checkpoint: true` and run the export before `rivet reconcile` |
 | `RIVET_STATE_CHUNK_RUN_UNFINISHED` | refusal | 5 | `rivet run … --resume` continues the unfinished chunk run; `rivet state reset-chunks` abandons it |
 | `RIVET_DEST_MANIFEST_MISSING` | usage | 1 | finish the export (a complete run writes `manifest.json` at the prefix) before `rivet repair` |
@@ -204,7 +204,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_RUN_PART_NOT_WRITTEN` | environment | 2 if its cause is transient, else 1 | free space in the temporary directory (`TMPDIR`) and check its write permission, then run again; no part of the failed write reached the destination |
 | `RIVET_RUN_RECONCILE_MISMATCH` | integrity | 3 | compare the counts the output names before loading the run: rows changed in the source while the export read it, or rows are missing |
 | `RIVET_RUN_QUALITY_FAILED` | integrity | 3 | check the rows the message names at the source, or change the export's `quality:` rule if it is wrong; `rivet load` does not read the run |
-| `RIVET_RUN_RETRY_WOULD_DUPLICATE` | integrity | 3 | run `rivet reconcile` to see what was delivered, then run the export again into a clean prefix, or use a mode with a checkpoint |
+| `RIVET_RUN_RETRY_WOULD_DUPLICATE` | integrity | 3 | run `rivet run` again: it delivers every row the failed run was to deliver, and the files of the failed run belong to no delivery |
 | `RIVET_RUN_SCHEMA_DRIFT` | drift | 4 | review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back |
 | `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them |
 | `RIVET_RUN_QUALITY_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again from the start, without `--resume`; the run is recorded failed and `rivet load` does not read it |
@@ -213,7 +213,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED` | usage | 1 | remove the setting the message names: this source type does not support it |
 | `RIVET_CONFIG_SOURCE_FEATURE_MISSING` | usage | 1 | run a rivet built with the feature the message names (the release binaries include it) |
 | `RIVET_SOURCE_CDC_TABLE_UNRESOLVED` | usage | 1 | set `table:` to the one base table the capture follows, qualified `schema.table` as the catalog spells it, as the message explains |
-| `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | usage | 1 | export the table in batch (`mode: full`), or capture a table the message's supported list covers |
+| `RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | usage | 1 | export the table in batch (`mode: full`, naming in `query:` only the columns batch reads), or capture a table the message's supported list covers |
 | `RIVET_SOURCE_COLUMNS_UNREADABLE` | usage | 1 | grant the account `SELECT` on the columns the message names (at least the key), or on MongoDB create the `$project` view the message describes, or drop the table from the export |
 | `RIVET_SOURCE_CDC_GRANTS_CHANGED` | transient | 2 | re-run: the next run reads the new grants and resumes from the checkpoint, so nothing is lost |
 | `RIVET_SOURCE_CDC_TRANSACTION_TOO_LARGE` | usage | 1 | split the source transaction, or raise RIVET_CDC_MAX_TX_ROWS / RIVET_CDC_MAX_TX_BYTES when a transaction this large is expected |
@@ -225,7 +225,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_SOURCE_CDC_SPILL_UNWRITABLE` | environment | 2 if its cause is transient, else 1 | free space on the spill directory's filesystem (RIVET_CDC_SPILL_DIR, else beside the checkpoint) and check its write permission, then re-run |
 | `RIVET_INTERNAL_SOURCE_INVARIANT` | internal | 6 | a source reader invariant did not hold — a bug; report it with the message |
 | `RIVET_SOURCE_KEYSET_KEY_UNORDERED` | refusal | 5 | remove `page_size`, `resume` and `parallel` so the collection is read in one ordered scan, or fix the `_id` values the message names |
-| `RIVET_SOURCE_ID_TYPES_MIXED` | refusal | 5 | load the collection with `mode: full`, or make its `_id` values one BSON type, drop the change-log table, run `rivet state reset` for the export and re-run for a fresh snapshot (loading mixed-type `_id` under a keyed load is tracked in #926) |
+| `RIVET_SOURCE_ID_TYPES_MIXED` | refusal | 5 | re-baseline the stream as the message says, so that its rows carry the type of each `_id` and its load keys on it, or load the collection with `mode: full` under a `destination.prefix` of its own |
 | `RIVET_CLI_VALUE_INVALID` | usage | 1 | pass the option a value in the form the message names |
 | `RIVET_CLI_RUN_ID_UNKNOWN` | usage | 1 | pass a run id `rivet state runs -c <config>` lists |
 | `RIVET_CLI_PREFLIGHT_FAILED` | usage | 1 | fix each check the output above names, then run the command again |
@@ -255,7 +255,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_PLAN_ARTIFACT_INVALID` | usage | 1 | pass a plan file `rivet plan` wrote, unedited; run `rivet plan` again to regenerate it |
 | `RIVET_PLAN_CHUNK_KEY_UNUSABLE` | usage | 1 | set `chunk_column:` (integer) or `chunk_by_key:` (a NOT NULL unique column of a supported type, or the primary key's columns in order), add such an index, or use `mode: full` |
 | `RIVET_STATE_BACKEND_FAILED` | environment | 2 if its cause is transient, else 1 | check the state database (the SQLite file, or the `RIVET_STATE_URL` server and the role's rights), then run again |
-| `RIVET_STATE_FILE_CORRUPT` | environment | 1 | move the state file aside (rivet rebuilds it; cursors and skip-ledgers start fresh), or restore it from a backup |
+| `RIVET_STATE_FILE_CORRUPT` | environment | 1 | restore the state file from a backup, or move it aside and run again: rivet rebuilds it, and an export that reads past a stored cursor then stops and says how to go on (one with `{date}` in its destination reads the whole table again) |
 | `RIVET_STATE_COPY_SOURCE_EMPTY` | usage | 1 | name the config whose `.rivet_state.db` holds the state, or its `RIVET_STATE_URL=sqlite:<path>` |
 | `RIVET_STATE_ACCEPT_PARTITIONED` | usage | 1 | `rivet state reset -c <config> --export <export>` starts every partition of the export over with a full pass; `state accept` keeps the progress of an export that is not partitioned, and of a partitioned one only moves what another spelling of the source holds |
 | `RIVET_STATE_COPY_TARGET_MISSING` | usage | 1 | pass `--to postgresql://…`, or set RIVET_STATE_URL to the PostgreSQL state |
@@ -273,27 +273,27 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 
 | finding | what to do |
 |---|---|
-| `RIVET_VERIFY_PART_MISSING` | restore the part from a copy, or run the export again and load the new run |
-| `RIVET_VERIFY_PART_SIZE_MISMATCH` | the part was cut or replaced after the run: restore it, or run the export again |
-| `RIVET_VERIFY_PART_CHECKSUM_MISMATCH` | the part's bytes changed after the run: restore it, or run the export again |
-| `RIVET_VERIFY_VALUE_CHECKSUM` | do not load the part: its values are not the ones the run wrote; run the export again |
-| `RIVET_VERIFY_PART_ROW_COUNT` | do not load the part: it holds another number of rows than the manifest says; run the export again |
+| `RIVET_VERIFY_PART_MISSING` | restore the part from a copy, else deliver its rows again as `rivet validate` prints for the export's mode |
+| `RIVET_VERIFY_PART_SIZE_MISMATCH` | the part was cut or replaced after the run: restore it, else deliver its rows again as `rivet validate` prints for the export's mode |
+| `RIVET_VERIFY_PART_CHECKSUM_MISMATCH` | the part's bytes changed after the run: restore it, else deliver its rows again as `rivet validate` prints for the export's mode |
+| `RIVET_VERIFY_VALUE_CHECKSUM` | do not load the part: its values are not the ones the run wrote; deliver its rows again as `rivet validate` prints for the export's mode |
+| `RIVET_VERIFY_PART_ROW_COUNT` | do not load the part: it holds another number of rows than the manifest says; deliver its rows again as `rivet validate` prints for the export's mode |
 | `RIVET_VERIFY_SOURCE_READBACK` | if the source has changed since the run, run the export again; else grade the files alone with `rivet validate --depth full` |
 | `RIVET_VERIFY_SOURCE_READBACK_NOT_AVAILABLE` | fix what the message names, or use `--depth full`, which does not read the source |
 | `RIVET_VERIFY_CDC_POSITION` | do not load the prefix: a change is missing or doubled; keep the files and find what else wrote there before the stream runs again |
 | `RIVET_VERIFY_SUCCESS_MALFORMED` | another program wrote `_SUCCESS`: find it, then run the export again |
-| `RIVET_VERIFY_SUCCESS_STALE` | `manifest.json` was replaced after `_SUCCESS` was written: find what replaced it, then run the export again |
-| `RIVET_VERIFY_MANIFEST_INCONSISTENT` | `manifest.json` was cut or edited: restore it, or run the export again |
+| `RIVET_VERIFY_SUCCESS_STALE` | `manifest.json` was replaced after `_SUCCESS` was written: find what replaced it and restore it, else deliver its rows again as `rivet validate` prints for the export's mode |
+| `RIVET_VERIFY_MANIFEST_INCONSISTENT` | `manifest.json` was cut or edited: restore it, else deliver its rows again as `rivet validate` prints for the export's mode |
 | `RIVET_VERIFY_MANIFEST_READ_ERROR` | give rivet read access to the destination, then validate again |
 | `RIVET_VERIFY_SUCCESS_READ_ERROR` | give rivet read access to the destination, then validate again |
 | `RIVET_VERIFY_LIST_ERROR` | give rivet permission to list the destination, then validate again |
 | `RIVET_VERIFY_UNTRACKED_OBJECT` | a warning: no manifest names the file, so no load reads it; delete it once no run is writing to the prefix |
 | `RIVET_VERIFY_CONTENT_UNMET` | raise `destination.oneshot_budget_mb` above the size of the parts uploading at once and run the export again, or set `verify: size` |
 | `RIVET_VERIFY_MANIFEST_REQUIRED` | run the export, or drop `--prefix` to validate the destination the config names |
-| `RIVET_VERIFY_PARTITION_NOT_DELIVERED` | run the export: the source holds rows for this partition |
-| `RIVET_VERIFY_DELIVERY_ABSENT` | the files of a recorded run are gone: restore them, or run the export again |
+| `RIVET_VERIFY_PARTITION_NOT_DELIVERED` | the source holds rows for this partition: run the export if they are newer than its last run, else deliver them again as `rivet validate` prints for the export's mode |
+| `RIVET_VERIFY_DELIVERY_ABSENT` | the files of a recorded run are gone: restore them, else deliver its rows again as `rivet validate` prints for the export's mode |
 | `RIVET_VERIFY_DELIVERY_UNFINISHED` | the run that began at the prefix did not finish and left no manifest: run the export again, then validate |
-| `RIVET_VERIFY_MANIFEST_MISSING` | `manifest.json` is gone while `_SUCCESS` stands: restore it, or run the export again |
+| `RIVET_VERIFY_MANIFEST_MISSING` | `manifest.json` is gone while `_SUCCESS` stands: restore it, else deliver its rows again as `rivet validate` prints for the export's mode |
 | `RIVET_VERIFY_RUN_NOT_SUCCESSFUL` | the run that wrote the prefix did not finish: run the export again, then validate |
 | `RIVET_VERIFY_VALUE_CHECK_NOT_AVAILABLE` | a warning: the values of this format are not compared; use `format: parquet` to have them checked |
 | `RIVET_VERIFY_CHECKSUM_NOT_RECORDED` | a warning: the manifest records no checksum for these parts, so their bytes were not compared |

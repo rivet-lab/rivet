@@ -15,7 +15,7 @@ impl KeyLanding {
     /// The landing of one resolved mapping; `finer` is the catalog fact that the source declares the column finer than a microsecond.
     pub fn of(m: &TypeMapping, finer: bool) -> Self {
         match &m.rivet_type {
-            RivetType::String | RivetType::Text
+            RivetType::String | RivetType::Text | RivetType::Unsupported { .. }
                 if seeded!(
                     "load-key-landed-type-not-admitted",
                     false,

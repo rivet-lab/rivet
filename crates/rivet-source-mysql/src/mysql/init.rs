@@ -18,11 +18,14 @@ const LIST_TABLES_SQL: &str = "SELECT TABLE_NAME FROM information_schema.TABLES 
 const TABLE_STATS_SQL: &str = "SELECT TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH FROM information_schema.TABLES \
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?";
 
-const COLUMNS_SQL: &str = "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_KEY, IS_NULLABLE, \
-            NUMERIC_PRECISION, NUMERIC_SCALE \
+const COLUMNS_SQL: &str = concat!(
+    "SELECT COLUMN_NAME, DATA_TYPE, IF(",
+    crate::mysql::key_of_each_part!("DATABASE()", "?"),
+    ", '', COLUMN_KEY), IS_NULLABLE, NUMERIC_PRECISION, NUMERIC_SCALE \
      FROM information_schema.COLUMNS \
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
-     ORDER BY ORDINAL_POSITION";
+     ORDER BY ORDINAL_POSITION"
+);
 
 /// Database to list tables from: `--schema` if set, else non-empty path segment in the URL.
 fn resolve_database_for_listing(url: &str, schema_cli: Option<&str>) -> Result<String> {
@@ -76,7 +79,7 @@ fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<init::Introsp
 
     #[allow(clippy::type_complexity)]
     let rows: Vec<(String, String, String, String, Option<u32>, Option<i32>)> =
-        conn.exec(COLUMNS_SQL, (table,)).my()?;
+        conn.exec(COLUMNS_SQL, (table, table)).my()?;
 
     if rows.is_empty() {
         return Err(init::table_not_found(table));
@@ -266,11 +269,11 @@ mod tests {
 
     #[test]
     fn introspection_sql_binds_identifiers_instead_of_interpolating() {
-        for sql in [LIST_TABLES_SQL, TABLE_STATS_SQL, COLUMNS_SQL] {
+        for (sql, binds) in [(LIST_TABLES_SQL, 1), (TABLE_STATS_SQL, 1), (COLUMNS_SQL, 2)] {
             assert_eq!(
                 sql.matches('?').count(),
-                1,
-                "exactly one identifier bind expected in: {sql}"
+                binds,
+                "every identifier is bound in: {sql}"
             );
             assert!(
                 !sql.contains('{') && !sql.contains('}'),

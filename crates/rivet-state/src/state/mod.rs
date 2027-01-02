@@ -65,6 +65,7 @@ pub use load_spec_store::{LoadSpec, LoadSpecColumn};
 pub use metrics::ExportMetric;
 pub use metrics::MetricRow;
 pub use metrics::Metrics;
+pub use metrics::REPAIR_MODE;
 pub use progression::Progression;
 #[allow(unused_imports)]
 pub use progression::{Boundary, ExportProgression};
@@ -72,7 +73,7 @@ pub use progression::{Boundary, ExportProgression};
 pub use run_aggregate::{RunAggregate, RunAggregateEntry};
 pub use run_shape::{RunShape, source_table_field};
 pub use run_status_store::Runs;
-pub use run_status_store::{FinishOutcome, RunScope, RunsAt};
+pub use run_status_store::{ContinuedRun, FinishOutcome, RunScope, RunsAt};
 pub use run_status_store::{OnLeaseLoss, RecordedRun};
 pub use schema::Schemas;
 #[allow(unused_imports)]

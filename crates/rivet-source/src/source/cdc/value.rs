@@ -471,7 +471,7 @@ fn timestamp_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
         RivetValue::DateTime(d) => d.and_utc().timestamp_nanos_opt().ok_or_else(|| FixRefusal {
             reason: format!(
                 "is outside the nanosecond timestamp range ({}) its nanosecond type (a \
-                 sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) \
+                 `timestamp_ns` / `timestamp_tz_ns` declaration) \
                  delivers, and writing it as NULL would lose the value. Declare the column \
                  `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:`, or \
                  leave the column out of the capture, then: {}",

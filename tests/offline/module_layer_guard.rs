@@ -113,6 +113,10 @@ const LAYERS: &[(&str, &str)] = &[
         "type_report",
         "one unit's type report from resolved mappings, and the load spec report",
     ),
+    (
+        "stream_mark",
+        "what tells the streams of hosts that share a state apart",
+    ),
     ("cdc_readers", "the change streams a config file reads"),
     (
         "cdc_position",

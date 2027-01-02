@@ -1,5 +1,6 @@
 use crate::error::codes;
 use crate::plan::analysis;
+use crate::plan::type_probe::ConfigAt;
 use crate::source::engine_interface::KeptConnections;
 use anyhow::OrCode as _;
 pub(crate) mod cdc_health;
@@ -179,7 +180,7 @@ fn admitted_by_plan(export: &ExportConfig, strategies: &PlannedStrategies) -> bo
 fn refuse_source_decided_exports(
     config: &Config,
     exports: &[&ExportConfig],
-    config_dir: &std::path::Path,
+    at: ConfigAt<'_>,
     params: Option<&std::collections::BTreeMap<String, String>>,
     strategies: &PlannedStrategies,
     admit_load: type_report::AdmitLoad,
@@ -194,13 +195,12 @@ fn refuse_source_decided_exports(
                 config,
                 export,
                 &column_overrides,
-                config_dir,
+                at.dir(),
                 params,
                 kept,
             )?;
         }
-        let units =
-            type_report::load_units(config, export, &column_overrides, config_dir, params, kept)?;
+        let units = type_report::load_units(config, export, &column_overrides, at, params, kept)?;
         captured.push((*export, units));
     }
     type_report::refuse_unloadable_shape(config, captured, admit_load)
@@ -285,17 +285,17 @@ pub fn check(
 
     probe_destinations(&exports)?;
 
-    let config_dir = std::path::Path::new(config_path)
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    refuse_source_decided_exports(
-        &config, &exports, config_dir, params, strategies, admit_load, kept,
-    )?;
+    let state = crate::state::StateStore::open_if_present(config_path)?;
+    let at = ConfigAt {
+        path: config_path,
+        state: state.as_ref(),
+    };
+    refuse_source_decided_exports(&config, &exports, at, params, strategies, admit_load, kept)?;
 
     let clean = !show_type_report
         || type_report_is_clean(
             &config,
-            config_dir,
+            at,
             &exports,
             &diag_by_export,
             TypeReportAsk {
@@ -355,7 +355,7 @@ struct TypeReportAsk<'a> {
 /// Print the type report of `exports`; false when a report could not be built or a target takes a column badly.
 fn type_report_is_clean(
     config: &Config,
-    config_dir: &std::path::Path,
+    at: ConfigAt<'_>,
     exports: &[&ExportConfig],
     diag_by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
     ask: TypeReportAsk<'_>,
@@ -391,7 +391,7 @@ fn type_report_is_clean(
             &policy,
             type_report::ReportContext {
                 target: eff_target,
-                config_dir,
+                at,
                 params,
                 on_unresolved: type_report::OnUnresolvedCapture::Degrade,
                 kept,
@@ -498,14 +498,14 @@ fn write_unbuilt_diagnostic(
     Ok(())
 }
 
-/// A type report that could not be built is a counted warning with its JSON diagnostic; the stream-table refusal is the check's own stop.
+/// A type report that could not be built is a counted warning with its JSON diagnostic; what the run of a stream refuses too is the check's own stop.
 fn warn_unbuilt_report(
     err: anyhow::Error,
     name: &str,
     by_export: &std::collections::HashMap<&str, &ExportDiagnostic>,
     failed: &mut usize,
 ) -> Result<()> {
-    if stream_table_refused(&err) {
+    if stream_refused(&err) {
         return Err(err);
     }
     log::warn!("type report for '{name}' failed: {err:#}");
@@ -513,9 +513,16 @@ fn warn_unbuilt_report(
     write_unbuilt_diagnostic(&mut rivet_core::facade::console::stdout(), by_export, name)
 }
 
-/// Whether a type report's failure is the catalog verdict that the change stream cannot capture the table, which check stops on as the run does; every other failure stays a warning.
-fn stream_table_refused(err: &anyhow::Error) -> bool {
-    crate::error::code_of(err) == Some(crate::error::codes::SOURCE_CDC_TABLE_UNSUPPORTED)
+/// Whether a type report failed on what the run of a stream refuses too, a table it cannot capture or a checkpoint it cannot read; every other failure stays a warning.
+fn stream_refused(err: &anyhow::Error) -> bool {
+    use crate::error::codes;
+    [
+        codes::SOURCE_CDC_TABLE_UNSUPPORTED,
+        codes::SOURCE_CDC_CHECKPOINT_NOT_STORED,
+        codes::SOURCE_CDC_CHECKPOINT_INVALID,
+    ]
+    .map(Some)
+    .contains(&crate::error::registered_code(err))
 }
 
 /// `--strict` fails when any export's type report could not be built.
@@ -593,20 +600,26 @@ fn print_diagnostic(diag: &ExportDiagnostic) {
 #[cfg(test)]
 mod tests {
 
-    /// Only the stream-table refusal stops check; any other type-report failure, coded usage included, warns and is counted.
+    /// Only what the run of a stream refuses too stops check; any other type-report failure, coded usage included, warns and is counted.
     #[test]
-    fn a_type_report_failure_stops_check_only_for_the_stream_table_refusal() {
+    fn a_type_report_failure_stops_check_only_for_what_a_stream_refuses() {
         use crate::error::{coded, codes};
         let by_export = std::collections::HashMap::new();
         let mut failed = 0usize;
         let mut settle = |e: anyhow::Error| {
             crate::preflight::warn_unbuilt_report(e, "x", &by_export, &mut failed)
         };
-        let stopped = settle(coded(codes::SOURCE_CDC_TABLE_UNSUPPORTED, "no")).unwrap_err();
-        assert_eq!(
-            crate::error::code_of(&stopped),
-            Some(codes::SOURCE_CDC_TABLE_UNSUPPORTED)
-        );
+        for refused in [
+            codes::SOURCE_CDC_TABLE_UNSUPPORTED,
+            codes::SOURCE_CDC_CHECKPOINT_NOT_STORED,
+            codes::SOURCE_CDC_CHECKPOINT_INVALID,
+        ] {
+            let stopped = settle(coded(refused, "no")).unwrap_err();
+            assert_eq!(crate::error::code_of(&stopped), Some(refused));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let unreadable = crate::source::cdc::Position::load(dir.path()).unwrap_err();
+        assert!(settle(unreadable).is_err(), "a directory in its place");
         for other in [
             codes::SOURCE_COLUMNS_UNREADABLE,
             crate::error::ConnectFailed::source_code(),
@@ -1848,7 +1861,10 @@ exports:
         .unwrap();
         let [overridden, plain, later] =
             [&config.exports[0], &config.exports[1], &config.exports[2]];
-        let dir = std::path::Path::new(".");
+        let at = crate::plan::type_probe::ConfigAt {
+            path: "rivet.yaml",
+            state: None,
+        };
         let run = |exports: &[&ExportConfig], planned: &[&str]| {
             let strategies: crate::preflight::PlannedStrategies = planned
                 .iter()
@@ -1857,7 +1873,7 @@ exports:
             crate::preflight::refuse_source_decided_exports(
                 &config,
                 exports,
-                dir,
+                at,
                 None,
                 &strategies,
                 crate::targets::admit_load_shape,

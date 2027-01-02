@@ -2,6 +2,7 @@ table cdc_position
   column export_name TEXT notnull=1 default=None pk=1
   column source TEXT notnull=1 default=None pk=2
   column destination TEXT notnull=1 default=None pk=3
+  column checkpoint TEXT notnull=1 default='' pk=4
   column config TEXT notnull=0 default=None pk=0
   column config_mark TEXT notnull=0 default=None pk=0
   column tables TEXT notnull=0 default=None pk=0
@@ -10,8 +11,8 @@ table cdc_position
   column came_from TEXT notnull=0 default=None pk=0
   column updated_at TEXT notnull=1 default='' pk=0
   column left_behind TEXT notnull=0 default=None pk=0
-  sql CREATE TABLE cdc_position ( export_name TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, config TEXT, config_mark TEXT, tables TEXT, slot TEXT, position TEXT, came_from TEXT, updated_at TEXT NOT NULL DEFAULT '', left_behind TEXT, PRIMARY KEY (export_name, source, destination) )
-  index <auto pk> unique=1 partial=0 on (export_name,source,destination) sql -
+  sql CREATE TABLE cdc_position ( export_name TEXT NOT NULL, source TEXT NOT NULL, destination TEXT NOT NULL, checkpoint TEXT NOT NULL DEFAULT '', config TEXT, config_mark TEXT, tables TEXT, slot TEXT, position TEXT, came_from TEXT, updated_at TEXT NOT NULL DEFAULT '', left_behind TEXT, PRIMARY KEY (export_name, source, destination, checkpoint) )
+  index <auto pk> unique=1 partial=0 on (export_name,source,destination,checkpoint) sql -
 table cdc_snapshot
   column export_name TEXT notnull=1 default=None pk=1
   column table_name TEXT notnull=1 default=None pk=2

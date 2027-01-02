@@ -1,7 +1,8 @@
 # MongoDB Reference
 
 Rivet reads a MongoDB collection as a **JSON-blob** table: every document becomes
-exactly two columns —
+two columns (a third, `_id_type`, only for a keyed CDC stream over [mixed `_id`
+types](#heterogeneous-id)) —
 
 | column | type | contents |
 | ------ | ---- | -------- |
@@ -10,8 +11,8 @@ exactly two columns —
 
 Rivet does **not** flatten fields into typed columns. Documents in one collection
 rarely share a schema, so rivet keeps each document intact as one JSON value and
-lets the warehouse type it on the way in (`PARSE_JSON` → `VARIANT` on Snowflake,
-`JSON` on BigQuery). This is lossless and schema-drift-proof: a new field in a
+lands it in the warehouse as text, which you parse in a query (`PARSE_JSON` on
+Snowflake and BigQuery). This is lossless and schema-drift-proof: a new field in a
 document never breaks a load.
 
 Two run modes:
@@ -97,14 +98,13 @@ SQL sources and don't apply to Mongo; ignore them.)
 ```console
 $ rivet check -c batch.yaml --target snowflake
 
-  document  json → VARIANT   warn ~
-     autoload: TEXT
-     note: JSON autoloads as TEXT; recover native VARIANT with PARSE_JSON after load
-     recover: PARSE_JSON("document")
+  document  document  json  Utf8  logical_string  VARCHAR(134217728)  ok
 ```
 
-This tells you the exact recovery: load `document` as `TEXT`/`VARCHAR`, then
-`PARSE_JSON` it into a `VARIANT`. Swap `--target bigquery` for the BigQuery form.
+The document lands as text with every digit. Read a field with `PARSE_JSON("document"):sku`.
+Declare `columns: {document: json}` to have a `VARIANT` instead, which
+[rounds long numbers](../type-mapping.md#json-columns-in-the-warehouse). Swap
+`--target bigquery` for the BigQuery form.
 
 ### 4. Run + validate — `rivet run --validate`
 
@@ -432,8 +432,8 @@ downstream depends on the JSON mode and the reader:
 as IEEE-754 **doubles** (most JavaScript-based tools) will round it. Two safe
 paths:
 
-- Target **Snowflake** or **BigQuery** — their `PARSE_JSON` parses JSON integers
-  as exact `NUMBER` (up to 38 digits), **not** doubles. Verified round-trip:
+- Target **Snowflake** or **BigQuery** — their `PARSE_JSON` keeps a 64-bit
+  integer exact, **not** as a double. Verified round-trip:
   `9007199254740993` survives relaxed → Parquet → `PARSE_JSON` → `INTEGER`.
 - Or set `json: canonical` — `$numberLong` is a string, lossless for any reader.
 
@@ -491,12 +491,13 @@ It costs time: a million small documents on a local server took 11.8 s instead o
 The two-column blob (`_id` + `document`) loads into any warehouse, but two things
 are worth knowing before you write the `MERGE`.
 
-### `document` is JSON — `rivet load` lands it as `JSON` on BigQuery
+### `document` is JSON text — `rivet load` lands it as `STRING` on BigQuery
 
 Rivet tags the `document` column with the Arrow `arrow.json` extension. `rivet load`
 declares each column's BigQuery type in its `LOAD DATA` statement, so `document`
-lands as a native `JSON` column (`rivet check --target bigquery` reports it as
-`JSON`, autoload `BYTES`). A load that does NOT declare the schema (`bq load` or a
+lands as `STRING` (`rivet check --target bigquery` reports it as `STRING`, autoload
+`BYTES`), or as `JSON` where the export declares `columns: {document: json}`
+([what that costs](../type-mapping.md#json-columns-in-the-warehouse)). A load that does NOT declare the schema (`bq load` or a
 schema-less `LOAD DATA` over the same Parquet) lets BigQuery's Parquet autoloader
 read the extension, and the column lands as `BYTES`; convert it on read:
 
@@ -505,10 +506,10 @@ PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(document))   -- BigQuery, autoloaded onl
 ```
 
 The `MERGE` examples below are written for an autoloaded `BYTES` column; over a
-table `rivet load` wrote, use `document` where they say
+table `rivet load` wrote, use `PARSE_JSON(document)` where they say
 `PARSE_JSON(SAFE_CONVERT_BYTES_TO_STRING(document))`.
 
-Snowflake autoloads `document` as `TEXT`, so `PARSE_JSON(document)` is direct —
+On Snowflake `document` is text either way, so `PARSE_JSON(document)` is direct;
 see `rivet check --target snowflake`.
 
 ### Merging on `_id`
@@ -531,21 +532,47 @@ confirmed on a live BigQuery merge. Rivet exports both rows correctly (the expor
 never loses data) and **warns** when a full scan or an unkeyed CDC run sees a
 heterogeneous `_id`; the fix is in the merge key, downstream.
 
-**Under a keyed `load:` rivet stops instead.** A `mode: cdc` export whose `load:`
-keys the view, by key columns (`pk: [_id]`) or by leaving `pk` at its default `auto`
-(which resolves to `_id`), merges on the flat `_id`, so it is refused with
-`RIVET_SOURCE_ID_TYPES_MIXED` (exit 5) when its collection holds more than one BSON
-`_id` type, or when a change of a second type arrives. The message lists the types
-seen. The snapshot is refused before it writes; a stream keeps what it delivered
-before the change that would add the second type. To go on, load the collection with
-`mode: full` (a whole-table pass runs no merge), or make the `_id` values one type,
-drop the change-log table, run `rivet state reset` for the export and run again for a
-fresh snapshot. Loading mixed-type `_id` under a keyed load is tracked in #926.
+**Under a keyed `load:` rivet keeps them apart itself.** A `mode: cdc` export whose
+`load:` keys the view, by key columns (`pk: [_id]`) or by leaving `pk` at its default
+`auto` (which resolves to `_id`), looks at the types of the `_id` values when it takes
+the baseline of a collection (a stream without a baseline: on its first run). If there
+is more than one, every row of that collection, from the baseline and from the stream,
+carries a third column:
+
+| column | type | contents |
+| ------ | ---- | -------- |
+| `_id_type` | `Utf8` | the BSON type of this row's `_id`, as MongoDB's `$type` names it: `objectId`, `string`, `object`, `binData`, `bool`, `date`, `timestamp`, `null`, `minKey`, `maxKey`; every number is `number`, since `1` and `1.0` are one `_id`; `other` for the rest (code) |
+
+and the load keys its table or view on `(_id, _id_type)`, also when the config says
+`pk: [_id]`. Int `1` and string `"1"` are two rows, and a delete of one leaves the
+other. The text in `_id` does not change. A type the collection gets later needs
+nothing. A collection with one `_id` type keeps its two columns and its key.
+
+**One `_id` written two ways is one row.** To MongoDB `1`, `1.0` and
+`NumberDecimal("1")` are the same `_id`, and a document can be replaced with its `_id`
+written another way. The text in `_id` follows the document, so the stream delivers
+such a change as a delete of the old text and an insert of the new one. A rivet before
+0.36 left the old row in the table; a new baseline removes it.
+
+**A stream that began with one type stops at the second.** Its tables hold no
+`_id_type`, so a run is refused with `RIVET_SOURCE_ID_TYPES_MIXED` (exit 5) when the
+collection holds a second type, or when a change of one arrives; a stream keeps what
+it delivered before that change. To go on, drop `<table>` and `<table>__changes` in the
+warehouse and re-baseline the stream as the message says: the new baseline carries the
+types. Or load the collection with `mode: full` under a
+`destination.prefix` of its own (a whole-table pass runs no merge).
 
 The stored position records the `_id` types delivered per collection (key `idt`); a
-position without it reads as none and gains it with its next save, and
-`rivet load` reads the same record and refuses before it appends. An export with
-no `load:` block, or with `pk: none`, is unchanged.
+position without it reads as none and gains it with its next save. A position that
+records more than one type belongs to a stream that delivers `_id_type`, which an
+older rivet refuses to run. An export with no `load:` block, or with `pk: none`,
+delivers what it did before, and its position records the types too (key `idu`).
+
+**A key set after unkeyed runs.** Rows delivered with no `load:` block or under
+`pk: none` carry no `_id_type`. If they hold more than one `_id` type and the config
+then gets a key, `rivet load` is refused with `RIVET_LOAD_TARGET_OBJECT_CONFLICT` and
+`rivet run` with `RIVET_SOURCE_ID_TYPES_MIXED` (both exit 5). Drop
+the two tables where they exist and re-baseline the stream.
 
 The typed value is always in `document._id`. On BigQuery, `JSON_QUERY` preserves
 the type (`1001` and `"1001"` render as *different* JSON text — `1001` vs

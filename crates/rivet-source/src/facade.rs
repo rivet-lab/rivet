@@ -2,8 +2,8 @@
 
 pub mod source {
     pub use crate::config::dial::{
-        LOGIN_WAIT, TCP_WAIT, TlsRequiredError, driver_runtime, require_tls_or_loopback, silence,
-        source_answered, source_dial_failed,
+        LOGIN_WAIT, TCP_WAIT, TlsRequiredError, driver_runtime, require_readable_ca,
+        require_tls_or_loopback, silence, source_answered, source_dial_failed,
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
@@ -15,8 +15,8 @@ pub mod source {
         code_read_failure, keyset_keys_primary_first, missing_relation_refusal,
         names_a_missing_relation, non_empty_keys, oracle_feature_missing, primitive_column,
         read_export, refuse_decimal_overflow, refuse_non_json, refuse_override_wire_mismatch,
-        refuse_unbuildable_override, split_key_list, unheld_decimal, unsafe_mapping_refusal,
-        value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
+        refuse_unbuildable_override, split_key_list, stored_mappings, unheld_decimal,
+        unsafe_mapping_refusal, value_within_ceiling, verify_wire_columns, warn_if_tls_disabled,
     };
     pub mod batch_controller {
         pub use crate::source::batch_controller::{
@@ -42,12 +42,12 @@ pub mod source {
             Position, PositionStore, PriorRun, ReadableColumns, ResidentBytes, RowImage, TxnFramer,
             TxnSeq, Waiting, create_change_stream, enrich_schema_and_table,
             ensure_checkpoint_anchor, grants_moved_mid_resolve, log_unreadable, max_tx_bytes,
-            max_tx_rows, named_image_arity_mismatch, never_back, open_partial_image_refusal,
-            partial_image_refusal, refuse_a_partial_image, refuse_by_override_table,
-            refuse_reserved_columns, resolve_cdc_columns, resolve_checkpoint, resumes_from,
-            retype_for_stream, run, schema_read_error, source_type_from_url,
-            stopped_delete_warning, stream_override_refusal, table_absent, table_unreadable,
-            undeclared_key_column, validate_table_ident, with_setup_hint,
+            max_tx_rows, named_image_arity_mismatch, never_back, never_followed,
+            open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
+            refuse_by_override_table, refuse_reserved_columns, resolve_cdc_columns,
+            resolve_checkpoint, resumes_from, retype_for_stream, run, schema_read_error,
+            source_type_from_url, stopped_delete_warning, stream_override_refusal, table_absent,
+            table_unreadable, undeclared_key_column, validate_table_ident, with_setup_hint,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::cdc::{assert_names_refused_port, assert_setup_hint};
@@ -55,7 +55,7 @@ pub mod source {
             pub use crate::source::cdc::checkpoint_identity::{
                 ALTER_BACK, CheckpointOwner, IdentityVerdict, RECOVER, canonical_place,
                 checkpoint_invalid, claim_checkpoint, drop_owner, log_gap, lost_position, owner_of,
-                refuse_a_shared_checkpoint, truncated, undecodable,
+                refuse_a_shared_checkpoint, refuse_the_checkpoint_of, truncated, undecodable,
             };
         }
         pub mod identity {
@@ -138,7 +138,8 @@ pub mod source {
     }
     pub mod keyset_key {
         pub use crate::source::keyset_key::{
-            KeyShape, MICROSECOND_DIGITS, Wider, keyset_key_refusal,
+            CursorRefusal, Held, KeyShape, MICROSECOND_DIGITS, UuidKey, Wider, column_refusal,
+            cursor_refusal, cursor_renders, day_split_refusal, keyset_key_refusal, uuid_keys,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod samples {

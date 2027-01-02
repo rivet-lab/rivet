@@ -23,7 +23,7 @@ use crate::state::StateStore;
 use crate::pipeline::job::execute::unexpanded_partition_error;
 use crate::pipeline::job::open_columns_check::plan_open_columns;
 use crate::pipeline::job::plan_warnings::log_plan_diagnostics;
-use crate::pipeline::job::settle::{settle_columns_are_temporal, unsettled_cursor_warning};
+use crate::pipeline::job::settle::{time_columns_are_comparable, unsettled_cursor_warning};
 use crate::pipeline::run_set::RunSet;
 
 /// The run-only switches that change what a plan decides.
@@ -139,7 +139,7 @@ pub(crate) fn admit_columns(
     if let Some(state) = state {
         schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
     }
-    settle_columns_are_temporal(plan, Some(&mappings))?;
+    time_columns_are_comparable(plan, Some(&mappings))?;
     if let Some(w) = unsettled_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
     }
@@ -193,7 +193,7 @@ fn described_statement(plan: &ResolvedRunPlan) -> Result<Option<crate::sql::Stat
     if let crate::plan::ExtractionStrategy::TimeWindow { .. } = plan.strategy {
         return Ok(plan
             .strategy
-            .resolve_query(&plan.base_query, source)
+            .resolve_query(&plan.base_query, source, plan.window_day.get())
             .filter(|_| seeded!("check-skips-the-time-window", false, true)));
     }
     let cursor = plan
@@ -245,6 +245,15 @@ fn connected(src: &mut Result<Box<dyn Source>>) -> Option<&mut dyn Source> {
     }
 }
 
+/// [`connected`], with the limits of the last batch export off.
+fn without_limits(src: &mut Result<Box<dyn Source>>) -> Result<Option<&mut dyn Source>> {
+    let mut shared = connected(src);
+    if let Some(src) = &mut shared {
+        src.limit_statements(Default::default())?;
+    }
+    Ok(shared)
+}
+
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
 pub fn plan_and_admit(
     Probe {
@@ -280,7 +289,7 @@ pub fn plan_and_admit(
             _rehearsed: r,
         })
     })
-    .and_then(|p| refuse_recorded_unit(crate::pipeline::Assembly { engines, warehouses }, state, config, export, config_dir, params).map(|()| p))
+    .and_then(|p| refuse_recorded_unit(crate::pipeline::Assembly { engines, warehouses }, state, config, export, config_path, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
             admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
@@ -327,15 +336,21 @@ fn refuse_recorded_unit(
     state: Option<&StateStore>,
     config: &Config,
     export: &ExportConfig,
-    config_dir: &Path,
+    config_path: &str,
     params: Option<&BTreeMap<String, String>>,
 ) -> Result<()> {
     let Some(state) = state else {
         return Ok(());
     };
     let overrides = load_spec::declared_overrides(config, export)?;
-    load_spec::refuse_recorded_microseconds(
-        assembly, config, export, state, config_dir, params, &overrides,
+    load_spec::refuse_recorded_unit(
+        assembly,
+        config,
+        export,
+        state,
+        config_path,
+        params,
+        &overrides,
     )
 }
 
@@ -469,7 +484,7 @@ pub fn plan_run_over(
         if !whole_run || seeded!("check-skips-cdc-baseline-leg", true, false) {
             continue;
         }
-        let shared = src.as_deref_mut().ok();
+        let shared = without_limits(&mut src)?;
         let stream = Stream {
             engines,
             warehouses,
@@ -487,12 +502,10 @@ pub fn plan_run_over(
             continue;
         }
         let admitted = AdmittedStream::of(stream, state.as_ref(), shared, Asker::Rehearsal)
-            .and_then(|admitted| admitted.rehearse(state.as_ref()))
-            .and_then(|legs| {
-                refuse_recorded_unit(assembly, state.as_ref(), config, export, config_dir, params)
-                    .map(|()| legs)
-            });
+            .and_then(|admitted| admitted.rehearse(state.as_ref()));
         let admitted = admitted.and_then(|legs| {
+            let kept = state.as_ref();
+            refuse_recorded_unit(assembly, kept, config, export, config_path, params)?;
             if let Ok(s) = src.as_deref_mut() {
                 refuse_stream_columns(s, config, export, config_dir, params)?;
             }
@@ -647,6 +660,7 @@ mod tests {
         AdmittedExport, PlanFlags, admit_columns, connected, described_statement,
         plan_batch_export, plan_run, refuse_recorded_unit, refuse_stream_columns, refuse_to_seal,
         refuse_uncuttable_chunks, refuse_unless_the_source_was_away, refuse_unreadable_statement,
+        without_limits,
     };
     use crate::source::Source;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
@@ -660,6 +674,23 @@ mod tests {
         assert!(connected(&mut up).is_some());
         let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
         assert!(connected(&mut down).is_none());
+    }
+
+    /// A stream is asked over the same connection, whose limits are set anew first.
+    #[test]
+    fn a_stream_is_given_the_connection_without_the_last_limits() {
+        let set = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut source = ScriptedSource::default();
+        let counted = set.clone();
+        source.limited = Box::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        });
+        let mut up: Result<Box<dyn Source>> = Ok(Box::new(source));
+        assert!(without_limits(&mut up).unwrap().is_some());
+        assert_eq!(set.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let mut down: Result<Box<dyn Source>> = Err(test_anyhow!("refused"));
+        assert!(without_limits(&mut down).unwrap().is_none());
     }
 
     /// A source that answers the column probe with one Lossy column.
@@ -688,7 +719,7 @@ mod tests {
                 state,
                 &config,
                 &config.exports[0],
-                Path::new("."),
+                "rivet.yaml",
                 None,
             )
         };

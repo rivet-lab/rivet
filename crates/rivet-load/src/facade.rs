@@ -2,14 +2,13 @@
 
 pub mod cdc_position {
     pub use crate::cdc_position::StreamPosition;
-    pub use crate::cdc_readers::stream_of;
 }
 
 pub mod load {
     pub use crate::load::{
         Append, Ask, CdcLoadReport, ChangelogDrift, ChangelogTarget, CompactReport, GcsStore,
-        JobLeft, JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind, Ownership, Refused,
-        Seen, ShapeControl, StoreWriter, TargetLoader, adopt_full_load_table, adoptable,
+        HeldType, JobLeft, JobWaitTimeout, LoadMode, LoadReport, Missing, ObjectKind, Ownership,
+        Refused, Seen, ShapeControl, StoreWriter, TargetLoader, adopt_full_load_table, adoptable,
         before_write, check_loaded_rows, check_staged_rows, column_list, create_current_view,
         ensure_safe_load_uris, ensure_target_own, is_busy_status, is_safe_load_ident,
         no_attempt_made, open_store, probe_load_target, probe_with, refuse_stale_buffer, refused,
@@ -51,12 +50,11 @@ pub mod load {
             load_incremental_job, load_one_cdc_base, needs_source_engine, no_outcome_error,
             no_success_note, nothing_to_load, open_state, ownership_after_leg, prepare_load,
             rebaseline_refusal, rebaseline_shape, rebaseline_stop, rebuild_note,
-            refuse_a_second_baseline, refuse_unloadable_checkpoint_keys, remaining_run_ids,
-            require_pk, resolve_run_id, run_loads, runs_by_pass, snapshot_over_full_table,
-            snapshot_over_full_table_refusal, snapshot_over_full_table_stop,
-            source_conflict_refusal, spec_manifest_column_drift, split_runs, take_table_lease,
-            up_to_date_label, up_to_date_line, whole_pass_into_buffer_note,
-            whole_table_run_joins_the_log, whole_table_run_note,
+            refuse_a_second_baseline, remaining_run_ids, require_pk, resolve_run_id, run_loads,
+            runs_by_pass, snapshot_over_full_table, snapshot_over_full_table_refusal,
+            snapshot_over_full_table_stop, source_conflict_refusal, spec_manifest_column_drift,
+            split_runs, take_table_lease, up_to_date_label, up_to_date_line,
+            whole_pass_into_buffer_note, whole_table_run_joins_the_log, whole_table_run_note,
         };
     }
     pub mod key_change {
@@ -127,7 +125,7 @@ pub mod load {
     }
     pub mod target {
         pub use crate::load::target::{
-            DraftLine, LoadDraft, Targets, Warehouse, Warehouses, no_shape_control_note,
+            DraftLine, LoadDraft, Targets, TypeClash, Warehouse, Warehouses, no_shape_control_note,
         };
     }
     pub mod target_range {

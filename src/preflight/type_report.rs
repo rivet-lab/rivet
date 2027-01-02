@@ -9,8 +9,8 @@ pub use crate::plan::type_probe::OnUnresolvedCapture;
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::type_probe::{
-    CapturedUnit, ReadAs, ReportUnit, SourceReach, capture_load_units, is_stream, on_source,
-    probe_mappings, refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
+    CapturedUnit, ConfigAt, ReadAs, ReportUnit, SourceReach, capture_load_units, is_stream,
+    on_source, probe_mappings, refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
 };
 use crate::source::engine_interface::{KeptConnections, SourceLink};
 use crate::types::{ColumnOverrides, policy::TypePolicy, target::ExportTarget};
@@ -42,7 +42,7 @@ pub(crate) fn refuse_override_wire_mismatch(
 /// Where a report is being collected FROM, and on whose behalf.
 pub struct ReportContext<'a> {
     pub target: Option<ExportTarget>,
-    pub config_dir: &'a std::path::Path,
+    pub at: ConfigAt<'a>,
     pub params: Option<&'a std::collections::BTreeMap<String, String>>,
     pub on_unresolved: OnUnresolvedCapture,
     pub kept: &'a dyn KeptConnections,
@@ -58,7 +58,7 @@ pub fn collect_reports(
 ) -> Result<Vec<ExportTypeReport>> {
     let ReportContext {
         target,
-        config_dir,
+        at,
         params,
         on_unresolved,
         kept,
@@ -70,7 +70,7 @@ pub fn collect_reports(
         engines: crate::engines::of,
         link: SourceLink { url, tls, kept },
     };
-    let units = resolved_units(reach, config, export, config_dir, params, on_unresolved)?;
+    let units = resolved_units(reach, config, export, at, params, on_unresolved)?;
     on_source(reach, config, |src| {
         reports_through(src, export, units, column_overrides, policy, target)
     })
@@ -96,6 +96,7 @@ fn reports_through(
                 export,
                 unit.table,
                 mappings,
+                &overrides,
                 policy,
                 target,
                 &[],
@@ -123,7 +124,7 @@ pub(crate) fn load_units(
     config: &Config,
     export: &ExportConfig,
     column_overrides: &ColumnOverrides,
-    config_dir: &std::path::Path,
+    at: ConfigAt<'_>,
     params: Option<&std::collections::BTreeMap<String, String>>,
     kept: &dyn KeptConnections,
 ) -> Result<Vec<CapturedUnit>> {
@@ -135,7 +136,7 @@ pub(crate) fn load_units(
         config,
         export,
         column_overrides,
-        config_dir,
+        at,
         params,
         kept,
     )
@@ -172,10 +173,13 @@ pub(crate) fn refuse_unloadable_shape(
             if let Some(pk) = unit.primary_key {
                 keys.insert((export.name.clone(), unit.table.clone()), pk);
             }
+            let declared =
+                crate::config::declared_types(export, &config.exports, unit.table.as_deref())?;
             reports.push(report_from_mappings(
                 export,
                 unit.table,
                 unit.mappings,
+                &declared,
                 &TypePolicy::warn_only(),
                 target,
                 &unit.finer_than_microsecond,
@@ -347,7 +351,7 @@ mod tests {
     use crate::config::{Config, ExportConfig};
     use crate::error::Result;
     use crate::plan::type_probe::{
-        CapturedUnit, OnUnresolvedCapture, ReadAs, SourceReach, probe_mappings,
+        CapturedUnit, ConfigAt, OnUnresolvedCapture, ReadAs, SourceReach, probe_mappings,
         refuse_override_wire_mismatch_on, resolved_units, unit_overrides,
     };
     use crate::preflight::type_report::{
@@ -532,6 +536,12 @@ exports:
         assert!(type_report::is_stream(&config.exports[1]));
     }
 
+    /// A config in the working folder that no run kept a state of.
+    const HERE: ConfigAt<'static> = ConfigAt {
+        path: "rivet.yaml",
+        state: None,
+    };
+
     /// An incremental export with a load reads the source for its load keys, so an unreachable source refuses it.
     #[test]
     fn the_load_key_check_of_an_incremental_load_reads_the_source() {
@@ -542,7 +552,7 @@ exports:
             &config,
             &config.exports[0],
             &ColumnOverrides::new(),
-            std::path::Path::new("."),
+            HERE,
             None,
             &NothingKept,
         );
@@ -555,7 +565,7 @@ exports:
         let config = cfg_from(OVERRIDE_PROBE_CFG);
         let ctx = || ReportContext {
             target: None,
-            config_dir: std::path::Path::new("."),
+            at: HERE,
             params: None,
             on_unresolved: OnUnresolvedCapture::Fail,
             kept: &NothingKept,
@@ -997,7 +1007,7 @@ exports:
             reach,
             config,
             &config.exports[0],
-            std::path::Path::new("."),
+            HERE,
             None,
             OnUnresolvedCapture::Degrade,
         )?;
@@ -1219,9 +1229,8 @@ exports:
         assert_eq!(
             reason,
             "the source column holds more than 6 fraction digits of a second and this override keeps 6 \
-             — the finer digits are truncated at run; this is lossy, not exact. To keep them, drop the \
-             override on SQL Server (`time(7)`, `datetime2(7)` and `datetimeoffset(7)` keep nanoseconds by default) \
-             or declare `timestamp_ns` / `timestamp_tz_ns` on Oracle"
+             — the finer digits are truncated at run; this is lossy, not exact. To keep them, declare \
+             `timestamp_ns` / `timestamp_tz_ns`, or `time_ns` for a SQL Server `time(7)`"
         );
         for kept in [
             timestamp(Nanosecond, false),
@@ -1293,7 +1302,7 @@ exports:
         assert_eq!(got[0].warnings.len(), 1, "{:?}", got[0].warnings);
         assert!(got[0].warnings[0].contains("describe refused"));
         assert!(
-            got[0].warnings[0].contains("To keep every digit, drop the override on SQL Server"),
+            got[0].warnings[0].contains("To keep every digit, declare `timestamp_ns`"),
             "{:?}",
             got[0].warnings
         );
@@ -1313,7 +1322,7 @@ exports:
         .unwrap();
         assert_eq!(got[0].fidelity, TypeFidelity::Lossy, "stream");
         assert!(
-            got[0].warnings[0].contains("To keep every digit, drop the override on SQL Server"),
+            got[0].warnings[0].contains("To keep every digit, declare `timestamp_ns`"),
             "{:?}",
             got[0].warnings
         );

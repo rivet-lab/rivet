@@ -95,6 +95,17 @@ impl KeysetPlan {
     }
 }
 
+/// The UTC day a run's time window counts back from, fixed the first time the run asks: every query of the run reads one window.
+#[derive(Debug, Default)]
+pub struct WindowDay(std::sync::OnceLock<chrono::NaiveDate>);
+
+impl WindowDay {
+    /// The day of the run.
+    pub fn get(&self) -> chrono::NaiveDate {
+        *self.0.get_or_init(|| chrono::Utc::now().date_naive())
+    }
+}
+
 /// Fully resolved execution plan for a single export.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedRunPlan {
@@ -108,6 +119,9 @@ pub struct ResolvedRunPlan {
     /// Run-wide per-column count of source cells written as NULL.
     #[serde(skip, default)]
     pub nulled_cells: std::sync::Arc<NulledCells>,
+    /// The day the run's time window counts back from.
+    #[serde(skip, default)]
+    pub window_day: std::sync::Arc<WindowDay>,
     /// The export's declared source table (`table:`), carried VERBATIM.
     pub source_table: Option<String>,
     /// Final query string (params substituted, query_file loaded).
@@ -202,6 +216,16 @@ pub enum ExtractionStrategy {
 }
 
 impl ResolvedRunPlan {
+    /// A new connection to the source of this plan, whose every question keeps the plan's limits.
+    pub fn connect(
+        &self,
+        engines: crate::source::engine_interface::Engines,
+    ) -> crate::error::Result<Box<dyn crate::source::Source>> {
+        let mut src = engines.create_source(&self.source)?;
+        src.limit_statements(self.tuning.question_limits())?;
+        Ok(src)
+    }
+
     /// The SQL dialect of the source this plan reads, refused for a source that speaks no SQL.
     pub fn sql_engine(
         &self,
@@ -326,6 +350,11 @@ impl ExtractionStrategy {
             || matches!(self, ExtractionStrategy::Keyset(kp) if kp.checkpoint)
     }
 
+    /// True when the read is cut into chunks or pages, each of which can be read again alone.
+    pub fn reads_in_units(&self) -> bool {
+        self.chunk_key().is_some()
+    }
+
     /// The key column that drives chunking: the range/dense `chunk_column`, or the keyset `chunk_by_key`.
     pub fn chunk_key(&self) -> Option<&str> {
         match self {
@@ -405,11 +434,12 @@ impl ExtractionStrategy {
         }
     }
 
-    /// Resolve the concrete SQL query for non-chunked strategies.
+    /// Resolve the concrete SQL query for non-chunked strategies; a time window counts back from `today`.
     pub fn resolve_query(
         &self,
         base_query: &Statement,
         source_type: crate::config::SourceType,
+        today: chrono::NaiveDate,
     ) -> Option<Statement> {
         match self {
             ExtractionStrategy::Snapshot | ExtractionStrategy::Incremental(_) => {
@@ -423,7 +453,7 @@ impl ExtractionStrategy {
                 base_query,
                 column,
                 *column_type,
-                *days_window,
+                (today, *days_window),
                 SqlEngine::try_from(source_type).ok()?,
             )),
             ExtractionStrategy::Chunked(_) | ExtractionStrategy::Keyset(_) => None,
@@ -444,27 +474,28 @@ pub fn build_time_window_query(
         base_query,
         time_column,
         time_type,
-        days_window,
+        (chrono::Utc::now().date_naive(), days_window),
         engine,
     ))
 }
 
-/// The time-window wrap of `base_query` in `engine`'s dialect.
+/// The time-window wrap of `base_query` in `engine`'s dialect: the rows from `days_window` days before `today` on.
 fn time_window_query(
     base_query: &Statement,
     time_column: &str,
     time_type: TimeColumnType,
-    days_window: u32,
+    (today, days_window): (chrono::NaiveDate, u32),
     engine: SqlEngine,
 ) -> Statement {
-    let now = chrono::Utc::now();
-    let window_start = chrono::Duration::try_days(i64::from(days_window))
-        .and_then(|d| now.checked_sub_signed(d))
-        .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
-    let truncated = window_start.date_naive().and_time(chrono::NaiveTime::MIN);
+    let first_day = today
+        .checked_sub_days(chrono::Days::new(u64::from(days_window)))
+        .unwrap_or(chrono::NaiveDate::MIN);
     let since = match time_type {
-        TimeColumnType::Timestamp => Since::Timestamp(truncated),
-        TimeColumnType::Unix => Since::UnixSeconds(truncated.and_utc().timestamp()),
+        TimeColumnType::Timestamp => Since::Day(first_day),
+        TimeColumnType::Unix => {
+            let midnight = first_day.and_time(chrono::NaiveTime::MIN).and_utc();
+            Since::UnixSeconds(midnight.timestamp())
+        }
     };
     time_window_sql(engine, base_query, time_column, since)
 }
@@ -473,9 +504,11 @@ fn time_window_query(
 mod tests {
     use crate::config::{IncrementalCursorMode, SourceType, TimeColumnType};
     use crate::plan::contract::{
-        ChunkedPlan, ExtractionStrategy, KeysetPlan, NulledCells, build_time_window_query,
+        ChunkedPlan, ExtractionStrategy, KeysetPlan, NulledCells, WindowDay,
+        build_time_window_query,
     };
     use crate::source::cursor_plan::IncrementalCursorPlan;
+    use crate::sql::Since;
 
     #[test]
     fn nulled_cells_record_a_positive_count_and_ignore_a_zero_one() {
@@ -497,6 +530,7 @@ mod tests {
             .resolve_query(
                 &crate::sql::Statement::in_test("SELECT 1"),
                 SourceType::Postgres,
+                chrono::NaiveDate::MIN,
             )
             .unwrap();
         assert_eq!(q, "SELECT 1");
@@ -592,6 +626,7 @@ mod tests {
             .resolve_query(
                 &crate::sql::Statement::in_test("SELECT * FROM orders"),
                 SourceType::Postgres,
+                chrono::NaiveDate::MIN,
             )
             .unwrap();
         assert_eq!(q, "SELECT * FROM orders");
@@ -614,7 +649,8 @@ mod tests {
         assert!(
             s.resolve_query(
                 &crate::sql::Statement::in_test("SELECT 1"),
-                SourceType::Postgres
+                SourceType::Postgres,
+                chrono::NaiveDate::MIN,
             )
             .is_none()
         );
@@ -635,7 +671,8 @@ mod tests {
         assert!(
             s.resolve_query(
                 &crate::sql::Statement::in_test("SELECT 1"),
-                SourceType::Postgres
+                SourceType::Postgres,
+                chrono::NaiveDate::MIN,
             )
             .is_none()
         );
@@ -655,6 +692,7 @@ mod tests {
             .resolve_query(
                 &crate::sql::Statement::in_test("SELECT * FROM events"),
                 SourceType::Postgres,
+                WindowDay::default().get(),
             )
             .unwrap();
         assert!(q.contains("_rivet WHERE"));
@@ -675,38 +713,24 @@ mod tests {
         assert!(q.contains("_rivet WHERE"));
     }
 
+    /// The window starts at a day, compared with it as the dialect compares an open window.
     #[test]
-    fn build_time_window_query_timestamp_mssql_is_dateformat_immune() {
-        let q = build_time_window_query(
-            &crate::sql::Statement::in_test("SELECT * FROM events"),
-            "created_at",
-            TimeColumnType::Timestamp,
-            7,
-            SourceType::Mssql,
-        )
-        .unwrap();
-        assert!(
-            q.contains("] >= '") && q.contains("T00:00:00'"),
-            "MSSQL literal must be ISO-8601 with a 'T' separator: {q}"
-        );
-        assert!(
-            !q.contains(" 00:00:00'"),
-            "MSSQL literal must NOT use the DATEFORMAT-dependent space form: {q}"
-        );
-    }
-
-    #[test]
-    fn build_time_window_query_oracle_uses_an_nls_immune_literal() {
-        let q = build_time_window_query(
-            &crate::sql::Statement::in_test("SELECT * FROM events"),
-            "CREATED_AT",
-            TimeColumnType::Timestamp,
-            7,
-            SourceType::Oracle,
-        )
-        .unwrap();
-        assert!(q.contains("\"CREATED_AT\" >= TIMESTAMP '"), "got: {q}");
-        assert!(q.ends_with(" 00:00:00'"), "got: {q}");
+    fn a_time_window_starts_at_the_day_the_dialect_compares() {
+        let base = &crate::sql::Statement::in_test("SELECT * FROM events");
+        for source in SourceType::ALL {
+            let Ok(engine) = crate::sql::dialect::SqlEngine::try_from(source) else {
+                continue;
+            };
+            let opens = || {
+                let first = (chrono::Utc::now() - chrono::Duration::days(7)).date_naive();
+                crate::sql::time_window_sql(engine, base, "at", Since::Day(first))
+            };
+            let before = opens();
+            let days = TimeColumnType::Timestamp;
+            let q = build_time_window_query(base, "at", days, 7, source).unwrap();
+            let held = [before, opens()].contains(&q);
+            assert!(held, "{q}");
+        }
     }
 
     #[test]

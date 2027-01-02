@@ -91,8 +91,10 @@ pub struct CdcExportConfig {
     /// The file releases before 0.36 kept the stream's log position in. The
     /// position is kept in the state DB now, with or without this key: when the
     /// file is there, the first run reads the position from it and renames it to
-    /// `<file>.moved-to-state`. Omit it in a new config. While it is set, the
-    /// files a large transaction spills to go beside it.
+    /// `<file>.moved-to-state`. Omit it in a new config. While it is set, the path
+    /// names the stream in the state DB (with a PostgreSQL state by a small file
+    /// `<file>.stream`, which holds an id), and the files a large transaction
+    /// spills to go beside it.
     pub checkpoint: Option<String>,
     /// Catch up to the source's current end and exit (a bounded run), instead of
     /// streaming indefinitely — ideal for a scheduler. For MySQL this is a
@@ -271,6 +273,20 @@ pub fn effective_columns(
     }
     merged.extend(export.columns.clone());
     merged
+}
+
+/// The types `columns:` declares for one unit of `export`, the recipes of a stream included.
+pub fn declared_types(
+    export: &ExportConfig,
+    all: &[ExportConfig],
+    unit: Option<&str>,
+) -> crate::error::Result<crate::types::ColumnOverrides> {
+    let parsed =
+        crate::types::parse_column_overrides(&effective_columns(export, all), &export.name)?;
+    Ok(crate::types::overrides_for_unit(
+        &parsed,
+        unit.or(export.table.as_deref()),
+    ))
 }
 
 /// Every export some `mode: cdc` export claims as a baseline recipe.
@@ -856,8 +872,8 @@ impl Config {
 mod tests {
     use crate::config::cdc::{
         AutoWord, CdcBackfill, CdcExportConfig, CdcInitialMode, any_declares_columns,
-        backfill_recipe_for, backfill_recipe_names, batch_plan_skip_reason, effective_columns,
-        resolve_backfill, without_backfill_recipes,
+        backfill_recipe_for, backfill_recipe_names, batch_plan_skip_reason, declared_types,
+        effective_columns, resolve_backfill, without_backfill_recipes,
     };
     use crate::config::export::sample_export;
     use crate::config::{ExportConfig, ExportMode};
@@ -1187,6 +1203,29 @@ mod tests {
             "the recipe's type must reach the stream's unit `dbo.orders`; merged keys: {:?}",
             merged.keys().collect::<Vec<_>>()
         );
+    }
+
+    /// A unit gets its own recipe's types and no other table's; without a unit the export's table names it, and a bad type is refused.
+    #[test]
+    fn declared_types_are_those_of_the_unit() {
+        use crate::types::{ColumnOverrides, RivetType};
+        use std::collections::BTreeMap;
+        let declares = |column: &str, ty: &str| BTreeMap::from([(column.into(), ty.to_string())]);
+        let json = |column: &str| ColumnOverrides::from([(column.into(), RivetType::Json)]);
+        let mut orders = recipe("orders", "dbo.orders");
+        orders.columns = declares("doc", "json");
+        let mut notes = recipe("notes", "dbo.notes");
+        notes.columns = declares("body", "json");
+        let tables = ["dbo.orders", "dbo.notes"];
+        let auto = stream(&tables, CdcBackfill::Auto(AutoWord::Auto));
+        let all = vec![orders.clone(), notes, auto.clone()];
+        let of = |unit: &str| declared_types(&auto, &all, Some(unit)).unwrap();
+        assert_eq!(of("dbo.orders"), json("doc"));
+        assert_eq!(of("dbo.notes"), json("body"));
+        orders.columns = declares("orders.doc", "json");
+        assert_eq!(declared_types(&orders, &[], None).unwrap(), json("doc"));
+        orders.columns = declares("doc", "no_such_type");
+        assert!(declared_types(&orders, &[], None).is_err());
     }
 
     /// One map for the leg, the stream and the spec.

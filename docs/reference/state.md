@@ -100,10 +100,10 @@ in place by a rollback (the previous release ignores it).
 
 `run_status.stops_on_lost_lease` is set to 1 when a run opens its row. A run that finds its export
 lease taken over while it was stalled stops with `RIVET_STATE_RUN_LEASE_LOST`; an older release does
-not, so its row has no value. A batch run other than `time_window` removes the unpublished parts of an earlier dead run
+not, so its row has no value. A batch run removes the unpublished parts of an earlier dead run (a `time_window` run only those of a `time_window` run of the same UTC day)
 only when that run's row carries the mark; the parts of an unmarked run (including a row written before
 rows carried a source) stay in the destination, outside every manifest, and the run logs a WARN naming them.
-The removal runs before the new run opens its row, and the dead row is closed only after it. A dead row closed without a removal (by a `time_window` or `cdc` run, by a run into another destination, by `rivet state finish-run`, or by a run that failed, also because the destination was away) is not forgotten: every next run of a mode that removes parts, into the destination the dead run wrote to, looks for them until one of those runs succeeds. The parts of a run that recorded its own failure before its manifest was written (the destination went away during the run, or a run that took over a killed one and failed) are looked for in the same way, under the same mark. A failed run that did write its manifest published its parts: they stay, and the next run names them in one WARN. A run that succeeds into an empty folder in place of an unmounted disk counts too, so check the mount first. The v40 migration only adds the column, and the
+The removal runs before the new run opens its row, and the dead row is closed only after it. A dead row closed without a removal (by a `time_window` or `cdc` run, by a run into another destination, by `rivet state finish-run`, or by a run that failed, also because the destination was away) is not forgotten: every next run of a mode that removes parts, into the destination the dead run wrote to, looks for them until one of those runs succeeds. The parts of a run that recorded its own failure are looked for in the same way, under the same mark, also when the run wrote a manifest: a manifest with the status `failed` delivers nothing. The parts of a run that `--resume` goes on with stay. A run that succeeds into an empty folder in place of an unmounted disk counts too, so check the mount first. The v40 migration only adds the column, and the
 rows it finds keep no value. The copy it leaves behind restores v39, and the previous release refuses a
 v40 state until that copy is put back ("Rolling back an upgrade").
 
@@ -128,8 +128,7 @@ refuses a v42 state until that copy is put back ("Rolling back an upgrade").
 
 ## The position of a CDC stream (v45)
 
-`cdc_position` holds the position each change stream goes on from, one row per export, source and
-destination. It is the only record of it: rivet writes no checkpoint file for a `mode: cdc` export.
+`cdc_position` holds the position each change stream goes on from, one row per stream. It is the only record of it: rivet writes no checkpoint file for a `mode: cdc` export.
 (`rivet cdc`, which has no config and no state, keeps the file `--checkpoint` names.) The state must
 therefore outlive the run, as it must for an incremental cursor: on a worker whose disk does not, use
 `RIVET_STATE_URL`. A volume that held only the checkpoint file is not enough any more.
@@ -138,16 +137,36 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   writes its position into the state and renames the file to `<file>.moved-to-state`. Nothing is to be
   done. The `checkpoint:` line can stay in the config or go; when it goes before that first run, the
   position in the file is not found. `check`, `doctor` and `plan` read the file and move nothing.
-- **Whose position it is.** A stream is an export name, a source (engine, host, port and database) and a
-  destination as written. The row also names the config that read it, its tables and the PostgreSQL slot.
-  A stream without a row takes over an earlier position only when all of this holds: two of the three
-  parts are the same, the earlier stream read one of its tables, no config reads that stream any more,
-  and it read through the same slot or from this config file. A config that cannot be
+- **Whose position it is.** A `checkpoint:` line names the position, as it named the file before: whatever
+  the export name, the destination, the address or the values of variables are, a run goes on from what
+  the last run kept under that path. With the state in a SQLite file the path itself is the name. Two paths
+  are one when they lead to one place (`./ck`, `ck`, the full path), and a folder that is moved with its
+  config and state keeps its positions. A state in PostgreSQL may serve several hosts, each with that path on
+  a disk of its own, so there the first run leaves a small file beside it, `<checkpoint>.stream`. It holds an
+  id and no position, and the position is kept under that id. Without a `checkpoint:` line a stream is
+  an export name, a source (engine, host, port and database) and a destination with its variables filled in,
+  and no file is left.
+- **A stream without a position of its own** takes over an earlier one only when all of this holds: the
+  config did not change more than one of the name, the source and the destination, the earlier stream read
+  one of its tables, no config reads that stream any more, and it read through the same slot or from this
+  config file. The `checkpoint:` line may be changed, added or taken out. A config that cannot be
   loaded where the run is (a variable or a secret only another job has) reads its streams as long as its
   text names them. So an edited name, destination or address goes on, and of two streams joined
   into one, under a new name or an old one, the position that stands first in the log counts: a change
   may be delivered twice, none is skipped.
-- **An edit taken back.** An edited name put back goes on from where the stream stands by then, as the
+- **Hosts that share a state.** With a `checkpoint:` line and a state in PostgreSQL each host keeps its own
+  position, told by the `.stream` file on its disk. A run that finds no such file, and no old checkpoint
+  file, looks at what the state holds. A stream of the same name, source and destination in a bucket is taken
+  over, as a worker that keeps no disk needs it. On a PostgreSQL source the slot says where to go on. Any
+  other earlier stream that read the same may be another host's, so the run is refused,
+  `RIVET_SOURCE_CDC_CHECKPOINT_INVALID` (exit 5), and says what to do: give this host an export name of its
+  own, put the file back, take the `checkpoint:` line out where no disk outlives a run, or start anew with
+  `rivet state reset`, which starts over the one stream it is run for. The same happens when the path in `checkpoint:` is changed after its `.stream` file was
+  deleted. Do not copy that file to another host: the two would be one stream, and each would get only what
+  the other did not read. Hosts that mount one folder with the config and a SQLite state are one stream too;
+  one whose old file holds another position than the state is refused with the same code.
+- **An edit taken back.** With a position named by `checkpoint:` the run just goes on from it.
+  Without that line an edited name put back goes on from where the stream stands by then, as the
   destination holds what was read in between. A destination put back goes on from its own position, and
   gets the changes the other place was given too: the state cannot tell this from two hosts that each run
   a config at the same path into a place of its own, where anything else would skip changes. For the same
@@ -166,8 +185,11 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   of them stands at, so a place may get a change twice and never skips one. A place that is named anew
   each day should use `{date}`, which is one stream; a variable whose value begins with a date
   (`2027-01-31`, `20270131`) is read the same way, each day from where the day before stopped, and so is
-  any variable `cdc.checkpoint` does not take, also when its values come back, as weekdays do. A variable
-  it does take (`checkpoint: ./ck_${REGION}`)
+  any variable of a config whose `checkpoint:` line does not take it, also when its values come back, as
+  weekdays do. Without a `checkpoint:` line a value that comes back goes on from its own position: its place
+  gets the changes of the other values too, and on a PostgreSQL source with one slot the run is refused,
+  `RIVET_SOURCE_CDC_LOG_GAP` (exit 5). Use `{date}` for the day there, or name a checkpoint. A variable
+  the checkpoint does take (`checkpoint: ./ck_${REGION}`)
   keeps a position for each value, also when the destination takes another variable in its place: a new
   value starts as a new stream does, and with a destination
   `out/${REGION}/${RUN}` each run goes on from the last one of its region. So keep a `checkpoint:` line
