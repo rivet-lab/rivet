@@ -5318,7 +5318,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -5347,7 +5347,7 @@ dependencies = [
 [[package]]
 name = "tiberius"
 version = "0.13.0"
-source = "git+https://github.com/rivet-lab/tiberius?rev=71de9823add2b25eee08f0665702c63a90d81b12#71de9823add2b25eee08f0665702c63a90d81b12"
+source = "git+https://github.com/rivet-lab/tiberius?rev=57db0f68f31e9609a0c40ae98f6430ac0ceeb764#57db0f68f31e9609a0c40ae98f6430ac0ceeb764"
 dependencies = [
  "async-trait",
  "asynchronous-codec",
@@ -5377,7 +5377,7 @@ dependencies = [
 [[package]]
 name = "tiberius-macros"
 version = "0.1.0"
-source = "git+https://github.com/rivet-lab/tiberius?rev=71de9823add2b25eee08f0665702c63a90d81b12#71de9823add2b25eee08f0665702c63a90d81b12"
+source = "git+https://github.com/rivet-lab/tiberius?rev=57db0f68f31e9609a0c40ae98f6430ac0ceeb764#57db0f68f31e9609a0c40ae98f6430ac0ceeb764"
 dependencies = [
  "proc-macro2",
  "quote",
