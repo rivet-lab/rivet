@@ -917,8 +917,11 @@ fn capture_outputs<'w>(
         .collect()
 }
 
-/// Say what a stream that runs until stopped means on the engine of `config`.
-fn warn_of_the_continuous_model(config: &Config) {
+/// Say what a stream that runs until stopped means on the engine of `config`; nothing for one that ends.
+fn warn_of_the_continuous_model(config: &Config, cdc: &crate::config::CdcExportConfig) {
+    if !cdc.runs_until_stopped() {
+        return;
+    }
     let shape = config.source.source_type.continuous_shape();
     log::warn!(
         concat!(
@@ -947,9 +950,8 @@ fn run_cdc_inner(
     strict: bool,
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
-    let config_path = admitted.stream().config_path;
-    let config_dir = dir_of(config_path);
     let stream = admitted.stream();
+    let config_dir = dir_of(stream.config_path);
     let kept = cdc_position::kept_by_a_stream(engines, config, stream.export, state);
     let (url, position) = match config.source.resolve_url().and_then(|url| Ok((url, kept?))) {
         Ok(kept) => kept,
@@ -969,9 +971,7 @@ fn run_cdc_inner(
     let outputs = capture_outputs(config, export, &wired, &all_overrides);
     let now = chrono::Utc::now().to_rfc3339();
 
-    if cdc.runs_until_stopped() {
-        warn_of_the_continuous_model(config);
-    }
+    warn_of_the_continuous_model(config, &cdc);
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
     let schema_gate = |table: &str,
@@ -1016,7 +1016,7 @@ fn run_cdc_inner(
                     admitted.grants(),
                     &all_overrides,
                 )
-                .of_export(export_args(config_path, &export.name))
+                .of_export(export_args(stream.config_path, &export.name))
                 .keeping(position),
             },
             outputs,
