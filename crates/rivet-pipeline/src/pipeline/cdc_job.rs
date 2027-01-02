@@ -825,6 +825,12 @@ pub(super) fn rejoins_over_a_baseline(
 
 pub(crate) use crate::destination::dest_for_table;
 
+/// Store the schema baselines a clean stream noted while its tables were judged.
+fn commit_noted(pending: std::sync::Mutex<crate::state::PendingBaselines>, state: &StateStore) {
+    let mut noted = pending.into_inner().unwrap_or_else(|p| p.into_inner());
+    noted.commit(state);
+}
+
 /// What a stream read: the source's bytes, and each table's columns as it last typed them.
 #[derive(Default)]
 struct StreamRead {
@@ -1062,10 +1068,7 @@ fn run_cdc_inner(
         &read.bytes,
     );
     if captured.1.is_ok() {
-        pending
-            .into_inner()
-            .unwrap_or_else(|p| p.into_inner())
-            .commit(state);
+        commit_noted(pending, state);
     }
     captured
 }
