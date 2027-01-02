@@ -167,14 +167,6 @@ impl EngineInterface for PostgresEngine {
             .map_err(|e| with_setup_hint(e, PG_CDC_HINT))?,
         ))
     }
-    fn refuse_unloadable_checkpoint_keys(
-        &self,
-        _checkpoint: &dyn PositionStore,
-        _collection: &str,
-    ) -> Result<()> {
-        Ok(())
-    }
-
     fn cdc_baseline_reads(
         &self,
         _source: SourceLink<'_>,

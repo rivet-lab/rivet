@@ -10,6 +10,7 @@ pub(crate) mod engine_types;
 mod fidelity;
 mod fill;
 pub(crate) mod ident;
+mod key_type;
 pub(crate) mod kind;
 #[cfg(any(test, feature = "testkit"))]
 mod kind_doc;
@@ -33,6 +34,7 @@ pub use delivery::{
 };
 pub use fidelity::TypeFidelity;
 pub use fill::FillValue;
+pub use key_type::{KEY_OF_MANY_TYPES, key_type_native, untold_key_column, with_key_types};
 pub use mapping::{
     META_TEXT_FORM, TypeMapping, build_arrow_field, derive_fidelity, rivet_type_to_arrow,
 };

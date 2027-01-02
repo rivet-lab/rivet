@@ -1757,17 +1757,7 @@ define_scenarios! {
     RefusalSourceIdTypesMixed => {
         matrix: FailLoud,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`",
-        codes: &[codes::SOURCE_ID_TYPES_MIXED],
-        body: Body::External(External {
-            file: "tests/live/live_clickhouse_load.rs",
-            test: "a_keyed_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
-        }),
-    };
-    RefusalSourceIdTypesMixedAKeyedMongoCdcStreamRefusesAnEventOfASecondIdType => {
-        matrix: FailLoud,
-        id: "refusal_source_id_types_mixed__a_keyed_mongo_cdc_stream_refuses_an_event_of_a_second_id_type",
-        what: "the condition of row `refusal_source_id_types_mixed`, graded by this body.",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
@@ -1782,16 +1772,6 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_clickhouse_load.rs",
             test: "a_mongo_cdc_checkpoint_records_id_types_and_an_old_one_still_resumes",
-        }),
-    };
-    RefusalSourceIdTypesMixedADefaultPkMongoCdcSnapshotOfMixedIdTypesIsRefusedBeforeAnyWrite => {
-        matrix: FailLoud,
-        id: "refusal_source_id_types_mixed__a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
-        what: "the condition of row `refusal_source_id_types_mixed`, graded by this body.",
-        codes: &[codes::SOURCE_ID_TYPES_MIXED],
-        body: Body::External(External {
-            file: "tests/live/live_clickhouse_load.rs",
-            test: "a_default_pk_mongo_cdc_snapshot_of_mixed_id_types_is_refused_before_any_write",
         }),
     };
     RefusalSourceIdTypesMixedADefaultPkMongoCdcStreamRefusesAnEventOfASecondIdType => {
@@ -10271,7 +10251,7 @@ define_scenarios! {
     SabotageRefusalSourceIdTypesMixed => {
         matrix: Sabotage,
         id: "refusal_source_id_types_mixed",
-        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`",
+        what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change",
         codes: &[codes::SOURCE_ID_TYPES_MIXED],
         body: Body::External(External { file: "tests/live/live_clickhouse_load.rs", test: "a_stream_of_two_id_types_is_refused_and_walked_out" }),
     };

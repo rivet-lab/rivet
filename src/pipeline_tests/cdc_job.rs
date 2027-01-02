@@ -176,31 +176,24 @@ fn kept(dir: &std::path::Path, json: serde_json::Value) -> crate::source::cdc::C
     file
 }
 
-/// A keyed MongoDB export whose position already holds two `_id` types is refused by code, before the source is read.
+/// The source of a keyed MongoDB export is asked for a second `_id` type, except for a table whose baseline is owed; a keyless export is never asked.
 #[test]
-fn a_keyed_mongo_export_with_a_mixed_checkpoint_is_refused_by_code() {
-    let dir = tempfile::tempdir().unwrap();
-    let (config, export) = keyed_cdc(dir.path(), "mongo", DEAD_MONGO, "pk: [_id]");
-    let at = kept(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
-    let err = refuse_mixed_id_types(ENGINES, &config, &export, &at).unwrap_err();
-    crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
-}
-
-/// A uniform position is not refused for `_id` types and a keyless export is never asked.
-#[test]
-fn a_uniform_or_keyless_mongo_export_is_not_refused() {
+fn a_keyed_mongo_table_with_a_baseline_is_asked_for_a_second_id_type() {
     let dir = tempfile::tempdir().unwrap();
     let (config, export) = keyed_cdc(dir.path(), "mongo", DEAD_MONGO, "pk: [_id]");
     let at = kept(dir.path(), serde_json::json!({"idt": {"orders": [0]}}));
-    let err = refuse_mixed_id_types(ENGINES, &config, &export, &at).unwrap_err();
-    assert_ne!(
-        crate::error::code_of(&err).map(|c| c.id),
-        Some(crate::error::codes::SOURCE_ID_TYPES_MIXED.id),
+    let ask = |config: &_, export: &_, owed: &[String]| {
+        refuse_mixed_id_types(ENGINES, config, export, &at, owed)
+    };
+    let err = ask(&config, &export, &[]).unwrap_err();
+    assert_eq!(
+        crate::error::error_code(&err),
+        Some("RIVET_SOURCE_CONNECT_FAILED"),
         "{err}"
     );
+    ask(&config, &export, &["orders".to_string()]).unwrap();
     let (config, export) = keyed_cdc(dir.path(), "mongo", DEAD_MONGO, "pk: []");
-    let at = kept(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
-    refuse_mixed_id_types(ENGINES, &config, &export, &at).unwrap();
+    ask(&config, &export, &[]).unwrap();
 }
 
 /// A keyed export of another engine is never asked for `_id` types, and never dials a MongoDB.
@@ -214,7 +207,7 @@ fn a_keyed_export_of_another_engine_is_not_asked_for_id_types() {
         "pk: [id]",
     );
     let at = kept(dir.path(), serde_json::json!({"idt": {"orders": [0, 2]}}));
-    refuse_mixed_id_types(ENGINES, &config, &export, &at).unwrap();
+    refuse_mixed_id_types(ENGINES, &config, &export, &at, &[]).unwrap();
 }
 
 /// A postgres `mode: cdc` config over `orders` with `cdc_lines` under `cdc:`, writing to `out`.

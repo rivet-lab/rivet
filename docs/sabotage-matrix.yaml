@@ -2229,7 +2229,7 @@ scenarios:
     cell: { test: a_key_of_two_types_is_refused_and_walked_out }
 
   - id: refusal_source_id_types_mixed
-    what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`"
+    what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change"
     code: [RIVET_SOURCE_ID_TYPES_MIXED]
     varies: none
     cell: { test: a_stream_of_two_id_types_is_refused_and_walked_out }

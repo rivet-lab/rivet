@@ -1,6 +1,5 @@
 //! The `rivet load` ORCHESTRATOR — evicted wholesale from `cli/dispatch.rs` (arch-roast 2026-08-21, Strong, challenge-confirmed).
 
-use crate::cdc_position::StreamPosition;
 use crate::config::capability::EngineCapabilities as _;
 use crate::config::load::BaseSupport;
 use crate::error::Result;
@@ -80,13 +79,6 @@ impl TableLoads<'_> {
         match plan.mode {
             load::plan::LoadMode::Cdc => {
                 let pk = require_pk(plan, "cdc")?;
-                refuse_unloadable_checkpoint_keys(
-                    args.engines,
-                    self.cfg,
-                    plan,
-                    &args.config,
-                    state,
-                )?;
                 let engine = cdc_engine(self.engine, plan)?;
                 match load_one_cdc(run, pk, engine)? {
                     Some(report) => {
@@ -722,26 +714,6 @@ pub(crate) fn lease_still_held(held: bool, target_fqtn: &str, written: bool) -> 
         false => load::before_write(coded(crate::error::codes::STATE_LEASE_LOST)),
         true => coded(crate::error::codes::LOAD_LEASE_LOST_DURING_WRITE),
     }
-}
-
-/// Refuse a keyed CDC table whose checkpoint records keys its engine cannot dedup as one, before any append.
-pub fn refuse_unloadable_checkpoint_keys(
-    engines: fn(
-        crate::config::SourceType,
-    ) -> &'static dyn crate::source::engine_interface::EngineInterface,
-    cfg: &crate::config::Config,
-    plan: &load::plan::LoadPlan,
-    config_path: &str,
-    state: &StateStore,
-) -> Result<()> {
-    let Some(export) = cfg.exports.iter().find(|e| e.name == plan.export_name) else {
-        return Ok(());
-    };
-    let Some(collection) = plan.unit.as_deref().or(export.table.as_deref()) else {
-        return Ok(());
-    };
-    let position = StreamPosition::of(cfg, export, config_path, Some(state));
-    engines(cfg.source.source_type).refuse_unloadable_checkpoint_keys(&position, collection)
 }
 
 /// The resolved dedup key for an append mode (`cdc` / `incremental`).

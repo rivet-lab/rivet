@@ -63,7 +63,7 @@ pub(super) fn run_export_job(
             config,
             export,
             state,
-            config_dir,
+            config_path,
             opts.params,
             &overrides,
         )
@@ -96,7 +96,7 @@ pub(super) fn run_export_job(
             config,
             export,
             state,
-            config_dir,
+            config_path,
             opts.params,
             &summary,
         );

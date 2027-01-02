@@ -334,20 +334,30 @@ fn expanded(export: &ExportConfig) -> ExportConfig {
     expanded
 }
 
-/// Refuse a run whose keyed tables already mix key types, before any snapshot writes.
+/// The key types the `position` of `export` records for the `keyed` tables.
+pub(super) fn recorded_key_types(
+    engines: crate::source::engine_interface::Engines,
+    config: &Config,
+    position: &dyn PositionStore,
+    keyed: &[String],
+) -> Result<Box<dyn crate::source::engine_interface::RecordedKeyTypes>> {
+    (engines.of)(config.source.source_type).recorded_cdc_key_types(position, keyed)
+}
+
+/// Refuse a run whose keyed tables already mix key types, before any snapshot writes; a table among the `owed` has its types recorded with its baseline instead.
 pub fn refuse_mixed_id_types(
     engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &ExportConfig,
     position: &dyn PositionStore,
+    owed: &[String],
 ) -> Result<()> {
-    let engine = (engines.of)(config.source.source_type);
-    let keyed = engine.cdc_keyed_tables(config, export);
+    let mut keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
+    keyed.retain(|table| !owed.contains(table));
     if keyed.is_empty() {
         return Ok(());
     }
-    let known = engine.recorded_cdc_key_types(position, &keyed)?;
-    known.refuse_mixed_on_source(
+    recorded_key_types(engines, config, position, &keyed)?.refuse_mixed_on_source(
         config.source.resolve_url()?.expose(),
         config.source.tls.as_ref(),
     )
@@ -490,11 +500,16 @@ pub(super) fn snapshot_leg(
     target: &SnapshotTarget,
     recipes: &[(String, &ExportConfig)],
     grants: Option<&RunGrants>,
+    key_types: &dyn crate::source::engine_interface::RecordedKeyTypes,
     anchor_pos: Option<&str>,
 ) -> Result<ExportConfig> {
     let label = &target.label;
     let mut synth = synth_snapshot_export(export, label, &target.read, &target.dcfg);
-    synth.table_select = grants.and_then(|g| g.get(label)).map(|r| r.select.clone());
+    let granted = grants.and_then(|g| g.get(label)).map(|r| r.select.clone());
+    let whole = crate::sql::TableName::written(&target.read).select_all();
+    synth.table_select = key_types
+        .typed_read(label, granted.as_deref().unwrap_or(&whole))
+        .or(granted);
     if let Some(recipe) = crate::config::backfill_recipe_for(recipes, label) {
         apply_backfill_recipe(&mut synth, recipe, export, label)?;
     }
@@ -554,15 +569,15 @@ fn link<'a>(
 }
 
 /// Ask the engine of `stream` `what` of the anchor it reads from, with the evidence `prior` runs left.
-pub(super) fn at_the_anchor(
+pub(super) fn at_the_anchor<T>(
     stream: cdc_admission::Stream<'_>,
     prior: crate::source::cdc::PriorRun,
     position: &dyn PositionStore,
     what: impl FnOnce(
         &dyn crate::source::engine_interface::EngineInterface,
         &crate::source::engine_interface::CdcAnchor<'_>,
-    ) -> Result<()>,
-) -> Result<()> {
+    ) -> Result<T>,
+) -> Result<T> {
     let cdc_admission::Stream {
         engines,
         config,
@@ -583,6 +598,7 @@ pub(super) fn at_the_anchor(
             capture_instance: cdc.capture_instance.as_deref(),
             checkpoint: Some(position),
             prior,
+            keys_owed: &[],
             anew: false,
             export_args: Some(&export_args(config_path, &export.name)),
         },

@@ -348,6 +348,33 @@ fn roast_uncaptured_collection_drop_does_not_wedge_capture() {
     );
 }
 
+/// Under writes to other collections every first baseline still starts from a position, so the changes made while it is read are in the stream.
+fn assert_a_baseline_under_writes_has_a_position(db: &str) {
+    let m = MongoTest::connect(mongo_rs_port(), db);
+    let _others: Vec<BgWriter> = (0..6)
+        .map(|k| {
+            let w = MongoTest::connect(mongo_rs_port(), db);
+            BgWriter::spawn(move |stop| {
+                let mut i = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    i += 1;
+                    w.append_one(&format!("other{k}"), i, "x");
+                }
+            })
+        })
+        .collect();
+    for round in 0..10 {
+        let coll = format!("t{round}");
+        m.seed_int_id(&coll, 5);
+        let rig = cdc(db, &coll).cdc("initial: snapshot");
+        rig.run_ok();
+        assert!(
+            dir_parquet_has_column(&rig.out_dir().join("snapshot"), "__pos"),
+            "round {round}: the baseline rows carry no position"
+        );
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
@@ -372,6 +399,7 @@ fn roast_checkpoint_advances_on_uncaptured_only_traffic() {
         ckpt_after_pin, ckpt_after_run,
         "the checkpoint must advance past uncaptured-only traffic, not stall"
     );
+    assert_a_baseline_under_writes_has_a_position(&db);
 }
 
 /// Updates of 9 MB fields and replaced 9 MB documents, in a captured collection and in one no export names, pass the 16 MB limit of an event.
