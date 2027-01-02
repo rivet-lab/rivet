@@ -2182,6 +2182,7 @@ mod load_ledger_tests {
     /// The columns `names`, all text.
     fn texts(names: &[&str]) -> Vec<crate::state::LoadSpecColumn> {
         let text = |name: &&str| crate::state::LoadSpecColumn {
+            in_read_key: false,
             finer_than_microsecond: false,
             name: (*name).into(),
             source_type: "text".into(),

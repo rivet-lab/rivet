@@ -19,7 +19,7 @@ fn one_name(loader: &dyn TargetLoader, names: &[String]) -> Option<(String, Stri
 /// Refuse to load `plan` when it, or one of its `runs`, has two columns the warehouse does not tell apart: one of them would be lost, or read as NULL.
 pub(crate) fn refuse_columns_of_one_name(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     loader: &dyn TargetLoader,
     runs: &[(String, RunManifest)],
 ) -> Result<()> {
@@ -29,9 +29,9 @@ pub(crate) fn refuse_columns_of_one_name(
     let planned = plan.specs.iter().map(|s| s.column_name.clone());
     let mut pair = one_name(loader, &planned.collect::<Vec<_>>());
     for (_, run) in runs {
-        let (Some(state), None) = (state, &pair) else {
+        if pair.is_some() {
             break;
-        };
+        }
         let specs = state.load_specs();
         let unit = plan.unit.as_deref();
         let spec = before_write(specs.load_spec_of_run(&plan.export_name, unit, &run.run_id))?;
