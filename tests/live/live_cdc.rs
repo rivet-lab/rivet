@@ -638,14 +638,15 @@ fn pg_cdc_unchanged_toast_without_full_identity_fails_loud() {
             PgTable::adopt_on(&postgres_cdc.url(), t.clone())
         });
         anchor_slot(&mut c, &slot, &[&tbl, &other]);
-        c.batch_execute(&format!(
-            "INSERT INTO {tbl} (id, small, big) VALUES \
-               (1, 'a', (SELECT string_agg(md5(g::text || random()::text), '') \
-                         FROM generate_series(1, 200) g)); \
-             UPDATE {tbl} SET {change} WHERE id = 1; \
-             INSERT INTO {other} (id, small) VALUES (7, 'a')"
-        ))
-        .unwrap();
+        for (t, id) in [(&tbl, 1), (&other, 7)] {
+            c.batch_execute(&format!(
+                "INSERT INTO {t} (id, small, big) VALUES \
+                   ({id}, 'a', (SELECT string_agg(md5(g::text || random()::text), '') \
+                                FROM generate_series(1, 200) g)); \
+                 UPDATE {t} SET {change} WHERE id = 1;"
+            ))
+            .unwrap();
+        }
 
         let out = d.path().join("out");
         std::fs::create_dir_all(&out).unwrap();
