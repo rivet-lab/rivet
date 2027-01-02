@@ -492,7 +492,7 @@ fn a_collection_read_keeps_its_time_limit() {
     assert_refused(&out, Refused::by_code("RIVET_SOURCE_STATEMENT_TIMEOUT", 1));
 }
 
-/// The operator-contract row `time_limits_hold_for_every_statement` on the source `kind`; a run still going after 15 s is killed and fails the cell.
+/// The operator-contract row `time_limits_hold_for_every_statement` on the source `kind`; a run still going after 15 s is killed and fails the cell. Fix cell of #2232 (postgres, mysql, mssql, oracle).
 fn every_statement_of_a_run_keeps_the_time_limits(kind: SourceType) {
     needs_source::<()>(kind);
     let LiveSource::Sql(e) = LiveSource::of(kind) else {
