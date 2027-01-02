@@ -58,6 +58,8 @@ pub struct StreamPosition<S> {
     reader: CdcReader,
     /// The streams this config reads.
     mine: ConfigStreams,
+    /// Whether one host alone reads and writes the state, a SQLite file.
+    one_host: bool,
     /// Whether the destination as written is one place for every reader of the state.
     one_place: bool,
     file: Option<PathBuf>,
@@ -78,8 +80,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         let me = CheckpointOwner::export(path, &export.name);
         let tables = crate::config::cdc_captured_tables(export);
         let held_here = |s: &S| matches!(s.borrow().state_ref(), StateRef::Sqlite(_));
-        let one_place = export.destination.destination_type != DestinationType::Local
-            || state.as_ref().is_some_and(held_here);
+        let one_host = state.as_ref().is_some_and(held_here);
         Self {
             state,
             stream: stream_of(config, export),
@@ -91,7 +92,8 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             },
             me,
             mine: ConfigStreams::of(config),
-            one_place,
+            one_host,
+            one_place: one_host || export.destination.destination_type != DestinationType::Local,
             file: named.map(|raw| resolve_checkpoint(raw, dir)),
             pinned: config.source.source_type.pins_log_for_reader(),
             changes_only: export
@@ -284,13 +286,22 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         made
     }
 
-    /// Whether the stream goes on from where `row` stands now though it has a position of its own: what `row` read lies where this one writes, or the two are values of a variable that take turns. Otherwise `row` may be a stream another host reads on from a config of the same path, and the changes it read are missing here; a local folder is one place only on the host that holds the state.
+    /// Whether the stream goes on from where `row` stands now though it has a position of its own: what `row` read lies where this one writes, or the two are values of a variable that take turns on one host. Otherwise `row` may be a stream another host reads on from a config of the same path, and the changes it read are missing here; a local folder is one place only on the host that holds the state.
     fn follows(&self, row: &CdcPositionRow) -> bool {
         seeded!(
             "cdc-position-follows-a-stream-into-another-place",
             true,
             self.one_place && place_of(&row.stream) == place_of(&self.stream)
-        ) || row.takes_turns_with(&self.reader)
+        ) || (self.takes_turns() && row.takes_turns_with(&self.reader))
+    }
+
+    /// Whether the values of a variable take turns on one position: on one host, as on the one checkpoint file it had; several hosts may each read a value of their own.
+    fn takes_turns(&self) -> bool {
+        seeded!(
+            "cdc-values-of-several-hosts-take-turns",
+            true,
+            self.one_host
+        )
     }
 
     /// Refuse to go on from `from` where the server holds the log for its reader and another place got what was read through this slot past it since.
@@ -320,7 +331,8 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
                 "cdc: {} stands at {}, and slot '{}' was read on to {} since by export '{}', which \
                  wrote the changes between to {}. They are not in {}, and the slot gives them out no \
                  more. Nothing was read. Where both places are written on, give each config a slot \
-                 and a path of its own. To go on from where the slot stands without those changes, \
+                 and a path of its own. Where the destination takes a variable whose values come back, \
+                 as weekdays do, put `{{date}}` in its place or the variable into `slot:` too. To go on from where the slot stands without those changes, \
                  run `rivet state reset` for the export; or: {RECOVER}",
                 self.in_the_state(),
                 at.json(),
@@ -503,10 +515,11 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
                 let (here, name) = (&self.stream.destination, &self.stream.export);
                 if !continues_at(&place_of(&was), here, name) {
                     log::warn!(
-                        "cdc: the destination of export '{}' was changed, and the stream goes on \
-                         where it stopped: the changes delivered before this run stay in {}, and \
-                         none of them is written to {} again",
+                        "cdc: export '{}' goes on where export '{}' stopped, into another place: the \
+                         changes delivered before this run stay in {}, and none of them is written \
+                         to {} again",
                         self.stream.export,
+                        was.export,
                         was.destination,
                         self.stream.destination
                     );
@@ -634,7 +647,7 @@ mod tests {
     use crate::cdc_readers::stream_of;
     use crate::config::{Config, ExportConfig};
     use crate::source::cdc::{Position, PositionStore as _};
-    use crate::state::StateStore;
+    use crate::state::{StateRef, StateStore};
     use rivet_core::facade::change_order::stands_before;
 
     const PINNED: &str = "postgres";
@@ -1305,7 +1318,7 @@ mod tests {
         });
     }
 
-    /// Values of a variable that come back, as the days of a week do, share the position their one checkpoint file held: each goes on from the last. Two hosts that each had a file of their own stay two streams.
+    /// Values of a variable that come back, as the days of a week do, share the position their one checkpoint file held where one host holds the state: each goes on from the last. Where several hosts may share it each value keeps its own position, and hosts that each had a file of their own stay streams of their own, also once one more joins.
     #[test]
     fn a_value_that_comes_back_goes_on_from_the_last() {
         each_backend(|state, dir| {
@@ -1324,13 +1337,31 @@ mod tests {
                     let config = Config::load_with_params(&path, Some(&params)).unwrap();
                     StreamPosition::of(&config, &config.exports[0], &path, Some(state))
                 };
+                let one_host = matches!(state.state_ref(), StateRef::Sqlite(_));
+                let mut given = std::collections::BTreeMap::new();
                 let mut last = None;
                 for (n, day) in (1..).zip(["mo", "tu", "we", "mo", "tu", "tu", "mo", "we"]) {
                     let now = on(day);
-                    now.settle().unwrap();
-                    assert_eq!(now.load().unwrap(), last, "{engine}, run {n}: {day}");
-                    last = Some(at(n));
+                    let own = given
+                        .get(day)
+                        .copied()
+                        .filter(|own| !one_host && Some(*own) != last);
+                    if let Some(own) = own {
+                        goes_on_from_its_own(engine, &now, own);
+                        if engine == PINNED {
+                            break;
+                        }
+                    } else {
+                        now.settle().unwrap();
+                        assert_eq!(
+                            now.load().unwrap(),
+                            last.map(at),
+                            "{engine}, run {n}: {day}"
+                        );
+                    }
                     now.save(&at(n)).unwrap();
+                    last = Some(n);
+                    given.insert(day, n);
                 }
                 for (host, n) in [("host1", 21), ("host2", 25)] {
                     std::fs::write(&file, at(n).json().to_string()).unwrap();

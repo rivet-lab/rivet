@@ -587,6 +587,14 @@ defects:
     oracle: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_oracle"] }
     mongo: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mongo"] }
 
+  - id: cdc-values-of-several-hosts-take-turns
+    what: "hosts with one unedited config at one path and one state in PostgreSQL, each with a value of its own for the variable of the destination: the first run of one goes on from another, and from then on each takes the position of the last, so every host loses what the others read, exit 0"
+    postgres: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_postgres"] }
+    mysql: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mysql", "hosts_that_share_a_state_read_apart_mysql"] }
+    mssql: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mssql", "hosts_that_share_a_state_read_apart_mssql"] }
+    oracle: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_oracle", "hosts_that_share_a_state_read_apart_oracle"] }
+    mongo: { caught_by: ["lib:a_value_that_comes_back_goes_on_from_the_last", "a_value_that_comes_back_goes_on_from_the_last_mongo", "hosts_that_share_a_state_read_apart_mongo"] }
+
   - id: cdc-variable-taken-for-an-edit
     what: "one CDC config read into two places by a variable, then any line of it edited: the stream of one value takes the position of the other for its own after an edit, so the changes only that one read are never delivered, exit 0"
     postgres: { caught_by: ["lib:an_edit_does_not_tie_two_values_of_a_variable_together"] }

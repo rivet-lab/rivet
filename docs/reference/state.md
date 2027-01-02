@@ -166,8 +166,12 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   of them stands at, so a place may get a change twice and never skips one. A place that is named anew
   each day should use `{date}`, which is one stream; a variable whose value begins with a date
   (`2027-01-31`, `20270131`) is read the same way, each day from where the day before stopped, and so is
-  any variable `cdc.checkpoint` does not take, also when its values come back, as weekdays do. A variable
-  it does take (`checkpoint: ./ck_${REGION}`)
+  any variable `cdc.checkpoint` does not take, also when its values come back, as weekdays do, and the
+  state is a SQLite file. A state in PostgreSQL may serve several hosts that each read a value of their
+  own, so there a value that comes back goes on from its own position: its place gets the changes of the
+  other values too, and on a PostgreSQL source with one slot the run is refused, `RIVET_SOURCE_CDC_LOG_GAP`
+  (exit 5). Use `{date}` for the day there, or put the variable into `slot:` and `checkpoint:` too. A variable
+  the checkpoint does take (`checkpoint: ./ck_${REGION}`)
   keeps a position for each value, also when the destination takes another variable in its place: a new
   value starts as a new stream does, and with a destination
   `out/${REGION}/${RUN}` each run goes on from the last one of its region. So keep a `checkpoint:` line

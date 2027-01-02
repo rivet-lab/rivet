@@ -17,7 +17,9 @@
   run moves the position out of the old file and renames it to `<file>.moved-to-state`, which is the way
   back to 0.35 (docs/reference/state.md, "Rolling back an upgrade"); keep the `checkpoint:` line until
   every stream ran once, and for good where it takes a variable (`./ck_${REGION}`), as it then says which
-  values are streams of their own. **Check one thing:** the state database must outlive the run. A pod whose
+  values are streams of their own. **Check two things:** with the state in PostgreSQL and a destination that
+  takes a weekday or another variable whose values come back, use `{date}` or put the variable into
+  `slot:` and `checkpoint:` too, as each value now keeps a position of its own there; and the state database must outlive the run. A pod whose
   only volume held the checkpoint file needs the state there too, or `RIVET_STATE_URL`.
 - **A CDC stream that lost the whole state database stops instead of starting again at the current
   position.** The state now holds the position, so a MySQL, SQL Server, Oracle or MongoDB stream without

@@ -9653,9 +9653,16 @@ define_scenarios! {
     SabotageCdcPositionOfAValueThatComesBack => {
         matrix: Sabotage,
         id: "cdc_position_of_a_value_that_comes_back",
-        what: "a CDC destination takes a variable whose values come back, as the days of a week do, and `cdc.checkpoint` does not: each value goes on from the last one and repeats nothing",
+        what: "a CDC destination takes a variable whose values come back, as the days of a week do, and `cdc.checkpoint` does not: on a state one host holds each value goes on from the last one and repeats nothing, on a shared one from its own",
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_value_that_comes_back_goes_on_from_the_last", stem: "a_value_that_comes_back_goes_on_from_the_last" }),
+    };
+    SabotageCdcPositionOfHostsThatShareAState => {
+        matrix: Sabotage,
+        id: "cdc_position_of_hosts_that_share_a_state",
+        what: "hosts with one config at one path, one state in PostgreSQL and a place each by a variable are upgraded from 0.35, and one more host joins them: each place gets every change",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "hosts_that_share_a_state_read_apart", stem: "hosts_that_share_a_state_read_apart" }),
     };
     SabotageCdcPositionNotStored => {
         matrix: Sabotage,

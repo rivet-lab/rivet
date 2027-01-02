@@ -1643,12 +1643,20 @@ scenarios:
     mongo: { test: two_exports_of_a_config_with_a_param_are_two_streams_mongo }
 
   - id: cdc_position_of_a_value_that_comes_back
-    what: "a CDC destination takes a variable whose values come back, as the days of a week do, and `cdc.checkpoint` does not: each value goes on from the last one and repeats nothing"
+    what: "a CDC destination takes a variable whose values come back, as the days of a week do, and `cdc.checkpoint` does not: on a state one host holds each value goes on from the last one and repeats nothing, on a shared one from its own"
     postgres: { test: a_value_that_comes_back_goes_on_from_the_last_postgres }
     mysql: { test: a_value_that_comes_back_goes_on_from_the_last_mysql }
     mssql: { test: a_value_that_comes_back_goes_on_from_the_last_mssql }
     oracle: { test: a_value_that_comes_back_goes_on_from_the_last_oracle }
     mongo: { test: a_value_that_comes_back_goes_on_from_the_last_mongo }
+
+  - id: cdc_position_of_hosts_that_share_a_state
+    what: "hosts with one config at one path, one state in PostgreSQL and a place each by a variable are upgraded from 0.35, and one more host joins them: each place gets every change"
+    postgres: { test: hosts_that_share_a_state_read_apart_postgres }
+    mysql: { test: hosts_that_share_a_state_read_apart_mysql }
+    mssql: { test: hosts_that_share_a_state_read_apart_mssql }
+    oracle: { test: hosts_that_share_a_state_read_apart_oracle }
+    mongo: { test: hosts_that_share_a_state_read_apart_mongo }
 
   - id: takeaway_state_refuses_a_cdc_position
     what: "the state refuses the position of a CDC run (a trigger on its table, SQLite and PostgreSQL) after its parts are written: the run fails, and the next one delivers every change"
