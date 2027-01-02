@@ -203,6 +203,19 @@ fn a_run_waits_until_a_load_that_ended_well_takes_it() {
     site.load(&[], "success", 3);
     let idle = "2027-01-01T10:02:00Z 7 success, nothing new 2027-01-01T10:03:00Z 0 0 - 0";
     assert_eq!(row(&site), idle);
+    site.load(&[], "failed", 4);
+    let at = crate::config::DestinationConfig {
+        destination_type: crate::config::DestinationType::Local,
+        path: Some(site.dir.path().join("out/orders/").display().to_string()),
+        ..Default::default()
+    }
+    .uri();
+    let state = site.state();
+    let runs = state.runs();
+    runs.begin_run("r2", "orders", &at, "2099-01-01T00:00:00Z")
+        .unwrap();
+    let writing = "2027-01-01T10:02:00Z 7 failed 2027-01-01T10:04:00Z 0 0 - 1";
+    assert_eq!(row(&site), writing);
 }
 
 /// Each object is named with its rows; a change log is told only where there is one, and a loaded table that is gone is said to be.
@@ -243,7 +256,10 @@ fn the_warehouse_is_told_with_what_it_holds_and_what_it_lost() {
     assert_eq!(other.0, ["orders db.orders another object -"]);
     let (rows, note) = ask(&[]);
     assert_eq!(rows, absent);
-    assert!(note.contains("dropped or renamed"), "{note}");
+    assert!(
+        note.starts_with("table orders: ") && note.contains("dropped or renamed"),
+        "{note}"
+    );
 }
 
 /// A store is counted under the part of its path no run fills in; standard output keeps nothing.

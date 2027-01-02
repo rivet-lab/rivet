@@ -1904,7 +1904,7 @@ mod tests {
     use crate::state::migrations::{
         MIGRATIONS, PG_MIGRATIONS, SCHEMA_VERSION, already_current, created_table_names,
         ensure_schema_version_table, get_current_version, migrate, migrate_pg, needs_copy,
-        pg_backup_schema, pg_state_table_names, wait_while_a_lease_is_held,
+        pg_backup_schema, pg_state_table_names, version_on, wait_while_a_lease_is_held,
     };
     use crate::state::{StateConn, StateStore, connect_pg, load_lease, open_connection};
     use rusqlite::Connection;
@@ -1915,6 +1915,34 @@ mod tests {
             Ok(url) if url.starts_with("postgres") => Ok(url),
             Ok(_) => Err("RIVET_TEST_STATE_URL is not a postgres URL"),
             Err(_) => Err("RIVET_TEST_STATE_URL unset"),
+        }
+    }
+
+    /// A PostgreSQL state is at the version it records, and at 0 where rivet made no table.
+    #[test]
+    fn a_state_server_is_at_the_version_it_records_or_at_none() {
+        use crate::test_stub::pg_wire::{Answer, Script, answering_server};
+        let answer = |statement, of: postgres::types::Type, cell: Vec<u8>| Script {
+            statement,
+            params: Vec::new(),
+            columns: vec![of.oid()],
+            rows: vec![vec![Some(cell)]],
+        };
+        for (made, version) in [(true, 41), (false, 0)] {
+            let (url, _asked) = answering_server(Answer::Scripted(vec![
+                answer(
+                    "to_regclass",
+                    postgres::types::Type::BOOL,
+                    vec![u8::from(made)],
+                ),
+                answer(
+                    "MAX(version)",
+                    postgres::types::Type::INT8,
+                    41i64.to_be_bytes().to_vec(),
+                ),
+            ]));
+            let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+            assert_eq!(version_on(&mut client).unwrap(), version);
         }
     }
 

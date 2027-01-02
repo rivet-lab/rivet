@@ -95,10 +95,12 @@ impl Running {
 
 /// Run the MCP server loop on stdin/stdout until EOF, asking what `served` names.
 pub fn run_stdio(served: &Served) -> anyhow::Result<()> {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
+    serve(std::io::stdin().lock(), &mut std::io::stdout(), served)
+}
 
-    for line in stdin.lock().lines() {
+/// Answer each request line of `input` on `out`, asking what `served` names.
+fn serve(input: impl BufRead, out: &mut impl Write, served: &Served) -> anyhow::Result<()> {
+    for line in input.lines() {
         let line = line.or_code(&codes::CLI_INPUT_UNREADABLE)?;
         if line.trim().is_empty() {
             continue;
@@ -107,7 +109,7 @@ pub fn run_stdio(served: &Served) -> anyhow::Result<()> {
             Ok(v) => v,
             Err(e) => {
                 reply(
-                    &mut stdout,
+                    out,
                     &json!({
                         "jsonrpc": "2.0",
                         "id": null,
@@ -120,7 +122,7 @@ pub fn run_stdio(served: &Served) -> anyhow::Result<()> {
 
         if !msg.is_object() {
             reply(
-                &mut stdout,
+                out,
                 &json!({
                     "jsonrpc": "2.0",
                     "id": null,
@@ -148,7 +150,7 @@ pub fn run_stdio(served: &Served) -> anyhow::Result<()> {
             }),
         };
 
-        reply(&mut stdout, &envelope)?;
+        reply(out, &envelope)?;
     }
     Ok(())
 }
@@ -779,7 +781,7 @@ mod call_tests {
     use crate::load::status::ReceiverQuestion;
     use crate::mcp::{
         Asks, Database, FORMER_TOOLS, Running, Served, Tool, arguments, call_tool, dispatch,
-        picked, receiver_tool, tool_of, tools, tools_list,
+        picked, receiver_tool, serve, shown, tool_of, tools, tools_list,
     };
     use crate::secret::Secret;
     use crate::source::server_stats::ServerQuestion;
@@ -823,6 +825,52 @@ mod call_tests {
         let err = result.err().expect("a refusal");
         crate::error::assert_coded(&err, "RIVET_MCP_REQUEST_INVALID", 1);
         err.to_string()
+    }
+
+    /// Each request is answered under its own id, also one that is no JSON; a notification is not.
+    #[test]
+    fn every_request_line_is_answered_with_what_it_asked() {
+        let lines = [
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "not json",
+            "[]",
+            "",
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"nope"}"#,
+        ];
+        let mut out = Vec::new();
+        serve(lines.join("\n").as_bytes(), &mut out, &served()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let said: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let codes: Vec<&Value> = said.iter().map(|a| &a["error"]["code"]).collect();
+        let none = &Value::Null;
+        assert_eq!(
+            codes,
+            [&json!(-32_700), &json!(-32_600), none, &json!(-32_000)]
+        );
+        assert_eq!((&said[2]["id"], &said[3]["id"]), (&json!(7), &json!(8)));
+        assert_eq!(said[2]["result"]["tools"], tools_list(&served()));
+    }
+
+    /// Rows are shown as a table, and a reason without the password it holds.
+    #[test]
+    fn an_answer_is_its_rows_or_why_there_are_none() {
+        use crate::source::ServerRows;
+        use crate::source::server_stats::Told;
+        let rows = Told::Rows(ServerRows {
+            headers: vec!["q".into()],
+            rows: vec![vec!["a".into()]],
+            note: None,
+        });
+        assert!(shown(&rows).contains("q\n-\na"), "{}", shown(&rows));
+        let why = shown(&Told::CannotTell("no answer of pg://u:hunter2@h/x".into()));
+        assert!(
+            why.starts_with("Cannot tell: no answer of ") && !why.contains("hunter2"),
+            "{why}"
+        );
     }
 
     #[test]
