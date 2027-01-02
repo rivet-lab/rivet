@@ -41,6 +41,8 @@ pub enum Why {
     NotListed(String),
     /// The catalog shows a change, and the server's log holds no statement that made it.
     NotLogged,
+    /// A table named like the copy a schema-change tool makes took the name, and the log as far as it was read shows neither the tool nor where the copy came from.
+    CopyUntold,
     /// The log that would tell is not there or not for this login, in the words named here.
     LogUnread(String),
 }

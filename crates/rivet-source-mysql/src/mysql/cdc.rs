@@ -2,6 +2,7 @@
 
 pub(crate) mod account_grants;
 pub(crate) mod cells;
+pub(crate) mod copy_swap;
 pub(crate) mod ddl;
 pub(crate) mod identity;
 pub(crate) mod json_text;

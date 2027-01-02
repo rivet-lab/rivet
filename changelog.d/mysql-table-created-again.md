@@ -5,6 +5,7 @@
   altered and, when it moved, reads in the binary log what was done: an `ALTER TABLE`, an index, `OPTIMIZE
   TABLE` and the swap of gh-ost or pt-online-schema-change go on, a `DROP` with a `CREATE` or another swap is
   refused (`RIVET_STATE_CURSOR_STREAM_MISMATCH`, or `RIVET_STATE_RUN_SHAPE_CHANGED` for an interrupted run).
+  A table swapped in by hand under the name such a tool gives its copy (`_t_new`, `_t_gho`) is another table too.
   The log is also read when another table with the same columns was made in the same second.
   A joined table counts as the exported one does, and the cut-over of a tool that names its copy another way is
   such a swap. A login that may not read the log goes on as before and is warned. **What to do:** give the login

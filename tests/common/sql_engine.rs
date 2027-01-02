@@ -640,13 +640,15 @@ impl SqlEngine {
     /// Drop `table`, made by [`SqlEngine::range_table`], and create it again with the rows it held.
     pub fn drop_and_create_again(self, table: &str) {
         let (kept, _guard) = self.range_table("kept");
-        let copy = |to: &str, from: &str| {
-            self.exec(&add_rows_sql(to, &format!("SELECT * FROM {from}")));
-        };
-        copy(&kept, table);
+        self.copy_rows(table, &kept);
         self.drop_table(table);
         self.range_table_again(table);
-        copy(table, &kept);
+        self.copy_rows(&kept, table);
+    }
+
+    /// Add every row of the table `from` to the table `to`, made by the same statement.
+    pub fn copy_rows(self, from: &str, to: &str) {
+        self.exec(&add_rows_sql(to, &format!("SELECT * FROM {from}")));
     }
 
     /// Do `act` while `table`, made by [`SqlEngine::range_table`], lacks its rows past the id `last`, then put them back as they were.

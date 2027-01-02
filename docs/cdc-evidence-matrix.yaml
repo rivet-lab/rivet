@@ -1017,6 +1017,14 @@ defects:
     oracle: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }
     mongo: { na: "the UUID of a collection outlives every collMod, so no statement is read to explain one" }
 
+  - id: mysql-copy-told-by-its-name
+    what: "a table swapped in under the name gh-ost or pt-online-schema-change gives its copy is taken for the table, though a person made and filled it: an incremental export goes on from the old cursor and leaves rows out, exit 0"
+    postgres: { na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called" }
+    mysql: { caught_by: ["lib:a_copy_is_told_by_the_trace_of_its_tool", "incremental_table_dropped_and_created_again_mysql"] }
+    mssql: { na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called" }
+    oracle: { na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called" }
+    mongo: { na: "a collection renamed over another keeps its own UUID" }
+
   - id: mysql-altered-table-not-known-again
     what: "the statement of the binary log that explains why a table was written down anew is not read, so an ALTER, an index or OPTIMIZE looks like a table created again and stops a healthy CDC stream"
     postgres: { na: "the number of a table outlives every ALTER, so no statement is read to explain one" }

@@ -7902,6 +7902,23 @@ seeds:
       mongo:
         na: "the UUID of a collection outlives every collMod, so no statement is read to explain one"
 
+  - name: mysql-copy-told-by-its-name
+    class: "a table swapped in under the name gh-ost or pt-online-schema-change gives its copy is taken for the table, though a person made and filled it: an incremental export goes on from the old cursor and leaves rows out, exit 0"
+    history: "2027-01-01 - found by the review of PR 2259 on MySQL 8.0.46; this seed asks for no trace of the tool"
+    scope: source
+    engines:
+      mysql:
+        switch: mysql-copy-told-by-its-name
+        cells: ["lib:a_copy_is_told_by_the_trace_of_its_tool", incremental_table_dropped_and_created_again_mysql]
+      postgres:
+        na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
+      mssql:
+        na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
+      oracle:
+        na: "the number of a table outlives a rename, so a table swapped in has a number of its own whatever it was called"
+      mongo:
+        na: "a collection renamed over another keeps its own UUID"
+
   - name: mysql-altered-table-not-known-again
     class: "the statement of the binary log that explains why a table was written down anew is not read, so an ALTER, an index or OPTIMIZE looks like a table created again and stops a healthy CDC stream"
     history: "2027-01-01 - written with the refusal of a MySQL table created again; this seed explains no alter"
