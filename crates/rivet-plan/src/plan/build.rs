@@ -2396,6 +2396,7 @@ mod tests {
             statement_timeout_s: 7,
             question_timeout_s: 7,
             lock_timeout_s: 3,
+            lock_timeout_kept_s: 0,
         };
         assert_eq!(probe.seen_limits, Some(limits));
         assert_eq!(plan.tuning.limits(), limits);

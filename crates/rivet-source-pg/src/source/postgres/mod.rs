@@ -354,7 +354,7 @@ impl PostgresSource {
     /// Run `read` in a transaction of its own under the limits, or as it is when there are none.
     fn within_limits<T>(&mut self, read: impl FnOnce(&mut Client) -> Result<T>) -> Result<T> {
         let limits = self.limits;
-        if limits == StatementLimits::default() {
+        if limits.are_off() {
             return read(&mut self.client);
         }
         let mut guard = PgTxnGuard::begin_with(&mut self.client, &set_local_limits(limits)).pg()?;

@@ -388,7 +388,8 @@ impl MssqlSource {
 
     /// The runtime and the open connection with the lock limit of the next statement.
     pub(crate) fn session(&mut self) -> Result<(&Runtime, &mut MssqlClient)> {
-        let seconds = self.limits.lock_timeout_s;
+        let limits = self.limits.on_a_session_with(self.lock_timeout_set_s);
+        let seconds = limits.lock_timeout_s;
         if let Some(set) = lock_timeout_change(self.lock_timeout_set_s, seconds) {
             let (rt, client) = self.connection()?;
             rt.block_on(session_set(client, &set)).map_err(|e| {
@@ -1093,6 +1094,7 @@ impl Source for MssqlSource {
         let sql = built.sql.clone();
         let statement_timeout_s = request.tuning.statement_timeout_s;
         self.limits.lock_timeout_s = request.tuning.lock_timeout_s;
+        self.limits.lock_timeout_kept_s = 0;
 
         let hint_query = request.catalog_hint_query.unwrap_or(request.query);
         let catalog_hints = self.mssql_catalog_hints_opt(hint_query);

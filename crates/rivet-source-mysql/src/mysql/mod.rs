@@ -205,7 +205,7 @@ impl MysqlSource {
     ) -> Result<T> {
         let limits = self.session.limits();
         self.ask(|conn| {
-            if limits == crate::tuning::StatementLimits::default() {
+            if limits.are_off() {
                 return read(conn, 0);
             }
             let mut guard = MysqlSessionGuard::apply(conn, &self.session, limits.for_questions())?;
@@ -841,9 +841,11 @@ impl<'a> MysqlSessionGuard<'a> {
         limits: crate::tuning::StatementLimits,
     ) -> Result<Self> {
         let defaults = plan.defaults(conn)?;
-        let wanted = SessionLimits::of(limits, defaults.limits);
         let id = conn.connection_id();
-        let sets = session_sets(&defaults, plan.given(id), wanted);
+        let given = plan.given(id);
+        let held = given.map_or(0, |g| g.lock_wait_s);
+        let wanted = SessionLimits::of(limits.on_a_session_with(held), defaults.limits);
+        let sets = session_sets(&defaults, given, wanted);
         for set in &sets {
             conn.query_drop(set).my()?;
         }
