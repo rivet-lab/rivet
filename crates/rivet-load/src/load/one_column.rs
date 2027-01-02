@@ -21,13 +21,13 @@ fn planned(plan: &LoadPlan) -> Vec<String> {
     plan.specs.iter().map(|s| s.column_name.clone()).collect()
 }
 
-/// Refuses the columns `a` and `b` of `plan`, one column in the table `fqtn`.
-fn refuse(plan: &LoadPlan, fqtn: &str, (a, b): (String, String)) -> Result<()> {
+/// Refuses the columns `a` and `b` of `plan`, one column in the table `fqtn`; `again` leads to how an export that ran is delivered again.
+fn refuse(plan: &LoadPlan, fqtn: &str, (a, b): (String, String), again: &str) -> Result<()> {
     crate::rivet_bail!(
         crate::error::codes::LOAD_TARGET_COLLISION,
         "export `{}` has the columns `{a}` and `{b}`, which are one column in `{fqtn}`: this \
          target does not tell column names apart by letter case. Nothing was written. Rename one \
-         of them in the source, or give one of them another name in a `query:`, then {}",
+         of them in the source, or give one of them another name in a `query:`{again} {}",
         plan.export_name,
         whole_table_again(fqtn, plan)
     )
@@ -38,7 +38,12 @@ pub(crate) fn admit_columns_told_apart(plan: &LoadPlan) -> Result<()> {
     let warehouse = plan.warehouse();
     let pair = one_name(&planned(plan), &|a, b| warehouse.same_column(a, b));
     match pair.filter(|_| seeded!("check-takes-two-columns-of-one-name", false, true)) {
-        Some(pair) => refuse(plan, &plan.table, pair),
+        Some(pair) => refuse(
+            plan,
+            &plan.table,
+            pair,
+            ". If this export has run before, also",
+        ),
         None => Ok(()),
     }
 }
@@ -67,7 +72,7 @@ pub(crate) fn refuse_columns_of_one_name(
         pair = one_name(&names, &same);
     }
     match pair {
-        Some(pair) => refuse(plan, &loader.fqtn(&plan.table), pair),
+        Some(pair) => refuse(plan, &loader.fqtn(&plan.table), pair, ", then"),
         None => Ok(()),
     }
 }

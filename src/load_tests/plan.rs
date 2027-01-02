@@ -499,6 +499,8 @@ load:
                 crate::error::assert_coded(&e, "RIVET_LOAD_TARGET_COLLISION", 1);
                 let named = "the columns `v` and `V`, which are one column in `users`";
                 assert!(e.to_string().contains(named), "{name}: {e}");
+                let again = "in a `query:`. If this export has run before, also drop";
+                assert!(e.to_string().contains(again), "{name}: {e}");
             }
         }
     }
