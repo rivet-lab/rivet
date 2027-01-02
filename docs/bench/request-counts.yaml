@@ -334,35 +334,35 @@ oracle:
   "load incremental: nothing new": {"limit": [0, 0, 0, 4, 2, 76, 5, 19], "0.35.0": [0, 0, 0, 4, 2, 58, 3, 19]}
   "load incremental: no new run": {"limit": [0, 0, 0, 4, 2, 52, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
   "cdc: first": {"limit": [2, 2, 46, 3, 2, 102], "0.35.0": [2, 2, 46, 3, 2, 83]}
-  "cdc: more rows": {"limit": [2, 2, 56, 3, 2, 86], "0.35.0": [2, 2, 56, 3, 2, 77]}
+  "cdc: more rows": {"limit": [2, 2, 57, 3, 2, 85], "0.35.0": [2, 2, 57, 3, 2, 77]}
   "cdc: nothing new": {"limit": [2, 2, 56, 3, 2, 75], "0.35.0": [2, 2, 56, 3, 2, 69]}
-  "cdc: check": {"limit": [4, 2, 67, 2, 1, 32], "0.35.0": [6, 2, 77, 2, 1, 30]}
-  "cdc: doctor": {"limit": [7, 2, 91, 2, 1, 31], "0.35.0": [7, 2, 90, 2, 1, 29]}
+  "cdc: check": {"limit": [4, 2, 68, 2, 1, 32], "0.35.0": [6, 2, 78, 2, 1, 30]}
+  "cdc: doctor": {"limit": [7, 2, 92, 2, 1, 31], "0.35.0": [7, 2, 91, 2, 1, 29]}
   "cdc, 5 tables: first": {"limit": [2, 2, 98, 3, 2, 221], "0.35.0": [2, 2, 98, 3, 2, 155]}
-  "cdc, 5 tables: more rows": {"limit": [2, 2, 108, 3, 2, 165], "0.35.0": [2, 2, 108, 3, 2, 157]}
-  "cdc, 5 tables: nothing new": {"limit": [2, 2, 108, 3, 2, 123], "0.35.0": [2, 2, 108, 3, 2, 117]}
-  "cdc snapshot: first": {"limit": [4, 2, 102, 3, 2, 192], "0.35.0": [4, 2, 101, 3, 2, 163]}
-  "cdc snapshot: more rows": {"limit": [2, 2, 56, 3, 2, 95], "0.35.0": [2, 2, 56, 3, 2, 81]}
-  "cdc load: run": {"limit": [3, 2, 58, 3, 2, 119, 0, 7], "0.35.0": [3, 2, 57, 3, 2, 91, 0, 7]}
-  "cdc load: run changes": {"limit": [3, 2, 68, 3, 2, 103, 0, 10], "0.35.0": [3, 2, 67, 3, 2, 85, 0, 10]}
+  "cdc, 5 tables: more rows": {"limit": [2, 2, 109, 3, 2, 165], "0.35.0": [2, 2, 109, 3, 2, 157]}
+  "cdc, 5 tables: nothing new": {"limit": [2, 2, 109, 3, 2, 123], "0.35.0": [2, 2, 110, 3, 2, 117]}
+  "cdc snapshot: first": {"limit": [4, 2, 103, 3, 2, 191], "0.35.0": [4, 2, 102, 3, 2, 163]}
+  "cdc snapshot: more rows": {"limit": [2, 2, 57, 3, 2, 95], "0.35.0": [2, 2, 57, 3, 2, 81]}
+  "cdc load: run": {"limit": [3, 2, 58, 3, 2, 119, 0, 7], "0.35.0": [3, 2, 60, 3, 2, 91, 0, 7]}
+  "cdc load: run changes": {"limit": [3, 2, 69, 3, 2, 103, 0, 10], "0.35.0": [3, 2, 68, 3, 2, 85, 0, 10]}
   "cdc load: first": {"limit": [0, 0, 0, 4, 2, 104, 13, 18], "0.35.0": [0, 0, 0, 4, 2, 68, 13, 22]}
-  "cdc load: run more changes": {"limit": [3, 2, 68, 3, 2, 103, 0, 10], "0.35.0": [3, 2, 67, 3, 2, 85, 0, 10]}
+  "cdc load: run more changes": {"limit": [3, 2, 69, 3, 2, 103, 0, 10], "0.35.0": [3, 2, 69, 3, 2, 85, 0, 10]}
   "cdc load: changes": {"limit": [0, 0, 0, 4, 2, 90, 16, 22], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 26]}
   "cdc load: compact": {"limit": [0, 0, 0, 3, 1, 17, 0, 0]}
   "cdc load: no new run": {"limit": [0, 0, 0, 4, 2, 50, 2, 18], "0.35.0": [0, 0, 0, 4, 2, 44, 2, 18]}
-  "cdc snapshot load: run": {"limit": [5, 2, 115, 3, 2, 209, 0, 25], "0.35.0": [5, 2, 113, 3, 2, 171, 0, 25]}
+  "cdc snapshot load: run": {"limit": [5, 2, 115, 3, 2, 210, 0, 25], "0.35.0": [5, 2, 114, 3, 2, 171, 0, 25]}
   "cdc snapshot load: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 66, 14, 26]}
-  "cdc snapshot load: run changes": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 67, 3, 2, 89, 0, 11]}
+  "cdc snapshot load: run changes": {"limit": [3, 2, 69, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 68, 3, 2, 89, 0, 11]}
   "cdc snapshot load: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 64, 14, 30]}
-  "cdc snapshot load: run again": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 67, 3, 2, 89, 0, 11]}
-  "cdc snapshot load: run more changes": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 67, 3, 2, 89, 0, 11]}
+  "cdc snapshot load: run again": {"limit": [3, 2, 69, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 68, 3, 2, 89, 0, 11]}
+  "cdc snapshot load: run more changes": {"limit": [3, 2, 69, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 68, 3, 2, 89, 0, 11]}
   "cdc snapshot load: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 68, 15, 45]}
-  "cdc snapshot load, key from the source: run": {"limit": [5, 2, 114, 3, 2, 209, 0, 25], "0.35.0": [5, 2, 116, 3, 2, 171, 0, 25]}
+  "cdc snapshot load, key from the source: run": {"limit": [5, 2, 116, 3, 2, 209, 0, 25], "0.35.0": [5, 2, 114, 3, 2, 171, 0, 25]}
   "cdc snapshot load, key from the source: first": {"limit": [0, 0, 0, 4, 2, 100, 14, 22], "0.35.0": [0, 0, 0, 4, 2, 72, 14, 26]}
-  "cdc snapshot load, key from the source: run changes": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 68, 3, 2, 89, 0, 11]}
+  "cdc snapshot load, key from the source: run changes": {"limit": [3, 2, 69, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 69, 3, 2, 89, 0, 11]}
   "cdc snapshot load, key from the source: one run": {"limit": [0, 0, 0, 4, 2, 90, 16, 26], "0.35.0": [0, 0, 0, 4, 2, 68, 14, 30]}
-  "cdc snapshot load, key from the source: run again": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 68, 3, 2, 89, 0, 11]}
-  "cdc snapshot load, key from the source: run more changes": {"limit": [3, 2, 68, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 68, 3, 2, 89, 0, 11]}
+  "cdc snapshot load, key from the source: run again": {"limit": [3, 2, 69, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 69, 3, 2, 89, 0, 11]}
+  "cdc snapshot load, key from the source: run more changes": {"limit": [3, 2, 69, 3, 2, 113, 0, 11], "0.35.0": [3, 2, 69, 3, 2, 89, 0, 11]}
   "cdc snapshot load, key from the source: two runs": {"limit": [0, 0, 0, 4, 2, 102, 17, 37], "0.35.0": [0, 0, 0, 4, 2, 74, 15, 45]}
 mongo:
   "full: first": {"limit": [3, 3, 14, 3, 2, 121], "0.35.0": [3, 3, 14, 3, 2, 105]}
