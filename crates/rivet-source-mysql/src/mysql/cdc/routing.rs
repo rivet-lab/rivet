@@ -1,6 +1,7 @@
 //! Which tables of the server's log belong to the run.
 
 use crate::error::Result;
+use crate::mysql::cdc::copy_swap::CapturedCopies;
 use crate::mysql::folded_name;
 use mysql::Conn;
 use std::collections::HashMap;
@@ -19,6 +20,8 @@ pub(super) struct Scope {
     pub(super) databases: Vec<String>,
     /// Whether the server folds identifier case (`lower_case_table_names` other than 0).
     pub(super) fold_names: bool,
+    /// What the log told so far of the swaps of the captured tables.
+    pub(super) copies: CapturedCopies,
 }
 
 impl Scope {
@@ -29,6 +32,7 @@ impl Scope {
         let fold_names = crate::mysql::cdc_server::folds_names_on(conn)?;
         let databases = captured_databases(&tables, &bare_db, &own_db);
         let named = with_databases(&tables, &bare_db);
+        let copies = CapturedCopies::new(&named, fold_names);
         Ok(Self {
             tables,
             named,
@@ -36,6 +40,7 @@ impl Scope {
             bare_db,
             databases,
             fold_names,
+            copies,
         })
     }
 

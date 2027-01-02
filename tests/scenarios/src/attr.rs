@@ -4328,7 +4328,7 @@ define_scenarios! {
     CdcMysqlACapturedTableRenamedAwayOrReplacedByARenameStopsTheStream => {
         matrix: Cdc,
         id: "cdc_mysql_a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream",
-        what: "MySQL binlog statements: RENAME TABLE and ALTER TABLE ... RENAME that take a captured table's name away or give it to another table are refused with RIVET_SOURCE_CDC_TRUNCATED, also when the copy carries the gh-ost name of another table.",
+        what: "MySQL binlog statements: RENAME TABLE and ALTER TABLE ... RENAME that take a captured table's name away or give it to another table are refused with RIVET_SOURCE_CDC_TRUNCATED, also when the copy carries the gh-ost name of another table, or the name of a tool's copy and the log shows a person made it.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mysql_statement_seam.rs",
@@ -4338,7 +4338,7 @@ define_scenarios! {
     CdcMysqlTheCutOverOfGhOstAndPtOscLeavesTheStreamRunning => {
         matrix: Cdc,
         id: "cdc_mysql_the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running",
-        what: "MySQL binlog statements: the rename that swaps in the copy gh-ost (`_<table>_gho`) or pt-online-schema-change (`_<table>_new`) made of a captured table leaves the stream running, and the rows written after it are delivered.",
+        what: "MySQL binlog statements: the rename that swaps in the copy gh-ost (`_<table>_gho`) or pt-online-schema-change (`_<table>_new`) made of a captured table leaves the stream running, and the rows written after it are delivered; a copy made before the log read begins is warned of.",
         codes: &[],
         body: Body::External(External {
             file: "tests/live/live_cdc_mysql_statement_seam.rs",
