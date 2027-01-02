@@ -220,9 +220,9 @@ pub mod sql {
     pub use crate::sql::{first_rows_clause, row_at_clause};
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors,
-            default_batch_rows, quote_for_source, sampler_estimate_sql, spelled_dialect,
-            uuid_byte_order,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, bytes_as_hex, cap_floors,
+            default_batch_rows, quote_for_source, sampler_estimate_sql, spelled_dialect, unquoted,
+            uuid_byte_order, uuid_text_in_any_case_sql,
         };
     }
 }
