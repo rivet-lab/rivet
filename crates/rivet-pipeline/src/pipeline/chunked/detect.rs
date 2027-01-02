@@ -68,27 +68,39 @@ fn read_key_span(
     ))
 }
 
-/// Whether windows of whole numbers skip values of this type: a fraction between two windows, a text past a MIN and MAX taken in text order.
-fn windows_skip_values(t: &crate::types::RivetType) -> bool {
+/// Whether windows of whole numbers cover every value of this type: a whole number, or a type rivet does not know, which the bound read judges.
+fn windows_cover_values(t: &crate::types::RivetType) -> bool {
     use crate::types::RivetType as T;
     match t {
-        T::Float32 | T::Float64 | T::String | T::Text | T::Enum => true,
-        T::Decimal { scale, .. } => *scale > 0,
-        T::Bool
-        | T::Int16
-        | T::Int32
-        | T::Int64
-        | T::UInt64
+        T::Bool | T::Int16 | T::Int32 | T::Int64 | T::UInt64 | T::Unsupported { .. } => true,
+        T::Decimal { scale, .. } => *scale <= 0,
+        T::Float32
+        | T::Float64
+        | T::String
+        | T::Text
+        | T::Enum
+        | T::Binary
         | T::Date
         | T::Time { .. }
         | T::Timestamp { .. }
-        | T::Binary
         | T::Json
         | T::Uuid
         | T::Interval
-        | T::List { .. }
-        | T::Unsupported { .. } => false,
+        | T::List { .. } => false,
     }
+}
+
+/// The column of `columns` the query returns as `name`: the one spelled so, or else the one in another letter case.
+fn column_named<'a>(
+    columns: &'a [crate::types::TypeMapping],
+    name: &str,
+) -> Option<&'a crate::types::TypeMapping> {
+    let folded = name.to_lowercase();
+    columns.iter().find(|c| c.column_name == name).or_else(|| {
+        columns
+            .iter()
+            .find(|c| c.column_name.to_lowercase() == folded)
+    })
 }
 
 /// Refuse a range-sliced `chunk_column` whose windows would skip values by its result type; a number delivered as text has its MIN and MAX taken as a number.
@@ -104,14 +116,11 @@ fn bail_if_windows_skip_values(
     else {
         return Ok(());
     };
-    let Some(col) = columns
-        .iter()
-        .find(|c| c.column_name.eq_ignore_ascii_case(chunk_column))
-    else {
+    let Some(col) = column_named(&columns, chunk_column) else {
         return Ok(());
     };
     let number = col.delivery == crate::types::Delivery::Text(crate::types::TextForm::DecimalPlain);
-    if !number && windows_skip_values(&col.rivet_type) {
+    if !number && !windows_cover_values(&col.rivet_type) {
         return Err(crate::plan::build::chunk_column_not_integer(
             export_name,
             chunk_column,
@@ -402,8 +411,8 @@ pub(crate) fn detect_and_generate_chunks(
                     "export '{}': {}({}) = {:?} is not a whole integer within the 64-bit range — \
                      range chunking slices with an integer BETWEEN, so a fractional key silently \
                      drops rows between windows and a wider one cannot be sliced. Use \
-                     `chunk_by_key:` (keyset — any orderable unique indexed key) or an integer \
-                     column.",
+                     an integer column, `chunk_by_key:` with `table:` (keyset — any orderable \
+                     unique indexed key), or `mode: full`.",
                     export_name, which, chunk_column, text
                 ),
             )
@@ -474,8 +483,9 @@ pub(crate) fn detect_and_generate_chunks(
 mod tests {
     use crate::error::Result;
     use crate::pipeline::chunked::detect::{
-        SparseAction, bail_if_windows_skip_values, chunk_sparsity_line, detect_and_generate_chunks,
-        query_wrapped_row_count, read_key_span, sparse_chunk_action, windows_skip_values,
+        SparseAction, bail_if_windows_skip_values, chunk_sparsity_line, column_named,
+        detect_and_generate_chunks, query_wrapped_row_count, read_key_span, sparse_chunk_action,
+        windows_cover_values,
     };
     use crate::source::catalog::scripted::ScriptedSource;
     use crate::sql::dialect::SqlEngine;
@@ -569,7 +579,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_type_that_windows_skip_values_is_refused_for_range_slicing() {
+    fn only_a_type_windows_cover_is_sliced_by_range() {
         use crate::types::RivetType as T;
         for t in [
             T::Float32,
@@ -581,10 +591,16 @@ mod tests {
             T::String,
             T::Text,
             T::Enum,
+            T::Binary,
+            T::Date,
+            T::Json,
+            T::Uuid,
+            T::Interval,
         ] {
-            assert!(windows_skip_values(&t), "{t:?}");
+            assert!(!windows_cover_values(&t), "{t:?}");
         }
         for t in [
+            T::Bool,
             T::Int16,
             T::Int32,
             T::Int64,
@@ -598,7 +614,28 @@ mod tests {
                 scale: -2,
             },
         ] {
-            assert!(!windows_skip_values(&t), "{t:?}");
+            assert!(windows_cover_values(&t), "{t:?}");
+        }
+    }
+
+    /// The column is found by its own spelling first, then in another letter case, of any alphabet.
+    #[test]
+    fn a_column_is_found_in_another_letter_case_of_any_alphabet() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping};
+        let columns: Vec<TypeMapping> = ["K", "k", "Ünit"]
+            .iter()
+            .map(|n| {
+                TypeMapping::from_source(&SourceColumn::simple(*n, "int", false), RivetType::Int32)
+            })
+            .collect();
+        for (asked, found) in [
+            ("k", Some("k")),
+            ("K", Some("K")),
+            ("üNIT", Some("Ünit")),
+            ("v", None),
+        ] {
+            let column = column_named(&columns, asked).map(|c| c.column_name.as_str());
+            assert_eq!(column, found, "{asked}");
         }
     }
 

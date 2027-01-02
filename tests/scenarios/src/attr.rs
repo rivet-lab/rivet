@@ -2506,7 +2506,7 @@ define_scenarios! {
     ChunkingColumnWindowsWouldSkipIsRefused => {
         matrix: Chunking,
         id: "range_chunk_column_windows_would_skip_is_refused",
-        what: "a `chunk_column` under `query:` whose values windows of whole numbers skip is refused by RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER with nothing written, as it is under `table:`: a float, a text or a MySQL `enum` (MIN and MAX of the texts 1 to 60 are 1 and 9, so 9 rows of 60 were delivered with exit 0), and an Oracle `NUMBER` of no declared scale that holds a fraction; the same `NUMBER` with whole values is read.",
+        what: "a `chunk_column` under `query:` whose values windows of whole numbers skip is refused by RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER with nothing written, as it is under `table:`: a float, a text, bytes or a MySQL `enum` (MIN and MAX of the texts 1 to 60 are 1 and 9, so 9 rows of 60 were delivered with exit 0). The text cast to an integer in the `query:` delivers every row, and an Oracle `NUMBER` of no declared scale is read.",
         codes: &[],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {

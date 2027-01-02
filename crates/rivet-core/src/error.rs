@@ -913,7 +913,7 @@ pub(crate) mod codes {
         /// A range-sliced `chunk_column` whose values are not all whole numbers: integer windows would skip the rest.
         pub const CONFIG_CHUNK_COLUMN_NOT_INTEGER: Code = usage(
             "RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER",
-            "use `chunk_by_key:` (keyset), an integer column, or `mode: full`",
+            "use an integer column, a cast to an integer in `query:`, `chunk_by_key:` with `table:`, or `mode: full`",
         );
         pub const CONFIG_DUPLICATE_EXPORT: Code = usage(
             "RIVET_CONFIG_DUPLICATE_EXPORT",
