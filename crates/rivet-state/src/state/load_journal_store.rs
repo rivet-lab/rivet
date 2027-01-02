@@ -48,6 +48,9 @@ impl From<&str> for TargetTable {
     }
 }
 
+/// The most runs one statement names.
+pub(super) const RUNS_ASKED_TOGETHER: usize = 500;
+
 /// The rows of the table `?1` on the server `?2`, those that name no server yet included.
 const OF_TARGET: &str = "target_table = ?1 AND target_server IN (?2, '')";
 
@@ -81,7 +84,10 @@ pub struct DeliveredRun {
 /// The extraction runs a table already holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoadedRuns {
+    /// Those of the runs asked about that are loaded.
     pub run_ids: HashSet<String>,
+    /// Whether any run is loaded, asked about or not.
+    pub any: bool,
     /// The sources the runs came from, each once, in order.
     pub sources: Vec<String>,
 }
@@ -368,33 +374,55 @@ impl Loads<'_> {
             })
     }
 
-    /// The extraction runs already loaded into `target`, and the sources they came from.
-    pub fn loaded_runs(&self, target: &TargetTable) -> Result<LoadedRuns> {
+    /// Which of `runs` are already loaded into `target`, whether any run is, and the sources the loaded ones came from.
+    pub fn loaded_among(&self, target: &TargetTable, runs: &[&str]) -> Result<LoadedRuns> {
+        let mut params = target.params().to_vec();
+        let of_runs = match runs.len() <= RUNS_ASKED_TOGETHER {
+            true => {
+                let places: Vec<String> = (3..).take(runs.len()).map(|n| format!("?{n}")).collect();
+                params.extend(runs.iter().map(|run| StateParam::from(*run)));
+                match places.is_empty() {
+                    true => "AND 1 = 0".to_string(),
+                    false => format!("AND source_run_id IN ({})", places.join(", ")),
+                }
+            }
+            false => String::new(),
+        };
         let rows = self.store.db.query(
             &format!(
-                "SELECT source_run_id, COALESCE(source_ident, '') FROM loaded_source_run \
-                 WHERE {OF_TARGET}"
+                "SELECT source_run_id, '' FROM loaded_source_run WHERE {OF_TARGET} {of_runs} \
+                 UNION ALL SELECT '', COALESCE(source_ident, '') FROM loaded_source_run \
+                 WHERE {OF_TARGET} GROUP BY COALESCE(source_ident, '')"
             ),
-            &target.params(),
+            &params,
             |r| (r.text(0), r.text(1)),
         )?;
-        let mut run_ids = HashSet::new();
+        let mut loaded = LoadedRuns {
+            any: !rows.is_empty(),
+            ..LoadedRuns::default()
+        };
+        let asked: HashSet<&str> = runs.iter().copied().collect();
         let mut sources = BTreeSet::new();
         for (run, source) in rows {
-            run_ids.insert(run);
+            if asked.contains(run.as_str()) {
+                loaded.run_ids.insert(run);
+            }
             if !source.is_empty() {
                 sources.insert(source);
             }
         }
-        Ok(LoadedRuns {
-            run_ids,
-            sources: sources.into_iter().collect(),
-        })
+        loaded.sources = sources.into_iter().collect();
+        Ok(loaded)
     }
 
     /// The extraction runs already loaded into `target`.
     pub fn loaded_source_run_ids(&self, target: &TargetTable) -> Result<HashSet<String>> {
-        Ok(self.loaded_runs(target)?.run_ids)
+        let rows = self.store.db.query(
+            &format!("SELECT source_run_id FROM loaded_source_run WHERE {OF_TARGET}"),
+            &target.params(),
+            |r| r.text(0),
+        )?;
+        Ok(rows.into_iter().collect())
     }
 
     /// Whether a load recorded the extraction run `run_id` as loaded, into any table.
@@ -683,6 +711,34 @@ mod tests {
         }
     }
 
+    /// A load asks which of its runs are loaded, in one statement however many they are, and is told of no other.
+    #[test]
+    fn a_load_is_told_only_of_the_runs_it_asks_about() {
+        let s = StateStore::open_in_memory().unwrap();
+        let target = crate::state::TargetTable::from("db.among");
+        let none = s.loads().loaded_among(&target, &["r1"]).unwrap();
+        assert_eq!(none, crate::state::LoadedRuns::default());
+        let mut record = rec("L1", "db.among", &["r1", "r2"], 2, "success");
+        record.source_ident = "postgres:public.t".into();
+        s.loads().store_load(&record).unwrap();
+        let many: Vec<String> = (0..600).map(|n| format!("r{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        for (asked, want) in [
+            (&["r1", "new"][..], &["r1"][..]),
+            (&many, &["r1", "r2"]),
+            (&many[3..], &[]),
+            (&[], &[]),
+        ] {
+            let sent = StateStore::sent_by(|| {
+                let got = s.loads().loaded_among(&target, asked).unwrap();
+                let want = want.iter().map(ToString::to_string).collect();
+                assert_eq!((got.run_ids, got.any), (want, true), "{}", asked.len());
+                assert_eq!(got.sources, ["postgres:public.t"]);
+            });
+            assert_eq!(sent.len(), 1, "{sent:?}");
+        }
+    }
+
     /// The source-ownership guard reads `loaded_runs`.
     #[test]
     fn a_load_records_the_source_identity_the_ownership_guard_reads_back() {
@@ -692,7 +748,10 @@ mod tests {
         s.loads().store_load(&r).unwrap();
 
         assert_eq!(
-            s.loads().loaded_runs(&"p.d.orders".into()).unwrap().sources,
+            s.loads()
+                .loaded_among(&"p.d.orders".into(), &[])
+                .unwrap()
+                .sources,
             vec!["postgres:public.orders".to_string()],
             "the guard cannot refuse a second source if the first one's identity was never stored"
         );
@@ -700,7 +759,11 @@ mod tests {
         let mut r2 = rec("L2", "p.d.orders", &["r2"], 50, "success");
         r2.source_ident = "mysql:rivet.orders".into();
         s.loads().store_load(&r2).unwrap();
-        let got = s.loads().loaded_runs(&"p.d.orders".into()).unwrap().sources;
+        let got = s
+            .loads()
+            .loaded_among(&"p.d.orders".into(), &[])
+            .unwrap()
+            .sources;
         assert_eq!(
             got,
             vec![
@@ -715,7 +778,7 @@ mod tests {
         s.loads().store_load(&r3).unwrap();
         assert!(
             s.loads()
-                .loaded_runs(&"p.d.other".into())
+                .loaded_among(&"p.d.other".into(), &[])
                 .unwrap()
                 .sources
                 .is_empty(),
@@ -958,7 +1021,7 @@ mod tests {
             (vec![id("r1"), id("r2")], vec![id("r1")])
         );
         assert_eq!(
-            s.loads().loaded_runs(&at("b")).unwrap().sources,
+            s.loads().loaded_among(&at("b"), &[]).unwrap().sources,
             ["postgres:second"]
         );
 

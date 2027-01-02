@@ -16,6 +16,7 @@ use crate::load::pin::pin_plan_to_its_run;
 use crate::load::reconcile::resolve_parts;
 use crate::load::renamed::Renames;
 use crate::load::result::{TableDone, Work};
+use crate::load::run_specs::RunSpecs;
 use crate::load::staging::{cleanup_target, retire_manifests};
 use crate::load::{ObjectKind, Ownership};
 use crate::manifest::ManifestStatus;
@@ -288,11 +289,12 @@ impl TableCompactions<'_> {
             )));
         }
         let pk = require_pk(&pinned, pinned.mode.ledger_str())?;
+        let specs = RunSpecs::new(&pinned, state, &target, (&[], false));
         let report = match compact_preflight(loader.as_ref(), &pinned.table, state)
-            .and_then(|()| refuse_merge_by_another_key(&pinned, state, &target))
+            .and_then(|()| refuse_merge_by_another_key(&pinned, &specs, &target))
             .and_then(|()| {
-                let warehouse = (&Looks::through(loader.as_ref()), &target);
-                refuse_lost_columns(&pinned, state, warehouse, (&[], &Renames::default()))
+                let looks = Looks::through(loader.as_ref());
+                refuse_lost_columns(&pinned, &specs, &looks, (&[], &Renames::default()))
             })
             .and_then(|()| load::before_write(compact_order_of(&pinned, self.engine)))
             .and_then(|order| {
@@ -349,7 +351,7 @@ fn sweep(
 ) -> Result<load::merge::Swept> {
     let before = chrono::Utc::now() - KEPT_FOR;
     let runs = staged_runs(store, plan, state)?.keyed;
-    let (recorded, _) = already_loaded(state, plan, target)?;
+    let (recorded, _) = already_loaded(state, plan, target, &runs)?;
     let (loaded, pending) = by_load(runs, &recorded, plan.mode);
     let long_ago = |m: &crate::manifest::RunManifest| {
         chrono::DateTime::parse_from_rfc3339(&m.finished_at).is_ok_and(|at| at <= before)

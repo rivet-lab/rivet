@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::load_journal_store::RUNS_ASKED_TOGETHER;
 use super::row::StateParam;
 use crate::error::codes;
 use anyhow::{Context, OrCode as _};
@@ -165,16 +166,89 @@ fn columns_of_json(export_name: &str, json: &str) -> Result<Vec<LoadSpecColumn>>
 }
 
 /// What the runs loaded into one table recorded.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LoadedBy {
-    /// Their columns, each different set once, that of the newest load first.
-    pub columns: Vec<Vec<LoadSpecColumn>>,
+    /// What the newest loads recorded, back to the last one that carried a row: each different set once, that of the newest load first.
+    pub recent: Vec<LoadSpec>,
+    /// The sets only older loads recorded, in no order.
+    pub older: Vec<LoadSpec>,
     /// The key the rows last loaded were read or folded by, of the runs that recorded their columns; an export without rows brought none.
     pub read_key: Option<Vec<String>>,
+    /// The columns the newest run of the last load that carried a row recorded.
+    pub carried: Option<Vec<LoadSpecColumn>>,
 }
 
-/// The most runs one statement asks the specs of.
-const RUNS_ASKED_TOGETHER: usize = 500;
+impl LoadedBy {
+    /// Every set of columns, those of the newest loads first.
+    pub fn sets(&self) -> impl Iterator<Item = &LoadSpec> {
+        self.recent.iter().chain(&self.older)
+    }
+
+    /// The set last loaded of those recorded with a primary key.
+    pub fn last_keyed(&self) -> Option<&LoadSpec> {
+        self.sets().find(|spec| spec.primary_key.is_some())
+    }
+}
+
+/// The newest load into the table `?1` on `?2` that carried a row, by its time; empty when there was none.
+const LAST_CARRIED: &str = "COALESCE((SELECT finished_at FROM load_run
+     WHERE target_table = ?1 AND target_server IN (?2, '') AND status = 'success'
+       AND mode <> 'compact' AND rows_loaded > 0
+     ORDER BY finished_at DESC LIMIT 1), '')";
+
+/// One set of columns loads of a table recorded, with the times of the newest load that did, that did with rows, and whose newest run did.
+struct SetRow {
+    columns_json: Option<String>,
+    primary_key_json: Option<String>,
+    newest: Option<String>,
+    with_rows: Option<String>,
+    carried: Option<String>,
+    whole: bool,
+}
+
+/// What `rows` tell of the runs loaded into a table; `None` when older loads have to be asked.
+fn told_by(
+    (export_name, unit): (&str, Option<&str>),
+    rows: Vec<SetRow>,
+) -> Result<Option<LoadedBy>> {
+    let mut loaded = LoadedBy::default();
+    let whole = rows.iter().all(|row| row.whole);
+    let (mut with_rows, mut carried) = (None, None);
+    for row in rows {
+        let spec = match &row.columns_json {
+            Some(json) => Some(LoadSpec {
+                run_id: None,
+                ..spec_of_run(
+                    (export_name, unit, "loaded"),
+                    (
+                        json,
+                        row.primary_key_json,
+                        row.newest.clone().unwrap_or_default(),
+                    ),
+                )?
+            }),
+            None => None,
+        };
+        if row.with_rows > with_rows {
+            with_rows = row.with_rows;
+            loaded.read_key = spec.as_ref().and_then(|s| read_key_of(s.columns.clone()));
+        }
+        if row.carried > carried {
+            carried = row.carried;
+            loaded.carried = spec.as_ref().map(|s| s.columns.clone());
+        }
+        match row.newest {
+            Some(_) => loaded.recent.extend(spec),
+            None => loaded.older.extend(spec),
+        }
+    }
+    let is_keyed = |spec: &&LoadSpec| spec.primary_key.is_some();
+    let last_key_told = loaded.recent.iter().any(|s| is_keyed(&s))
+        || loaded.older.iter().filter(is_keyed).count() < 2;
+    let rows_told = with_rows.is_some() || loaded.sets().next().is_none();
+    let told = whole || (rows_told && carried.is_some() && last_key_told);
+    Ok(told.then_some(loaded))
+}
 
 /// The spec the `run` of one unit recorded, from its stored columns, key and time.
 fn spec_of_run(
@@ -391,38 +465,6 @@ impl LoadSpecs<'_> {
         })
     }
 
-    /// What the run last loaded into `target` recorded, of the runs of this unit that recorded a key.
-    pub fn last_loaded(
-        &self,
-        export_name: &str,
-        unit: Option<&str>,
-        target: &TargetTable,
-    ) -> Result<Option<LoadSpec>> {
-        let last = self.store.db.query_opt(
-            "SELECT r.run_id, v.columns_json, v.primary_key_json, r.captured_at
-             FROM loaded_source_run l
-             JOIN export_load_spec_run r ON r.run_id = l.source_run_id
-             JOIN load_spec_version v ON v.spec_id = r.spec_id
-             WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
-               AND r.export_name = ?3 AND r.unit = ?4 AND v.primary_key_json IS NOT NULL
-             ORDER BY l.loaded_at DESC, r.captured_at DESC LIMIT 1",
-            &[
-                target.table.as_str().into(),
-                target.server.as_str().into(),
-                export_name.into(),
-                unit.unwrap_or("").into(),
-            ],
-            |r| (r.text(0), r.text(1), r.opt_text(2), r.text(3)),
-        )?;
-        last.map(|(run, columns_json, primary_key_json, captured_at)| {
-            spec_of_run(
-                (export_name, unit, &run),
-                (&columns_json, primary_key_json, captured_at),
-            )
-        })
-        .transpose()
-    }
-
     /// [`Self::load_spec_of_run`], with the ONE key that may legitimately come from outside the run.
     pub fn load_spec_of_run_with_init_key(
         &self,
@@ -440,45 +482,98 @@ impl LoadSpecs<'_> {
         Ok(Some(spec))
     }
 
-    /// What the runs of this unit loaded into `target` recorded.
+    /// What the runs of this unit loaded into `target` recorded, read from the newest loads where they tell it all.
     pub fn loaded_by(
         &self,
         export_name: &str,
         unit: Option<&str>,
         target: &TargetTable,
     ) -> Result<LoadedBy> {
-        let sets = self.store.db.query(
-            "SELECT v.columns_json, MAX(CASE WHEN NOT EXISTS (
-                        SELECT 1 FROM export_metrics m
-                        WHERE m.run_id = l.source_run_id AND m.status = 'success'
-                          AND m.mode <> 'cdc' AND m.total_rows = 0)
-                    THEN l.loaded_at || ' ' || r.captured_at END)
-             FROM loaded_source_run l
-             JOIN export_load_spec_run r ON r.run_id = l.source_run_id
-             JOIN load_spec_version v ON v.spec_id = r.spec_id
-             WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
-               AND r.export_name = ?3 AND r.unit = ?4
-             GROUP BY v.spec_id, v.columns_json
-             ORDER BY MAX(l.loaded_at || ' ' || r.captured_at) DESC",
+        let since = seeded!("load-reads-its-whole-history", "''", LAST_CARRIED);
+        match self.loaded_since(since, (export_name, unit, target))? {
+            Some(loaded) => Ok(loaded),
+            None => self.ever_loaded_by(export_name, unit, target),
+        }
+    }
+
+    /// [`Self::loaded_by`] with every set in the order of its newest load, which reads the whole history.
+    pub fn ever_loaded_by(
+        &self,
+        export_name: &str,
+        unit: Option<&str>,
+        target: &TargetTable,
+    ) -> Result<LoadedBy> {
+        let all = self.loaded_since("''", (export_name, unit, target))?;
+        Ok(all.unwrap_or_default())
+    }
+
+    /// What the loads not older than `since` recorded, and the sets only older ones did; `None` when those loads do not tell the newest rows, or which older key is the last.
+    fn loaded_since(
+        &self,
+        since: &str,
+        (export_name, unit, target): (&str, Option<&str>, &TargetTable),
+    ) -> Result<Option<LoadedBy>> {
+        let rows = self.store.db.query(
+            &format!(
+                "WITH since AS (SELECT {since} AS at),
+                 runs AS (
+                     SELECT l.loaded_at, r.spec_id, r.captured_at,
+                         CASE WHEN w.rows_loaded > 0 THEN ROW_NUMBER() OVER (
+                             PARTITION BY l.load_id
+                             ORDER BY CASE WHEN r.spec_id IS NULL THEN 1 ELSE 0 END,
+                                 r.captured_at DESC
+                         ) END AS nth,
+                         CASE WHEN r.spec_id IS NULL OR EXISTS (
+                             SELECT 1 FROM export_metrics m
+                             WHERE m.run_id = l.source_run_id AND m.status = 'success'
+                               AND m.mode <> 'cdc' AND m.total_rows = 0
+                         ) THEN 0 ELSE 1 END AS has_rows
+                     FROM loaded_source_run l
+                     LEFT JOIN load_run w ON w.load_id = l.load_id
+                     LEFT JOIN export_load_spec_run r
+                         ON r.run_id = l.source_run_id AND r.export_name = ?3 AND r.unit = ?4
+                     WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
+                       AND l.loaded_at >= (SELECT at FROM since)
+                 ),
+                 sets AS (
+                     SELECT spec_id, MAX(loaded_at || ' ' || COALESCE(captured_at, '')) AS newest,
+                         MAX(CASE WHEN has_rows = 1 THEN loaded_at || ' ' || captured_at END)
+                             AS with_rows,
+                         MAX(CASE WHEN nth = 1 THEN loaded_at END) AS carried
+                     FROM runs GROUP BY spec_id
+                     UNION ALL
+                     SELECT v.spec_id, NULL, NULL, NULL FROM load_spec_version v
+                     WHERE (SELECT at FROM since) <> '' AND v.export_name = ?3 AND v.unit = ?4
+                       AND v.spec_id NOT IN (SELECT spec_id FROM runs WHERE spec_id IS NOT NULL)
+                       AND EXISTS (
+                           SELECT 1 FROM export_load_spec_run r CROSS JOIN loaded_source_run l
+                           WHERE r.export_name = ?3 AND r.unit = ?4 AND r.spec_id = v.spec_id
+                             AND l.target_table = ?1 AND l.target_server IN (?2, '')
+                             AND l.source_run_id = r.run_id
+                       )
+                 )
+                 SELECT v.columns_json, v.primary_key_json, s.newest, s.with_rows, s.carried,
+                     since.at
+                 FROM since LEFT JOIN sets s ON 1 = 1
+                 LEFT JOIN load_spec_version v ON v.spec_id = s.spec_id
+                 ORDER BY COALESCE(s.newest, '') DESC"
+            ),
             &[
                 target.table.as_str().into(),
                 target.server.as_str().into(),
                 export_name.into(),
                 unit.unwrap_or("").into(),
             ],
-            |r| (r.text(0), r.opt_text(1)),
+            |r| SetRow {
+                columns_json: r.opt_text(0),
+                primary_key_json: r.opt_text(1),
+                newest: r.opt_text(2),
+                with_rows: r.opt_text(3),
+                carried: r.opt_text(4),
+                whole: r.text(5).is_empty(),
+            },
         )?;
-        let mut loaded = LoadedBy::default();
-        let mut newest = None;
-        for (json, rows_at) in sets {
-            let columns = columns_of_json(export_name, &json)?;
-            if rows_at > newest {
-                newest = rows_at;
-                loaded.read_key = read_key_of(columns.clone());
-            }
-            loaded.columns.push(columns);
-        }
-        Ok(loaded)
+        told_by((export_name, unit), rows)
     }
 
     /// The columns of each load of this unit into `target` that carried a row, the newest first, back to the last one its base took: the newest a `rivet compact` merged, or the first. Each is that of the load's newest run, each different set stands once, and `None` is for a load that recorded none.
@@ -489,7 +584,17 @@ impl LoadSpecs<'_> {
         target: &TargetTable,
     ) -> Result<Vec<Option<Vec<LoadSpecColumn>>>> {
         let sets = self.store.db.query(
-            "WITH runs AS (
+            "WITH merged AS (
+                 SELECT finished_at AS at FROM load_run
+                 WHERE target_table = ?1 AND target_server IN (?2, '') AND status = 'success'
+                   AND mode <> 'compact' AND rows_loaded > 0 AND finished_at <= (
+                       SELECT MAX(finished_at) FROM load_run
+                       WHERE target_table = ?1 AND target_server IN (?2, '')
+                         AND mode = 'compact' AND status = 'success' AND rows_loaded > 0
+                   )
+                 ORDER BY finished_at DESC LIMIT 1
+             ),
+             runs AS (
                  SELECT l.loaded_at, r.spec_id, ROW_NUMBER() OVER (
                      PARTITION BY l.load_id
                      ORDER BY CASE WHEN r.spec_id IS NULL THEN 1 ELSE 0 END, r.captured_at DESC
@@ -499,17 +604,11 @@ impl LoadSpecs<'_> {
                  LEFT JOIN export_load_spec_run r
                      ON r.run_id = l.source_run_id AND r.export_name = ?3 AND r.unit = ?4
                  WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
-             ),
-             merged AS (
-                 SELECT MAX(loaded_at) AS at FROM runs WHERE loaded_at <= (
-                     SELECT MAX(finished_at) FROM load_run
-                     WHERE target_table = ?1 AND target_server IN (?2, '')
-                       AND mode = 'compact' AND status = 'success' AND rows_loaded > 0
-                 )
+                   AND l.loaded_at >= COALESCE((SELECT at FROM merged), '')
              )
              SELECT v.columns_json FROM runs
              LEFT JOIN load_spec_version v ON v.spec_id = runs.spec_id
-             WHERE runs.nth = 1 AND runs.loaded_at >= COALESCE((SELECT at FROM merged), '')
+             WHERE runs.nth = 1
              GROUP BY v.spec_id, v.columns_json
              ORDER BY MAX(runs.loaded_at) DESC",
             &[
@@ -827,7 +926,8 @@ mod tests {
                 table: "db.t".into(),
                 server: "one".into(),
             };
-            let spec = s.load_specs().last_loaded("t", unit, &target).unwrap();
+            let loaded = s.load_specs().loaded_by("t", unit, &target).unwrap();
+            let spec = loaded.last_keyed().cloned();
             spec.and_then(|s| s.primary_key).map(|k| k.join(","))
         };
         spec("t", None, "waiting", Some("z"), "9");
@@ -900,9 +1000,9 @@ mod tests {
                 let of = |c: Vec<LoadSpecColumn>| c[0].rivet_type.clone();
                 columns
                     .unwrap()
-                    .columns
+                    .recent
                     .into_iter()
-                    .map(of)
+                    .map(|s| of(s.columns))
                     .collect::<Vec<_>>()
             };
             spec(&mine, None, "waiting", RivetType::Uuid, "9");
@@ -942,6 +1042,97 @@ mod tests {
             let order = [RivetType::Date, RivetType::Int64, RivetType::Int32];
             assert_eq!(last(None), order, "a set loaded again is the newest");
         }
+    }
+
+    /// The newest loads tell what the whole history does: 60 histories of up to 12 loads, each of up to 3 runs with or without rows, a record and a key, on both state databases.
+    #[test]
+    fn the_newest_loads_tell_what_the_whole_history_does() {
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        let mut settled = 0;
+        for (s, history) in stores.iter().flat_map(|s| (0..60_u64).map(move |h| (s, h))) {
+            let name = format!("told_{history}_{}", std::process::id());
+            let mut dice = history.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut throw = |sides: u64| {
+                dice ^= dice << 13;
+                dice ^= dice >> 7;
+                dice ^= dice << 17;
+                dice % sides
+            };
+            let target = crate::state::TargetTable::new("one", format!("db.{name}"));
+            for load in 0..throw(12) {
+                let mut runs = Vec::new();
+                for nth in 0..=throw(3) {
+                    let run = format!("{name}_{load:02}_{nth}");
+                    let rows = throw(3);
+                    s.db.execute(
+                        "INSERT INTO export_metrics (export_name, run_id, run_at, duration_ms, total_rows, status, mode)
+                         VALUES (?1, ?2, '1', 1, ?3, 'success', ?4)",
+                        &[
+                            name.as_str().into(),
+                            run.as_str().into(),
+                            i64::from(rows > 0).into(),
+                            ["incremental", "cdc"][usize::from(throw(5) == 0)].into(),
+                        ],
+                    )
+                    .unwrap();
+                    let column = ["a", "b", "c", "d"][usize::try_from(throw(4)).unwrap()];
+                    let key = [column.to_string()];
+                    let columns = [match throw(2) {
+                        0 => col(column, RivetType::Text),
+                        _ => col(column, RivetType::Text).marked_read_by(&key),
+                    }];
+                    let recorded = (throw(3) == 0).then_some(&key[..]);
+                    if throw(5) > 0 {
+                        s.load_specs()
+                            .record_load_spec(&name, None, "", &columns, recorded, &run)
+                            .unwrap();
+                    }
+                    runs.push(run);
+                }
+                let kind = throw(6);
+                let record = crate::state::LoadRecord {
+                    load_id: format!("L{name}_{load:02}"),
+                    export_name: name.clone(),
+                    target: crate::state::TargetTable {
+                        server: ["one", ""][usize::from(throw(6) == 0)].into(),
+                        ..target.clone()
+                    },
+                    warehouse: "w".into(),
+                    mode: ["cdc", "compact"][usize::from(kind == 0)].into(),
+                    source_run_ids: if kind == 0 { Vec::new() } else { runs },
+                    rows_loaded: i64::from(throw(3) == 0),
+                    status: ["success", "failed"][usize::from(kind == 1)].into(),
+                    finished_at: format!("{load:02}"),
+                    source_ident: String::new(),
+                };
+                s.loads().store_load(&record).unwrap();
+            }
+            let specs = s.load_specs();
+            let near = specs.loaded_by(&name, None, &target).unwrap();
+            let all = specs.ever_loaded_by(&name, None, &target).unwrap();
+            settled += usize::from(!near.older.is_empty());
+            let key = |l: &crate::state::LoadedBy| {
+                l.last_keyed()
+                    .map(|k| (k.columns.clone(), k.primary_key.clone()))
+            };
+            assert_eq!(near.read_key, all.read_key, "{history}");
+            assert_eq!(near.carried, all.carried, "{history}");
+            assert_eq!(key(&near), key(&all), "{history}");
+            assert!(all.recent.starts_with(&near.recent), "{history}");
+            let columns = |l: &crate::state::LoadedBy| {
+                let mut sets: Vec<String> = l.sets().map(|s| format!("{:?}", s.columns)).collect();
+                sets.sort();
+                sets
+            };
+            assert_eq!(columns(&near), columns(&all), "{history}");
+            let since = specs.columns_since_the_base(&name, None, &target).unwrap();
+            assert_eq!(all.carried, since.into_iter().next().flatten(), "{history}");
+        }
+        assert!(
+            settled > stores.len() * 10,
+            "older loads left unread: {settled}"
+        );
     }
 
     /// The loads back to the one the base last took are those since the newest a compaction merged, each by its newest run, on both state databases; a load of no row is none, and one of a run that recorded nothing says so.

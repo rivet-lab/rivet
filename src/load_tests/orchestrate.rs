@@ -3497,7 +3497,11 @@ mod load_ledger_tests {
         let mut plan = rekeyed(load::plan::CdcLayout::BaseAndBuffer)(&dir);
         let target = crate::state::TargetTable::from("db.rekeyed");
         let refused = |plan: &load::plan::LoadPlan, state| {
-            let out = load::key_change::refuse_merge_by_another_key(plan, state, &target);
+            let out = load::key_change::refuse_merge_by_another_key(
+                plan,
+                &load::run_specs::RunSpecs::new(plan, state, &target, (&[], false)),
+                &target,
+            );
             out.err().map(|e| {
                 assert!(e.is::<load::Refused>(), "{e:#}");
                 (crate::error::classify_exit(&e), format!("{e:#}"))
@@ -3555,7 +3559,11 @@ mod load_ledger_tests {
         };
         let target = crate::state::TargetTable::from("db.typed_key");
         let merge = |plan: &load::plan::LoadPlan| {
-            let out = load::key_change::refuse_merge_by_another_key(plan, &state, &target);
+            let out = load::key_change::refuse_merge_by_another_key(
+                plan,
+                &load::run_specs::RunSpecs::new(plan, &state, &target, (&[], false)),
+                &target,
+            );
             out.err().map(|e| format!("{e:#}"))
         };
         delivered_before(&state, &plan, "db.typed_key", "r-0", "full", 6);
@@ -5824,19 +5832,17 @@ mod live_only_decisions {
 
     #[test]
     fn an_empty_prefix_is_a_typo_warning_only_when_nothing_was_ever_loaded_from_it() {
-        let none = std::collections::HashSet::new();
-        let loaded: std::collections::HashSet<String> = ["r1".to_string()].into();
         assert!(
-            orchestrate::empty_prefix_note("t", "gs://b/p/", true, &none)
+            orchestrate::empty_prefix_note("t", "gs://b/p/", true, false)
                 .is_some_and(|n| n.contains("check the prefix for typos"))
         );
         assert_eq!(
-            orchestrate::empty_prefix_note("t", "gs://b/p/", true, &loaded),
+            orchestrate::empty_prefix_note("t", "gs://b/p/", true, true),
             None,
             "loaded then cleaned by cleanup_source is not a typo"
         );
         assert_eq!(
-            orchestrate::empty_prefix_note("t", "gs://b/p/", false, &none),
+            orchestrate::empty_prefix_note("t", "gs://b/p/", false, false),
             None
         );
     }
@@ -6003,7 +6009,7 @@ mod live_only_decisions {
     /// The "not one is Success" note is for a prefix that holds manifests and no Success run.
     #[test]
     fn the_no_success_note_is_for_manifests_without_one_success() {
-        let note = |seen, ok| no_success_note("orders", "gs://b/p", seen, ok, 0);
+        let note = |seen, ok| no_success_note("orders", "gs://b/p", seen, ok, false);
         let said = note(3, 0).expect("three aborted runs");
         assert!(said.contains(
             "3 manifest(s) under gs://b/p and NOT ONE is Success — every run there was stopped, aborted, \

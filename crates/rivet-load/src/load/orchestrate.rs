@@ -282,9 +282,9 @@ pub fn empty_prefix_note(
     table: &str,
     prefix: &str,
     empty: bool,
-    loaded: &std::collections::HashSet<String>,
+    any_loaded: bool,
 ) -> Option<String> {
-    (empty && loaded.is_empty()).then(|| {
+    (empty && !any_loaded).then(|| {
         format!(
             "  load [{table}]: found NO manifests under {prefix} — nothing was ever staged \
              here. If an export should have landed, check the prefix for typos \
@@ -816,11 +816,11 @@ pub fn no_success_note(
     prefix: &str,
     manifests_seen: usize,
     success_runs: usize,
-    loaded_runs: usize,
+    any_loaded: bool,
 ) -> Option<String> {
-    let so_far = match loaded_runs {
-        0 => "nothing has been loaded",
-        _ => {
+    let so_far = match any_loaded {
+        false => "nothing has been loaded",
+        true => {
             "this load adds nothing to what earlier loads left in the table, which may lack newer rows"
         }
     };
@@ -879,7 +879,7 @@ fn refuse_another_source(
 ) -> Result<()> {
     if let Some((_, m)) = new.first() {
         let mine = crate::manifest::identity_source(m);
-        let known = loaded.map_or_else(|| state.loads().loaded_runs(target), Ok);
+        let known = loaded.map_or_else(|| state.loads().loaded_among(target, &[]), Ok);
         let prior = known.map_err(|e| {
             e.context(format!(
                 "load: the ledger could not say which source last loaded `{}`, so this \
@@ -899,13 +899,15 @@ fn refuse_another_source(
     Ok(())
 }
 
-/// The extraction runs `target` already holds, by the ledger, and that answer whole; none and `None` (warned) when it cannot be read and the mode overwrites.
+/// Those of `runs` `target` already holds, by the ledger, and that answer whole; none and `None` (warned) when it cannot be read and the mode overwrites.
 pub(crate) fn already_loaded(
     state: &StateStore,
     plan: &load::plan::LoadPlan,
     target: &TargetTable,
+    runs: &[(String, crate::manifest::RunManifest)],
 ) -> Result<(std::collections::HashSet<String>, Option<LoadedRuns>)> {
-    Ok(match state.loads().loaded_runs(target) {
+    let asked: Vec<&str> = runs.iter().map(|(_, m)| m.run_id.as_str()).collect();
+    Ok(match state.loads().loaded_among(target, &asked) {
         Ok(known) => (known.run_ids.clone(), Some(known)),
         Err(e) if load::reconcile::ledger_read_failure_is_fatal(plan.mode) => {
             return Err(crate::error::coded_over(
@@ -1001,8 +1003,10 @@ pub fn prepare_load(
         active_at_fetch,
         marker_active,
     } = staged_runs(store, plan, state)?;
-    let (loaded, known) = already_loaded(state, plan, target)?;
-    if let Some(note) = empty_prefix_note(&plan.table, &plan.gcs_prefix, keyed.is_empty(), &loaded)
+    let (loaded, known) = already_loaded(state, plan, target, &keyed)?;
+    let any_loaded = known.as_ref().is_some_and(|k| k.any);
+    if let Some(note) =
+        empty_prefix_note(&plan.table, &plan.gcs_prefix, keyed.is_empty(), any_loaded)
     {
         eprintln!("{note}");
     }
@@ -1019,7 +1023,7 @@ pub fn prepare_load(
             &plan.gcs_prefix,
             manifests_seen,
             success_runs,
-            loaded.len(),
+            any_loaded,
         ) {
             eprintln!("{note}");
             journal.no_success_staged();
@@ -1050,7 +1054,7 @@ pub fn prepare_load(
     late_runs_stop(&plan.table, &new, plan.pinned_run.as_ref())?;
     let renames = Renames::of(plan, &new)?;
     let specs = filled_specs(plan, &new, &renames)?;
-    let first_load = known.as_ref().is_some_and(|k| k.run_ids.is_empty());
+    let first_load = known.as_ref().is_some_and(|k| !k.any);
     refuse_another_source(state, target, (&new, known))?;
     let manifests: Vec<_> = new.iter().map(|(_, m)| m.clone()).collect();
     print_column_notes(plan, &renames, &manifests);
@@ -1347,10 +1351,8 @@ fn prepare_for_target(
             refuse_changed_key(job.plan, specs, loader, (&i.runs, &i.renames))?;
             refuse_wider_key(job.plan, specs, loader, (&i.runs, &i.renames))?;
             refuse_retyped_columns(job.plan, specs, loader, (&i.runs, &i.renames))?;
-            if !i.first_load {
-                refuse_lost_columns(job.plan, job.state, (looks, target), (&i.runs, &i.renames))?;
-            }
             let given = (&i.runs[..], &i.renames);
+            refuse_lost_columns(job.plan, specs, looks, given)?;
             refuse_rows_without_the_key(job.plan, (specs, &job.store), looks, given)?;
         }
         Ok(inputs)
@@ -2611,10 +2613,10 @@ mod load_message_tests {
     /// A prefix without one Success run says what the table holds and never calls it up to date.
     #[test]
     fn a_prefix_with_no_success_run_is_not_up_to_date() {
-        assert_eq!(no_success_note("t", "gs://b/p/", 0, 0, 0), None);
-        assert_eq!(no_success_note("t", "gs://b/p/", 2, 1, 0), None);
-        let first = no_success_note("t", "gs://b/p/", 2, 0, 0).unwrap();
-        let later = no_success_note("t", "gs://b/p/", 2, 0, 1).unwrap();
+        assert_eq!(no_success_note("t", "gs://b/p/", 0, 0, false), None);
+        assert_eq!(no_success_note("t", "gs://b/p/", 2, 1, false), None);
+        let first = no_success_note("t", "gs://b/p/", 2, 0, false).unwrap();
+        let later = no_success_note("t", "gs://b/p/", 2, 0, true).unwrap();
         assert!(
             first.contains("so nothing has been loaded. Run `rivet run`"),
             "{first}"

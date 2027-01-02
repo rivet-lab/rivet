@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::load::before_write;
 use crate::load::plan::LoadPlan;
 use crate::manifest::RunManifest;
-use crate::state::{LoadSpec, LoadSpecs, LoadedBy, StateStore, TargetTable};
+use crate::state::{LoadSpec, LoadSpecColumn, LoadSpecs, LoadedBy, StateStore, TargetTable};
 
 /// The export, the unit and the table a load is of.
 type Place<'a> = (&'a str, Option<&'a str>, &'a TargetTable);
@@ -58,11 +58,6 @@ impl<'a> RunSpecs<'a> {
         }
     }
 
-    /// [`LoadSpecs::last_loaded`] of this load.
-    pub(crate) fn last_loaded(&self) -> Result<Option<LoadSpec>> {
-        self.of_loaded(|s, (export, unit, target)| s.last_loaded(export, unit, target))
-    }
-
     /// [`LoadSpecs::loaded_by`] of this load.
     pub(crate) fn loaded_by(&self) -> Result<LoadedBy> {
         match self.loaded_by.get() {
@@ -75,6 +70,16 @@ impl<'a> RunSpecs<'a> {
                 Ok(self.loaded_by.get_or_init(|| found).clone())
             }
         }
+    }
+
+    /// [`LoadSpecs::ever_loaded_by`] of this load.
+    pub(crate) fn ever_loaded_by(&self) -> Result<LoadedBy> {
+        self.of_loaded(|s, (export, unit, target)| s.ever_loaded_by(export, unit, target))
+    }
+
+    /// [`LoadSpecs::columns_since_the_base`] of this load.
+    pub(crate) fn columns_since_the_base(&self) -> Result<Vec<Option<Vec<LoadSpecColumn>>>> {
+        self.of_loaded(|s, (export, unit, to)| s.columns_since_the_base(export, unit, to))
     }
 
     /// [`LoadSpecs::record_folded_by`] of a run this load takes.

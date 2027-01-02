@@ -7,9 +7,10 @@ use crate::load::looks::Looks;
 use crate::load::missing_tables::{delivers_the_whole_table, whole_table_again};
 use crate::load::plan::{LoadMode, LoadPlan, file_name, folded};
 use crate::load::renamed::Renames;
+use crate::load::run_specs::RunSpecs;
 use crate::load::{before_write, refused};
 use crate::manifest::RunManifest;
-use crate::state::{LoadSpecColumn, StateStore, TargetTable};
+use crate::state::LoadSpecColumn;
 
 /// A column `plan` loads under `now`, which an earlier load may have filled under one of `names`.
 struct Expected {
@@ -83,8 +84,8 @@ fn refusal(fqtn: &str, plan: &LoadPlan, lost: &[String]) -> String {
 /// Refuse to write `plan` into a table that lost a column earlier loads filled: the table each load appends to has every column of the newest load, and a base `rivet compact` merges into has those of every load since it last did.
 pub(crate) fn refuse_lost_columns(
     plan: &LoadPlan,
-    state: &StateStore,
-    (looks, target): (&Looks<'_>, &TargetTable),
+    specs: &RunSpecs<'_>,
+    looks: &Looks<'_>,
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
     if plan.mode == LoadMode::Full
@@ -94,12 +95,10 @@ pub(crate) fn refuse_lost_columns(
         return Ok(());
     }
     let loader = looks.loader;
-    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
-    let loads = before_write(specs.columns_since_the_base(&plan.export_name, unit, target))?;
-    let Some(Some(newest)) = loads.first() else {
+    let Some(newest) = specs.loaded_by()?.carried else {
         return Ok(());
     };
-    let appended = expected(plan, renames, newest);
+    let appended = expected(plan, renames, &newest);
     let changes = format!("{}__changes", plan.table);
     let mut tables = Vec::new();
     match loader.merges() {
@@ -107,7 +106,7 @@ pub(crate) fn refuse_lost_columns(
         None => {
             tables.push((changes, appended));
             if plan.layout.log_is_disposable() {
-                let filled = filled_by_all(loads);
+                let filled = filled_by_all(specs.columns_since_the_base()?);
                 tables.push((plan.table.clone(), expected(plan, renames, &filled)));
             }
         }

@@ -15,7 +15,7 @@ use crate::load::run_specs::RunSpecs;
 use crate::load::target_range::map_footers;
 use crate::load::{GcsStore, ObjectKind, TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
-use crate::state::{LoadSpec, LoadSpecColumn, StateStore, TargetTable};
+use crate::state::{LoadSpec, LoadSpecColumn, LoadedBy, TargetTable};
 
 /// Whether what the runs of a change stream recorded decides the key `plan` keeps one row per.
 fn follows_the_source_key(plan: &LoadPlan) -> bool {
@@ -168,7 +168,11 @@ fn key_on_record(
             .collect();
         !held.is_empty() && !key_in(plan, &held, same).1.is_empty()
     };
-    let loaded = specs.loaded_by()?.columns;
+    let loaded: Vec<_> = specs
+        .loaded_by()?
+        .sets()
+        .map(|s| s.columns.clone())
+        .collect();
     Ok(if loaded.iter().any(lacks) {
         OnRecord::MayLackIt
     } else if loaded.is_empty() || loaded.iter().any(Vec::is_empty) {
@@ -369,7 +373,9 @@ pub(crate) fn refuse_changed_key(
     }
     let mut change = first_change(&keys);
     let loaded = specs
-        .last_loaded()?
+        .loaded_by()?
+        .last_keyed()
+        .cloned()
         .and_then(|spec| Loaded::of(plan, spec, renames));
     if let Some(was) = loaded.as_ref().filter(|_| untold.is_none())
         && was.untold.is_some()
@@ -476,20 +482,20 @@ pub(crate) fn refuse_wider_key(
 /// Refuse to merge a buffer by the key of a run whose load is still owed, when the loaded runs recorded another.
 pub fn refuse_merge_by_another_key(
     plan: &LoadPlan,
-    state: &StateStore,
+    specs: &RunSpecs<'_>,
     target: &TargetTable,
 ) -> Result<()> {
-    let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
-    let source_key = match follows_the_source_key(plan) {
-        true => before_write(specs.last_loaded(&plan.export_name, unit, target))?
-            .and_then(|spec| key_of(plan, spec, str::to_string))
-            .filter(|was| !same_key(was, &plan.pk)),
-        false => None,
+    let asked = follows_the_source_key(plan) || plan.mode == LoadMode::Cdc;
+    let loaded = match asked {
+        true => specs.loaded_by()?,
+        false => LoadedBy::default(),
     };
-    let read = match plan.mode {
-        LoadMode::Cdc => before_write(specs.loaded_by(&plan.export_name, unit, target))?.read_key,
-        LoadMode::Full | LoadMode::Incremental => None,
-    };
+    let source_key = follows_the_source_key(plan)
+        .then(|| loaded.last_keyed().cloned())
+        .flatten()
+        .and_then(|spec| key_of(plan, spec, str::to_string))
+        .filter(|was| !same_key(was, &plan.pk));
+    let read = loaded.read_key.filter(|_| plan.mode == LoadMode::Cdc);
     let other = source_key.or_else(|| {
         read.filter(|was| {
             seeded!(

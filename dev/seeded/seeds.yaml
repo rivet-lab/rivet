@@ -15720,6 +15720,17 @@ seeds:
       postgres-state:
         na: "the switch is in the load, above the backend; the statements are the same on both"
 
+  - name: load-reads-its-whole-history
+    class: "a check of a load reads what every load before it recorded, so each load takes longer the more loads there were"
+    history: "2027-01-02 - main 26b4781 against 0.35.0 with 20,000 loads on record, SQLite: 0.37 s for 0.24 s"
+    scope: state
+    switch: load-reads-its-whole-history
+    engines:
+      sqlite-state:
+        cells: ["lib:the_newest_loads_tell_what_the_whole_history_does"]
+      postgres-state:
+        cells: ["lib:the_newest_loads_tell_what_the_whole_history_does"]
+
   - name: adoption-asked-of-the-state-every-run
     class: "the adoption of a record an older release left is asked of the state on every run, also where no such record is, so every export sends more requests than the release before"
     history: "2027-01-02 - main 26b4781 against 0.35.0 on a PostgreSQL state: 57 statements for 51 in a full run of one table, 1,103 for 983 with 20"
