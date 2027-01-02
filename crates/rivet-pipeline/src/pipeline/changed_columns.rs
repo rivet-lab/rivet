@@ -462,8 +462,8 @@ mod tests {
     use crate::journal::RunEvent;
     use crate::pipeline::TEST_ENGINES;
     use crate::pipeline::changed_columns::{
-        EarlierRows, accept, accept_columns, ask_of_added, hold_for_the_next, numbered_columns,
-        refuse_replaced, renamed_lines, settle, values_of, ways_out,
+        EarlierRows, accept, accept_columns, ask_of_added, gone_key, hold_for_the_next,
+        numbered_columns, refuse_replaced, renamed_lines, settle, values_of, ways_out,
     };
     use crate::pipeline::connecting_engine::Connecting;
     use crate::pipeline::schema_drift::baselines_of;
@@ -725,25 +725,40 @@ mod tests {
     #[test]
     fn a_whole_pass_stopped_halfway_goes_on_with_its_own_columns() {
         let plan = plan();
-        let state = delivered_through(
-            &plan,
-            &[("id", 1), ("b", 2), ("c", 3)],
-            &[&[("id", 1), ("c", 3)]],
-        );
         let key = plan.progress_key();
-        state
-            .cursors()
-            .reset(&key.export_name, &key.source)
-            .unwrap();
         let now = open(&[("id", 1), ("b", 4), ("c", 5)]);
-        let mut first = RunSummary::new(&plan);
-        settle(&plan, &state, &now, &mut first).unwrap();
-        let before = first.pending_baselines.in_force(&state, &plan.export_name);
-        assert_eq!(names(&before.unwrap()), ["id", "c"]);
-        state.cursors().set_resume_run_id(&key, "r1").unwrap();
-        refuse_replaced(&plan, &state, &now).unwrap();
         let changed = open(&[("id", 1), ("b", 6), ("c", 5)]);
-        assert!(refuse_replaced(&plan, &state, &changed).is_err());
+        let cases: [(&[&[(&str, i64)]], &[&str]); 2] = [
+            (&[], &["id", "b", "c"]),
+            (&[&[("id", 1), ("c", 3)]], &["id", "c"]),
+        ];
+        for (then, earlier) in cases {
+            let state = delivered_through(&plan, &[("id", 1), ("b", 2), ("c", 3)], then);
+            state
+                .cursors()
+                .reset(&key.export_name, &key.source)
+                .unwrap();
+            let mut first = RunSummary::new(&plan);
+            settle(&plan, &state, &now, &mut first).unwrap();
+            let before = first.pending_baselines.in_force(&state, &plan.export_name);
+            assert_eq!(names(&before.unwrap()), earlier);
+            state.cursors().set_resume_run_id(&key, "r1").unwrap();
+            refuse_replaced(&plan, &state, &now).unwrap();
+            assert!(refuse_replaced(&plan, &state, &changed).is_err());
+        }
+    }
+
+    /// Columns dropped one after another are all remembered, under a name of the export's own.
+    #[test]
+    fn every_column_gone_from_the_table_is_remembered() {
+        let plan = plan();
+        let was = [("id", 1), ("b", 2), ("c", 3)];
+        let state = delivered_through(&plan, &was, &[&[("id", 1), ("c", 3)], &[("id", 1)]]);
+        for back in ["b", "c"] {
+            let now = open(&[("id", 1), (back, 4)]);
+            assert!(refuse_replaced(&plan, &state, &now).is_err(), "{back}");
+        }
+        assert_eq!(gone_key("orders"), "orders#gone");
     }
 
     /// The columns of a view are made anew with it, so they are not compared, while the ones of a table the source found are.
