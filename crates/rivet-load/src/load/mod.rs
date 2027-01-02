@@ -860,7 +860,25 @@ pub fn validate_specs(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
             );
         }
     }
+    admit_column_names(table, specs)?;
     admit_column_types(table, specs)
+}
+
+/// Refuses two columns of one name: a table holds one of them, and a file read by name gives one value for both.
+pub(crate) fn admit_column_names(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    let twice = specs.iter().find(|s| !seen.insert(s.column_name.as_str()));
+    if let Some(twice) = twice
+        && seeded!("load-admits-two-columns-of-one-name", false, true)
+    {
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
+            "cannot load `{table}`: the export delivers more than one column named `{}`, and a table \
+             holds one — give each its own alias in the export's `query:`",
+            twice.column_name.escape_default()
+        );
+    }
+    Ok(())
 }
 
 /// Refuses columns the warehouse has no type for, each with the reason and the way out.

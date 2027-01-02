@@ -311,6 +311,7 @@ impl LoadPlan {
         ) {
             self.reserved_column_refusal()?;
         }
+        crate::load::admit_column_names(&self.table, &self.specs)?;
         crate::key_admission::admit_load_keys(
             &self.export_name,
             self.mode,

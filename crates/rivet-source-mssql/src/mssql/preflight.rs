@@ -3,6 +3,7 @@
 use crate::config::{ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::mssql::MssqlSource;
+use crate::mssql::StatementTold;
 use crate::source::Source;
 use crate::source::preflight::{
     ExportProbe, PreflightSchemaError, ProbeFacts, ProbedSource, Reading, auto_pk_probe_target,
@@ -68,13 +69,21 @@ fn facts_mssql(conn: &mut MssqlSource, export: &ExportConfig, grants: bool) -> R
     };
     let base_query = &base_query;
 
-    let probe = format!("SELECT TOP 0 1 AS _ok FROM ({base_query}) AS _rivet_probe");
-    if let Some(fail) = conn
-        .scalar_read(&probe)
-        .err()
-        .and_then(|e| mssql_schema_verdict(e, export))
+    let told = StatementTold::ask(conn, base_query).ok();
+    if told == Some(StatementTold::Refused)
+        && let Some(fail) = mssql_schema_verdict(StatementTold::refusal(conn, base_query), export)
     {
         return Err(fail);
+    }
+    if export.mode == ExportMode::Full
+        && matches!(told, Some(StatementTold::Columns(_)))
+        && crate::sql::may_return_more_results(base_query)
+    {
+        log::warn!(
+            "export '{}': SQL Server describes only the first result set of `query:`, so only that one is checked. \
+             The run stops when a later one has rows with other columns",
+            export.name
+        );
     }
 
     let base_table_owned = strip_select_star_from(base_query)

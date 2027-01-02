@@ -35,11 +35,11 @@ pub mod error {
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
         Driver, ErrorKind, ExitClass, FailureGroup, Finding, JobLeft, JobWaitTimeout,
         ManifestInconsistency, NO_DRIVER, PreclassifiedExit, Refused, Result, Retry, Said,
-        StatementDurationTimeout, Surface, absent_object, best_effort, classify_exit, code_of,
-        coded, coded_driver, coded_flat, coded_from, coded_io, coded_over, codes_markdown,
-        connect_failure, error_code, failed_connect_of, failure_group, findings, is_config_fault,
-        named_code, recoded, registered_code, representative_failure_idx, rule_of, states_code,
-        store_connect_failure, values_unread_note, worst_typed_failure_idx,
+        StatementDurationTimeout, StatementNotDescribed, Surface, absent_object, best_effort,
+        classify_exit, code_of, coded, coded_driver, coded_flat, coded_from, coded_io, coded_over,
+        codes_markdown, connect_failure, error_code, failed_connect_of, failure_group, findings,
+        is_config_fault, named_code, recoded, registered_code, representative_failure_idx, rule_of,
+        states_code, store_connect_failure, values_unread_note, worst_typed_failure_idx,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::error::{assert_coded, server_said, test_error};
@@ -209,10 +209,10 @@ pub mod sql {
         TableName, UNHELD_KEY, aggregate_sql, answering_sql, answers_of, bare_column_source,
         bounded_count_sql, bucket_sql, chunk_count_sql, chunk_sql, cursor_edge_sql, first_relation,
         first_row_sql, incremental_rows_sql, incremental_sql, key_window_sql, keyset_page_sql,
-        null_count_sql, null_key_probe_sql, null_row_probe_sql, oracle_catalog_name,
-        oracle_catalog_preds, outer_from_relation, quote_ident, reconcile_count_sql,
-        relations_read, row_count_sql, row_estimate_sql, row_set, rows_of_one_relation,
-        select_all_of, shared_text, single_relation, strip_select_star_from,
+        may_return_more_results, null_count_sql, null_key_probe_sql, null_row_probe_sql,
+        oracle_catalog_name, oracle_catalog_preds, outer_from_relation, quote_ident,
+        reconcile_count_sql, relations_read, row_count_sql, row_estimate_sql, row_set,
+        rows_of_one_relation, select_all_of, shared_text, single_relation, strip_select_star_from,
         strip_simple_projection_from, table_from_simple_query, time_window_sql, tuple_page_sql,
         value_counts_sql, without_values,
     };

@@ -184,6 +184,39 @@ impl Coded for PreclassifiedExit {
     }
 }
 
+/// The server runs this statement and cannot tell its columns before; the types are known when the read begins.
+#[derive(Debug)]
+pub struct StatementNotDescribed {
+    /// Why the server cannot tell, in its own words.
+    reason: String,
+}
+
+impl StatementNotDescribed {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for StatementNotDescribed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the columns are known only when the query runs: {}",
+            self.reason
+        )
+    }
+}
+
+impl std::error::Error for StatementNotDescribed {}
+
+impl Coded for StatementNotDescribed {
+    fn code(&self) -> Code {
+        codes::SOURCE_QUERY_FAILED
+    }
+}
+
 /// A statement-duration timeout rivet raised itself (the MSSQL source enforces `tuning.statement_timeout_s` client-side): [`retry::classify_error`] reads the type, so it stays permanent whatever the wording.
 #[derive(Debug)]
 pub struct StatementDurationTimeout {

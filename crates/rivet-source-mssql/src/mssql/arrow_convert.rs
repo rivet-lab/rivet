@@ -606,6 +606,25 @@ pub(super) fn types_wait_for_values(
     })
 }
 
+/// How the columns of a later result differ from `first` in count, name or type; `None` when its rows belong to the same export.
+pub(super) fn other_result(first: &[Column], later: &[Column]) -> Option<String> {
+    let none = ColumnOverrides::new();
+    let held = |c: &Column| mssql_type_to_rivet(c, &none).ok();
+    let same = |a: &Column, b: &Column| {
+        let decimals = |t: &Option<RivetType>| matches!(t, Some(RivetType::Decimal { .. }));
+        let (was, now) = (held(a), held(b));
+        a.name().eq_ignore_ascii_case(b.name()) && (was == now || decimals(&was) && decimals(&now))
+    };
+    if first.len() == later.len() && first.iter().zip(later).all(|(a, b)| same(a, b)) {
+        return None;
+    }
+    let listed = |columns: &[Column]| {
+        let each = |c: &Column| format!("{} {:?}", c.name(), c.column_type()).to_lowercase();
+        columns.iter().map(each).collect::<Vec<_>>().join(", ")
+    };
+    Some(format!("[{}] after [{}]", listed(later), listed(first)))
+}
+
 /// The scale of the first non-null `time` value of column `idx` (every value of a column shares it).
 fn first_time_scale(idx: usize, rows: &[Row]) -> Option<u8> {
     rows.iter().find_map(|row| {
@@ -1259,6 +1278,33 @@ mod type_map_tests {
             (ColumnType::Udt, None, RivetType::String),
             (ColumnType::Xml, None, RivetType::String),
         ]
+    }
+
+    /// A later result belongs to the export when its columns have the names and types of the first, whatever the case of a name or the scale of a decimal.
+    #[test]
+    fn a_later_result_is_another_by_count_name_or_type() {
+        use tiberius::{Column, ColumnType as T};
+        let set = |columns: &[(&str, T)]| -> Vec<Column> {
+            let column = |(name, held): &(&str, T)| Column::new((*name).to_string(), *held);
+            columns.iter().map(column).collect()
+        };
+        let first = set(&[("id", T::Int4), ("v", T::NVarchar), ("d", T::Numericn)]);
+        let same = set(&[("ID", T::Int4), ("v", T::BigVarChar), ("d", T::Money)]);
+        assert_eq!(arrow_convert::other_result(&first, &same), None);
+        for later in [
+            set(&[("id", T::Int4), ("v", T::NVarchar)]),
+            set(&[("v", T::NVarchar), ("id", T::Int4), ("d", T::Numericn)]),
+            set(&[("id", T::Int8), ("v", T::NVarchar), ("d", T::Numericn)]),
+            set(&[("id", T::Numericn), ("v", T::NVarchar), ("d", T::Numericn)]),
+            set(&[("id", T::Int4), ("v", T::NVarchar), ("d", T::Int4)]),
+            set(&[("id", T::Int4), ("v", T::NVarchar), ("e", T::Numericn)]),
+        ] {
+            let why = arrow_convert::other_result(&first, &later).expect("another result");
+            assert!(
+                why.ends_with("after [id int4, v nvarchar, d numericn]"),
+                "{why}"
+            );
+        }
     }
 
     /// The finer columns are said only when every question for them was answered.

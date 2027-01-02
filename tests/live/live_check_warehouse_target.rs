@@ -505,6 +505,38 @@ fn check_refuses_a_table_name_the_load_refuses() {
     }
 }
 
+/// `check` and `load` refuse a file with two columns of one name, which a table cannot hold: read by name, one value stood for both.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn check_refuses_two_columns_of_one_name_as_the_load_does() {
+    let _ch = needs::<ClickHouse>();
+    let envs = [(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())];
+    for (place, load) in [
+        ("clickhouse", clickhouse_load("default")),
+        ("iceberg", "load: { target: iceberg, pk: [id] }".to_string()),
+    ] {
+        let (rig, _table) = staged_rig(&load);
+        let rig = rig
+            .export_named(&unique_name("twice"))
+            .query("SELECT 1 AS id, 'left' AS v, 'right' AS v");
+        let checked = rig.cli_env(&["check"], &envs);
+        rig.run_ok();
+        for out in [checked, rig.load_args_env(&[], &envs)] {
+            let err = stderr_of(&out);
+            assert_eq!(out.status.code(), Some(1), "{place}: {err}");
+            assert_eq!(
+                code_of(&err),
+                "RIVET_LOAD_IDENTIFIER_UNSAFE",
+                "{place}: {err}"
+            );
+            assert!(
+                err.contains("more than one column named `v`"),
+                "{place}: {err}"
+            );
+        }
+    }
+}
+
 /// Two exports whose tables differ only by letter case are one table in Snowflake, and `check` refuses them. Fix cell of #2108.
 #[test]
 #[ignore = "live: requires docker compose stand"]
