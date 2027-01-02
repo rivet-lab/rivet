@@ -839,7 +839,7 @@ impl Catalog for MssqlSource {
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         let wrapped = format!("SELECT * FROM ({query}) AS _rivet_q WHERE 1 = 0");
-        self.mappings_of_empty(&wrapped, query, column_overrides)
+        mappings_of_empty(self, &wrapped, query, column_overrides)
     }
 
     fn statement_mappings(
@@ -854,7 +854,7 @@ impl Catalog for MssqlSource {
         );
         match told {
             Some(StatementTold::Columns(columns)) => {
-                self.mappings_of_empty(&typed_empty_sql(&columns), query, column_overrides)
+                mappings_of_empty(self, &typed_empty_sql(&columns), query, column_overrides)
             }
             Some(StatementTold::NoResultSet) => Err(no_result_set()),
             Some(StatementTold::UnknownUntilItRuns(why)) => {
@@ -979,45 +979,6 @@ impl Catalog for MssqlSource {
 }
 
 impl MssqlSource {
-    /// The mappings of the columns `probe` returns, a read of no rows with the columns of `query`.
-    fn mappings_of_empty(
-        &mut self,
-        probe: &str,
-        query: &str,
-        column_overrides: &ColumnOverrides,
-    ) -> Result<Vec<TypeMapping>> {
-        let catalog_hints = self.mssql_catalog_hints_opt(query);
-        let overrides = column_overrides.clone();
-        self.answer_within(self.limits.statement_timeout_s, async |client| {
-            let mut stream = client.query(probe, &[]).await.map_err(|e| {
-                crate::error::coded_driver(
-                    crate::error::codes::SOURCE_QUERY_FAILED,
-                    &MSSQL,
-                    "mssql: type-probe query failed",
-                    e,
-                )
-            })?;
-            let columns = stream
-                .columns()
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        &MSSQL,
-                        "mssql: type-probe metadata failed",
-                        e,
-                    )
-                })?
-                .map(<[_]>::to_vec)
-                .unwrap_or_default();
-            crate::error::best_effort(
-                "mssql: reading a type probe to its end",
-                stream.into_first_result().await,
-            );
-            arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
-        })
-    }
-
     /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
     fn described_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
         let describe = format!(
@@ -1549,6 +1510,45 @@ pub(crate) enum StatementTold {
     UnknownUntilItRuns(String),
     /// The server would refuse it.
     Refused,
+}
+
+/// The mappings of the columns `probe` returns, a read of no rows with the columns of `query`.
+fn mappings_of_empty(
+    conn: &mut MssqlSource,
+    probe: &str,
+    query: &str,
+    column_overrides: &ColumnOverrides,
+) -> Result<Vec<TypeMapping>> {
+    let catalog_hints = conn.mssql_catalog_hints_opt(query);
+    let overrides = column_overrides.clone();
+    conn.answer_within(conn.limits.statement_timeout_s, async |client| {
+        let mut stream = client.query(probe, &[]).await.map_err(|e| {
+            crate::error::coded_driver(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                &MSSQL,
+                "mssql: type-probe query failed",
+                e,
+            )
+        })?;
+        let columns = stream
+            .columns()
+            .await
+            .map_err(|e| {
+                crate::error::coded_driver(
+                    crate::error::codes::SOURCE_QUERY_FAILED,
+                    &MSSQL,
+                    "mssql: type-probe metadata failed",
+                    e,
+                )
+            })?
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        crate::error::best_effort(
+            "mssql: reading a type probe to its end",
+            stream.into_first_result().await,
+        );
+        arrow_convert::mssql_type_mappings(&columns, &overrides, catalog_hints.as_deref())
+    })
 }
 
 impl StatementTold {
