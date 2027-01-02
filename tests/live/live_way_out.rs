@@ -3,14 +3,14 @@
 use crate::common::need::*;
 use crate::common::*;
 use crate::live_cdc_axis::{delivered, stream};
-use crate::live_clickhouse_load::whose_load_fails_after_a_write;
+use crate::live_clickhouse_load::{BUCKET, whose_load_fails_after_a_write};
 use crate::live_sabotage::{mongo_rig, seeded, stopped_mid_run};
 use rivet::config::SourceType;
 
 /// Rows an incremental export delivered before the harm, and the rows its source gains after it.
 const FIRST: i64 = 60;
 const LATER: i64 = 10;
-/// Rows of a table read in chunks over a line that breaks, and the filler that makes a chunk outweigh a login.
+/// Rows of a table delivered in many parts, and the filler that gives the parts their size.
 const WIDE: i64 = 4_000;
 const FILLER: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_0123456789abcdefghijklmnopqrstuvwxyz";
 
@@ -228,12 +228,13 @@ fn validate_says_how_a_stream_delivers_lost_rows_again(kind: SourceType) {
     );
 }
 
-/// The matrix row `way_out_retry_would_duplicate` on the source `kind`: a line that breaks after parts were written, without and with a checkpoint.
-fn a_break_after_written_parts_names_the_run_that_delivers(kind: SourceType) {
-    needs_source::<()>(kind);
+/// The matrix row `way_out_store_lost` on the source `kind`: the store goes away after a run that reads one query delivered parts.
+fn a_run_again_delivers_what_a_lost_store_cut_off(kind: SourceType) {
+    needs_source::<FakeGcs>(kind);
+    ensure_gcs_bucket(BUCKET);
     let engine = sql(kind);
     let (table, _guard) = engine.create(
-        "wayretry",
+        "waystore",
         &format!(
             "id {} PRIMARY KEY, v VARCHAR(200), at {}",
             engine.range_int(),
@@ -245,52 +246,53 @@ fn a_break_after_written_parts_names_the_run_that_delivers(kind: SourceType) {
     engine.insert_rows(&table, "id, v, at", 1..=WIDE, |i| {
         format!("({i}, '{i}{FILLER}', {at})")
     });
-    for (checkpoint, partitioned) in [(false, false), (true, false), (false, true)] {
-        let (line, url) = respelled_source(engine.url());
-        let kept = format!("chunk_checkpoint: {checkpoint}");
+    for (mode, partitioned) in [("full", false), ("full", true), ("incremental", false)] {
+        let (line, store) = respelled_source(FAKE_GCS_ENDPOINT);
         let bucket = format!("partition_by: {at_column}");
-        let mut chunks = vec![
-            "chunk_column: id",
-            "chunk_size: 400",
-            kept.as_str(),
-            "tuning: { max_retries: 1 }",
+        let mut asked = vec![
+            "max_file_size: 16KB",
+            "compression: none",
+            "tuning: { batch_size: 200, max_retries: 1 }",
         ];
         if partitioned {
-            chunks.push(&bucket);
+            asked.push(&bucket);
         }
-        let out = tempfile::tempdir().expect("a destination");
-        let mut rig = engine.rig(&table).source_url(&url);
-        if partitioned {
-            rig = rig.dest_path(out.path().join("{partition}"));
+        if mode == "incremental" {
+            asked.push("cursor_column: id");
         }
-        let rig = stopped_mid_run(engine.staged(rig, "chunked", &chunks), &[]);
-        line.cut_replies_after(usize::try_from(WIDE).expect("a count") * FILLER.len() / 2);
+        let prefix = unique_name("way_store");
+        let (to, day) = match partitioned {
+            true => (
+                format!("{prefix}/{{partition}}"),
+                format!("{at_column}=2026-01-01"),
+            ),
+            false => (prefix.clone(), String::new()),
+        };
+        let rig = engine.rig(&table).dest_gcs(BUCKET, &to, &store);
+        let rig = stopped_mid_run(engine.staged(rig, mode, &asked), &[]);
+        line.cut_requests_after(usize::try_from(WIDE).expect("a count") * FILLER.len() / 2);
         let broken = rig.run();
         assert_refused(
             &broken,
-            Refused::by_code("RIVET_RUN_RETRY_WOULD_DUPLICATE", 3),
+            Refused::by_code("RIVET_DEST_MANIFEST_NOT_WRITTEN", 1),
         );
-        let said = String::from_utf8_lossy(&broken.stderr).into_owned();
-        let named = format!("rivet run -c <config> --export {}", rig.export_name());
-        let (sentence, argv): (String, &[&str]) = match checkpoint {
-            true => (format!("`{named} --resume`"), &["run", "--resume"]),
-            false => (format!("`{named}` again"), &["run"]),
-        };
+        let left = tempfile::tempdir().expect("a copy of the destination");
         assert!(
-            said.contains(&sentence),
-            "`{sentence}` is not named:\n{said}"
+            gcs_pull_prefix(FAKE_GCS_ENDPOINT, BUCKET, &prefix, None, left.path()) > 1,
+            "the store went away before a part was delivered"
         );
         line.heal();
-        let after = rig.cli(argv);
-        assert!(after.status.success(), "{sentence}: {after:?}");
-        let delivered_to = match partitioned {
-            true => out.path().join(format!("{at_column}=2026-01-01")),
-            false => rig.out_dir(),
-        };
+        let after = rig.cli(&["run"]);
+        assert!(after.status.success(), "{after:?}");
+        let out = tempfile::tempdir().expect("a copy of the destination");
+        gcs_pull_prefix(FAKE_GCS_ENDPOINT, BUCKET, &prefix, None, out.path());
         assert_eq!(
-            keys_in(&delivered_to, key_of(engine)),
+            keys_in(
+                &out.path().join(day).join(rig.export_name()),
+                key_of(engine)
+            ),
             (1..=WIDE).collect::<Vec<_>>(),
-            "{sentence}: every row of the source, once"
+            "every row of the source, once"
         );
     }
 }
@@ -750,31 +752,31 @@ fn validate_says_how_a_stream_delivers_lost_rows_again_mongo() {
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_break_after_written_parts_names_the_run_that_delivers_postgres() {
+fn a_run_again_delivers_what_a_lost_store_cut_off_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    a_break_after_written_parts_names_the_run_that_delivers(SourceType::Postgres)
+    a_run_again_delivers_what_a_lost_store_cut_off(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_break_after_written_parts_names_the_run_that_delivers_mysql() {
+fn a_run_again_delivers_what_a_lost_store_cut_off_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    a_break_after_written_parts_names_the_run_that_delivers(SourceType::Mysql)
+    a_run_again_delivers_what_a_lost_store_cut_off(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_break_after_written_parts_names_the_run_that_delivers_mssql() {
+fn a_run_again_delivers_what_a_lost_store_cut_off_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    a_break_after_written_parts_names_the_run_that_delivers(SourceType::Mssql)
+    a_run_again_delivers_what_a_lost_store_cut_off(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose stand"]
-fn a_break_after_written_parts_names_the_run_that_delivers_oracle() {
+fn a_run_again_delivers_what_a_lost_store_cut_off_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    a_break_after_written_parts_names_the_run_that_delivers(SourceType::Oracle)
+    a_run_again_delivers_what_a_lost_store_cut_off(SourceType::Oracle)
 }
 
 #[test]

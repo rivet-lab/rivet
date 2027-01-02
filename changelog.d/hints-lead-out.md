@@ -3,11 +3,11 @@
   stayed gone. **Now** `validate` prints one line `way out:` (and `way_out` in `--format json`) that fits the mode of the
   export: run again; or a wider `days_window` first; or a new `destination.prefix`, `rivet state reset` and a run; or a new baseline. **What to do:**
   nothing; if you ran an incremental export again after such a finding, do what the new line says.
-- **Several other stops named a step that did not help.** After a broken connection (`RIVET_RUN_RETRY_WOULD_DUPLICATE`)
+- **Several other stops named a step that did not help.** After a transient error past the first file (`RIVET_RUN_RETRY_WOULD_DUPLICATE`)
   rivet named `rivet reconcile`, which needs a checkpoint and delivers nothing; an `int64` was offered for a PostgreSQL
   `numeric` cursor, which refuses it; `query:` was offered for a MongoDB collection, which takes none; a spill directory
-  that cannot be made was not named. **Now** each names a step that ends in a whole delivery: `rivet run` again, with
-  `--resume` where there is a checkpoint; `decimal(20,0)`; a view under a plain name for a batch export and a rename for a stream; the directory and
+  that cannot be made was not named. **Now** each names a step that ends in a whole delivery: `rivet run` again;
+  `decimal(20,0)`; a view under a plain name for a batch export and a rename for a stream; the directory and
   `RIVET_CDC_SPILL_DIR`. A ClickHouse load over too many partitions names a coarser `granularity:`, or the
   user's `max_partitions_per_insert_block` for a table already loaded. A state file that is no database says what the next
   run does. **What to do:** nothing.

@@ -204,7 +204,7 @@ Every failure rivet names carries a stable `RIVET_<FAMILY>_<NAME>` code: in `--j
 | `RIVET_RUN_PART_NOT_WRITTEN` | environment | 2 if its cause is transient, else 1 | free space in the temporary directory (`TMPDIR`) and check its write permission, then run again; no part of the failed write reached the destination |
 | `RIVET_RUN_RECONCILE_MISMATCH` | integrity | 3 | compare the counts the output names before loading the run: rows changed in the source while the export read it, or rows are missing |
 | `RIVET_RUN_QUALITY_FAILED` | integrity | 3 | check the rows the message names at the source, or change the export's `quality:` rule if it is wrong; `rivet load` does not read the run |
-| `RIVET_RUN_RETRY_WOULD_DUPLICATE` | integrity | 3 | deliver what is left with `rivet run`, adding `--resume` where the export has a checkpoint: no row is missed or doubled, as no manifest names the files of the failed run |
+| `RIVET_RUN_RETRY_WOULD_DUPLICATE` | integrity | 3 | run `rivet run` again: it delivers every row the failed run was to deliver, and the files of the failed run belong to no delivery |
 | `RIVET_RUN_SCHEMA_DRIFT` | drift | 4 | review the columns the message counts, then set `on_schema_drift: warn` to accept them, or put the source table back |
 | `RIVET_RUN_RECONCILE_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again, or drop `--reconcile`; the parts are at the destination, but the run is recorded failed and `rivet load` does not read them |
 | `RIVET_RUN_QUALITY_UNVERIFIED` | environment | 2 if its cause is transient, else 1 | run the export again from the start, without `--resume`; the run is recorded failed and `rivet load` does not read it |

@@ -328,7 +328,7 @@ impl EndedRun<'_> {
         let late_gap: Option<&str> =
             seeded!("journal-manifest-gap", delivery.not_delivered(), None);
         if let Some(why) = late_gap {
-            fail_for_manifest_gap(summary, why);
+            fail_for_manifest_gap(summary, why, delivery.failure());
         }
         let cursor_gate = settle_incremental_cursor(self.state, self.plan, summary, delivery, kind);
         let anchor_gate = settle_anchor(
