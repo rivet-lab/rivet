@@ -42,12 +42,12 @@ pub(crate) fn mode_class(config: &Config, export: &ExportConfig) -> ModeClass {
     }
 }
 
-/// Inspect `dest` for `export` and look up the resume table.
+/// Inspect `dest` for `export` and look up the resume table; what the export promised is read unless the caller has it.
 pub(crate) fn resume_verdict(
     config: &Config,
     dest: &DestinationConfig,
     export: &ExportConfig,
-    plan: Option<&ResolvedRunPlan>,
+    (plan, promise): (Option<&ResolvedRunPlan>, Option<&Promise>),
     state: &StateStore,
     force: bool,
 ) -> ResumeVerdict {
@@ -59,7 +59,7 @@ pub(crate) fn resume_verdict(
         (export, plan),
         state,
         scope,
-        class == ModeClass::Cursor,
+        (class == ModeClass::Cursor, promise),
     );
     let verdict = inspect(&evidence);
     let action = resume_action(verdict.kind(), class, force);
@@ -77,7 +77,7 @@ fn read_evidence(
     (export, plan): (&ExportConfig, Option<&ResolvedRunPlan>),
     state: &StateStore,
     scope: RunScope<'_>,
-    cursor: bool,
+    (cursor, promise): (bool, Option<&Promise>),
 ) -> (PrefixEvidence, Option<RetryClass>, Option<anyhow::Error>) {
     let manifest_mode = if export.mode == ExportMode::Cdc {
         "cdc"
@@ -117,9 +117,10 @@ fn read_evidence(
     if let Read::Done(Some(m)) = &ev.manifest {
         ev.part_ranges = page_ranges(state, m);
     }
-    let promised = match cursor {
-        true => state.history(scope).promise().map(Some),
-        false => Ok(None),
+    let promised = match (promise, cursor) {
+        (Some(promise), _) => Ok(Some(promise.clone())),
+        (None, true) => state.history(scope).promise().map(Some),
+        (None, false) => Ok(None),
     };
     let asked = promised.and_then(|promised| {
         let Some(promise) = promised else {
@@ -639,7 +640,7 @@ mod tests {
                     std::fs::write(out.join(SUCCESS_FILENAME), "").unwrap();
                 }
             }
-            resume_verdict(&config, &dest, export, None, &state, false)
+            resume_verdict(&config, &dest, export, (None, None), &state, false)
                 .verdict
                 .kind()
         };

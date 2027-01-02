@@ -1012,24 +1012,26 @@ fn day_of(at: &str) -> Result<chrono::NaiveDate> {
     Ok(at.to_utc().date_naive())
 }
 
-/// Record every due run of the export that stands in the folder of a later day than its record says where it stands.
-fn record_where_runs_stand(
+/// What the export promised, each due run that stands in the folder of a later day than its record says recorded where it stands.
+fn promise_where_runs_stand(
     plan: &ResolvedRunPlan,
     export: &crate::config::ExportConfig,
     state: &StateStore,
-) -> Result<()> {
+) -> Result<crate::state::Promise> {
     use crate::destination::placeholder::{PlaceholderContext, expand_destination};
+    let source = plan.source.state_key();
+    let history = state.history(crate::state::RunScope::new(&export.name, &source));
+    let promise = history.promise()?;
     let Some(as_written) = plan.destination_written.as_deref() else {
-        return Ok(());
+        return Ok(promise);
     };
     let (written, family) = (
         plan.destination.written_as(Some(as_written)),
         export.family(),
     );
     let on = |day| expand_destination(written.clone(), &PlaceholderContext::for_date(day, &family));
-    let source = plan.source.state_key();
-    let history = state.history(crate::state::RunScope::new(&export.name, &source));
-    for run in history.promise()?.due().stands {
+    let mut moved = false;
+    for run in promise.clone().due().stands {
         if let Some((uri, at)) = stands_on_a_later_day(&run, on)? {
             log::info!(
                 "export '{}': run {} stands at {uri}, where it was finished",
@@ -1037,16 +1039,20 @@ fn record_where_runs_stand(
                 run.run_id
             );
             history.goes_on_at(&run.run_id, &uri, &at)?;
+            moved = true;
         }
     }
-    Ok(())
+    match moved {
+        true => history.promise(),
+        false => Ok(promise),
+    }
 }
 
 /// [`warn_of_untold_runs`] for the export of `plan`; a folder that cannot be read is told and stops nothing.
 fn look_for_untold_runs(
     plan: &ResolvedRunPlan,
     export: &crate::config::ExportConfig,
-    state: &StateStore,
+    promise: &crate::state::Promise,
 ) {
     use crate::destination::placeholder::{PlaceholderContext, expand_destination};
     let as_written = plan.destination_written.as_deref();
@@ -1056,12 +1062,9 @@ fn look_for_untold_runs(
     };
     let family = export.family();
     let on = |day| expand_destination(written.clone(), &PlaceholderContext::for_date(day, &family));
-    let source = plan.source.state_key();
-    let scope = crate::state::RunScope::new(&export.name, &source);
-    let promised = state.history(scope).promise();
     crate::error::best_effort(
         "looking for lost files of runs before a break in the cursors",
-        promised.and_then(|p| warn_of_untold_runs(&export.name, &p.due(), on)),
+        warn_of_untold_runs(&export.name, &promise.clone().due(), on),
     );
 }
 
@@ -1070,16 +1073,15 @@ fn earlier_folders(
     plan: &ResolvedRunPlan,
     export: &crate::config::ExportConfig,
     state: &StateStore,
+    promise: &crate::state::Promise,
 ) -> Result<Vec<crate::config::DestinationConfig>> {
     let Some(as_written) = plan.destination_written.as_deref() else {
         return Ok(Vec::new());
     };
     let written = plan.destination.written_as(Some(as_written));
-    let source = plan.source.state_key();
-    let scope = crate::state::RunScope::new(&export.name, &source);
     let mut seen = vec![destination_uri_for_manifest(&plan.destination)];
     let mut folders = Vec::new();
-    for run in state.history(scope).promise()?.due().stands {
+    for run in promise.clone().due().stands {
         if seen.iter().any(|uri| run.is_at(uri)) {
             continue;
         }
@@ -1106,29 +1108,39 @@ pub(super) fn check_success_gate_for_resume(
         return Ok(None);
     }
     let of_cursor = mode_class(config, export) == ModeClass::Cursor;
-    if of_cursor {
-        record_where_runs_stand(plan, export, state)?;
-        look_for_untold_runs(plan, export, state);
+    let promise = of_cursor.then(|| promise_where_runs_stand(plan, export, state));
+    let promise = promise.transpose().map_err(|e| state_untold(export, e))?;
+    if let Some(promise) = &promise {
+        look_for_untold_runs(plan, export, promise);
     }
-    let here = check_folder_for_resume(config, plan, export, state, force)?;
+    let here = check_folder_for_resume(config, (plan, promise.as_ref()), export, state, force)?;
     let mut restores = Vec::new();
-    if of_cursor {
-        for destination in earlier_folders(plan, export, state)? {
+    if let Some(promise) = &promise {
+        for destination in earlier_folders(plan, export, state, promise)? {
             let own = ResolvedRunPlan {
                 destination,
                 ..plan.clone()
             };
-            restores.extend(check_folder_for_resume(config, &own, export, state, force)?);
+            let own = (&own, Some(promise));
+            restores.extend(check_folder_for_resume(config, own, export, state, force)?);
         }
     }
     restores.extend(here);
     Ok(Restore::joined(restores))
 }
 
-/// [`check_success_gate_for_resume`] over the folder `plan` resolves to.
+/// The stop of a `--resume` whose state does not answer.
+fn state_untold(export: &crate::config::ExportConfig, e: anyhow::Error) -> anyhow::Error {
+    e.context(format!(
+        "export '{}': --resume cannot tell what the state records for this export",
+        export.name
+    ))
+}
+
+/// [`check_success_gate_for_resume`] over the folder `plan` resolves to, with what a cursor export promised.
 fn check_folder_for_resume(
     config: &crate::config::Config,
-    plan: &ResolvedRunPlan,
+    (plan, promise): (&ResolvedRunPlan, Option<&crate::state::Promise>),
     export: &crate::config::ExportConfig,
     state: &StateStore,
     force: bool,
@@ -1136,12 +1148,10 @@ fn check_folder_for_resume(
     use crate::pipeline::prefix_gate::{refusal_error, resume_verdict};
     use crate::pipeline::prefix_verdict::{Refusal, ResumeAction};
 
-    let v = resume_verdict(config, &plan.destination, export, Some(plan), state, force);
+    let asked = (Some(plan), promise);
+    let v = resume_verdict(config, &plan.destination, export, asked, state, force);
     if let Some(e) = v.state_error {
-        return Err(e.context(format!(
-            "export '{}': --resume cannot tell what the state records for this export",
-            export.name
-        )));
+        return Err(state_untold(export, e));
     }
     let gone = || refusal_error(export, &v.verdict, Refusal::PartsGone, None);
     match v.action {
@@ -1272,7 +1282,7 @@ pub(crate) fn needs_run(
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
     let expanded =
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
-    let v = prefix_gate::resume_verdict(config, &expanded, export, None, state, false);
+    let v = prefix_gate::resume_verdict(config, &expanded, export, (None, None), state, false);
     let finished = v.state_error.is_none()
         && v.verdict.kind() == VerdictKind::Complete
         && matches!(
@@ -2722,7 +2732,13 @@ pub(crate) mod tests {
             ran.len()
         );
         let folders = |plan: &crate::plan::ResolvedRunPlan| -> Vec<String> {
-            let found = earlier_folders(plan, &export, &state).unwrap();
+            let found = earlier_folders(
+                plan,
+                &export,
+                &state,
+                &state.history(scope).promise().unwrap(),
+            )
+            .unwrap();
             found.iter().map(destination_uri_for_manifest).collect()
         };
         assert_eq!(
