@@ -39,7 +39,7 @@ jobs:
         run: cargo test --test invariants --test journal_invariants
       - name: Recovery tests
         run: cargo test --test recovery
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.138
       - name: Compatibility matrix tests (red when the filter selects none)
@@ -233,7 +233,7 @@ jobs:
           echo "Extracted $(wc -l < release-notes.md) lines of notes for ${VERSION}."
 
       - name: Create release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_TAG }}
