@@ -78,7 +78,7 @@ pub use state::*;
 pub use storage::*;
 pub use tls_stub::*;
 pub use toxi::*;
-pub(crate) use verify::oracle_python;
+pub(crate) use verify::{begin_raw, oracle_python};
 pub use warehouse::*;
 
 /// What a live test needs that a machine may not hold; dev/release_oracle/halves.py names the half of the gate that holds it.

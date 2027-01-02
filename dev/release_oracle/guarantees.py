@@ -27,7 +27,7 @@ from unittest import mock
 
 from . import parquet_content
 from ..pytools.engines import Engine
-from ..pytools.per_engine import PerEngine
+from ..pytools.per_engine import PerEngine, SomeEngines
 from .core import Ledger, SkipCause, rivet_bin, run, run_lanes
 from .engines import SOURCES
 
@@ -386,11 +386,35 @@ def _stamped(prev: list[str], cur: list[str]) -> Stamped:
                        one(f"SELECT max({STAMP}) FROM read_parquet(?)", prev), one(f"SELECT min({STAMP}) FROM read_parquet(?)", cur))
 
 
+class KeptUnit(SomeEngines):
+    """The declaration under which an engine's seeded table keeps the time unit of the previous release, whose default changed on purpose since."""
+
+    declared: ClassVar[str]
+
+
+class SqlServerUnit(KeptUnit):
+    """`datetime2(7)` is microseconds by default since #2184 and nanoseconds before; declared, both releases keep its seven digits."""
+
+    engine = "mssql"
+    declared = "updated_at: timestamp_ns"
+
+
+def _as_before(config: str, engine: str) -> str:
+    """`config` with the engine's `KeptUnit` declared in its one export; the same text for an engine without one."""
+    kept = KeptUnit.every().get(engine)
+    if kept is None:
+        return config
+    head, at, tail = config.partition("    format: parquet\n")
+    if not at or "    columns:" in config:
+        raise ValueError("init's config has no one place for a `columns:` block")
+    return f"{head}    columns:\n      {kept.declared}\n{at}{tail}"
+
+
 def _same_parts(prev: Path, root: Path, engine: str, url: str, table: str, mode: str, stamped: bool) -> tuple[str | None, int]:
     """Why the two releases' parts of `table` in `mode` differ (None = they do not) and how many this binary wrote.
 
-    Both run the previous release's `init` config: as written when `stamped` (graded by `stamped_differ`),
-    else with its `exported_at` column off (graded by `parts_differ`).
+    Both run the previous release's `init` config under `_as_before`: as written when `stamped` (graded by
+    `stamped_differ`), else with its `exported_at` column off (graded by `parts_differ`).
     """
     from .perf import _init_dir
     from .scenarios import _manifest_declared_parts
@@ -400,9 +424,9 @@ def _same_parts(prev: Path, root: Path, engine: str, url: str, table: str, mode:
     d_prev = _init_dir(prev, root, f"{tag}_prev", url, table, mode)
     if d_prev is None:
         return "the previous release's init failed", 0
-    if not stamped:
-        cfg = d_prev / "c.yaml"
-        cfg.write_text(cfg.read_text().replace("exported_at: true", "exported_at: false"))
+    cfg = d_prev / "c.yaml"
+    text = _as_before(cfg.read_text(), engine)
+    cfg.write_text(text if stamped else text.replace("exported_at: true", "exported_at: false"))
     d_cur = root / f"{tag}_cur"
     d_cur.mkdir()
     shutil.copy(d_prev / "c.yaml", d_cur / "c.yaml")

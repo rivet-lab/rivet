@@ -1573,9 +1573,12 @@ impl Walker {
             .any(|e| last(e).is_some_and(|s| s != "success"))
     }
 
-    /// Runs a command whose end the walk grades itself.
+    /// Runs a command whose end the walk grades itself; what the source holds when a stream is first opened is kept, so the stream's next run is graded in full.
     fn ungraded(&self, cmd: &Cmd, more: Option<(&str, &str)>) -> Output {
         let mut rivet = self.command(cmd, more.as_slice());
+        if cmd.parsed.leaf == Leaf::Cdc {
+            begin_raw(&self.argv(cmd), &self.envs(), rivet.get_current_dir());
+        }
         rivet.output().expect("spawn rivet")
     }
 

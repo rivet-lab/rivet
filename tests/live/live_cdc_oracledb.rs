@@ -1536,7 +1536,7 @@ fn oracle_cdc_memory_does_not_grow_with_the_transaction() {
     );
 }
 
-/// Runs whose LogMiner session has every online redo group reused under it deliver every row exactly once.
+/// Runs whose LogMiner session has every online redo group reused under it deliver every row exactly once; a run that read past the switches proves nothing and is made again.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
@@ -1584,9 +1584,10 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
         })
     };
     let mut failures = Vec::new();
-    let mut unmet = Vec::new();
+    let (mut met, mut unmet) = (0, Vec::new());
     let out = d.path().join("out");
-    for n in 0..RUNS {
+    while met < RUNS && unmet.len() < RUNS {
+        let n = met + unmet.len();
         let base = FILL_BASE + i64::try_from(n).unwrap() * FILL;
         ora_exec(&format!(
             "INSERT INTO {} SELECT {base} + LEVEL, LEVEL FROM dual CONNECT BY LEVEL <= {FILL}",
@@ -1624,8 +1625,9 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
             "run {n}: {replans} re-plan(s); read seen/switched at {switched_at:?} of {:?}",
             started.elapsed()
         );
-        if replans == 0 {
-            unmet.push((n, switched_at));
+        match replans {
+            0 => unmet.push((n, switched_at)),
+            _ => met += 1,
         }
         if !run.status.success() {
             failures.push(err.lines().last().unwrap_or_default().to_string());
@@ -1634,13 +1636,14 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
     stop.store(true, Relaxed);
     let written = writer.join().unwrap();
     rig(&t, &ckpt, &out).run_ok();
+    let runs = met + unmet.len();
     assert!(
         failures.is_empty(),
-        "{} of {RUNS} runs failed with {groups} log switches each: {failures:#?}",
+        "{} of {runs} runs failed with {groups} log switches each: {failures:#?}",
         failures.len()
     );
     let want: Vec<(i64, String)> = (1..=written)
-        .chain(FILL_BASE + 1..=FILL_BASE + i64::try_from(RUNS).unwrap() * FILL)
+        .chain(FILL_BASE + 1..=FILL_BASE + i64::try_from(runs).unwrap() * FILL)
         .map(|i| (i, "insert".to_string()))
         .collect();
     assert_eq!(
@@ -1648,10 +1651,10 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
         want,
         "every row exactly once across the runs"
     );
-    assert!(
-        unmet.is_empty(),
-        "runs (index, (read seen, switched)) that met no changed log set, so they proved \
-         nothing: {unmet:?}"
+    assert_eq!(
+        met, RUNS,
+        "runs that met a changed log set; those (index, (read seen, switched)) that met none \
+         proved nothing: {unmet:?}"
     );
 }
 

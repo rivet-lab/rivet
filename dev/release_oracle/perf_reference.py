@@ -75,9 +75,14 @@ def _key(engine: str) -> str:
 
 
 def proxied(engine: str, url: str) -> tuple[_CountingProxy, str]:
-    """A counting proxy in front of `url`, and `url` through it."""
+    """A proxy in front of the database `url` that counts as `engine` sends, and `url` through it."""
+    return proxied_as(Steady.of(engine).requests, url)
+
+
+def proxied_as(requests: type[_Turns] | type[_PgRequests], url: str) -> tuple[_CountingProxy, str]:
+    """A proxy in front of `url` that counts as `requests` does, and `url` through it."""
     u = urllib.parse.urlsplit(url)
-    proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0), Steady.of(engine).requests)
+    proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0), requests)
     login = u.netloc.rpartition("@")[0]
     return proxy, urllib.parse.urlunsplit(u._replace(netloc=(f"{login}@" if login else "") + f"127.0.0.1:{proxy.port}"))
 

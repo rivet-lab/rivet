@@ -305,7 +305,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--validate",
-        "post-write manifest check; cell `full_export_with_validate_flag_matches_exported_row_count` at tests/live/live_parquet_roundtrip.rs:193",
+        "post-write manifest check; cell `full_export_with_validate_flag_matches_exported_row_count` at tests/live/live_parquet_roundtrip.rs:202",
     ),
 ];
 

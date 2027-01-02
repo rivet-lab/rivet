@@ -512,6 +512,32 @@ pub(crate) fn without_other_runs(
     (kept, others)
 }
 
+/// The string field `k` of a state row.
+fn field(row: &str, k: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(row)
+        .ok()
+        .and_then(|v| v.get(k).and_then(|s| s.as_str()).map(str::to_string))
+}
+
+/// Whether a `file_log` row names a part of a run the next run may take back, as [`Tag::FailedRunPart`] says of the file: `before` holds no success of that run and `after` no checkpoint a resume goes on from.
+fn logs_a_dead_runs_part(
+    table: &str,
+    row: &str,
+    before: &BTreeMap<String, BTreeSet<String>>,
+    after: &BTreeMap<String, BTreeSet<String>>,
+) -> bool {
+    let Some(run) = field(row, "run_id").filter(|_| table == "file_log") else {
+        return false;
+    };
+    let holds = |state: &BTreeMap<String, BTreeSet<String>>, t: &str, status: &str| {
+        state.get(t).into_iter().flatten().any(|r| {
+            field(r, "run_id").as_deref() == Some(run.as_str())
+                && field(r, "status").as_deref() == Some(status)
+        })
+    };
+    !holds(before, "export_metrics", "success") && !holds(after, "chunk_run", "in_progress")
+}
+
 /// The kind of each state row added, changed or removed between two snapshots.
 fn state_changes(
     before: &BTreeMap<String, BTreeSet<String>>,
@@ -528,14 +554,13 @@ fn state_changes(
             before.get(t).unwrap_or(&none),
             after.get(t).unwrap_or(&none),
         );
-        let field = |row: &str, k: &str| -> Option<String> {
-            serde_json::from_str::<serde_json::Value>(row)
-                .ok()
-                .and_then(|v| v.get(k).and_then(|s| s.as_str()).map(str::to_string))
-        };
         let journal = role_of(t) == Role::Journal;
-        let gone: BTreeSet<Option<String>> = b
+        let removed: Vec<&String> = b
             .difference(a)
+            .filter(|row| !logs_a_dead_runs_part(t, row, before, after))
+            .collect();
+        let gone: BTreeSet<Option<String>> = removed
+            .iter()
             .map(|row| field(row, "export_name"))
             .collect();
         let row_kind = match role_of(t) {
@@ -589,7 +614,7 @@ fn state_changes(
                 what: format!("{t} + {row}{was}"),
             });
         }
-        for row in b.difference(a).filter(|_| !journal) {
+        for row in removed.into_iter().filter(|_| !journal) {
             out.push(Finding {
                 kind: table_kind(row),
                 export: field(row, "export_name"),
@@ -1001,6 +1026,34 @@ mod tests {
         assert!(
             matches!(verdict, Verdict::Fail(l) if l[0].contains("export_state + ") && l[0].contains("99"))
         );
+    }
+
+    #[test]
+    fn only_the_log_of_a_dead_run_without_a_checkpoint_may_go() {
+        let rows = |of: &[(&str, &str)]| {
+            let mut all: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for (table, row) in of {
+                let row = format!(r#"{{"export_name":"e",{row}}}"#);
+                all.entry((*table).into()).or_default().insert(row);
+            }
+            all
+        };
+        let (old, new) = (
+            ("file_log", r#""run_id":"r1""#),
+            ("file_log", r#""run_id":"r2""#),
+        );
+        let kinds = |status: &str, checkpoint: &[(&str, &str)]| {
+            let record = format!(r#""run_id":"r1","status":"{status}""#);
+            let record = ("export_metrics", record.as_str());
+            let before = rows(&[&[old, record], checkpoint].concat());
+            let after = rows(&[&[new, record], checkpoint].concat());
+            let found = state_changes(&before, &after);
+            found.into_iter().map(|f| f.kind).collect::<Vec<_>>()
+        };
+        let resumable = [("chunk_run", r#""run_id":"r1","status":"in_progress""#)];
+        assert_eq!(kinds("failed", &[]), [Leftover::FileLog]);
+        assert_eq!(kinds("success", &[]), [Leftover::ResumePoint; 2]);
+        assert_eq!(kinds("failed", &resumable), [Leftover::ResumePoint; 2]);
     }
 
     #[test]
