@@ -177,6 +177,12 @@ keyset or incremental seek over a BC `DATE` or `TIMESTAMP` key binds the value a
   log keeps the old value, so correct it at the source, then
   [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the stream. An update that
   replaces a value broken before the stream began is delivered.
+- In an `AL32UTF8` database a program can store bytes of another encoding in a `VARCHAR2` or `CHAR`.
+  A CDC run refuses such a value in the same way, **but it can miss one among the last three
+  characters of the text:** LogMiner takes the healthy characters after it for its missing bytes
+  and leaves all of them out without a sign. Written in Windows-1252 bytes, "José" is delivered as
+  `Jos`, "Peña" as `Pe` and "Señor" as `Se`. A batch export refuses every such value. This finds the rows at the source:
+  `SELECT * FROM t WHERE UTL_I18N.VALIDATE_CHARACTER_ENCODING(c) > 0`.
 - A table of exactly 1000 columns that has LOBs: the server-side empty-value flags
   would exceed Oracle's 1000-column select list, so zero-length LOBs read as NULL,
   with a warning. On 21c an export of such a table by `chunk_by_key` fails with
