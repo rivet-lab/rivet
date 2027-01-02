@@ -4131,7 +4131,6 @@ version = "0.35.0"
 dependencies = [
  "rivet-cli-config",
  "rivet-cli-core",
- "rivet-cli-error",
  "rivet-cli-source",
  "serde_yaml_ng",
 ]

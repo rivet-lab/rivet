@@ -553,7 +553,12 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(sessions.ask(&cfg, |_| Ok(7)).unwrap(), 7);
         }
-        let refused = sessions.ask(&cfg, |_| Err::<(), _>(rivet_core::test_anyhow!("refused")));
+        let refused = sessions.ask(&cfg, |_| {
+            Err::<(), _>(crate::error::coded(
+                crate::error::codes::SOURCE_QUERY_FAILED,
+                "refused",
+            ))
+        });
         assert!(refused.is_err());
         assert_eq!(unused(&sessions), 0);
     }

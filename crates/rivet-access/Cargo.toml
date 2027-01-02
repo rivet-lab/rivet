@@ -17,7 +17,6 @@ rivet-core = { workspace = true }
 rivet-source = { workspace = true }
 
 [dev-dependencies]
-anyhow = { workspace = true }
 rivet-source = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
 
