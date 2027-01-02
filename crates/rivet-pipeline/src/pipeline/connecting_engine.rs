@@ -37,6 +37,13 @@ impl EngineInterface for Connecting {
         Ok(Box::new((self.0)()))
     }
 
+    fn server_stats(
+        &self,
+        source: SourceLink<'_>,
+    ) -> crate::error::Result<Box<dyn crate::source::server_stats::ServerStats>> {
+        NOTHING.server_stats(source)
+    }
+
     fn columns_from_grants_boundary(&self) -> &'static str {
         NOTHING.columns_from_grants_boundary()
     }
