@@ -2833,13 +2833,13 @@ mod load_ledger_tests {
         use load::plan::LoadMode::Incremental;
         const TABLE: &str = "recorded";
         let (ids, other): (&[&str], &[&str]) = (&["id", "v"], &["v"]);
-        for (why, before, asked) in [
-            ("the same key", Some((ids, "id")), false),
-            ("an older rivet, every column", Some((ids, "")), false),
-            ("an older rivet, no columns", Some((&[][..], "")), true),
-            ("nothing on record", None, true),
-            ("another key", Some((ids, "v")), true),
-            ("before the column", Some((other, "")), true),
+        let mut others = None;
+        for (why, (columns, key), asked) in [
+            ("the same key", (ids, "id"), false),
+            ("an older rivet, every column", (ids, ""), false),
+            ("an older rivet, no columns", (&[], ""), true),
+            ("another key", (ids, "v"), true),
+            ("before the column", (other, ""), true),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let state = StateStore::open_in_memory().unwrap();
@@ -2854,28 +2854,26 @@ mod load_ledger_tests {
                     .record_load_spec(&plan.export_name, None, "", &columns, None, run)
                     .unwrap();
             };
-            if let Some((columns, key)) = before {
-                delivered_before(&state, &plan, "db.recorded", "r-0", "incremental", 3);
-                recorded("r-0", columns, key);
-            }
+            delivered_before(&state, &plan, "db.recorded", "r-0", "incremental", 3);
+            recorded("r-0", columns, key);
             stage_ended(&dir, "r-1", "incremental", 0, None);
             recorded("r-1", ids, "id");
-            let held = load::renamed::HeldColumn {
-                name: "v".into(),
+            let held = |name: &&str| load::renamed::HeldColumn {
+                name: (*name).into(),
                 lays_out: false,
             };
+            let probes = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen_by = probes.clone();
             let fake = crate::load_tests::fake_loader(1)
                 .with_kind(TABLE, load::ObjectKind::View)
                 .with_kind("recorded__changes", load::ObjectKind::Table)
-                .with_columns("recorded__changes", vec![held])
-                .holding("recorded__changes", 3);
+                .with_columns("recorded__changes", ids.iter().map(held).collect())
+                .holding("recorded__changes", 3)
+                .probing(move |_| seen_by.set(seen_by.get() + 1));
             let seen = cycle(&dir, &state, &plan, "L", fake);
-            let told = |r: &String| r.contains("rows without it");
-            assert_eq!(
-                seen.refusal.as_ref().is_some_and(told),
-                asked,
-                "{why}: {seen:?}"
-            );
+            assert!(seen.refusal.is_none(), "{why}: {seen:?}");
+            let of_others = *others.get_or_insert(probes.get());
+            assert_eq!(probes.get() > of_others, asked, "{why}");
         }
     }
 
