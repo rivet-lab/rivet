@@ -5,7 +5,7 @@
   A run on one worker said `RIVET_RUN_RETRY_WOULD_DUPLICATE` although rivet knows which chunk or page is
   missing; the same run with `parallel` said what had happened. **Now** every such run ends with the error of
   the source, `RIVET_SOURCE_CONNECT_FAILED` (exit 2) for a lost connection. An export read as one query
-  (`full`, `incremental`, `time_window`) still stops with exit 3.
+  (`full`, `incremental`, `time_window`) delivers its files after the read, so it ended with exit 2 before too.
   **What to do:** a scheduler that retries exit 2 now retries these runs; use `chunk_checkpoint: true` and
   `--resume` to read only what is missing.
 - **A parallel chunked run asked for its key range once.** One dropped connection at that question ended the

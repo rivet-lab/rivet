@@ -73,7 +73,7 @@ pub(crate) fn synthetic_failed_summary(export_name: &str, err: &anyhow::Error) -
 }
 
 /// May a successful run promote its status to `success`?
-fn promotes_to_success(current_status: &str) -> bool {
+pub(super) fn promotes_to_success(current_status: &str) -> bool {
     current_status == "running"
 }
 

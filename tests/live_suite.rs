@@ -385,6 +385,8 @@ mod live_three_cycles;
 mod live_type_fidelity;
 #[path = "live/live_type_policy.rs"]
 mod live_type_policy;
+#[path = "live/live_unfinished_upload.rs"]
+mod live_unfinished_upload;
 #[path = "live/live_validate_source.rs"]
 mod live_validate_source;
 #[path = "live/live_value_refusal_text_remedy.rs"]
@@ -491,3 +493,5 @@ mod live_state_session;
 mod live_stated_guarantees;
 #[path = "live/live_stop_class.rs"]
 mod live_stop_class;
+#[path = "live/live_way_out.rs"]
+mod live_way_out;

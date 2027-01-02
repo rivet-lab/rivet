@@ -140,6 +140,9 @@ pub(crate) mod http {
         seen: Arc<Mutex<Vec<Seen>>>,
     }
 
+    /// The unfinished uploads a [`Stand::uploads`] holds, each `(path, id)`.
+    pub type Unfinished = Arc<Mutex<Vec<(String, String)>>>;
+
     pub const UNAVAILABLE: &str = "RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE";
     pub const TOKEN_BODY: &str = r#"{"access_token":"tok","expires_in":3600}"#;
     pub const SECRET_ECHO: &str = r#"{"error":"invalid_grant","client_secret":"ECHOED-SECRET"}"#;
@@ -224,6 +227,76 @@ pub(crate) mod http {
             })
         }
 
+        /// A bucket over the XML API of S3 and GCS that begins with the unfinished uploads `open`, each `(path, id)`, takes more, answers the piece numbered `refuses` with 400, and lists two a page; with the uploads it holds now.
+        pub fn uploads(open: &[(&str, &str)], refuses: Option<usize>) -> (Self, Unfinished) {
+            let open = open.iter().map(|(k, id)| (k.to_string(), id.to_string()));
+            let held: Unfinished = Arc::new(Mutex::new(open.collect()));
+            let uploads = Arc::clone(&held);
+            let stand = Self::start_with_headers(move |request, nth| {
+                let mut open = uploads.lock().unwrap_or_else(|e| test_panic!("{e:?}"));
+                let asked = |name: &str| {
+                    let mut pairs = request.query.split('&');
+                    pairs.find_map(|p| p.strip_prefix(name))
+                };
+                let id = asked("uploadId=").unwrap_or_default().to_string();
+                let one = (plain(&request.path), id);
+                let known = open.iter().position(|held| *held == one);
+                match (request.method.as_str(), asked("uploads"), known) {
+                    ("POST", Some(_), _) => {
+                        let id = format!("new-{nth}");
+                        let said = format!("<R><UploadId>{id}</UploadId></R>");
+                        open.push((plain(&request.path), id));
+                        (200, String::new(), said.into_bytes())
+                    }
+                    ("GET", Some(_), _) => {
+                        let begins = asked("prefix=").unwrap_or_default();
+                        let begins = plain(begins);
+                        let begins = format!("{}/{begins}", request.path.trim_end_matches('/'));
+                        let after = asked("upload-id-marker=").unwrap_or_default();
+                        let shown: Vec<_> =
+                            open.iter().filter(|u| u.0.starts_with(&begins)).collect();
+                        let from = shown.iter().position(|u| u.1 == after).map_or(0, |i| i + 1);
+                        let page: Vec<_> = shown.iter().skip(from).take(2).collect();
+                        let bucket = request.path.len() + 1;
+                        let mut said = String::new();
+                        for (path, id) in &page {
+                            let key = path.get(bucket..).unwrap_or_default();
+                            said.push_str(&format!(
+                                "<Upload><Key>{key}</Key><UploadId>{id}</UploadId><StorageClass>STANDARD</StorageClass></Upload>"
+                            ));
+                        }
+                        if let (true, Some((path, id))) =
+                            (shown.len() > from + page.len(), page.last())
+                        {
+                            let key = path.get(bucket..).unwrap_or_default();
+                            said.push_str(&format!("<NextKeyMarker>{key}</NextKeyMarker><NextUploadIdMarker>{id}</NextUploadIdMarker><IsTruncated>true</IsTruncated>"));
+                        }
+                        let said = format!(
+                            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListMultipartUploadsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{said}</ListMultipartUploadsResult>"
+                        );
+                        (200, String::new(), said.into_bytes())
+                    }
+                    ("PUT", _, Some(_)) => {
+                        let number = asked("partNumber=").unwrap_or_default();
+                        let refused = refuses.is_some_and(|n| n.to_string() == number);
+                        let status = if refused { 400 } else { 200 };
+                        (status, format!("ETag: \"{number}\"\r\n"), Vec::new())
+                    }
+                    ("POST", _, Some(at)) => {
+                        open.remove(at);
+                        let said = b"<CompleteMultipartUploadResult><ETag>\"e\"</ETag></CompleteMultipartUploadResult>";
+                        (200, String::new(), said.to_vec())
+                    }
+                    ("DELETE", _, Some(at)) => {
+                        open.remove(at);
+                        (204, String::new(), Vec::new())
+                    }
+                    _ => (404, String::new(), Vec::new()),
+                }
+            });
+            (stand, held)
+        }
+
         /// [`Stand::start`] with a script that also gives header lines, each ended by CRLF.
         fn start_with_headers(
             script: impl Fn(&Seen, usize) -> (u16, String, Vec<u8>) + Send + 'static,
@@ -285,6 +358,13 @@ pub(crate) mod http {
                 .filter(|r| r.path.contains(fragment))
                 .count()
         }
+    }
+
+    /// `text` with the slash, the space and the plus an address escapes put back.
+    fn plain(text: &str) -> String {
+        let spelled = [("%2F", "/"), ("%20", " "), ("%2B", "+")];
+        let put_back = |text: String, (code, sign): (&str, &str)| text.replace(code, sign);
+        spelled.into_iter().fold(text.to_string(), put_back)
     }
 
     /// The exception code a ClickHouse error body (`Code: 81. DB::Exception: ...`) opens with.

@@ -47,6 +47,32 @@ impl LoadMode {
             LoadMode::Cdc => "cdc",
         }
     }
+
+    /// How an export in this mode delivers again the rows a lost or damaged file held; `then` is what follows the run.
+    pub fn delivers_again(self, then: &str) -> String {
+        let mode = seeded!("way-out-blind-to-the-mode", LoadMode::Full, self);
+        match mode {
+            LoadMode::Full => format!(
+                "run `rivet run` again (a `mode: time_window` export reads only its last days, so \
+                 first set `days_window` wide enough to reach the lost rows){then}"
+            ),
+            LoadMode::Incremental => format!(
+                "this export reads only the rows past its stored cursor, so set a new \
+                 `destination.prefix` (`path` for a local one; the lost run can stay selected under \
+                 the old one), run \
+                 `rivet state reset -c <config> --export <name>`, then `rivet run`{then} (the \
+                 whole table is delivered again and lands beside the rows already loaded; a load \
+                 keyed on `pk:` serves one row per key)"
+            ),
+            LoadMode::Cdc => format!(
+                "the lost change events cannot be read again from the source, so take a new \
+                 baseline: set a new `destination.prefix` (`path` for a local one) for this export, \
+                 not one inside the old one, and keep its `cdc.backfill:` (an export without one needs `cdc.initial: \
+                 snapshot`), then `rivet run`{then}; a baseline holds no deletes, so if rows were \
+                 deleted at the source, TRUNCATE `<table>__changes`, if it exists, before that load"
+            ),
+        }
+    }
 }
 
 /// The warehouse layout of one export: a `backfill:` stream keeps a physical base and a disposable change buffer.
