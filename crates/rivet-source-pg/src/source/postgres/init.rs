@@ -161,7 +161,7 @@ fn introspect(client: &mut Client, schema: &str, table: &str) -> Result<init::In
         &mut columns,
         crate::source::postgres::type_mappings_on(
             client,
-            &init::select_all(crate::sql::dialect::SqlEngine::Postgres, &[schema, table]),
+            &crate::sql::select_all_of(crate::sql::dialect::SqlEngine::Postgres, &[schema, table]),
             &ColumnOverrides::default(),
         ),
         || Ok(Vec::new()),

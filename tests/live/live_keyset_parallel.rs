@@ -1575,7 +1575,7 @@ fn assert_scalar_within_obeys_its_budget(
 ) {
     let started = std::time::Instant::now();
     let err = source
-        .query_scalar_within(slow_count, 1)
+        .query_scalar_within(&rivet_core::facade::sql::Statement::in_test(slow_count), 1)
         .expect_err("a read that takes seconds is cancelled at 1 s");
     assert_eq!(
         rivet_core::facade::error::error_code(&err),
@@ -1592,12 +1592,16 @@ fn assert_scalar_within_obeys_its_budget(
         started.elapsed()
     );
     assert_eq!(
-        source.query_scalar_within(forty_two, 1).unwrap(),
+        source
+            .query_scalar_within(&rivet_core::facade::sql::Statement::in_test(forty_two), 1)
+            .unwrap(),
         Some("42".to_string()),
         "the connection serves the next read after a cancelled one"
     );
     assert_eq!(
-        source.query_scalar_within(slow_count, 0).unwrap(),
+        source
+            .query_scalar_within(&rivet_core::facade::sql::Statement::in_test(slow_count), 0)
+            .unwrap(),
         Some(TIMEOUT_ROWS.to_string()),
         "no budget: the read finishes"
     );

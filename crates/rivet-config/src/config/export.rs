@@ -13,6 +13,7 @@ use crate::config::format::{CompressionProfile, CompressionType, FormatType, Par
 use crate::config::quantity;
 use crate::config::resolve::{parse_file_size, resolve_vars};
 use crate::tuning::TuningConfig;
+use rivet_core::facade::sql::{Statement, TableName};
 
 /// A keyset key: one column, or a composite primary key's columns in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,7 +201,7 @@ pub struct ExportConfig {
     pub snapshot_label: Option<String>,
     /// The `SELECT` a `table:` read runs instead of `SELECT *`: a `columns_from: grants` snapshot leg.
     #[serde(skip)]
-    pub table_select: Option<String>,
+    pub table_select: Option<Statement>,
     /// Set ONLY on a range sub-export the pool synthesizes under `apply --pool --split` (#167).
     #[serde(skip)]
     pub split: Option<SplitSynth>,
@@ -564,17 +565,20 @@ impl ExportConfig {
     }
 
     /// The table of `table:`, the one name the catalog probes and the read both take.
-    pub fn table_name(&self) -> Option<rivet_core::facade::sql::TableName<'_>> {
-        self.table
-            .as_deref()
-            .map(rivet_core::facade::sql::TableName::written)
+    pub fn table_name(&self) -> Option<TableName<'_>> {
+        self.table.as_deref().map(TableName::written)
+    }
+
+    /// The inline `query:` with its placeholders in place, or `SELECT 1` without one: what a probe asks when the query does not resolve.
+    pub fn unresolved_query(&self) -> Statement {
+        Statement::spelled_by_owner(self.query.as_deref().unwrap_or("SELECT 1"))
     }
 
     pub fn resolve_query(
         &self,
         config_dir: &Path,
         params: Option<&std::collections::BTreeMap<String, String>>,
-    ) -> crate::error::Result<String> {
+    ) -> crate::error::Result<Statement> {
         Ok(self.resolve_query_and_template(config_dir, params)?.0)
     }
 
@@ -583,7 +587,7 @@ impl ExportConfig {
         &self,
         config_dir: &Path,
         params: Option<&std::collections::BTreeMap<String, String>>,
-    ) -> crate::error::Result<(String, Option<String>)> {
+    ) -> crate::error::Result<(Statement, Option<Statement>)> {
         if let Some(table) = self.table_name() {
             validate_table_shortcut_ident(&self.name, table.as_written())?;
             let select = self.table_select.clone();
@@ -640,7 +644,7 @@ impl ExportConfig {
                 )
             }
         }?;
-        let wrappable = |q: &String| wrappable_query(q);
+        let wrappable = |q: &String| Statement::spelled_by_owner(wrappable_query(q));
         Ok((wrappable(&q), written.as_ref().map(wrappable)))
     }
 }
