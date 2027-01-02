@@ -456,11 +456,13 @@ impl Followed {
                 continue;
             };
             let takes = self.of.is(to);
-            self.copies.named((from, to), &self.of);
+            if !(takes && self.of.is_copy(from)) {
+                self.copies.named((from, to), &self.of);
+            }
             let copied = !self.is_it(from)
                 && takes
                 && self.of.is_copy(from)
-                && self.copies.takes_the_name(sql) != Maker::Person
+                && self.copies.takes_the_name(from, sql, &self.of) != Maker::Person
                 && !self.another;
             if self.is_it(from) || copied {
                 self.lives = Some(to.clone());

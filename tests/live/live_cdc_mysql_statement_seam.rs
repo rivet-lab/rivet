@@ -572,6 +572,9 @@ fn the_maker_of_a_copy_is_known_to_the_next_run() {
         }
         let want: &[i64] = if by_tool { &[3, 4] } else { &[3] };
         assert_eq!(delivered_ids(&rig), want);
+        let positions = dir_parquet_distinct_strings(&rig.out_dir(), "__pos");
+        let told = |pos: &String| pos.contains("copies");
+        assert!(!positions.iter().any(told), "{positions:?}");
     }
 }
 
