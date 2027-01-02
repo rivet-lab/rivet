@@ -9,7 +9,7 @@ use mysql::{BinlogDumpFlags, BinlogRequest};
 
 use crate::answer::{Answer, Evidence, Why};
 use crate::error::{Result, codes};
-use crate::mysql::cdc::copy_swap::{CopySwaps, created_table};
+use crate::mysql::cdc::copy_swap::{CopySwaps, Maker, created_table};
 use crate::mysql::cdc::ddl::{
     drop_database_target, drop_table_targets, event_mode, renamed_tables, significant,
     table_name_at, word_is,
@@ -456,8 +456,12 @@ impl Followed {
                 continue;
             };
             let takes = self.of.is(to);
-            let copied =
-                takes && self.of.is_copy(from) && self.copies.takes_the_name(sql) && !self.another;
+            self.copies.named((from, to), &self.of);
+            let copied = !self.is_it(from)
+                && takes
+                && self.of.is_copy(from)
+                && self.copies.takes_the_name(sql) != Maker::Person
+                && !self.another;
             if self.is_it(from) || copied {
                 self.lives = Some(to.clone());
                 self.accounted |= copied || self.altered_at.is_none_or(|told| told == at);
@@ -594,6 +598,11 @@ mod tests {
             (&[COPY, WATCH, GONE, SWAP], another.clone()),
             (&[COPY, WATCH, GONE, COPY, SWAP], another.clone()),
             (&[COPY, of_another, SWAP], another.clone()),
+            (&["ALTER TABLE fresh RENAME _t_new", SWAP], another.clone()),
+            (
+                &["RENAME TABLE t TO _t_new", "RENAME TABLE _t_new TO t"],
+                Ok(Evidence::Log),
+            ),
             (&[COPY, SWAP, COPY, WATCH, SWAP, GONE], another.clone()),
             (
                 &[

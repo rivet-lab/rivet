@@ -510,6 +510,10 @@ fn a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream() {
             "RENAME TABLE other TO _other_gho",
             "RENAME TABLE kinds TO _kinds_del, _other_gho TO kinds",
         ],
+        vec![
+            "CREATE TABLE _kinds_new LIKE kinds",
+            "RENAME TABLE kinds TO _kinds_old, _kinds_new TO kinds",
+        ],
     ] {
         let s = Seam::new("seam_rn");
         let steps: Vec<String> = steps.into_iter().map(str::to_string).collect();
@@ -517,24 +521,54 @@ fn a_captured_table_renamed_away_or_replaced_by_a_rename_stops_the_stream() {
     }
 }
 
+/// A copy the log read does not tell the making of leaves the stream running with a warning.
+fn a_copy_made_before_the_stream_began_is_warned_of() {
+    let s = Seam::new("seam_osc");
+    let d = tempfile::tempdir().unwrap();
+    let rig = s.rig("kinds", d.path());
+    let mut c = s.conn();
+    c.query_drop("RENAME TABLE swap TO _kinds_new").unwrap();
+    rig.run_ok();
+    c.query_drop("RENAME TABLE kinds TO _kinds_old, _kinds_new TO kinds")
+        .unwrap();
+    c.query_drop(insert("kinds", "(3,30)")).unwrap();
+    let out = rig.run();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success() && said.contains("shows neither the tool"),
+        "{said}"
+    );
+    assert_eq!(delivered_ids(&rig), [3]);
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_cut_over_of_gh_ost_and_pt_osc_leaves_the_stream_running() {
     declare::<MysqlCdc>();
-    for (copy, old) in [
-        ("_kinds_gho", "_kinds_del"),
-        ("_kinds_new", "_kinds_old"),
-        ("__kinds_new", "__kinds_old"),
+    for (copy, old, by) in [
+        ("_kinds_gho", "_kinds_del", "/* gh-ost */"),
+        ("_kinds_new", "_kinds_old", ""),
+        ("__kinds_new", "__kinds_old", ""),
     ] {
         let s = Seam::new("seam_osc");
-        let steps = [
-            format!("RENAME TABLE swap TO {copy}"),
+        let trigger = format!("pt_osc_{}_kinds_ins", s.db);
+        let mut steps = vec![
+            format!("CREATE {by} TABLE {copy} LIKE kinds"),
             format!("INSERT INTO {copy} SELECT * FROM kinds"),
-            format!("RENAME TABLE kinds TO {old}, {copy} TO kinds"),
+            format!("RENAME {by} TABLE kinds TO {old}, {copy} TO kinds"),
             insert("kinds", "(3,30)"),
         ];
+        if by.is_empty() {
+            let watch = format!(
+                "CREATE TRIGGER {trigger} AFTER INSERT ON kinds FOR EACH ROW \
+                 REPLACE INTO {copy} VALUES (NEW.id, NEW.v)"
+            );
+            steps.insert(1, watch);
+            steps.push(format!("DROP TRIGGER IF EXISTS {trigger}"));
+        }
         delivers(&s, "kinds", &steps, &[1, 2, 3]);
     }
+    a_copy_made_before_the_stream_began_is_warned_of();
 }
 
 #[test]
