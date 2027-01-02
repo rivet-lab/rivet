@@ -1226,7 +1226,7 @@ fn a_clickhouse_load_names_its_own_fields_and_refuses_foreign_ones() {
     let c = Config::from_yaml(&cfg(own)).expect("a complete ClickHouse load");
     assert_eq!(
         c.load.expect("load").target,
-        load::LoadTarget::Clickhouse {
+        load_target::LoadTarget::Clickhouse {
             url: "http://localhost:8123".into(),
             database: "d".into(),
             user: "u".into(),
@@ -1240,7 +1240,7 @@ fn a_clickhouse_load_names_its_own_fields_and_refuses_foreign_ones() {
         .expect("a named collection is optional and owned by ClickHouse");
     assert!(matches!(
         pulled.load.expect("load").target,
-        load::LoadTarget::Clickhouse { named_collection: Some(ref n), .. } if n == "gcs_raw"
+        load_target::LoadTarget::Clickhouse { named_collection: Some(ref n), .. } if n == "gcs_raw"
     ));
     let err = |load: &str| format!("{:#}", Config::from_yaml(&cfg(load)).unwrap_err());
     let missing = err("  url: \"http://localhost:8123\"\n  database: d\n  user: u\n");
@@ -1255,7 +1255,7 @@ fn a_clickhouse_load_names_its_own_fields_and_refuses_foreign_ones() {
         .expect("a private CA is optional");
     assert!(matches!(
         ca.load.expect("load").target,
-        load::LoadTarget::Clickhouse { ca_file: Some(ref f), .. } if f == "/etc/rivet/ca.pem"
+        load_target::LoadTarget::Clickhouse { ca_file: Some(ref f), .. } if f == "/etc/rivet/ca.pem"
     ));
     let layout = err(&format!("{own}  layout: base_buffer\n"));
     assert!(layout.contains("does not run on ClickHouse"), "{layout}");
@@ -1318,7 +1318,7 @@ fn a_remote_plaintext_clickhouse_url_is_refused_unless_allowed() {
     .expect("the operator's opt-in");
     assert!(matches!(
         allowed.load.expect("load").target,
-        load::LoadTarget::Clickhouse {
+        load_target::LoadTarget::Clickhouse {
             allow_plaintext: true,
             ..
         }
@@ -1415,7 +1415,7 @@ fn the_snowflake_load_fields_reach_the_effective_section() {
     let (own, plain) = (effective(0), effective(1));
     assert_eq!(
         plain.target,
-        crate::config::load::LoadTarget::Snowflake {
+        crate::config::load_target::LoadTarget::Snowflake {
             account: text("a"),
             user: text("u"),
             private_key_path: text("/k.p8"),

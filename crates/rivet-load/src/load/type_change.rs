@@ -109,11 +109,11 @@ fn still_held(plan: &LoadPlan, loader: &dyn TargetLoader, column: &str) -> Resul
 /// Refuse to build one table from values of two types, a split a full load joins included: of the `runs` to load that wrote a row (a run that recorded no columns, such as a baseline, is of the next one that did), and of the newest loaded one that has the column where the warehouse holds its rows, whether or not its own types would take both.
 pub(crate) fn refuse_retyped_columns(
     plan: &LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
-    let (Some(state), Some((pinned, _))) = (state, &plan.pinned_run) else {
+    let Some((pinned, _)) = &plan.pinned_run else {
         return Ok(());
     };
     if seeded!("load-over-a-changed-type", true, false) {

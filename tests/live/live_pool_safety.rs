@@ -129,7 +129,7 @@ fn pg_statement_timeout_not_leaked_after_successful_export() {
     source
         .export(
             &ExportRequest {
-                query: "SELECT 1 AS n",
+                query: &rivet_core::facade::sql::Statement::in_test("SELECT 1 AS n"),
                 catalog_hint_query: None,
                 incremental: None,
                 cursor: None,
@@ -164,7 +164,9 @@ fn pg_connection_usable_and_clean_after_failed_export() {
     let mut source = PostgresSource::connect(&alone.url()).unwrap();
     let result = source.export(
         &ExportRequest {
-            query: "SELECT generate_series(1, 1000) AS n",
+            query: &rivet_core::facade::sql::Statement::in_test(
+                "SELECT generate_series(1, 1000) AS n",
+            ),
             catalog_hint_query: None,
             incremental: None,
             cursor: None,
@@ -221,7 +223,9 @@ fn pg_panic_in_sink_releases_cursor_and_aborts_txn() {
     let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let _ = source.export(
             &ExportRequest {
-                query: "SELECT generate_series(1, 100) AS n",
+                query: &rivet_core::facade::sql::Statement::in_test(
+                    "SELECT generate_series(1, 100) AS n",
+                ),
                 catalog_hint_query: None,
                 incremental: None,
                 cursor: None,
@@ -247,7 +251,9 @@ fn pg_panic_in_sink_releases_cursor_and_aborts_txn() {
     // is back in autocommit and this scalar query succeeds. If the guard is
     // absent the connection is stuck in an open or aborted txn.
     let v = source
-        .query_scalar("SELECT 1::text")
+        .query_scalar(&rivet_core::facade::sql::Statement::in_test(
+            "SELECT 1::text",
+        ))
         .expect("connection is unusable — PgTxnGuard did not roll back on panic");
     assert_eq!(v.as_deref(), Some("1"));
 }
@@ -292,7 +298,7 @@ fn mysql_session_vars_clean_after_successful_export() {
     source
         .export(
             &ExportRequest {
-                query: "SELECT 1 AS n",
+                query: &rivet_core::facade::sql::Statement::in_test("SELECT 1 AS n"),
                 catalog_hint_query: None,
                 incremental: None,
                 cursor: None,
@@ -334,7 +340,7 @@ fn mysql_session_vars_clean_after_failed_export() {
 
     let result = source.export(
         &ExportRequest {
-            query: "SELECT 1 AS n UNION ALL SELECT 2",
+            query: &rivet_core::facade::sql::Statement::in_test("SELECT 1 AS n UNION ALL SELECT 2"),
             catalog_hint_query: None,
             incremental: None,
             cursor: None,
@@ -462,7 +468,7 @@ fn mysql_proxysql_session_vars_clean_after_successful_export() {
     source
         .export(
             &ExportRequest {
-                query: "SELECT 1 AS n",
+                query: &rivet_core::facade::sql::Statement::in_test("SELECT 1 AS n"),
                 catalog_hint_query: None,
                 incremental: None,
                 cursor: None,
@@ -509,7 +515,7 @@ fn mysql_proxysql_session_vars_clean_after_failed_export() {
 
     let result = source.export(
         &ExportRequest {
-            query: "SELECT 1 AS n UNION ALL SELECT 2",
+            query: &rivet_core::facade::sql::Statement::in_test("SELECT 1 AS n UNION ALL SELECT 2"),
             catalog_hint_query: None,
             incremental: None,
             cursor: None,

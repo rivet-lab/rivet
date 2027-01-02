@@ -19,6 +19,9 @@ pub struct LoadSpecColumn {
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub finer_than_microsecond: bool,
+    /// Whether the change stream that recorded the column told its rows apart by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_read_key: bool,
 }
 
 impl LoadSpecColumn {
@@ -36,7 +39,14 @@ impl LoadSpecColumn {
             nullable: m.nullable,
             warnings: m.warnings.clone(),
             finer_than_microsecond: false,
+            in_read_key: false,
         }
+    }
+
+    /// This column, marked as part of the key a change stream read its table by when `key` names it.
+    pub fn marked_read_by(mut self, key: &[String]) -> Self {
+        self.in_read_key = key.iter().any(|k| k.eq_ignore_ascii_case(&self.name));
+        self
     }
 
     /// This column, marked as one the source declares finer than a microsecond when `finer` names it.
@@ -91,6 +101,16 @@ impl LoadSpecColumn {
     }
 }
 
+/// The columns marked as the key the rows were read by; `None` where a batch run or an older rivet recorded them.
+fn read_key_of(columns: Vec<LoadSpecColumn>) -> Option<Vec<String>> {
+    let key: Vec<String> = columns
+        .into_iter()
+        .filter(|c| c.in_read_key)
+        .map(|c| c.name)
+        .collect();
+    (!key.is_empty()).then_some(key)
+}
+
 /// What the load needs about one unit of an export, as recorded in the state DB.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadSpec {
@@ -101,6 +121,13 @@ pub struct LoadSpec {
     pub run_id: Option<String>,
     pub origin: String,
     pub captured_at: String,
+}
+
+impl LoadSpec {
+    /// The key the run told the rows of a change stream apart by, where it recorded one.
+    pub fn read_key(&self) -> Option<Vec<String>> {
+        read_key_of(self.columns.clone())
+    }
 }
 
 impl LoadSpec {
@@ -316,6 +343,37 @@ impl LoadSpecs<'_> {
         .transpose()
     }
 
+    /// The key the run last loaded into `target` was read by, of the runs of this unit that recorded their columns.
+    pub fn last_loaded_read_key(
+        &self,
+        export_name: &str,
+        unit: Option<&str>,
+        target: &TargetTable,
+    ) -> Result<Option<Vec<String>>> {
+        let columns = self.store.db.query_opt(
+            "SELECT v.columns_json FROM loaded_source_run l
+             JOIN export_load_spec_run r ON r.run_id = l.source_run_id
+             JOIN load_spec_version v ON v.spec_id = r.spec_id
+             WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
+               AND r.export_name = ?3 AND r.unit = ?4
+             ORDER BY l.loaded_at DESC, r.captured_at DESC LIMIT 1",
+            &[
+                target.table.as_str().into(),
+                target.server.as_str().into(),
+                export_name.into(),
+                unit.unwrap_or("").into(),
+            ],
+            |r| r.text(0),
+        )?;
+        let Some(json) = columns else {
+            return Ok(None);
+        };
+        serde_json::from_str(&json)
+            .or_code(&codes::STATE_RECORD_UNREADABLE)
+            .with_context(|| format!("export '{export_name}': unreadable loaded columns"))
+            .map(read_key_of)
+    }
+
     /// [`Self::load_spec_of_run`], with the ONE key that may legitimately come from outside the run.
     pub fn load_spec_of_run_with_init_key(
         &self,
@@ -520,6 +578,7 @@ mod tests {
     fn col(name: &str, rivet_type: RivetType) -> LoadSpecColumn {
         LoadSpecColumn {
             finer_than_microsecond: false,
+            in_read_key: false,
             name: name.into(),
             source_type: "native".into(),
             rivet_type,
@@ -1375,5 +1434,56 @@ mod tests {
             ..spec
         };
         assert_eq!(none.finer_than_microsecond_columns(), Vec::<String>::new());
+    }
+
+    /// The key a run read its rows by comes back from its columns, per unit, of the newest loaded run, and is absent where none was marked.
+    #[test]
+    fn the_key_a_run_was_read_by_is_kept_with_its_columns() {
+        let mut stores = vec![StateStore::open_in_memory().unwrap()];
+        stores.extend(StateStore::postgres_for_test());
+        for s in &stores {
+            let name = format!("read_key_{}", std::process::id());
+            let target = crate::state::TargetTable::new("srv", format!("db.{name}"));
+            let load = |run: &str, unit: &str, key: &[&str], second: u32| {
+                let key: Vec<String> = key.iter().map(ToString::to_string).collect();
+                let cols = ["id", "Code"].map(|c| col(c, RivetType::Int64).marked_read_by(&key));
+                let run = format!("{name}-{run}");
+                s.load_specs()
+                    .record_load_spec(&name, Some(unit), "", &cols, None, &run)
+                    .unwrap();
+                s.loads()
+                    .store_load(&crate::state::LoadRecord {
+                        source_ident: String::new(),
+                        load_id: format!("L-{run}"),
+                        export_name: name.clone(),
+                        target: target.clone(),
+                        warehouse: "bigquery".into(),
+                        mode: "cdc".into(),
+                        source_run_ids: vec![run.clone()],
+                        rows_loaded: 1,
+                        status: "success".into(),
+                        finished_at: format!("2026-01-01T00:00:0{second}Z"),
+                    })
+                    .unwrap();
+                let spec = s.load_specs().load_spec_of_run(&name, Some(unit), &run);
+                spec.unwrap().unwrap().read_key()
+            };
+            let last = |unit: &str| {
+                let specs = s.load_specs();
+                specs
+                    .last_loaded_read_key(&name, Some(unit), &target)
+                    .unwrap()
+            };
+            let names =
+                |key: &[&str]| Some(key.iter().map(ToString::to_string).collect::<Vec<_>>());
+            assert_eq!(last("a"), None, "nothing loaded");
+            assert_eq!(load("r1", "a", &["id"], 1), names(&["id"]));
+            assert_eq!(load("r2", "a", &["code", "ID"], 2), names(&["id", "Code"]));
+            assert_eq!(load("r3", "b", &[], 3), None);
+            assert_eq!(last("a"), names(&["id", "Code"]));
+            assert_eq!(last("b"), None, "recorded without a key");
+            let plain = serde_json::to_string(&col("id", RivetType::Int64)).unwrap();
+            assert!(!plain.contains("in_read_key"), "{plain}");
+        }
     }
 }

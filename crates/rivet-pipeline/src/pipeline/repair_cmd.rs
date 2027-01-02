@@ -45,7 +45,7 @@ pub enum RepairReportSource {
 }
 
 pub fn run_repair_command(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     config_path: &str,
     export_name: &str,
     params: Option<&BTreeMap<String, String>>,
@@ -53,6 +53,7 @@ pub fn run_repair_command(
     execute: bool,
     format: RepairOutputFormat,
 ) -> Result<()> {
+    let engines = assembly.engines;
     let config = Config::load_with_params(config_path, params)?;
     let config_dir = Path::new(config_path)
         .parent()
@@ -101,7 +102,7 @@ pub fn run_repair_command(
         return Ok(());
     }
 
-    let report = execute_repair(engines, &mut plan, &state, repair_plan, config_path)?;
+    let report = execute_repair(assembly, &mut plan, &state, repair_plan, config_path)?;
     emit_report(&report, &format)?;
     Ok(())
 }
@@ -200,12 +201,13 @@ fn carry_chunk_index(
 }
 
 pub fn execute_repair(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     plan: &mut ResolvedRunPlan,
     state: &StateStore,
     repair_plan: RepairPlan,
     config_path: &str,
 ) -> Result<RepairReport> {
+    let engines = assembly.engines;
     let mut results: Vec<(RepairAction, RepairOutcome)> =
         Vec::with_capacity(repair_plan.actions.len());
 
@@ -247,7 +249,7 @@ pub fn execute_repair(
         let parts_before = summary.manifest_parts.len();
         let outcome = run_chunked_sequential(
             single::Reader {
-                engines,
+                assembly,
                 src: &mut src,
                 types: open_columns::TypesFrom::Question,
             },
@@ -1034,7 +1036,7 @@ mod tests {
         )
         .unwrap();
         let err = run_repair_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             path.to_str().unwrap(),
             "absent",
             None,
@@ -1072,7 +1074,7 @@ mod tests {
             .unwrap()
             .expect("the live run's lease");
         let err = execute_repair(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &mut plan,
             &repair,
             actions(),
@@ -1089,7 +1091,7 @@ mod tests {
         );
         drop(held);
         let after = execute_repair(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &mut plan,
             &repair,
             actions(),
@@ -1508,6 +1510,7 @@ mod tests {
         f.repair("r1", None).unwrap();
         let dest = crate::destination::create_destination(&dest_cfg(&f.exp())).unwrap();
         let rec = crate::pipeline::manifest_reconcile::reconcile_manifest_against_listing(
+            crate::pipeline::TEST_ASSEMBLY.warehouses,
             &f.manifest().unwrap(),
             &dest.list_prefix("").unwrap(),
             "",
@@ -1592,7 +1595,7 @@ mod tests {
             skipped: Vec::new(),
         };
         let err = execute_repair(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &mut plan,
             &state,
             actions,
@@ -1615,7 +1618,7 @@ mod tests {
             let before = listing(&prefix);
             let actions = one_action(&plan, "1");
             let err = execute_repair(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &mut plan,
                 &state,
                 actions,
@@ -1686,7 +1689,7 @@ mod tests {
         };
         let repair = |report: String, execute: bool| {
             run_repair_command(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 cfg.to_str().unwrap(),
                 "orders",
                 None,

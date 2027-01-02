@@ -14,7 +14,7 @@ mod instance_catalog;
 mod interface;
 mod partition_switch;
 mod preflight;
-use crate::mssql::errors::{MSSQL, Ms as _};
+use crate::mssql::errors::{MSSQL, Ms as _, rows_failed};
 use crate::scalar::count_u64;
 pub use interface::MssqlEngine;
 mod proxy;
@@ -33,10 +33,11 @@ use tokio_util::compat::Compat;
 
 use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 
+use crate::answer::Answer;
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, Declared, HoldsNull, declared_nullability, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::engine_interface::SourceLink;
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -338,7 +339,7 @@ impl MssqlSource {
             server_counters: None,
             catalog_hints: HashMap::new(),
         };
-        src.query_scalar("SELECT 1")?;
+        src.scalar_read("SELECT 1")?;
         let (rt, client) = src.session()?;
         let kind = detect_mssql_proxy_kind(rt, client);
         warn_proxy_kind(kind);
@@ -489,6 +490,11 @@ impl MssqlSource {
         }
     }
 
+    /// The first value `sql` answers with, as text.
+    fn scalar_read(&mut self, sql: &str) -> Result<Option<String>> {
+        self.answer_within(0, async |client| scalar_on(client, sql).await)
+    }
+
     /// The declared facts of the columns `query` returns: the catalog's for a table read whole, and the server's description of any other statement over them.
     fn mssql_catalog_hints_opt(&mut self, query: &str) -> Option<Arc<arrow_convert::CatalogHints>> {
         let table = self.table_catalog_hints(query);
@@ -587,7 +593,7 @@ impl MssqlSource {
                 std::collections::HashSet::new()
             }
         };
-        let fine_times = match self.query_scalar(&finer_time_sql(TableName::written(&table))) {
+        let fine_times = match self.scalar_read(&finer_time_sql(TableName::written(&table))) {
             Ok(v) => v
                 .map(|s| split_char31(&s))
                 .unwrap_or_default()
@@ -702,6 +708,29 @@ fn parse_mssql_simple_from_table(query: &str) -> Option<String> {
     (parts.len() <= 3).then(|| bracketed(written.iter().map(|part| part.name.as_str())))
 }
 
+/// The catalog read of what the relation `query` reads declares of the column that `column` is a bare reference to, in the form of [`Declared::read`]; `None` for an expression, or a query of more.
+fn declared_sql(query: &str, column: &str) -> Option<String> {
+    let table = parse_mssql_simple_from_table(query)?;
+    let base = seeded!(
+        "cursor-nullability-not-traced-to-its-source-column",
+        Some(column.to_string()),
+        crate::sql::bare_column_source(query, column).map(|part| part.name)
+    )?;
+    Some(format!(
+        "SELECT CASE c.is_nullable WHEN 1 THEN 'Y' ELSE 'N' END + CASE o.type WHEN 'U' THEN 'T' ELSE '' END \
+         FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id \
+         WHERE c.object_id = {} AND c.name = N'{}'",
+        object_id(TableName::written(&table)),
+        base.replace('\'', "''")
+    ))
+}
+
+/// Whether each row of `query` is a row of the relation it names, in a catalog the session can read.
+fn rows_of_the_relation(query: &str) -> bool {
+    let named = crate::sql::single_relation(query, false).map_or(3, |name| name.len());
+    crate::sql::rows_of_one_relation(query) && named <= 2
+}
+
 /// `parts` bracketed and joined by dots.
 fn bracketed<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let quoted: Vec<String> = parts
@@ -743,14 +772,7 @@ async fn scalar_on(client: &mut MssqlClient, sql: &str) -> Result<Option<String>
         })?
         .into_row()
         .await
-        .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                "mssql: reading scalar row failed",
-                e,
-            )
-        })?;
+        .map_err(|e| rows_failed("mssql: reading scalar row failed", e))?;
     Ok(row.and_then(|r| scalar_to_string(&r)))
 }
 
@@ -776,7 +798,7 @@ fn schemas_of_sql(relations: &[Vec<crate::sql::NamePart>]) -> Option<String> {
 impl Catalog for MssqlSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         let catalog_hints = self.mssql_catalog_hints_opt(query);
@@ -814,7 +836,7 @@ impl Catalog for MssqlSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -829,7 +851,7 @@ impl Catalog for MssqlSource {
              WHERE i.is_primary_key = 1 AND i.object_id = {}",
             object_id(table)
         );
-        Ok(crate::source::split_key_list(self.query_scalar(&sql)?))
+        Ok(crate::source::split_key_list(self.scalar_read(&sql)?))
     }
 
     fn readable_columns(&mut self, table: TableName<'_>) -> Result<Option<ReadableColumns>> {
@@ -838,8 +860,26 @@ impl Catalog for MssqlSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        self.described_nullable(query, column)
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
+        if seeded!(
+            "cursor-nullability-claimed-without-the-table-catalog",
+            true,
+            false
+        ) {
+            return Ok(nullability(self.described_nullable(query, column)?));
+        }
+        let declared = match declared_sql(query, column) {
+            Some(sql) => self.query_scalar(&crate::sql::Statement::spelled_by_owner(sql))?,
+            None => None,
+        };
+        let declared = Declared::read(declared.as_deref());
+        declared_nullability(declared, rows_of_the_relation(query), || {
+            self.described_nullable(query, column)
+        })
     }
 
     fn finer_than_microsecond_columns(&mut self, table: TableName<'_>) -> Result<Vec<String>> {
@@ -849,17 +889,20 @@ impl Catalog for MssqlSource {
             .collect())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
-        describe_refusal(self.query_scalar(&describe_error_sql(query))?)?;
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
+        describe_refusal(self.scalar_read(&describe_error_sql(query))?)?;
         Ok(self
-            .query_scalar(&finer_than_microsecond_in_query_sql(query))?
+            .scalar_read(&finer_than_microsecond_in_query_sql(query))?
             .map(|s| split_char31(&s))
             .unwrap_or_default())
     }
 
     fn refuse_read(
         &mut self,
-        _query: &str,
+        _query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         Ok(())
@@ -899,7 +942,7 @@ impl Catalog for MssqlSource {
         let Some(sql) = schemas_of_sql(relations) else {
             return Ok(Vec::new());
         };
-        let found = self.query_scalar(&sql)?.unwrap_or_default();
+        let found = self.scalar_read(&sql)?.unwrap_or_default();
         Ok(crate::sql::answers_of(&found))
     }
 
@@ -941,59 +984,10 @@ impl MssqlSource {
                         e,
                     )
                 })?;
-            let described = rows
+            Ok(rows
                 .iter()
                 .find(|r| r.get::<&str, _>("name") == Some(column))
-                .and_then(|r| r.get::<bool, _>("is_nullable"));
-            if seeded!(
-                "cursor-nullability-claimed-without-the-table-catalog",
-                true,
-                described != Some(true)
-            ) {
-                return Ok(described);
-            }
-            let Some(table) = parse_mssql_simple_from_table(query) else {
-                return Ok(None);
-            };
-            let base = match crate::sql::bare_column_source(query, column) {
-                _ if seeded!(
-                    "cursor-nullability-not-traced-to-its-source-column",
-                    true,
-                    false
-                ) =>
-                {
-                    column.to_string()
-                }
-                Some(part) => part.name,
-                None => return Ok(None),
-            };
-            let catalog = format!(
-                "SELECT c.is_nullable FROM sys.columns c WHERE c.object_id = {} AND c.name = N'{}'",
-                object_id(TableName::written(&table)),
-                base.replace('\'', "''")
-            );
-            let row = client
-                .query(catalog.as_str(), &[])
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        &MSSQL,
-                        "mssql: column catalog read failed",
-                        e,
-                    )
-                })?
-                .into_row()
-                .await
-                .map_err(|e| {
-                    crate::error::coded_driver(
-                        crate::error::codes::SOURCE_QUERY_FAILED,
-                        &MSSQL,
-                        "mssql: reading the column catalog failed",
-                        e,
-                    )
-                })?;
-            Ok(row.and_then(|r| r.get::<bool, _>(0)))
+                .and_then(|r| r.get::<bool, _>("is_nullable")))
         })
     }
 }
@@ -1097,13 +1091,13 @@ impl Source for MssqlSource {
         Ok(())
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.answer_within(0, async |client| scalar_on(client, sql).await)
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
+        self.scalar_read(sql)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.answer_within(statement_timeout_s, async |client| {
@@ -1134,7 +1128,7 @@ impl Source for MssqlSource {
     }
 
     fn server_context(&mut self) -> Option<String> {
-        let told = self.query_scalar(SERVER_CONTEXT_SQL).unwrap_or_default();
+        let told = self.scalar_read(SERVER_CONTEXT_SQL).unwrap_or_default();
         Some(settings_told(told.as_deref().unwrap_or_default()).to_string())
     }
 }
@@ -1187,7 +1181,7 @@ impl MssqlSource {
             return known;
         }
         let readable = self
-            .query_scalar(SERVER_COUNTERS_GRANTED)
+            .scalar_read(SERVER_COUNTERS_GRANTED)
             .ok()
             .flatten()
             .is_some_and(|v| {
@@ -1448,14 +1442,11 @@ fn rows_into(
     }
     let left = limit.map(|limit| limit.checked_sub(started.elapsed()).unwrap_or_default());
     RowsEnd::Answered(rt.block_on(within(left, async {
-        while let Some(item) = stream.try_next().await.map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                "mssql: streaming rows failed",
-                e,
-            )
-        })? {
+        while let Some(item) = stream
+            .try_next()
+            .await
+            .map_err(|e| rows_failed("mssql: streaming rows failed", e))?
+        {
             if let tiberius::QueryItem::Row(row) = item {
                 read.push(row)?;
             }
@@ -1749,7 +1740,7 @@ pub fn finer_than_microsecond_columns(
     table: TableName<'_>,
 ) -> Result<Vec<(String, crate::source::keyset_key::Wider)>> {
     Ok(src
-        .query_scalar(&finer_than_microsecond_sql(table))?
+        .scalar_read(&finer_than_microsecond_sql(table))?
         .map(|s| split_char31(&s))
         .unwrap_or_default()
         .into_iter()
@@ -1851,18 +1842,18 @@ fn row_count_sql(table: TableName<'_>) -> String {
 /// Probe `sys.*` for the stats chunked-mode planning needs (ADR-0015 seam).
 fn introspect_mssql_on(src: &mut MssqlSource, table: TableName<'_>) -> Result<TableIntrospection> {
     let row_estimate = src
-        .query_scalar(&row_count_sql(table))?
+        .scalar_read(&row_count_sql(table))?
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0);
 
     let keyset_keys: Vec<String> = src
-        .query_scalar(&keyset_keys_sql(table))?
+        .scalar_read(&keyset_keys_sql(table))?
         .map(|s| split_char31(&s))
         .unwrap_or_default();
 
     let finer_than_microsecond = finer_than_microsecond_columns(src, table)?;
 
-    let single_int_pk = src.query_scalar(&single_int_pk_sql(table))?;
+    let single_int_pk = src.scalar_read(&single_int_pk_sql(table))?;
 
     let int_sql = format!(
         "SELECT STRING_AGG(CONVERT(nvarchar(max), c.name), CHAR(31)) FROM sys.columns c \
@@ -1872,7 +1863,7 @@ fn introspect_mssql_on(src: &mut MssqlSource, table: TableName<'_>) -> Result<Ta
         object_id(table)
     );
     let int_columns: Vec<String> = src
-        .query_scalar(&int_sql)?
+        .scalar_read(&int_sql)?
         .map(|s| {
             s.split('\u{1f}')
                 .filter(|c| !c.is_empty())
@@ -1982,7 +1973,7 @@ mod tls_posture_tests {
 #[cfg(test)]
 mod tests {
     use crate::error::Result;
-    use crate::mssql::{is_set, time_limit, within};
+    use crate::mssql::{declared_sql, is_set, rows_of_the_relation, time_limit, within};
 
     #[test]
     fn a_flag_is_set_only_by_a_one() {
@@ -2007,6 +1998,26 @@ mod tests {
         assert_eq!(answer.unwrap().unwrap(), 7);
         let answer = rt.block_on(within(time_limit(60), async { Ok(8) }));
         assert_eq!(answer.unwrap().unwrap(), 8);
+    }
+
+    /// The catalog is asked about the column behind a bare reference, of the relation the query names, and about no other; only a query of one relation in a readable catalog returns its rows.
+    #[test]
+    fn the_declaration_read_is_of_the_column_behind_a_bare_reference() {
+        let sql = declared_sql("SELECT a AS c FROM s.t'x", "c");
+        assert_eq!(sql, None);
+        let sql = declared_sql("SELECT a AS c FROM s.t", "c").expect("a bare reference");
+        assert!(sql.contains("OBJECT_ID(N'[s].[t]')"), "{sql}");
+        assert!(sql.ends_with("c.name = N'a'"), "{sql}");
+        for (query, asked, same_rows) in [
+            ("SELECT a + 1 AS c FROM t", false, true),
+            ("SELECT a AS c FROM t JOIN u ON 1 = 1", false, false),
+            ("SELECT a AS c FROM s.t WHERE a > 1", true, true),
+            ("SELECT a AS c FROM d.s.t", true, false),
+            ("SELECT a AS c FROM t GROUP BY ROLLUP(a)", true, false),
+        ] {
+            assert_eq!(declared_sql(query, "c").is_some(), asked, "{query}");
+            assert_eq!(rows_of_the_relation(query), same_rows, "{query}");
+        }
     }
 
     /// A password holding every URL delimiter survives fields -> URL -> `parse_mssql_url`.

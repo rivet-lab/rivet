@@ -37,7 +37,7 @@ pub fn minio_container() -> &'static str {
 }
 
 /// The name of the running container that publishes host `port`; panics naming the port when none does.
-fn container_for_port(port: &str) -> String {
+pub fn container_for_port(port: &str) -> String {
     let out = Command::new("docker")
         .args([
             "ps",
@@ -47,7 +47,7 @@ fn container_for_port(port: &str) -> String {
             "{{.Names}}",
         ])
         .output()
-        .expect("spawn `docker ps` — live S3/MinIO tests need the docker CLI on PATH");
+        .expect("spawn `docker ps`: this live test needs the docker CLI on PATH");
     assert!(
         out.status.success(),
         "`docker ps --filter publish={port}` failed ({}): {}",
@@ -60,8 +60,7 @@ fn container_for_port(port: &str) -> String {
         .map(str::to_string)
         .unwrap_or_else(|| {
             panic!(
-                "no running container publishes host port {port} (MinIO, {MINIO_ENDPOINT}) — \
-                 start the stand's `minio` service"
+                "no running container publishes host port {port}: start the stand's service behind it"
             )
         })
 }
@@ -157,7 +156,7 @@ pub fn fake_gcs_object_names(bucket: &str, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-fn fake_gcs_list_json(bucket: &str, prefix: &str) -> serde_json::Value {
+pub fn fake_gcs_list_json(bucket: &str, prefix: &str) -> serde_json::Value {
     use std::io::{Read, Write};
     let http = |req: String| -> Vec<u8> {
         let mut s = TcpStream::connect("127.0.0.1:4443").expect("connect fake-gcs");

@@ -292,7 +292,7 @@ mod tests {
     /// The reader of a run over `src`.
     fn over(src: &mut Box<dyn crate::source::Source>) -> crate::pipeline::single::Reader<'_> {
         crate::pipeline::single::Reader {
-            engines: crate::pipeline::TEST_ENGINES,
+            assembly: crate::pipeline::TEST_ASSEMBLY,
             src,
             types: crate::pipeline::open_columns::TypesFrom::Question,
         }
@@ -300,7 +300,7 @@ mod tests {
 
     fn chunked_plan_struct() -> ResolvedRunPlan {
         ResolvedRunPlan {
-            base_query: "SELECT id FROM orders".into(),
+            base_query: crate::sql::Statement::in_test("SELECT id FROM orders"),
             strategy: ExtractionStrategy::Chunked(ChunkedPlan {
                 column: "id".into(),
                 chunk_size: 100,

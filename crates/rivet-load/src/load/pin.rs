@@ -17,7 +17,7 @@ fn newest_first_order(a: &(String, String), b: &(String, String)) -> std::cmp::O
     }
 }
 
-/// The specs of the runs one load reads beside the run it is pinned to, newest first; a run without a readable one is left out.
+/// The specs of the runs one load reads beside the run it is pinned to, newest first, for a full load the ones it loaded before too; a run without a readable one is left out.
 fn specs_loaded_with_the_pin<'a>(
     plan: &load::plan::LoadPlan,
     s: &StateStore,
@@ -34,7 +34,12 @@ fn specs_loaded_with_the_pin<'a>(
         );
         Some((run, spec.ok()??))
     };
-    runs_loaded_with_the_pin(op, newest_first, pinned, loaded)
+    let none = Default::default();
+    let held = match plan.mode {
+        load::plan::LoadMode::Full => &none,
+        load::plan::LoadMode::Incremental | load::plan::LoadMode::Cdc => loaded,
+    };
+    runs_loaded_with_the_pin(op, newest_first, pinned, held)
         .into_iter()
         .filter_map(spec_of)
         .collect()
@@ -84,7 +89,7 @@ pub fn keep_columns_of_older_runs(
 /// `plan` retyped from the spec of the NEWEST loadable run under its own prefix.
 pub fn pin_plan_to_its_run(
     plan: &load::plan::LoadPlan,
-    state: Option<&StateStore>,
+    state: &StateStore,
     cfg: &crate::config::Config,
     op: &str,
 ) -> Result<load::plan::LoadPlan> {
@@ -96,9 +101,6 @@ pub fn pin_plan_to_its_run(
         );
         load::plan::check_spec_fit(plan)?;
         Ok(plan.clone())
-    };
-    let Some(s) = state else {
-        return unpinned("no state DB, so no per-run spec to pin to");
     };
     let runs = match load::open_store(&plan.destination)
         .and_then(|store| load::reconcile::fetch_manifests_keyed(&store, &plan.gcs_prefix))
@@ -127,7 +129,7 @@ pub fn pin_plan_to_its_run(
     let mut pinned: Option<(String, LoadSpec)> = None;
     let mut skipped: Vec<&str> = Vec::new();
     for (_, run_id) in &newest_first {
-        match s.load_specs().load_spec_of_run_with_init_key(
+        match state.load_specs().load_spec_of_run_with_init_key(
             &plan.export_name,
             plan.unit.as_deref(),
             &plan.source_key,
@@ -155,12 +157,12 @@ pub fn pin_plan_to_its_run(
     if let Some(note) = skipped_runs_note(&plan.table, &run_id, &skipped) {
         eprintln!("{note}");
     }
-    let loaded = match s
-        .loads()
-        .loaded_source_run_ids(&crate::load::ledger::target_of(
-            &*plan.targets.build_loader(plan, op, &Default::default()),
-            &plan.table,
-        )) {
+    let target = crate::load::ledger::target_of(
+        &*plan.targets.build_loader(plan, op, &Default::default()),
+        state,
+        &plan.table,
+    )?;
+    let loaded = match state.loads().loaded_source_run_ids(&target) {
         Ok(loaded) => loaded,
         Err(e) => {
             return unpinned(&format!(
@@ -169,11 +171,7 @@ pub fn pin_plan_to_its_run(
             ));
         }
     };
-    let loaded = match plan.mode {
-        load::plan::LoadMode::Full => Default::default(),
-        load::plan::LoadMode::Incremental | load::plan::LoadMode::Cdc => loaded,
-    };
-    let older = specs_loaded_with_the_pin(plan, s, op, &run_id, (&newest_first, &loaded));
+    let older = specs_loaded_with_the_pin(plan, state, op, &run_id, (&newest_first, &loaded));
     refuse_respelled_columns(&plan.table, (&run_id, &spec), &older)?;
     keep_columns_of_older_runs(&mut spec, older, &renamed);
     let Some(target) = crate::types::target::ExportTarget::parse(plan.load.target.name()) else {

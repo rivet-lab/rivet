@@ -613,7 +613,7 @@ mod tests {
         };
         let mut plan = crate::plan::test_support::test_plan();
         plan.schema_drift_policy = SchemaDriftPolicy::Fail;
-        plan.base_query = "wrapped".into();
+        plan.base_query = crate::sql::Statement::in_test("wrapped");
         let judged = |plan: &ResolvedRunPlan, stored: &str, delivered: Option<&str>| {
             let st = StateStore::open_in_memory().unwrap();
             st.schemas()
@@ -645,7 +645,7 @@ mod tests {
         };
         let (guess, real) = ("Utf8", "Decimal128(10, 2)");
         assert_eq!(judged(&plan, guess, None), (false, 0), "no window");
-        plan.catalog_query = Some("SELECT * FROM t".into());
+        plan.catalog_query = Some(crate::sql::Statement::in_test("SELECT * FROM t"));
         assert_eq!(judged(&plan, guess, None), (true, 1));
         assert_eq!(judged(&plan, guess, Some(real)), (true, 1));
         assert_eq!(judged(&plan, guess, Some(guess)), (false, 0));
@@ -1194,7 +1194,7 @@ mod tests {
         let err = check_from_type_mappings(&mut src, &st, &plan, &mut s)
             .expect_err("a column retyped since the baseline aborts under fail");
         crate::error::assert_coded(&err, "RIVET_RUN_SCHEMA_DRIFT", 4);
-        assert_eq!(src.catalog.seen_queries, vec![plan.base_query.clone()]);
+        assert_eq!(src.catalog.seen_queries, vec![plan.base_query.to_string()]);
         assert_eq!(src.seen_limits, Some(plan.tuning.limits()));
 
         let same = vec![mapping("id", "bigint", crate::types::RivetType::Int64)];

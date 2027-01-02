@@ -1148,6 +1148,7 @@ mod tests {
                 "",
                 &[crate::state::LoadSpecColumn {
                     finer_than_microsecond: false,
+                    in_read_key: false,
                     name: "id".into(),
                     source_type: "bigint".into(),
                     rivet_type: crate::types::RivetType::Int64,

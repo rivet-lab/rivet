@@ -1,7 +1,6 @@
 //! Warehouse load layer — the `TargetLoader` seam, its per-warehouse adapters, and the warehouse-neutral load driver.
 
 pub use crate::destination::gcs::{GcsStore, Seen, StoreWriter};
-pub use crate::manifest::COMPACTED_PREFIX;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
 use anyhow::Result;
 use std::sync::Arc;
@@ -126,7 +125,7 @@ pub trait TargetLoader {
     /// Fully-qualify `table` for this warehouse (`project.dataset.t` / `db.schema.t`).
     fn fqtn(&self, table: &str) -> String;
 
-    /// The server the load writes to, as [`crate::config::LoadTargetKind::server_key`] spells it; empty where [`TargetLoader::fqtn`] alone tells two servers' tables apart.
+    /// The server the load writes to, as [`target::Warehouse::server_key`] spells it; empty where [`TargetLoader::fqtn`] alone tells two servers' tables apart.
     fn server(&self) -> String;
 
     /// Overwrite `table` with the Parquet at `uris` in the native column types of `specs`: land them beside `table`, pass the warehouse's own count to [`check_staged_rows`], and only then replace it.
@@ -364,7 +363,7 @@ pub fn column_list(cols: &[String]) -> String {
         .join(", ")
 }
 
-pub use crate::error::{JobWaitTimeout, Refused};
+pub use crate::error::{JobLeft, JobWaitTimeout, Refused};
 
 /// Mark whatever went wrong before any warehouse write as a stop, not a failure.
 pub fn before_write<T>(r: Result<T>) -> Result<T> {
@@ -459,6 +458,11 @@ pub fn refused(code: crate::error::Code, reason: String) -> anyhow::Error {
     anyhow::Error::new(Refused(crate::error::coded(code, reason)))
 }
 
+/// Whether an HTTP status says the warehouse, or a proxy before it, is overloaded or away, never that it refused the request.
+pub fn is_busy_status(status: u16) -> bool {
+    matches!(status, 429 | 502..=504)
+}
+
 /// The code a warehouse's non-2xx HTTP status stops a load with.
 pub fn warehouse_http_code(status: u16) -> crate::error::Code {
     use crate::error::codes;
@@ -466,6 +470,9 @@ pub fn warehouse_http_code(status: u16) -> crate::error::Code {
         401 => codes::LOAD_WAREHOUSE_AUTH_FAILED,
         403 => codes::LOAD_WAREHOUSE_ACCESS_DENIED,
         404 => codes::LOAD_WAREHOUSE_OBJECT_NOT_FOUND,
+        s if seeded!("busy-warehouse-read-as-rejected", false, is_busy_status(s)) => {
+            codes::LOAD_WAREHOUSE_UNAVAILABLE
+        }
         _ => codes::LOAD_WAREHOUSE_REJECTED,
     }
 }
@@ -501,9 +508,20 @@ pub struct Missing {
 }
 
 /// What one warehouse answers: the place is missing or refused, held (`None`), or the question could not be answered.
-pub type Ask = dyn Fn(&plan::LoadTarget, &crate::config::DestinationCredential) -> Result<Option<Missing>>
+pub trait Ask:
+    Fn(&plan::LoadTarget, &crate::config::DestinationCredential) -> Result<Option<Missing>>
     + Send
-    + Sync;
+    + Sync
+{
+}
+
+impl<
+    T: Fn(&plan::LoadTarget, &crate::config::DestinationCredential) -> Result<Option<Missing>>
+        + Send
+        + Sync,
+> Ask for T
+{
+}
 
 /// `rivet check`'s read of the warehouse a `load:` block names: a BigQuery dataset, ClickHouse database, or Snowflake database or schema the warehouse does not show, or shows and refuses the load's login, is refused as the load's first statement refuses it.
 pub fn probe_load_target(
@@ -527,7 +545,7 @@ pub fn probe_with(
     exports: &[crate::config::ExportConfig],
     budget: std::time::Duration,
     targets: &dyn target::Targets,
-    ask: Arc<Ask>,
+    ask: Arc<dyn Ask>,
 ) -> Result<()> {
     let Some(section) = &config.load else {
         return Ok(());
@@ -535,19 +553,15 @@ pub fn probe_with(
     if seeded!("check-leaves-warehouse-target-unprobed", true, false) {
         return Ok(());
     }
+    let warehouse = targets.warehouse_of(&section.target);
+    let place = warehouse.place(&section.target.namespace());
     let deadline = std::time::Instant::now() + budget;
     let mut asked: Vec<crate::config::DestinationCredential> = Vec::new();
     for export in exports {
-        if !section
-            .target
-            .reads_from(export.destination.destination_type)
-        {
+        if !warehouse.reads_from(export.destination.destination_type) {
             continue;
         }
-        let credential = if targets
-            .warehouse_of(&section.target)
-            .asks_with_the_destination_credential()
-        {
+        let credential = if warehouse.asks_with_the_destination_credential() {
             crate::config::DestinationCredential::choose(
                 &export.destination,
                 &format!("export '{}'", export.name),
@@ -565,7 +579,7 @@ pub fn probe_with(
             log::warn!(
                 target: "rivet::load", "check: did not ask {} with the credential of export '{}': the {} s `rivet \
                  check` gives the warehouse were spent",
-                section.target.place(),
+                place,
                 export.name,
                 budget.as_secs()
             );
@@ -577,7 +591,7 @@ pub fn probe_with(
             Err(e) => log::warn!(
                 target: "rivet::load", "check: could not confirm {} exists ({e:#}); `rivet load` asks the warehouse with \
                  the same credential",
-                section.target.place()
+                place
             ),
         }
         asked.push(credential);
@@ -589,7 +603,7 @@ pub fn probe_with(
 fn ask_within(
     left: std::time::Duration,
     budget: std::time::Duration,
-    ask: &Arc<Ask>,
+    ask: &Arc<dyn Ask>,
     target: &plan::LoadTarget,
     credential: &crate::config::DestinationCredential,
 ) -> Result<Option<Missing>> {
@@ -629,9 +643,7 @@ pub enum Ownership {
     },
     /// No load into it is on record as landed, and one is on record as started: stopped, failed, or its last ledger write lost.
     Unfinished,
-    /// No ledger to ask (a stateless load) — absent BY DESIGN, so proceed with a note.
-    Unknown,
-    /// A ledger exists and could NOT ANSWER.
+    /// The ledger could not answer.
     Unreadable,
 }
 
@@ -650,7 +662,7 @@ pub(crate) fn elsewhere_reason(known: &[String], here: &str) -> String {
     )
 }
 
-/// Refuse to touch a table rivet did not load; without a ledger, proceed with a note.
+/// Refuse to touch a table rivet did not load.
 fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -> Result<()> {
     let way_on = match kind {
         ObjectKind::View => format!(
@@ -689,18 +701,10 @@ fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -
         Ownership::Unreadable => crate::rivet_bail!(
             crate::error::codes::LOAD_LEDGER_UNREADABLE,
             "refusing to {verb} `{fqtn}`: it exists, and the load ledger could not be read to \
-             confirm rivet loaded it. This is NOT the stateless case — a ledger is configured \
-             and the query failed, so the table may hold someone else's data and the record \
+             confirm rivet loaded it, so the table may hold someone else's data and the record \
              that would prove otherwise is unavailable. Fix the state backend and re-run; \
              nothing was written"
         ),
-        Ownership::Unknown => {
-            eprintln!(
-                "  note: `{fqtn}` exists and there is no load ledger to confirm rivet loaded it — \
-                 proceeding on its shape alone"
-            );
-            Ok(())
-        }
     }
 }
 
@@ -720,7 +724,7 @@ pub fn ensure_target_own(
     ownership: Ownership,
 ) -> Result<()> {
     let ownership = vouched(loader, ownership)?;
-    if matches!(ownership, Ownership::Own | Ownership::Unknown) {
+    if ownership == Ownership::Own {
         return Ok(());
     }
     let (at_table, log) = match appends {
@@ -1363,7 +1367,7 @@ mod ask_within_tests {
             dataset: "d".into(),
         };
         let ambient = crate::config::DestinationCredential::Ambient;
-        let dead: Arc<Ask> = Arc::new(|_, _| std::panic::resume_unwind(Box::new("gone")));
+        let dead: Arc<dyn Ask> = Arc::new(|_, _| std::panic::resume_unwind(Box::new("gone")));
         let e = ask_within(budget, budget, &dead, &target, &ambient)
             .err()
             .unwrap();
@@ -1372,7 +1376,7 @@ mod ask_within_tests {
             e.to_string().contains("stopped before it had an answer"),
             "{e}"
         );
-        let slow: Arc<Ask> = Arc::new(|_, _| {
+        let slow: Arc<dyn Ask> = Arc::new(|_, _| {
             std::thread::sleep(std::time::Duration::from_secs(5));
             Ok(None)
         });
