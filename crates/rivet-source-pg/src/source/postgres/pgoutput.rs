@@ -530,6 +530,7 @@ struct Image {
     values: Vec<crate::source::cdc::value::RivetValue>,
     unrecovered: Vec<String>,
     unrepresentable: Vec<String>,
+    broken_text: Vec<String>,
     gone: Vec<String>,
     retyped: Vec<String>,
 }
@@ -906,6 +907,10 @@ impl Assembler {
                         img.unrepresentable.push(col.name.clone());
                         V::Null
                     }
+                    CellRead::BrokenText => {
+                        img.broken_text.push(col.name.clone());
+                        V::Null
+                    }
                     CellRead::Gone => {
                         img.gone
                             .push(format!("{} (oid {})", col.name, col.type_oid));
@@ -921,6 +926,9 @@ impl Assembler {
                     ),
                 },
                 Cell::Text(raw) if self.types.may_arrive_as_text(col.type_oid) => {
+                    if std::str::from_utf8(raw).is_err() {
+                        img.broken_text.push(col.name.clone());
+                    }
                     V::Bytes(raw.clone())
                 }
                 Cell::Text(_) => crate::rivet_bail!(
@@ -954,6 +962,23 @@ pub(crate) fn retyped_refusal(schema: &str, table: &str, columns: &[String]) -> 
     )
 }
 
+/// The refusal of captured texts whose bytes are not UTF-8.
+pub(crate) fn broken_text_refusal(
+    slot: &str,
+    schema: &str,
+    table: &str,
+    columns: &[String],
+) -> String {
+    format!(
+        "pg cdc: {schema}.{table}: column(s) [{}] hold a text that is not valid UTF-8, which a \
+         SQL_ASCII database stores unchecked, so it has no UTF-8 form, and rivet does not replace \
+         characters. Correct the value at the source; the log keeps the old one, so then drop the \
+         stream's slot (`SELECT pg_drop_replication_slot('{slot}')`). {}",
+        columns.join(", "),
+        crate::source::cdc::checkpoint_identity::RECOVER
+    )
+}
+
 impl Image {
     /// Why a change carrying this image may not be written, or `None`.
     fn refusal(&self, slot: &str, schema: &str, table: &str) -> Option<String> {
@@ -973,6 +998,9 @@ impl Image {
                  the column from capture.",
                 self.unrepresentable.join(", ")
             ));
+        }
+        if !self.broken_text.is_empty() {
+            return Some(broken_text_refusal(slot, schema, table, &self.broken_text));
         }
         if !self.retyped.is_empty() {
             return Some(retyped_refusal(schema, table, &self.retyped));

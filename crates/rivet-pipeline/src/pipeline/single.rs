@@ -87,13 +87,8 @@ pub(crate) fn run_with_reconnect(
             0 => meta.lend_to_read(),
             _ => engines.create_source(&plan.source),
         };
-        let mut src = match opened {
-            Ok(mut s) => {
-                if let Some((collection, incarnation)) = pinned_by(plan) {
-                    s.pin_incarnation(collection, incarnation);
-                }
-                s
-            }
+        let mut src = match opened.and_then(|src| bound_to(plan, src)) {
+            Ok(s) => s,
             Err(e) => {
                 if should_fail_fast_on_connect(attempt, &e) {
                     return Err(cannot_reach(e, config_path));
@@ -271,7 +266,12 @@ fn fresh_source(
     engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
 ) -> Result<Box<dyn Source>> {
-    let mut src = engines.create_source(&plan.source)?;
+    bound_to(plan, engines.create_source(&plan.source)?)
+}
+
+/// `src` under the limits of `plan`, reading its collection under the UUID the plan is bound to.
+fn bound_to(plan: &ResolvedRunPlan, mut src: Box<dyn Source>) -> Result<Box<dyn Source>> {
+    src.limit_statements(plan.tuning.question_limits())?;
     if let Some((collection, incarnation)) = pinned_by(plan) {
         src.pin_incarnation(collection, incarnation);
     }
@@ -287,7 +287,7 @@ fn pinned_by(plan: &ResolvedRunPlan) -> Option<(&str, &str)> {
 }
 
 /// The one query a non-chunked `plan` reads, refused for a source that has none.
-fn single_query(plan: &ResolvedRunPlan) -> Result<String> {
+fn single_query(plan: &ResolvedRunPlan) -> Result<crate::sql::Statement> {
     plan.strategy
         .resolve_query(&plan.base_query, plan.source.source_type)
         .ok_or_else(|| {
@@ -436,7 +436,7 @@ pub(crate) fn cursor_is_past(stored: &str, high: &str) -> Option<bool> {
 
 pub(super) fn run_single_export(
     src: &mut dyn Source,
-    query: &str,
+    query: &crate::sql::Statement,
     cursor: Option<&crate::types::CursorState>,
     plan: &ResolvedRunPlan,
     (state, types): (Option<&StateStore>, TypesFrom<'_>),
@@ -451,7 +451,7 @@ pub(super) fn run_single_export(
     .with_catalog_hint_query(seeded!(
         "partition-child-loses-catalog-hints",
         None,
-        plan.catalog_query.as_deref()
+        plan.catalog_query.as_ref()
     ))
     .with_incremental(plan.strategy.incremental_plan())
     .with_cursor(seeded!(
@@ -582,13 +582,39 @@ mod tests {
         let mut summary = RunSummary::new(plan);
         let result = run_single_export(
             src,
-            "SELECT 1",
+            &crate::sql::Statement::in_test("SELECT 1"),
             None,
             plan,
             (None, TypesFrom::Question),
             &mut summary,
         );
         (result, summary)
+    }
+
+    /// A connection lost as it is given the limits of the read is opened again, like one that could not connect.
+    #[test]
+    fn a_connection_lost_before_the_read_is_retried() {
+        let mut plan = minimal_plan();
+        plan.tuning.max_retries = 1;
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let progress = state.progress().claim(plan.progress_key()).unwrap();
+        let mut lost = empty_source();
+        lost.limited = Box::new(|| {
+            let cut = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+            Err(anyhow::Error::uncoded(cut))
+        });
+        let mut summary = RunSummary::new(&plan);
+        single::run_with_reconnect(
+            &mut crate::pipeline::job::meta_conn::MetaConn::holding(&plan.source, lost),
+            (&state, TypesFrom::Question),
+            &progress,
+            &plan,
+            &mut summary,
+            "c.yaml",
+            crate::pipeline::chunked::ChunkSource::Detect,
+        )
+        .expect_err("the test engine opens no second connection");
+        assert_eq!(summary.retries, 1);
     }
 
     /// 0 rows: the runner succeeds and leaves the status to the dispatcher.
@@ -787,7 +813,7 @@ mod tests {
     #[test]
     fn a_plan_pins_the_collection_it_reads_to_its_uuid() {
         let plan = |query: &str, uuid: Option<&str>| ResolvedRunPlan {
-            base_query: query.into(),
+            base_query: crate::sql::Statement::in_test(query),
             collection_incarnation: uuid.map(String::from),
             ..test_plan()
         };

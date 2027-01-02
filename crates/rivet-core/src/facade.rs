@@ -1,5 +1,8 @@
 //! The public surface of rivet-core: every item named outside the crate, by module path.
 
+pub mod answer {
+    pub use crate::answer::{Answer, Evidence, No, Proven, Why};
+}
 pub mod seeded {
     #[cfg(feature = "seeded")]
     pub use crate::seeded::{money_through_f64, on, through_shared_probe, uncoded};
@@ -30,10 +33,10 @@ pub mod engine {
 pub mod error {
     pub use crate::error::{
         AbsentObject, CARRIED, Code, Coded, CodedError, ConnectCause, ConnectFailed, ConnectHints,
-        Driver, ErrorKind, ExitClass, Finding, JobWaitTimeout, ManifestInconsistency, NO_DRIVER,
-        PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout, Surface,
-        absent_object, best_effort, classify_exit, code_of, coded, coded_driver, coded_flat,
-        coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code,
+        Driver, ErrorKind, ExitClass, Finding, JobLeft, JobWaitTimeout, ManifestInconsistency,
+        NO_DRIVER, PreclassifiedExit, Refused, Result, Retry, Said, StatementDurationTimeout,
+        Surface, absent_object, best_effort, classify_exit, code_of, coded, coded_driver,
+        coded_flat, coded_from, coded_io, coded_over, codes_markdown, connect_failure, error_code,
         failed_connect_of, findings, is_config_fault, named_code, recoded, registered_code,
         representative_failure_idx, rule_of, states_code, store_connect_failure,
         values_unread_note, worst_typed_failure_idx,
@@ -53,11 +56,12 @@ pub mod error {
             CONFIG_CHUNK_BY_DAYS_INVALID, CONFIG_CHUNK_COLUMN_NOT_INTEGER,
             CONFIG_CHUNK_COUNT_INVALID, CONFIG_COLUMN_OVERRIDE_CASE,
             CONFIG_COLUMN_OVERRIDE_TABLE_UNKNOWN, CONFIG_COLUMN_OVERRIDE_TYPE_INVALID,
-            CONFIG_CSV_COMPRESSION_UNSUPPORTED, CONFIG_CSV_LOAD_UNSUPPORTED,
-            CONFIG_CURSOR_COLUMN_CASE, CONFIG_DESTINATION_AUTH_INVALID,
-            CONFIG_DESTINATION_ENDPOINT_UNSAFE, CONFIG_DESTINATION_SETTING_MISSING,
-            CONFIG_DUPLICATE_EXPORT, CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID,
-            CONFIG_FILE_UNREADABLE, CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
+            CONFIG_COLUMN_OVERRIDE_UNKNOWN, CONFIG_CSV_COMPRESSION_UNSUPPORTED,
+            CONFIG_CSV_LOAD_UNSUPPORTED, CONFIG_CURSOR_COLUMN_CASE,
+            CONFIG_DESTINATION_AUTH_INVALID, CONFIG_DESTINATION_ENDPOINT_UNSAFE,
+            CONFIG_DESTINATION_SETTING_MISSING, CONFIG_DUPLICATE_EXPORT,
+            CONFIG_EXPORT_NAME_RESERVED, CONFIG_EXPORT_SOURCE_INVALID, CONFIG_FILE_UNREADABLE,
+            CONFIG_FORMAT_COLUMN_UNSUPPORTED, CONFIG_GCP_SECRET_UNREADABLE,
             CONFIG_KEYSET_KEY_UUID_OVERRIDE, CONFIG_LOAD_BLOCK_INVALID,
             CONFIG_LOAD_PARTITION_UNSUPPORTED, CONFIG_META_COLUMN_COLLISION,
             CONFIG_MODE_SETTING_INVALID, CONFIG_NO_EXPORTS, CONFIG_PATH_UNSAFE,
@@ -200,18 +204,25 @@ pub mod skip_log {
 }
 pub mod sql {
     pub use crate::sql::{
-        FoundRelation, NamePart, TableName, aggregate_sql, alias, answers_of, bare_column_source,
-        bind_marker, bounded_count_sql, count_expr, derived, first_relation, first_rows,
-        null_key_probe_sql, oracle_catalog_name, oracle_catalog_preds, outer_from_relation,
-        page_limit, quote_ident, relations_read, row_at, row_estimate_sql, row_set, select_over,
-        shared_text, single_relation, strip_select_star_from, strip_simple_projection_from,
-        table_from_simple_query,
+        BuiltQuery, COALESCED_CURSOR, ChunkWindow, CursorColumns, CursorEdge, FoundRelation,
+        KeyBound, KeyEnd, KeySeeks, KeySide, NamePart, Projection, Settling, Since, Statement,
+        TableName, UNHELD_KEY, aggregate_sql, answering_sql, answers_of, bare_column_source,
+        bounded_count_sql, bucket_sql, chunk_count_sql, chunk_sql, cursor_edge_sql, first_relation,
+        first_row_sql, incremental_rows_sql, incremental_sql, key_window_sql, keyset_page_sql,
+        null_count_sql, null_key_probe_sql, null_row_probe_sql, oracle_catalog_name,
+        oracle_catalog_preds, outer_from_relation, quote_ident, reconcile_count_sql,
+        relations_read, row_count_sql, row_estimate_sql, row_set, rows_of_one_relation,
+        select_all_of, shared_text, single_relation, strip_select_star_from,
+        strip_simple_projection_from, table_from_simple_query, time_window_sql, tuple_page_sql,
+        value_counts_sql,
     };
+    #[cfg(any(test, feature = "testkit"))]
+    pub use crate::sql::{first_rows_clause, row_at_clause};
     pub mod dialect {
         pub use crate::sql::dialect::{
-            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, cap_floors, comma_joined,
-            date_format, date_literal, default_batch_rows, quote_for_source, sampler_estimate_sql,
-            spelled_dialect, timestamp_literal, uuid_byte_order,
+            NotSql, PROBE_BATCH_SIZE, SqlEngine, before_year_one_suffix, bytes_as_hex, cap_floors,
+            default_batch_rows, quote_for_source, sampler_estimate_sql, spelled_dialect, unquoted,
+            uuid_byte_order, uuid_text_in_any_case_sql,
         };
     }
 }
@@ -257,15 +268,16 @@ pub mod test_stub {
 }
 pub mod types {
     pub use crate::types::{
-        ColumnOverrides, ColumnSigns, CursorState, Delivery, EngineTypes, FillValue, LIST_ELEMENT,
-        META_TEXT_FORM, MICROS_PER_DAY, NANOSECOND_RANGE, PLAIN_LIST_ELEMENT, RivetType,
-        SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeFidelity, TypeMapping, UnreadTypes,
-        build_arrow_field, decimal_plain, derive_fidelity, hex_bytes, is_time_of_day,
-        is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration, mysql_datetime_text,
-        oracle_fields_text, oracle_timestamp_text, overrides_for_table, overrides_for_unit,
-        parse_column_overrides, parse_type_str, plan_columns, refuse_cursor_case_miss,
-        refuse_override_case_miss, resolve_column, rivet_type_to_arrow, text_remedy,
-        time_beyond_day, timestamp_nanos_or_refuse, uuid36,
+        ColumnOverrides, ColumnSigns, CursorState, Delivery, EngineTypes, FillValue,
+        KEY_OF_MANY_TYPES, LIST_ELEMENT, META_TEXT_FORM, MICROS_PER_DAY, NANOSECOND_RANGE,
+        PLAIN_LIST_ELEMENT, RivetType, SourceColumn, TargetOutcome, TextForm, TimeUnit,
+        TypeFidelity, TypeMapping, UnreadTypes, build_arrow_field, decimal_plain, derive_fidelity,
+        hex_bytes, is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration,
+        key_type_native, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
+        overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
+        plan_columns, refuse_cursor_case_miss, refuse_override_case_miss,
+        refuse_override_of_no_column, resolve_column, rivet_type_to_arrow, text_remedy,
+        time_beyond_day, timestamp_nanos_or_refuse, untold_key_column, uuid36, with_key_types,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {

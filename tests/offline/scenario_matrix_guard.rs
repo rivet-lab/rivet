@@ -11,6 +11,7 @@ use rivet::pipeline::BatchRunner;
 use rivet::pipeline::for_tests::{ModeClass, VerdictKind};
 use rivet::types::kind::CommonKind;
 use rivet::types::target::ExportTarget;
+use rivet_scenarios::around::{self, Walk};
 use rivet_scenarios::artifact::{ArtifactClass, HEADER, SCENARIOS};
 use rivet_scenarios::attr::{
     Axis, Body, Column, Decl, External, LiveBody, Matrix, Ran, Scenario, codes_without_a_row,
@@ -99,6 +100,7 @@ fn derived(matrix: Matrix) -> Vec<serde_json::Value> {
         resumes(matrix),
         lost_tables(matrix),
         commands_beside(matrix),
+        changes_around(matrix),
         fuzzed(matrix),
         cdc_flags(matrix),
         cdc_axes(matrix),
@@ -425,6 +427,27 @@ fn commands_beside(matrix: Matrix) -> Vec<serde_json::Value> {
     };
     let derived = |leaf: &&Leaf| sabotage::beside(**leaf) == Beside::Derived;
     Leaf::ALL.iter().filter(derived).map(row).collect()
+}
+
+/// The rows of the changes around rivet; none for another matrix.
+fn changes_around(matrix: Matrix) -> Vec<serde_json::Value> {
+    if matrix != Matrix::Sabotage {
+        return Vec::new();
+    }
+    let row = |w: Walk| {
+        let (name, change) = (format!("{w:?}"), w.change());
+        let (walk, _) = name.split_once('(').expect("a walk of a change");
+        let kind = format!("Walk::{walk}(Change::{change:?})");
+        let body = (around::FILE, around::BODY);
+        live_row(
+            (&w.row_id(), &w.what()),
+            body,
+            &kind,
+            &change.engines(),
+            &[],
+        )
+    };
+    Walk::all().into_iter().map(row).collect()
 }
 
 /// Every state table, every command and every batch runner is graded by a derived row, by a scenario row of the sabotage matrix, or by the reason it needs none.

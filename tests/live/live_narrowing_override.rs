@@ -144,7 +144,7 @@ fn mssql_table() -> (String, MssqlTable) {
     (table, guard)
 }
 
-/// A SQL Server batch override is graded per result column: the table, an alias, a join and a CAST to a coarser type each draw the verdict their own column deserves, and the rows are what the verdict says; `timestamp_tz_ns` over `datetimeoffset(7)` stays refused by code.
+/// A SQL Server batch override is graded per result column: the table, an alias, a join and a CAST to a coarser type each draw the verdict their own column deserves, an undeclared `datetime2(7)` and `datetimeoffset(7)` are lossy, and the rows are what the verdict says.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_mssql_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
@@ -170,15 +170,39 @@ fn a_mssql_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
         (
             "table d7 ns",
             None,
-            "d7: timestamp_ns",
+            "d7: timestamp_ns, o7: timestamp_tz_ns",
             Verdict::Exact,
             "d7",
             "2024-01-02T03:04:05.123456700",
         ),
         (
+            "table o7 ns",
+            None,
+            "o7: timestamp_tz_ns, d7: timestamp_ns",
+            Verdict::Exact,
+            "o7",
+            "2024-01-02T03:04:05.123456700Z",
+        ),
+        (
+            "table d7 undeclared",
+            None,
+            "o7: timestamp_tz_ns",
+            Verdict::Lossy,
+            "d7",
+            "2024-01-02T03:04:05.123456",
+        ),
+        (
+            "table o7 undeclared",
+            None,
+            "d7: timestamp_ns",
+            Verdict::Lossy,
+            "o7",
+            "2024-01-02T03:04:05.123456Z",
+        ),
+        (
             "table d3",
             None,
-            "d3: timestamp",
+            "d3: timestamp, d7: timestamp_ns, o7: timestamp_tz_ns",
             Verdict::Exact,
             "d3",
             "2024-01-02T03:04:05.123",
@@ -243,17 +267,13 @@ fn a_mssql_batch_time_override_is_graded_by_the_result_column_it_lands_on() {
         }
     }
     assert_eq!(failed, Vec::<String>::new(), "cases failed");
-    for (decl, ctx) in [
-        ("o7: timestamp_tz_ns", "o7 ns"),
-        ("d7: date", "d7 date"),
-        ("o7: date", "o7 date"),
-    ] {
+    for (decl, ctx) in [("d7: date", "d7 date"), ("o7: date", "o7 date")] {
         let rig = Rig::mssql_batch(&t).export_line(&format!("columns: {{{decl}}}"));
         refused_on_check_and_run(&rig, PAIR_REFUSAL, ctx);
     }
 }
 
-/// A SQL Server CDC override is graded as the batch one: `datetime2(7)` and `datetimeoffset(7)` under a microsecond type are lossy, under their nanosecond type and over `datetime2(3)` exact; the change row holds what the verdict says.
+/// A SQL Server CDC override is graded as the batch one: `datetime2(7)` and `datetimeoffset(7)` under a microsecond type are lossy, under their nanosecond type and over `datetime2(3)` exact, an undeclared `datetime2(7)` lossy; the change row holds what the verdict says.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_mssql_cdc_time_override_is_graded_as_the_batch_override() {
@@ -268,14 +288,14 @@ fn a_mssql_cdc_time_override_is_graded_as_the_batch_override() {
         ),
         (
             "nso_cdc_msn",
-            "d7: timestamp_ns",
+            "d7: timestamp_ns, o7: timestamp_tz_ns",
             Verdict::Exact,
             "d7",
             "2024-01-02T03:04:05.123456700",
         ),
         (
             "nso_cdc_ms3",
-            "d3: timestamp",
+            "d3: timestamp, d7: timestamp_ns, o7: timestamp_tz_ns",
             Verdict::Exact,
             "d3",
             "2024-01-02T03:04:05.123",
@@ -288,8 +308,15 @@ fn a_mssql_cdc_time_override_is_graded_as_the_batch_override() {
             "2024-01-02T03:04:05.123456Z",
         ),
         (
-            "nso_cdc_mson",
+            "nso_cdc_msu",
             "o7: timestamp_tz_ns",
+            Verdict::Lossy,
+            "d7",
+            "2024-01-02T03:04:05.123456",
+        ),
+        (
+            "nso_cdc_mson",
+            "o7: timestamp_tz_ns, d7: timestamp_ns",
             Verdict::Exact,
             "o7",
             "2024-01-02T03:04:05.123456700Z",

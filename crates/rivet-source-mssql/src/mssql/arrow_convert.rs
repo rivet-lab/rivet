@@ -399,6 +399,35 @@ fn warn_time_scale_unread(mapping: TypeMapping, overridden: bool) -> TypeMapping
     mapping.with_warning(TIME_SCALE_UNREAD_WARNING)
 }
 
+/// An undeclared `datetime2` / `datetimeoffset` lands at microseconds: lossy with a warning where its scale is above 6 or the server did not say it.
+fn grade_timestamp_scale(
+    mapping: TypeMapping,
+    col: &Column,
+    overrides: &ColumnOverrides,
+    hints: Option<&CatalogHints>,
+) -> TypeMapping {
+    let scaled = matches!(
+        col.column_type(),
+        ColumnType::Datetime2 | ColumnType::DatetimeOffsetn
+    );
+    if !scaled || overrides.contains_key(col.name()) {
+        return mapping;
+    }
+    let fine = hints.is_some_and(|h| h.fine_timestamps.contains(col.name()));
+    let warning = match (fine, hints.is_some_and(|h| h.complete)) {
+        (true, _) => FINE_TIMESTAMP_WARNING,
+        (false, false) => TIMESTAMP_SCALE_UNREAD_WARNING,
+        (false, true) => return mapping,
+    };
+    if seeded!("fine-timestamp-cut-reported-exact", true, false) {
+        return mapping;
+    }
+    TypeMapping {
+        fidelity: crate::types::TypeFidelity::Lossy,
+        ..mapping.with_warning(warning)
+    }
+}
+
 /// `TypeMapping` for every column — drives `rivet check --type-report`.
 pub(super) fn mssql_type_mappings(
     columns: &[Column],
@@ -429,27 +458,7 @@ pub(super) fn mssql_type_mappings(
             } else {
                 mapping
             };
-            Ok(
-                if matches!(
-                    mapping.rivet_type,
-                    RivetType::Timestamp {
-                        unit: RivetTimeUnit::Nanosecond,
-                        ..
-                    }
-                ) && !overrides.contains_key(col.name())
-                {
-                    mapping.with_warning(FINE_TIMESTAMP_WARNING)
-                } else if native == "datetime2" && !overrides.contains_key(col.name()) {
-                    mapping.with_warning(
-                    "datetime2 → Timestamp(microsecond): the column's declared scale could not be \
-                     read from the catalog (a query that is not a single-table SELECT), so a \
-                     scale-7 column would lose its 100ns tick. Declare it `timestamp_ns` in \
-                     `columns:` to keep it; datetime2(0..6) is exact.",
-                )
-                } else {
-                    mapping
-                },
-            )
+            Ok(grade_timestamp_scale(mapping, col, overrides, hints))
         })
         .collect()
 }
@@ -469,8 +478,11 @@ pub(super) struct CatalogHints {
     pub complete: bool,
 }
 
-/// The warning on a sub-microsecond timestamp column delivered as `Timestamp(ns)`.
-const FINE_TIMESTAMP_WARNING: &str = "datetime2 / datetimeoffset with a scale above 6 → Timestamp(nanosecond): the 100ns tick is kept; the column holds 1677-09-21..2262-04-11, and a value outside it stops the export. Declare the column `timestamp` (or `timestamp_tz`) in `columns:` for microseconds over the full 0001..9999 range.";
+/// The warning on a `datetime2` / `datetimeoffset` column finer than a microsecond, delivered at microseconds.
+const FINE_TIMESTAMP_WARNING: &str = "datetime2 / datetimeoffset with a scale above 6 → Timestamp(microsecond): every year 0001..9999 is delivered and the 100ns digit is dropped. Declare the column `timestamp_ns` (`timestamp_tz_ns` for a datetimeoffset) in `columns:` to keep it; a nanosecond type holds 1677-09-21..2262-04-11, and a value outside it stops the export.";
+
+/// The warning on a `datetime2` / `datetimeoffset` column whose scale the server did not say.
+const TIMESTAMP_SCALE_UNREAD_WARNING: &str = "datetime2 / datetimeoffset → Timestamp(microsecond): the column's declared scale could not be read from the server, so the 100ns digit of a scale-7 column is dropped. Declare the column `timestamp_ns` (`timestamp_tz_ns` for a datetimeoffset) in `columns:` to keep it; a scale of 0..6 is exact.";
 
 impl CatalogHints {
     /// The hints of a statement whose `columns` (name, system type, scale) the server described, over the `decimals` its table declares.
@@ -520,7 +532,7 @@ const SQL_DATETIMEOFFSET: i32 = 43;
 const SQL_DECIMAL: i32 = 106;
 const SQL_NUMERIC: i32 = 108;
 
-/// A decimal's declared precision and scale, and a `datetime2` / `datetimeoffset` finer than a microsecond as nanoseconds (the first value's own scale decides over the catalog, so a query that re-types the column is read as written); a `columns:` override is never touched.
+/// A decimal's declared precision and scale, and a `time` finer than a microsecond as nanoseconds (the first value's own scale decides over the catalog, so a query that re-types the column is read as written); a `columns:` override is never touched.
 fn resolve_catalog_type(
     rivet: RivetType,
     col_name: &str,
@@ -536,15 +548,6 @@ fn resolve_catalog_type(
         rows.and_then(|(idx, rows)| decimal_scale_from_rows(idx, rows))
             .or_else(|| hints.and_then(|h| h.scales.get(col_name).copied())),
     );
-    let finer = seeded!(
-        "fine-timestamp-lands-at-microseconds",
-        false,
-        rows.and_then(|(idx, rows)| first_timestamp_scale(idx, rows))
-            .map_or_else(
-                || hints.is_some_and(|h| h.fine_timestamps.contains(col_name)),
-                |scale| scale > 6
-            )
-    );
     let finer_time = seeded!(
         "mssql-time7-lands-at-microseconds",
         false,
@@ -555,13 +558,6 @@ fn resolve_catalog_type(
             )
     );
     match rivet {
-        RivetType::Timestamp {
-            unit: RivetTimeUnit::Microsecond,
-            timezone,
-        } if finer && !overrides.contains_key(col_name) => RivetType::Timestamp {
-            unit: RivetTimeUnit::Nanosecond,
-            timezone,
-        },
         RivetType::Time {
             unit: RivetTimeUnit::Microsecond,
         } if finer_time && !overrides.contains_key(col_name) => RivetType::Time {
@@ -597,12 +593,12 @@ pub(super) fn types_wait_for_values(
     overrides: &ColumnOverrides,
     hints: Option<&CatalogHints>,
 ) -> bool {
-    use ColumnType::{Datetime2, DatetimeOffsetn, Decimaln, Numericn, Timen};
+    use ColumnType::{Decimaln, Numericn, Timen};
     columns.iter().any(|c| {
         let (name, wire) = (c.name(), c.column_type());
         let scale = |h: &CatalogHints| h.decimals.contains_key(name) || h.scales.contains_key(name);
         let undeclared = matches!(wire, Decimaln | Numericn) && !hints.is_some_and(scale)
-            || matches!(wire, Timen | Datetime2 | DatetimeOffsetn) && hints.is_none();
+            || wire == Timen && hints.is_none();
         undeclared && !overrides.contains_key(name)
     })
 }
@@ -617,43 +613,48 @@ fn first_time_scale(idx: usize, rows: &[Row]) -> Option<u8> {
     })
 }
 
-/// The scale of the first non-null `datetime2` / `datetimeoffset` value of column `idx` (every value of a column shares it).
-fn first_timestamp_scale(idx: usize, rows: &[Row]) -> Option<u8> {
-    rows.iter().find_map(|row| {
-        let value = cell(row, idx)?;
-        if let ColumnData::DateTime2(Some(dt)) = value {
-            return Some(dt.time().scale());
-        }
-        if let ColumnData::DateTimeOffset(Some(dto)) = value {
-            return Some(dto.datetime2().time().scale());
-        }
-        None
-    })
-}
-
 /// The engine name a SQL Server nanosecond refusal starts with.
 const NANOS_LABEL: &str = "mssql";
 
-/// The closing clause of a nanosecond refusal: the leg SQL Server admits `text` on.
-const NANOS_TEXT_SCOPE: &str = " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on \
-     the baseline leg and on a stream-only export alike); a `mode: cdc` export declares \
-     `timestamp` or `timestamp_tz`.";
+/// The closing clause of a nanosecond refusal over a `datetimeoffset`: what `timestamp_tz` keeps.
+const OFFSET_NANOS_SCOPE: &str =
+    " `timestamp_tz` keeps microseconds and drops a finer part silently.";
 
-/// The closing clause over a `datetimeoffset`, which also says what `timestamp_tz` keeps.
-const OFFSET_NANOS_TEXT_SCOPE: &str = " `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on \
-     the baseline leg and on a stream-only export alike). `timestamp_tz` keeps \
-     microseconds and drops a finer part silently; a `mode: cdc` export declares \
-     `timestamp_tz`.";
+/// The last non-null `datetime2` / `datetimeoffset` of `column` as the server sent it; `None` when the column is not delivered at microseconds.
+pub(super) fn last_instant(
+    schema: &SchemaRef,
+    rows: &[Row],
+    column: &str,
+    overrides: &ColumnOverrides,
+) -> Result<Option<NaiveDateTime>> {
+    let Ok(idx) = schema.index_of(column) else {
+        return Ok(None);
+    };
+    let target = schema.field(idx).data_type();
+    if !matches!(target, DataType::Timestamp(TimeUnit::Microsecond, _)) {
+        return Ok(None);
+    }
+    let filled = rows.iter().rev().find(|row| {
+        matches!(
+            cell(row, idx),
+            Some(ColumnData::DateTime2(Some(_)) | ColumnData::DateTimeOffset(Some(_)))
+        )
+    });
+    match filled {
+        Some(row) => utc_instant(row, idx, overrides.get(column), column, target),
+        None => Ok(None),
+    }
+}
 
-/// The cell's nanoseconds, or the refusal worded for its type: a `datetimeoffset` loses its offset on a CDC stream, any other date-time does not.
+/// The cell's nanoseconds, or the refusal worded for its type: over a `datetimeoffset` it also says what `timestamp_tz` drops.
 fn cell_nanos_or_refuse(row: &Row, idx: usize, dt: NaiveDateTime, column: &str) -> Result<i64> {
     let text_scope = match cell(row, idx) {
         Some(ColumnData::DateTimeOffset(_)) => seeded!(
             "mssql-offset-nanos-refusal-advises-text",
-            NANOS_TEXT_SCOPE,
-            OFFSET_NANOS_TEXT_SCOPE
+            "",
+            OFFSET_NANOS_SCOPE
         ),
-        _ => NANOS_TEXT_SCOPE,
+        _ => "",
     };
     timestamp_nanos_or_refuse(dt, NANOS_LABEL, text_scope, column)
 }
@@ -1349,10 +1350,11 @@ mod type_map_tests {
 mod tests {
     use crate::mssql::arrow_convert::{
         CatalogHints, FINE_TIMESTAMP_WARNING, MssqlCellSource, SQL_DATETIME2, SQL_DATETIMEOFFSET,
-        SQL_DECIMAL, SQL_NUMERIC, SQL_TIME, TIME_SCALE_UNREAD_WARNING, binary_cell, cell_text,
-        cell_type_name, decimal_cell, first_timestamp_scale, is_null_cell, mssql_columns_to_schema,
-        mssql_rows_to_record_batch, mssql_type_mappings, naive_micros, renders_as_text,
-        rescale_i128, resolve_catalog_type, row_bytes, types_wait_for_values, uuid_cell,
+        SQL_DECIMAL, SQL_NUMERIC, SQL_TIME, TIME_SCALE_UNREAD_WARNING,
+        TIMESTAMP_SCALE_UNREAD_WARNING, binary_cell, cell_text, cell_type_name, decimal_cell,
+        is_null_cell, mssql_columns_to_schema, mssql_rows_to_record_batch, mssql_type_mappings,
+        naive_micros, renders_as_text, rescale_i128, resolve_catalog_type, row_bytes,
+        types_wait_for_values, uuid_cell,
     };
     use crate::types::{ColumnOverrides, RivetType, TimeUnit as RivetTimeUnit};
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
@@ -1951,7 +1953,7 @@ mod tests {
         assert_eq!(of("other"), decimal(38, 0));
     }
 
-    /// A column the catalog marks finer than a microsecond is delivered as nanoseconds; every other column and every `columns:` override keeps its type.
+    /// A decimal or a time of day waits for its first value where nothing declares its scale; a timestamp is microseconds whatever its scale.
     #[test]
     fn a_type_waits_for_a_value_only_where_nothing_declares_it() {
         let waits = |t: ColumnType, hints: Option<&CatalogHints>, overrides: &ColumnOverrides| {
@@ -1967,65 +1969,80 @@ mod tests {
             assert!(!waits(decimal, Some(&scaled), &none));
             assert!(!waits(decimal, None, &over));
         }
-        for time in [
-            ColumnType::Timen,
+        assert!(waits(ColumnType::Timen, None, &none));
+        assert!(!waits(ColumnType::Timen, Some(&other), &none));
+        assert!(!waits(ColumnType::Timen, None, &over));
+        for typed in [
+            ColumnType::Int4,
             ColumnType::Datetime2,
             ColumnType::DatetimeOffsetn,
         ] {
-            assert!(waits(time, None, &none));
-            assert!(!waits(time, Some(&other), &none));
-            assert!(!waits(time, None, &over));
+            assert!(!waits(typed, None, &none), "{typed:?}");
         }
-        assert!(!waits(ColumnType::Int4, None, &none));
     }
 
+    /// An undeclared timestamp lands at microseconds whatever its scale: lossy with a warning where the server calls it finer or does not say, exact where it says it is not.
     #[test]
-    fn a_fine_timestamp_column_is_nanoseconds_and_its_neighbours_are_untouched() {
-        let ts = |unit, tz: Option<&str>| RivetType::Timestamp {
+    fn a_fine_timestamp_column_is_microseconds_and_says_what_it_drops() {
+        use crate::types::TypeFidelity::{Exact, Lossy};
+        let stamp = |unit, tz: Option<&str>| RivetType::Timestamp {
             unit,
             timezone: tz.map(str::to_string),
         };
-        let hints = CatalogHints {
-            fine_timestamps: [
-                "fine".to_string(),
-                "fine_tz".to_string(),
-                "forced".to_string(),
-            ]
-            .into_iter()
-            .collect(),
-            ..CatalogHints::default()
+        let us = |tz| stamp(RivetTimeUnit::Microsecond, tz);
+        let columns = [
+            Column::new("naive".into(), ColumnType::Datetime2),
+            Column::new("zoned".into(), ColumnType::DatetimeOffsetn),
+            Column::new("old".into(), ColumnType::Datetimen),
+        ];
+        let graded = |overrides: &ColumnOverrides, hints: Option<&CatalogHints>| {
+            mssql_type_mappings(&columns, overrides, hints)
+                .unwrap()
+                .into_iter()
+                .map(|m| (m.rivet_type, m.fidelity, m.warnings))
+                .collect::<Vec<_>>()
         };
         let none = ColumnOverrides::new();
-        let resolve = |rivet, name, overrides: &ColumnOverrides| {
-            resolve_catalog_type(rivet, name, overrides, Some(&hints), None)
+        let exact = |t| (t, Exact, Vec::new());
+        let cut = |t, why: &str| (t, Lossy, vec![why.to_string()]);
+        let described = |scale| {
+            let of = |name: &str, t| (name.to_string(), t, scale);
+            let columns = [of("naive", SQL_DATETIME2), of("zoned", SQL_DATETIMEOFFSET)];
+            CatalogHints::described(HashMap::new(), &columns)
         };
-        let us = || ts(RivetTimeUnit::Microsecond, None);
-        let ns = || ts(RivetTimeUnit::Nanosecond, None);
-        assert_eq!(resolve(us(), "fine", &none), ns());
         assert_eq!(
-            resolve(
-                ts(RivetTimeUnit::Microsecond, Some("UTC")),
-                "fine_tz",
-                &none
-            ),
-            ts(RivetTimeUnit::Nanosecond, Some("UTC"))
+            graded(&none, Some(&described(7))),
+            [
+                cut(us(None), FINE_TIMESTAMP_WARNING),
+                cut(us(Some("UTC")), FINE_TIMESTAMP_WARNING),
+                exact(us(None)),
+            ]
         );
         assert_eq!(
-            resolve(us(), "scale6", &none),
-            us(),
-            "datetime2(0..6) is exact"
+            graded(&none, Some(&described(6))),
+            [exact(us(None)), exact(us(Some("UTC"))), exact(us(None))]
         );
-        let forced: ColumnOverrides = [("forced".to_string(), us())].into_iter().collect();
+        let unsaid = CatalogHints::default();
+        for hints in [None, Some(&unsaid)] {
+            assert_eq!(
+                graded(&none, hints),
+                [
+                    cut(us(None), TIMESTAMP_SCALE_UNREAD_WARNING),
+                    cut(us(Some("UTC")), TIMESTAMP_SCALE_UNREAD_WARNING),
+                    exact(us(None)),
+                ]
+            );
+        }
+        let ns = |tz| stamp(RivetTimeUnit::Nanosecond, tz);
+        let kept: ColumnOverrides = [
+            ("naive".to_string(), ns(None)),
+            ("zoned".to_string(), ns(Some("UTC"))),
+        ]
+        .into_iter()
+        .collect();
         assert_eq!(
-            resolve(us(), "forced", &forced),
-            us(),
-            "an override is the operator's word"
-        );
-        assert_eq!(resolve(RivetType::Int32, "fine", &none), RivetType::Int32);
-        assert_eq!(
-            resolve_catalog_type(us(), "fine", &none, None, None),
-            us(),
-            "no catalog read, no first-batch evidence: the mapping is unchanged"
+            graded(&kept, Some(&described(7))),
+            [exact(ns(None)), exact(ns(Some("UTC"))), exact(us(None))]
         );
     }
 
@@ -2100,7 +2117,7 @@ mod tests {
         }
     }
 
-    /// A datetime2 or time column whose scale the catalog did not give is warned, a fine one by the catalog is not, and an override is the operator's word.
+    /// A datetime2 or time column whose scale the catalog did not give is warned, a fine datetime2 is warned of its cut, and an override is the operator's word.
     #[test]
     fn a_catalog_blind_time_column_is_warned_unless_it_is_fine_or_overridden() {
         let row = Row::builder()
@@ -2116,7 +2133,7 @@ mod tests {
         };
         let none = ColumnOverrides::new();
         let blind = warnings(&none, None);
-        assert!(blind[0][0].starts_with("datetime2 → Timestamp(microsecond)"));
+        assert_eq!(blind[0], vec![TIMESTAMP_SCALE_UNREAD_WARNING.to_string()]);
         assert_eq!(blind[1], vec![TIME_SCALE_UNREAD_WARNING.to_string()]);
         let empty = CatalogHints::default();
         assert_eq!(warnings(&none, Some(&empty)), blind);
@@ -2182,72 +2199,6 @@ mod tests {
                 .unwrap();
             assert_eq!(col.value(0), want, "{increments}");
         }
-    }
-
-    /// The first non-null datetime2 / datetimeoffset value's own scale decides the type over the catalog; with no such value the catalog decides.
-    #[test]
-    fn a_fine_timestamp_is_read_from_the_first_values_own_scale() {
-        use tiberius::time::{Date, DateTime2, DateTimeOffset, Time};
-        let dt2 = |scale: u8| DateTime2::new(Date::new(693_595), Time::new(1, scale));
-        let one =
-            |name: &'static str, ty, data| vec![Row::builder().column(name, ty, data).build()];
-        let datetime2 = |scale: u8| {
-            one(
-                "t",
-                ColumnType::Datetime2,
-                ColumnData::DateTime2(Some(dt2(scale))),
-            )
-        };
-        let offset = |scale: u8| {
-            one(
-                "t",
-                ColumnType::DatetimeOffsetn,
-                ColumnData::DateTimeOffset(Some(DateTimeOffset::new(dt2(scale), 60))),
-            )
-        };
-        let us = RivetType::Timestamp {
-            unit: RivetTimeUnit::Microsecond,
-            timezone: None,
-        };
-        let ns = RivetType::Timestamp {
-            unit: RivetTimeUnit::Nanosecond,
-            timezone: None,
-        };
-        let none = ColumnOverrides::new();
-        let catalog_fine = CatalogHints {
-            fine_timestamps: ["t".to_string()].into_iter().collect(),
-            ..CatalogHints::default()
-        };
-        let catalog_empty = CatalogHints {
-            ..CatalogHints::default()
-        };
-        let resolve = |hints: Option<&CatalogHints>, rows: &[Row]| {
-            resolve_catalog_type(us.clone(), "t", &none, hints, Some((0, rows)))
-        };
-        for scale in [7, 0] {
-            assert_eq!(first_timestamp_scale(0, &datetime2(scale)), Some(scale));
-            assert_eq!(first_timestamp_scale(0, &offset(scale)), Some(scale));
-        }
-        assert_eq!(resolve(None, &datetime2(7)), ns, "a query's scale-7 column");
-        assert_eq!(resolve(None, &offset(7)), ns, "a query's scale-7 offset");
-        assert_eq!(resolve(None, &datetime2(6)), us, "scale 6 is exact");
-        assert_eq!(resolve(None, &datetime2(0)), us);
-        assert_eq!(
-            resolve(Some(&catalog_fine), &datetime2(3)),
-            us,
-            "the value's scale over the catalog"
-        );
-        assert_eq!(resolve(Some(&catalog_empty), &datetime2(7)), ns);
-        let nulls = one("t", ColumnType::Datetime2, ColumnData::DateTime2(None));
-        assert_eq!(first_timestamp_scale(0, &nulls), None);
-        assert_eq!(
-            resolve(Some(&catalog_fine), &nulls),
-            ns,
-            "all null: the catalog"
-        );
-        assert_eq!(resolve(Some(&catalog_empty), &nulls), us);
-        let text = one("t", ColumnType::NVarchar, ColumnData::String(None));
-        assert_eq!(first_timestamp_scale(0, &text), None);
     }
 
     #[test]
@@ -2499,7 +2450,7 @@ mod error_code_tests {
         );
         let said = |held: &str| {
             format!(
-                "mssql column 'v': mssql: column `v` holds {held}, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would lose the value. Declare `v: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`."
+                "mssql column 'v': mssql: column `v` holds {held}, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a `timestamp_ns` / `timestamp_tz_ns` declaration) delivers, and writing it as NULL would lose the value. Declare `v: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`."
             )
         };
         let offset = refusal(
@@ -2507,17 +2458,11 @@ mod error_code_tests {
             ColumnData::DateTimeOffset(Some(DateTimeOffset::new(dt2, 120))),
             Some("UTC"),
         );
-        assert_eq!(
-            plain,
-            format!(
-                "{} `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike); a `mode: cdc` export declares `timestamp` or `timestamp_tz`.",
-                said("2300-01-01 00:00:00.000000100")
-            )
-        );
+        assert_eq!(plain, said("2300-01-01 00:00:00.000000100"));
         assert_eq!(
             offset,
             format!(
-                "{} `text` is for a batch export (SQL Server refuses it on a `mode: cdc` export, on the baseline leg and on a stream-only export alike). `timestamp_tz` keeps microseconds and drops a finer part silently; a `mode: cdc` export declares `timestamp_tz`.",
+                "{} `timestamp_tz` keeps microseconds and drops a finer part silently.",
                 said("2300-01-01 00:00:00.000000100")
             )
         );

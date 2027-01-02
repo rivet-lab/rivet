@@ -255,11 +255,21 @@ mod tests {
             .exports_nothing()
         };
         let overrides = ColumnOverrides::new();
-        let batch =
-            type_report::probe_mappings(&mut unmapped(), ReadAs::Derived, "q", &overrides).unwrap();
+        let batch = type_report::probe_mappings(
+            &mut unmapped(),
+            ReadAs::Derived,
+            &crate::sql::Statement::in_test("q"),
+            &overrides,
+        )
+        .unwrap();
         assert_eq!(batch[0].refusal.as_deref(), Some("no arrow type"));
-        let stream =
-            type_report::probe_mappings(&mut unmapped(), ReadAs::Stream, "q", &overrides).unwrap();
+        let stream = type_report::probe_mappings(
+            &mut unmapped(),
+            ReadAs::Stream,
+            &crate::sql::Statement::in_test("q"),
+            &overrides,
+        )
+        .unwrap();
         assert_eq!(stream[0].refusal, None);
     }
 
@@ -275,7 +285,7 @@ mod tests {
         let units = |relation: Option<&str>| {
             vec![type_report::ReportUnit {
                 table: None,
-                query: "q".into(),
+                query: crate::sql::Statement::in_test("q"),
                 relation: relation.map(str::to_string),
             }]
         };
@@ -324,7 +334,7 @@ mod tests {
         let err = type_report::probe_mappings(
             &mut table(),
             ReadAs::Stream,
-            "q",
+            &crate::sql::Statement::in_test("q"),
             &declared(RivetType::Int64),
         )
         .unwrap_err();
@@ -332,7 +342,7 @@ mod tests {
         type_report::probe_mappings(
             &mut table(),
             ReadAs::Stream,
-            "q",
+            &crate::sql::Statement::in_test("q"),
             &declared(RivetType::String),
         )
         .expect("a string override is not the batch table's pair");
@@ -722,9 +732,18 @@ exports:
         assert_eq!(
             units,
             vec![
-                (Some("orders".into()), "SELECT * FROM orders".to_string()),
-                (Some("customers".into()), "SELECT * FROM customers".into()),
-                (Some("line_items".into()), "SELECT * FROM line_items".into()),
+                (
+                    Some("orders".into()),
+                    crate::sql::Statement::in_test("SELECT * FROM orders")
+                ),
+                (
+                    Some("customers".into()),
+                    crate::sql::Statement::in_test("SELECT * FROM customers")
+                ),
+                (
+                    Some("line_items".into()),
+                    crate::sql::Statement::in_test("SELECT * FROM line_items")
+                ),
             ],
             "each captured table is its own resolver unit, probed the way the \
              capture probes it"
@@ -752,7 +771,10 @@ exports:
         let units = report_units(&config.exports[0], std::path::Path::new("."), None).unwrap();
         assert_eq!(
             units,
-            vec![(None, "SELECT * FROM public.orders".to_string())],
+            vec![(
+                None,
+                crate::sql::Statement::in_test("SELECT * FROM public.orders")
+            )],
             "a `table:` export resolves its own query, unnamed — the export is the unit"
         );
     }
@@ -985,7 +1007,7 @@ exports:
         )?;
         Ok(units
             .into_iter()
-            .map(|u| (u.table, u.query, u.relation))
+            .map(|u| (u.table, u.query.to_string(), u.relation))
             .collect())
     }
 
@@ -1123,7 +1145,12 @@ exports:
                 } else {
                     ReadAs::Derived
                 };
-                probe_mappings(source, read, "q", &overrides)
+                probe_mappings(
+                    source,
+                    read,
+                    &crate::sql::Statement::in_test("q"),
+                    &overrides,
+                )
             }
             .unwrap()
             .into_iter()
@@ -1196,9 +1223,8 @@ exports:
         assert_eq!(
             reason,
             "the source column holds more than 6 fraction digits of a second and this override keeps 6 \
-             — the finer digits are truncated at run; this is lossy, not exact. To keep them, drop the \
-             override on SQL Server (`time(7)`, `datetime2(7)` and `datetimeoffset(7)` keep nanoseconds by default) \
-             or declare `timestamp_ns` / `timestamp_tz_ns` on Oracle"
+             — the finer digits are truncated at run; this is lossy, not exact. To keep them, declare \
+             `timestamp_ns` / `timestamp_tz_ns`, or `time_ns` for a SQL Server `time(7)`"
         );
         for kept in [
             timestamp(Nanosecond, false),
@@ -1228,7 +1254,13 @@ exports:
         let probe = |source: &mut ScriptedSource, ov: &[(&str, RivetType)]| {
             let overrides: ColumnOverrides =
                 ov.iter().map(|(c, t)| (c.to_string(), t.clone())).collect();
-            probe_mappings(source, ReadAs::Derived, "q", &overrides).unwrap()
+            probe_mappings(
+                source,
+                ReadAs::Derived,
+                &crate::sql::Statement::in_test("q"),
+                &overrides,
+            )
+            .unwrap()
         };
         let mut asked = Described::failing(&[("d", "datetime2", ns())], &["d"]);
         for ov in [("d", RivetType::String), ("d", ns())] {
@@ -1264,7 +1296,7 @@ exports:
         assert_eq!(got[0].warnings.len(), 1, "{:?}", got[0].warnings);
         assert!(got[0].warnings[0].contains("describe refused"));
         assert!(
-            got[0].warnings[0].contains("To keep every digit, drop the override on SQL Server"),
+            got[0].warnings[0].contains("To keep every digit, declare `timestamp_ns`"),
             "{:?}",
             got[0].warnings
         );
@@ -1275,10 +1307,16 @@ exports:
         let overrides: ColumnOverrides = [("d".to_string(), timestamp(Microsecond, false))]
             .into_iter()
             .collect();
-        let got = probe_mappings(&mut stream, ReadAs::Stream, "q", &overrides).unwrap();
+        let got = probe_mappings(
+            &mut stream,
+            ReadAs::Stream,
+            &crate::sql::Statement::in_test("q"),
+            &overrides,
+        )
+        .unwrap();
         assert_eq!(got[0].fidelity, TypeFidelity::Lossy, "stream");
         assert!(
-            got[0].warnings[0].contains("To keep every digit, drop the override on SQL Server"),
+            got[0].warnings[0].contains("To keep every digit, declare `timestamp_ns`"),
             "{:?}",
             got[0].warnings
         );
@@ -1298,7 +1336,13 @@ exports:
         let overrides: ColumnOverrides = [("cut".to_string(), timestamp(Microsecond, false))]
             .into_iter()
             .collect();
-        let got = probe_mappings(&mut source, ReadAs::Derived, "q", &overrides).unwrap();
+        let got = probe_mappings(
+            &mut source,
+            ReadAs::Derived,
+            &crate::sql::Statement::in_test("q"),
+            &overrides,
+        )
+        .unwrap();
         assert_eq!(got[0].fidelity, TypeFidelity::Exact, "{:?}", got[0]);
         assert!(got[0].warnings.is_empty(), "{:?}", got[0].warnings);
         assert_eq!(got[1].fidelity, TypeFidelity::Lossy);

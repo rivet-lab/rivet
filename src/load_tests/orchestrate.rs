@@ -6,12 +6,11 @@ use rivet_load::facade::load::orchestrate::*;
 mod load_ledger_tests {
     use crate::load_tests::orchestrate::live_only_decisions;
     use rivet_load::facade::load::orchestrate::{
-        IncrementalReport, LedgerSignal, LegLedger, LoadCtx, LoadJob, RebaselineAction,
-        aggregate_load_failures, build_missing_base, cdc_ok_line, cdc_work, execute_load,
-        failures_of, full_leg, hand_off_state, holds_whole_table_pass, load_incremental_job,
-        load_one_cdc_base, open_state, ownership_after_leg, rebaseline_action, rebaseline_refusal,
-        rebaseline_shape, rebuild_note, reconnect, require_pk, resolve_run_id, take_table_lease,
-        up_to_date_line,
+        IncrementalReport, Ledger, LegLedger, LoadCtx, LoadJob, aggregate_load_failures,
+        build_missing_base, cdc_ok_line, cdc_work, execute_load, failures_of, full_leg,
+        holds_whole_table_pass, load_incremental_job, load_one_cdc_base, open_state,
+        ownership_after_leg, rebaseline_refusal, rebaseline_shape, rebuild_note, require_pk,
+        resolve_run_id, take_table_lease, up_to_date_line,
     };
 
     use crate::error::Result;
@@ -25,30 +24,33 @@ mod load_ledger_tests {
     fn the_shared_pool_helpers_keep_state_leases_and_failures() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("rivet.yaml");
-        let state = open_state(cfg.to_str().unwrap(), "stateless").expect("a writable dir opens");
+        let state = open_state(cfg.to_str().unwrap()).expect("a writable dir opens");
 
-        let lease = take_table_lease(Some(&state), &"p.d.orders".into()).unwrap();
+        let lease = take_table_lease(&state, &"p.d.orders".into(), "p.d.orders").unwrap();
         assert!(lease.is_held(), "the first taker holds the table");
-        let Err(busy) = take_table_lease(Some(&state), &"p.d.orders".into()) else {
+        let Err(busy) = take_table_lease(&state, &"p.d.orders".into(), "p.d.orders") else {
             panic!("a held table must refuse a second taker");
         };
         assert!(format!("{busy:#}").contains("p.d.orders"), "{busy:#}");
         drop(lease);
-        assert!(
-            take_table_lease(None, &"p.d.orders".into())
-                .unwrap()
-                .is_held()
-        );
 
-        let (state_ref, had) = hand_off_state(Some(state), None, 1);
-        assert!(had && state_ref.is_some());
-        assert!(matches!(
-            reconnect(state_ref.as_ref(), "drain"),
-            Some(Some(_))
-        ));
-        assert!(matches!(reconnect(None, "drain"), Some(None)));
-        let (none_ref, none_had) = hand_off_state(None, None, 1);
-        assert!(!none_had && none_ref.is_none());
+        let ledger = Ledger::handed_off(state, None, 1);
+        assert_eq!(ledger.workers, 1);
+        assert!(ledger.reopen("load").is_some());
+        let lost = |ledger: &Ledger| {
+            let e = ledger.no_outcome("load", "orders");
+            (crate::error::classify_exit(&e), format!("{e:#}"))
+        };
+        assert_eq!(lost(&ledger).0, 6, "a worker that had its store panicked");
+        std::fs::remove_dir_all(dir.path()).unwrap();
+        assert!(ledger.reopen("load").is_none());
+        let (exit, said) = lost(&ledger);
+        assert_eq!(exit, 1, "a directory that is gone is no retry: {said}");
+        assert!(said.contains("Nothing was written"), "{said}");
+        let Err(unopened) = open_state(cfg.to_str().unwrap()) else {
+            panic!("a state that cannot be opened must stop the command");
+        };
+        assert!(format!("{unopened:#}").contains("nothing was written"));
 
         let failed = failures_of(vec![
             Ok(()),
@@ -138,9 +140,12 @@ mod load_ledger_tests {
         keyless.load.pk = load::plan::KeyColumns::None;
         assert_eq!(
             require_pk(&keyless, "incremental").unwrap_err().to_string(),
-            "export `c1` loads by append (each run carries only the keys past the last one) but \
-             has no primary key for the current-state dedup view — its `load:` block sets \
-             `pk: none`, so name the key there instead (e.g. `pk: [id]`)"
+            format!(
+                "export `c1` loads by append (each run carries only the keys past the last one) but \
+                 has no primary key for the current-state dedup view — its `load:` block sets \
+                 `pk: none`, so name the key there instead (e.g. `pk: [id]`). {}",
+                crate::sql::UNHELD_KEY
+            )
         );
     }
 
@@ -164,28 +169,12 @@ mod load_ledger_tests {
             &["gs://b/exports/base/snapshot/cdc-000000.parquet".into()],
             "gs://b/exports/base/snapshot"
         ));
-        use LedgerSignal::*;
-        use RebaselineAction::*;
-        assert_eq!(LedgerSignal::classify(true, true), Errored, "errored wins");
-        assert_eq!(LedgerSignal::classify(false, true), Available);
-        assert_eq!(LedgerSignal::classify(false, false), AbsentByDesign);
-        assert_eq!(rebaseline_action(true, Available), Refuse);
-        assert_eq!(
-            rebaseline_action(true, Errored),
-            Refuse,
-            "a ledger BLIP must fail safe — note-and-proceed appended a doomed \
-             baseline and cleanup then deleted the evidence (round-9)"
-        );
-        assert_eq!(rebaseline_action(true, AbsentByDesign), WarnStateless);
-        for l in [Available, Errored, AbsentByDesign] {
-            assert_eq!(rebaseline_action(false, l), Proceed);
-        }
         let msg = rebaseline_refusal("p.d.t", &crate::bigquery::BigQuery);
         assert!(msg.contains("TRUNCATE TABLE `p.d.t__changes`"));
         let sf = rebaseline_refusal("d.s.t", &crate::snowflake::Snowflake);
         assert!(
-            sf.contains("TRUNCATE TABLE d.s.t__changes;") && !sf.contains("TRUNCATE TABLE `"),
-            "the pasted remedy must parse on Snowflake (bare fqtn in the STATEMENT): {sf}"
+            sf.contains("TRUNCATE TABLE d.s.\"T__CHANGES\";") && !sf.contains("TRUNCATE TABLE `"),
+            "the pasted remedy must parse on Snowflake (no back-ticks in the STATEMENT): {sf}"
         );
         assert!(msg.contains("re-run this same"));
         assert!(msg.contains("Nothing was consumed"));
@@ -199,7 +188,7 @@ mod load_ledger_tests {
             active_at_fetch: Some(Default::default()),
             marker_active: Default::default(),
             source_prefix: "gs://b/p/",
-            state: Some(state),
+            state,
             load_id,
             export_name: "orders",
             target: TARGET.into(),
@@ -295,7 +284,7 @@ mod load_ledger_tests {
     ) -> LoadJob<'a> {
         LoadJob {
             plan,
-            state: Some(state),
+            state,
             load_id: "L1",
             allow_source_drift: false,
             mode: load::plan::LoadMode::Cdc,
@@ -601,7 +590,7 @@ mod load_ledger_tests {
                     fill: None,
                     read_from: None,
                 }];
-                let m = live_only_decisions::success_manifest("r-d", "part-0.parquet");
+                let m = one_part("r-d", part(days).len());
                 live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-d.json",
@@ -772,7 +761,7 @@ mod load_ledger_tests {
                 let mut plan = cdc_plan(&dir, "orders_lists");
                 plan.mode = mode;
                 plan.specs = declared.clone().map(list_spec).into_iter().collect();
-                let m = live_only_decisions::success_manifest("r-l", "part-0.parquet");
+                let m = one_part("r-l", bytes.len());
                 live_only_decisions::write_at(
                     &dir,
                     "p/manifest-r-l.json",
@@ -816,7 +805,7 @@ mod load_ledger_tests {
         let dir = tempfile::tempdir().expect("a temp prefix");
         let state = StateStore::open_in_memory().unwrap();
         let plan = cdc_plan(&dir, "orders_busy");
-        let m = live_only_decisions::success_manifest("r-busy", "part-0.parquet");
+        let m = one_part("r-busy", b"PAR1".len());
         live_only_decisions::write_at(
             &dir,
             "p/manifest-r-busy.json",
@@ -846,7 +835,7 @@ mod load_ledger_tests {
         let state = StateStore::open_in_memory().unwrap();
         let mut plan = cdc_plan(&dir, "orders_retry");
         plan.mode = load::plan::LoadMode::Full;
-        let m = live_only_decisions::success_manifest("r-1", "part-0.parquet");
+        let m = one_part("r-1", b"PAR1".len());
         live_only_decisions::write_at(
             &dir,
             "p/manifest-r-1.json",
@@ -894,6 +883,13 @@ mod load_ledger_tests {
             format!("{err:#}").contains("consumed no run"),
             "the refusal says a never-completed first load can be dropped safely: {err:#}"
         );
+    }
+
+    /// The manifest of `run` whose one part, `part-0.parquet`, holds `bytes` bytes.
+    fn one_part(run: &str, bytes: usize) -> crate::manifest::RunManifest {
+        let mut m = live_only_decisions::success_manifest(run, "part-0.parquet");
+        m.parts[0].size_bytes = u64::try_from(bytes).unwrap();
+        m
     }
 
     /// Stage one successful run with one part under the plan's `p/` prefix.
@@ -1107,22 +1103,19 @@ mod load_ledger_tests {
             at("r-old", "orders", "2026-08-21T00:00:00Z"),
             at("r-new", "orders", "2026-08-21T01:00:00Z"),
         ];
-        assert_eq!(ids(&bucket_writers(Some(&state), &two)), ["r-new"]);
+        assert_eq!(ids(&bucket_writers(&state, &two)), ["r-new"]);
         let tie = [
             at("r-a", "orders", "2026-08-21T00:00:00Z"),
             at("r-b", "orders", "2026-08-21T00:00:00Z"),
         ];
-        assert_eq!(ids(&bucket_writers(Some(&state), &tie)), ["r-a", "r-b"]);
+        assert_eq!(ids(&bucket_writers(&state, &tie)), ["r-a", "r-b"]);
         let families = [
             at("r-a", "orders", "2026-08-21T00:00:00Z"),
             at("r-b", "items", "2026-08-21T01:00:00Z"),
         ];
-        assert_eq!(
-            ids(&bucket_writers(Some(&state), &families)),
-            ["r-a", "r-b"]
-        );
+        assert_eq!(ids(&bucket_writers(&state, &families)), ["r-a", "r-b"]);
         finished_row(&state, "r-new");
-        assert!(bucket_writers(Some(&state), &two).is_empty());
+        assert!(bucket_writers(&state, &two).is_empty());
         state
             .runs()
             .begin_run_under_lease(
@@ -1134,7 +1127,7 @@ mod load_ledger_tests {
             )
             .unwrap();
         assert!(
-            bucket_writers(Some(&state), &two).is_empty(),
+            bucket_writers(&state, &two).is_empty(),
             "a running row is the ledger's to report, not the bucket's"
         );
     }
@@ -1154,7 +1147,7 @@ mod load_ledger_tests {
             ),
             listed("r-mark", "batch", "orders", "2026-08-21T01:00:00Z", Running),
         ];
-        assert_eq!(ids(&bucket_writers(Some(&state), &batch)), ["r-mark"]);
+        assert_eq!(ids(&bucket_writers(&state, &batch)), ["r-mark"]);
         let cdc = [listed(
             "r-cdc",
             "cdc",
@@ -1162,9 +1155,10 @@ mod load_ledger_tests {
             "2026-08-21T00:00:00Z",
             Success,
         )];
-        assert!(
-            bucket_writers(None, &cdc).is_empty(),
-            "a stateless load has no ledger to ask and keeps its documented degradation"
+        assert_eq!(
+            ids(&bucket_writers(&state, &cdc)),
+            ["r-cdc"],
+            "no ledger row says it ended"
         );
         let marker = [listed(
             "r-cdc",
@@ -1173,11 +1167,7 @@ mod load_ledger_tests {
             "2026-08-21T00:00:00Z",
             Running,
         )];
-        assert_eq!(ids(&bucket_writers(Some(&state), &marker)), ["r-cdc"]);
-        assert_eq!(
-            bucket_writers(None, &marker),
-            load::reconcile::active_running_run_ids(&marker)
-        );
+        assert_eq!(ids(&bucket_writers(&state, &marker)), ["r-cdc"]);
     }
 
     /// The statuses the ledger holds for `target`, newest first.
@@ -1218,7 +1208,7 @@ mod load_ledger_tests {
                     .map(|e| (crate::error::classify_exit(e), crate::error::error_code(e))),
                 writes: writes.borrow().clone(),
                 ledger: statuses(state, target),
-                next: ownership_of(Some(state), &target.into(), "load"),
+                next: ownership_of(state, &target.into(), "load"),
             }
         }
 
@@ -1713,7 +1703,7 @@ mod load_ledger_tests {
             loaded_leg(&state, "db.left_out", "r-base", "keyset", 0);
             delivered_before(&state, &plan, "db.left_out", "r-0", "cdc", buffered_rows);
             let fake = crate::load_tests::fake_loader(0).with_kind("left_out__changes", buffer);
-            build_missing_base(&plan, Some(&state), &fake).unwrap();
+            build_missing_base(&plan, &state, &fake).unwrap();
             built.push(!fake.writes().borrow().is_empty());
         }
         assert_eq!(built, [true, true, false]);
@@ -1737,7 +1727,7 @@ mod load_ledger_tests {
                 .with_kind("emptied__changes", changes)
                 .holding("emptied", rows)
                 .holding("emptied__changes", changed);
-            load::missing_tables::refuse_missing_table(&plan, Some(&state), &fake, runs).unwrap()
+            load::missing_tables::refuse_missing_table(&plan, &state, &fake, runs).unwrap()
         };
         let (log, base) = (CdcLayout::LogAndView, CdcLayout::BaseAndBuffer);
         let note = noted(log, View, 9, Table, 0, &delta).expect("an emptied log");
@@ -1764,6 +1754,31 @@ mod load_ledger_tests {
                 None,
                 "{why}"
             );
+        }
+    }
+
+    /// A first load is told that a start is not recorded only for a run that paged by key and delivered rows.
+    #[test]
+    fn only_a_keyset_run_with_rows_is_noted_as_not_recording_its_start() {
+        let noted = |strategy: &str, rows: i64| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let layout = load::plan::CdcLayout::LogAndView;
+            let plan = plan_of(&dir, "fresh", load::plan::LoadMode::Incremental, layout);
+            let mut m = live_only_decisions::success_manifest("r-1", "p.parquet");
+            (m.mode, m.row_count) = ("incremental".into(), rows);
+            let read = serde_json::json!({"strategy": strategy, "cursor_low": "6"});
+            m.source.extraction = Some(serde_json::from_value(read).unwrap());
+            let (fake, runs) = (crate::load_tests::fake_loader(0), [("k".to_string(), m)]);
+            load::missing_tables::refuse_missing_table(&plan, &state, &fake, &runs).unwrap()
+        };
+        let note = noted("keyset", 2).expect("a keyset run with rows");
+        assert!(
+            note.starts_with("`db.fresh` is created from runs of an older rivet"),
+            "{note}"
+        );
+        for (strategy, rows) in [("keyset", 0), ("full", 2), ("full", 0)] {
+            assert_eq!(noted(strategy, rows), None, "{strategy} {rows}");
         }
     }
 
@@ -2058,9 +2073,39 @@ mod load_ledger_tests {
     /// Record `key` as the source key run `run` of `plan` read under.
     fn keyed(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: Option<&[&str]>) {
         let key = key.map(|k| k.iter().map(ToString::to_string).collect::<Vec<_>>());
+        let columns = ["id", "code", "tag"].map(|name| recorded(name, "text"));
         state
             .load_specs()
-            .record_load_spec(&plan.export_name, None, "", &[], key.as_deref(), run)
+            .record_load_spec(&plan.export_name, None, "", &columns, key.as_deref(), run)
+            .unwrap();
+    }
+
+    /// A text column `name` of the source type `native` as a run records it.
+    fn recorded(name: &str, native: &str) -> crate::state::LoadSpecColumn {
+        crate::state::LoadSpecColumn {
+            finer_than_microsecond: false,
+            in_read_key: false,
+            name: name.into(),
+            source_type: native.into(),
+            rivet_type: crate::types::RivetType::String,
+            fidelity: crate::types::TypeFidelity::Exact,
+            nullable: false,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// Record that run `run` of `plan` told its rows apart by `key`, of the columns `id`, `code` and `tag`.
+    fn read_by(state: &StateStore, plan: &load::plan::LoadPlan, run: &str, key: &[&str]) {
+        let key: Vec<String> = key.iter().map(ToString::to_string).collect();
+        let columns = ["id", "code", "tag"].map(|name| {
+            let column = crate::types::SourceColumn::simple(name, "bigint", false);
+            let mapping =
+                crate::types::TypeMapping::from_source(&column, crate::types::RivetType::Int64);
+            crate::state::LoadSpecColumn::from_mapping(&mapping).marked_read_by(&key)
+        });
+        state
+            .load_specs()
+            .record_load_spec(&plan.export_name, None, "", &columns, None, run)
             .unwrap();
     }
 
@@ -2160,6 +2205,7 @@ mod load_ledger_tests {
             rivet_type,
             nullable: true,
             warnings: Vec::new(),
+            in_read_key: false,
         };
         state
             .load_specs()
@@ -2407,6 +2453,430 @@ mod load_ledger_tests {
             let seen = cycles_after_a_type_change(TABLE, (Full, LogAndView), loaded, rows, runs);
             assert!(!stopped(seen), "a full export loads its newest run alone");
         }
+    }
+
+    /// What came before the load under test.
+    enum Before {
+        /// A load that filled these columns.
+        Filled(&'static [&'static str]),
+        /// A load of a run that recorded no columns.
+        Unrecorded,
+        /// A load that carried no row, of a run that recorded these columns.
+        Empty(&'static [&'static str]),
+        Compacted,
+    }
+
+    /// The columns `names`, all text.
+    fn texts(names: &[&str]) -> Vec<crate::state::LoadSpecColumn> {
+        let text = |name: &&str| crate::state::LoadSpecColumn {
+            in_read_key: false,
+            finer_than_microsecond: false,
+            name: (*name).into(),
+            source_type: "text".into(),
+            fidelity: crate::types::TypeFidelity::Exact,
+            rivet_type: crate::types::RivetType::Text,
+            nullable: true,
+            warnings: Vec::new(),
+        };
+        names.iter().map(text).collect()
+    }
+
+    /// Two cycles of a load of `(id, v)` after `before`, over a log and a base that hold these columns, each `rows` rows.
+    fn cycles_over_held_columns(
+        (mode, layout): (load::plan::LoadMode, load::plan::CdcLayout),
+        before: &[Before],
+        (log, base): (&[&str], &[&str]),
+        rows: u64,
+        merges: bool,
+    ) -> Vec<Cycle> {
+        const TABLE: &str = "lost";
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut plan = retyped_plan(&dir, TABLE, (mode, layout), "r-new");
+        let mut v = plan.specs[0].clone();
+        v.column_name = "v".into();
+        plan.specs.push(v);
+        let specs = state.load_specs();
+        let record = |run: &str, names: &[&str]| {
+            specs
+                .record_load_spec(&plan.export_name, None, "", &texts(names), None, run)
+                .unwrap();
+        };
+        let target = format!("db.{TABLE}");
+        for (i, step) in before.iter().enumerate() {
+            let run = format!("r-{i}");
+            let deliver =
+                |rows| delivered_before(&state, &plan, &target, &run, mode.ledger_str(), rows);
+            match step {
+                Before::Filled(names) => {
+                    record(&run, names);
+                    deliver(6);
+                }
+                Before::Unrecorded => deliver(6),
+                Before::Empty(names) => {
+                    record(&run, names);
+                    deliver(0);
+                }
+                Before::Compacted => state
+                    .loads()
+                    .store_load(&crate::state::LoadRecord {
+                        load_id: run,
+                        export_name: TABLE.into(),
+                        target: target.as_str().into(),
+                        warehouse: "bigquery".into(),
+                        mode: "compact".into(),
+                        source_run_ids: Vec::new(),
+                        source_ident: String::new(),
+                        rows_loaded: 6,
+                        status: "success".into(),
+                        finished_at: chrono::Utc::now().to_rfc3339(),
+                    })
+                    .unwrap(),
+            }
+        }
+        stage_ended(&dir, "r-new", mode.ledger_str(), 0, None);
+        record("r-new", &["id", "v"]);
+        let held = |names: &[&str]| {
+            let column = |name: &&str| load::renamed::HeldColumn {
+                name: (*name).into(),
+                lays_out: false,
+            };
+            names.iter().map(column).collect::<Vec<_>>()
+        };
+        let changes = format!("{TABLE}__changes");
+        let based = merges || layout.compacts();
+        let served = match based {
+            true => load::ObjectKind::Table,
+            false => load::ObjectKind::View,
+        };
+        let one = |id: &str| {
+            let mut fake = crate::load_tests::fake_loader(1)
+                .with_kind(TABLE, served)
+                .with_columns(&changes, held(log))
+                .with_columns(TABLE, held(base))
+                .holding(&changes, rows)
+                .holding(TABLE, rows);
+            if !log.is_empty() {
+                fake = fake.with_kind(&changes, load::ObjectKind::Table);
+            }
+            if merges {
+                fake = fake.that_merges();
+            }
+            match layout.compacts() && mode == load::plan::LoadMode::Cdc {
+                true => cdc_base_cycle(&dir, &state, &plan, id, fake),
+                false => cycle(&dir, &state, &plan, id, fake),
+            }
+        };
+        vec![one("L1"), one("L2")]
+    }
+
+    /// A name, the mode and layout, the loads before, the columns of the log and the base, their rows, whether the target merges, and the start of the refusal.
+    type LostCase<'a> = (
+        &'a str,
+        (load::plan::LoadMode, load::plan::CdcLayout),
+        &'a [Before],
+        (&'a [&'a str], &'a [&'a str]),
+        u64,
+        bool,
+        Option<&'a str>,
+    );
+
+    /// A table that lost a column an earlier load filled stops the load on every cycle with the column named and nothing written; one that never had it, holds no row, or is not known to have had it does not.
+    #[test]
+    fn a_table_that_lost_a_loaded_column_stops_the_load_on_every_cycle() {
+        use Before::{Compacted, Empty, Filled, Unrecorded};
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        use load::plan::LoadMode::{Cdc, Full, Incremental};
+        const BOTH: &[&str] = &["id", "v"];
+        const ID: &[&str] = &["id"];
+        const LOG: Option<&str> = Some("`db.lost__changes` has no column `v` any more");
+        const BASE: Option<&str> = Some("`db.lost` has no column `v` any more");
+        let log = |mode| (mode, LogAndView);
+        let buffer = (Cdc, BaseAndBuffer);
+        let cases: &[LostCase<'_>] = &[
+            (
+                "dropped",
+                log(Incremental),
+                &[Filled(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                LOG,
+            ),
+            (
+                "dropped",
+                log(Cdc),
+                &[Filled(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                LOG,
+            ),
+            (
+                "filled by the later load",
+                log(Cdc),
+                &[Filled(ID), Filled(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                LOG,
+            ),
+            (
+                "held",
+                log(Cdc),
+                &[Filled(BOTH)],
+                (BOTH, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "new in the source",
+                log(Cdc),
+                &[Filled(ID)],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "gone from the source, then back",
+                log(Cdc),
+                &[Filled(BOTH), Filled(ID)],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "no row in the log",
+                log(Cdc),
+                &[Filled(BOTH)],
+                (ID, &[]),
+                0,
+                false,
+                None,
+            ),
+            (
+                "no log",
+                log(Cdc),
+                &[Filled(BOTH)],
+                (&[], &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "loaded by a run without a row",
+                log(Cdc),
+                &[Filled(ID), Empty(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "no columns recorded",
+                log(Cdc),
+                &[Filled(BOTH), Unrecorded],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            (
+                "a full export",
+                log(Full),
+                &[Filled(BOTH)],
+                (ID, &[]),
+                3,
+                false,
+                None,
+            ),
+            ("buffer", buffer, &[Filled(BOTH)], (ID, BOTH), 3, false, LOG),
+            ("base", buffer, &[Filled(BOTH)], (BOTH, ID), 3, false, BASE),
+            (
+                "base, no buffer",
+                buffer,
+                &[Filled(BOTH), Compacted],
+                (&[], ID),
+                3,
+                false,
+                BASE,
+            ),
+            (
+                "new since the base",
+                buffer,
+                &[Filled(ID), Filled(BOTH)],
+                (BOTH, ID),
+                3,
+                false,
+                None,
+            ),
+            (
+                "new and merged",
+                buffer,
+                &[Filled(ID), Filled(BOTH), Compacted],
+                (&[], ID),
+                3,
+                false,
+                BASE,
+            ),
+            (
+                "new since the merge",
+                buffer,
+                &[Filled(ID), Compacted, Filled(BOTH)],
+                (BOTH, ID),
+                3,
+                false,
+                None,
+            ),
+            (
+                "base of an unknown load",
+                buffer,
+                &[Unrecorded, Filled(BOTH)],
+                (BOTH, ID),
+                3,
+                false,
+                None,
+            ),
+            (
+                "a table that merges",
+                log(Incremental),
+                &[Filled(BOTH)],
+                (&[], ID),
+                3,
+                true,
+                BASE,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (why, way, before, held, rows, merges, want) in cases {
+            for seen in cycles_over_held_columns(*way, before, *held, *rows, *merges) {
+                let lost = Some((5, Some("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH")));
+                let fits = match want {
+                    Some(said) => {
+                        seen.exit == lost
+                            && seen.writes.is_empty()
+                            && seen.ledger[0] == "refused"
+                            && seen.refusal.as_ref().is_some_and(|r| r.contains(said))
+                    }
+                    None => seen.exit != lost,
+                };
+                if !fits {
+                    wrong.push(format!("{way:?} {why}: {seen:?}"));
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// A pass over the whole table fills a column its log lost, so it is no stop.
+    #[test]
+    fn a_whole_pass_over_a_table_that_lost_a_column_is_not_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mode = load::plan::LoadMode::Cdc;
+        let layout = load::plan::CdcLayout::LogAndView;
+        let mut plan = retyped_plan(&dir, "lost_whole", (mode, layout), "r-2");
+        plan.specs[0].column_name = "v".into();
+        delivered_before(&state, &plan, "db.lost_whole", "r-1", "cdc", 6);
+        typed(
+            &state,
+            &plan,
+            "r-1",
+            v("text", crate::types::RivetType::Text),
+        );
+        typed(
+            &state,
+            &plan,
+            "r-2",
+            v("text", crate::types::RivetType::Text),
+        );
+        for (leg, want) in [("cdc", true), ("snapshot", false)] {
+            stage_ended(&dir, "r-2", leg, 0, None);
+            let id = load::renamed::HeldColumn {
+                name: "id".into(),
+                lays_out: false,
+            };
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("lost_whole", load::ObjectKind::View)
+                .with_kind("lost_whole__changes", load::ObjectKind::Table)
+                .with_columns("lost_whole__changes", vec![id])
+                .holding("lost_whole__changes", 3);
+            let (_, code) = cycle(&dir, &state, &plan, leg, fake).exit.unzip();
+            let stopped = code.flatten() == Some("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH");
+            assert_eq!(stopped, want, "{leg}");
+        }
+    }
+
+    /// Two columns the target takes for one stop every load with nothing written, also when only a waiting older run has both; a target that tells them apart takes them.
+    #[test]
+    fn two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one() {
+        const TABLE: &str = "one_name";
+        const BOTH: &[&str] = &["id", "v", "V"];
+        let seen = |folds: bool, planned: &[&str], waiting: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let (mode, layout) = (
+                load::plan::LoadMode::Incremental,
+                load::plan::CdcLayout::LogAndView,
+            );
+            let mut plan = retyped_plan(&dir, TABLE, (mode, layout), "r-2");
+            let spec = plan.specs[0].clone();
+            plan.specs = planned
+                .iter()
+                .map(|name| {
+                    let mut spec = spec.clone();
+                    spec.column_name = (*name).into();
+                    spec
+                })
+                .collect();
+            for (i, (run, names)) in [("r-1", waiting), ("r-2", planned)].iter().enumerate() {
+                stage_ended(
+                    &dir,
+                    run,
+                    mode.ledger_str(),
+                    u32::try_from(i).unwrap(),
+                    None,
+                );
+                state
+                    .load_specs()
+                    .record_load_spec(&plan.export_name, None, "", &texts(names), None, run)
+                    .unwrap();
+            }
+            ["L1", "L2"].map(|id| {
+                let fake = crate::load_tests::fake_loader(1);
+                let fake = match folds {
+                    true => fake.that_folds_column_names(),
+                    false => fake,
+                };
+                cycle(&dir, &state, &plan, id, fake)
+            })
+        };
+        for (planned, waiting) in [(BOTH, BOTH), (&["id", "v"][..], BOTH)] {
+            for c in seen(true, planned, waiting) {
+                let (exit, code) = c.exit.unwrap();
+                assert_eq!((exit, code), (1, Some("RIVET_LOAD_TARGET_COLLISION")));
+                let said = c.refusal.unwrap();
+                assert!(
+                    said.contains("the columns `v` and `V`, which are one column in `db.one_name`"),
+                    "{said}"
+                );
+                assert!(said.contains("set a new `destination.prefix`"), "{said}");
+                assert!(c.writes.is_empty(), "{:?}", c.writes);
+            }
+        }
+        let collides = |c: &Cycle| {
+            let code = c.exit.as_ref().and_then(|(_, code)| *code);
+            code == Some("RIVET_LOAD_TARGET_COLLISION")
+        };
+        assert!(!seen(false, BOTH, BOTH).iter().any(collides), "told apart");
+        let apart: &[&str] = &["id", "v"];
+        assert!(
+            !seen(true, apart, &["id", "V"]).iter().any(collides),
+            "renamed"
+        );
     }
 
     /// A column the last load did not have is compared with the newest load that had it, while a table of the warehouse still has the column or the warehouse does not say.
@@ -2704,6 +3174,128 @@ mod load_ledger_tests {
         );
     }
 
+    /// A stream is merged only by columns its rows were read by: a wider `load.pk` stops every cycle and a compact with nothing written, a narrower one loads.
+    #[test]
+    fn a_stream_is_not_loaded_by_a_key_its_rows_were_not_read_by() {
+        use load::plan::CdcLayout::{BaseAndBuffer, LogAndView};
+        let (id, two): (&[&str], &[&str]) = (&["id"], &["ID", "code"]);
+        let mut wrong = Vec::new();
+        for layout in [LogAndView, BaseAndBuffer] {
+            for (why, mode, loaded, waiting, held, pk, want) in [
+                ("widened after a load", "cdc", id, two, 3, two, Some("(id)")),
+                (
+                    "widened over waiting runs",
+                    "cdc",
+                    two,
+                    id,
+                    3,
+                    two,
+                    Some("(id)"),
+                ),
+                ("another key", "cdc", id, id, 3, &["tag"], Some("(id)")),
+                ("narrowed", "cdc", two, two, 3, id, None),
+                ("the same", "cdc", two, two, 3, two, None),
+                ("unknown", "cdc", &[], &[], 3, two, None),
+                ("emptied tables", "cdc", id, two, 0, two, None),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let mut plan = rekeyed(layout)(&dir);
+                plan.table = "reread".into();
+                plan.pk = pk.iter().map(ToString::to_string).collect();
+                plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
+                delivered_before(&state, &plan, "db.reread", "r-0", "full", 6);
+                read_by(&state, &plan, "r-0", loaded);
+                stage_ended(&dir, "r-1", mode, 1, None);
+                read_by(&state, &plan, "r-1", waiting);
+                let served = match layout.compacts() {
+                    true => load::ObjectKind::Table,
+                    false => load::ObjectKind::View,
+                };
+                for cycle_id in ["L1", "L2"] {
+                    let fake = crate::load_tests::fake_loader(1)
+                        .with_kind("reread", served)
+                        .with_kind("reread__changes", load::ObjectKind::Table)
+                        .holding("reread", held)
+                        .holding("reread__changes", held);
+                    let seen = match layout.compacts() {
+                        true => cdc_base_cycle(&dir, &state, &plan, cycle_id, fake),
+                        false => cycle(&dir, &state, &plan, cycle_id, fake),
+                    };
+                    let said = seen.refusal.as_deref().unwrap_or_default();
+                    let keyed = said.contains("rows of it were read by the key");
+                    let right = match want {
+                        None => !keyed,
+                        Some(was) => {
+                            seen.exit == Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")))
+                                && seen.typed
+                                && seen.writes.is_empty()
+                                && said.contains(&format!("read by the key {was}."))
+                                && said.contains("set `pk: [id]`") == (loaded == id)
+                        }
+                    };
+                    if !right {
+                        wrong.push(format!("{layout:?} {why}: {seen:?}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// An incremental export hands over whole rows, so a `load.pk` its runs were not read by is the config's own choice.
+    #[test]
+    fn an_incremental_load_takes_a_key_its_runs_were_not_read_by() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut plan = rekeyed(load::plan::CdcLayout::LogAndView)(&dir);
+        plan.mode = load::plan::LoadMode::Incremental;
+        plan.table = "rechosen".into();
+        plan.pk = vec!["id".into(), "code".into()];
+        plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
+        delivered_before(&state, &plan, "db.rechosen", "r-0", "incremental", 6);
+        read_by(&state, &plan, "r-0", &["id"]);
+        stage_ended(&dir, "r-1", "incremental", 1, None);
+        read_by(&state, &plan, "r-1", &["id"]);
+        let fake = crate::load_tests::fake_loader(1)
+            .with_kind("rechosen", load::ObjectKind::View)
+            .with_kind("rechosen__changes", load::ObjectKind::Table)
+            .holding("rechosen__changes", 3);
+        let seen = cycle(&dir, &state, &plan, "L1", fake);
+        assert_eq!(seen.refusal, None, "{seen:?}");
+        assert!(!seen.writes.is_empty(), "{seen:?}");
+    }
+
+    /// A renamed column of the read key is the same column, and runs with no column in common name no key to go back to.
+    #[test]
+    fn a_read_key_follows_a_rename_and_names_only_a_key_all_runs_share() {
+        let said = |keys: [&[&str]; 3], pk: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut plan = rekeyed(load::plan::CdcLayout::LogAndView)(&dir);
+            plan.table = "respelt".into();
+            plan.pk = vec![pk.into()];
+            plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
+            delivered_before(&state, &plan, "db.respelt", "r-0", "full", 6);
+            stage_ended(&dir, "r-1", "cdc", 1, None);
+            stage_ended(&dir, "r-2", "cdc", 2, Some(("code", "tag")));
+            for (run, key) in ["r-0", "r-1", "r-2"].into_iter().zip(keys) {
+                read_by(&state, &plan, run, key);
+            }
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("respelt", load::ObjectKind::View)
+                .with_kind("respelt__changes", load::ObjectKind::Table)
+                .holding("respelt__changes", 3);
+            let refused = cycle(&dir, &state, &plan, "L1", fake).refusal;
+            refused.unwrap_or_default()
+        };
+        let renamed = said([&["code"], &["code"], &["tag"]], "tag");
+        assert!(!renamed.contains("read by the key"), "{renamed}");
+        let apart = said([&["id"], &["code"], &["tag"]], "new");
+        assert!(apart.contains("read by the key (id), (tag)."), "{apart}");
+        assert!(!apart.contains("To keep the table"), "{apart}");
+    }
+
     /// `rivet compact` merges only by the key its loaded rows were read under.
     #[test]
     fn a_compact_waits_for_the_load_that_carries_a_changed_key() {
@@ -2718,20 +3310,159 @@ mod load_ledger_tests {
                 (crate::error::classify_exit(&e), format!("{e:#}"))
             })
         };
-        assert_eq!(refused(&plan, Some(&state)), None, "nothing loaded yet");
+        assert_eq!(refused(&plan, &state), None, "nothing loaded yet");
         delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
         keyed(&state, &plan, "r-0", Some(&["id"]));
-        assert_eq!(refused(&plan, Some(&state)), None, "the loaded key");
+        assert_eq!(refused(&plan, &state), None, "the loaded key");
         plan.pk = vec!["id".into(), "code".into()];
-        assert_eq!(refused(&plan, None), None, "no state");
-        let (exit, said) = refused(&plan, Some(&state)).expect("another key");
+        let (exit, said) = refused(&plan, &state).expect("another key");
         assert_eq!(exit, 5);
         assert!(
-            said.contains("under the key (id), and the newest run recorded (id, code)"),
+            said.contains("under the key (id), and the merge would be keyed by (id, code)"),
             "{said}"
         );
         plan.load.pk = load::plan::KeyColumns::Columns(plan.pk.clone());
-        assert_eq!(refused(&plan, Some(&state)), None, "a declared key");
+        assert_eq!(refused(&plan, &state), None, "a declared key");
+        read_by(&state, &plan, "r-0", &["id"]);
+        let (exit, said) = refused(&plan, &state).expect("a wider declared key");
+        assert_eq!(exit, 5);
+        assert!(
+            said.contains("under the key (id), and the merge would be keyed by (id, code)"),
+            "{said}"
+        );
+        plan.pk = vec!["ID".into()];
+        assert_eq!(refused(&plan, &state), None, "the key they were read by");
+    }
+
+    /// A key written in the config changes too once the rows carry the type of one of its columns: the load and the merge stop.
+    #[test]
+    fn a_written_key_that_gains_the_type_of_its_column_is_a_changed_key() {
+        let id = recorded("_id", "number");
+        let typed = [
+            recorded("_id", "mixed"),
+            recorded("_id_type", "type of _id"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let mut plan = plan_of(
+            &dir,
+            "typed_key",
+            load::plan::LoadMode::Cdc,
+            load::plan::CdcLayout::BaseAndBuffer,
+        );
+        plan.load.pk = load::plan::KeyColumns::Columns(vec!["_id".into()]);
+        plan.pk = vec!["_id".into()];
+        let export = plan.export_name.clone();
+        let ran = |run: &str, columns: &[crate::state::LoadSpecColumn]| {
+            let key = Some(&["_id".to_string()][..]);
+            let specs = state.load_specs();
+            specs
+                .record_load_spec(&export, None, "", columns, key, run)
+                .unwrap();
+        };
+        let target = crate::state::TargetTable::from("db.typed_key");
+        let merge = |plan: &load::plan::LoadPlan| {
+            let out = load::key_change::refuse_merge_by_another_key(plan, &state, &target);
+            out.err().map(|e| format!("{e:#}"))
+        };
+        delivered_before(&state, &plan, "db.typed_key", "r-0", "full", 6);
+        ran("r-0", std::slice::from_ref(&id));
+        assert_eq!(merge(&plan), None);
+        stage_ended(&dir, "r-1", "cdc", 1, None);
+        ran("r-1", &typed);
+        plan.pk = vec!["_id".into(), "_id_type".into()];
+        let merged = merge(&plan).expect("another key");
+        assert!(
+            merged.contains("under the key (_id), and the merge would be keyed by (_id, _id_type)"),
+            "{merged}"
+        );
+        let fake = crate::load_tests::fake_loader(1)
+            .with_kind("typed_key", load::ObjectKind::Table)
+            .with_kind("typed_key__changes", load::ObjectKind::Table)
+            .holding("typed_key", 3);
+        let said = cycle(&dir, &state, &plan, "L1", fake).refusal;
+        let said = said.unwrap_or_default();
+        assert!(
+            said.contains("changed from (_id) to (_id, _id_type)"),
+            "{said}"
+        );
+    }
+
+    /// A new baseline cannot flag the rows of a base that has no column of the new key: the load stops before it writes, and again on the next cycle.
+    #[test]
+    fn a_baseline_under_a_key_the_base_does_not_hold_is_stopped_before_any_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateStore::open_in_memory().unwrap();
+        let plan = load::plan::LoadPlan {
+            deleted_flag: true,
+            ..rekeyed(load::plan::CdcLayout::BaseAndBuffer)(&dir)
+        };
+        let ran = |run: &str, key: &[&str]| {
+            let columns: Vec<_> = key.iter().map(|name| recorded(name, "text")).collect();
+            let key: Vec<_> = key.iter().map(ToString::to_string).collect();
+            let (export, specs) = (&plan.export_name, state.load_specs());
+            specs
+                .record_load_spec(export, None, "", &columns, Some(&key), run)
+                .unwrap();
+        };
+        delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
+        ran("r-0", &["id"]);
+        stage_ended(&dir, "r-1", "full", 1, None);
+        ran("r-1", &["id", "code"]);
+        for load_id in ["L1", "L2"] {
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("rekeyed", load::ObjectKind::Table)
+                .with_kind("rekeyed__changes", load::ObjectKind::Table)
+                .holding("rekeyed", 3);
+            let seen = cdc_base_cycle(&dir, &state, &plan, load_id, fake);
+            let coded = Some((5, Some("RIVET_LOAD_TARGET_OBJECT_CONFLICT")));
+            assert_eq!(seen.exit, coded, "{load_id}: {seen:?}");
+            assert!(seen.writes.is_empty(), "{load_id}: {seen:?}");
+        }
+    }
+
+    /// Rows delivered while no load was keyed hold `_id` values of many types untold: a load keyed on it stops for waiting and for loaded ones, and goes on under `pk: none`, over empty tables and beside the column that tells them apart.
+    #[test]
+    fn a_load_keyed_on_a_column_of_many_types_is_stopped() {
+        use load::plan::KeyColumns::{self, Auto, Columns};
+        let (many, one) = (recorded("_id", "mixed"), recorded("_id", "string"));
+        let typed = vec![many.clone(), recorded("_id_type", "type of _id")];
+        let stopped = |pk: KeyColumns, loaded: &[_], waiting: &[_], rows: u64| {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut plan = rekeyed(load::plan::CdcLayout::LogAndView)(&dir);
+            plan.load.pk = pk;
+            let ran = |run: &str, columns: &[crate::state::LoadSpecColumn]| {
+                let key = Some(&["_id".to_string()][..]);
+                let (export, specs) = (&plan.export_name, state.load_specs());
+                specs
+                    .record_load_spec(export, None, "", columns, key, run)
+                    .unwrap();
+            };
+            delivered_before(&state, &plan, "db.rekeyed", "r-0", "full", 6);
+            ran("r-0", loaded);
+            stage_ended(&dir, "r-1", "cdc", 1, None);
+            ran("r-1", waiting);
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind("rekeyed", load::ObjectKind::View)
+                .with_kind("rekeyed__changes", load::ObjectKind::Table)
+                .holding("rekeyed__changes", rows);
+            let seen = cycle(&dir, &state, &plan, "L1", fake);
+            let said =
+                "keeps one row per `_id`, and the rows to merge were delivered while no load";
+            let told = seen.refusal.is_some_and(|r| r.contains(said));
+            assert!(!told || seen.writes.is_empty() && seen.exit.is_some_and(|e| e.0 == 5));
+            told
+        };
+        let (many, one) = (vec![many], vec![one]);
+        let written = || Columns(vec!["_id".into()]);
+        assert!(stopped(written(), &one, &many, 3), "waiting");
+        assert!(stopped(Auto, &one, &many, 3), "waiting, a recorded key");
+        assert!(stopped(written(), &many, &one, 3), "loaded");
+        assert!(!stopped(written(), &many, &one, 0), "loaded and emptied");
+        assert!(!stopped(KeyColumns::None, &many, &many, 3), "no key");
+        assert!(!stopped(written(), &typed, &typed, 3), "told apart");
+        assert!(!stopped(written(), &one, &one, 3), "one type");
     }
 
     /// The first pass or baseline that delivers the table again, a table that is there, and earlier runs still staged beside the new one are all loaded.
@@ -2808,6 +3539,70 @@ mod load_ledger_tests {
         }
     }
 
+    /// A first load of runs that do not record where they began: read from the first key they make the table, in both layouts; past an earlier run they are refused; where nothing tells, they are loaded with a note and never taken as the base.
+    #[test]
+    fn a_first_load_tells_apart_runs_that_do_not_record_where_they_began() {
+        use load::plan::{CdcLayout, LoadMode};
+        let missing = Some((5, Some("RIVET_LOAD_TARGET_MISSING")));
+        let (start, later, range) = ("keyset_start", "keyset_456fc3181822c68e", "pk_w0_0");
+        for (case, low, page, recorded_end, refused_in) in [
+            ("from the first key", Some("1"), start, None, [false, false]),
+            (
+                "ranges with no lower bound",
+                None,
+                range,
+                None,
+                [false, false],
+            ),
+            ("past a key", Some("6"), later, None, [true, true]),
+            (
+                "ranges past a recorded end",
+                Some("6"),
+                range,
+                Some("6"),
+                [true, true],
+            ),
+            (
+                "ranges past another end",
+                Some("6"),
+                range,
+                Some("5"),
+                [false, true],
+            ),
+            (
+                "ranges past an unknown key",
+                Some("6"),
+                range,
+                None,
+                [false, true],
+            ),
+        ] {
+            for (layout, refused) in [CdcLayout::LogAndView, CdcLayout::BaseAndBuffer]
+                .into_iter()
+                .zip(refused_in)
+            {
+                let dir = tempfile::tempdir().unwrap();
+                let state = StateStore::open_in_memory().unwrap();
+                let plan = plan_of(&dir, "old", LoadMode::Incremental, layout);
+                stage_old_keyset_run(&dir, "r-1", low, page);
+                if let Some(end) = recorded_end {
+                    let row = crate::state::MetricRow {
+                        export_name: "orders".into(),
+                        run_id: "r-0".into(),
+                        status: "success".into(),
+                        cursor_max: Some(end.into()),
+                        ..Default::default()
+                    };
+                    state.metrics().record_metric_full(&row).unwrap();
+                }
+                let fake = crate::load_tests::fake_loader(1);
+                let seen = incremental_cycle(&dir, &state, &plan, "L1", fake);
+                let stopped = (seen.exit == missing, seen.writes.is_empty());
+                assert_eq!(stopped, (refused, refused), "{case} {layout:?}: {seen:?}");
+            }
+        }
+    }
+
     /// An empty baseline whose stream already filled a buffer is not healed into an empty base once that buffer is gone too.
     #[test]
     fn a_base_and_buffer_both_gone_are_not_replaced_by_an_empty_base() {
@@ -2855,10 +3650,31 @@ mod load_ledger_tests {
         stage_run_over(dir, run, at, extraction);
     }
 
+    /// Stage a keyset run as rivet 0.34 wrote one: its one part is named after its `page`, and nothing says where it began.
+    fn stage_old_keyset_run(dir: &tempfile::TempDir, run: &str, low: Option<&str>, page: &str) {
+        let extraction = serde_json::json!({
+            "strategy": "keyset",
+            "cursor_low": low,
+            "cursor_high": "9",
+        });
+        let part = format!("orders_{run}_{page}.parquet");
+        stage_part_over(dir, run, "2026-08-22T00:00:00Z", extraction, &part);
+    }
+
     /// Stage a run of one part whose manifest holds `extraction`.
     fn stage_run_over(dir: &tempfile::TempDir, run: &str, at: &str, extraction: serde_json::Value) {
-        let part = format!("part-{run}.parquet");
-        let mut m = live_only_decisions::success_manifest(run, &part);
+        stage_part_over(dir, run, at, extraction, &format!("part-{run}.parquet"));
+    }
+
+    /// Stage a run of the one part `part` whose manifest holds `extraction`.
+    fn stage_part_over(
+        dir: &tempfile::TempDir,
+        run: &str,
+        at: &str,
+        extraction: serde_json::Value,
+        part: &str,
+    ) {
+        let mut m = live_only_decisions::success_manifest(run, part);
         m.mode = "incremental".into();
         m.started_at = at.into();
         m.source.extraction = Some(serde_json::from_value(extraction).unwrap());
@@ -3527,7 +4343,7 @@ mod load_ledger_tests {
                 err.as_ref().map(|e| format!("{e:#}")).unwrap_or_default(),
                 writes.borrow().clone(),
                 statuses(&state, target)[0].clone(),
-                ownership_of(Some(&state), &target.into(), "load"),
+                ownership_of(&state, &target.into(), "load"),
             )
         };
         let buffered = crate::load_tests::fake_loader(1)
@@ -3621,7 +4437,7 @@ mod load_ledger_tests {
         );
         let left = (
             statuses(&state, target),
-            ownership_of(Some(&state), &target.into(), "load"),
+            ownership_of(&state, &target.into(), "load"),
         );
         let second = cycle(
             &dir,
@@ -3739,29 +4555,10 @@ mod load_ledger_tests {
         );
     }
 
-    #[test]
-    fn record_is_a_noop_without_a_state_store() {
-        let c = LoadCtx {
-            source_ident: String::new(),
-            active_at_fetch: None,
-            marker_active: Default::default(),
-            state: None,
-            load_id: "L1",
-            export_name: "orders",
-            target: TARGET.into(),
-            warehouse: "bigquery",
-            mode: load::plan::LoadMode::Full,
-            source_prefix: "gs://b/p/",
-        };
-        c.record_success(&["r1".into()], 3);
-        c.record_skip();
-        c.record_failed(&["r2".into()]);
-    }
-
     /// Make `run` the prefix's committed run the way an extract's commit leaves it: its part, its run copy, `manifest.json` and `_SUCCESS`.
     fn commit_run(prefix: &std::path::Path, run: &str, part: &str) {
         std::fs::create_dir_all(prefix).unwrap();
-        std::fs::write(prefix.join(part), b"rows").unwrap();
+        std::fs::write(prefix.join(part), b"r").unwrap();
         let manifest = live_only_decisions::success_manifest(run, part);
         let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
         std::fs::write(prefix.join(crate::manifest::MANIFEST_FILENAME), &bytes).unwrap();
@@ -3852,6 +4649,19 @@ mod load_ledger_tests {
         );
     }
 
+    /// A state whose ledger says each run of `ids` ended.
+    fn state_of_ended(dir: &tempfile::TempDir, ids: &[&str]) -> StateStore {
+        let state = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
+        for id in ids {
+            let runs = state.runs();
+            runs.begin_run(id, "orders", "gs://b/p/", "2026-08-21T00:00:00Z")
+                .unwrap();
+            runs.finish_run(id, "success", "2026-08-21T00:01:00Z")
+                .unwrap();
+        }
+        state
+    }
+
     /// `cleanup_source` over `runs` (each `(id, part)`) with `writing` excluded, the way a load's cleanup runs it.
     fn clean_prefix(dir: &tempfile::TempDir, runs: &[(&str, &str)], writing: &[&str]) -> bool {
         let mut plan = cdc_plan(dir, "orders_cleanup_neighbours");
@@ -3868,7 +4678,9 @@ mod load_ledger_tests {
             })
             .collect();
         let writing = writing.iter().map(|w| w.to_string()).collect();
-        let (cleanup, _lease) = cleanup_target_leased(&plan, &store, None, &census, Some(&writing));
+        let state = state_of_ended(dir, &["r1", "r2"]);
+        let (cleanup, _lease) =
+            cleanup_target_leased(&plan, &store, &state, &census, Some(&writing));
         load::staging::maybe_cleanup(cleanup.as_ref().map(|(s, c)| (*s, c)))
     }
 
@@ -4343,8 +5155,9 @@ mod load_ledger_tests {
             "p/manifest-r1.json".to_string(),
             crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
+        let state = state_of_ended(&dir, &["r1"]);
         let (cleanup, _lease) =
-            cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &census, Some(&Default::default()));
         std::fs::write(prefix.join("manifest.json"), b"not json").unwrap();
         assert!(load::staging::maybe_cleanup(
             cleanup.as_ref().map(|(s, c)| (*s, c))
@@ -4385,38 +5198,13 @@ mod load_ledger_tests {
             "p/manifest.json".to_string(),
             crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
+        let state = state_of_ended(&dir, &["r1"]);
         let (cleanup, _lease) =
-            cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &census, Some(&Default::default()));
         assert!(load::staging::maybe_cleanup(
             cleanup.as_ref().map(|(s, c)| (*s, c))
         ));
         assert_eq!(left_in(&prefix), Vec::<String>::new());
-    }
-
-    /// The stateless path closes the same window: a run that commits after the keys were planned keeps its pair.
-    #[test]
-    fn a_stateless_cleanup_keeps_a_pair_committed_after_the_plan() {
-        let dir = tempfile::tempdir().unwrap();
-        let prefix = dir.path().join("p");
-        commit_run(&prefix, "r1", "a.parquet");
-        let mut plan = cdc_plan(&dir, "orders_cleanup_stateless");
-        plan.load.cleanup_source = true;
-        let store = crate::destination::gcs::GcsStore::open_fs(dir.path().to_str().unwrap())
-            .expect("an fs store");
-        let census = vec![(
-            "p/manifest-r1.json".to_string(),
-            crate::load_tests::run_manifest("r1", "a.parquet"),
-        )];
-        let (cleanup, _lease) =
-            cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
-        commit_run(&prefix, "r2", "b.parquet");
-        assert!(load::staging::maybe_cleanup(
-            cleanup.as_ref().map(|(s, c)| (*s, c))
-        ));
-        assert_eq!(
-            left_in(&prefix),
-            ["_SUCCESS", "b.parquet", "manifest-r2.json", "manifest.json"]
-        );
     }
 }
 
@@ -4521,25 +5309,91 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let table = "db.unnamed_lease";
         let on = |server: &str| crate::state::TargetTable::new(server, table);
-        let busy = |server: &str| take_table_lease(Some(&state), &on(server)).is_err();
-        let held = take_table_lease(Some(&state), &on("ch-a")).unwrap();
+        let busy = |server: &str| take_table_lease(&state, &on(server), table).is_err();
+        let held = take_table_lease(&state, &on("ch-a"), table).unwrap();
         assert_eq!((busy("ch-a"), busy("ch-b")), (true, false));
         drop(held);
         ctx_for(&state, "L1", table).record_success(&["r1".into()], 1);
-        let held = take_table_lease(Some(&state), &on("ch-a")).unwrap();
+        let held = take_table_lease(&state, &on("ch-a"), table).unwrap();
         assert_eq!((busy("ch-a"), busy("ch-b")), (true, true));
         drop(held);
         let mut named = ctx_for(&state, "L2", table);
         named.target = on("ch-a");
         named.record_success(&["r1".into()], 1);
-        let _held = take_table_lease(Some(&state), &on("ch-a")).unwrap();
+        let _held = take_table_lease(&state, &on("ch-a"), table).unwrap();
         assert!(!busy("ch-b"), "every row names its server now");
+    }
+
+    /// Two spellings the warehouse files as one table have one history and one lease; where it tells them apart, two.
+    #[test]
+    fn two_spellings_of_one_table_share_its_history_and_its_lease() {
+        use crate::load::TargetLoader as _;
+        use crate::load::ledger::target_of;
+        let state = StateStore::open_in_memory().unwrap();
+        ctx_for(&state, "L1", "db.ORDERS").record_success(&["r1".into()], 1);
+        let on = |server: &str| crate::load_tests::fake_loader(1).at(server);
+        let folds = |server: &str| on(server).speaking(&crate::snowflake::Snowflake);
+        let named = |loader: &crate::load_tests::FakeLoader, table: &str| {
+            target_of(loader, &state, table).unwrap().table
+        };
+        assert_eq!(named(&folds("a"), "orders"), "db.ORDERS");
+        assert_eq!(named(&folds("a"), "ORDERS"), "db.ORDERS");
+        assert_eq!(named(&folds("a"), "other"), "db.other", "no history");
+        assert_eq!(named(&on("a"), "orders"), "db.orders", "told apart by case");
+        let lost = StateStore::open_in_memory().unwrap();
+        lost.exec_for_test("DROP TABLE load_run");
+        let unread = target_of(&folds("a"), &lost, "orders").unwrap_err();
+        assert!(unread.is::<load::Refused>(), "{unread:#}");
+
+        let mut elsewhere = ctx_for(&state, "L2", "db.Parts");
+        elsewhere.target = crate::state::TargetTable::new("b", "db.Parts");
+        elsewhere.record_success(&["r1".into()], 1);
+        assert_eq!(named(&folds("a"), "parts"), "db.parts", "another account");
+        assert_eq!(named(&folds("b"), "parts"), "db.Parts");
+        ctx_for(&state, "L3", "db.Cut").record_writing().unwrap();
+        assert_eq!(named(&folds("a"), "cut"), "db.cut", "nothing landed");
+        for (id, table) in [("L4", "db.BOTH"), ("L5", "db.both")] {
+            ctx_for(&state, id, table).record_success(&["r1".into()], 1);
+        }
+        assert_eq!(named(&folds("a"), "both"), "db.both", "its own history");
+
+        let lease = |loader: &crate::load_tests::FakeLoader, table: &str| {
+            let filed = loader.warehouse().table_identity(table);
+            take_table_lease(&state, &table.into(), &filed)
+        };
+        let held = lease(&folds("a"), "db.Lines").unwrap();
+        assert!(lease(&folds("a"), "db.lines").is_err(), "one table");
+        assert!(lease(&on("a"), "db.lines").is_ok(), "two tables");
+        drop(held);
+        assert!(lease(&folds("a"), "db.lines").is_ok());
+    }
+
+    /// The load that takes the table's lease records as failed the ones a dead process left open, and no other table's.
+    #[test]
+    fn a_load_closes_what_a_dead_one_left_open() {
+        let state = StateStore::open_in_memory().unwrap();
+        for (id, table) in [("L1", "db.dead"), ("L2", "db.alive")] {
+            ctx_for(&state, id, table).record_writing().unwrap();
+        }
+        drop(take_table_lease(&state, &"db.dead".into(), "db.dead").unwrap());
+        let status = |table: &str| {
+            let rows = state.loads().recent_loads_of(&table.into(), 5).unwrap();
+            rows.into_iter().map(|r| r.status).collect::<Vec<_>>()
+        };
+        assert_eq!(status("db.dead"), ["failed"]);
+        assert_eq!(status("db.alive"), ["writing"]);
+        assert!(
+            state
+                .loads()
+                .has_unfinished_load(&"db.dead".into())
+                .unwrap()
+        );
     }
 
     /// A `LoadCtx` over an arbitrary target — the sibling helper in the other test module is pinned to one table, and the ownership question is per-table.
     fn ctx_for<'a>(state: &'a StateStore, load_id: &'a str, target: &'a str) -> LoadCtx<'a> {
         LoadCtx {
-            state: Some(state),
+            state,
             load_id,
             export_name: "orders",
             target: target.into(),
@@ -4589,6 +5443,22 @@ mod live_only_decisions {
         assert!(state.loads().has_landed_load(&target.into()).unwrap());
     }
 
+    /// A load that wrote its table from a run still writing makes the table rivet's own and leaves the run to be read again; one that wrote nothing owns nothing.
+    #[test]
+    fn a_first_load_beside_an_ending_run_owns_its_table() {
+        let state = StateStore::open_in_memory().unwrap();
+        let target = "p.d.orders";
+        let mut ctx = ctx_for(&state, "load-early", target);
+        ctx.active_at_fetch = Some(["r1".to_string()].into());
+
+        ctx.record_empty_runs(&["r1".to_string()]);
+        assert!(!state.loads().has_landed_load(&target.into()).unwrap());
+
+        assert_eq!(ctx.record_success(&["r1".to_string()], 0), ["r1"]);
+        assert!(state.loads().has_landed_load(&target.into()).unwrap());
+        assert!(!state.loads().is_loaded("r1").unwrap());
+    }
+
     /// Neither a refused nor a failed first load makes a foreign table rivet's own; a success does.
     #[test]
     fn a_refused_load_does_not_make_a_foreign_table_rivets_own() {
@@ -4609,7 +5479,7 @@ mod live_only_decisions {
             prepare_load(
                 &store,
                 &plan,
-                Some(state),
+                state,
                 &target.into(),
                 false,
                 &crate::load::result::JobJournal::default(),
@@ -4621,7 +5491,7 @@ mod live_only_decisions {
         assert_eq!(ownership(&state), load::Ownership::Foreign);
 
         let ctx = LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-1",
             export_name: "orders",
             target: target.into(),
@@ -4665,7 +5535,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         let ctx = LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-marker",
             export_name: "orders",
             target: target.into(),
@@ -4853,8 +5723,8 @@ mod live_only_decisions {
         }
         let state = crate::state::StateStore::open_in_memory().unwrap();
         let key = format!("p.d.busy_{}", std::process::id());
-        let _held = take_table_lease(Some(&state), &key.as_str().into()).unwrap();
-        let Err(busy) = take_table_lease(Some(&state), &key.as_str().into()) else {
+        let _held = take_table_lease(&state, &key.as_str().into(), &key).unwrap();
+        let Err(busy) = take_table_lease(&state, &key.as_str().into(), &key) else {
             panic!("a held table refuses a second taker");
         };
         assert_eq!(code(busy), (Some("RIVET_LOAD_TABLE_BUSY"), 2));
@@ -4900,7 +5770,7 @@ mod live_only_decisions {
         let err = prepare_load(
             &store,
             &plan,
-            Some(&state),
+            &state,
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
@@ -4952,7 +5822,7 @@ mod live_only_decisions {
             let err = prepare_load(
                 &store,
                 &plan_at(mode, prefix),
-                Some(&state),
+                &state,
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
@@ -5003,7 +5873,7 @@ mod live_only_decisions {
         let state = StateStore::open_in_memory().unwrap();
         let target = "p.d.orders";
         LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-0",
             export_name: "orders",
             target: target.into(),
@@ -5020,7 +5890,7 @@ mod live_only_decisions {
         let prepared = prepare_load(
             &store,
             &plan,
-            Some(&state),
+            &state,
             &target.into(),
             false,
             &crate::load::result::JobJournal::default(),
@@ -5116,7 +5986,7 @@ mod live_only_decisions {
             prepare_load(
                 &fs_store(&dir),
                 &plan,
-                None,
+                &StateStore::open_in_memory().unwrap(),
                 &"p.d.orders".into(),
                 false,
                 &crate::load::result::JobJournal::default(),
@@ -5552,7 +6422,7 @@ mod live_only_decisions {
         let inputs = prepare_load(
             &store,
             &plan,
-            Some(&state),
+            &state,
             &"p.d.orders".into(),
             false,
             &crate::load::result::JobJournal::default(),
@@ -5575,7 +6445,7 @@ mod live_only_decisions {
             .unwrap();
 
         let ctx = LoadCtx {
-            state: Some(&state),
+            state: &state,
             load_id: "load-1",
             export_name: "orders",
             target: "proj.ds.orders".into(),
@@ -5650,14 +6520,10 @@ mod live_only_decisions {
     /// The ledger's three answers, each decisive.
     #[test]
     fn ledger_says_active_is_conservative_on_error_and_silent_when_absent() {
+        assert!(!ledger_says_active(Ok(false)));
+        assert!(ledger_says_active(Ok(true)));
         assert!(
-            !ledger_says_active(None),
-            "no state store to ask: the manifest signal decides alone"
-        );
-        assert!(!ledger_says_active(Some(Ok(false))));
-        assert!(ledger_says_active(Some(Ok(true))));
-        assert!(
-            ledger_says_active(Some(Err(test_anyhow!("state db unreachable")))),
+            ledger_says_active(Err(test_anyhow!("state db unreachable"))),
             "a ledger the load cannot read must not license a delete"
         );
     }
@@ -5672,7 +6538,7 @@ mod live_only_decisions {
         );
         assert!(
             prefix_is_active(false, true),
-            "the marker alone is enough — a stateless load has no ledger to read"
+            "the marker alone is enough — another state's run is not in this ledger"
         );
         assert!(prefix_is_active(true, true));
     }
@@ -5685,15 +6551,14 @@ mod live_only_decisions {
         write_at(&dir, "base/part-000000.parquet", b"rows");
         let prefix = "gs://b/base";
 
-        assert!(!prefix_has_active_run(&store, prefix, None));
         let idle = StateStore::open_in_memory().unwrap();
-        assert!(!prefix_has_active_run(&store, prefix, Some(&idle)));
+        assert!(!prefix_has_active_run(&store, prefix, &idle));
 
         let live = state_with_active_run(prefix);
-        assert!(prefix_has_active_run(&store, prefix, Some(&live)));
+        assert!(prefix_has_active_run(&store, prefix, &live));
 
         assert!(
-            prefix_has_active_run(&store, "not-a-gs-uri", Some(&idle)),
+            prefix_has_active_run(&store, "not-a-gs-uri", &idle),
             "an unreadable prefix must count as active: a delete needs proof, not silence"
         );
     }
@@ -5724,11 +6589,11 @@ mod live_only_decisions {
                 b"rows",
             );
             assert!(
-                prefix_has_active_run(&fs_store(&dir), &child, Some(state)),
+                prefix_has_active_run(&fs_store(&dir), &child, state),
                 "cleanup must refuse the child {child:?} of a live run on {base:?}"
             );
             assert!(
-                !prefix_has_active_run(&fs_store(&dir), &twin_child, Some(state)),
+                !prefix_has_active_run(&fs_store(&dir), &twin_child, state),
                 "the look-alike {twin_child:?} is not under the live run's {base:?}"
             );
             if !seg.contains('\\') {
@@ -5737,11 +6602,7 @@ mod live_only_decisions {
                     &format!("{tag}_{i}/{seg}/orders/part-000000.parquet"),
                     b"rows",
                 );
-                maybe_gc_orphans(
-                    &fs_store(&dir),
-                    &plan_at(LoadMode::Full, &child),
-                    Some(state),
-                );
+                maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, &child), state);
                 assert!(
                     dir.path()
                         .join(format!("{tag}_{i}/{seg}/orders/part-000000.parquet"))
@@ -5751,7 +6612,7 @@ mod live_only_decisions {
                 maybe_gc_orphans(
                     &fs_store(&dir),
                     &plan_at(LoadMode::Full, &twin_child),
-                    Some(state),
+                    state,
                 );
                 assert!(
                     !dir.path()
@@ -5808,20 +6669,20 @@ mod live_only_decisions {
 
         let mut plan = plan_at(LoadMode::Full, prefix);
         assert!(
-            cleanup_target(&plan, &store, Some(&idle)).is_none(),
+            cleanup_target(&plan, &store, &idle).is_none(),
             "cleanup_source is off — nothing may be deleted"
         );
 
         plan.load.cleanup_source = true;
         assert_eq!(
-            cleanup_target(&plan, &store, Some(&idle)).map(|(_, p)| p),
+            cleanup_target(&plan, &store, &idle).map(|(_, p)| p),
             Some(prefix),
             "asked for, and idle: the staged prefix is the delete target"
         );
 
         let live = state_with_active_run(prefix);
         assert!(
-            cleanup_target(&plan, &store, Some(&live)).is_none(),
+            cleanup_target(&plan, &store, &live).is_none(),
             "a run is writing here — the recursive delete must be refused"
         );
     }
@@ -5837,7 +6698,7 @@ mod live_only_decisions {
         plan.load.cleanup_source = true;
 
         let (target, lease) =
-            cleanup_target_leased(&plan, &store, Some(&state), &[], Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &[], Some(&Default::default()));
         assert_eq!(target.map(|(_, c)| c.keys), Some(Vec::new()));
         assert!(
             lease.is_some(),
@@ -5845,7 +6706,7 @@ mod live_only_decisions {
         );
 
         let (blocked, no_lease) =
-            cleanup_target_leased(&plan, &store, Some(&state), &[], Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &[], Some(&Default::default()));
         assert!(
             blocked.is_none() && no_lease.is_none(),
             "a prefix another rivet holds must not be wiped: {:?}",
@@ -5854,17 +6715,12 @@ mod live_only_decisions {
 
         drop(lease);
         let (again, _) =
-            cleanup_target_leased(&plan, &store, Some(&state), &[], Some(&Default::default()));
+            cleanup_target_leased(&plan, &store, &state, &[], Some(&Default::default()));
         assert_eq!(
             again.map(|(_, c)| c.keys),
             Some(Vec::new()),
             "the lease is released with its holder — the next load cleans up normally"
         );
-
-        let (stateless, none) =
-            cleanup_target_leased(&plan, &store, None, &[], Some(&Default::default()));
-        assert_eq!(stateless.map(|(_, c)| c.keys), Some(Vec::new()));
-        assert!(none.is_none());
     }
 
     #[test]
@@ -5908,13 +6764,12 @@ mod live_only_decisions {
     }
 
     #[test]
-    fn a_stateful_load_that_cannot_tell_who_is_writing_deletes_nothing() {
+    fn a_load_that_cannot_tell_who_is_writing_deletes_nothing() {
         let markers: std::collections::HashSet<String> = ["m".to_string()].into();
-        assert_eq!(still_writing(&None, &markers, true), None);
-        assert_eq!(still_writing(&None, &markers, false), Some(markers.clone()));
+        assert_eq!(still_writing(&None, &markers), None);
         let at_fetch = Some(["a".to_string()].into());
         assert_eq!(
-            still_writing(&at_fetch, &markers, true),
+            still_writing(&at_fetch, &markers),
             Some(["a".to_string(), "m".to_string()].into()),
             "the ledger's writers and the bucket's markers both spare a run"
         );
@@ -5929,11 +6784,7 @@ mod live_only_decisions {
         let dir = tempfile::tempdir().unwrap();
         write_at(&dir, orphan, b"rows");
         let live = state_with_active_run(prefix);
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&live),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &live);
         assert!(
             dir.path().join(orphan).exists(),
             "an unmanifested part under a LIVE run must survive gc — deleting it loses data \
@@ -5941,11 +6792,7 @@ mod live_only_decisions {
         );
 
         let idle = StateStore::open_in_memory().unwrap();
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&idle),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &idle);
         assert!(
             !dir.path().join(orphan).exists(),
             "with no run active, an unmanifested part is crash debris and must be collected"
@@ -5982,14 +6829,10 @@ mod live_only_decisions {
         let foreign = StateStore::open_in_memory().unwrap();
 
         assert!(
-            prefix_has_active_run(&fs_store(&dir), prefix, Some(&foreign)),
+            prefix_has_active_run(&fs_store(&dir), prefix, &foreign),
             "a CDC run with a manifest and no ledger row may still be writing: the prefix gate must say so"
         );
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&foreign),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &foreign);
         assert!(
             dir.path().join(orphan).exists(),
             "gc must spare an unmanifested part beside a CDC run no ledger row accounts for"
@@ -6009,16 +6852,8 @@ mod live_only_decisions {
             .runs()
             .finish_run("cdc-rolling", "success", "2026-08-21T00:05:00Z")
             .unwrap();
-        assert!(!prefix_has_active_run(
-            &fs_store(&dir),
-            prefix,
-            Some(&foreign)
-        ));
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&foreign),
-        );
+        assert!(!prefix_has_active_run(&fs_store(&dir), prefix, &foreign));
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &foreign);
         assert!(
             !dir.path().join(orphan).exists(),
             "with the run's terminal ledger row, the part is crash debris and is collected"
@@ -6039,16 +6874,8 @@ mod live_only_decisions {
         );
         write_at(&dir, orphan, b"rows");
         let foreign = StateStore::open_in_memory().unwrap();
-        assert!(!prefix_has_active_run(
-            &fs_store(&dir),
-            prefix,
-            Some(&foreign)
-        ));
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&foreign),
-        );
+        assert!(!prefix_has_active_run(&fs_store(&dir), prefix, &foreign));
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &foreign);
         assert!(!dir.path().join(orphan).exists());
     }
 
@@ -6064,12 +6891,11 @@ mod live_only_decisions {
         let keyed =
             crate::load::reconcile::fetch_manifests_keyed(&fs_store(&dir), "gs://b/base").unwrap();
         let state = StateStore::open_in_memory().unwrap();
-        let mut got: Vec<String> = crate::load::staging::bucket_writers(Some(&state), &keyed)
+        let mut got: Vec<String> = crate::load::staging::bucket_writers(&state, &keyed)
             .into_iter()
             .collect();
         got.sort();
         assert_eq!(got, ["bad-time", "new", "other", "tie-a", "tie-b"]);
-        assert!(crate::load::staging::bucket_writers(None, &keyed).is_empty());
     }
 
     #[test]
@@ -6093,11 +6919,7 @@ mod live_only_decisions {
             .finish_run("run-dead", "failed", "2026-08-21T01:00:00Z")
             .unwrap();
 
-        maybe_gc_orphans(
-            &fs_store(&dir),
-            &plan_at(LoadMode::Full, prefix),
-            Some(&state),
-        );
+        maybe_gc_orphans(&fs_store(&dir), &plan_at(LoadMode::Full, prefix), &state);
 
         assert!(
             !dir.path().join(key).exists(),
@@ -6381,92 +7203,6 @@ mod address_tests {
             address(&base, "r", "compacted"),
             at("p.d.orders", Some("p.d.orders__changes"))
         );
-    }
-}
-
-mod checkpoint_keys_tests {
-    use crate::load;
-    use rivet_load::facade::load::orchestrate::refuse_unloadable_checkpoint_keys;
-
-    /// A config with one CDC export `orders` of `source_type`, its checkpoint `./o.ckpt` holding `idt`.
-    fn cfg_with_ckpt(
-        dir: &std::path::Path,
-        source_type: &str,
-        idt: serde_json::Value,
-    ) -> (crate::config::Config, String) {
-        let yaml = format!(
-            "source:\n  type: {source_type}\n  url: \"{source_type}://u:p@127.0.0.1:1/app\"\n\
-             exports:\n  - name: orders\n    table: orders\n    mode: cdc\n    format: parquet\n    \
-             cdc:\n      checkpoint: ./o.ckpt\n    destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
-        );
-        let path = dir.join("rivet.yaml");
-        std::fs::write(&path, yaml).unwrap();
-        crate::source::cdc::Position::new(serde_json::json!({ "idt": idt }))
-            .save(&dir.join("o.ckpt"))
-            .unwrap();
-        let path = path.display().to_string();
-        (crate::config::Config::load(&path).unwrap(), path)
-    }
-
-    fn plan(export: &str, unit: Option<&str>) -> load::plan::LoadPlan {
-        let mut plan = crate::load_tests::test_plan(load::plan::LoadMode::Cdc, "gs://b/p/");
-        plan.export_name = export.into();
-        plan.unit = unit.map(str::to_string);
-        plan
-    }
-
-    /// A MongoDB CDC load whose checkpoint records two `_id` types is refused by code before any append.
-    #[test]
-    fn a_mongo_load_over_a_mixed_checkpoint_is_refused_by_code() {
-        let dir = tempfile::tempdir().unwrap();
-        let (cfg, path) = cfg_with_ckpt(dir.path(), "mongo", serde_json::json!({"orders": [0, 2]}));
-        let err = refuse_unloadable_checkpoint_keys(
-            crate::engines::of,
-            &cfg,
-            &plan("orders", None),
-            &path,
-        )
-        .unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
-    }
-
-    /// A uniform checkpoint, another source, an unknown export and another unit's collection all load.
-    #[test]
-    fn a_uniform_foreign_or_unmatched_load_is_not_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mongo, path) = cfg_with_ckpt(dir.path(), "mongo", serde_json::json!({"orders": [0]}));
-        refuse_unloadable_checkpoint_keys(crate::engines::of, &mongo, &plan("orders", None), &path)
-            .unwrap();
-
-        let (mixed, path) =
-            cfg_with_ckpt(dir.path(), "mongo", serde_json::json!({"orders": [0, 2]}));
-        refuse_unloadable_checkpoint_keys(
-            crate::engines::of,
-            &mixed,
-            &plan("elsewhere", None),
-            &path,
-        )
-        .unwrap();
-        refuse_unloadable_checkpoint_keys(
-            crate::engines::of,
-            &mixed,
-            &plan("orders", Some("other")),
-            &path,
-        )
-        .unwrap();
-        let err = refuse_unloadable_checkpoint_keys(
-            crate::engines::of,
-            &mixed,
-            &plan("orders", Some("orders")),
-            &path,
-        )
-        .unwrap_err();
-        crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
-
-        let (mysql, path) =
-            cfg_with_ckpt(dir.path(), "mysql", serde_json::json!({"orders": [0, 2]}));
-        refuse_unloadable_checkpoint_keys(crate::engines::of, &mysql, &plan("orders", None), &path)
-            .unwrap();
     }
 }
 

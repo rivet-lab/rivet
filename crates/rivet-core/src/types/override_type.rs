@@ -182,6 +182,41 @@ pub fn refuse_override_case_miss(keys: &[String], names: &[&str]) -> Result<()> 
     Ok(())
 }
 
+/// Refuse a `columns:` key that no table it applies to has under any spelling; `tables` are the columns each delivers, none of them when a read told no schema.
+pub fn refuse_override_of_no_column<'k>(
+    keys: impl IntoIterator<Item = &'k String>,
+    tables: &[(&str, Vec<&str>)],
+) -> Result<()> {
+    for key in keys {
+        let (table, column) = match key.split_once('.') {
+            Some((table, column)) => (Some(table), column),
+            None => (None, key.as_str()),
+        };
+        let mut read = tables
+            .iter()
+            .filter(|(name, _)| table.is_none_or(|t| crate::types::bare_table(name) == t));
+        let mut delivered = read.clone().flat_map(|(_, columns)| columns);
+        if delivered.clone().next().is_none() || delivered.any(|c| c.eq_ignore_ascii_case(column)) {
+            continue;
+        }
+        let has: Vec<String> = read
+            .by_ref()
+            .map(|(name, columns)| match name.is_empty() {
+                true => columns.join(", "),
+                false => format!("{name} ({})", columns.join(", ")),
+            })
+            .collect();
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_COLUMN_OVERRIDE_UNKNOWN,
+            "`columns: {{ {key}: ... }}` names no column the export reads, so the override would \
+             be silently ignored. It reads: {}. Correct the key, or remove it when the column is \
+             gone.",
+            has.join("; ")
+        );
+    }
+    Ok(())
+}
+
 /// Refuse a `cursor_column` that names no result column as spelled but one ignoring case; the cursor could never advance.
 pub fn refuse_cursor_case_miss(cursor: &str, names: &[&str]) -> Result<()> {
     if names.contains(&cursor) {
@@ -200,7 +235,9 @@ pub fn refuse_cursor_case_miss(cursor: &str, names: &[&str]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::types::override_type::{parse_type_str, refuse_cursor_case_miss};
+    use crate::types::override_type::{
+        parse_type_str, refuse_cursor_case_miss, refuse_override_of_no_column,
+    };
     use crate::types::{RivetType, TimeUnit};
 
     /// `time` is a microsecond time of day and `time_ns` a nanosecond one.
@@ -212,6 +249,43 @@ mod tests {
         ] {
             assert_eq!(parse_type_str(word).unwrap(), RivetType::Time { unit });
         }
+    }
+
+    /// A key must name a column of one table it applies to: a bare key of any table, a qualified key of its own.
+    #[test]
+    fn an_override_of_no_column_is_refused_and_the_columns_read_are_listed() {
+        let tables = [
+            ("public.orders", vec!["id", "amount"]),
+            ("users", vec!["id", "name"]),
+        ];
+        let judged = |key: &str| refuse_override_of_no_column(&[key.to_string()], &tables);
+        for passes in [
+            "id",
+            "amount",
+            "name",
+            "NAME",
+            "orders.amount",
+            "users.name",
+        ] {
+            assert!(judged(passes).is_ok(), "{passes}");
+        }
+        for (key, reads) in [
+            (
+                "nope",
+                "It reads: public.orders (id, amount); users (id, name).",
+            ),
+            ("orders.name", "It reads: public.orders (id, amount)."),
+        ] {
+            let err = judged(key).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN", 1);
+            let said = format!("{err:#}");
+            assert!(said.contains(key) && said.contains(reads), "{said}");
+        }
+        let nope = ["nope".to_string()];
+        let err = refuse_override_of_no_column(&nope, &[("", vec!["id", "v"])]).unwrap_err();
+        assert!(format!("{err:#}").contains("It reads: id, v."), "{err:#}");
+        assert!(refuse_override_of_no_column(&nope, &[("", vec![])]).is_ok());
+        assert!(refuse_override_of_no_column(&[], &tables).is_ok());
     }
 
     #[test]

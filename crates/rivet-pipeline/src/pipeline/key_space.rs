@@ -1,6 +1,8 @@
 //! Key-space split points for parallel keyset ranges: values between a key's MIN and MAX, read from no row.
 
 use crate::scalar::{to_f64, to_u64};
+use crate::sql::{KeyBound, KeySide};
+
 /// The `parts - 1` values that cut `lo..hi` into even steps of the key's own value space; empty when the shape has no such steps.
 pub(crate) fn split(lo: &str, hi: &str, parts: usize) -> Vec<String> {
     if parts < 2 || before_year_one(lo) || before_year_one(hi) {
@@ -103,25 +105,25 @@ impl Axis {
         }
     }
 
-    /// The operator and key text that select every key past a place on the axis.
-    pub(crate) fn after(self, at: i128) -> (&'static str, String) {
+    /// The bound that keeps every key past a place on the axis.
+    pub(crate) fn after(self, at: i128) -> KeyBound {
         match self {
-            Axis::Int => (">", self.show(at)),
-            Axis::Uuid { .. } => (">=", self.show(at + 1)),
+            Axis::Int => KeyBound::new(KeySide::Past, self.show(at)),
+            Axis::Uuid { .. } => KeyBound::new(KeySide::From, self.show(at + 1)),
         }
     }
 
-    /// The operator and key text that select every key up to a place on the axis.
-    pub(crate) fn upto(self, at: i128) -> (&'static str, String) {
+    /// The bound that keeps every key up to a place on the axis.
+    pub(crate) fn upto(self, at: i128) -> KeyBound {
         match self {
-            Axis::Int => ("<=", self.show(at)),
-            Axis::Uuid { .. } => ("<", self.show(at + 1)),
+            Axis::Int => KeyBound::new(KeySide::UpTo, self.show(at)),
+            Axis::Uuid { .. } => KeyBound::new(KeySide::Below, self.show(at + 1)),
         }
     }
 
-    /// The operator and key text that select every key below a place on the axis.
-    pub(crate) fn below(self, at: i128) -> (&'static str, String) {
-        ("<", self.show(at))
+    /// The bound that keeps every key below a place on the axis.
+    pub(crate) fn below(self, at: i128) -> KeyBound {
+        KeyBound::new(KeySide::Below, self.show(at))
     }
 
     /// The key text for a place on the axis.
@@ -373,6 +375,7 @@ fn text(lo: &str, hi: &str, parts: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use crate::pipeline::key_space::{Axis, before_year_one, passed, split, split_as_sorted};
+    use crate::sql::{KeyBound, KeySide};
 
     const ST: crate::sql::dialect::SqlEngine = crate::sql::dialect::SqlEngine::Postgres;
 
@@ -608,14 +611,14 @@ mod tests {
         let odd = "00000000-0000-0000-0000-000000000003";
         let axis = Axis::of(odd, ST).unwrap();
         let at = axis.ord(odd).unwrap();
-        let (op, past) = axis.after(at);
-        assert_eq!(op, ">=");
-        assert!(odd < past.as_str(), "{past}");
-        let (op, upto) = axis.upto(at);
-        assert_eq!(op, "<");
-        assert!(odd < upto.as_str(), "{upto}");
-        assert_eq!(Axis::Int.after(5), (">", "5".to_string()));
-        assert_eq!(Axis::Int.upto(5), ("<=", "5".to_string()));
+        let past = axis.after(at);
+        assert_eq!(past.side, KeySide::From);
+        assert!(odd < past.at.as_str(), "{past:?}");
+        let upto = axis.upto(at);
+        assert_eq!(upto.side, KeySide::Below);
+        assert!(odd < upto.at.as_str(), "{upto:?}");
+        assert_eq!(Axis::Int.after(5), KeyBound::new(KeySide::Past, "5"));
+        assert_eq!(Axis::Int.upto(5), KeyBound::new(KeySide::UpTo, "5"));
     }
 
     #[test]

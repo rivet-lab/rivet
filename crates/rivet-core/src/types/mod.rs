@@ -10,6 +10,7 @@ pub(crate) mod engine_types;
 mod fidelity;
 mod fill;
 pub(crate) mod ident;
+mod key_type;
 pub(crate) mod kind;
 #[cfg(any(test, feature = "testkit"))]
 mod kind_doc;
@@ -33,6 +34,7 @@ pub use delivery::{
 };
 pub use fidelity::TypeFidelity;
 pub use fill::FillValue;
+pub use key_type::{KEY_OF_MANY_TYPES, key_type_native, untold_key_column, with_key_types};
 pub use mapping::{
     LIST_ELEMENT, META_TEXT_FORM, PLAIN_LIST_ELEMENT, TypeMapping, build_arrow_field,
     derive_fidelity, rivet_type_to_arrow,
@@ -41,7 +43,9 @@ pub use outcome::TargetOutcome;
 pub use override_table::resolve_column;
 pub use override_table::text_remedy;
 pub use override_type::{parse_column_overrides, parse_type_str};
-pub use override_type::{refuse_cursor_case_miss, refuse_override_case_miss};
+pub use override_type::{
+    refuse_cursor_case_miss, refuse_override_case_miss, refuse_override_of_no_column,
+};
 pub use policy::plan_columns;
 pub use rivet_type::{RivetType, TimeUnit};
 pub use source_column::SourceColumn;
@@ -72,14 +76,13 @@ pub fn timestamp_nanos_or_refuse(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             format!(
                 "{}: column `{column}` holds {dt}, outside the nanosecond timestamp range \
-                 ({NANOSECOND_RANGE}) its nanosecond type (a sub-microsecond column, or a \
-                 `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would \
+                 ({NANOSECOND_RANGE}) its nanosecond type (a `timestamp_ns` / \
+                 `timestamp_tz_ns` declaration) delivers, and writing it as NULL would \
                  lose the value. Declare `{column}: text` under `columns:` and rivet delivers the \
                  server's own text for every row. Declare the column `timestamp` (microseconds, \
                  full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's \
                  `query:`.{}",
-                label,
-                text_scope
+                label, text_scope
             ),
         )
     })
@@ -100,13 +103,18 @@ pub fn overrides_for_table<V: Clone>(
     out
 }
 
+/// A table name without its schema part.
+pub(crate) fn bare_table(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
 /// The overrides that apply to one resolution unit, its schema part stripped; `None` (a `query:` export) passes the map whole.
 pub fn overrides_for_unit<V: Clone>(
     all: &std::collections::BTreeMap<String, V>,
     unit_table: Option<&str>,
 ) -> std::collections::BTreeMap<String, V> {
     match unit_table {
-        Some(t) => overrides_for_table(all, t.rsplit('.').next().unwrap_or(t)),
+        Some(t) => overrides_for_table(all, bare_table(t)),
         None => all.clone(),
     }
 }
@@ -250,7 +258,7 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
         assert_eq!(
             format!("{err:#}"),
-            "enginex: column `event_ts` holds 2300-01-01 00:00:00, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a sub-microsecond column, or a `timestamp_ns` / `timestamp_tz_ns` override) delivers, and writing it as NULL would lose the value. Declare `event_ts: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`. Scope."
+            "enginex: column `event_ts` holds 2300-01-01 00:00:00, outside the nanosecond timestamp range (1677-09-21..2262-04-11) its nanosecond type (a `timestamp_ns` / `timestamp_tz_ns` declaration) delivers, and writing it as NULL would lose the value. Declare `event_ts: text` under `columns:` and rivet delivers the server's own text for every row. Declare the column `timestamp` (microseconds, full range) or `timestamp_tz` in `columns:` instead, or CAST it in the export's `query:`. Scope."
         );
     }
 

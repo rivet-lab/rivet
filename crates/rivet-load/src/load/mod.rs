@@ -10,9 +10,11 @@ pub(crate) mod compact;
 pub(crate) mod held_types;
 pub(crate) mod key_change;
 pub(crate) mod ledger;
+pub(crate) mod lost_column;
 pub(crate) mod merge;
 pub(crate) mod missing_tables;
 pub(crate) mod move_target;
+pub(crate) mod one_column;
 pub(crate) mod orchestrate;
 pub(crate) mod part_lists;
 pub(crate) mod part_pos;
@@ -190,6 +192,12 @@ pub trait TargetLoader {
 
     /// The columns of the tables among `names`, each with its type, where [`target::Warehouse::type_clash`] tells that type from another; views and absent names are left out, and a target whose types never clash answers none.
     fn held_types(&self, names: &[String]) -> Result<Vec<HeldType>>;
+
+    /// The names of the columns of `table`; none when it is absent or no table.
+    fn column_names(&self, table: &str) -> Result<Vec<String>>;
+
+    /// Whether the warehouse takes both for one column.
+    fn same_column(&self, a: &str, b: &str) -> bool;
 
     /// Row count of `table`.
     fn row_count(&self, table: &str) -> Result<u64>;
@@ -375,7 +383,7 @@ pub fn column_list(cols: &[String]) -> String {
         .join(", ")
 }
 
-pub use crate::error::{JobWaitTimeout, Refused};
+pub use crate::error::{JobLeft, JobWaitTimeout, Refused};
 
 /// Mark whatever went wrong before any warehouse write as a stop, not a failure.
 pub fn before_write<T>(r: Result<T>) -> Result<T> {
@@ -470,6 +478,11 @@ pub fn refused(code: crate::error::Code, reason: String) -> anyhow::Error {
     anyhow::Error::new(Refused(crate::error::coded(code, reason)))
 }
 
+/// Whether an HTTP status says the warehouse, or a proxy before it, is overloaded or away, never that it refused the request.
+pub fn is_busy_status(status: u16) -> bool {
+    matches!(status, 429 | 502..=504)
+}
+
 /// The code a warehouse's non-2xx HTTP status stops a load with.
 pub fn warehouse_http_code(status: u16) -> crate::error::Code {
     use crate::error::codes;
@@ -477,6 +490,9 @@ pub fn warehouse_http_code(status: u16) -> crate::error::Code {
         401 => codes::LOAD_WAREHOUSE_AUTH_FAILED,
         403 => codes::LOAD_WAREHOUSE_ACCESS_DENIED,
         404 => codes::LOAD_WAREHOUSE_OBJECT_NOT_FOUND,
+        s if seeded!("busy-warehouse-read-as-rejected", false, is_busy_status(s)) => {
+            codes::LOAD_WAREHOUSE_UNAVAILABLE
+        }
         _ => codes::LOAD_WAREHOUSE_REJECTED,
     }
 }
@@ -647,9 +663,7 @@ pub enum Ownership {
     },
     /// No load into it is on record as landed, and one is on record as started: stopped, failed, or its last ledger write lost.
     Unfinished,
-    /// No ledger to ask (a stateless load) — absent BY DESIGN, so proceed with a note.
-    Unknown,
-    /// A ledger exists and could NOT ANSWER.
+    /// The ledger could not answer.
     Unreadable,
 }
 
@@ -668,7 +682,7 @@ pub(crate) fn elsewhere_reason(known: &[String], here: &str) -> String {
     )
 }
 
-/// Refuse to touch a table rivet did not load; without a ledger, proceed with a note.
+/// Refuse to touch a table rivet did not load.
 fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -> Result<()> {
     let way_on = match kind {
         ObjectKind::View => format!(
@@ -707,18 +721,10 @@ fn ensure_own(fqtn: &str, ownership: &Ownership, verb: &str, kind: ObjectKind) -
         Ownership::Unreadable => crate::rivet_bail!(
             crate::error::codes::LOAD_LEDGER_UNREADABLE,
             "refusing to {verb} `{fqtn}`: it exists, and the load ledger could not be read to \
-             confirm rivet loaded it. This is NOT the stateless case — a ledger is configured \
-             and the query failed, so the table may hold someone else's data and the record \
+             confirm rivet loaded it, so the table may hold someone else's data and the record \
              that would prove otherwise is unavailable. Fix the state backend and re-run; \
              nothing was written"
         ),
-        Ownership::Unknown => {
-            eprintln!(
-                "  note: `{fqtn}` exists and there is no load ledger to confirm rivet loaded it — \
-                 proceeding on its shape alone"
-            );
-            Ok(())
-        }
     }
 }
 
@@ -738,7 +744,7 @@ pub fn ensure_target_own(
     ownership: Ownership,
 ) -> Result<()> {
     let ownership = vouched(loader, ownership)?;
-    if matches!(ownership, Ownership::Own | Ownership::Unknown) {
+    if ownership == Ownership::Own {
         return Ok(());
     }
     let (at_table, log) = match appends {

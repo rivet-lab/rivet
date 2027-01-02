@@ -1,0 +1,1 @@
+- **`rivet doctor` failed a sharded MongoDB cluster that `rivet run` reads.** For a `mode: cdc` export through `mongos` it said `server … is standalone — change streams unavailable` and exited 1. **Now** it says `sharded cluster through mongos` and passes. **What to do:** nothing.

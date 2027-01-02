@@ -118,7 +118,7 @@ pub fn probe_and_synthesize(
         return Ok(None);
     };
     let plan = planning::build_plan_coded(engines, config, giant, config_dir, None)?;
-    let mut src = engines.create_source(&plan.source)?;
+    let mut src = plan.connect(engines)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
         if src.as_mut().query_scalar(&probe)?.is_some() {

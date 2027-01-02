@@ -705,6 +705,8 @@ fn build_plan_of(
     };
 
     let landings = crate::key_admission::landings(&report.columns);
+    let eff_load = overlay(load, export, unit.as_deref());
+    let typed = with_typed_key(&eff_load, &report.columns);
     let mut specs: Vec<TargetColumnSpec> = report
         .columns
         .into_iter()
@@ -716,25 +718,23 @@ fn build_plan_of(
         rename_note(cfg.source.source_type, export, source_table, (file, latin))
     });
     let mut refusal = fold.as_ref().err().map(|e| format!("{e:#}"));
-    let (renames, rename_warnings) = fold.unwrap_or_default();
+    let (renames, mut rename_warnings) = fold.unwrap_or_default();
 
     push_meta_columns(export, load, &mut specs)?;
 
     let mode = load_mode_of(cfg, export);
     note_time_window(export);
-    let eff_load = overlay(load, export, unit.as_deref());
     let recorded_pk: Option<Vec<String>> = keys
         .get(&(export.name.clone(), unit))
         .map(|k| k.iter().map(|c| folded(c)).collect());
     let (pk, mut cluster_by) = resolve_keys(
         &export.name,
-        &eff_load,
+        &typed,
         recorded_pk.as_deref(),
         &specs,
         fit,
         targets.as_ref(),
     )?;
-    let mut rename_warnings = rename_warnings;
     if matches!(eff_load.cluster_by, KeyColumns::Auto) {
         for col in unclustered_renames(&mut cluster_by, &renames) {
             rename_warnings.push(format!(
@@ -1087,6 +1087,34 @@ pub fn build_plans(
         SpecFit::Strict,
         targets,
     )
+}
+
+/// The written key `pk` with the column that types one of its columns, of `columns` given as (name, native type).
+pub(crate) fn key_with_types<'a>(
+    pk: &KeyColumns,
+    columns: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> KeyColumns {
+    match pk {
+        KeyColumns::Columns(written) => {
+            let written = written.iter().map(|c| folded(c)).collect();
+            KeyColumns::Columns(crate::types::with_key_types(written, columns))
+        }
+        KeyColumns::Auto | KeyColumns::None => pk.clone(),
+    }
+}
+
+/// `load` with its written key completed by [`key_with_types`] over the delivered `columns`.
+fn with_typed_key(
+    load: &LoadSection,
+    columns: &[crate::type_report::TypeReportRow],
+) -> LoadSection {
+    let named: Vec<_> = (columns.iter())
+        .map(|c| (folded(&c.column), c.source_type.as_str()))
+        .collect();
+    LoadSection {
+        pk: key_with_types(&load.pk, named.iter().map(|(name, t)| (name.as_str(), *t))),
+        ..load.clone()
+    }
 }
 
 /// Resolve `pk` and `cluster_by` for one export from its `load:` block, the key `rivet run` recorded, and the warehouse column types.
