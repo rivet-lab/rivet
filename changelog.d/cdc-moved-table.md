@@ -8,4 +8,4 @@
   which does not hold those changes, so a changes-only export is refused with `RIVET_SOURCE_CDC_LOG_GAP`
   (exit 5). **What to do there:** give the new export `initial: snapshot`, or accept the gap with
   `rivet state reset -c <config> -e <export>`; the gap is empty when nothing wrote to the table since the
-  last run of the old export.
+  last run of the old export. On every source, upgrade first, run every export once, and only then move tables.

@@ -921,7 +921,7 @@ mod tests {
     fn the_kept_columns_are_the_resolved_ones() {
         let readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".to_string()],
-            select: String::new(),
+            select: crate::sql::Statement::in_test(String::new()),
             unreadable: Vec::new(),
         };
         let resolved = Arc::new(HashMap::from([("public.t".to_string(), readable)]));

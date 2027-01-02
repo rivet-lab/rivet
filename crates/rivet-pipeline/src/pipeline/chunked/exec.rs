@@ -300,7 +300,7 @@ mod tests {
 
     fn chunked_plan_struct() -> ResolvedRunPlan {
         ResolvedRunPlan {
-            base_query: "SELECT id FROM orders".into(),
+            base_query: crate::sql::Statement::in_test("SELECT id FROM orders"),
             strategy: ExtractionStrategy::Chunked(ChunkedPlan {
                 column: "id".into(),
                 chunk_size: 100,

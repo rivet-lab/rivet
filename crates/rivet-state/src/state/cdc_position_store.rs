@@ -96,6 +96,61 @@ impl CdcPositionRow {
         self.came_from.iter().any(|was| &was.stream == stream)
     }
 
+    /// Whether the config `reader` names spelled the three parts of this stream as it spells those of its own, so only values of variables tell the two apart.
+    fn is_spelled_as(&self, reader: &CdcReader) -> bool {
+        let by = self.reader.as_ref();
+        by.is_some_and(|by| {
+            by.config == reader.config && by.spelling.parts == reader.spelling.parts
+        })
+    }
+
+    /// Whether `reader` reads this stream on under another value of a variable that does not tell streams apart, in a config nobody edited.
+    pub fn takes_turns_with(&self, reader: &CdcReader) -> bool {
+        let ours = &reader.spelling;
+        let by = self.reader.as_ref();
+        seeded!(
+            "cdc-value-that-comes-back-goes-on-from-its-old-row",
+            false,
+            self.is_spelled_as(reader)
+                && by.is_some_and(|by| {
+                    ours.is_beside(&by.spelling) && ours.takes_all_of(&by.spelling)
+                })
+        )
+    }
+
+    /// Whether this stream is known to be `stream` as `reader` reads it now, so no other is to go on from it.
+    pub fn is_known_as(&self, stream: &CdcStream, reader: &CdcReader) -> bool {
+        let by = self.reader.as_ref();
+        &self.stream != stream && by.is_some_and(|by| reader.spelling.takes_all_of(&by.spelling))
+    }
+
+    /// The rows of `rows` an edit or the next value of a variable made from this one, or from one so made from it.
+    pub fn led_to(&self, rows: Vec<Self>) -> Vec<Self> {
+        let (mut made, mut left) = (Vec::new(), rows);
+        left.retain(|row| row.stream != self.stream);
+        loop {
+            let of_these = |row: &Self, made: &[Self]| {
+                let edit_of = |was: &Self| {
+                    let by = was.reader.as_ref();
+                    row.was_once(&was.stream)
+                        && by.is_some_and(|by| {
+                            row.is_an_edit_of(&was.stream, by) || row.is_spelled_as(by)
+                        })
+                };
+                edit_of(self) || made.iter().any(edit_of)
+            };
+            let (more, rest): (Vec<_>, Vec<_>) =
+                left.into_iter().partition(|row| of_these(row, &made));
+            if more.is_empty()
+                || seeded!("cdc-edit-taken-back-goes-on-from-the-old-row", true, false)
+            {
+                return made;
+            }
+            made.extend(more);
+            left = rest;
+        }
+    }
+
     /// Whether an edit of one config lies between this stream and `stream` as `reader` reads it: each part that tells the two apart is spelled another way. Two values of a variable are two streams.
     pub fn is_an_edit_of(&self, stream: &CdcStream, reader: &CdcReader) -> bool {
         let Some(by) = self.reader.as_ref().filter(|by| by.config == reader.config) else {

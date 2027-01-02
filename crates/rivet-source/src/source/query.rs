@@ -1,181 +1,79 @@
-//! Shared SQL builder for incremental extraction (ADR-0007 / Epic D).
+//! Which statement an export request reads by (ADR-0007 / Epic D); the dialect spells each one.
 
 use crate::config::IncrementalCursorMode;
 use crate::source::CursorEdge;
 use crate::source::cursor_plan::IncrementalCursorPlan;
+pub use crate::sql::BuiltQuery;
 use crate::sql::dialect::SqlEngine;
-use crate::sql::{alias, bind_marker, derived, page_limit, quote_ident};
+use crate::sql::{
+    CursorColumns, Settling, Statement, cursor_edge_sql, incremental_rows_sql, incremental_sql,
+    keyset_page_sql, tuple_page_sql,
+};
 use crate::types::CursorState;
 
-/// Output of [`build_incremental_query`]: SQL text with an optional cursor bind.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuiltQuery {
-    /// SQL text.
-    pub sql: String,
-    /// Cursor value to bind at position 1, if any.
-    pub cursor_param: Option<String>,
-}
-
-impl BuiltQuery {
-    fn without_param(sql: String) -> Self {
-        Self {
-            sql,
-            cursor_param: None,
-        }
-    }
+/// The columns `plan` reads its cursor from, a coalesced one refused when it names no fallback.
+fn cursor_columns(plan: &IncrementalCursorPlan) -> anyhow::Result<CursorColumns<'_>> {
+    Ok(CursorColumns {
+        primary: &plan.primary_column,
+        fallback: match plan.mode {
+            IncrementalCursorMode::SingleColumn => None,
+            IncrementalCursorMode::Coalesce => Some(coalesce_fallback(plan)?),
+        },
+        settling: plan.settle.as_ref().map(|s| Settling {
+            column: s.column.as_deref(),
+            after_secs: s.after_secs,
+        }),
+    })
 }
 
 /// Build the effective extraction query for a base query + optional incremental cursor.
 pub(crate) fn build_incremental_query(
-    base_query: &str,
+    base_query: &Statement,
     incremental: Option<&IncrementalCursorPlan>,
     cursor: Option<&CursorState>,
     engine: SqlEngine,
 ) -> anyhow::Result<BuiltQuery> {
     let Some(plan) = incremental else {
-        return Ok(BuiltQuery::without_param(base_query.to_string()));
+        return Ok(BuiltQuery::without_param(base_query.clone()));
     };
-
-    let cursor_value = cursor.and_then(|c| c.last_cursor_value.as_deref());
-    let primary = quote_ident(engine, &plan.primary_column);
-
-    let rivet = alias(engine, "_rivet");
-    let from_rivet = derived(engine, "_rivet");
-    let prefix = match plan.mode {
-        IncrementalCursorMode::SingleColumn => String::new(),
-        IncrementalCursorMode::Coalesce => format!("{rivet}."),
-    };
-    let prefix = prefix.as_str();
-    let cursor = cursor_expr(plan, prefix, engine)?;
-    let bare = cursor_expr(plan, "", engine)?;
-
-    let mut preds: Vec<String> = Vec::new();
-    let mut cursor_param = None;
-    if let Some(val) = cursor_value {
-        let (rhs, param) = cursor_rhs(
-            engine,
-            val,
-            KeyOf {
-                base: base_query,
-                expr: &bare,
-            },
-        );
-        preds.push(past(engine, &cursor, val, &rhs));
-        cursor_param = param;
-    }
-    if let Some(settle) = &plan.settle {
-        preds.extend(settle_predicates(
-            plan,
-            settle.column.as_deref(),
-            settle.after_secs,
-            prefix,
-            base_query,
-            cursor_value,
-            engine,
-        )?);
-    }
-    let where_clause = if preds.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", preds.join(" AND "))
-    };
-
-    let sql = match plan.mode {
-        IncrementalCursorMode::SingleColumn => format!(
-            "SELECT * FROM ({base}) {from_rivet}{where_clause} ORDER BY {primary}",
-            base = base_query,
-        ),
-        IncrementalCursorMode::Coalesce => {
-            let fallback = quote_ident(engine, coalesce_fallback(plan)?);
-            let synthetic = quote_ident(engine, IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL);
-            format!(
-                "SELECT {rivet}.*, {cursor} AS {synthetic} FROM ({base}) {from_rivet}{where_clause} \
-                 ORDER BY {cursor}, {rivet}.{primary}, {rivet}.{fallback}",
-                base = base_query,
-            )
-        }
-    };
-    Ok(BuiltQuery { sql, cursor_param })
+    let last = cursor.and_then(|c| c.last_cursor_value.as_deref());
+    Ok(incremental_sql(
+        engine,
+        base_query,
+        cursor_columns(plan)?,
+        last,
+    ))
 }
 
 /// The rows of `base_query` an incremental read selects by `plan`, unordered: every column the read names, in a form a source describes without reading.
 pub fn incremental_rows_query(
-    base_query: &str,
+    base_query: &Statement,
     plan: &IncrementalCursorPlan,
     engine: SqlEngine,
-) -> anyhow::Result<String> {
-    let prefix = format!("{}.", alias(engine, "_rivet"));
-    let mut preds = vec![format!(
-        "{} IS NOT NULL",
-        cursor_expr(plan, &prefix, engine)?
-    )];
-    if let Some(settle) = &plan.settle {
-        let (column, after) = (settle.column.as_deref(), settle.after_secs);
-        preds.extend(settle_predicates(
-            plan, column, after, &prefix, base_query, None, engine,
-        )?);
-    }
-    Ok(format!(
-        "SELECT * FROM ({base_query}) {} WHERE {}",
-        derived(engine, "_rivet"),
-        preds.join(" AND ")
+) -> anyhow::Result<Statement> {
+    Ok(incremental_rows_sql(
+        engine,
+        base_query,
+        cursor_columns(plan)?,
     ))
 }
 
 /// The one row of `base_query` at `edge` of the cursor column.
 fn build_edge_query(
-    base_query: &str,
+    base_query: &Statement,
     plan: &IncrementalCursorPlan,
     cursor_value: Option<&str>,
     edge: CursorEdge,
     engine: SqlEngine,
 ) -> anyhow::Result<BuiltQuery> {
-    let rivet = alias(engine, "_rivet");
-    let prefix = format!("{rivet}.");
-    let cursor = cursor_expr(plan, &prefix, engine)?;
-    let bare = cursor_expr(plan, "", engine)?;
-    let of = KeyOf {
-        base: base_query,
-        expr: &bare,
-    };
-    let mut preds = vec![format!("{cursor} IS NOT NULL")];
-    let mut cursor_param = None;
-    let order = match edge {
-        CursorEdge::AtOrPastCursor => {
-            if let Some(val) = cursor_value {
-                let (rhs, param) = cursor_rhs(engine, val, of);
-                preds.push(format!("{cursor} >= {rhs}"));
-                cursor_param = param;
-            }
-            ""
-        }
-        CursorEdge::Newest => {
-            if let Some(settle) = &plan.settle {
-                let (column, after) = (settle.column.as_deref(), settle.after_secs);
-                preds.extend(settle_predicates(
-                    plan, column, after, &prefix, base_query, None, engine,
-                )?);
-            }
-            " DESC"
-        }
-    };
-    let synthetic = match plan.mode {
-        IncrementalCursorMode::SingleColumn => String::new(),
-        IncrementalCursorMode::Coalesce => format!(
-            ", {cursor} AS {}",
-            quote_ident(engine, IncrementalCursorPlan::RIVET_COALESCE_CURSOR_COL)
-        ),
-    };
-    Ok(BuiltQuery {
-        sql: format!(
-            "SELECT {rivet}.*{synthetic} FROM ({base_query}) {from_rivet} WHERE {preds} \
-             ORDER BY {cursor}{order} {page}",
-            from_rivet = derived(engine, "_rivet"),
-            preds = preds.join(" AND "),
-            page = page_limit(engine, 1),
-        ),
-        cursor_param,
-    })
+    let columns = cursor_columns(plan)?;
+    Ok(cursor_edge_sql(
+        engine,
+        base_query,
+        columns,
+        cursor_value,
+        edge,
+    ))
 }
 
 /// The second column of a coalesced cursor, refused when the plan names none.
@@ -189,68 +87,6 @@ fn coalesce_fallback(plan: &IncrementalCursorPlan) -> anyhow::Result<&str> {
             ),
         )
     })
-}
-
-/// The cursor expression (primary column or its COALESCE) over a table prefix.
-fn cursor_expr(
-    plan: &IncrementalCursorPlan,
-    prefix: &str,
-    engine: SqlEngine,
-) -> anyhow::Result<String> {
-    let primary = quote_ident(engine, &plan.primary_column);
-    Ok(match plan.mode {
-        IncrementalCursorMode::SingleColumn => format!("{prefix}{primary}"),
-        IncrementalCursorMode::Coalesce => {
-            let fallback = quote_ident(engine, coalesce_fallback(plan)?);
-            format!("COALESCE({prefix}{primary}, {prefix}{fallback})")
-        }
-    })
-}
-
-/// Settle predicates: the row has aged past `after_secs`, and when the settle column is not the cursor, the cursor stays below the first still-settling row.
-fn settle_predicates(
-    plan: &IncrementalCursorPlan,
-    settle_column: Option<&str>,
-    after_secs: u64,
-    prefix: &str,
-    base_query: &str,
-    last: Option<&str>,
-    engine: SqlEngine,
-) -> anyhow::Result<Vec<String>> {
-    let threshold = engine.seconds_ago(after_secs);
-    let target = |pre: &str| match settle_column {
-        Some(c) => Ok(format!("{pre}{}", quote_ident(engine, c))),
-        None => cursor_expr(plan, pre, engine),
-    };
-    let t = target(prefix)?;
-    let mut preds = vec![format!("({t} IS NULL OR {t} < {threshold})")];
-
-    let settle_is_cursor = match (settle_column, plan.mode) {
-        (None, _) => true,
-        (Some(c), IncrementalCursorMode::SingleColumn) => c == plan.primary_column,
-        (Some(_), IncrementalCursorMode::Coalesce) => false,
-    };
-    if !settle_is_cursor {
-        let young_ref = format!("{}.", alias(engine, "_rivet_young"));
-        let young = cursor_expr(plan, &young_ref, engine)?;
-        let mut young_where = vec![format!("{young} IS NOT NULL")];
-        if let Some(v) = last {
-            let bare = cursor_expr(plan, "", engine)?;
-            let of = KeyOf {
-                base: base_query,
-                expr: &bare,
-            };
-            young_where.push(past(engine, &young, v, &inline_literal(engine, v, of)));
-        }
-        young_where.push(format!("{} >= {threshold}", target(&young_ref)?));
-        preds.push(format!(
-            "{cursor} < ALL (SELECT {young} FROM ({base_query}) {from_young} WHERE {cond})",
-            from_young = derived(engine, "_rivet_young"),
-            cursor = cursor_expr(plan, prefix, engine)?,
-            cond = young_where.join(" AND "),
-        ));
-    }
-    Ok(preds)
 }
 
 /// Pick the right query builder for an export request.
@@ -271,30 +107,13 @@ pub fn build_export_query(
             let cursor = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
             let last = cursor.map(tuple).transpose()?;
             let upper = request.upper_bound.map(tuple).transpose()?;
-            build_tuple_keyset_query(
-                request.query,
-                &key,
-                last.as_deref(),
-                upper.as_deref(),
-                limit,
-                engine,
-            )?
+            let window = (last.as_deref(), upper.as_deref());
+            tuple_page_sql(engine, request.query, &key, window, limit)?
         }
         (Some(limit), Some(plan)) => {
             let cursor = request.cursor.and_then(|c| c.last_cursor_value.as_deref());
-            match request.upper_bound {
-                None => {
-                    build_keyset_query(request.query, &plan.primary_column, cursor, limit, engine)
-                }
-                Some(_) => build_keyset_query_bounded(
-                    request.query,
-                    &plan.primary_column,
-                    cursor,
-                    request.upper_bound,
-                    limit,
-                    engine,
-                ),
-            }
+            let window = (cursor, request.upper_bound);
+            keyset_page_sql(engine, request.query, &plan.primary_column, window, limit)
         }
         _ => build_incremental_query(request.query, request.incremental, request.cursor, engine)?,
     })
@@ -314,222 +133,56 @@ fn key_tuple_values(cursor: &str, arity: usize, prefix: bool) -> anyhow::Result<
     }
 }
 
-/// One keyset page over a composite key: rows past the `last` tuple and up to the `upper` tuple, in key order.
-pub(crate) fn build_tuple_keyset_query(
-    base_query: &str,
-    key: &[&str],
-    last: Option<&[String]>,
-    upper: Option<&[String]>,
-    limit: usize,
-    engine: SqlEngine,
-) -> anyhow::Result<BuiltQuery> {
-    let cols: Vec<String> = key.iter().map(|k| quote_ident(engine, k)).collect();
-    let order = cols.join(", ");
-    let lits = |vals: &[String]| -> Vec<String> {
-        vals.iter()
-            .zip(&cols)
-            .map(|(v, col)| {
-                let of = KeyOf {
-                    base: base_query,
-                    expr: col,
-                };
-                inline_literal(engine, v, of)
-            })
-            .collect()
-    };
-    let floor = last
-        .and_then(<[String]>::first)
-        .and_then(|lead| engine.seek_floor(lead))
-        .zip(cols.first())
-        .map(|(floor, lead)| format!("{lead} > {floor}"));
-    let preds: Vec<String> = [
-        floor,
-        last.map(|v| tuple_after(cols.get(..v.len()).unwrap_or_default(), &lits(v)))
-            .transpose()?,
-        upper
-            .map(|v| tuple_at_most(cols.get(..v.len()).unwrap_or_default(), &lits(v)))
-            .transpose()?,
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let filter = if preds.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", preds.join(" AND "))
-    };
-    Ok(BuiltQuery::without_param(format!(
-        "SELECT * FROM ({base}) {from_rivet}{filter} ORDER BY {order} {page}",
-        from_rivet = derived(engine, "_rivet"),
-        base = base_query,
-        page = page_limit(engine, limit),
-    )))
-}
-
-/// The refusal of a tuple compare whose columns and values do not pair up.
-fn unpaired_key(cols: &[String], lits: &[String]) -> anyhow::Error {
-    crate::error::coded(
-        crate::error::codes::INTERNAL_RUN_INVARIANT,
-        format!(
-            "a keyset page compares {} key column(s) with {} value(s)",
-            cols.len(),
-            lits.len()
-        ),
-    )
-}
-
-/// `(c1, .., cn) > (v1, .., vn)` spelled so a leading-column index range bounds the scan on every engine.
-fn tuple_after(cols: &[String], lits: &[String]) -> anyhow::Result<String> {
-    Ok(match (cols, lits) {
-        ([c], [v]) => format!("{c} > {v}"),
-        ([c, cs @ ..], [v, vs @ ..]) => {
-            format!("{c} >= {v} AND ({c} > {v} OR ({}))", tuple_after(cs, vs)?)
-        }
-        _ => return Err(unpaired_key(cols, lits)),
-    })
-}
-
-/// `(c1, .., cn) <= (v1, .., vn)` spelled so a leading-column index range bounds the scan on every engine.
-fn tuple_at_most(cols: &[String], lits: &[String]) -> anyhow::Result<String> {
-    Ok(match (cols, lits) {
-        ([c], [v]) => format!("{c} <= {v}"),
-        ([c, cs @ ..], [v, vs @ ..]) => {
-            format!("{c} <= {v} AND ({c} < {v} OR ({}))", tuple_at_most(cs, vs)?)
-        }
-        _ => return Err(unpaired_key(cols, lits)),
-    })
-}
-
-/// Build one keyset (seek) pagination page (OPT-4).
-pub(crate) fn build_keyset_query(
-    base_query: &str,
-    key_column: &str,
-    last: Option<&str>,
-    limit: usize,
-    engine: SqlEngine,
-) -> BuiltQuery {
-    build_keyset_query_bounded(base_query, key_column, last, None, limit, engine)
-}
-
-/// Keyset page with an optional INCLUSIVE upper bound `<= upper`.
-pub(crate) fn build_keyset_query_bounded(
-    base_query: &str,
-    key_column: &str,
-    last: Option<&str>,
-    upper: Option<&str>,
-    limit: usize,
-    engine: SqlEngine,
-) -> BuiltQuery {
-    let key = quote_ident(engine, key_column);
-    let page = page_limit(engine, limit);
-    let of = KeyOf {
-        base: base_query,
-        expr: &key,
-    };
-    let upper_pred = |joiner: &str| match upper {
-        Some(hi) => format!(
-            "{joiner}{k} <= {lit}",
-            k = key,
-            lit = inline_literal(engine, hi, of)
-        ),
-        None => String::new(),
-    };
-    match last {
-        Some(val) => {
-            let (rhs, cursor_param) = cursor_rhs(engine, val, of);
-            BuiltQuery {
-                sql: format!(
-                    "SELECT * FROM ({base}) {from_rivet} WHERE {past}{up} ORDER BY {k} {page}",
-                    from_rivet = derived(engine, "_rivet"),
-                    base = base_query,
-                    past = past(engine, &key, val, &rhs),
-                    k = key,
-                    up = upper_pred(" AND "),
-                ),
-                cursor_param,
-            }
-        }
-        None => BuiltQuery::without_param(format!(
-            "SELECT * FROM ({base}) {from_rivet}{where_up} ORDER BY {k} {page}",
-            from_rivet = derived(engine, "_rivet"),
-            base = base_query,
-            k = key,
-            where_up = upper_pred(" WHERE "),
-        )),
-    }
-}
-
-/// Restrict a base query to a half-open key window `(lo, hi]`.
-pub fn wrap_key_range(
-    base_query: &str,
-    key_column: &str,
-    lo: Option<&str>,
-    hi: Option<&str>,
-    engine: SqlEngine,
-) -> String {
-    if lo.is_none() && hi.is_none() {
-        return base_query.to_string();
-    }
-    let key = quote_ident(engine, key_column);
-    let of = KeyOf {
-        base: base_query,
-        expr: &key,
-    };
-    let mut preds: Vec<String> = Vec::with_capacity(2);
-    if let Some(lo) = lo {
-        preds.push(past(engine, &key, lo, &inline_literal(engine, lo, of)));
-    }
-    if let Some(hi) = hi {
-        preds.push(format!("{key} <= {}", inline_literal(engine, hi, of)));
-    }
-    format!(
-        "SELECT * FROM ({base}) {from_split} WHERE {preds}",
-        from_split = derived(engine, "_rivet_split"),
-        base = base_query,
-        preds = preds.join(" AND "),
-    )
-}
-
-/// The key expression a seek literal is compared against, and the query it ranges over.
-#[derive(Clone, Copy)]
-pub struct KeyOf<'a> {
-    pub base: &'a str,
-    pub expr: &'a str,
-}
-
-/// In-SQL literal for a key value, per dialect: the injection-safe inline form, never a bind param.
-pub fn inline_literal(engine: SqlEngine, value: &str, of: KeyOf<'_>) -> String {
-    engine.key_literal(value, of.base, of.expr)
-}
-
-/// `base` limited to its first row in the order of `key`, as a derived table every dialect accepts; with no key the source picks the row.
-pub(crate) fn first_row_probe_sql(engine: SqlEngine, base: &str, key: &[String]) -> String {
-    let columns: Vec<String> = key.iter().map(|c| quote_ident(engine, c)).collect();
-    let order = match seeded!("check-probes-an-unordered-row", true, columns.is_empty()) {
-        true => String::new(),
-        false => format!(" ORDER BY {}", columns.join(", ")),
-    };
-    engine.select_first(1, true, &format!("* FROM ({base}) rivet_probe{order}"))
-}
-
-/// `key > rhs`, where `rhs` stands for `value`, with the constant floor of `value` the server plans the seek by.
-fn past(engine: SqlEngine, key: &str, value: &str, rhs: &str) -> String {
-    match engine.seek_floor(value) {
-        Some(floor) => format!("{key} > {floor} AND {key} > {rhs}"),
-        None => format!("{key} > {rhs}"),
-    }
-}
-
-/// Produce the `>` right-hand side for the cursor predicate plus any bind value.
-fn cursor_rhs(engine: SqlEngine, value: &str, of: KeyOf<'_>) -> (String, Option<String>) {
-    match bind_marker(engine) {
-        Some(marker) => (marker.to_string(), Some(value.to_string())),
-        None => (inline_literal(engine, value, of), None),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+
+    use crate::config::IncrementalCursorMode;
+    use crate::source::CursorEdge;
+    use crate::source::cursor_plan::IncrementalCursorPlan;
+    use crate::source::query::{
+        BuiltQuery, build_edge_query, build_export_query, incremental_rows_query, key_tuple_values,
+    };
+    use crate::sql::dialect::SqlEngine;
+    use crate::sql::{Statement, key_window_sql, keyset_page_sql, tuple_page_sql};
+    use crate::types::CursorState;
+
+    /// The query a test reads rows of.
+    fn asked(query: &str) -> Statement {
+        Statement::in_test(query)
+    }
+
+    fn build_tuple_keyset_query(
+        base_query: &str,
+        key: &[&str],
+        last: Option<&[String]>,
+        upper: Option<&[String]>,
+        limit: usize,
+        engine: SqlEngine,
+    ) -> anyhow::Result<BuiltQuery> {
+        tuple_page_sql(engine, &asked(base_query), key, (last, upper), limit)
+    }
+
+    fn build_keyset_query(
+        base_query: &str,
+        key: &str,
+        last: Option<&str>,
+        limit: usize,
+        engine: SqlEngine,
+    ) -> BuiltQuery {
+        build_keyset_query_bounded(base_query, key, last, None, limit, engine)
+    }
+
+    fn build_keyset_query_bounded(
+        base_query: &str,
+        key: &str,
+        last: Option<&str>,
+        upper: Option<&str>,
+        limit: usize,
+        engine: SqlEngine,
+    ) -> BuiltQuery {
+        keyset_page_sql(engine, &asked(base_query), key, (last, upper), limit)
+    }
+
     /// A seek past a value whose literal is no constant keeps a constant floor beside it, in every read that continues or splits.
     #[test]
     fn a_seek_past_a_datetime_tick_keeps_a_constant_floor() {
@@ -539,17 +192,11 @@ mod tests {
             "2024-01-01T10:00:00.456667",
         );
         let floor = "[k] > CAST('2024-01-01T10:00:00.4526670' AS DATETIME2(7)) AND [k] > ISNULL(";
-        let plan = IncrementalCursorPlan {
-            primary_column: "k".into(),
-            fallback_column: None,
-            mode: IncrementalCursorMode::SingleColumn,
-            settle: None,
-        };
         let stored = cursor_with(Some(tick));
         let reads = [
-            build_incremental_query(base, Some(&plan), Some(&stored), engine).sql,
+            build_incremental_query(base, Some(&single("k")), Some(&stored), engine).sql,
             build_keyset_query(base, "k", Some(tick), 5, engine).sql,
-            wrap_key_range(base, "k", Some(tick), None, engine),
+            key_window_sql(engine, asked(base), "k", Some(tick), None),
         ];
         for sql in reads {
             assert!(sql.contains(floor), "{sql}");
@@ -558,51 +205,13 @@ mod tests {
         let page = build_tuple_keyset_query(base, &key, Some(&last), None, 5, engine).unwrap();
         let lead = floor.replace("[k] > ISNULL(", "[k] >= ISNULL(");
         assert!(page.sql.contains(&lead), "{}", page.sql);
-        let plain = wrap_key_range(base, "k", Some("7"), None, engine);
+        let by_the_young = settled(single("k"), Some("u"));
+        let young = build_incremental_query(base, Some(&by_the_young), Some(&stored), engine).sql;
+        let of_young = floor.replace("[k] >", "_rivet_young.[k] >");
+        assert!(young.contains(&of_young), "{young}");
+        let plain = key_window_sql(engine, asked(base), "k", Some("7"), None);
         assert!(plain.ends_with("WHERE [k] > '7'"), "{plain}");
     }
-
-    #[test]
-    fn first_row_probe_sql_limits_each_dialect_to_one_row() {
-        let q = "SELECT 1 AS a";
-        assert_eq!(
-            first_row_probe_sql(SqlEngine::Postgres, q, &[]),
-            "SELECT * FROM (SELECT 1 AS a) rivet_probe LIMIT 1"
-        );
-        assert_eq!(
-            first_row_probe_sql(SqlEngine::Mysql, q, &[]),
-            "SELECT * FROM (SELECT 1 AS a) rivet_probe LIMIT 1"
-        );
-        assert_eq!(
-            first_row_probe_sql(SqlEngine::Mssql, q, &[]),
-            "SELECT TOP (1) * FROM (SELECT 1 AS a) rivet_probe"
-        );
-        assert_eq!(
-            first_row_probe_sql(SqlEngine::Oracle, q, &[]),
-            "SELECT * FROM (SELECT 1 AS a) rivet_probe FETCH FIRST 1 ROWS ONLY"
-        );
-        let key = ["Org".to_string(), "id".to_string()];
-        assert_eq!(
-            first_row_probe_sql(SqlEngine::Mssql, q, &key),
-            "SELECT TOP (1) * FROM (SELECT 1 AS a) rivet_probe ORDER BY [Org], [id]"
-        );
-        assert_eq!(
-            first_row_probe_sql(SqlEngine::Oracle, q, &key),
-            "SELECT * FROM (SELECT 1 AS a) rivet_probe ORDER BY \"Org\", \"id\" FETCH FIRST 1 ROWS ONLY"
-        );
-    }
-
-    use crate::config::IncrementalCursorMode;
-    use crate::source::CursorEdge;
-    use crate::source::cursor_plan::IncrementalCursorPlan;
-    use crate::source::query::{
-        BuiltQuery, KeyOf, build_edge_query, build_export_query, build_keyset_query,
-        build_keyset_query_bounded, build_tuple_keyset_query, cursor_rhs, first_row_probe_sql,
-        incremental_rows_query, inline_literal, key_tuple_values, tuple_after, tuple_at_most,
-        wrap_key_range,
-    };
-    use crate::sql::dialect::SqlEngine;
-    use crate::types::CursorState;
 
     /// A composite keyset page orders by every key column and seeks past the last tuple.
     #[test]
@@ -637,33 +246,20 @@ mod tests {
         );
     }
 
-    /// A tuple compare that does not pair its columns with its values is refused by code.
-    #[test]
-    fn a_tuple_compare_that_does_not_pair_up_is_refused() {
-        let s = |n: usize| vec!["x".to_string(); n];
-        for compare in [tuple_after, tuple_at_most] {
-            for (cols, lits) in [(0, 0), (1, 2), (3, 2)] {
-                let e = compare(&s(cols), &s(lits)).unwrap_err();
-                crate::error::assert_coded(&e, "RIVET_INTERNAL_RUN_INVARIANT", 6);
-            }
-            assert!(compare(&s(2), &s(2)).is_ok());
-        }
-    }
-
     /// A request carrying the rest of a composite key builds the tuple page, not the single-column one.
     #[test]
     fn a_request_with_a_key_rest_builds_the_tuple_page() {
+        let base = asked("SELECT * FROM t");
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let overrides = crate::types::ColumnOverrides::default();
         let rest = ["kind".to_string()];
         let cursor = cursor_with(Some(r#"["7","b"]"#));
         let key = single("id");
-        let request =
-            crate::source::ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides)
-                .with_incremental(Some(&key))
-                .with_cursor(Some(&cursor))
-                .with_key_rest(&rest)
-                .with_page_limit(5);
+        let request = crate::source::ExportRequest::unwrapped(&base, &tuning, &overrides)
+            .with_incremental(Some(&key))
+            .with_cursor(Some(&cursor))
+            .with_key_rest(&rest)
+            .with_page_limit(5);
         let built = build_export_query(&request, SqlEngine::Postgres).unwrap();
         assert!(
             built.sql.contains(r#"ORDER BY "id", "kind""#) && built.cursor_param.is_none(),
@@ -675,6 +271,7 @@ mod tests {
     /// A parallel range worker over a composite key seeks past its lead-only floor and stops at its lead-only ceiling.
     #[test]
     fn a_composite_range_page_seeks_past_its_floor_and_stops_at_its_ceiling() {
+        let base = asked("SELECT * FROM t");
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let overrides = crate::types::ColumnOverrides::default();
         let rest = ["kind".to_string()];
@@ -699,14 +296,13 @@ mod tests {
             ),
         ] {
             let cursor = cursor_with(floor);
-            let request =
-                crate::source::ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides)
-                    .with_incremental(Some(&key))
-                    .with_cursor(Some(&cursor))
-                    .with_key_rest(&rest)
-                    .with_upper_bound(upper)
-                    .with_key_range(true)
-                    .with_page_limit(5);
+            let request = crate::source::ExportRequest::unwrapped(&base, &tuning, &overrides)
+                .with_incremental(Some(&key))
+                .with_cursor(Some(&cursor))
+                .with_key_rest(&rest)
+                .with_upper_bound(upper)
+                .with_key_range(true)
+                .with_page_limit(5);
             let built = build_export_query(&request, SqlEngine::Postgres).unwrap();
             assert!(
                 built.sql.contains(want),
@@ -724,17 +320,17 @@ mod tests {
             let err = key_tuple_values(bad, 2, true).expect_err(bad);
             crate::error::assert_coded(&err, "RIVET_STATE_CURSOR_INCOMPARABLE", 5);
         }
+        let base = asked("SELECT * FROM t");
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let overrides = crate::types::ColumnOverrides::default();
         let rest = ["kind".to_string()];
         let key = single("id");
         let cursor = cursor_with(Some(r#"["3"]"#));
-        let request =
-            crate::source::ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides)
-                .with_incremental(Some(&key))
-                .with_cursor(Some(&cursor))
-                .with_key_rest(&rest)
-                .with_page_limit(5);
+        let request = crate::source::ExportRequest::unwrapped(&base, &tuning, &overrides)
+            .with_incremental(Some(&key))
+            .with_cursor(Some(&cursor))
+            .with_key_rest(&rest)
+            .with_page_limit(5);
         let err = build_export_query(&request, SqlEngine::Postgres).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_CURSOR_INCOMPARABLE", 5);
     }
@@ -793,8 +389,13 @@ mod tests {
         cursor: Option<&CursorState>,
         engine: SqlEngine,
     ) -> BuiltQuery {
-        crate::source::query::build_incremental_query(base_query, incremental, cursor, engine)
-            .unwrap()
+        crate::source::query::build_incremental_query(
+            &asked(base_query),
+            incremental,
+            cursor,
+            engine,
+        )
+        .unwrap()
     }
 
     /// A coalesced cursor without its second column is refused by code in every statement built over it.
@@ -803,10 +404,14 @@ mod tests {
         let mut plan = coalesce("updated_at", "created_at");
         plan.fallback_column = None;
         let pg = SqlEngine::Postgres;
-        let whole =
-            crate::source::query::build_incremental_query("SELECT 1", Some(&plan), None, pg);
-        let edge = build_edge_query("SELECT 1", &plan, None, CursorEdge::Newest, pg);
-        let rows = incremental_rows_query("SELECT 1", &plan, pg);
+        let whole = crate::source::query::build_incremental_query(
+            &asked("SELECT 1"),
+            Some(&plan),
+            None,
+            pg,
+        );
+        let edge = build_edge_query(&asked("SELECT 1"), &plan, None, CursorEdge::Newest, pg);
+        let rows = incremental_rows_query(&asked("SELECT 1"), &plan, pg);
         for err in [whole.err(), edge.err(), rows.err()] {
             let err = err.expect("refused");
             crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
@@ -862,10 +467,11 @@ mod tests {
             mode: IncrementalCursorMode::SingleColumn,
             settle: None,
         };
+        let base = asked("SELECT * FROM t");
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let overrides = Default::default();
         let request = |page_limit, upper_bound| crate::source::ExportRequest {
-            query: "SELECT * FROM t",
+            query: &base,
             catalog_hint_query: None,
             incremental: Some(&plan),
             cursor: None,
@@ -1237,12 +843,12 @@ mod tests {
             "SELECT * FROM (SELECT * FROM t) AS _rivet WHERE [k] > 'abc' AND [k] <= 'xyz' ORDER BY [k] OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY"
         );
         assert_eq!(
-            wrap_key_range(
-                "SELECT * FROM t",
+            key_window_sql(
+                SqlEngine::Mssql,
+                asked("SELECT * FROM t"),
                 "k",
                 Some("1"),
-                Some("9"),
-                SqlEngine::Mssql
+                Some("9")
             ),
             "SELECT * FROM (SELECT * FROM t) AS _rivet_split WHERE [k] > '1' AND [k] <= '9'"
         );
@@ -1251,25 +857,10 @@ mod tests {
             ("Zoë", "E'Zoë'", "'Zoë'", "'Zoë'"),
             ("é'z", r"E'é\'z'", r"'é\'z'", "'é''z'"),
         ] {
-            let of = KeyOf {
-                base: "SELECT * FROM t",
-                expr: "k",
-            };
-            assert_eq!(inline_literal(SqlEngine::Postgres, v, of), pg);
-            assert_eq!(inline_literal(SqlEngine::Mysql, v, of), mysql);
-            assert_eq!(inline_literal(SqlEngine::Oracle, v, of), oracle);
-            assert_eq!(
-                cursor_rhs(SqlEngine::Postgres, v, of),
-                (pg.to_string(), None)
-            );
-            assert_eq!(
-                cursor_rhs(SqlEngine::Mysql, v, of),
-                ("?".to_string(), Some(v.to_string()))
-            );
-            assert_eq!(
-                cursor_rhs(SqlEngine::Oracle, v, of),
-                (":1".to_string(), Some(v.to_string()))
-            );
+            let literal = |engine: SqlEngine| engine.key_literal(v, "SELECT * FROM t", "k");
+            assert_eq!(literal(SqlEngine::Postgres), pg);
+            assert_eq!(literal(SqlEngine::Mysql), mysql);
+            assert_eq!(literal(SqlEngine::Oracle), oracle);
         }
     }
 

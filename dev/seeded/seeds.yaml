@@ -4158,25 +4158,67 @@ seeds:
         cells: ["lib:a_new_stream_takes_nothing_from_a_dead_one_beside_it"]
 
   - name: cdc-edit-taken-back-goes-on-from-the-old-row
-    class: "an export name or a destination edited and edited back: the stream goes on from the row it left at the first edit, so what was delivered between is delivered again, or refused on PostgreSQL as read by another"
+    class: "an export name edited and edited back over one destination: the stream goes on from the row it left at the first edit, so what was delivered between is delivered again, or refused on PostgreSQL as read by another"
     history: "0.36 before its release: PR 2209 left the earlier row in place and read it first; 0.35.0 kept one file per stream"
     scope: source
     engines:
       postgres:
         switch: cdc-edit-taken-back-goes-on-from-the-old-row
-        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+        cells: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"]
       mysql:
         switch: cdc-edit-taken-back-goes-on-from-the-old-row
-        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+        cells: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"]
       mssql:
         switch: cdc-edit-taken-back-goes-on-from-the-old-row
-        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+        cells: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"]
       mongo:
         switch: cdc-edit-taken-back-goes-on-from-the-old-row
-        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+        cells: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"]
       oracle:
         switch: cdc-edit-taken-back-goes-on-from-the-old-row
-        cells: ["lib:an_edit_taken_back_goes_on_from_where_the_stream_stands"]
+        cells: ["lib:a_name_taken_back_goes_on_from_where_the_stream_stands"]
+
+  - name: cdc-position-follows-a-stream-into-another-place
+    class: "two hosts read one source into two places on one state, each from a config at the same path and with the same export name: one goes on from where the other stands, so the changes only the other read never reach its place, exit 0; an edit of the destination taken back is the same state"
+    history: "0.36 before its release: read from the code of PR 2209, 2027-01-02; 0.35.0 kept a file per host"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-position-follows-a-stream-into-another-place
+        cells: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", an_edited_stream_goes_on_from_its_position_postgres]
+      mysql:
+        switch: cdc-position-follows-a-stream-into-another-place
+        cells: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", an_edited_stream_goes_on_from_its_position_mysql]
+      mssql:
+        switch: cdc-position-follows-a-stream-into-another-place
+        cells: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", an_edited_stream_goes_on_from_its_position_mssql]
+      mongo:
+        switch: cdc-position-follows-a-stream-into-another-place
+        cells: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", an_edited_stream_goes_on_from_its_position_mongo]
+      oracle:
+        switch: cdc-position-follows-a-stream-into-another-place
+        cells: ["lib:a_place_goes_on_from_its_own_position_whatever_another_read", an_edited_stream_goes_on_from_its_position_oracle]
+
+  - name: cdc-value-that-comes-back-goes-on-from-its-old-row
+    class: "a destination takes a variable whose values come back (a weekday) and `cdc.checkpoint` does not: each value goes on from its own last run, so the changes the other values delivered are delivered again, or the run is refused on PostgreSQL as read by another"
+    history: "0.36 before its release: measured beside 0.35.0 on PR 2209, 2027-01-02; 0.35.0 kept one file"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-value-that-comes-back-goes-on-from-its-old-row
+        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_postgres]
+      mysql:
+        switch: cdc-value-that-comes-back-goes-on-from-its-old-row
+        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mysql]
+      mssql:
+        switch: cdc-value-that-comes-back-goes-on-from-its-old-row
+        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mssql]
+      mongo:
+        switch: cdc-value-that-comes-back-goes-on-from-its-old-row
+        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_mongo]
+      oracle:
+        switch: cdc-value-that-comes-back-goes-on-from-its-old-row
+        cells: ["lib:a_value_that_comes_back_goes_on_from_the_last", a_value_that_comes_back_goes_on_from_the_last_oracle]
 
   - name: cdc-variable-taken-for-an-edit
     class: "one CDC config read into two places by a variable, then any line of it edited: the stream of one value takes the position of the other for its own after an edit, so the changes only that one read are never delivered, exit 0"
@@ -4219,6 +4261,27 @@ seeds:
       oracle:
         switch: cdc-checkpoint-variable-not-told-apart
         cells: ["lib:a_variable_of_the_checkpoint_keeps_its_values_apart"]
+
+  - name: cdc-config-that-does-not-load-counts-as-gone
+    class: "two CDC exports over one table in a config whose variable comes from `--param`: the config is read again without the value, cannot be loaded, and counts as one that reads no stream any more, so the second export goes on from the first and delivers nothing, exit 0"
+    history: "0.36 before its release: found by an independent check of PR 2209, 2027-01-02; 0.35.0 kept a file per stream"
+    scope: source
+    engines:
+      postgres:
+        switch: cdc-config-that-does-not-load-counts-as-gone
+        cells: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", two_exports_of_a_config_with_a_param_are_two_streams_postgres]
+      mysql:
+        switch: cdc-config-that-does-not-load-counts-as-gone
+        cells: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", two_exports_of_a_config_with_a_param_are_two_streams_mysql]
+      mssql:
+        switch: cdc-config-that-does-not-load-counts-as-gone
+        cells: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", two_exports_of_a_config_with_a_param_are_two_streams_mssql]
+      mongo:
+        switch: cdc-config-that-does-not-load-counts-as-gone
+        cells: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", two_exports_of_a_config_with_a_param_are_two_streams_mongo]
+      oracle:
+        switch: cdc-config-that-does-not-load-counts-as-gone
+        cells: ["lib:a_config_that_does_not_load_here_still_reads_its_streams", two_exports_of_a_config_with_a_param_are_two_streams_oracle]
 
   - name: cdc-variables-edited-goes-on-from-the-last-row
     class: "one config read into two places by a variable, and an edit changes which variables the place takes: no earlier row takes the new set, so the last one written is gone on from, and a value that stood behind it skips the changes between, exit 0"
@@ -9567,6 +9630,7 @@ seeds:
       mssql:
         cells:
           - a_connection_cut_mid_read_is_retried_mssql
+          - a_connection_lost_at_any_request_is_told_as_lost
       mongo:
         cells:
           - mongo_export_recovers_after_mid_stream_connection_cut_with_retries
@@ -12174,13 +12238,31 @@ seeds:
           - a_text_with_no_utf8_form_is_refused_by_the_name_of_its_column
           - a_captured_text_with_no_utf8_form_is_refused_until_the_stream_is_rebaselined
       postgres:
-        na: "the switch is in the SQL Server reader; 2027-01-01: a text that is not UTF-8 in a SQL_ASCII database is still a failed query without its column, a follow-up; every other encoding refuses it at the write"
+        na: "the switch is in the SQL Server reader; the PostgreSQL reader has pg-broken-text-unnamed"
       mysql:
         na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
       oracle:
         na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
       mongo:
         na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
+  - name: pg-broken-text-unnamed
+    class: "a PostgreSQL text with no UTF-8 form, unchecked bytes of a SQL_ASCII database or an unassigned byte of a WIN1252 one, stops a batch export or a CDC stream as a failed query that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the server's words `invalid byte sequence for encoding \"UTF8\"`"
+    scope: source
+    switch: pg-broken-text-unnamed
+    engines:
+      postgres:
+        cells:
+          - a_text_value_that_is_not_utf8_is_refused_by_name_not_a_panic
+          - a_captured_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined
+      mysql:
+        na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
+      mssql:
+        na: "the switch is in the PostgreSQL reader; the SQL Server reader has mssql-broken-text-unnamed"
+      oracle:
+        na: "the switch is in the PostgreSQL reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column in a batch export, a follow-up"
+      mongo:
+        na: "the switch is in the PostgreSQL reader; the MongoDB reader has mongo-broken-text-unnamed"
   - name: oracle-cdc-broken-text-replaced
     class: "an Oracle CDC run delivers a captured NVARCHAR2 with half of a surrogate pair with U+FFFD in place of it, exit 0: the SQL text of the change is taken for one of an unknown shape and the value is asked of MINE_VALUE, which converts it to the database character set"
     history: "found 2027-01-01 on 0.35.0: D83D0078 in the table, U+FFFD and x in the file, exit 0"
@@ -12656,13 +12738,13 @@ seeds:
     switch: check-probes-an-unordered-row
     engines:
       postgres:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_postgres, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_postgres, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       mysql:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mysql, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mysql, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       mssql:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mssql, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_mssql, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       oracle:
-        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_oracle, "lib:first_row_probe_sql_limits_each_dialect_to_one_row"]
+        cells: [a_read_the_table_cannot_carry_is_refused_by_every_command_oracle, "lib:first_row_sql_limits_each_dialect_to_one_row"]
       mongo:
         na: "a MongoDB export has no converter override, so check reads no document for one"
 
@@ -14770,7 +14852,7 @@ seeds:
       mssql:
         na: "the description the types come from holds no nullability, so sp_describe_first_result_set is asked (crates/rivet-source-mssql)"
       oracle:
-        cells: [not_null_cursor_delivers_once_oracle]
+        cells: [a_view_over_a_nullable_cursor_is_refused_oracle]
       mongo:
         na: "a collection has no described columns (crates/rivet-source-mongo)"
       lib:

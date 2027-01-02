@@ -4,8 +4,11 @@
   of one stream could disagree. **Now** the position is one row of the state database (SQLite or
   PostgreSQL) on all five sources, and no file is written. `cdc.checkpoint` is optional, also for
   `cdc.initial: snapshot` and `cdc.backfill:`, and `rivet init` does not write it. A changed export
-  name, destination or source address finds the position the stream had before, also when the change is
-  taken back, and a run after a changed destination warns that the changes delivered before stay in the
+  name, destination or source address finds the position the stream had before. A changed name that is put
+  back goes on from where the stream stands by then; a changed destination that is put back goes on from
+  its own position, so it also gets what the other place was given, and on PostgreSQL, where the slot no
+  longer holds that, the run is refused with `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) until `rivet state
+  reset`. A run after a changed destination warns that the changes delivered before stay in the
   old place. Two streams joined into one export go on from the earlier of their positions, where 0.35
   started at the current one and lost the changes between; on PostgreSQL, where each had a slot of its
   own, a changes-only stream is refused with `RIVET_SOURCE_CDC_LOG_GAP` (exit 5) instead, as no slot

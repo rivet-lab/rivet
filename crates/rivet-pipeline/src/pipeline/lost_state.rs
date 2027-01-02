@@ -349,7 +349,7 @@ mod tests {
             loaded.contains("`rivet load` then refuses") && !loaded.contains("state accept"),
             "{loaded}"
         );
-        plan.catalog_query = Some("SELECT 1".into());
+        plan.catalog_query = Some(crate::sql::Statement::in_test("SELECT 1"));
         assert_eq!(code(&plan, "id", false), "RIVET_STATE_PROGRESS_LOST");
         let partition = said(Some(&state), &plan, false).expect("refused");
         assert!(

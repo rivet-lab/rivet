@@ -9651,6 +9651,20 @@ define_scenarios! {
         codes: &[],
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_variable_of_the_checkpoint_keeps_its_values_apart", stem: "a_variable_of_the_checkpoint_keeps_its_values_apart" }),
     };
+    SabotageCdcPositionOfAParam => {
+        matrix: Sabotage,
+        id: "cdc_position_of_two_exports_with_a_param",
+        what: "two CDC exports over one table in one config whose variable only `--param` gives, run in turns: each goes on from its own position and delivers every change",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "two_exports_of_a_config_with_a_param_are_two_streams", stem: "two_exports_of_a_config_with_a_param_are_two_streams" }),
+    };
+    SabotageCdcPositionOfAValueThatComesBack => {
+        matrix: Sabotage,
+        id: "cdc_position_of_a_value_that_comes_back",
+        what: "a CDC destination takes a variable whose values come back, as the days of a week do, and `cdc.checkpoint` does not: each value goes on from the last one and repeats nothing",
+        codes: &[],
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_cdc_position.rs", body: "a_value_that_comes_back_goes_on_from_the_last", stem: "a_value_that_comes_back_goes_on_from_the_last" }),
+    };
     SabotageCdcPositionNotStored => {
         matrix: Sabotage,
         id: "takeaway_state_refuses_a_cdc_position",

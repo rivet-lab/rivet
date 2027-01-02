@@ -142,10 +142,21 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   destination as written. The row also names the config that read it, its tables and the PostgreSQL slot.
   A stream without a row takes over an earlier position only when all of this holds: two of the three
   parts are the same, the earlier stream read one of its tables, no config reads that stream any more,
-  and it read through the same slot or from this config file. So an edited name, destination or address
-  goes on, an edit taken back goes on from where the stream stands by then, and of two streams joined
+  and it read through the same slot or from this config file. A config that cannot be
+  loaded where the run is (a variable or a secret only another job has) reads its streams as long as its
+  text names them. So an edited name, destination or address goes on, and of two streams joined
   into one, under a new name or an old one, the position that stands first in the log counts: a change
-  may be delivered twice, none is skipped. On PostgreSQL each slot has its own log, so a changes-only
+  may be delivered twice, none is skipped.
+- **An edit taken back.** An edited name put back goes on from where the stream stands by then, as the
+  destination holds what was read in between. A destination put back goes on from its own position, and
+  gets the changes the other place was given too: the state cannot tell this from two hosts that each run
+  a config at the same path into a place of its own, where anything else would skip changes. For the same
+  reason a name put back over a local folder goes on from its own position when the state is in PostgreSQL.
+  On a PostgreSQL source the slot no longer holds those changes, so the run is refused,
+  `RIVET_SOURCE_CDC_LOG_GAP` (exit 5), and names the other place: move its files, then run `rivet state
+  reset`. Two hosts that share a state should each have a config path, or an export name, of their own:
+  the first run of the second host otherwise starts where the first one stands.
+- **Streams joined, split and told apart.** On PostgreSQL each slot has its own log, so a changes-only
   stream that joins streams of several slots is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5): put the
   earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is
   a new stream and starts as a first run does.
@@ -155,7 +166,8 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   of them stands at, so a place may get a change twice and never skips one. A place that is named anew
   each day should use `{date}`, which is one stream; a variable whose value begins with a date
   (`2027-01-31`, `20270131`) is read the same way, each day from where the day before stopped, and so is
-  any variable `cdc.checkpoint` does not take. A variable it does take (`checkpoint: ./ck_${REGION}`)
+  any variable `cdc.checkpoint` does not take, also when its values come back, as weekdays do. A variable
+  it does take (`checkpoint: ./ck_${REGION}`)
   keeps a position for each value, also when the destination takes another variable in its place: a new
   value starts as a new stream does, and with a destination
   `out/${REGION}/${RUN}` each run goes on from the last one of its region. So keep a `checkpoint:` line
@@ -168,7 +180,8 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   config that reads it now goes on from there. On PostgreSQL the new export has a
   slot of its own, which does not hold those changes, so it is refused, `RIVET_SOURCE_CDC_LOG_GAP`
   (exit 5): give it `initial: snapshot`, or accept the gap with `rivet state reset`. An export with a
-  baseline reads the table in full instead. A second export of a table another
+  baseline reads the table in full instead. The state knows this only of exports that ran on this release,
+  so after an upgrade run every export once before you move a table. A second export of a table another
   one still reads is a new stream, and so is an export in another config file, unless it keeps the
   destination as written. After a changed destination the run warns that the changes
   delivered before stay in the old place: move those files too, or take a new baseline.

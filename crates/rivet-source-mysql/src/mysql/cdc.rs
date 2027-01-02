@@ -1495,7 +1495,7 @@ mod tests {
         assert!(stream.refuse_changed_grants().is_ok(), "no grants to hold");
         let readable = ReadableColumns {
             columns: vec!["id".into()],
-            select: String::new(),
+            select: crate::sql::Statement::in_test(String::new()),
             unreadable: Vec::new(),
         };
         assert!(stream.readable_columns("t").is_none());

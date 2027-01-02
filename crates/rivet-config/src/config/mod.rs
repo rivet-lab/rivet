@@ -357,11 +357,7 @@ impl Config {
         for (export, written) in self.exports.iter_mut().zip(written.into_iter().flatten()) {
             let query = written.get("query").and_then(|q| q.as_str());
             export.query_as_written = query.map(resolve::unmasked);
-            let parts = [
-                written.get("name"),
-                doc.get("source"),
-                written.get("destination"),
-            ];
+            let parts = Spelling::named_by(&doc, written);
             let checkpoint = written.get("cdc").and_then(|cdc| cdc.get("checkpoint"));
             export.spelling = Spelling::of(parts, checkpoint, params);
         }

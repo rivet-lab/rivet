@@ -1182,6 +1182,57 @@ fn cdc_initial_snapshot_leg_drops_batch_meta_columns_for_load_parity() {
     );
 }
 
+/// A captured text that a SQL_ASCII database stored with bytes that are not UTF-8 stops the stream of either output plugin by code and by its column; the value corrected at the source alone does not lift it, because the log keeps the old one, and the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_captured_text_that_is_not_utf8_is_refused_until_the_stream_is_rebaselined() {
+    let (_postgres_cdc, _duckdb) = needs::<(PostgresCdc, DuckDb)>();
+    for plugin in ["pgoutput", "test_decoding"] {
+        let slot = unique_name("rivet_badtext_slot");
+        let db = SqlEngine::encoded_database("SQL_ASCII");
+        let guard = Slot::on(&db.url(), slot.clone());
+        let mut c = postgres::Client::connect(&db.url(), postgres::NoTls).expect("connect");
+        if plugin == "test_decoding" {
+            text_slot(&mut c, &slot);
+        }
+        let mut rig = Rig::pg_cdc("t", &slot)
+            .source_url(&db.url())
+            .cdc("initial: snapshot");
+        rig.run_ok();
+        db.exec("UPDATE t SET note = 'b' WHERE id = 1");
+        db.exec(r"UPDATE t SET note = E'\x81', c = E'\x81' WHERE id = 2");
+        db.exec("UPDATE t SET note = 'x', c = 'x' WHERE id = 2");
+        let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        let said = rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                Remedy::wrong(
+                    "corrects the value and runs again",
+                    Then::Refuses(same),
+                    |_| {},
+                ),
+                Remedy::new("drop the stream's slot", Then::DeliversTheSource, |r| {
+                    db.exec(&format!("SELECT pg_drop_replication_slot('{slot}')"));
+                    apply_rebaseline_remedy(r, true);
+                }),
+            ],
+        );
+        assert!(
+            said.contains("column(s) [note, c] hold a text that is not valid UTF-8"),
+            "{plugin}: {said}"
+        );
+        let rows: i64 = c.query_one("SELECT count(*) FROM t", &[]).unwrap().get(0);
+        assert_eq!(
+            manifest_rows(&rig.out_dir().join("snapshot")),
+            rows,
+            "{plugin}: the re-baselined rows"
+        );
+        drop((c, guard));
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn pg_initial_snapshot_vanished_slot_fails_loudly_not_recreates() {
