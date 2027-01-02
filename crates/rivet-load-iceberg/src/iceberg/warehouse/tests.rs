@@ -27,6 +27,7 @@ fn the_target_has_no_sql_and_no_limits() {
     assert_eq!(Iceberg.except_keyword(), "EXCEPT");
     assert!(Iceberg.position_order(SourceType::Mysql).is_empty());
     assert_eq!(Iceberg.parse_text("a", &long), None);
+    assert_eq!(Iceberg.type_clash(&long, &long), None);
     assert_eq!(Iceberg.cluster_limit(), None);
     assert_eq!(Iceberg.unclusterable(&long), None);
     assert!(Iceberg.orchestrated_ranges(&long).is_empty());

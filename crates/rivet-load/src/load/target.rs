@@ -8,6 +8,17 @@ use crate::load::plan::{LoadMode, PartitionKey};
 use crate::secret::Secret;
 use crate::types::target::{TargetType, TemporalKind, ValueRange};
 
+/// How the column a table holds differs from the one a load writes, where one column cannot take both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeClash {
+    /// Text on its way into a column of the warehouse's own JSON type.
+    TextIntoJson,
+    /// Lists of text on their way into lists of the warehouse's own JSON type, which `columns:` has no name for.
+    TextsIntoJsonList,
+    /// The warehouse's own JSON type on its way into a text column.
+    JsonIntoText,
+}
+
 /// A warehouse target: its SQL dialect, its type and partition rules and what its load checks, as the shared driver asks them.
 pub trait Warehouse: Send + Sync + std::fmt::Debug {
     /// The warehouse's name in operator-facing notes.
@@ -77,6 +88,9 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
 
     /// The name this warehouse files a table written as `table` under: two spellings with one answer are one table.
     fn table_identity(&self, table: &str) -> String;
+
+    /// Why a table whose column is of type `held` cannot take rows written as `writes`, or `None` when this warehouse knows no reason.
+    fn type_clash(&self, writes: &TargetType, held: &TargetType) -> Option<TypeClash>;
 
     /// The place a load writes to, by the `names` its tables stand under.
     fn place(&self, names: &[&str]) -> String;

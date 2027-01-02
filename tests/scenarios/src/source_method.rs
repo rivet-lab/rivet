@@ -26,7 +26,7 @@ macro_rules! source_methods {
                     => fn query_scalar(&mut self, sql: &Statement) -> Result<Option<String>>;
                 QueryScalarWithin: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value (MongoDB: the reconcile count, which is no timed statement)"
                     => fn query_scalar_within(&mut self, sql: &Statement, statement_timeout_s: u64) -> Result<Option<String>>;
-                LimitStatements: "limit_statements makes the read of a locked table's columns stop at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: accepted and without effect, their column reads wait for no lock)"
+                LimitStatements: "limit_statements makes a slow query_scalar stop at the statement limit and the read of a locked table's columns at the lock limit, and changes nothing for a table no session holds (Oracle and MongoDB: the lock limit is without effect, their column reads wait for no lock)"
                     => fn limit_statements(&mut self, limits: StatementLimits) -> Result<()>;
                 Renew: "renew tells that the connection can be used again, asked or not, and leaves none of the limits of the export before (MongoDB: a pinned collection incarnation is forgotten)"
                     => fn renew(&mut self, ask: bool) -> bool;

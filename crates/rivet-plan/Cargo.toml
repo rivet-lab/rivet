@@ -13,7 +13,6 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow = { workspace = true }
-arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
 chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 rand = "0.10"
