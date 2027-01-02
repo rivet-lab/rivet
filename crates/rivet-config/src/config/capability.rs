@@ -117,8 +117,8 @@ pub struct KeysetRules {
     pub binary_float_refusal: Option<&'static str>,
     /// Why a timestamp with a time zone cannot key a seek, `None` where it can.
     pub zoned_timestamp_refusal: Option<&'static str>,
-    /// Why an enum cannot key a seek, `None` where it can.
-    pub enum_refusal: Option<&'static str>,
+    /// The native types the server sorts by another relation than it compares a bound value by, whatever `columns:` delivers them as.
+    pub unordered_keys: &'static [UnorderedKey],
     /// Whether JSON keys a seek in the server's own order.
     pub json_keys: bool,
     /// Why a `uuid` override on the key cannot seek, `None` where it can.
@@ -132,6 +132,74 @@ pub struct KeysetRules {
     /// The remedy the key refusal ends with.
     pub remedy: &'static str,
 }
+
+/// Native types a seek loses or repeats rows over, because the server's order of the column is not its comparison of the column with the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnorderedKey {
+    /// The types, as a mapping names them without a length.
+    pub natives: &'static [&'static str],
+    /// The reads the two relations differ in.
+    pub form: KeyForm,
+    /// Why, as the refusal continues the column's name.
+    pub cause: &'static str,
+    /// The way on for an incremental export, which has no other key to page by.
+    pub cursor_remedy: &'static str,
+}
+
+/// A way a seek reads its key column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyForm {
+    /// Every read of the column.
+    Any,
+    /// The column itself, not an expression over it: `COALESCE` turns it into text the server sorts and compares alike.
+    Bare,
+    /// A column `columns:` declares text.
+    DeclaredText,
+}
+
+/// The MySQL types a seek is refused over.
+const MYSQL_UNORDERED_KEYS: &[UnorderedKey] = &[
+    UnorderedKey {
+        natives: &["enum", "set"],
+        form: KeyForm::Bare,
+        cause: "is an ENUM or SET, which sorts by member position, not by the label the cursor binds",
+        cursor_remedy: "read a NOT NULL one as text through `query:` (`COALESCE(<column>, '') AS <name>`) and make that the `cursor_column:`",
+    },
+    UnorderedKey {
+        natives: &["bit"],
+        form: KeyForm::Any,
+        cause: "is a BIT, whose bytes the server compares with the digits of the cursor",
+        cursor_remedy: "read it as a number through `query:` (`CAST(<column> AS UNSIGNED) AS <name>`) and make that the `cursor_column:`",
+    },
+    UnorderedKey {
+        natives: &["float"],
+        form: KeyForm::DeclaredText,
+        cause: "is a FLOAT declared text, whose printed digits are not the stored value",
+        cursor_remedy: "remove it from `columns:`",
+    },
+    UnorderedKey {
+        natives: &["json"],
+        form: KeyForm::Any,
+        cause: "is JSON, which sorts by the value it holds, not by the text the cursor binds",
+        cursor_remedy: "read a number every row has in it through `query:` (`COALESCE(CAST(<column>->>'$.<key>' AS SIGNED), 0) AS <name>`) and make that the `cursor_column:`",
+    },
+];
+
+/// The SQL Server types a seek is refused over.
+const MSSQL_UNORDERED_KEYS: &[UnorderedKey] = &[
+    UnorderedKey {
+        natives: &["ssvariant"],
+        form: KeyForm::Any,
+        cause: "is a SQL_VARIANT, which sorts by the type of each value first, not by the text the cursor holds",
+        cursor_remedy: "read a NOT NULL one as the type its values have through `query:` (`CAST(<column> AS BIGINT) AS <name>` for whole numbers, `CAST(<column> AS DATETIME2(6)) AS <name>` for dates) and make that the `cursor_column:`",
+    },
+    UnorderedKey {
+        natives: &["udt"],
+        form: KeyForm::Any,
+        cause: "is a CLR type such as HIERARCHYID, which the server does not compare with the bytes the cursor holds",
+        cursor_remedy: "use another column as the `cursor_column:`",
+    },
+];
 
 /// The causes a key is refused by the catalog's own fact, whatever `columns:` delivers it as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -493,7 +561,7 @@ impl EngineCapabilities for SourceType {
                 whole_decimal_keys: false,
                 binary_float_refusal: None,
                 zoned_timestamp_refusal: None,
-                enum_refusal: None,
+                unordered_keys: &[],
                 json_keys: true,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
@@ -507,9 +575,7 @@ impl EngineCapabilities for SourceType {
                 whole_decimal_keys: false,
                 binary_float_refusal: None,
                 zoned_timestamp_refusal: None,
-                enum_refusal: Some(
-                    "is an ENUM or SET, which sorts by member position, not by the label the cursor binds",
-                ),
+                unordered_keys: MYSQL_UNORDERED_KEYS,
                 json_keys: false,
                 uuid_override_refusal: Some(
                     "on MySQL the seek would bind the rendered hex text against the stored bytes \
@@ -526,7 +592,7 @@ impl EngineCapabilities for SourceType {
                 whole_decimal_keys: false,
                 binary_float_refusal: None,
                 zoned_timestamp_refusal: None,
-                enum_refusal: None,
+                unordered_keys: MSSQL_UNORDERED_KEYS,
                 json_keys: false,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
@@ -547,7 +613,7 @@ impl EngineCapabilities for SourceType {
                 zoned_timestamp_refusal: Some(
                     "is a timestamp with a time zone, which is not a keyset key on Oracle",
                 ),
-                enum_refusal: None,
+                unordered_keys: &[],
                 json_keys: false,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
@@ -563,7 +629,7 @@ impl EngineCapabilities for SourceType {
                 whole_decimal_keys: false,
                 binary_float_refusal: None,
                 zoned_timestamp_refusal: None,
-                enum_refusal: None,
+                unordered_keys: &[],
                 json_keys: false,
                 uuid_override_refusal: None,
                 pages_unique_key_without_int_pk: false,
@@ -1226,7 +1292,10 @@ mod tests {
             holding(|r| r.zoned_timestamp_refusal.is_some()),
             vec![Oracle]
         );
-        assert_eq!(holding(|r| r.enum_refusal.is_some()), vec![Mysql]);
+        assert_eq!(
+            holding(|r| !r.unordered_keys.is_empty()),
+            vec![Mysql, Mssql]
+        );
         assert_eq!(holding(|r| r.json_keys), vec![Postgres]);
         assert_eq!(holding(|r| r.uuid_override_refusal.is_some()), vec![Mysql]);
         assert_eq!(holding(|r| r.pages_unique_key_without_int_pk), vec![Mysql]);

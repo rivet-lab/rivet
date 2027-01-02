@@ -79,6 +79,8 @@ test(=check_override_wire_cdc::doctor_does_not_call_an_instance_missing_while_th
 test(=journeys::j07_cdc_cycle_broken_mssql) or
 test(=journeys::j07_cdc_cycle_mssql) or
 test(=journeys::j08_cdc_direct_mssql) or
+test(=journeys::j18_cdc_beside_batch_broken_mssql) or
+test(=journeys::j18_cdc_beside_batch_mssql) or
 test(=live_around::around_first_load_mssql) or
 test(=live_around::around_part_cut_mssql) or
 test(=live_around::around_part_gone_mssql) or
@@ -416,6 +418,8 @@ test(=check_override_wire_cdc::a_text_under_an_integer_override_is_refused_alike
 test(=journeys::j07_cdc_cycle_broken_oracle) or
 test(=journeys::j07_cdc_cycle_oracle) or
 test(=journeys::j08_cdc_direct_oracle) or
+test(=journeys::j18_cdc_beside_batch_broken_oracle) or
+test(=journeys::j18_cdc_beside_batch_oracle) or
 test(=live_around::around_first_load_oracle) or
 test(=live_around::around_part_cut_oracle) or
 test(=live_around::around_part_gone_oracle) or
@@ -687,6 +691,8 @@ max-threads = 1
 [[profile.default.overrides]]
 filter = '''
 test(=journeys::j08_cdc_direct_postgres) or
+test(=journeys::j18_cdc_beside_batch_broken_postgres) or
+test(=journeys::j18_cdc_beside_batch_postgres) or
 test(=live_cdc::a_rolled_back_prepared_transaction_is_never_published_postgres)
 '''
 test-group = 'postgres-cdc-queue'

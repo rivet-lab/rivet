@@ -23,7 +23,7 @@ use crate::state::StateStore;
 use crate::pipeline::job::execute::unexpanded_partition_error;
 use crate::pipeline::job::open_columns_check::plan_open_columns;
 use crate::pipeline::job::plan_warnings::log_plan_diagnostics;
-use crate::pipeline::job::settle::{settle_columns_are_temporal, unsettled_cursor_warning};
+use crate::pipeline::job::settle::{time_columns_are_comparable, unsettled_cursor_warning};
 use crate::pipeline::run_set::RunSet;
 
 /// The run-only switches that change what a plan decides.
@@ -139,7 +139,7 @@ pub(crate) fn admit_columns(
     if let Some(state) = state {
         schema_drift::recall_windowed_probe(src, state, plan, &mut mappings);
     }
-    settle_columns_are_temporal(plan, Some(&mappings))?;
+    time_columns_are_comparable(plan, Some(&mappings))?;
     if let Some(w) = unsettled_cursor_warning(plan, Some(&mappings)) {
         log::warn!("{w}");
     }

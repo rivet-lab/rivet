@@ -41,7 +41,7 @@ pub mod plan {
         pub use crate::plan::campaign::recommend_campaign;
     }
     pub mod cursor_admission {
-        pub use crate::plan::cursor_admission::{Admission, admit_exports, cursor_renders};
+        pub use crate::plan::cursor_admission::{Admission, admit_exports, readmit_sealed_seek};
     }
     pub mod diagnostic {
         pub use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict, Severity, Warning};

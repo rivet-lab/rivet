@@ -274,15 +274,15 @@ impl RecordedKeyTypes for NoKeyTypes {
 
 /// The last position rivet confirmed on a stream's slot, kept beside the export's checkpoint and read where that file holds none.
 pub trait SlotPosition {
-    /// The position rivet confirmed last, `None` when none is recorded or the stream starts anew.
-    fn confirmed(&self) -> Result<Option<Position>>;
+    /// The positions rivet recorded, in no order, the furthest being the last; empty when none is recorded or the stream starts anew.
+    fn confirmed(&self) -> Result<Vec<Position>>;
 
     /// Record `position`, asked before the slot is moved to it.
     fn record(&self, position: &Position) -> Result<()>;
 }
 
 impl<T: SlotPosition + ?Sized> SlotPosition for std::sync::Mutex<T> {
-    fn confirmed(&self) -> Result<Option<Position>> {
+    fn confirmed(&self) -> Result<Vec<Position>> {
         self.lock().unwrap_or_else(|p| p.into_inner()).confirmed()
     }
 

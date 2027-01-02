@@ -115,6 +115,14 @@ impl SqlEngine {
         }
     }
 
+    /// The text of a key that is the whole number zero: MySQL reads `0` as the year 2000 beside a YEAR, and `0000` as zero beside every number.
+    pub fn zero_key(self) -> &'static str {
+        match self {
+            Self::Mysql => seeded!("mysql-year-zero-read-as-2000", "0", "0000"),
+            Self::Postgres | Self::Mssql | Self::Oracle => "0",
+        }
+    }
+
     /// A constant below the literal of `value` the server can plan a seek by, where the literal itself is no constant.
     pub fn seek_floor(self, value: &str) -> Option<String> {
         match self {
@@ -233,6 +241,14 @@ pub(crate) fn bind_marker(engine: SqlEngine) -> Option<&'static str> {
     }
 }
 
+/// The right-hand side of a second compare with the cursor beside the one that binds it: the same marker where a bind value fills every one, `None` where the cursor is spelled again.
+pub(crate) fn bound_again(engine: SqlEngine) -> Option<&'static str> {
+    match engine {
+        SqlEngine::Mysql => bind_marker(engine),
+        SqlEngine::Postgres | SqlEngine::Mssql | SqlEngine::Oracle => None,
+    }
+}
+
 /// One text value that joins the numeric expressions `items` with commas.
 pub(crate) fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
     let cast = |open: &str, close: &str, plus: &str| {
@@ -277,6 +293,58 @@ pub fn uuid_byte_order(engine: SqlEngine) -> &'static [usize; 16] {
     }
 }
 
+/// One row, `yes` where this engine compares the text in `column` of `query` the same in lower, upper and mixed case of a uuid's letters, read from no row.
+pub fn uuid_text_in_any_case_sql(engine: SqlEngine, column: &str, query: &str) -> String {
+    let (mixed, lower) = hex_pairs_in_every_case();
+    let (one, held) = (derived(engine, "_rivet_one"), derived(engine, "_rivet_q"));
+    let column = format!(
+        "{}.{}",
+        alias(engine, "_rivet_q"),
+        quote_ident(engine, column)
+    );
+    let text = match engine {
+        SqlEngine::Mssql => format!("CAST({column} AS NVARCHAR(400))"),
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => column,
+    };
+    format!(
+        "SELECT CASE WHEN COALESCE({text}, '{mixed}') = '{lower}' THEN 'yes' ELSE 'no' END \
+         FROM (SELECT 1 AS one) {one} LEFT JOIN ({query}) {held} ON 1 = 0"
+    )
+}
+
+/// The bytes in `column` as hex text, never NULL to this engine's catalog, as an operator writes it in `query:`.
+pub fn bytes_as_hex(engine: SqlEngine, column: &str) -> String {
+    match engine {
+        SqlEngine::Postgres => format!("encode({column}, 'hex')"),
+        SqlEngine::Mysql => format!("COALESCE(HEX({column}), '')"),
+        SqlEngine::Mssql => format!("ISNULL(CONVERT(VARCHAR(64), {column}, 2), '')"),
+        SqlEngine::Oracle => format!("RAWTOHEX({column})"),
+    }
+}
+
+/// `name` as this engine stores it when a statement writes it without quotes.
+pub fn unquoted(engine: SqlEngine, name: &str) -> String {
+    match engine {
+        SqlEngine::Postgres => name.to_lowercase(),
+        SqlEngine::Oracle => name.to_uppercase(),
+        SqlEngine::Mysql | SqlEngine::Mssql => name.to_string(),
+    }
+}
+
+/// Every pair of hex letters with one or both in upper case, and the same text in lower case: a language that sorts two letters as one shows here.
+fn hex_pairs_in_every_case() -> (String, String) {
+    let letters = || 'a'..='f';
+    let pairs: Vec<String> = letters()
+        .flat_map(|a| {
+            letters().map(move |b| (a, b, a.to_ascii_uppercase(), b.to_ascii_uppercase()))
+        })
+        .map(|(a, b, x, y)| format!("{x}{y}0{x}{b}1{a}{y}2"))
+        .collect();
+    let mixed = pairs.concat();
+    let lower = mixed.to_ascii_lowercase();
+    (mixed, lower)
+}
+
 /// The era suffix a date literal before year 1 is read back with, or `None` when the engine reads no such literal.
 pub fn before_year_one_suffix(engine: SqlEngine) -> Option<&'static str> {
     match engine {
@@ -313,57 +381,66 @@ pub fn default_batch_rows(engine: SqlEngine) -> usize {
     }
 }
 
-/// How one engine spells a date and a timestamp literal so it parses them whatever the session's date settings are.
-struct TemporalForm {
-    date_format: &'static str,
-    timestamp_format: &'static str,
-    date_keyword: &'static str,
-    timestamp_keyword: &'static str,
-}
-
-/// `engine`'s date and timestamp literal spelling: SQL Server reads `YYYYMMDD` and ISO `T` under any `DATEFORMAT`, Oracle needs the `DATE` / `TIMESTAMP` keyword under any NLS setting.
-fn temporal_form(engine: SqlEngine) -> TemporalForm {
+/// The condition that `key`, a column of `base_query`, holds `day` or a later one: a text key is compared with the ISO text of the day, any other with the day, whatever date settings the session has.
+pub(crate) fn from_day(
+    engine: SqlEngine,
+    key: &str,
+    base_query: &str,
+    day: chrono::NaiveDate,
+) -> String {
+    let literal = day_literal(engine, key, base_query, day);
     match engine {
-        SqlEngine::Postgres | SqlEngine::Mysql => TemporalForm {
-            date_format: "%Y-%m-%d",
-            timestamp_format: "%Y-%m-%d %H:%M:%S",
-            date_keyword: "",
-            timestamp_keyword: "",
-        },
-        SqlEngine::Mssql => TemporalForm {
-            date_format: "%Y%m%d",
-            timestamp_format: "%Y-%m-%dT%H:%M:%S",
-            date_keyword: "",
-            timestamp_keyword: "",
-        },
-        SqlEngine::Oracle => TemporalForm {
-            date_format: "%Y-%m-%d",
-            timestamp_format: "%Y-%m-%d %H:%M:%S",
-            date_keyword: "DATE ",
-            timestamp_keyword: "TIMESTAMP ",
-        },
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
+            format!("{key} >= {literal}")
+        }
+        SqlEngine::Mssql => format!(
+            "{key} >= ' {}' AND {key} >= {literal}",
+            day.format("%Y%m%d")
+        ),
     }
 }
 
-/// The `strftime` form of a date `engine` parses unambiguously inside a plain quoted literal.
-pub(crate) fn date_format(engine: SqlEngine) -> &'static str {
-    temporal_form(engine).date_format
+/// The condition that `key`, a column of `base_query`, holds a day before `day`, compared as [`from_day`] compares it.
+pub(crate) fn before_day(
+    engine: SqlEngine,
+    key: &str,
+    base_query: &str,
+    day: chrono::NaiveDate,
+) -> String {
+    let literal = day_literal(engine, key, base_query, day);
+    match engine {
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
+            format!("{key} < {literal}")
+        }
+        SqlEngine::Mssql => format!("{key} <= '{}' AND {key} < {literal}", day.format("%Y%m%d")),
+    }
 }
 
-/// A date as a SQL literal `engine` parses regardless of session settings.
-pub(crate) fn date_literal(engine: SqlEngine, date: chrono::NaiveDate) -> String {
-    let form = temporal_form(engine);
-    format!("{}'{}'", form.date_keyword, date.format(form.date_format))
+/// The condition that `key`, a column of `base_query`, lies in a window that opens with `day`: as [`from_day`], and on Oracle with an instant, which reads a text key as one.
+pub(crate) fn since_day(
+    engine: SqlEngine,
+    key: &str,
+    base_query: &str,
+    day: chrono::NaiveDate,
+) -> String {
+    match engine {
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => {
+            from_day(engine, key, base_query, day)
+        }
+        SqlEngine::Oracle => format!("{key} >= TIMESTAMP '{} 00:00:00'", day.format("%Y-%m-%d")),
+    }
 }
 
-/// A timestamp as a SQL literal `engine` parses regardless of session settings.
-pub(crate) fn timestamp_literal(engine: SqlEngine, at: chrono::NaiveDateTime) -> String {
-    let form = temporal_form(engine);
-    format!(
-        "{}'{}'",
-        form.timestamp_keyword,
-        at.format(form.timestamp_format)
-    )
+/// `day` as the literal a key column of `base_query` is compared with: SQL Server reads `YYYYMMDD` under any `DATEFORMAT`, and its text key takes the ISO form.
+fn day_literal(engine: SqlEngine, key: &str, base_query: &str, day: chrono::NaiveDate) -> String {
+    let (iso, compact) = (day.format("%Y-%m-%d"), day.format("%Y%m%d"));
+    match engine {
+        SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => format!("'{iso}'"),
+        SqlEngine::Mssql if seeded!("mssql-day-compared-as-text", true, false) => {
+            format!("'{compact}'")
+        }
+        SqlEngine::Mssql => mssql_as_key(&format!("CAST('{compact}' AS DATE)"), base_query, key),
+    }
 }
 
 /// Scan-free row estimate from catalog statistics for a validated `[schema.]table` ident, or `None` where the engine has no trustworthy one.
@@ -433,48 +510,30 @@ fn iso_rounded(at: chrono::NaiveDateTime, digits: u16) -> String {
     text
 }
 
-/// `at` as a `DATETIME2(7)` constant in ISO `T` form, its fraction rounded to 100 ns, so it parses the same under any `DATEFORMAT`.
-fn mssql_instant(at: chrono::NaiveDateTime) -> String {
-    let text = iso_rounded(at, 7);
-    format!("CAST({} AS DATETIME2(7))", escape_mssql_literal(&text))
-}
-
-/// Whether `at` can be a printed form of a SQL Server `DATETIME`, whose tick of 1/300 s no decimal text holds, to the microsecond or to the millisecond.
-fn prints_a_datetime_tick(at: chrono::NaiveDateTime) -> bool {
-    use chrono::Timelike as _;
-    let nanos = i64::from(at.nanosecond());
-    let tick = (nanos * 3 + 5_000_000) / 10_000_000;
-    tick % 3 != 0 && (nanos - tick * 10_000_000 / 3).abs() < 334_000
-}
-
-/// A T-SQL literal: a timestamp is a `DATETIME2(7)`, or takes the key's own type when it may be the printed form of a `DATETIME`; any other value is text.
+/// A T-SQL literal of the key's own type: a timestamp stays as written for a text key, keeps 100 ns for a key that holds a millisecond, and 1 ms for a coarser one, a `DATETIME`.
 fn mssql_cursor_literal(value: &str, base_query: &str, key_expr: &str) -> String {
     let Some(at) = instant_of(value) else {
         return mssql_text_literal(value, base_query, key_expr);
     };
-    if seeded!(
-        "mssql-datetime-seek-off-its-tick",
-        true,
-        !prints_a_datetime_tick(at)
-    ) {
-        return mssql_instant(at);
+    let fine = escape_mssql_literal(&iso_rounded(at, 7));
+    if seeded!("mssql-datetime-seek-off-its-tick", true, false) {
+        return format!("CAST({fine} AS DATETIME2(7))");
     }
     let millisecond = "CAST('2000-01-01T00:00:00.0010000' AS DATETIME2(7))";
     let kept = mssql_as_key(millisecond, base_query, key_expr);
-    let tick = iso_rounded(at, 3);
-    let text = format!(
-        "CASE WHEN TRY_CAST({kept} AS DATETIME2(7)) = {millisecond} THEN {} ELSE {} END",
+    let literal = format!(
+        "CASE WHEN DATALENGTH({kept}) > 10 THEN {} \
+         WHEN TRY_CAST({kept} AS DATETIME2(7)) = {millisecond} THEN {fine} ELSE {} END",
         escape_mssql_literal(value),
-        escape_mssql_literal(&tick),
+        escape_mssql_literal(&iso_rounded(at, 3)),
     );
-    mssql_as_key(&text, base_query, key_expr)
+    mssql_as_key(&literal, base_query, key_expr)
 }
 
-/// A constant just below the literal of `value` where that literal is no constant, so the server still estimates the seek.
+/// A constant at or below the literal of `value` where that literal is no constant, so the server still estimates the seek: the value cut to the millisecond, lower as text and as an instant.
 fn mssql_seek_floor(value: &str) -> Option<String> {
-    let at = instant_of(value).filter(|at| prints_a_datetime_tick(*at))?;
-    at.checked_sub_signed(chrono::TimeDelta::milliseconds(4))
-        .map(mssql_instant)
+    instant_of(value).filter(|_| value.contains('T'))?;
+    Some(escape_mssql_literal(value.get(..23).unwrap_or(value)))
 }
 
 /// `literal` converted to the type of the key itself, read from a row set that holds no row.
@@ -501,13 +560,20 @@ fn mssql_text_literal(value: &str, base_query: &str, key_expr: &str) -> String {
 mod tests {
     use crate::engine::SourceType;
     use crate::sql::Statement;
-    use crate::sql::dialect::uuid_byte_order;
     use crate::sql::dialect::{
-        SqlEngine, alias, before_year_one_suffix, bind_marker, cap_floors, comma_joined,
-        default_batch_rows, derived, escape_mysql_literal, escape_oracle_literal,
+        SqlEngine, alias, before_year_one_suffix, bind_marker, bound_again, cap_floors,
+        comma_joined, default_batch_rows, derived, escape_mysql_literal, escape_oracle_literal,
         escape_pg_literal, first_rows, mssql_cursor_literal, page_limit, quote_for_source,
         quote_ident, row_at, row_estimate_sql, sampler_estimate_sql, spelled_dialect,
     };
+    use crate::sql::dialect::{bytes_as_hex, unquoted, uuid_byte_order, uuid_text_in_any_case_sql};
+
+    /// MySQL alone repeats its bind marker, whose every place is filled with the one cursor.
+    #[test]
+    fn mysql_alone_binds_the_cursor_again() {
+        let again = SqlEngine::ALL.map(bound_again);
+        assert_eq!(again, [None, Some("?"), None, None]);
+    }
 
     #[test]
     fn only_postgres_reads_more_rows_a_batch_by_default() {
@@ -677,95 +743,77 @@ mod tests {
         mssql_cursor_literal(value, "SELECT * FROM t", "[k]")
     }
 
+    /// Only a timestamp is read through the key's own type: any other ASCII value is a plain literal, which takes that type by itself.
     #[test]
-    fn a_mssql_timestamp_cursor_is_typed_so_a_datetime_column_accepts_it() {
-        assert_eq!(
-            mssql("2024-01-01T10:00:00.455000"),
-            "CAST('2024-01-01T10:00:00.4550000' AS DATETIME2(7))"
-        );
-        assert_eq!(
-            mssql("2024-01-01T10:00:00.125456789"),
-            "CAST('2024-01-01T10:00:00.1254568' AS DATETIME2(7))",
-            "a nanosecond fraction is rounded to the 100 ns DATETIME2 holds"
-        );
-        assert_eq!(
-            mssql("9999-12-31T23:59:59.999999900"),
-            "CAST('9999-12-31T23:59:59.9999999' AS DATETIME2(7))",
-            "a date past the nanosecond range is written the same way"
-        );
-        assert_eq!(
-            mssql("250001"),
-            "'250001'",
-            "a number stays a plain literal"
-        );
-        assert_eq!(
-            mssql("2024-01-01"),
-            "'2024-01-01'",
-            "a date stays a plain literal"
-        );
+    fn a_mssql_value_that_is_no_timestamp_stays_a_plain_literal() {
+        for plain in ["250001", "2024-01-01", "10:00:00", "abc"] {
+            assert_eq!(mssql(plain), format!("'{plain}'"));
+            assert_eq!(SqlEngine::Mssql.seek_floor(plain), None, "{plain}");
+        }
         assert_eq!(mssql("O'Brien"), "'O''Brien'");
-        assert_eq!(
-            mssql("2024-05-10 10:00:00"),
-            "CAST('2024-05-10T10:00:00.0000000' AS DATETIME2(7))",
-            "a space-form timestamp is sent in the DATEFORMAT-independent T form"
-        );
     }
 
-    /// Every printed form of a `DATETIME` tick is read through the key's own type above a constant floor, and an instant between two ticks stays a constant.
+    /// A timestamp is sent as the key's own type holds it: as written for a text, to 100 ns or to 1 ms for an instant, those in the `DATEFORMAT`-independent `T` form.
     #[test]
-    fn a_mssql_datetime_tick_is_sought_through_the_keys_own_type() {
+    fn a_mssql_timestamp_is_sought_through_the_keys_own_type() {
         let of_key = |v: &str| {
             format!(
                 "ISNULL((SELECT TOP 1 [k] FROM (SELECT * FROM t) AS _rivet_ty WHERE 1 = 0), {v})"
             )
         };
         let ms = "CAST('2000-01-01T00:00:00.0010000' AS DATETIME2(7))";
+        let kept = of_key(ms);
+        for (value, fine, coarse) in [
+            (
+                "2024-01-01 10:00:00.456667",
+                "2024-01-01T10:00:00.4566670",
+                "2024-01-01T10:00:00.457",
+            ),
+            (
+                "2024-05-10T10:00:00",
+                "2024-05-10T10:00:00.0000000",
+                "2024-05-10T10:00:00.000",
+            ),
+            (
+                "2024-01-01T10:00:00.125456789",
+                "2024-01-01T10:00:00.1254568",
+                "2024-01-01T10:00:00.125",
+            ),
+            (
+                "9999-12-31T23:59:59.996667",
+                "9999-12-31T23:59:59.9966670",
+                "9999-12-31T23:59:59.997",
+            ),
+        ] {
+            assert_eq!(
+                mssql(value),
+                of_key(&format!(
+                    "CASE WHEN DATALENGTH({kept}) > 10 THEN '{value}' \
+                     WHEN TRY_CAST({kept} AS DATETIME2(7)) = {ms} THEN '{fine}' ELSE '{coarse}' END"
+                ))
+            );
+        }
+    }
+
+    /// The floor of a `T`-form timestamp is its own head, which is below it as text too; the space form, read by `DATEFORMAT`, and every other engine have none.
+    #[test]
+    fn a_mssql_timestamp_in_t_form_has_a_constant_floor() {
+        let floor = |v: &str| SqlEngine::Mssql.seek_floor(v);
+        let head = |v: &str| Some(format!("'{v}'"));
+        let whole = "2024-01-01T10:00:00";
+        assert_eq!(floor(whole), head(whole));
         assert_eq!(
-            mssql("2024-01-01 10:00:00.456667"),
-            of_key(&format!(
-                "CASE WHEN TRY_CAST({} AS DATETIME2(7)) = {ms} \
-                 THEN '2024-01-01 10:00:00.456667' ELSE '2024-01-01T10:00:00.457' END",
-                of_key(ms)
-            )),
-            "a key that keeps a millisecond reads the value itself, a DATETIME its tick"
+            floor("2024-01-01T10:00:00.456667"),
+            head("2024-01-01T10:00:00.456")
         );
-        let floor = |fraction: &str| {
-            SqlEngine::Mssql.seek_floor(&format!("2024-01-01T10:00:00.{fraction}"))
-        };
-        let below = |t: &str| Some(format!("CAST('2024-01-01T{t}' AS DATETIME2(7))"));
-        assert_eq!(floor("456667"), below("10:00:00.4526670"));
-        assert_eq!(floor("003333"), below("09:59:59.9993330"));
-        for tick in [
-            "457",
-            "456666667",
-            "4566667",
-            "453",
-            "453333",
-            "996667",
-            "997",
-            "002999334",
-        ] {
-            assert!(floor(tick).is_some(), "{tick}");
-        }
-        for between in [
-            "002999333",
-            "45",
-            "460000",
-            "455",
-            "458334",
-            "452",
-            "000001",
-            "998",
-            "999999",
-        ] {
-            assert_eq!(floor(between), None, "{between}");
-        }
+        assert_eq!(floor("2024-01-01 10:00:00.456667"), None);
         for e in SqlEngine::ALL {
-            let floored = e.seek_floor("2024-01-01T10:00:00.456667").is_some();
-            assert_eq!(floored, e == SqlEngine::Mssql, "{e:?}");
+            assert_eq!(
+                e.seek_floor(whole).is_some(),
+                e == SqlEngine::Mssql,
+                "{e:?}"
+            );
         }
-        assert_eq!(SqlEngine::Mssql.seek_floor("abc"), None);
-        assert!(mssql("9999-12-31T23:59:59.996667").contains("ELSE '9999-12-31T23:59:59.997' END"));
     }
 
     #[test]
@@ -867,6 +915,37 @@ mod tests {
             SqlEngine::ALL.map(|engine| uuid_byte_order(engine).is_sorted()),
             [true, true, false, true]
         );
+    }
+
+    /// The second column a refusal spells is named as the engine stores an unquoted name.
+    #[test]
+    fn a_name_without_quotes_is_folded_as_the_engine_stores_it() {
+        let folded = SqlEngine::ALL.map(|e| unquoted(e, "K_text"));
+        assert_eq!(folded, ["k_text", "K_text", "K_text", "K_TEXT"]);
+        assert_eq!(bytes_as_hex(SqlEngine::Oracle, "K"), "RAWTOHEX(K)");
+    }
+
+    /// The question about uuid text holds every pair of hex letters in every case and touches no row.
+    #[test]
+    fn uuid_text_is_asked_about_in_every_case_and_over_no_row() {
+        for (engine, held) in [
+            (
+                SqlEngine::Mysql,
+                "COALESCE(_rivet_q.`k`, 'AA0Aa1aA2AB0Ab1aB2",
+            ),
+            (
+                SqlEngine::Mssql,
+                "COALESCE(CAST(_rivet_q.[k] AS NVARCHAR(400)), 'AA0Aa1aA2AB0",
+            ),
+        ] {
+            let sql = uuid_text_in_any_case_sql(engine, "k", "SELECT k FROM t");
+            assert!(sql.contains(held), "{sql}");
+            assert!(sql.contains("FF0Ff1fF2') = 'aa0aa1aa2ab0ab1ab2"), "{sql}");
+            assert!(
+                sql.ends_with("LEFT JOIN (SELECT k FROM t) AS _rivet_q ON 1 = 0"),
+                "{sql}"
+            );
+        }
     }
 
     #[test]
