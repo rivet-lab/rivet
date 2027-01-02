@@ -32,7 +32,7 @@ use crate::source::oracle::cdc::query::container;
 use crate::source::oracle::cdc::redo_text::{Printed, UnreadText, images};
 use crate::source::oracle::cdc::root::{end_mining, low_water_here, pin_frontier, root_identity};
 use crate::source::oracle::cdc::statement::{
-    Ask, GOES_ON, SECOND_PIECE, Side, TX_TERMS, Transactions, changes_no_value, contents_sql,
+    Ask, GOES_ON, MORE_PIECES, Side, TX_TERMS, Transactions, changes_no_value, contents_sql,
     image_sides, joins_commit_group, not_decoded, presence_slot, row_move_refusal_message,
     row_operation, value_slot,
 };
@@ -539,7 +539,9 @@ fn sql_text(row: &Row, ask: Ask) -> Result<String> {
     let text = |i: usize| row.get::<Option<String>>(i).ora();
     let mut sql = text(8)?.unwrap_or_default();
     if ask == Ask::Marked {
-        sql.push_str(&text(SECOND_PIECE)?.unwrap_or_default());
+        for piece in MORE_PIECES {
+            sql.push_str(&text(piece)?.unwrap_or_default());
+        }
     }
     Ok(sql)
 }

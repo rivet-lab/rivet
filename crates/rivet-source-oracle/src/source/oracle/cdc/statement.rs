@@ -1,7 +1,7 @@
 //! The question asked of the mined log, and what one row of the answer is.
 
 use crate::source::cdc::ChangeOp;
-use crate::source::oracle::cdc::byte_text::marked_pieces;
+use crate::source::oracle::cdc::byte_text::{PIECES, marked_piece};
 use crate::source::oracle::cdc::query::lit;
 use crate::source::oracle::cdc::tables::Captured;
 
@@ -50,8 +50,8 @@ pub(super) enum Ask {
 /// Select-list index of the flag that says the SQL text goes on in the next row ([`Ask::Text`]).
 pub(super) const GOES_ON: usize = FIXED_COLUMNS.len();
 
-/// Select-list index of the second piece of the text ([`Ask::Marked`]).
-pub(super) const SECOND_PIECE: usize = GOES_ON + 1;
+/// Select-list indexes of the pieces of the text after its first ([`Ask::Marked`]).
+pub(super) const MORE_PIECES: std::ops::Range<usize> = GOES_ON + 1..GOES_ON + PIECES;
 
 /// The operations LogMiner writes for a captured table that change no row of it.
 const ROWLESS_OPERATIONS: &str = "'INTERNAL', 'SELECT_FOR_UPDATE'";
@@ -89,11 +89,13 @@ fn contents_select(tables: &[Captured], ask: Ask) -> Vec<String> {
             .collect();
     }
     if ask == Ask::Marked {
-        let [first, second] = marked_pieces();
         return contents_select(tables, Ask::Text)
             .into_iter()
-            .map(|c| if c == "SQL_REDO" { first.clone() } else { c })
-            .chain([second])
+            .map(|c| match c == "SQL_REDO" {
+                true => marked_piece(0),
+                false => c,
+            })
+            .chain((1..PIECES).map(marked_piece))
             .collect();
     }
     let slots = tables.iter().map(|t| t.columns.len()).max().unwrap_or(0);
@@ -291,7 +293,7 @@ impl Transactions {
 mod tests {
     use crate::source::cdc::ChangeOp;
     use crate::source::oracle::cdc::statement::{
-        Ask, FIXED_COLUMNS, GOES_ON, SECOND_PIECE, Side, TX_TERMS, Transactions, changes_no_value,
+        Ask, FIXED_COLUMNS, GOES_ON, MORE_PIECES, Side, TX_TERMS, Transactions, changes_no_value,
         commit_is_after, commit_of_sql, contents_select, contents_sql, ddl_is_after, image_sides,
         joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
         value_slot,
@@ -371,14 +373,15 @@ mod tests {
         );
     }
 
-    /// The marked form asks for the text in two pieces and for nothing else than the plain one.
+    /// The marked form asks for the text in pieces and for nothing else than the plain one.
     #[test]
-    fn the_marked_query_reads_the_text_in_two_pieces() {
+    fn the_marked_query_reads_the_text_in_pieces() {
         let one = [captured("APP", "T", &["K", "V"])];
         let select = contents_select(&one, Ask::Marked);
-        assert_eq!(select.len(), SECOND_PIECE + 1);
-        assert_eq!(select[8], "TO_NCHAR(SUBSTR(SQL_REDO, 1, 2000))");
-        assert_eq!(select[SECOND_PIECE], "TO_NCHAR(SUBSTR(SQL_REDO, 2001))");
+        let piece = |from: usize| format!("TO_NCHAR(SUBSTR(SQL_REDO, {from}, 1000))");
+        assert_eq!(select.len(), MORE_PIECES.end);
+        assert_eq!(select[8], piece(1));
+        assert_eq!(select[MORE_PIECES], [1001, 2001, 3001].map(piece));
         let from = |ask| {
             let sql = contents_sql(&one, "", 7, ask);
             sql.split_once(" FROM ").map(|(_, rest)| rest.to_string())

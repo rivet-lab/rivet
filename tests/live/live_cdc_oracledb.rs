@@ -1364,9 +1364,14 @@ fn a_captured_text_of_broken_bytes_is_refused_until_the_stream_is_rebaselined() 
     let bytes = |hex: &str| format!("UTL_RAW.CAST_TO_VARCHAR2('{hex}')");
     let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
     let cases = [
-        ("N", "4AE96F73", 1),
-        ("N", "4AE96F73", 4_000),
-        ("C", "636166E92061752E", 1),
+        ("N", "4AE96F73", "'w'"),
+        ("N", "4AE96F73", "RPAD('w', 4000, 'w')"),
+        (
+            "N",
+            "4AE96F73",
+            "RPAD('x', 1500, 'x') || UTL_RAW.CAST_TO_VARCHAR2('F09F9880') || RPAD('y', 900, 'y')",
+        ),
+        ("C", "636166E92061752E", "'w'"),
     ];
     for (column, hex, beside) in cases {
         let mut s = graded(
@@ -1377,7 +1382,7 @@ fn a_captured_text_of_broken_bytes_is_refused_until_the_stream_is_rebaselined() 
         s.insert(1);
         let t = s.table.clone();
         s.sql(&format!(
-            "UPDATE {t} SET n = {}, c = {}, w = RPAD('w', {beside}, 'w') WHERE id = 1",
+            "UPDATE {t} SET n = {}, c = {}, w = {beside} WHERE id = 1",
             bytes("4A6F73C3A9"),
             bytes("EFBFBD")
         ));

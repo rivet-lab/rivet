@@ -3,18 +3,18 @@
 use crate::error::Result;
 use crate::source::oracle::Ora;
 
-/// The characters of `SQL_REDO` one piece of its marked form holds, so that the form fits 4,000 bytes.
-const PIECE: usize = 2_000;
+/// The characters of `SQL_REDO` one piece of its marked form holds: a character takes up to 4 bytes there, and a piece 4,000.
+const PIECE: usize = 1_000;
+
+/// The pieces that hold a whole row of `SQL_REDO`, up to 4,000 characters.
+pub(super) const PIECES: usize = 4;
 
 /// What the server puts in the place of bytes that are no character.
 pub(super) const MARK: char = '\u{FFFD}';
 
-/// The select expressions of the two pieces of `SQL_REDO` with every broken character marked.
-pub(super) fn marked_pieces() -> [String; 2] {
-    [
-        format!("TO_NCHAR(SUBSTR(SQL_REDO, 1, {PIECE}))"),
-        format!("TO_NCHAR(SUBSTR(SQL_REDO, {}))", PIECE + 1),
-    ]
+/// The select expression of piece `i` of `SQL_REDO` with every broken character marked.
+pub(super) fn marked_piece(i: usize) -> String {
+    format!("TO_NCHAR(SUBSTR(SQL_REDO, {}, {PIECE}))", i * PIECE + 1)
 }
 
 /// The driver cannot read a text of the log: bytes of it are no character.
