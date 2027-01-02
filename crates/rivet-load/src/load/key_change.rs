@@ -158,10 +158,7 @@ pub(crate) fn refuse_rows_without_the_key(
     (loader, target): (&dyn TargetLoader, &TargetTable),
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
-    if plan.mode == LoadMode::Full
-        || runs.is_empty()
-        || seeded!("load-over-rows-without-the-key", true, false)
-    {
+    if plan.mode == LoadMode::Full || seeded!("load-over-rows-without-the-key", true, false) {
         return Ok(());
     }
     let same = |a: &str, b: &str| loader.same_column(a, b);

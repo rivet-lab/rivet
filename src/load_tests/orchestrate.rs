@@ -2690,6 +2690,7 @@ mod load_ledger_tests {
         for (why, (columns, key), log_null, (waiting, part_null), want) in [
             ("another key", (ids, "v"), true, ("id", false), Some(LOG)),
             ("no NULL", (ids, "v"), false, ("id", false), None),
+            ("a wider key", (ids, "id v"), true, ("id", false), Some(LOG)),
             ("the same key", (ids, "id"), true, ("id", true), None),
             ("letter case", (ids, "ID"), true, ("ID", true), None),
             ("an older rivet", (ids, ""), true, ("id", false), None),
@@ -2707,7 +2708,9 @@ mod load_ledger_tests {
             let state = StateStore::open_in_memory().unwrap();
             let plan = retyped_plan(&dir, "rekeyed2", (Incremental, LogAndView), "r-1");
             let recorded = |run: &str, columns: &[&str], key: &str| {
-                let marked = |c: crate::state::LoadSpecColumn| c.marked_read_by(&[key.to_string()]);
+                let marked = |c: crate::state::LoadSpecColumn| {
+                    c.marked_read_by(&key.split(' ').map(String::from).collect::<Vec<_>>())
+                };
                 let columns: Vec<_> = texts(columns).into_iter().map(marked).collect();
                 state
                     .load_specs()
