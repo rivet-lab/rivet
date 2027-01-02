@@ -16,7 +16,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Self
 
-from .stand import CLICKHOUSE, GCS, Mongo, Postgres, Rows, parquet_rows
+from .stand import CLICKHOUSE, GCS, Rows, parquet_rows
 from .walk import Walk, wait_for
 
 NOTHING_LISTENS = "127.0.0.1:1"
@@ -214,10 +214,10 @@ def load_outage(w: Walk) -> None:
 
 def folded(w: Walk) -> Rows:
     """The live state the CDC files spell: the snapshot, then every change in run and stream order, the last one of a key winning."""
-    snapshot = parquet_rows([p for p in w.parts() if "/snapshot/" in p], w.mongo)
+    snapshot = parquet_rows([p for p in w.parts() if "/snapshot/" in p], w.documents)
     state = Rows(dict(snapshot.by_id), snapshot.duplicates)
     changes = sorted((p for p in w.parts() if "/snapshot/" not in p), key=lambda p: p.rsplit("/", 1)[-1])
-    key = "_id" if isinstance(w.engine, Mongo) else "id"
+    key = w.facts.row_key
     import duckdb
 
     with closing(duckdb.connect()) as c:
@@ -226,7 +226,7 @@ def folded(w: Walk) -> Rows:
                 if op == "delete":
                     state.by_id.pop(int(k), None)
                 else:
-                    state.by_id.update(parquet_rows([path], w.mongo, f"LIMIT 1 OFFSET {i}").by_id)
+                    state.by_id.update(parquet_rows([path], w.documents, f"LIMIT 1 OFFSET {i}").by_id)
     return state
 
 
@@ -300,7 +300,7 @@ def cdc_cycle(w: Walk) -> None:
     p.wait(120)
     w.part = "breakage: the checkpoint"
     kept = glob.glob(f"{w.dir}/cdc/*.ckpt")
-    w.check("the position is in a file or in the slot", kept or isinstance(w.engine, Postgres), kept)
+    w.check("the position is in a file or in the slot", kept or w.facts.holds_slot, kept)
     if kept:
         damaged_checkpoint(w, t, w.dir / kept[0], cycle)
     w.cli("validate -c rivet.yaml", why="at the end")
@@ -309,7 +309,7 @@ def cdc_cycle(w: Walk) -> None:
         w.engine.sql(f"TRUNCATE TABLE {t};", True)
         for why in ("the source was truncated", "the refusal repeats"):
             w.cli("run -c rivet.yaml", want=5, code="RIVET_SOURCE_CDC_TRUNCATED", why=why)
-    if isinstance(w.engine, Postgres):
+    if w.facts.holds_slot:
         w.part = "breakage: the slot is gone"
         w.engine.drop_slots(f"%{t}%")
         w.cli("run -c rivet.yaml", want=5, why="somebody dropped the slot")
@@ -329,7 +329,7 @@ def damaged_checkpoint(w: Walk, t: str, path: Path, cycle: Callable[[str], None]
     w.engine.change(t, 1100, True)
     w.engine.settle()
     path.unlink()
-    if isinstance(w.engine, Postgres):
+    if w.facts.holds_slot:
         cycle("the checkpoint was removed, the slot holds the position")
         return
     w.cli("run -c rivet.yaml", want=5, code="RIVET_SOURCE_CDC_CHECKPOINT_INVALID", why="the checkpoint was removed")
@@ -393,7 +393,7 @@ def cdc_command(w: Walk) -> None:
     w.cli(into)
     got, source = operations(w.all_parts("out")) - before, w.source(t)
     w.check("the files hold 3 inserts, 2 updates and 1 delete", got == Counter(insert=3, update=2, delete=1), dict(got))
-    arrived = parquet_rows(w.all_parts("out"), w.mongo, "WHERE __op<>'delete'")
+    arrived = parquet_rows(w.all_parts("out"), w.documents, "WHERE __op<>'delete'")
     wrong = [k for k in (1, 2, 101, 102, 103) if arrived.by_id.get(k) != source.by_id[k]]
     w.check("the changed rows equal the source", not wrong, [(arrived.by_id.get(k), source.by_id[k]) for k in wrong[:2]])
     w.part = "repeat"
@@ -407,7 +407,7 @@ def cdc_command(w: Walk) -> None:
     events = [json.loads(line) for line in w.out.splitlines() if line.startswith("{")]
     w.check("6 changes, one JSON each", len(events) == 6, len(events))
     w.part = "breakage"
-    w.cli(f"cdc --source-env DATABASE_URL --table ow_absent{server} --checkpoint ./d.ckpt --output ./other", want=1 if w.mongo else (1, 5), code="RIVET_SOURCE_COLLECTION_NOT_FOUND" if w.mongo else "",
+    w.cli(f"cdc --source-env DATABASE_URL --table ow_absent{server} --checkpoint ./d.ckpt --output ./other", want=1 if w.documents else (1, 5), code="RIVET_SOURCE_COLLECTION_NOT_FOUND" if w.documents else "",
           why="no such table")
     if position.exists():
         whole = position.read_bytes()
@@ -425,7 +425,7 @@ def throttled(w: Walk) -> None:
     t = w.table("t", 60)
     w.init(t)
     w.slow(500, 5)
-    if w.mongo:
+    if w.documents:
         w.edit(r"(  type: mongo\n)", r"\1  mongo: { page_size: 5 }\n", "slow.yaml", "page_size: 5")
     began = time.monotonic()
     w.cli("run -c slow.yaml --validate")

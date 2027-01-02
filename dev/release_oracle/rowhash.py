@@ -39,7 +39,11 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engines import Engine
 
 try:
     from .core import Ledger, SkipCause, Status, have, rivet, run
@@ -109,11 +113,10 @@ def _export(engine: str, url: str, table: str, dest: Path, row_hash: str) -> boo
         f"_{row_hash.strip('[] ').replace(', ', '_')}.yaml"
     )
     shutil.rmtree(dest, ignore_errors=True)
-    tls = "\n  tls: {accept_invalid_certs: true}" if engine == "mssql" else ""
     yaml_path.write_text(
         f"source:\n"
         f"  type: {engine}\n"
-        f"  url_env: ORACLE_URL{tls}\n"
+        f"  url_env: ORACLE_URL{Engine.of(engine).tls_yaml}\n"
         f"exports:\n"
         f"  - name: {cell_export(yaml_path)}\n"
         f"    table: {table}\n"
@@ -240,7 +243,7 @@ def verify_row_hash(led: Ledger, engine: str, tag: str, url: str) -> None:
         return
     held = {r["id"]: (r["a"], r["b"]) for r in rows}
     distinct = len(set(held.values()))
-    if distinct != (3 if engine == "oracle" else 4):
+    if distinct != 4 - Engine.of(engine).blank_is_null:
         _failed(led, engine, tag, "row_hash", "-", f"row_hash[{engine}]: the probe holds {distinct} distinct (a, b) values: {held}", "bad fixture")
         return
     mismatched = [
@@ -251,7 +254,7 @@ def verify_row_hash(led: Ledger, engine: str, tag: str, url: str) -> None:
 
     # ── Check B: injectivity, with the primary key OUT of the coverage ──
     pair = base / "pair"
-    if not _export(engine, url, table, pair, "[A, B]" if engine == "oracle" else "[a, b]"):
+    if not _export(engine, url, table, pair, f"[{Engine.of(engine).stored('a, b')}]"):
         _failed(led, engine, tag, "row_hash", "-", f"row_hash[{engine}]: [a,b] export failed", "export")
         return
     prows = _rows(pair, ["id"])
