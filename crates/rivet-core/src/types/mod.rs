@@ -40,7 +40,9 @@ pub use outcome::TargetOutcome;
 pub use override_table::resolve_column;
 pub use override_table::text_remedy;
 pub use override_type::{parse_column_overrides, parse_type_str};
-pub use override_type::{refuse_cursor_case_miss, refuse_override_case_miss};
+pub use override_type::{
+    refuse_cursor_case_miss, refuse_override_case_miss, refuse_override_of_no_column,
+};
 pub use policy::plan_columns;
 pub use rivet_type::{RivetType, TimeUnit};
 pub use source_column::SourceColumn;
@@ -99,13 +101,18 @@ pub fn overrides_for_table<V: Clone>(
     out
 }
 
+/// A table name without its schema part.
+pub(crate) fn bare_table(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
 /// The overrides that apply to one resolution unit, its schema part stripped; `None` (a `query:` export) passes the map whole.
 pub fn overrides_for_unit<V: Clone>(
     all: &std::collections::BTreeMap<String, V>,
     unit_table: Option<&str>,
 ) -> std::collections::BTreeMap<String, V> {
     match unit_table {
-        Some(t) => overrides_for_table(all, t.rsplit('.').next().unwrap_or(t)),
+        Some(t) => overrides_for_table(all, bare_table(t)),
         None => all.clone(),
     }
 }

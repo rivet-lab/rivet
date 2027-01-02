@@ -235,7 +235,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     }
 
     #[test]
-    fn identifiers_are_backticked_for_bigquery_and_bare_for_snowflake() {
+    fn identifiers_are_backticked_for_bigquery_and_upper_cased_for_snowflake() {
         let bq = dedup_view_sql(
             &crate::bigquery::BigQuery,
             "p.d.orders",
@@ -253,8 +253,8 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             crate::config::SourceType::Mysql,
         );
         assert!(!sf.contains('`'), "snowflake view must not back-tick: {sf}");
-        assert!(sf.contains("VIEW db.sc.orders AS"));
-        assert!(sf.contains("FROM db.sc.orders__changes"));
+        assert!(sf.contains("VIEW db.sc.\"ORDERS\" AS"));
+        assert!(sf.contains("FROM db.sc.\"ORDERS__CHANGES\""));
     }
 
     #[test]
@@ -395,8 +395,8 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             &["id"],
             &CursorKey::of("ts", &[]),
         );
-        assert!(!sf.contains('`'), "snowflake bare identifiers: {sf}");
-        assert!(sf.contains("VIEW db.sc.o AS"));
+        assert!(!sf.contains('`'), "snowflake view must not back-tick: {sf}");
+        assert!(sf.contains("VIEW db.sc.\"O\" AS"));
     }
 
     #[test]
@@ -448,9 +448,9 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
             &["order"],
             &CursorKey::of("end", &[]),
         );
-        assert!(sf.contains("PARTITION BY order"), "{sf}");
+        assert!(sf.contains("PARTITION BY \"ORDER\""), "{sf}");
         assert!(
-            sf.contains("ORDER BY end IS NOT NULL DESC, end DESC"),
+            sf.contains("ORDER BY \"END\" IS NOT NULL DESC, \"END\" DESC"),
             "{sf}"
         );
         let cdc = dedup_view_sql(
@@ -528,9 +528,9 @@ mod replace_compact_tests {
         let s = script(true);
         let order = [
             at(&s, "BEGIN;"),
-            at(&s, "DELETE FROM DB.SC.orders USING"),
-            at(&s, "INSERT INTO DB.SC.orders"),
-            at(&s, "UPDATE DB.SC.orders SET __is_deleted = TRUE"),
+            at(&s, "DELETE FROM DB.SC.\"ORDERS\" USING"),
+            at(&s, "INSERT INTO DB.SC.\"ORDERS\""),
+            at(&s, "UPDATE DB.SC.\"ORDERS\" SET \"__IS_DELETED\" = TRUE"),
             at(&s, "COMMIT;"),
         ];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{s}");
@@ -547,7 +547,7 @@ mod replace_compact_tests {
         let s = script(true);
         assert!(
             s.contains(
-                "WHERE orders.id = __rivet_s.id AND COALESCE(__rivet_s.__op, '') <> 'delete';"
+                "WHERE \"ORDERS\".\"ID\" = __rivet_s.\"ID\" AND COALESCE(__rivet_s.__op, '') <> 'delete';"
             ),
             "only non-delete winners replace a base row: {s}"
         );
@@ -556,11 +556,11 @@ mod replace_compact_tests {
             "an inserted row is live: {s}"
         );
         assert!(
-            s.contains("WHERE orders.id = __rivet_s.id AND __rivet_s.__op = 'delete';"),
+            s.contains("WHERE \"ORDERS\".\"ID\" = __rivet_s.\"ID\" AND __rivet_s.__op = 'delete';"),
             "the tombstone flags the row it finds and inserts nothing: {s}"
         );
         assert!(
-            s.contains("INSERT INTO DB.SC.orders (id, v, __is_deleted)"),
+            s.contains("INSERT INTO DB.SC.\"ORDERS\" (\"ID\", \"V\", \"__IS_DELETED\")"),
             "{s}"
         );
     }
@@ -569,14 +569,14 @@ mod replace_compact_tests {
     #[test]
     fn without_the_flag_a_delete_deletes_and_names_no_flag_column() {
         let s = script(false);
-        assert!(!s.contains("__is_deleted"), "{s}");
+        assert!(!s.to_lowercase().contains("__is_deleted"), "{s}");
         assert!(!s.contains("UPDATE"), "{s}");
         assert!(
-            s.contains("AS __rivet_s WHERE orders.id = __rivet_s.id;"),
+            s.contains("AS __rivet_s WHERE \"ORDERS\".\"ID\" = __rivet_s.\"ID\";"),
             "every winner, deletes included, removes its base row: {s}"
         );
         assert!(
-            s.contains("INSERT INTO DB.SC.orders (id, v)")
+            s.contains("INSERT INTO DB.SC.\"ORDERS\" (\"ID\", \"V\")")
                 && s.contains("WHERE COALESCE(__rivet_s.__op, '') <> 'delete';"),
             "a delete winner is not inserted: {s}"
         );
@@ -587,7 +587,7 @@ mod replace_compact_tests {
     fn the_winner_ranks_a_missing_position_last_on_snowflake_only() {
         let s = script(true);
         assert!(
-            s.contains("ROW_NUMBER() OVER (PARTITION BY id ORDER BY __pos IS NOT NULL DESC"),
+            s.contains("ROW_NUMBER() OVER (PARTITION BY \"ID\" ORDER BY __pos IS NOT NULL DESC"),
             "{s}"
         );
         assert!(!s.contains("QUALIFY"), "{s}");

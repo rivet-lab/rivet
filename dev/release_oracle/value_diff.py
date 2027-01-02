@@ -516,8 +516,14 @@ def oracle_result(url: str, sql: str) -> tuple[list[str], list[tuple]]:
         return names, [row for batch in batches for row in batch]
 
 
+ORACLE_INTERVAL_DS = (
+    "CASE WHEN {c} IS NOT NULL THEN 'P' || EXTRACT(DAY FROM {c}) || 'DT' || EXTRACT(HOUR FROM {c}) || 'H' || EXTRACT(MINUTE FROM {c})"
+    " || 'M' || RTRIM(TO_CHAR(EXTRACT(SECOND FROM {c}), 'FM90.999999999'), '.') || 'S' END"
+)
+
+
 def oracle_table_select(url: str, table: str, renders: dict | None = None) -> str:
-    """`SELECT` of every column `SELECT *` returns of `table` (`OWNER.TABLE` allowed; an INVISIBLE column is not one), DATE/TIMESTAMP as ISO text with every fractional digit (python-oracledb would truncate TIMESTAMP(9) to microseconds and refuses BC years), a WITH TIME ZONE column rendered at UTC; `renders` maps a column name to its own `{c}` expression."""
+    """`SELECT` of every column `SELECT *` returns of `table` (`OWNER.TABLE` allowed; an INVISIBLE column is not one), DATE/TIMESTAMP as ISO text with every fractional digit (python-oracledb would truncate TIMESTAMP(9) to microseconds and refuses BC years), an INTERVAL DAY TO SECOND as ISO text of the server's own fields (its timedelta drops nanoseconds), a WITH TIME ZONE column rendered at UTC; `renders` maps a column name to its own `{c}` expression."""
     owner, name = table.split(".", 1) if "." in table else (None, table)
     where = f"owner = '{owner.upper()}' AND " if owner else "owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AND "
     cols = oracle_rows(
@@ -536,6 +542,8 @@ def oracle_table_select(url: str, table: str, renders: dict | None = None) -> st
             return f"TO_CHAR({q}, 'SYYYY-MM-DD HH24:MI:SS.FF9') AS {q}"
         if typ == "DATE":
             return f"TO_CHAR({q}, 'SYYYY-MM-DD HH24:MI:SS') AS {q}"
+        if typ.startswith("INTERVAL DAY"):
+            return f"{ORACLE_INTERVAL_DS.replace('{c}', q)} AS {q}"
         return q
 
     proj = ", ".join(one(c["COLUMN_NAME"], c["DATA_TYPE"]) for c in cols)

@@ -941,24 +941,16 @@ fn a_table_rivet_did_not_load_is_not_taken_over() {
     assert!(calls(&f).is_empty(), "nothing renamed or appended");
 }
 
+/// A ledger that cannot answer stops a load before the warehouse is touched.
 #[test]
-fn without_a_ledger_the_table_is_taken_over_on_its_shape() {
-    let f = full_load_left(5);
-    load_incremental_as(&f, Ownership::Unknown).unwrap();
-    assert_eq!(calls(&f), ["adopt t", "append t"]);
-}
-
-/// A ledger that cannot ANSWER is not a ledger that is ABSENT.
-#[test]
-fn an_unreadable_ledger_refuses_where_an_absent_one_proceeds() {
+fn an_unreadable_ledger_refuses_every_load_over_a_table() {
     let f = full_load_left(5);
     let err = load_incremental_as(&f, Ownership::Unreadable)
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("NOT the stateless case"),
-        "the refusal must distinguish the two empty answers, or it reads as the \
-         stateless note it replaced: {err}"
+        err.contains("the load ledger could not be read"),
+        "the refusal must name the ledger, not the table's owner: {err}"
     );
     assert!(
         calls(&f).is_empty(),
@@ -990,7 +982,6 @@ fn a_full_load_overwrites_its_own_table_and_refuses_the_rest() {
     );
 
     full_load(&full_load_left(5), Ownership::Own).unwrap();
-    full_load(&full_load_left(5), Ownership::Unknown).unwrap();
 
     let reshaped = FakeLoader {
         log: FakeLog {
@@ -1161,6 +1152,24 @@ fn a_full_load_table_with_other_columns_is_refused_untouched() {
 }
 
 #[test]
+fn a_second_baseline_is_refused_only_over_a_log_that_holds_changes() {
+    for (prior_changes, want) in [
+        (true, Some("RIVET_LOAD_REBASELINE_OVER_CHANGES")),
+        (false, None),
+    ] {
+        let f = FakeLoader {
+            held: Held {
+                prior_changes,
+                ..full_load_left(5).held
+            },
+            ..full_load_left(5)
+        };
+        let told = crate::load::orchestrate::refuse_a_second_baseline(&f, "t");
+        assert_eq!(told.err().and_then(|e| crate::error::error_code(&e)), want);
+    }
+}
+
+#[test]
 fn a_table_beside_an_existing_changelog_is_refused_untouched() {
     for (changes_rows, prior) in [(5, false), (9, false), (5, true)] {
         let f = FakeLoader {
@@ -1193,7 +1202,7 @@ fn a_compact_or_rebaseline_flag_on_a_warehouse_that_never_compacts_is_an_interna
     let mut plan = crate::load_tests::test_plan(crate::load::plan::LoadMode::Cdc, "gs://b/p/");
     let never: Vec<_> = crate::targets::tests::every_target()
         .into_iter()
-        .filter(|t| !t.compacts())
+        .filter(|t| !t.base_support().compacts())
         .collect();
     assert!(!never.is_empty(), "a warehouse that never compacts");
     for target in never {
@@ -1453,17 +1462,15 @@ fn an_append_onto_a_name_the_ledger_has_no_record_of_is_refused_untouched() {
     );
 }
 
-/// The same targets under a ledger that vouches for them, or under none, load as before.
+/// The same targets under a ledger that vouches for them load as before.
 #[test]
 fn an_append_onto_its_own_names_or_free_ones_is_unchanged() {
     let landed = vec!["append t".to_string(), "view t".to_string()];
     for dialect in DIALECTS {
-        for ownership in [Ownership::Own, Ownership::Unknown] {
-            for (label, at_table, at_log) in append_targets() {
-                for (driver, f, out) in appends_over(dialect, at_table, at_log, ownership.clone()) {
-                    out.unwrap_or_else(|e| panic!("{driver} {label} {ownership:?}: {e:#}"));
-                    assert_eq!(*f.writes().borrow(), landed, "{driver} {label}");
-                }
+        for (label, at_table, at_log) in append_targets() {
+            for (driver, f, out) in appends_over(dialect, at_table, at_log, Ownership::Own) {
+                out.unwrap_or_else(|e| panic!("{driver} {label}: {e:#}"));
+                assert_eq!(*f.writes().borrow(), landed, "{driver} {label}");
             }
         }
         for ownership in [Ownership::Foreign, Ownership::Unreadable] {
@@ -1540,14 +1547,12 @@ fn the_pre_write_question_names_the_object_the_verb_and_the_way_out() {
     assert!(
         unreadable.starts_with(
             "refusing to append to `db.t__changes`: it exists, and the load ledger could \
-             not be read to confirm rivet loaded it."
+             not be read to confirm rivet loaded it, so"
         ),
         "{unreadable}"
     );
-    for vouched in [Ownership::Own, Ownership::Unknown] {
-        ensure_target_own(&FakeLoader::probe_fails("503"), "t", true, vouched)
-            .expect("a ledger that vouches, or none at all, costs no warehouse probe");
-    }
+    ensure_target_own(&FakeLoader::probe_fails("503"), "t", true, Ownership::Own)
+        .expect("a ledger that vouches costs no warehouse probe");
     assert!(
         ensure_target_own(
             &FakeLoader::probe_fails("503"),
@@ -1614,12 +1619,10 @@ fn a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused(
             assert!(f.writes().borrow().is_empty(), "{name} {ownership:?}");
         }
     }
-    for ownership in [Ownership::Own, Ownership::Unknown] {
-        for name in ["t", "t__changes"] {
-            let f = fake(name);
-            buffer(&f, ownership.clone()).unwrap();
-            assert_eq!(*f.writes().borrow(), ["append t"], "{name} {ownership:?}");
-        }
+    for name in ["t", "t__changes"] {
+        let f = fake(name);
+        buffer(&f, Ownership::Own).unwrap();
+        assert_eq!(*f.writes().borrow(), ["append t"], "{name}");
     }
     let free = FakeLoader {
         rows: 3,
@@ -2473,7 +2476,7 @@ fn probed_with(
     use crate::bq_rest::stand::{Stand, json};
     let stand = Arc::new(Stand::start(move |_, _| json(status, body)));
     let api = Arc::clone(&stand);
-    let ask: Arc<Ask> = Arc::new(move |_, _| {
+    let ask: Arc<dyn Ask> = Arc::new(move |_, _| {
         Ok(bigquery::refused_bigquery_dataset(
             api.api().dataset_state("d")?,
             "p",
@@ -2497,7 +2500,7 @@ fn counted(
 ) -> (Result<()>, usize) {
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = Arc::clone(&count);
-    let ask: Arc<Ask> = Arc::new(move |_, _| {
+    let ask: Arc<dyn Ask> = Arc::new(move |_, _| {
         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         answer()
     });
@@ -2652,7 +2655,7 @@ fn a_snowflake_place_the_login_cannot_see_is_refused_by_check() {
 #[test]
 fn a_warehouse_that_never_answers_costs_the_budget_and_is_not_a_refusal() {
     let cfg = probe_config(SF_LOAD, None);
-    let ask: Arc<Ask> = Arc::new(|_, _| {
+    let ask: Arc<dyn Ask> = Arc::new(|_, _| {
         std::thread::sleep(std::time::Duration::from_secs(30));
         Ok(None)
     });
@@ -2674,7 +2677,7 @@ fn the_budget_is_shared_by_every_question_of_the_check() {
     let cfg = probe_config(BQ_LOAD, Some("/k.json"));
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = Arc::clone(&count);
-    let ask: Arc<Ask> = Arc::new(move |_, _| {
+    let ask: Arc<dyn Ask> = Arc::new(move |_, _| {
         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         std::thread::sleep(std::time::Duration::from_secs(30));
         Ok(None)
@@ -2831,8 +2834,15 @@ fn prefix_probe_and_http_failures_carry_their_codes() {
         (403, "RIVET_LOAD_WAREHOUSE_ACCESS_DENIED"),
         (404, "RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND"),
         (400, "RIVET_LOAD_WAREHOUSE_REJECTED"),
+        (500, "RIVET_LOAD_WAREHOUSE_REJECTED"),
+        (429, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+        (502, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+        (503, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
+        (504, "RIVET_LOAD_WAREHOUSE_UNAVAILABLE"),
     ] {
         let e = warehouse_http_error(status, format!("HTTP {status}: no"));
+        let exit = if code.ends_with("UNAVAILABLE") { 2 } else { 1 };
+        assert_eq!(crate::error::classify_exit(&e), exit, "{status}");
         assert_eq!(crate::error::error_code(&e), Some(code));
         assert_eq!(e.to_string(), format!("HTTP {status}: no"));
     }

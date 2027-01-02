@@ -2,6 +2,7 @@
 
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
+use crate::load::target::Warehouses;
 use crate::pipeline::cdc_job::{
     RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, captures_changes_only,
     cdc_tables, checkpoint_of, dir_of, refuse_lost_file_anchor, refuse_mixed_id_types,
@@ -23,6 +24,7 @@ use crate::state::{ProgressKey, StateStore};
 #[derive(Clone, Copy)]
 pub struct Stream<'a> {
     pub engines: Engines,
+    pub warehouses: Warehouses,
     pub config: &'a Config,
     pub export: &'a ExportConfig,
     pub config_path: &'a str,
@@ -33,13 +35,14 @@ pub struct Stream<'a> {
 impl<'a> Stream<'a> {
     /// The stream of `export`, asked about outside a run.
     pub fn alone(
-        engines: Engines,
+        assembly: crate::pipeline::Assembly,
         config: &'a Config,
         export: &'a ExportConfig,
         config_path: &'a str,
     ) -> Self {
         Self {
-            engines,
+            engines: assembly.engines,
+            warehouses: assembly.warehouses,
             config,
             export,
             config_path,
@@ -114,6 +117,9 @@ impl<'a> AdmittedStream<'a> {
                 });
             admitted.captured = Some(captured.map_err(|e| admitted.first_refusal(Some(state), e))?);
         }
+        if baseline_first && asker != Asker::Rehearsal {
+            admitted.refuse_override_of_no_column()?;
+        }
         Ok(admitted)
     }
 
@@ -181,7 +187,44 @@ impl<'a> AdmittedStream<'a> {
         if let Some(state) = state {
             crate::pipeline::cdc_added::refuse_ahead(self.stream, state, &self.pending)?;
         }
+        self.refuse_override_of_no_column()?;
         Ok(legs)
+    }
+
+    /// Refuse a `columns:` key no captured table has, as the run refuses it once it has read them all; a table whose columns cannot be read is left to the step that reads it.
+    fn refuse_override_of_no_column(&self) -> Result<()> {
+        let Stream {
+            engines,
+            config,
+            export,
+            ..
+        } = self.stream;
+        let overrides = crate::pipeline::load_spec::declared_overrides(config, export)?;
+        if overrides.is_empty() {
+            return Ok(());
+        }
+        let (tables, multi) = cdc_tables(export)?;
+        let url = config.source.resolve_url()?;
+        let open = (engines.of)(config.source.source_type);
+        let meta = crate::pipeline::cdc::CaptureMeta::Open(open);
+        let tls = config.source.tls.as_ref();
+        let mut resolver = crate::pipeline::cdc::schema_resolver(engines, meta, open, &url, tls)?;
+        let mut read = Vec::with_capacity(tables.len());
+        for target in snapshot_targets(self.stream, &tables, multi)? {
+            let readable = self.grants.as_ref().and_then(|g| g.get(&target.label));
+            let of_table = crate::types::overrides_for_unit(&overrides, Some(&target.label));
+            match resolver.resolve(&target.read, &of_table, readable) {
+                Ok(columns) => read.push((target.label, columns)),
+                Err(e) => {
+                    log::debug!(
+                        "cdc: the columns of `{}` are judged by the run: {e:#}",
+                        target.label
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        refuse_overrides_outside(&overrides, read.iter().map(|(t, c)| (t.as_str(), c)))
     }
 
     /// Pin the stream's anchor and record what it captures; the baseline legs the run takes before the drain.
@@ -320,6 +363,17 @@ impl<'a> AdmittedStream<'a> {
             !captures_changes_only(self.stream.export) && !self.prior.snapshot
         )
     }
+}
+
+/// Refuse a key of `overrides` that none of the captured `tables` it applies to has.
+pub(super) fn refuse_overrides_outside<'t>(
+    overrides: &crate::types::ColumnOverrides,
+    tables: impl Iterator<Item = (&'t str, &'t Vec<crate::types::TypeMapping>)>,
+) -> Result<()> {
+    let tables: Vec<(&str, Vec<&str>)> = tables
+        .map(|(t, columns)| (t, columns.iter().map(|m| m.column_name.as_str()).collect()))
+        .collect();
+    crate::types::refuse_override_of_no_column(overrides.keys(), &tables)
 }
 
 /// The baseline legs `stream` still has to take, asked of no source.
@@ -499,11 +553,14 @@ fn mark_an_unmarked_baseline(
 mod tests {
     use crate::config::Config;
     use crate::pipeline::TEST_ENGINES as ENGINES;
-    use crate::pipeline::cdc_admission::{AdmittedStream, Baselines, Stream};
+    use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Baselines, Stream};
     use crate::pipeline::cdc_position::StatePosition;
+    use crate::pipeline::connecting_engine::Connecting;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::source::cdc::{Position, PriorRun};
-    use crate::source::engine_interface::SlotPosition;
+    use crate::source::engine_interface::{Engines, SlotPosition};
     use crate::state::StateStore;
+    use crate::types::{RivetType, SourceColumn, TypeMapping};
 
     /// Whether a PostgreSQL stream with the lines `cdc` starts over and tells its engine so, its last run leaving `prior` behind and the file `left` at the destination.
     fn starts_over(cdc: &str, prior: PriorRun, left: Option<&str>) -> bool {
@@ -523,7 +580,12 @@ mod tests {
         }
         let path = dir.path().join("rivet.yaml").display().to_string();
         let admitted = AdmittedStream {
-            stream: Stream::alone(ENGINES, &config, &config.exports[0], &path),
+            stream: Stream::alone(
+                crate::pipeline::TEST_ASSEMBLY,
+                &config,
+                &config.exports[0],
+                &path,
+            ),
             baselines: Baselines::default(),
             pending: Vec::new(),
             prior,
@@ -578,7 +640,7 @@ mod tests {
         kept.record(&Position::of_text("0/10")).unwrap();
         let path = dir.path().join("rivet.yaml").display().to_string();
         let admitted = AdmittedStream {
-            stream: Stream::alone(ENGINES, &config, export, &path),
+            stream: Stream::alone(crate::pipeline::TEST_ASSEMBLY, &config, export, &path),
             baselines: Baselines::default(),
             pending: Vec::new(),
             prior: PriorRun {
@@ -614,6 +676,74 @@ mod tests {
                 want.map(Position::of_text),
                 "{cdc:?}, taken {taken}"
             );
+        }
+    }
+
+    /// Every table has one column `amount`, except `dark`, whose columns cannot be read.
+    const TABLES: Connecting = Connecting(|| {
+        let catalog = ScriptedCatalog::default().mapping_with(|query, _| {
+            if query.contains("dark") {
+                return Err(test_anyhow!("no such table"));
+            }
+            let amount = SourceColumn::simple("amount", "int8", true);
+            Ok(vec![TypeMapping::from_source(&amount, RivetType::Int64)])
+        });
+        ScriptedSource::over(catalog)
+    });
+
+    /// What a stream of `tables` with the `columns:` key `key` is told by `asker`: its refusal code, else `None`.
+    fn told(tables: &str, key: &str, initial: &str, asker: Asker) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let path = dir.path().join("rivet.yaml");
+        let yaml = format!(
+            "source: {{ type: postgres, url: \"postgresql://u:p@localhost/app\" }}\nexports:\n  \
+             - name: o\n    tables: [{tables}]\n    mode: cdc\n    format: parquet\n    \
+             columns: {{ {key}: string }}\n    cdc: {{ checkpoint: ./o.ckpt, slot: s{initial} }}\n    \
+             destination: {{ type: local, path: \"{}\" }}\n",
+            out.display()
+        );
+        std::fs::write(&path, yaml).unwrap();
+        let path = path.display().to_string();
+        let config = Config::load(&path).unwrap();
+        let assembly = crate::pipeline::Assembly {
+            engines: Engines {
+                of: |_| &TABLES,
+                all: || &[&TABLES],
+            },
+            ..crate::pipeline::TEST_ASSEMBLY
+        };
+        let stream = Stream::alone(assembly, &config, &config.exports[0], &path);
+        let admitted = AdmittedStream::of(stream, None, None, asker);
+        let end = match asker {
+            Asker::Rehearsal => admitted.and_then(|a| a.rehearse(None)).map(|_| ()),
+            Asker::Run { .. } => admitted.map(|_| ()),
+        };
+        end.err().map(|e| {
+            crate::error::error_code(&e)
+                .unwrap_or_else(|| panic!("uncoded: {e:#}"))
+                .to_string()
+        })
+    }
+
+    /// A key no captured table has is refused before a baseline is written and by a rehearsal; a stream that opens at once leaves it to the capture, and a table that cannot be read to the step that reads it.
+    #[test]
+    fn a_key_of_no_captured_table_is_refused_before_the_first_write() {
+        const UNKNOWN: Option<&str> = Some("RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN");
+        let run = Asker::Run { validated: false };
+        let snapshot = ", initial: snapshot";
+        for (tables, key, initial, asker, expected) in [
+            ("a, b", "nope", snapshot, run, UNKNOWN),
+            ("a, b", "nope", snapshot, Asker::Rehearsal, UNKNOWN),
+            ("a, b", "nope", "", Asker::Rehearsal, UNKNOWN),
+            ("a, b", "b.nope", snapshot, run, UNKNOWN),
+            ("a, b", "nope", "", run, None),
+            ("a, b", "amount", snapshot, run, None),
+            ("a, b", "b.amount", snapshot, Asker::Rehearsal, None),
+            ("a, dark", "nope", snapshot, run, None),
+        ] {
+            let got = told(tables, key, initial, asker);
+            assert_eq!(got.as_deref(), expected, "{tables} {key} {initial}");
         }
     }
 }
