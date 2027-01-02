@@ -468,6 +468,24 @@ fn over_budget_message(key: &PartitionKey, span: Span, touched: i64) -> String {
     }
 }
 
+/// The `uris` that are parts of `runs`.
+pub(crate) fn uris_of_runs(
+    runs: &[(String, crate::manifest::RunManifest)],
+    uris: &[String],
+) -> Vec<String> {
+    let keys: Vec<String> = uris
+        .iter()
+        .filter_map(|u| load::split_object_uri(u).ok().map(|(_, k)| k.to_string()))
+        .collect();
+    let want: std::collections::HashSet<String> = load::reconcile::select_load_keys(runs, &keys)
+        .into_iter()
+        .collect();
+    uris.iter()
+        .filter(|u| load::split_object_uri(u).is_ok_and(|(_, k)| want.contains(k)))
+        .cloned()
+        .collect()
+}
+
 /// The URIs the partition budget applies to: the files that land in the PARTITIONED target.
 pub fn budgeted_uris(
     layout: load::plan::CdcLayout,
@@ -485,18 +503,7 @@ pub fn budgeted_uris(
     if baseline.is_empty() {
         return Vec::new();
     }
-    let keys: Vec<String> = uris
-        .iter()
-        .filter_map(|u| load::split_object_uri(u).ok().map(|(_, k)| k.to_string()))
-        .collect();
-    let want: std::collections::HashSet<String> =
-        load::reconcile::select_load_keys(&baseline, &keys)
-            .into_iter()
-            .collect();
-    uris.iter()
-        .filter(|u| load::split_object_uri(u).is_ok_and(|(_, k)| want.contains(k)))
-        .cloned()
-        .collect()
+    uris_of_runs(&baseline, uris)
 }
 
 /// The pre-load partition budget of a plan whose warehouse bounds the partitions of one job (ADR-0034 D4).

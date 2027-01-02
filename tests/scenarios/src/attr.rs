@@ -11854,7 +11854,7 @@ define_scenarios! {
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         body: Body::External(External {
             file: "src/load_tests/orchestrate.rs",
-            test: "a_json_column_of_the_other_form_stops_a_load_that_adds_rows",
+            test: "a_column_of_the_other_form_stops_a_load_that_adds_rows",
         }),
     };
     WarehouseUuidBigquery => {
@@ -11979,6 +11979,17 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-source-pg/src/source/postgres/cdc/decode.rs",
             test: "multidim_array_literal_is_refused_not_flattened_to_bogus_nulls",
+        }),
+    };
+    CdcTypePlainList => {
+        matrix: CdcTypeFidelity,
+        id: "plainlist",
+        what: "PostgreSQL: an array declared `list` holds the values of the undeclared array in batch, in the snapshot and in the stream, under the element name `element`",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_list_declaration.rs",
+            test: "an_array_declared_list_is_written_with_equal_values_under_the_standard_element_name",
         }),
     };
     CdcTypePgBitStrings => {

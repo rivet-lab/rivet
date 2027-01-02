@@ -51,6 +51,7 @@ impl KeyLanding {
             | RivetType::Enum
             | RivetType::Interval
             | RivetType::List { .. }
+            | RivetType::PlainList { .. }
             | RivetType::Unsupported { .. } => Self::Exact,
         }
     }

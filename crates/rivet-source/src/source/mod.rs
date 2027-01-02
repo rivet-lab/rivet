@@ -714,6 +714,7 @@ pub fn refuse_unbuildable_override<T>(
         | RivetType::Enum
         | RivetType::Interval
         | RivetType::List { .. }
+        | RivetType::PlainList { .. }
         | RivetType::Unsupported { .. } => "declare a type the reader supports for this column, or remove the override".into(),
     };
     crate::rivet_bail!(

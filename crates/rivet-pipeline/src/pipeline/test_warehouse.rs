@@ -129,6 +129,10 @@ impl Warehouse for Answers {
         unreachable!("no pipeline code asks a warehouse this")
     }
 
+    fn checked_list(&self, _: &TargetType) -> Option<crate::load::target::ListShape> {
+        unreachable!("no pipeline code asks a warehouse this")
+    }
+
     fn null_list_refusal(&self, _ty: &TargetType) -> Option<&'static str> {
         unreachable!("no pipeline code asks a warehouse this")
     }

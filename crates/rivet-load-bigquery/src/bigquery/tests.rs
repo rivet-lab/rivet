@@ -329,6 +329,7 @@ fn clusterable_names_the_types_bigquery_clusters_on() {
         BqType::Bytes,
         BqType::Json,
         BqType::Array(Box::new(BqType::Int64)),
+        BqType::PlainArray(Box::new(BqType::Int64)),
     ] {
         assert!(!clusterable(&t.clone().into()), "{t}");
     }
@@ -2323,6 +2324,33 @@ fn a_column_is_renamed_unless_the_table_is_laid_out_by_it() {
     assert_eq!(loader.column_names("t").unwrap().len(), held.len());
 }
 
+/// A nested array takes a file's `item` elements and their NULLs, a plain one `element` and no NULL; no other column is a list, and neither array is read from text.
+#[test]
+fn what_each_form_of_an_array_takes_from_a_part() {
+    use crate::load::target::{ListShape, Warehouse as _};
+    let warehouse = crate::bigquery::BigQuery;
+    let (nested, plain) = (
+        BqType::Array(Box::new(BqType::Int64)),
+        BqType::PlainArray(Box::new(BqType::Int64)),
+    );
+    for (ty, element, holds_null) in [(nested, "item", true), (plain, "element", false)] {
+        let ty = ty.into();
+        let want = ListShape {
+            element,
+            holds_null,
+        };
+        assert_eq!(warehouse.checked_list(&ty), Some(want), "{ty}");
+        assert_eq!(warehouse.parse_text("a", &ty), None, "{ty}");
+    }
+    for ty in [
+        BqType::Json.into(),
+        BqType::String.into(),
+        crate::types::target::SfType::Array.into(),
+    ] {
+        assert_eq!(warehouse.checked_list(&ty), None, "{ty}");
+    }
+}
+
 /// The columns of the tables that exist, an array by its element, come typed from metadata without a query.
 #[test]
 fn the_type_of_each_held_column_is_read_from_the_metadata() {
@@ -2350,6 +2378,10 @@ fn the_type_of_each_held_column_is_read_from_the_metadata() {
         .map(|(said, _)| serde_json::json!({"name": said, "type": said}))
         .collect();
     fields.extend(["JSON", "STRING"].map(array));
+    fields.extend(["INTEGER", "STRING"].map(
+        |item| serde_json::json!({"name": format!("plain {item}"), "type": item, "mode": "REPEATED"}),
+    ));
+    fields.push(serde_json::json!({"name": "must", "type": "STRING", "mode": "REQUIRED"}));
     fields.push(serde_json::json!({"name": "place", "type": "GEOGRAPHY"}));
     let table = serde_json::json!({"type": "TABLE", "schema": {"fields": fields}}).to_string();
     let tables = [("t__changes", &*table.leak()), ("t", VIEW)]
@@ -2369,23 +2401,43 @@ fn the_type_of_each_held_column_is_read_from_the_metadata() {
     for item in ["JSON", "STRING"] {
         want.push((format!("{item}s"), format!("ARRAY<STRUCT<item {item}>>")));
     }
+    for (said, is) in [
+        ("plain INTEGER", "ARRAY<INT64>"),
+        ("plain STRING", "ARRAY<STRING>"),
+        ("must", "STRING"),
+    ] {
+        want.push((said.to_string(), is.to_string()));
+    }
     assert_eq!(held, want);
     assert!(statements(&stand).is_empty());
 }
 
-/// Text and JSON clash in both directions, inside a list too, and nothing else does.
+/// Text and JSON clash in both directions, inside a list too, and so do the two forms of a list; nothing else does.
 #[test]
 fn text_and_json_cannot_share_a_bigquery_column() {
-    use crate::load::target::TypeClash::{JsonIntoText, TextIntoJson, TextsIntoJsonList};
+    use crate::load::target::TypeClash::{
+        JsonIntoText, NestedIntoPlain, PlainIntoNested, TextIntoJson, TextsIntoJsonList,
+    };
     use crate::load::target::Warehouse as _;
     use crate::types::target::{SfType, TargetType};
     let list = |t: BqType| BqType::Array(Box::new(t));
+    let plain = |t: BqType| BqType::PlainArray(Box::new(t));
     let (texts, docs) = (list(BqType::String), list(BqType::Json));
+    let (flat_texts, flat_docs) = (plain(BqType::String), plain(BqType::Json));
     for (writes, held, want) in [
         (BqType::String, BqType::Json, Some(TextIntoJson)),
         (BqType::Json, BqType::String, Some(JsonIntoText)),
         (texts.clone(), docs.clone(), Some(TextsIntoJsonList)),
         (docs.clone(), texts.clone(), Some(JsonIntoText)),
+        (
+            flat_texts.clone(),
+            flat_docs.clone(),
+            Some(TextsIntoJsonList),
+        ),
+        (flat_docs, flat_texts.clone(), Some(JsonIntoText)),
+        (flat_texts.clone(), texts.clone(), Some(PlainIntoNested)),
+        (texts.clone(), flat_texts.clone(), Some(NestedIntoPlain)),
+        (flat_texts.clone(), flat_texts, None),
         (BqType::String, BqType::String, None),
         (BqType::Json, BqType::Json, None),
         (texts.clone(), texts.clone(), None),

@@ -36,10 +36,11 @@ fn the_target_has_no_sql_and_no_limits() {
         Iceberg.sorts_null_first_descending(),
         Iceberg.dedups_within_a_partition_only(),
         Iceberg.caps_partitions_per_table(),
+        Iceberg.checked_list(&long).is_some(),
         Iceberg.null_list_refusal(&long).is_some(),
         Iceberg.asks_with_the_destination_credential(),
     ];
-    assert_eq!(no, [false; 5]);
+    assert_eq!(no, [false; 6]);
 }
 
 /// The files of an Iceberg table are known by their directory and their endings; a part or a stranger's file there is not one.

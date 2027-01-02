@@ -1272,7 +1272,10 @@ pub fn retype_for_stream(
         m.source_native_type.clone(),
         m.nullable,
     );
-    let declared = crate::types::TypeMapping::from_source(&source, target.clone());
+    let declared = crate::types::TypeMapping::from_source(
+        &source,
+        crate::types::override_table::declared_type(&m.rivet_type, target),
+    );
     let declared = match (&m.delivery, target) {
         (
             crate::types::Delivery::Text(crate::types::TextForm::HexWkb),
@@ -1319,7 +1322,7 @@ fn refuse_overrides_before_a_change(
     crate::types::override_table::refuse_unread_stream_text(src.types(), detected, overrides)
 }
 
-/// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, and any override over a spatial column, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
+/// An integer override over a numeric, float or text column, a json override over a type whose text is never JSON, any override over a spatial column and every `list` declaration, is the batch table's pair, so the stream, the baseline and `check` refuse it alike before any row.
 pub fn refuse_by_override_table(
     src: &mut dyn crate::source::Source,
     query: &Statement,
@@ -1342,6 +1345,7 @@ pub fn refuse_by_override_table(
                 && (crate::types::override_table::is_never_json_mapping(types, m)
                     && seeded!("json-override-skips-cdc-routing", false, true)
                     || seeded!("json-override-routes-json-text-columns", true, false))
+                || matches!(target, T::PlainList { .. })
                 || m.delivery == crate::types::Delivery::Text(crate::types::TextForm::HexWkb)
                     && seeded!("mysql-spatial-override-raw-bytes", false, true)
                 || m.delivery
@@ -1666,6 +1670,26 @@ mod mod_decisions {
             Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH")
         );
         assert!(format!("{err:#}").contains("column 'c'"), "{err:#}");
+    }
+
+    /// An array declared `list` keeps its element type on the stream, under the standard element name.
+    #[test]
+    fn an_array_declared_list_keeps_its_element_type_on_the_stream() {
+        use crate::types::{RivetType, SourceColumn, TypeMapping, parse_type_str};
+        let tags = TypeMapping::from_source(
+            &SourceColumn::simple("tags", "_int4", true),
+            RivetType::List {
+                inner: Box::new(RivetType::Int32),
+            },
+        );
+        let all = [("tags".to_string(), parse_type_str("list").unwrap())];
+        let kept = retype_for_stream(tags, &all.into_iter().collect()).unwrap();
+        let element =
+            arrow::datatypes::Field::new("element", arrow::datatypes::DataType::Int32, true);
+        assert_eq!(
+            kept.arrow_type,
+            Some(arrow::datatypes::DataType::List(element.into()))
+        );
     }
 
     /// A spatial column declared text keeps its WKB hex delivery on the stream; declared binary does not.
@@ -3977,7 +4001,12 @@ mod override_table_tests {
             inner: Box::new(RivetType::Int32),
         };
         assert!(routed(column("_int4", array.clone()), RivetType::Json));
-        assert!(!routed(column("_int4", array), RivetType::Text));
+        assert!(!routed(column("_int4", array.clone()), RivetType::Text));
+        let plain = RivetType::PlainList {
+            inner: Box::new(RivetType::Int32),
+        };
+        assert!(routed(column("_int4", array), plain.clone()));
+        assert!(routed(column("int4", RivetType::Int32), plain));
         assert!(!routed(column("date", RivetType::Date), RivetType::Text));
         assert!(!routed(time, RivetType::Text));
         for can_be_json in [

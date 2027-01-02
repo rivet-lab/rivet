@@ -402,7 +402,7 @@ fn fidelity_marker(f: TypeFidelity) -> &'static str {
 fn rivet_type_label(t: &crate::types::RivetType) -> String {
     use crate::types::RivetType::{
         Binary, Bool, Date, Decimal, Enum, Float32, Float64, Int16, Int32, Int64, Interval, Json,
-        List, String, Text, Time, Timestamp, UInt64, Unsupported, Uuid,
+        List, PlainList, String, Text, Time, Timestamp, UInt64, Unsupported, Uuid,
     };
     match t {
         Bool => "bool".into(),
@@ -426,7 +426,7 @@ fn rivet_type_label(t: &crate::types::RivetType) -> String {
         Uuid => "uuid".into(),
         Enum => "enum".into(),
         Interval => "interval".into(),
-        List { inner } => format!("list<{}>", rivet_type_label(inner)),
+        List { inner } | PlainList { inner } => format!("list<{}>", rivet_type_label(inner)),
         Unsupported { native_type, .. } => format!("unsupported({native_type})"),
     }
 }

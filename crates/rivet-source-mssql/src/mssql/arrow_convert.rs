@@ -586,6 +586,7 @@ fn resolve_catalog_type(
         | RivetType::Enum
         | RivetType::Interval
         | RivetType::List { .. }
+        | RivetType::PlainList { .. }
         | RivetType::Unsupported { .. }) => other,
     }
 }
@@ -716,6 +717,7 @@ fn resolve_decimal(
         | RivetType::Enum
         | RivetType::Interval
         | RivetType::List { .. }
+        | RivetType::PlainList { .. }
         | RivetType::Unsupported { .. } => return rivet,
     };
     if let Some(&(p, s)) = decimal_hints.and_then(|h| h.get(col_name)) {

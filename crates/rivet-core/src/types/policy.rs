@@ -122,7 +122,8 @@ impl TypePolicy {
                 | RivetType::Uuid
                 | RivetType::Enum
                 | RivetType::Interval
-                | RivetType::List { .. } => String::new(),
+                | RivetType::List { .. }
+                | RivetType::PlainList { .. } => String::new(),
             };
             out.push(PolicyViolation {
                 column_name: m.column_name.clone(),

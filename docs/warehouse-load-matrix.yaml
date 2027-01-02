@@ -265,7 +265,7 @@ scenarios:
     what: "a table whose column is JSON while the load writes text, or the other way round → RIVET_LOAD_TARGET_OBJECT_CONFLICT (exit 5) before any write, with both ways on; a whole-table load replaces the column"
     code: [RIVET_LOAD_TARGET_OBJECT_CONFLICT]
     varies: none
-    cell: { test: a_json_column_of_the_other_form_stops_a_load_that_adds_rows }
+    cell: { test: a_column_of_the_other_form_stops_a_load_that_adds_rows }
 
   - id: uuid_bigquery
     what: "BigQuery: a uuid lands as BYTES, with the TO_HEX hint"

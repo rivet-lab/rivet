@@ -154,15 +154,29 @@ pub fn rivet_type_to_arrow(t: &RivetType) -> Option<DataType> {
 
         RivetType::Interval => Some(DataType::Utf8),
 
-        RivetType::List { inner } => rivet_type_to_arrow(inner).and_then(|inner_dt| {
-            let mut item = Field::new("item", inner_dt, true);
-            if matches!(**inner, RivetType::Uuid) {
-                item.try_with_extension_type(ArrowUuid).ok()?;
-            }
-            Some(DataType::List(Arc::new(item)))
-        }),
+        RivetType::List { inner } | RivetType::PlainList { inner } => rivet_type_to_arrow(inner)
+            .and_then(|inner_dt| {
+                let mut item = Field::new(list_element_name(t), inner_dt, true);
+                if matches!(**inner, RivetType::Uuid) {
+                    item.try_with_extension_type(ArrowUuid).ok()?;
+                }
+                Some(DataType::List(Arc::new(item)))
+            }),
 
         RivetType::Unsupported { .. } => None,
+    }
+}
+
+/// The element name of a list a `columns:` declaration made plain: the one the Parquet format prescribes.
+pub const PLAIN_LIST_ELEMENT: &str = "element";
+/// The element name of every other list rivet writes.
+pub const LIST_ELEMENT: &str = "item";
+
+/// The name the element of the list type `t` has in Arrow and in the Parquet file.
+fn list_element_name(t: &RivetType) -> &'static str {
+    match matches!(t, RivetType::PlainList { .. }) {
+        true => PLAIN_LIST_ELEMENT,
+        false => LIST_ELEMENT,
     }
 }
 
@@ -210,12 +224,14 @@ pub fn derive_fidelity(t: &RivetType) -> TypeFidelity {
 
         RivetType::Interval => TypeFidelity::Compatible,
 
-        RivetType::List { inner } => match derive_fidelity(inner) {
-            f @ (TypeFidelity::Unsupported | TypeFidelity::Lossy) => f,
-            TypeFidelity::Exact | TypeFidelity::Compatible | TypeFidelity::LogicalString => {
-                TypeFidelity::Compatible
+        RivetType::List { inner } | RivetType::PlainList { inner } => {
+            match derive_fidelity(inner) {
+                f @ (TypeFidelity::Unsupported | TypeFidelity::Lossy) => f,
+                TypeFidelity::Exact | TypeFidelity::Compatible | TypeFidelity::LogicalString => {
+                    TypeFidelity::Compatible
+                }
             }
-        },
+        }
 
         RivetType::Unsupported { .. } => TypeFidelity::Unsupported,
     }
@@ -260,6 +276,7 @@ pub fn build_arrow_field(mapping: &TypeMapping) -> Option<Field> {
         | RivetType::Enum
         | RivetType::Interval
         | RivetType::List { .. }
+        | RivetType::PlainList { .. }
         | RivetType::Unsupported { .. } => {}
     }
     Some(field)
@@ -287,6 +304,7 @@ fn logical_type_label(t: &RivetType) -> Option<&'static str> {
         | RivetType::Text
         | RivetType::Binary
         | RivetType::List { .. }
+        | RivetType::PlainList { .. }
         | RivetType::Unsupported { .. } => None,
     }
 }
@@ -345,6 +363,29 @@ mod tests {
         );
         let int = item_of(RivetType::Int32);
         assert!(!int.metadata().contains_key("ARROW:extension:name"));
+    }
+
+    /// A list declared plain names its element as the Parquet format does, every other list `item`; the element type, its extension and the fidelity are the same.
+    #[test]
+    fn a_plain_list_differs_from_a_list_by_the_name_of_its_element_alone() {
+        for inner in [RivetType::Int32, RivetType::Uuid, RivetType::Text] {
+            let inner = Box::new(inner);
+            let plain = RivetType::PlainList {
+                inner: inner.clone(),
+            };
+            let nested = RivetType::List { inner };
+            assert_eq!(derive_fidelity(&plain), derive_fidelity(&nested));
+            let element = |t: &RivetType| match rivet_type_to_arrow(t) {
+                Some(DataType::List(f)) => f,
+                other => panic!("not a list: {other:?}"),
+            };
+            let (plain, nested) = (element(&plain), element(&nested));
+            assert_eq!(
+                (plain.name(), nested.name()),
+                (&"element".into(), &"item".into())
+            );
+            assert_eq!(*plain, nested.as_ref().clone().with_name("element"));
+        }
     }
 
     fn col(name: &str, native: &str) -> SourceColumn {
