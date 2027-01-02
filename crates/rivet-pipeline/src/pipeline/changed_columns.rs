@@ -482,7 +482,8 @@ mod tests {
     use crate::pipeline::TEST_ENGINES;
     use crate::pipeline::changed_columns::{
         EarlierRows, accept, accept_columns, ask_of_added, gone_key, hold_for_the_next,
-        numbered_columns, refuse_replaced, renamed_lines, settle, values_of, ways_out,
+        learn_recorded, numbered_columns, refuse_replaced, renamed_lines, settle, values_of,
+        ways_out,
     };
     use crate::pipeline::connecting_engine::Connecting;
     use crate::pipeline::schema_drift::baselines_of;
@@ -764,6 +765,27 @@ mod tests {
             state.cursors().set_resume_run_id(&key, "r1").unwrap();
             refuse_replaced(&plan, &state, &now).unwrap();
             assert!(refuse_replaced(&plan, &state, &changed).is_err());
+        }
+    }
+
+    /// What is on record is read once for a run that reads on, and not for one that reads its table anew.
+    #[test]
+    fn the_recorded_columns_are_read_once() {
+        let full = ResolvedRunPlan {
+            strategy: ExtractionStrategy::Snapshot,
+            ..plan()
+        };
+        for (plan, want) in [(plan(), "b"), (full, "x")] {
+            let state = delivered(&plan, &[("b", 2)]);
+            let mut summary = RunSummary::new(&plan);
+            learn_recorded(&plan, &state, &mut summary);
+            let other = numbered_columns(&open(&[("x", 3)]));
+            let mut held = baselines_of(&plan);
+            held.store(&state, &plan.export_name, &other).unwrap();
+            let read = summary
+                .pending_baselines
+                .in_force(&state, &plan.export_name);
+            assert_eq!(names(&read.unwrap()), [want]);
         }
     }
 

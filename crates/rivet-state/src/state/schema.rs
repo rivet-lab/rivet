@@ -439,7 +439,9 @@ mod tests {
         assert_eq!(a.effective(&s, "e").unwrap(), Some(of("old")));
         a.set("e", of("x"));
         a.commit(&s);
-        assert_eq!(a.effective(&s, "e").unwrap(), Some(of("x")));
+        for of_a in [&a, &place("a", "gs://b/a")] {
+            assert_eq!(of_a.effective(&s, "e").unwrap(), Some(of("x")));
+        }
         for (source, to) in [("b", "gs://b/a"), ("a", "gs://b/b")] {
             let other = place(source, to).effective(&s, "e").unwrap();
             assert_eq!(other, Some(of("old")), "{source} {to}");
