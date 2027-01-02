@@ -55,6 +55,9 @@ impl UnitColumns {
 
     /// Take in the columns another unit read: a new one is added, and one of two types keeps the type that reads the values of both, or is noted as retyped. Whether that told anything new.
     pub(super) fn merge(&mut self, other: UnitColumns) -> bool {
+        if self.knows(&other) {
+            return false;
+        }
         let mut grew = false;
         let both = !self.read.is_empty() && !other.read.is_empty();
         let apart = both.then(|| names_apart(&self.read, &other.read));
@@ -71,6 +74,19 @@ impl UnitColumns {
             grew |= self.retyped.insert(clash);
         }
         grew
+    }
+
+    /// Whether `unit` tells nothing new: one pass over its columns, no copy, so a run of many pages does not pay for the columns they repeat.
+    pub(super) fn knows(&self, unit: &UnitColumns) -> bool {
+        let mut told = unit.read.iter().peekable();
+        let known = |held: &TypeMapping| {
+            told.next_if(|new| *new == held).is_some() || self.partial.contains(&held.column_name)
+        };
+        self.read.iter().all(known)
+            && told.next().is_none()
+            && unit.finer.is_subset(&self.finer)
+            && unit.partial.is_subset(&self.partial)
+            && unit.retyped.is_subset(&self.retyped)
     }
 
     /// Take in one column; whether it told anything new.
@@ -139,6 +155,7 @@ impl UnitColumns {
         (state, run_id): (&StateStore, &str),
     ) -> Result<()> {
         if !plan.strategy.is_resumable()
+            || self.knows(new)
             || !self.clone().merge(new.clone())
             || seeded!("resume-forgets-the-columns-it-takes-over", true, false)
         {

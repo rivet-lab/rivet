@@ -24,7 +24,7 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 }
 
 /// One row of the Type Mapping Pipeline: a source column's provenance up to its Arrow representation.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TypeMapping {
     /// Column name (matches `SourceColumn::name`).
     pub column_name: String,

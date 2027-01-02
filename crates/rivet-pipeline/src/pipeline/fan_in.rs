@@ -81,8 +81,10 @@ impl FanIn {
         run: (&StateStore, &str),
     ) -> Result<()> {
         let mut kept = locked(&self.kept);
-        kept.keep_beyond(columns, plan, run)?;
-        kept.merge(columns.clone());
+        if !kept.knows(columns) {
+            kept.keep_beyond(columns, plan, run)?;
+            kept.merge(columns.clone());
+        }
         Ok(())
     }
 
