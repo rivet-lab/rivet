@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::error::Result;
 use crate::source::cdc::ReadableColumns;
 use crate::source::oracle::{Ora as _, OracleSource};
-use crate::sql::quote_ident;
+use crate::sql::{Projection, Statement};
 
 /// What `columns_from: grants` guarantees, said once to the operator at `rivet check` and at the start of a change-stream run.
 pub(crate) const BOUNDARY: &str = "columns_from: grants - batch reads are enforced by the server (a column the \
@@ -38,15 +38,13 @@ fn catalog_sql(configured: &str) -> String {
 }
 
 /// `SELECT` of `columns` from `owner.table`, every name quoted.
-pub(crate) fn projection_sql(owner: &str, table: &str, columns: &[String]) -> String {
-    let quote = |name: &str| quote_ident(crate::sql::dialect::SqlEngine::Oracle, name);
-    let cols: Vec<String> = columns.iter().map(|c| quote(c)).collect();
-    format!(
-        "SELECT {} FROM {}.{}",
-        cols.join(", "),
-        quote(owner),
-        quote(table)
+pub(crate) fn projection_sql(owner: &str, table: &str, columns: &[String]) -> Statement {
+    Projection::quoted(
+        crate::sql::dialect::SqlEngine::Oracle,
+        &[owner, table],
+        columns,
     )
+    .statement()
 }
 
 /// Whether the server lets this account read `column` of `owner.table`; any other failure is an error.

@@ -46,15 +46,19 @@ pub(super) fn wire_frame(rec: &[u8]) -> Result<(String, &[u8])> {
     Ok((lsn.to_string(), data))
 }
 
-/// The text of a `test_decoding` row's payload.
+/// What stands in a line for bytes that are not UTF-8: characters Unicode gives no meaning.
+pub(in crate::source::postgres) const BROKEN: &str = "\u{FDD0}\u{10FFFF}\u{FDD0}";
+
+/// The text of a `test_decoding` row's payload, [`BROKEN`] in place of bytes that are not UTF-8.
 pub(super) fn wire_text(data: &[u8]) -> Result<String> {
-    let text = std::str::from_utf8(data).map_err(|e| {
-        crate::error::coded(
-            crate::error::codes::INTERNAL_SPILL,
-            format!("pg cdc spill: the row is not utf-8: {e}"),
-        )
-    })?;
-    Ok(text.to_string())
+    let mut text = String::with_capacity(data.len());
+    for chunk in data.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push_str(BROKEN);
+        }
+    }
+    Ok(text)
 }
 
 /// A framed `test_decoding` row.

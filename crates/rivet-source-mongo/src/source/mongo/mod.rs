@@ -25,6 +25,8 @@ use crate::secret::Secret;
 use crate::source::batch_controller::{AdaptiveBatchController, Held};
 use crate::source::catalog::{Catalog, HoldsNull, nullability};
 use crate::source::cdc::ReadableColumns;
+use crate::source::mongo::document_text::Row;
+use crate::source::mongo::id_types::CollectionRead;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, KeySampler, Source};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
@@ -181,6 +183,7 @@ impl MongoSession {
     /// Connect + `ping`.
     pub fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         crate::source::require_tls_or_loopback(url, tls)?;
+        crate::source::require_readable_ca(tls)?;
         let failed = |heard: &Heartbeat, e| dial_failed(url, is_tls_on(tls), heard, e);
         let shared = SharedClient::of(url, tls).map_err(|e| failed(&Heartbeat::default(), e))?;
         let pinged = shared.ping();
@@ -425,6 +428,8 @@ pub(crate) struct MongoSource {
     started_as: std::collections::HashMap<String, Vec<u8>>,
     /// The collections whose last listing this source confirmed and no read has used since.
     confirmed: std::collections::HashSet<String>,
+    /// The limit of a count asked outside an export (0 = no limit).
+    question_timeout_s: u64,
 }
 
 impl MongoSource {
@@ -449,6 +454,7 @@ impl MongoSource {
             snapshot,
             no_cursor_timeout,
             vetted: std::collections::HashMap::new(),
+            question_timeout_s: 0,
             started_as: std::collections::HashMap::new(),
             confirmed: std::collections::HashSet::new(),
         })
@@ -526,19 +532,25 @@ impl MongoSource {
         Ok(())
     }
 
-    /// The two blob mappings, the flat `_id` labelled by the BSON types `collection` holds when its `_id` is not overridden, and the span that takes: the `known` one or one asked now.
+    /// The blob mappings of `read`, the flat `_id` labelled as of many types beside its type, else by the BSON types its collection holds, when the `_id` is not overridden, and the span that takes: the `known` one or one asked now.
     fn flat_mappings(
         &self,
-        collection: Option<&str>,
+        read: Option<CollectionRead<'_>>,
         overrides: &ColumnOverrides,
         known: Option<IdSpan>,
     ) -> Result<(Vec<TypeMapping>, Option<IdSpan>)> {
-        let mut mappings = blob_mappings(overrides)?;
+        let mut mappings = blob_mappings(overrides, read.is_some_and(|read| read.typed))?;
         let mut told = known;
-        if let Some(c) = collection
+        if let Some(CollectionRead { collection: c, .. }) = read
             && let Some(id) = mappings.first_mut()
             && id.rivet_type == RivetType::String
         {
+            if read.is_some_and(|read| read.typed) {
+                let (native, fidelity) = id_types::MIXED_LABEL;
+                id.source_native_type = native.to_string();
+                id.fidelity = fidelity;
+                return Ok((mappings, told));
+            }
             let span = match told.take() {
                 Some(span) => span,
                 None => self.id_span(c)?,
@@ -581,7 +593,7 @@ impl MongoSource {
     }
 
     /// The row count `sql` asks for, counted within `limit_s` seconds (0 = no limit); `None` for any other question.
-    fn counted_within(&self, sql: &str, limit_s: u64) -> Result<Option<String>> {
+    fn counted_within(&self, sql: &crate::sql::Statement, limit_s: u64) -> Result<Option<String>> {
         if !sql.to_ascii_lowercase().contains("count(") {
             return Ok(None);
         }
@@ -599,7 +611,8 @@ impl MongoSource {
         let n = self
             .session
             .block_on(async { count.await })
-            .within(limit_s)?;
+            .within(limit_s)
+            .map_err(crate::error::StatementDurationTimeout::of_a_question)?;
         Ok(Some(n.to_string()))
     }
 
@@ -722,13 +735,21 @@ impl KeySampler for MongoSource {
     }
 }
 
-/// The two fixed columns of the JSON-blob model, each retyped by its `columns:` override where the override table reads that pair.
-fn blob_mappings(overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
+/// The fixed columns of the JSON-blob model, with the type of the `_id` when `typed`, each retyped by its `columns:` override where the override table reads that pair.
+fn blob_mappings(overrides: &ColumnOverrides, typed: bool) -> Result<Vec<TypeMapping>> {
+    let type_of_id = crate::types::key_type_native("_id");
     [
-        ("_id", "objectid", false, RivetType::String),
-        ("document", "document", true, RivetType::Json),
+        Some(("_id", "objectid", false, RivetType::String)),
+        typed.then_some((
+            id_types::ID_TYPE,
+            type_of_id.as_str(),
+            false,
+            RivetType::String,
+        )),
+        Some(("document", "document", true, RivetType::Json)),
     ]
     .into_iter()
+    .flatten()
     .map(|(name, native, nullable, detected)| {
         let t = crate::types::override_table::resolve_column(
             &MongoEngine,
@@ -745,7 +766,7 @@ fn blob_mappings(overrides: &ColumnOverrides) -> Result<Vec<TypeMapping>> {
     .collect()
 }
 
-/// Arrow schema for the JSON-blob model (`_id: Utf8`, `document: Utf8 + json`) of `mappings`.
+/// Arrow schema for the JSON-blob model of `mappings`.
 fn blob_schema(mappings: &[TypeMapping]) -> Result<SchemaRef> {
     let fields = mappings
         .iter()
@@ -759,6 +780,12 @@ fn blob_schema(mappings: &[TypeMapping]) -> Result<SchemaRef> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(Arc::new(Schema::new(fields)))
+}
+
+/// The `_id` the stored document `raw` holds.
+fn stored_id(raw: &RawDocumentBuf) -> Result<Option<Bson>> {
+    let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
+    id.map(document_text::bson_of).transpose()
 }
 
 /// Stringify a document `_id` for the `_id` column.
@@ -839,14 +866,10 @@ fn id_types_collide(lo: &Bson, hi: &Bson) -> bool {
 pub(super) fn hetero_id_guidance() -> &'static str {
     "the flat `_id` column renders different BSON types to possibly-colliding text \
      (int 1001 and string \"1001\" both become \"1001\"), so a merge keyed on `_id` \
-     conflates distinct documents. In YOUR OWN queries over the change log, key on the \
+     conflates distinct documents. In YOUR OWN queries over these rows, key on the \
      typed `document._id` (see docs/reference/mongodb.md#consuming-in-the-warehouse). \
-     RIVET'S OWN compaction cannot: `load.pk` takes plain identifiers only \
-     ([A-Za-z_][A-Za-z0-9_]*), so `document._id` is refused both when the plan is built \
-     and again at load time, and a `layout: base_buffer` load of this collection would \
-     MERGE on the lossy flat `_id` and then drop the buffer that distinguished the \
-     documents. Until the `_id` types are uniform, load this collection with \
-     `mode: full` — a whole-table pass runs no MERGE at all"
+     A `mode: cdc` stream with a keyed `load:` block whose baseline is taken over mixed \
+     types delivers the type of each `_id` in the column `_id_type` and keys on both"
 }
 
 /// The document `_id` as the stored cursor token.
@@ -913,18 +936,18 @@ fn hex_to_bytes(s: &str) -> Result<Vec<u8>> {
 struct Documents<'a> {
     schema: SchemaRef,
     most: usize,
-    held: Held<(String, String)>,
+    held: Held<Row>,
     total: usize,
     pace: AdaptiveBatchController,
     sink: &'a mut dyn BatchSink,
 }
 
 impl Documents<'_> {
-    /// Takes in one document by its id and text, and hands a batch on when it is full.
-    fn take(&mut self, id: String, json: String) -> Result<()> {
+    /// Takes in one document, and hands a batch on when it is full.
+    fn take(&mut self, row: Row) -> Result<()> {
         self.total += 1;
-        let bytes = id.len() + json.len();
-        if self.held.takes((id, json), bytes, self.most) {
+        let bytes = row.cells().map(str::len).sum();
+        if self.held.takes(row, bytes, self.most) {
             self.emit()?;
         }
         Ok(())
@@ -935,13 +958,13 @@ impl Documents<'_> {
         if self.held.rows().is_empty() {
             return Ok(());
         }
-        let (ids, docs): (Vec<_>, Vec<_>) = (self.held.rows().iter())
-            .map(|(id, json)| (id.as_str(), json.as_str()))
-            .unzip();
-        let columns: Vec<ArrayRef> = vec![
-            Arc::new(StringArray::from(ids)),
-            Arc::new(StringArray::from(docs)),
-        ];
+        let rows = self.held.rows();
+        let columns = (0..self.schema.fields().len())
+            .map(|col| -> ArrayRef {
+                let cells = rows.iter().map(|row| row.cells().nth(col));
+                Arc::new(cells.collect::<StringArray>())
+            })
+            .collect();
         let batch = RecordBatch::try_new(self.schema.clone(), columns)
             .or_code(&codes::INTERNAL_TYPE_BUILDER)?;
         document_text::MongoCellSource(self.held.rows()).verify(&batch, &self.schema)?;
@@ -954,9 +977,9 @@ impl Documents<'_> {
     }
 }
 
-/// The collection a read names, or the refusal of a `query` that is not a whole collection.
-fn collection_of<'a>(collection: Option<&'a str>, query: &str) -> Result<&'a str> {
-    collection.ok_or_else(|| {
+/// The read `query` asks for, or its refusal when it is not a whole collection.
+fn whole_collection(query: &str) -> Result<CollectionRead<'_>> {
+    CollectionRead::of(query).ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::CONFIG_SOURCE_OPTION_UNSUPPORTED,
             format!(
@@ -969,23 +992,19 @@ fn collection_of<'a>(collection: Option<&'a str>, query: &str) -> Result<&'a str
 }
 
 impl Catalog for MongoSource {
-    /// The JSON-blob model has a fixed two-column schema; the flat `_id` is labelled by the BSON types the named collection holds.
+    /// The JSON-blob model has a fixed schema; the flat `_id` is labelled by the BSON types the named collection holds.
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
-        self.flat_mappings(
-            crate::sql::strip_select_star_from(query),
-            column_overrides,
-            None,
-        )
-        .map(|(mappings, _)| mappings)
+        self.flat_mappings(CollectionRead::of(query), column_overrides, None)
+            .map(|(mappings, _)| mappings)
     }
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -999,7 +1018,11 @@ impl Catalog for MongoSource {
         column_grants::readable_columns_for_batch(&self.session, table.as_written()).map(Some)
     }
 
-    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Answer<(), HoldsNull>> {
+    fn column_nullable(
+        &mut self,
+        _query: &crate::sql::Statement,
+        _column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         Ok(nullability(None))
     }
 
@@ -1007,16 +1030,19 @@ impl Catalog for MongoSource {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
-        let collection = collection_of(crate::sql::strip_select_star_from(query), query)?;
+        let CollectionRead { collection, .. } = whole_collection(query)?;
         if seeded!("mongo-missing-collection-admitted", true, false) {
             return Ok(());
         }
@@ -1094,20 +1120,22 @@ fn paged_as(
 }
 
 impl Source for MongoSource {
-    /// Nothing to limit: a collection is read without a description query.
-    fn limit_statements(&mut self, _limits: crate::tuning::StatementLimits) -> Result<()> {
+    /// Only the time of a count is limited: a collection is read without a description query.
+    fn limit_statements(&mut self, limits: crate::tuning::StatementLimits) -> Result<()> {
+        self.question_timeout_s = limits.question_timeout_s;
         Ok(())
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.counted_within(sql, statement_timeout_s)
     }
 
     fn renew(&mut self, _ask: bool) -> bool {
+        self.question_timeout_s = 0;
         self.started_as.clear();
         self.confirmed.clear();
         self.vetted.clear();
@@ -1169,12 +1197,12 @@ impl Source for MongoSource {
     }
 
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
-        let coll_name = collection_of(request.base_relation, request.query)?;
+        let read = whole_collection(request.catalog_hint_query.unwrap_or(request.query))?;
+        let coll_name = read.collection;
         let db = self.session.client().database(self.session.db());
         self.confirm_before_read(coll_name)?;
         let vetted = request.page_limit.and(self.vetted.get(coll_name).cloned());
-        let (mappings, span) =
-            self.flat_mappings(Some(coll_name), request.column_overrides, vetted)?;
+        let (mappings, span) = self.flat_mappings(Some(read), request.column_overrides, vetted)?;
         request.tell(
             &|_| Ok(mappings.clone()),
             Some(crate::source::Finer::default()),
@@ -1208,6 +1236,7 @@ impl Source for MongoSource {
 
         match page_limit {
             Some(_) => self.vet_pages(coll_name, span)?,
+            None if read.typed => {}
             None => self.warn_if_heterogeneous_id(coll_name, span),
         }
 
@@ -1237,19 +1266,17 @@ impl Source for MongoSource {
             };
             let mut max_id: Option<Bson> = None;
             while let Some(raw) = cursor.try_next().await.within(limit_s)? {
-                let read = || {
-                    let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
-                    Ok((
-                        id.map(document_text::bson_of).transpose()?,
-                        text.render(&raw)?,
-                    ))
+                let read_row = || Ok((stored_id(&raw)?, text.render(&raw)?));
+                let (id, document) = readable(&raw, Reader::Collection(coll_name), read_row())?;
+                let row = Row {
+                    id: id_to_string(id.as_ref()),
+                    id_type: read.typed.then(|| id_types::type_alias(id.as_ref())),
+                    document,
                 };
-                let (id, json) = readable(&raw, Reader::Collection(coll_name), read())?;
-                let id_text = id_to_string(id.as_ref());
                 if page_limit.is_some() {
                     max_id = id;
                 }
-                out.take(id_text, json)?;
+                out.take(row)?;
             }
             out.emit()?;
             if let Some(id) = &max_id {
@@ -1269,8 +1296,8 @@ impl Source for MongoSource {
     }
 
     /// The only scalar rivet asks a `mode: full` source is the reconcile row count.
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.counted_within(sql, 0)
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
+        self.counted_within(sql, self.question_timeout_s)
     }
 
     fn server_context(&mut self) -> Option<String> {
@@ -1854,7 +1881,8 @@ mod tests {
 
     #[test]
     fn blob_schema_is_two_columns_id_and_document_json() {
-        let schema = blob_schema(&blob_mappings(&ColumnOverrides::default()).unwrap()).unwrap();
+        let schema =
+            blob_schema(&blob_mappings(&ColumnOverrides::default(), false).unwrap()).unwrap();
         let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
         assert_eq!(names, vec!["_id", "document"]);
         let doc_field = schema.field_with_name("document").unwrap();
@@ -1869,15 +1897,15 @@ mod tests {
     fn a_columns_override_on_the_blob_columns_is_refused_or_read_never_ignored() {
         let one = |c: &str, t: RivetType| ColumnOverrides::from([(c.to_string(), t)]);
         for (c, t) in [("_id", RivetType::Int64), ("document", RivetType::Int64)] {
-            let err = blob_mappings(&one(c, t)).unwrap_err();
+            let err = blob_mappings(&one(c, t), false).unwrap_err();
             assert_eq!(
                 crate::error::code_of(&err).map(|c| c.id),
                 Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id),
                 "{c}"
             );
         }
-        let doc =
-            blob_schema(&blob_mappings(&one("document", RivetType::String)).unwrap()).unwrap();
+        let doc = blob_schema(&blob_mappings(&one("document", RivetType::String), false).unwrap())
+            .unwrap();
         assert!(
             doc.field_with_name("document")
                 .unwrap()
@@ -1972,7 +2000,10 @@ mod collection_identity_tests {
     use crate::error::Result;
     use crate::source::batch_controller::AdaptiveBatchController;
     use crate::source::batch_controller::Held;
+    use crate::source::catalog::Catalog as _;
+    use crate::source::mongo::document_text::Row;
     use crate::source::mongo::fake_server::FakeMongo;
+    use crate::source::mongo::id_types::CollectionRead;
     use crate::source::mongo::{
         Documents, FIRST_BATCH_DOCS, MongoSession, MongoSource, default_pool_ceiling,
         encode_id_cursor, list_collection_uuids,
@@ -1980,7 +2011,8 @@ mod collection_identity_tests {
     use crate::source::{BatchSink, ExportRequest, KeySampler, Source};
     use crate::sql::TableName;
     use crate::tuning::SourceTuning;
-    use crate::types::ColumnOverrides;
+    use crate::types::{ColumnOverrides, TypeMapping};
+    use arrow::array::StringArray;
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
     use arrow::record_batch::RecordBatch;
     use mongodb::bson::{Bson, Document, doc};
@@ -1994,6 +2026,7 @@ mod collection_identity_tests {
     struct Rows {
         rows: usize,
         batches: Vec<usize>,
+        last: Option<RecordBatch>,
     }
 
     impl BatchSink for Rows {
@@ -2007,6 +2040,7 @@ mod collection_identity_tests {
         fn on_batch(&mut self, batch: &RecordBatch) -> Result<()> {
             self.rows += batch.num_rows();
             self.batches.push(batch.num_rows());
+            self.last = Some(batch.clone());
             Ok(())
         }
     }
@@ -2031,7 +2065,12 @@ mod collection_identity_tests {
             sink: &mut rows,
         };
         for len in lens {
-            out.take("i".into(), "x".repeat(*len)).unwrap();
+            let row = Row {
+                id: "i".into(),
+                id_type: None,
+                document: "x".repeat(*len),
+            };
+            out.take(row).unwrap();
         }
         out.emit().unwrap();
         let total = out.total;
@@ -2087,7 +2126,8 @@ mod collection_identity_tests {
         tuning: &SourceTuning,
     ) -> (Result<()>, usize) {
         let overrides = ColumnOverrides::default();
-        let mut request = ExportRequest::unwrapped("SELECT * FROM t", tuning, &overrides);
+        let whole = crate::sql::Statement::in_test("SELECT * FROM t");
+        let mut request = ExportRequest::unwrapped(&whole, tuning, &overrides);
         request.page_limit = page_limit;
         let mut sink = Rows::default();
         let outcome = source.export(&request, &mut sink);
@@ -2109,6 +2149,50 @@ mod collection_identity_tests {
             }];
         }));
         mixed
+    }
+
+    /// A read asked for the type of each `_id` delivers it between the `_id` and the document, described so that a key takes it, and warns of no mix.
+    #[test]
+    fn a_read_with_the_type_of_each_id_delivers_it() {
+        let typed_sql =
+            &crate::sql::Statement::in_test("SELECT _id, _id_type, document FROM typed_ids");
+        crate::test_stub::warn_log::install_warn_capture();
+        let fake = FakeMongo::serving(&FIRST, Vec::new());
+        fake.shelf.lock().unwrap().on_find = Some(Box::new(|shelf, find| {
+            shelf.docs = match find.get_document("sort").and_then(|s| s.get_i32("_id")) {
+                Ok(1) => vec![doc! { "_id": 1 }],
+                Ok(_) => vec![doc! { "_id": "1" }],
+                Err(_) => vec![doc! { "_id": 1 }, doc! { "_id": "1" }],
+            };
+        }));
+        let (tuning, overrides) = (SourceTuning::from_config(None), ColumnOverrides::default());
+        let mut mongo = source(&fake);
+        let told = mongo.type_mappings(typed_sql, &overrides).unwrap();
+        let named: Vec<_> = told.iter().map(TypeMapping::name_and_native).collect();
+        let typed = [("_id", "mixed"), ("_id_type", "type of _id")];
+        assert_eq!(named, [typed[0], typed[1], ("document", "document")]);
+        mongo.refuse_read(typed_sql, None).unwrap();
+        let mut sink = Rows::default();
+        let base = &crate::sql::Statement::in_test("SELECT 1");
+        let wrapped = ExportRequest::wrapped(base, typed_sql, &tuning, &overrides);
+        mongo.export(&wrapped, &mut sink).unwrap();
+        let batch = sink.last.unwrap();
+        let schema = batch.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, ["_id", "_id_type", "document"]);
+        let cells = |col: usize| {
+            let col = batch.column(col).as_any().downcast_ref::<StringArray>();
+            let cells = col.unwrap().iter().map(|cell| cell.unwrap().to_string());
+            cells.collect::<Vec<_>>()
+        };
+        assert_eq!(cells(0), ["1", "1"]);
+        assert_eq!(cells(1), ["number", "string"]);
+        assert!(
+            crate::test_stub::warn_log::captured_warnings_mentioning(
+                "collection 'typed_ids' has heterogeneous `_id` types"
+            )
+            .is_empty()
+        );
     }
 
     /// Pages over ids of two types are refused.
@@ -2176,7 +2260,7 @@ mod collection_identity_tests {
         let mut mongo = source(&fake);
         assert_eq!(
             mongo
-                .query_scalar_within("SELECT count(*) FROM t", 1)
+                .query_scalar_within(&crate::sql::Statement::in_test("SELECT count(*) FROM t"), 1)
                 .unwrap(),
             Some("5".to_string())
         );
@@ -2470,7 +2554,7 @@ mod collection_identity_tests {
     fn a_read_past_its_limit_is_cut_by_the_server() {
         let fake = FakeMongo::serving(&FIRST, documents(3));
         fake.shelf.lock().unwrap().works_ms = 5_000;
-        let count = "SELECT COUNT(*) FROM t";
+        let count = &crate::sql::Statement::in_test("SELECT COUNT(*) FROM t");
         let within = |limit_s: u64| {
             let mut run = source(&fake);
             let tuning = SourceTuning {
@@ -2478,7 +2562,8 @@ mod collection_identity_tests {
                 ..SourceTuning::from_config(None)
             };
             let overrides = ColumnOverrides::default();
-            let request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides);
+            let base = crate::sql::Statement::in_test("SELECT * FROM t");
+            let request = ExportRequest::unwrapped(&base, &tuning, &overrides);
             [
                 run.export(&request, &mut Rows::default()).map(drop),
                 run.key_ceiling("t", None, limit_s).map(drop),
@@ -2516,7 +2601,8 @@ mod collection_identity_tests {
             cursor_column: None,
             last_run_at: None,
         };
-        let request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides)
+        let whole = crate::sql::Statement::in_test("SELECT * FROM t");
+        let request = ExportRequest::unwrapped(&whole, &tuning, &overrides)
             .with_cursor(Some(&from))
             .with_upper_bound(Some(&ceil))
             .with_page_limit(10);
@@ -2615,7 +2701,11 @@ mod collection_identity_tests {
     fn a_detected_flat_id_is_labelled_by_the_collection_ids() {
         let fake = FakeMongo::serving(&FIRST, vec![doc! { "_id": "a", "v": 1 }]);
         let (mappings, _) = source(&fake)
-            .flat_mappings(Some("t"), &ColumnOverrides::default(), None)
+            .flat_mappings(
+                CollectionRead::of("SELECT * FROM t"),
+                &ColumnOverrides::default(),
+                None,
+            )
             .expect("mappings");
         assert_eq!(mappings[0].source_native_type, "string");
         assert_eq!(

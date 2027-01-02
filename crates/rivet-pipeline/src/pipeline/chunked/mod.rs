@@ -106,6 +106,57 @@ pub(super) fn resumed_chunk_plan(
     }
 }
 
+/// The ranges a parallel run reads, a resumed run's included. The questions behind them have the retries of a chunk, over a new connection.
+fn planned_ranges(
+    meta: &mut crate::pipeline::job::meta_conn::MetaConn<'_>,
+    plan: &ResolvedRunPlan,
+    state: &StateStore,
+    summary: &mut RunSummary,
+    chunk_source: &ChunkSource,
+) -> Result<Vec<(i64, i64)>> {
+    if seeded!("range-query-of-a-parallel-run-asked-once", true, false) {
+        return ranges_over(meta, plan, state, summary, chunk_source);
+    }
+    let meta = std::cell::RefCell::new(meta);
+    let tally = attempt::RetryTally::default();
+    let ranges = attempt::run_with_retries(
+        plan,
+        "range query",
+        &tally,
+        |attempt| match attempt {
+            0 => Ok(()),
+            _ => meta.borrow_mut().reopen().map(|_| ()),
+        },
+        |()| ranges_over(&mut meta.borrow_mut(), plan, state, summary, chunk_source),
+        |()| {},
+    );
+    tally.fold_into(summary);
+    ranges
+}
+
+/// Ask once, over the run's metadata connection, for what [`planned_ranges`] returns.
+fn ranges_over(
+    meta: &mut crate::pipeline::job::meta_conn::MetaConn<'_>,
+    plan: &ResolvedRunPlan,
+    state: &StateStore,
+    summary: &mut RunSummary,
+    chunk_source: &ChunkSource,
+) -> Result<Vec<(i64, i64)>> {
+    if plan.resume {
+        return resumed_chunk_plan(meta.require()?, plan, state, summary, chunk_source);
+    }
+    match chunk_source {
+        ChunkSource::Detect => prepare_chunk_plan(meta.require()?, plan, Some(state), summary),
+        ChunkSource::Precomputed(ranges) => {
+            summary.chunks_precomputed = true;
+            if precomputed_ranges_need_the_drift_gate(ranges) {
+                check_drift_only(meta.require()?, plan, Some(state), summary)?;
+            }
+            Ok(ranges.clone())
+        }
+    }
+}
+
 /// What the stored tasks of a resumed run need to cover `ranges`, the source's key span now.
 fn replan(
     tasks: &[crate::state::ChunkTaskInfo],
@@ -764,6 +815,26 @@ mod tests {
         assert!(chunked::precomputed_ranges_need_the_drift_gate(&[(1, 10)]));
     }
 
+    /// A connection lost at the range question of a parallel run costs a retry over a new one.
+    #[test]
+    fn a_range_question_cut_once_is_asked_again() {
+        let reset = || crate::test_stub::socket_failed(std::io::ErrorKind::ConnectionReset, "cut");
+        let src = crate::source::catalog::scripted::ScriptedSource::default()
+            .scalar_with(move |_| Err(reset()));
+        let mut plan = make_plan("orders");
+        plan.tuning.max_retries = 1;
+        let mut summary = make_summary(&plan, "r1");
+        let state = StateStore::open_in_memory().unwrap();
+        let mut meta = crate::pipeline::job::meta_conn::MetaConn::holding(&plan.source, src);
+        let ranges =
+            chunked::planned_ranges(&mut meta, &plan, &state, &mut summary, &ChunkSource::Detect);
+        assert!(
+            ranges.is_err(),
+            "the test engine opens no second connection"
+        );
+        assert_eq!(summary.retries, 1);
+    }
+
     /// The armed fault is raised for one chunk write and then never again.
     #[test]
     fn an_armed_chunk_write_fault_is_raised_once() {
@@ -874,7 +945,7 @@ mod tests {
     fn make_plan(export_name: &str) -> ResolvedRunPlan {
         ResolvedRunPlan {
             export_name: export_name.into(),
-            base_query: "SELECT id FROM orders".into(),
+            base_query: crate::sql::Statement::in_test("SELECT id FROM orders"),
             strategy: ExtractionStrategy::Chunked(ChunkedPlan {
                 column: "id".into(),
                 chunk_size: 100,
@@ -1564,7 +1635,11 @@ mod tests {
         idle.give(Box::new(keys_to_230()));
         let mut reused = idle.take(&cfg).expect("the idle connection, not a dial");
         assert_eq!(
-            reused.query_scalar("SELECT max(id) FROM orders").unwrap(),
+            reused
+                .query_scalar(&crate::sql::Statement::in_test(
+                    "SELECT max(id) FROM orders"
+                ))
+                .unwrap(),
             Some("230".to_string())
         );
         assert!(

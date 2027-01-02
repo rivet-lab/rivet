@@ -564,6 +564,19 @@ impl TargetLoader for ClickhouseLoader {
         })
     }
 
+    fn held_types(&self, _names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        Ok(Vec::new())
+    }
+
+    fn column_names(&self, table: &str) -> Result<Vec<String>> {
+        let held = self.held_columns(table)?;
+        Ok(held.into_iter().map(|c| c.name).collect())
+    }
+
+    fn same_column(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
     fn row_count(&self, table: &str) -> Result<u64> {
         self.server
             .number(&format!("SELECT count() FROM {}", self.quoted(table)))
@@ -700,10 +713,6 @@ impl RenameControl for ClickhouseLoader {
             ))
             .with_context(|| format!("renaming column `{from}` of `{table}`"))
             .map(|_| ())
-    }
-
-    fn same_column(&self, a: &str, b: &str) -> bool {
-        a == b
     }
 }
 

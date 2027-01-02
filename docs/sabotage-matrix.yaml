@@ -333,7 +333,7 @@ scenarios:
     mongo: { test: beside_journal_mongo }
 
   - id: around_row_written
-    what: "one row added at the source and nothing after it before a run, at each phase of it, before each message a stream's run sends its source, between its manifest and its end, before its load and during it, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
+    what: "one row added at the source and nothing after it before a run, at each phase of it, between its manifest and its end, before its load and during it, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
     postgres: { test: around_row_written_postgres }
     mysql: { test: around_row_written_mysql }
     mssql: { test: around_row_written_mssql }
@@ -380,6 +380,22 @@ scenarios:
     oracle: { test: around_first_load_oracle }
     mongo: { test: around_first_load_mongo }
 
+  - id: around_row_written_on_the_wire
+    what: "one row added at the source and nothing after it before each message a run sends its source, and in the middle of a long read, over every mode class: ClickHouse holds the source once the source is silent, and no run and no load stops"
+    postgres: { test: around_row_written_on_the_wire_postgres }
+    mysql: { test: around_row_written_on_the_wire_mysql }
+    mssql: { test: around_row_written_on_the_wire_mssql }
+    oracle: { test: around_row_written_on_the_wire_oracle }
+    mongo: { test: around_row_written_on_the_wire_mongo }
+
+  - id: around_row_written_in_a_compact
+    what: "one row added at the source and nothing after it, run and loaded while `rivet compact` is in the middle of a file, over every class that adds to its table: the Iceberg table holds the source, and the compaction does not stop"
+    postgres: { test: around_row_written_in_a_compact_postgres }
+    mysql: { test: around_row_written_in_a_compact_mysql }
+    mssql: { test: around_row_written_in_a_compact_mssql }
+    oracle: { test: around_row_written_in_a_compact_oracle }
+    mongo: { test: around_row_written_in_a_compact_mongo }
+
   - id: cdc_added_column_the_server_fills
     what: "a column added with a default: the rows not changed since hold a value the log never carried. On PostgreSQL (both slot kinds), MySQL and Oracle the run takes that value from the source's catalog, a run open at the time too (Oracle has none), and the ClickHouse table holds it in every earlier row, while a NULL written later stays NULL. Where each row has a value of its own (`random()`, a generated column) `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED, two cycles in a row, until the stream is re-baselined or `rivet state accept` keeps NULL in those rows; a nullable column without a default stops nothing. On PostgreSQL a renamed column holds its values in those rows too, between runs and under an open one, and a column dropped and added again under its name, or rewritten by ALTER TYPE ... USING under one type, stops the same three commands; MySQL and Oracle go on after these without a word. SQL Server stops with RIVET_SOURCE_CDC_PREREQUISITE, as for every added column, one under the name of a dropped column included, and MongoDB logs each document it fills."
     code: [RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED]
@@ -408,7 +424,7 @@ scenarios:
     mongo: { test: a_second_concurrent_full_run_does_not_double_the_prefix_mongo }
 
   - id: resume_force_remedy
-    what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"
+    what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, `state reset-chunks` leaves the refusal, and `apply --resume` skips the finished export while `apply --resume --force` runs it"
     code: [RIVET_DEST_ALREADY_COMPLETE]
     postgres: { test: resume_force_runs_over_a_complete_prefix_postgres }
     mysql: { test: resume_force_runs_over_a_complete_prefix_mysql }
@@ -951,6 +967,40 @@ scenarios:
     varies: none
     cell: { test: a_change_log_over_a_table_without_a_new_column_is_refused_and_walked_out }
 
+  - id: warehouse_column_lost__incremental
+    what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of an incremental export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too"
+    code: [RIVET_LOAD_ADOPTION_COLUMN_MISMATCH]
+    needs: [mode_incremental]
+    postgres: { test: a_lost_column_stops_an_incremental_load_postgres }
+    mysql: { test: a_lost_column_stops_an_incremental_load_mysql }
+    mssql: { test: a_lost_column_stops_an_incremental_load_mssql }
+    oracle: { test: a_lost_column_stops_an_incremental_load_oracle }
+
+  - id: warehouse_column_lost__keyset_incremental
+    what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a `keyset_incremental` export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too"
+    code: [RIVET_LOAD_ADOPTION_COLUMN_MISMATCH]
+    needs: [mode_chunked]
+    postgres: { test: a_lost_column_stops_a_keyset_load_postgres }
+    mysql: { test: a_lost_column_stops_a_keyset_load_mysql }
+    mssql: { test: a_lost_column_stops_a_keyset_load_mssql }
+    oracle: { test: a_lost_column_stops_a_keyset_load_oracle }
+
+  - id: warehouse_column_lost__resume
+    what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a MongoDB `resume: true` export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too"
+    code: [RIVET_LOAD_ADOPTION_COLUMN_MISMATCH]
+    varies: none
+    cell: { test: a_lost_column_stops_a_resume_load }
+
+  - id: warehouse_column_lost__cdc
+    what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a change stream is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too"
+    code: [RIVET_LOAD_ADOPTION_COLUMN_MISMATCH]
+    needs: [mode_cdc, cdc_load_clickhouse]
+    postgres: { test: a_lost_column_stops_a_stream_load_postgres }
+    mysql: { test: a_lost_column_stops_a_stream_load_mysql }
+    mssql: { test: a_lost_column_stops_a_stream_load_mssql }
+    oracle: { test: a_lost_column_stops_a_stream_load_oracle }
+    mongo: { test: a_lost_column_stops_a_stream_load_mongo }
+
   - id: warehouse_table_dropped__incremental
     what: "RIVET_LOAD_TARGET_MISSING into ClickHouse: the table and change log of an incremental export were dropped and the staged files of its loaded runs are gone; a load with nothing new and two loads of the next run are refused, exit 5, and create nothing, another run leaves the refusal, and `rivet state reset`, `rivet run`, then load deliver the source"
     code: [RIVET_LOAD_TARGET_MISSING]
@@ -1275,7 +1325,7 @@ scenarios:
     cell: { gap: "asserted by its code offline (load::tests::each_append_stop_carries_its_code); the walk needs a BigQuery load cell: refuse twice, `--rebuild-changelog`, the partition set back, and one wrong remedy" }
 
   - id: refusal_load_column_unit_changed
-    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a column recorded for the warehouse at microseconds is now delivered at nanoseconds"
+    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round"
     code: [RIVET_LOAD_COLUMN_UNIT_CHANGED]
     varies: none
     cell: { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }
@@ -1326,6 +1376,15 @@ scenarios:
     mysql: { test: a_changed_column_type_stops_an_incremental_load_mysql }
     mssql: { test: a_changed_column_type_stops_an_incremental_load_mssql }
     oracle: { test: a_changed_column_type_stops_an_incremental_load_oracle }
+
+  - id: refusal_load_primary_key_missing__unheld
+    what: "RIVET_LOAD_PRIMARY_KEY_MISSING into ClickHouse: an incremental export with no `pk:` over a table of every `TableShape` (tests/common/shaped.rs): a primary key the server enforces over every row merges two cycles without losing a row; over one it has switched off, never validated or enforces in a parent table alone, and over no key, two loads are refused, exit 1, and `pk:` naming the columns that tell the rows apart serves every row"
+    code: [RIVET_LOAD_PRIMARY_KEY_MISSING]
+    needs: [mode_incremental]
+    postgres: { test: a_key_the_server_does_not_hold_stops_the_load_postgres }
+    mysql: { test: a_key_the_server_does_not_hold_stops_the_load_mysql }
+    mssql: { test: a_key_the_server_does_not_hold_stops_the_load_mssql }
+    oracle: { test: a_key_the_server_does_not_hold_stops_the_load_oracle }
 
   - id: refusal_load_column_type_changed__cdc
     what: "RIVET_LOAD_COLUMN_TYPE_CHANGED into ClickHouse: `columns:` declares a column of bytes as text between two runs of a change stream that wait for one load, then takes it back after a load: two loads are refused, exit 5, and write nothing, another run leaves the refusal, and with the tables dropped a new `destination.prefix`, `rivet run`, then load deliver the source, for the next round too; an integer declared text loads beside the integers; MongoDB has one document column, which is text under every type it may declare"
@@ -1569,6 +1628,32 @@ scenarios:
     what: "the PostgreSQL state server of a live incremental run keeps its connections and answers nothing more: the run stops with exit 2, publishes no manifest, and once the server answers a run delivers the source"
     varies: none
     cell: { test: a_run_whose_state_server_falls_silent_stops_and_runs_again }
+
+  - id: killed_export_upload
+    what: "a batch run of each mode killed with SIGKILL while it sends a part in pieces, in S3 and, for `mode: full`, in GCS: a run started beside it takes nothing from it, the next run aborts every upload the killed one left and none of another name, and each row is delivered once"
+    postgres: { test: a_killed_export_leaves_no_upload_postgres }
+    mysql: { test: a_killed_export_leaves_no_upload_mysql }
+    mssql: { test: a_killed_export_leaves_no_upload_mssql }
+    oracle: { test: a_killed_export_leaves_no_upload_oracle }
+    mongo: { test: a_killed_export_leaves_no_upload_mongo }
+
+  - id: killed_stream_upload
+    what: "a `mode: cdc` run killed with SIGKILL while it sends a part in pieces to S3: the next run aborts the upload and none of another name, and each change is delivered once"
+    postgres: { test: a_killed_stream_leaves_no_upload_postgres }
+    mysql: { test: a_killed_stream_leaves_no_upload_mysql }
+    mssql: { test: a_killed_stream_leaves_no_upload_mssql }
+    oracle: { test: a_killed_stream_leaves_no_upload_oracle }
+    mongo: { test: a_killed_stream_leaves_no_upload_mongo }
+
+  - id: live_run_upload
+    what: "an export started a second time while its first run sends a part in pieces: the second run is refused and aborts nothing, the first one delivers every row"
+    varies: none
+    cell: { test: a_live_run_keeps_its_upload_and_delivers }
+
+  - id: takeaway_postgres_state_of_a_load
+    what: "the connection to the PostgreSQL state is cut at each step of a full load, between the two times the load opens it included: no such load exits 0, and the table another state's loads made keeps its rows"
+    varies: none
+    cell: { test: a_load_that_loses_its_state_writes_nothing }
 
   - id: hostile_key_with_a_nul_in_the_state
     what: "a text cursor, a keyset resume key and a range bound that hold U+0000 (on PostgreSQL, which stores none, a text that looks like the state's own escape), kept in the SQLite and in the PostgreSQL state: the next run goes on after the key, and one more run adds nothing, nor does a run on a `state copy` of the SQLite state"
@@ -2072,7 +2157,7 @@ scenarios:
     cell: { test: a_key_of_two_types_is_refused_and_walked_out }
 
   - id: refusal_source_id_types_mixed
-    what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection holds `_id` values of more than one BSON type, at the snapshot, at the stream open, on a change of a second type, or at `rivet load`"
+    what: "RIVET_SOURCE_ID_TYPES_MIXED: a MongoDB `mode: cdc` export whose `load:` keys the view (key columns, or the default `pk: auto` that resolves to `_id`) and whose collection gets `_id` values of a second BSON type after a baseline of one, at the stream open or on the change"
     code: [RIVET_SOURCE_ID_TYPES_MIXED]
     varies: none
     cell: { test: a_stream_of_two_id_types_is_refused_and_walked_out }

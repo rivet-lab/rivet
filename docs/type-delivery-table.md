@@ -27,7 +27,7 @@ No cell is empty.
 | postgres | `TIMESTAMPTZ` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
 | postgres | `BYTEA` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
 | postgres | `UUID` | `arrow.uuid` | `exact` | `Nullable(UUID)` | `BYTES` | `TEXT` |
-| postgres | `JSONB` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| postgres | `JSONB` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
 | postgres | `BOOLEAN` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
 | postgres | `SMALLINT` | `Int16` | `exact` | `Nullable(Int16)` | `INT64` | `NUMBER(38,0)` |
 | postgres | `BIGINT` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
@@ -37,7 +37,7 @@ No cell is empty.
 | postgres | `INTERVAL` | `iso8601_duration` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `rivet_status` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `rivet_status_typed` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| postgres | `JSON` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| postgres | `JSON` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
 | postgres | `CHAR(8)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `VARCHAR(50)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `REAL` | `Float32` | `exact` | `Nullable(Float32)` | `FLOAT64` | `FLOAT` |
@@ -112,8 +112,8 @@ No cell is empty.
 | postgres | `NUMERIC(10,2)[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `VARCHAR(10)[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
 | postgres | `CHAR(5)[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
-| postgres | `JSON[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item JSON>>` | `ARRAY` |
-| postgres | `JSONB[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item JSON>>` | `ARRAY` |
+| postgres | `JSON[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
+| postgres | `JSONB[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
 | postgres | `INTERVAL[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
 | postgres | `OID[]` | `List(Int64)` | `exact` | `Array(Nullable(Int64))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
 | postgres | `NAME[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
@@ -137,7 +137,7 @@ No cell is empty.
 | mysql | `TIMESTAMP(6) NULL` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
 | mysql | `TIMESTAMP NULL` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
 | mysql | `BINARY(4)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
-| mysql | `JSON` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mysql | `JSON` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
 | mysql | `BOOLEAN` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
 | mysql | `BIT(1)` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
 | mysql | `BIT(8)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
@@ -223,8 +223,8 @@ No cell is empty.
 | mssql | `BIT` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
 | mssql | `VARCHAR(50)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `NVARCHAR(50)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
-| mssql | `DATETIME2` | `Timestamp(ns)` | `exact` | `Nullable(DateTime64(9, 'UTC'))` | `INT64` | `TIMESTAMP_NTZ` |
-| mssql | `DATETIMEOFFSET` | `Timestamp(ns, "UTC")` | `exact` | `Nullable(DateTime64(9, 'UTC'))` | `INT64` | `TIMESTAMP_TZ` |
+| mssql | `DATETIME2` | `Timestamp(µs)` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `DATETIME` | `TIMESTAMP_NTZ` |
+| mssql | `DATETIMEOFFSET` | `Timestamp(µs, "UTC")` | `exact` | `Nullable(DateTime64(6, 'UTC'))` | `TIMESTAMP` | `TIMESTAMP_TZ` |
 | mssql | `DATE` | `Date32` | `exact` | `Nullable(Date32)` | `DATE` | `DATE` |
 | mssql | `TIME` | `Time64(ns)` | `exact` | `Nullable(Decimal(18, 9))` | `INT64` | `TIME` |
 | mssql | `UNIQUEIDENTIFIER` | `arrow.uuid` | `exact` | `Nullable(UUID)` | `BYTES` | `TEXT` |
@@ -332,7 +332,7 @@ No cell is empty.
 | oracle | `INTERVAL DAY(2) TO SECOND(0)` | `iso8601_duration` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `ROWID` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `UROWID(4000)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
-| oracle | `JSON` | `arrow.json` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `JSON` | `VARIANT` |
+| oracle | `JSON` | `arrow.json` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
 | oracle | `XMLTYPE` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `BOOLEAN` | `Boolean` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
 | oracle | `VECTOR(3, FLOAT32)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
@@ -355,23 +355,23 @@ No cell is empty.
 | oracle | `VARCHAR2(500)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `RAW(4)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
 | oracle | `RAW(8)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
-| mongo | `double` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `int` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `long` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `decimal` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `string` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `string (a document at the 16 MB limit)` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `binData (subtype 0)` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `binData (subtypes 2, 3, 4, 5, 9, 128)` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `objectId` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `bool` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `date` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `timestamp` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `array` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `object` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `regex` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `minKey` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `maxKey` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `javascript` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `javascriptWithScope` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
-| mongo | `mixed types in one field` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
+| mongo | `double` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `int` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `long` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `decimal` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `string` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `string (a document at the 16 MB limit)` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `binData (subtype 0)` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `binData (subtypes 2, 3, 4, 5, 9, 128)` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `objectId` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `bool` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `date` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `timestamp` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `array` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `object` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `regex` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `minKey` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `maxKey` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `javascript` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `javascriptWithScope` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |
+| mongo | `mixed types in one field` | `arrow.json` | `exact` | `Nullable(String)` | `STRING` | `VARCHAR(134217728)` |

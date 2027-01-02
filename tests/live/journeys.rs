@@ -20,6 +20,7 @@ use registry::{
     Cmd, ConfigEdit, Exit, Journey, Mutation, REGISTRY, Slot, SourceChange, Start, Step, Unhappy,
     filled, read,
 };
+use rivet_scenarios::around::{Change as Outside, Ends};
 
 #[allow(dead_code)]
 #[path = "../common/journey/registry.rs"]
@@ -144,6 +145,18 @@ impl Feed {
                 self.collection().append_padded(table, first..=last, 8);
             }
         }
+    }
+
+    /// Adds one row to `table`: after its last one, and in a stream's table past the keys [`CHURN`] uses.
+    fn add_one(&self, table: &str) {
+        if let Some(stream) = &self.stream {
+            let mut stream = stream.borrow_mut();
+            stream.insert(LAST + 1);
+            return stream.settle();
+        }
+        let rows = self.rows(table);
+        let next = rows.last().map_or(1, |(id, _)| id + 1);
+        self.add(table, next..=next);
     }
 
     /// Puts a table named `table` with other rows, which no delivery may hold, into another schema of the source's server; on MongoDB into another database.
@@ -300,6 +313,8 @@ struct Walker {
     tables: Vec<String>,
     /// The last key the exports' queries let through.
     upto: i64,
+    /// The last key the source held when a row was written beside the walk, until a run reads on: what was exported before, and a repair of it, end there.
+    exported_to: i64,
     /// A run has finished, so there is a state to read.
     ran: bool,
     /// The warehouse `rivet load` writes, in a walk that has one.
@@ -316,6 +331,12 @@ struct Walker {
     outlived: bool,
     /// A `repair --execute` died on this walk.
     repair_died: bool,
+    /// Something rivet wrote was taken away or damaged for good: a command may stop by a code, and what ends well must still deliver the source.
+    robbed: bool,
+    /// What a `rivet cdc` beside a batch export is due to hand over, in a walk that has one.
+    followed: Option<Followed>,
+    /// A command stopped over that, and no load delivered since.
+    stopped: bool,
     /// Where in the registry the walk is, for its failures.
     at: String,
 }
@@ -345,14 +366,14 @@ impl Walker {
                 WarehouseKind::ClickHouse.needs_stream::<()>(kind);
                 (Feed::captured(kind), clickhouse(), None)
             }
-            Start::Stream if kind == SourceType::Postgres => {
+            Start::Stream | Start::InitBesideStream if kind == SourceType::Postgres => {
                 let in_turn = need::needs::<need::InTurn<need::PostgresCdc>>();
                 let mut feed = Feed::captured(kind);
                 feed.guards
                     .push(Box::new(crate::common::Slot::the_default(&in_turn)));
                 (feed, None, None)
             }
-            Start::Stream => {
+            Start::Stream | Start::InitBesideStream => {
                 need::needs_stream::<()>(kind);
                 (Feed::captured(kind), None, None)
             }
@@ -372,6 +393,7 @@ impl Walker {
             Start::Init
             | Start::InitWarehouse
             | Start::InitStream
+            | Start::InitBesideStream
             | Start::Stream
             | Start::Nothing => Host::Generated(tempfile::tempdir().expect("the walk's directory")),
             Start::Full => Host::Rendered(Box::new(feed.rig(&first))),
@@ -414,6 +436,7 @@ impl Walker {
             host,
             tables,
             upto,
+            exported_to: i64::MAX,
             ran: false,
             warehouse,
             state_url: copied.is_some().then(String::new),
@@ -422,6 +445,9 @@ impl Walker {
             broken: false,
             outlived: false,
             repair_died: false,
+            robbed: false,
+            stopped: false,
+            followed: (start == Start::InitBesideStream).then(|| Followed::seeded(kind)),
             change: Change::Loaded,
             at: String::new(),
         }
@@ -561,9 +587,23 @@ impl Walker {
         }
     }
 
+    /// The words of a command; the capture instance SQL Server's stream cannot do without is added to a `rivet cdc` that follows a table beside a batch export.
+    fn argv(&self, cmd: &Cmd) -> Vec<String> {
+        let words = filled(&cmd.text, |slot| self.slot(slot));
+        let mut argv = words.unwrap_or_else(|e| self.stop(&e));
+        let follows = self.followed.is_some() && cmd.parsed.leaf == Leaf::Cdc;
+        if follows && self.feed.kind == SourceType::Mssql {
+            argv.extend([
+                "--capture-instance".into(),
+                self.slot(Slot::CaptureInstance),
+            ]);
+        }
+        argv
+    }
+
     /// Runs one command line as the page writes it.
     fn run(&self, cmd: &Cmd) -> Output {
-        let argv = filled(&cmd.text, |slot| self.slot(slot)).unwrap_or_else(|e| self.stop(&e));
+        let argv = self.argv(cmd);
         match &self.host {
             Host::Generated(dir) => {
                 let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -633,6 +673,9 @@ impl Walker {
             }
             SourceChange::UpdateRows => {
                 self.feed.churn();
+                if let Some(followed) = &mut self.followed {
+                    followed.made.extend(CHURN.map(|(id, op)| (id, op.into())));
+                }
                 self.unloaded = i64::try_from(CHURN.len()).expect("a row count");
             }
         }
@@ -642,7 +685,7 @@ impl Walker {
     fn edit_config(&mut self, edit: ConfigEdit) {
         match edit {
             ConfigEdit::QueryFilter => {
-                self.upto = i64::MAX;
+                self.upto = LAST;
                 let query = self.feed.query(&self.tables[0], LAST);
                 self.edit_rig(|rig| rig.query(&query));
             }
@@ -698,7 +741,7 @@ impl Walker {
 
     /// Runs the command and kills it once one part is committed and the next one staged.
     fn killed(&self, cmd: &Cmd) {
-        let argv = filled(&cmd.text, |slot| self.slot(slot)).unwrap_or_else(|e| self.stop(&e));
+        let argv = self.argv(cmd);
         let extra: Vec<&str> = argv.iter().skip(3).map(String::as_str).collect();
         let Host::Rendered(rig) = &self.host else {
             self.stop("no walk kills a run of a generated config")
@@ -714,7 +757,7 @@ impl Walker {
 
     /// Runs a command that must exit 0 and grades it by what its leaf promises; on ClickHouse, which collapses the change log by itself, `compact` has nothing to do, and a `repair` without a report reconciles first, which moves the verified boundary.
     fn succeeds(&mut self, cmd: &Cmd) {
-        if cmd.parsed.leaf == Leaf::Cdc {
+        if cmd.parsed.leaf == Leaf::Cdc && self.followed.is_none() {
             return self.follows(cmd);
         }
         let given = |flag: &str| cmd.parsed.args.contains(flag);
@@ -733,6 +776,13 @@ impl Walker {
         self.require(out.status.code() == Some(0), || {
             format!("exit {:?}, not 0:\n{said}", out.status.code())
         });
+        if cmd.parsed.leaf == Leaf::Cdc {
+            let changed = watch.as_ref().map(Watch::changed).unwrap_or_default();
+            self.require(changed.is_empty(), || {
+                format!("the stream changed what the batch export keeps: {changed:#?}")
+            });
+            return self.catches_up();
+        }
         let strayed = self.change == Change::Made;
         self.carried(cmd);
         let reads_only = || {
@@ -920,7 +970,7 @@ impl Walker {
             self.require(!asked || finished(&runs) || self.broken && last, || {
                 format!("{}: the state holds the runs {runs:?}", export.name)
             });
-            if self.feed.stream.is_some() {
+            if self.feed.stream.is_some() && self.followed.is_none() {
                 continue;
             }
             let got = self.parts(export);
@@ -1056,6 +1106,28 @@ impl Walker {
         self.hands_over(cmd, &again);
     }
 
+    /// After a good `rivet cdc` beside a batch export its parts must hold every change since the stream opened, in commit order; once a command broke, a change may be there again.
+    fn catches_up(&mut self) {
+        let mut got = self.changes_in(&self.beside("asked-for"));
+        if self.broken {
+            let mut seen = Vec::new();
+            got.retain(|change| {
+                !seen.contains(change) && {
+                    seen.push(change.clone());
+                    true
+                }
+            });
+        }
+        let followed = self.followed.as_mut().expect("a walk that follows");
+        let last = *followed.opened.get_or_insert(followed.made.len());
+        let first = followed.tried.unwrap_or(last).min(last);
+        let held = (first..=last).any(|from| got == followed.made[from..]);
+        let made = followed.made.clone();
+        self.require(held, || {
+            format!("handed over {got:?}, not {made:?} from one of {first}..={last}")
+        });
+    }
+
     /// Runs a bounded `rivet cdc`, which must exit 0 with exactly the changes `want` printed, or written where it was told to.
     fn hands_over(&self, cmd: &Cmd, want: &[(i64, String)]) {
         let out = self.run(cmd);
@@ -1101,7 +1173,7 @@ impl Walker {
 
     /// Runs a `rivet cdc` that stays up beside the source: once it printed a first change it must print every later one, and end by the interrupt.
     fn streams(&self, cmd: &Cmd) {
-        let argv = filled(&cmd.text, |slot| self.slot(slot)).unwrap_or_else(|e| self.stop(&e));
+        let argv = self.argv(cmd);
         let [printed, said] = ["printed", "said"].map(|name| self.beside(name));
         let file = |path: &Path| std::fs::File::create(path).expect("a file for the stream");
         let mut child = rivet_command(&argv, &self.envs())
@@ -1259,7 +1331,11 @@ impl Walker {
 
     /// Runs a command that must die at `point`; `false` when it ends well without reaching it.
     fn dies(&mut self, step: &Step, point: &'static str) {
-        self.repair_died = self.cmd_of(step).parsed.leaf == Leaf::Repair;
+        let leaf = self.cmd_of(step).parsed.leaf;
+        self.repair_died = leaf == Leaf::Repair;
+        if let (Leaf::Cdc, Some(followed)) = (leaf, &mut self.followed) {
+            followed.tried.get_or_insert(followed.made.len());
+        }
         let out = self.ungraded(self.cmd_of(step), Some(("RIVET_TEST_PANIC_AT", point)));
         let said = String::from_utf8_lossy(&out.stderr);
         let died = !out.status.success() && point.split(':').all(|word| said.contains(word));
@@ -1329,7 +1405,8 @@ impl Walker {
         let out = self.out(&self.exports()[0]);
         let (file, how) = match what {
             Spot::Manifest => (out.join("manifest.json"), Damage::Truncated),
-            Spot::Part => (declared_parquet_parts(&out).remove(0), Damage::Removed),
+            Spot::Part => (part_of_the_last_run(&out), Damage::Removed),
+            Spot::HalfAPart => (part_of_the_last_run(&out), Damage::Truncated),
         };
         let whole = std::fs::read(&file).expect("the file before its damage");
         Rig::damage(&file, how);
@@ -1339,6 +1416,58 @@ impl Walker {
             std::fs::write(&file, whole).expect("restore the file");
         }
         self.fails_loudly(cmd, &ended, cmd.parsed.leaf == Leaf::Validate);
+    }
+
+    /// Makes a change no command of rivet makes.
+    fn meets(&mut self, change: Outside) {
+        self.robbed = change.ends() == Ends::DeliversOrStops;
+        match change {
+            Outside::RowWritten => {
+                let held = self.feed.rows(&self.tables[0]);
+                self.exported_to = held.last().map_or(0, |(id, _)| *id);
+                for table in &self.tables {
+                    self.feed.add_one(table);
+                }
+                if let Some(followed) = &mut self.followed {
+                    followed.made.push((LAST + 1, "insert".into()));
+                }
+                self.change = Change::Made;
+            }
+            Outside::PartGone | Outside::PartCut => {
+                let export = self.exports().swap_remove(0);
+                let named = |dir: &Path| {
+                    let part = declared_parquet_parts(dir).pop()?;
+                    let name = part.strip_prefix(dir).expect("a part of it").display();
+                    Some((name.to_string(), std::fs::read(&part).expect("the part")))
+                };
+                let Some((name, whole)) = self.at_destination(&export, named) else {
+                    self.robbed = false;
+                    return;
+                };
+                let to = &export.destination;
+                let bucket = to.bucket.as_deref().expect("a bucket");
+                let prefix = to
+                    .prefix
+                    .as_deref()
+                    .expect("a prefix")
+                    .trim_end_matches('/');
+                let object = format!("{prefix}/{name}");
+                if change == Outside::PartGone {
+                    self.require(fake_gcs_delete_prefix(bucket, &object) == 1, || {
+                        format!("no one object {object}")
+                    });
+                } else {
+                    fake_gcs_put(bucket, &object, &whole[..whole.len() / 2]);
+                }
+            }
+            Outside::TableDropped => {
+                let warehouse = self.warehouse.as_ref().expect("a warehouse");
+                warehouse.drop_table(&self.target());
+            }
+            Outside::TransactionCommitted | Outside::FirstLoad => {
+                self.stop("no command of a walk meets it")
+            }
+        }
     }
 
     /// Moves the directory a generated config is in, with all that is in it; the config may not name that directory.
@@ -1384,6 +1513,7 @@ impl Walker {
     /// The rows `table` holds, and the dropped one where a continued run delivered it among `got`.
     fn due(&self, got: &[(i64, i64)], table: &str) -> Vec<(i64, i64)> {
         let mut want = self.feed.rows(table);
+        want.retain(|(id, _)| *id <= self.exported_to);
         let dropped = (DROPPED, DROPPED * 10);
         if self.outlived && got.contains(&dropped) {
             want.push(dropped);
@@ -1402,6 +1532,9 @@ impl Walker {
         let leaf = cmd.parsed.leaf;
         let repaired = leaf == Leaf::Repair && cmd.parsed.args.contains("execute");
         let writes = repaired || matches!(leaf, Leaf::Run | Leaf::Apply);
+        if matches!(leaf, Leaf::Run | Leaf::Apply) {
+            self.exported_to = i64::MAX;
+        }
         self.change = match (leaf, self.change) {
             (_, Change::Made) if writes => Change::Exported,
             _ if repaired && self.outlived => Change::Exported,
@@ -1448,7 +1581,7 @@ impl Walker {
 
     /// The process that runs a command of the walk with `more` in its environment.
     fn command(&self, cmd: &Cmd, more: &[(&str, &str)]) -> std::process::Command {
-        let argv = filled(&cmd.text, |slot| self.slot(slot)).unwrap_or_else(|e| self.stop(&e));
+        let argv = self.argv(cmd);
         let mut envs = self.envs();
         envs.extend(more);
         let mut rivet = rivet_command(&argv, &envs);
@@ -1496,13 +1629,15 @@ impl Walker {
         let leaf = cmd.parsed.leaf;
         let behind = leaf == Leaf::Load && self.change == Change::Made
             || leaf == Leaf::Compact && self.change != Change::Loaded;
-        if behind {
+        if behind && !self.robbed {
             return self.keeps_or_catches_up(cmd);
         }
         let what = format!("{} `rivet {}`", self.at, cmd.text);
         let writes = matches!(leaf, Leaf::Run | Leaf::Apply);
         self.outlived = self.outlived && (!writes || self.waits_to_be_continued());
-        let end = Rig::ends_well(&what, || match self.outlived {
+        let moved_on = self.exported_to != i64::MAX && !writes;
+        let apart = self.outlived || self.robbed || moved_on;
+        let end = Rig::ends_well(&what, || match apart {
             true => self.ungraded(cmd, None),
             false => self.run(cmd),
         });
@@ -1511,6 +1646,10 @@ impl Walker {
             let coded = said.split("Error: [").nth(1);
             let code = coded.and_then(|rest| rest.split(']').next());
             let code = code.expect("a refusal carries a code");
+            if self.robbed {
+                self.stopped = true;
+                return;
+            }
             let told_of_the_dead =
                 leaf == Leaf::Validate && code == "RIVET_VALIDATE_FAILED" && self.last_run_died();
             let allowed = told_of_the_dead || may_answer(cmd, self.config.exists(), code);
@@ -1521,14 +1660,18 @@ impl Walker {
                 return self.drops_what_a_dead_load_left(cmd);
             }
         }
-        if !delivered {
+        if !delivered || behind {
             return;
         }
+        self.stopped &= leaf != Leaf::Load;
         self.carried(cmd);
         let repairs = leaf == Leaf::Repair && cmd.parsed.args.contains("execute");
-        if writes || repairs && !self.last_run_died() {
+        if writes || repairs && !self.robbed && !self.last_run_died() {
             self.holds_what_was_asked(cmd);
             self.ran = true;
+        }
+        if leaf == Leaf::Cdc {
+            self.catches_up();
         }
         if leaf == Leaf::Load && self.ran {
             self.landed();
@@ -1701,7 +1844,7 @@ impl Walker {
             return false;
         };
         for cmd in commands(steps) {
-            let argv = filled(&cmd.text, |slot| self.slot(slot)).unwrap_or_else(|e| self.stop(&e));
+            let argv = self.argv(cmd);
             let out = old.cli_as_written(&argv, &self.envs());
             self.require(out.status.success(), || {
                 let said = String::from_utf8_lossy(&out.stderr);
@@ -1712,6 +1855,14 @@ impl Walker {
         self.broken = true;
         true
     }
+}
+
+/// The first part `manifest.json` of `dir` names: the last run's, which is the run `rivet validate` reads.
+fn part_of_the_last_run(dir: &Path) -> PathBuf {
+    let text = std::fs::read(dir.join("manifest.json")).expect("the last run's manifest");
+    let manifest: serde_json::Value = serde_json::from_slice(&text).expect("a manifest is JSON");
+    let part = manifest["parts"][0]["path"].as_str();
+    dir.join(part.expect("the last run delivered a part"))
 }
 
 /// The parts a manifest under `dir` keeps on record as replaced by a repair.
@@ -1823,6 +1974,8 @@ enum Breakage {
     Moved,
     /// A table of the source table's name appears in another schema, and stays.
     Namesake,
+    /// What rivet reads or wrote is changed before it, and stays so.
+    Met(Outside),
 }
 
 /// What a command of a walk needs.
@@ -1836,6 +1989,28 @@ enum Resource {
     Destination,
 }
 
+/// The changes a `rivet cdc` beside a batch export can hand over, and since which of them its stream is open.
+struct Followed {
+    /// Every change of the table the log holds, in commit order.
+    made: Vec<(i64, String)>,
+    /// How many of them were made before a command first tried to open the stream.
+    tried: Option<usize>,
+    /// How many of them were made before one ended well.
+    opened: Option<usize>,
+}
+
+impl Followed {
+    /// The stream of a table seeded with [`FIRST`] rows: the change tables of SQL Server keep those, and a first read starts there.
+    fn seeded(kind: SourceType) -> Self {
+        let held = (kind == SourceType::Mssql).then_some(0);
+        Self {
+            made: (1..=FIRST).map(|i| (i, "insert".into())).collect(),
+            tried: held,
+            opened: held,
+        }
+    }
+}
+
 /// What of a finished export is damaged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spot {
@@ -1843,18 +2018,25 @@ enum Spot {
     Manifest,
     /// One of its parts is gone.
     Part,
+    /// One of its parts is cut in half.
+    HalfAPart,
+}
+
+/// Whether the parts of a walk from `start` are files of its own.
+const fn is_local(start: Start) -> bool {
+    !matches!(
+        start,
+        Start::Warehouse | Start::InitWarehouse | Start::InitStream
+    )
 }
 
 /// Every breakage of what stands around the command `cmd` of a walk from `start`; `again` says that a run of the walk delivered before it, `writes` that it commits a part.
 fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
     let generated = matches!(
         start,
-        Start::Init | Start::InitWarehouse | Start::InitStream
+        Start::Init | Start::InitWarehouse | Start::InitStream | Start::InitBesideStream
     );
-    let local = !matches!(
-        start,
-        Start::Warehouse | Start::InitWarehouse | Start::InitStream
-    );
+    let local = is_local(start);
     let leaf = cmd.parsed.leaf;
     let mut out = Vec::new();
     if writes && local {
@@ -1862,12 +2044,21 @@ fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
     }
     let reads_source = matches!(
         leaf,
-        Leaf::Init | Leaf::Check | Leaf::Doctor | Leaf::Run | Leaf::Apply | Leaf::Reconcile
+        Leaf::Init
+            | Leaf::Check
+            | Leaf::Doctor
+            | Leaf::Run
+            | Leaf::Apply
+            | Leaf::Reconcile
+            | Leaf::Cdc
     );
     if reads_source {
         out.push(Breakage::Taken(Resource::Source));
     }
-    if matches!(leaf, Leaf::Run | Leaf::Apply | Leaf::Load | Leaf::StateShow) {
+    if matches!(
+        leaf,
+        Leaf::Run | Leaf::Apply | Leaf::Load | Leaf::StateShow | Leaf::Cdc
+    ) {
         out.push(Breakage::Taken(Resource::State));
     }
     let reads_files = matches!(
@@ -1875,7 +2066,7 @@ fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
         Leaf::Run | Leaf::Validate | Leaf::Reconcile | Leaf::Repair
     );
     if again && local && reads_files {
-        out.extend([Spot::Manifest, Spot::Part].map(Breakage::Damaged));
+        out.extend([Spot::Manifest, Spot::Part, Spot::HalfAPart].map(Breakage::Damaged));
     }
     if generated && leaf != Leaf::Init {
         out.push(Breakage::Moved);
@@ -1884,6 +2075,26 @@ fn around(start: Start, cmd: &Cmd, again: bool, writes: bool) -> Vec<Breakage> {
         out.push(Breakage::Namesake);
     }
     out
+}
+
+/// The changes around rivet the command `cmd` of a walk can meet; `before` are the commands the walk gave before it, and `local` says that its parts are files of the walk's own, which [`Spot`] damages. Between two commands a commit is a row written, and the first load is the walk's own.
+fn outside(cmd: &Cmd, before: &[Leaf], local: bool) -> Vec<Breakage> {
+    let leaf = cmd.parsed.leaf;
+    let ran = before.iter().any(|l| matches!(l, Leaf::Run | Leaf::Apply));
+    let reads_parts = matches!(
+        leaf,
+        Leaf::Run | Leaf::Load | Leaf::Compact | Leaf::Validate | Leaf::Reconcile | Leaf::Repair
+    );
+    let meets = |change: &Outside| match change {
+        Outside::RowWritten => true,
+        Outside::PartGone | Outside::PartCut => ran && !local && reads_parts,
+        Outside::TableDropped => {
+            before.contains(&Leaf::Load) && matches!(leaf, Leaf::Run | Leaf::Load)
+        }
+        Outside::TransactionCommitted | Outside::FirstLoad => false,
+    };
+    let met = Outside::ALL.into_iter().filter(meets);
+    met.map(Breakage::Met).collect()
 }
 
 /// The points at which `cmd` of a walk from `start` on `kind` dies; `again` says that a run of the walk delivered before it.
@@ -1900,6 +2111,15 @@ fn crash_points(start: Start, kind: SourceType, cmd: &Cmd, again: bool) -> Vec<&
     let more: &[&str] = match (cmd.parsed.leaf, start, again) {
         (Leaf::Run, Start::LocalState, true) => return Vec::new(),
         (Leaf::Run | Leaf::Apply, Start::InitStream, true) => {
+            return vec![
+                "manifest_before_success_marker",
+                "cdc_before_manifest",
+                "cdc_after_flush_before_ack",
+                "cdc_after_ack_of_parts",
+            ];
+        }
+        (Leaf::Cdc, _, false) => return vec!["cdc_after_open"],
+        (Leaf::Cdc, _, true) => {
             return vec![
                 "manifest_before_success_marker",
                 "cdc_before_manifest",
@@ -1979,6 +2199,9 @@ fn breakages(
         let writes = writes.iter().any(|p| points.contains(p));
         let around = around(start, cmd, again, writes);
         out.extend(around.into_iter().map(|b| (i, b)));
+        let before: Vec<Leaf> = (0..i).filter_map(command).map(|c| c.parsed.leaf).collect();
+        let met = outside(cmd, &before, is_local(start));
+        out.extend(met.into_iter().map(|b| (i, b)));
         out.extend(
             points
                 .into_iter()
@@ -2138,6 +2361,7 @@ fn walk_broken(
             let table = walker.tables[0].clone();
             walker.feed.namesake(&table);
         }
+        Breakage::Met(change) => walker.meets(change),
     }
     walker.broken = true;
     let mut changed: Vec<usize> = (0..at).collect();
@@ -2157,6 +2381,9 @@ fn walk_broken(
                 changed.push(i);
             }
         }
+    }
+    if walker.stopped {
+        return;
     }
     walker.at = format!("{broken}, at the end");
     let ends = commands(steps).rfind(|cmd| !crash_points(start, kind, cmd, false).is_empty());
@@ -2247,6 +2474,7 @@ fn walk_the_breakages(id: &str, kind: SourceType) {
                     .downcast_ref::<String>()
                     .cloned()
                     .unwrap_or_else(|| "a panic without a text".to_string());
+                eprintln!("{why}");
                 red.push(why);
                 "RED"
             }
@@ -2843,6 +3071,68 @@ fn j08_cdc_direct_oracle() {
 #[ignore = "live: requires docker compose stand"]
 fn j08_cdc_direct_mongo() {
     walk("j08_cdc_direct", SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_postgres() {
+    walk("j18_cdc_beside_batch", SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_broken_postgres() {
+    walk_the_breakages("j18_cdc_beside_batch", SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_mysql() {
+    walk("j18_cdc_beside_batch", SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_broken_mysql() {
+    walk_the_breakages("j18_cdc_beside_batch", SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_mssql() {
+    walk("j18_cdc_beside_batch", SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_broken_mssql() {
+    walk_the_breakages("j18_cdc_beside_batch", SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_oracle() {
+    walk("j18_cdc_beside_batch", SourceType::Oracle)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_broken_oracle() {
+    walk_the_breakages("j18_cdc_beside_batch", SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_mongo() {
+    walk("j18_cdc_beside_batch", SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn j18_cdc_beside_batch_broken_mongo() {
+    walk_the_breakages("j18_cdc_beside_batch", SourceType::Mongo)
 }
 
 #[test]

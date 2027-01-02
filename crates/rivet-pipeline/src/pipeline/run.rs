@@ -806,7 +806,7 @@ pub(crate) fn run_waves(
         let pending: Vec<&ExportConfig> = exports
             .iter()
             .copied()
-            .filter(|e| finalize::needs_run(&config, e, resume, "apply", &state))
+            .filter(|e| finalize::needs_run(&config, e, (resume, force), "apply", &state))
             .collect();
         sessions.wait_no_more(exports.len().abs_diff(pending.len()));
         if pending.is_empty() {
@@ -1217,6 +1217,7 @@ fn next_eligible(safe_flags: &[bool], heavy_running: bool) -> Option<usize> {
     safe_flags.iter().position(|&safe| safe || !heavy_running)
 }
 
+#[derive(Clone, Copy)]
 struct PoolSplitCtx<'a> {
     m: usize,
     split: bool,
@@ -1224,6 +1225,27 @@ struct PoolSplitCtx<'a> {
     config: &'a Config,
     config_dir: &'a Path,
     state: &'a StateStore,
+}
+
+/// Drop from `effective` the split units an earlier run finished and return their manifests, `None` when nothing is left to run; `force` is [`split::skip_completed`]'s.
+fn units_done_before(
+    ctx: &PoolSplitCtx<'_>,
+    realized: Option<&split::Realized>,
+    effective: &mut Vec<ExportConfig>,
+    force: bool,
+) -> Result<Option<Vec<crate::manifest::RunManifest>>> {
+    if !per_unit_skip_applies(ctx.split, ctx.resume) {
+        return Ok(Some(Vec::new()));
+    }
+    let done = split::skip_completed(ctx.config, realized, effective, force, ctx.state);
+    if !effective.is_empty() {
+        return Ok(Some(done));
+    }
+    if let Some(r) = realized {
+        finalize::repair_missing_split_marker(&r.dest, &r.family)?;
+    }
+    log::warn!("{}", nothing_to_run_message(realized.is_some()));
+    Ok(None)
 }
 
 /// Advise on, or under `--split` realize, the split of the export that dominates the pool floor.
@@ -1475,7 +1497,7 @@ fn select_pool_exports(
     config: &Config,
     config_dir: &Path,
     split: bool,
-    resume: bool,
+    asked: (bool, bool),
     state: &StateStore,
 ) -> Result<Option<Vec<ExportConfig>>> {
     let effective: Vec<ExportConfig> = seeded!(
@@ -1488,7 +1510,7 @@ fn select_pool_exports(
         if split {
             return true;
         }
-        finalize::needs_run(config, e, resume, "apply --pool", state)
+        finalize::needs_run(config, e, asked, "apply --pool", state)
     })
     .collect();
     if effective.is_empty() {
@@ -1541,15 +1563,21 @@ pub(crate) fn run_pool(
     json_output: bool,
 ) -> Result<()> {
     let m = m.max(1);
-    let (engines, resume) = (opts.engines, opts.resume);
+    let (engines, resume, force) = (opts.engines, opts.resume, opts.force);
     let config = Config::load_with_params(config_path, None)?;
     let config_dir = dir_of(config_path);
     let stopped = |e| none_started(&config, None, e);
     let state = StateStore::open(config_path).map_err(stopped)?;
 
-    let Some(mut effective) =
-        select_pool_exports(engines, &config, &config_dir, split, resume, &state)
-            .map_err(stopped)?
+    let Some(mut effective) = select_pool_exports(
+        engines,
+        &config,
+        &config_dir,
+        split,
+        (resume, force),
+        &state,
+    )
+    .map_err(stopped)?
     else {
         return Ok(());
     };
@@ -1564,17 +1592,11 @@ pub(crate) fn run_pool(
     };
     let realized = split_the_giant(engines, &mut effective, split_ctx).map_err(stopped)?;
 
-    let mut done_units = Vec::new();
-    if per_unit_skip_applies(split, resume) {
-        done_units = split::skip_completed(&config, realized.as_ref(), &mut effective, &state);
-        if effective.is_empty() {
-            if let Some(r) = &realized {
-                finalize::repair_missing_split_marker(&r.dest, &r.family).map_err(stopped)?;
-            }
-            log::warn!("{}", nothing_to_run_message(realized.is_some()));
-            return Ok(());
-        }
-    }
+    let Some(done_units) =
+        units_done_before(&split_ctx, realized.as_ref(), &mut effective, force).map_err(stopped)?
+    else {
+        return Ok(());
+    };
 
     let split_quality = split::share_quality(&realized, &effective, done_units);
 
