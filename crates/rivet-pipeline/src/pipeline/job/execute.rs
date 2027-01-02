@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::pipeline::chunked::run_chunked_parallel_checkpoint;
 use crate::pipeline::dead_parts::{publish_under_lease, settle_run_lease};
-use crate::pipeline::finalize::{finalize_manifest, finalize_run_report};
+use crate::pipeline::finalize::{finalize_export, finalize_manifest, finalize_run_report};
 use crate::pipeline::job::gates::{
     judge_reconcile, reconcile_counts, resolve_final_result, should_reconcile,
     validate_then_publish_marker, validation_gate,
@@ -192,23 +192,23 @@ fn run_batch_runner(
     }
 }
 
-/// Finalize what was read, then ask about the columns the run added; a failed read keeps its own code.
-fn close_the_read(
-    read: Result<()>,
-    state: &StateStore,
-    plan: &ResolvedRunPlan,
-    run: &RunTail<'_>,
-    summary: &mut RunSummary,
-    meta: &MetaConn<'_>,
-) -> Result<()> {
-    match read {
-        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, summary)
-            .and_then(|()| changed_columns::ask_of_added(plan, meta.engines(), summary)),
-        Err(e) => {
-            finalize::finalize_export_records(summary);
-            Err(coded_read_failure(e, plan, run.cdc_leg, meta))
-        }
+/// Removes the `running` marker written under `opened` when nothing replaced it.
+fn retire_an_outlived_marker(plan: &ResolvedRunPlan, left_alone: bool, opened: &str, ended: &str) {
+    if marker_outlived_its_run(left_alone, opened, ended) {
+        finalize::retire_running_marker(plan, opened);
     }
+}
+
+/// A failed read: its records are finalized and its error keeps its own code.
+fn failed_read(
+    e: anyhow::Error,
+    plan: &ResolvedRunPlan,
+    cdc_leg: bool,
+    meta: &MetaConn<'_>,
+    summary: &mut RunSummary,
+) -> anyhow::Error {
+    finalize::finalize_export_records(summary);
+    coded_read_failure(e, plan, cdc_leg, meta)
 }
 
 /// `e` with the code of a revoked column or a missing relation where the read failed for one.
@@ -424,7 +424,10 @@ pub(super) fn execute_resolved_plan(
     let (result, lease_lost) =
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
     let data_complete = result.is_ok();
-    let result = close_the_read(result, state, plan, run, &mut summary, &meta);
+    let result = result
+        .map_err(|e| failed_read(e, plan, run.cdc_leg, &meta, &mut summary))
+        .and_then(|()| finalize_export(plan, Some(state), run.split_quality, &mut summary))
+        .and_then(|()| changed_columns::ask_of_added(plan, meta.engines(), &mut summary));
 
     meter.record_on(plan, &mut summary);
 
@@ -450,9 +453,7 @@ pub(super) fn execute_resolved_plan(
         (result, data_complete),
     );
     let finalized = published.finalized;
-    if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
-        finalize::retire_running_marker(plan, &ledger_run_id);
-    }
+    retire_an_outlived_marker(plan, finalized.left_alone, &ledger_run_id, &summary.run_id);
     let delivery = validate_then_publish_marker(
         meta.warehouses(),
         plan,
