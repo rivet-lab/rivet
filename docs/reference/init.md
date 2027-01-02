@@ -141,7 +141,9 @@ The CDC destination is named after the file too (since 0.32.2): `-o rivet.yaml` 
 in a bucket, `rivet/cdc/` / `./output/rivet/cdc/` for a whole-schema stream). init refuses
 `RIVET_INIT_CDC_NAME_TAKEN` (exit 5), writing nothing, when another config in the directory names the
 same destination: write the config under another `-o` name. The scaffold has no `checkpoint:` line: the
-position of the stream is kept in the [state database](state.md#the-position-of-a-cdc-stream-v45).
+position of the stream is kept in the [state database](state.md#the-position-of-a-cdc-stream-v45). Add one
+when the state is in PostgreSQL and the destination is a local folder (not for a PostgreSQL source): the run
+is refused without it.
 
 `rivet cdc --checkpoint <file>` keeps its position in that file and records itself as its owner
 (`<file>.owner`). It is refused the file of an export, and an export the file a `rivet cdc` command

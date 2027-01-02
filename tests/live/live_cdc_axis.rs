@@ -756,7 +756,9 @@ fn a_crash_before_the_ack_is_read_again(kind: SourceType) {
 /// A run stalled past its lease with a part written and not declared. Where another run delivered its changes meanwhile it stops with the lost lease, declares nothing, leaves no file and keeps the position; where nobody took the lease (`alone`) it goes on. An idle run then adds nothing.
 fn a_stream_stalled_past_its_lease(kind: SourceType, alone: bool) {
     needs_stream::<PostgresState>(kind);
-    let mut scn = stream(kind, "lost_lease", 0, &|rig| rig.cdc("rollover: 1"));
+    let mut scn = own_position(kind, "lost_lease", 0, &|rig| {
+        rig.cdc("rollover: 1").relative_checkpoint("cdc.ckpt")
+    });
     let db = ScratchStateDb::new("cdc_lease_lost");
     let url = db.url();
     let state = [("RIVET_STATE_URL", url.as_str())];

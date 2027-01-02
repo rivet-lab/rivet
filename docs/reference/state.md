@@ -165,6 +165,14 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   deleted. Do not copy that file to another host: the two would be one stream, and each would get only what
   the other did not read. Hosts that mount one folder with the config and a SQLite state are one stream too;
   one whose old file holds another position than the state is refused with the same code.
+- **Hosts without a `checkpoint:` line.** With the state in PostgreSQL and a destination of one host alone (a
+  local folder, stdout or a store on localhost) nothing would tell two hosts with one config apart, and each would skip what the
+  other read. So on MySQL, SQL Server, Oracle and MongoDB such a run is refused before it reads,
+  `RIVET_CONFIG_MODE_SETTING_INVALID` (exit 1), also on a single host: add `checkpoint: ./cdc.ckpt` under
+  `cdc:`. No position is kept there, only the `.stream` file. A SQLite state or a destination in a bucket
+  needs no such line, and on PostgreSQL the slot has one reader: give each host a slot of its own. Name a
+  checkpoint too where each host has a store of its own under one address (`http://minio:9000` in a compose
+  file): rivet cannot see that these are two.
 - **An edit taken back.** With a position named by `checkpoint:` the run just goes on from it.
   Without that line an edited name put back goes on from where the stream stands by then, as the
   destination holds what was read in between. A destination put back goes on from its own position, and
@@ -173,8 +181,7 @@ therefore outlive the run, as it must for an incremental cursor: on a worker who
   reason a name put back over a local folder goes on from its own position when the state is in PostgreSQL.
   On a PostgreSQL source the slot no longer holds those changes, so the run is refused,
   `RIVET_SOURCE_CDC_LOG_GAP` (exit 5), and names the other place: move its files, then run `rivet state
-  reset`. Two hosts that share a state should each have a config path, or an export name, of their own:
-  the first run of the second host otherwise starts where the first one stands.
+  reset`.
 - **Streams joined, split and told apart.** On PostgreSQL each slot has its own log, so a changes-only
   stream that joins streams of several slots is refused, `RIVET_SOURCE_CDC_LOG_GAP` (exit 5): put the
   earlier exports back, re-baseline, or accept the gap with `rivet state reset`. Everything else is
