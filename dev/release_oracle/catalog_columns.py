@@ -38,7 +38,7 @@ def told(ask: Ask, engine: str, url: str, statement: str) -> set[str]:
 
 def read(engine: str, row: Mapping, ask: Ask = nsn.sql) -> set[str]:
     """`relation.column` for every catalog column of the release and `relation.column=value` for every coded value it uses."""
-    url = grid.DML_STAND.get(engine, grid.CDC_STAND[engine])
+    url = grid.Stream.of(engine).dml_url or grid.CDC_STAND[engine]
     drop, create, *_ = nsn.seed_sql(engine, nsn.columns(engine)[:1], PROBE)[0]
     for statement in (drop, create):
         made = ask(engine, url, f"{statement};")
