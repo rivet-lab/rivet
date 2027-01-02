@@ -16,6 +16,7 @@ mod lints;
 pub(crate) mod load;
 pub(crate) mod load_target;
 mod notifications;
+pub(crate) mod place;
 pub(crate) mod quantity;
 pub(crate) mod resolve;
 pub(crate) mod rule;
@@ -23,6 +24,7 @@ pub(crate) mod schema;
 pub(crate) mod snowflake_account;
 mod source;
 mod text;
+pub(crate) mod unit_name;
 pub(crate) mod url;
 mod yaml_words;
 

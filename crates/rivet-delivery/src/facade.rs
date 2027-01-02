@@ -1,6 +1,7 @@
 //! The public surface of rivet-delivery: every item named outside the crate, by module path.
 
 pub mod destination {
+    pub use crate::destination::scratch::ScratchFile;
     pub use crate::destination::{
         Destination, DestinationCapabilities, ObjectMeta, WriteCommitProtocol, WriteOutcome,
         add_transient_retries, create_destination, create_destination_for_probe, dest_for_table,

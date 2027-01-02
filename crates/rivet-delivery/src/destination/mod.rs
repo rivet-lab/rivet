@@ -8,9 +8,11 @@ pub(crate) mod gcs;
 pub(crate) mod local;
 pub(crate) mod placeholder;
 mod s3;
+pub(crate) mod scratch;
 pub(crate) mod stdout;
 pub(crate) mod store_writer;
 mod transport;
+mod uploads;
 
 use std::path::Path;
 
@@ -100,6 +102,9 @@ pub trait Destination: Send + Sync {
 
     /// Move `from` to `to` at the destination prefix.
     fn r#move(&self, from: &str, to: &str) -> crate::error::Result<()>;
+
+    /// Abort the uploads that were begun under the destination prefix, never completed, and are of an object whose name `owned` accepts; how many went. None where the store keeps no such upload.
+    fn abort_unfinished_uploads(&self, owned: &dyn Fn(&str) -> bool) -> Result<usize>;
 }
 
 /// Log destination capabilities at DEBUG level and emit a WARN when the backend is not retry-safe but retries are configured.
@@ -196,6 +201,10 @@ impl<D: Destination> Destination for CodedWrites<D> {
 
     fn r#move(&self, from: &str, to: &str) -> Result<()> {
         self.0.r#move(from, to)
+    }
+
+    fn abort_unfinished_uploads(&self, owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+        self.0.abort_unfinished_uploads(owned)
     }
 }
 

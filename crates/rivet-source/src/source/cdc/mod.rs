@@ -1523,6 +1523,17 @@ pub fn table_absent(tag: &str, table: &str, read_as: &str) -> anyhow::Error {
     )
 }
 
+/// The refusal of a configured name a stream cannot follow: `what` its object is and where its changes go, and `instead` the way out.
+pub fn never_followed(tag: &str, table: &str, what: &str, instead: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_CDC_TABLE_UNRESOLVED,
+        format!(
+            "{tag} cdc: `{table}` is {what}, so a stream of it would report success while its \
+             changes are missing. {instead}."
+        ),
+    )
+}
+
 /// Resolve a configured `cdc.checkpoint:` path.
 pub fn resolve_checkpoint(raw: &str, config_dir: &std::path::Path) -> PathBuf {
     let p = std::path::Path::new(raw);

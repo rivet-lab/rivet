@@ -46,6 +46,7 @@ macro_rules! test_ensure {
 
 mod absent;
 mod connect;
+mod group;
 pub(crate) mod retry;
 #[cfg(any(test, feature = "testkit"))]
 mod server_said;
@@ -56,6 +57,7 @@ pub use connect::{
     ConnectCause, ConnectFailed, ConnectHints, Said, Surface, connect_failure, failed_connect_of,
     store_connect_failure,
 };
+pub use group::{FailureGroup, failure_group};
 #[cfg(any(test, feature = "testkit"))]
 pub use server_said::server_said;
 
@@ -191,6 +193,21 @@ pub struct StatementDurationTimeout {
 }
 
 impl StatementDurationTimeout {
+    /// `error`, whose advice is the one for a question about the rows, where it is a stop at the statement limit: `mode: chunked` splits no such question.
+    pub fn of_a_question(error: anyhow::Error) -> anyhow::Error {
+        let stop = match error.downcast::<Self>() {
+            Ok(stop) => stop,
+            Err(other) => return other,
+        };
+        let met = stop.message.split(" — ").next().unwrap_or_default();
+        let message = format!(
+            "{met} — a question about the rows, such as the MIN and MAX of a key, cannot be \
+             answered within the budget; index the column it asks about, or raise \
+             `tuning.statement_timeout_s` (0 = no limit)"
+        );
+        Self { message }.into()
+    }
+
     /// MSSQL client-side statement-duration timeout (no server-side `SET`).
     pub fn mssql(seconds: u64) -> Self {
         Self {
@@ -456,6 +473,7 @@ pub struct CodedError {
     cause: Option<retry::RetryClass>,
     absent: Option<AbsentObject>,
     value_refused: bool,
+    group: Option<FailureGroup>,
     rule: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
@@ -468,6 +486,7 @@ impl CodedError {
             cause: None,
             absent: None,
             value_refused: false,
+            group: None,
             rule: None,
         }
     }
@@ -494,6 +513,11 @@ impl CodedError {
         self.over(retry::classify_error(cause))
             .naming(absent_object(cause))
             .refusing_value(retry::is_value_conversion(cause))
+            .in_group(seeded!(
+                "stop-loses-the-cause-the-history-files",
+                None,
+                failure_group(cause)
+            ))
     }
 
     /// This stop over a cause that names `absent` as an object the server does not hold.
@@ -506,6 +530,17 @@ impl CodedError {
     pub fn refusing_value(mut self, refused: bool) -> Self {
         self.value_refused = refused;
         self
+    }
+
+    /// This stop over a cause the run history files under `group`.
+    pub fn in_group(mut self, group: Option<FailureGroup>) -> Self {
+        self.group = group;
+        self
+    }
+
+    /// The cause the run history files this stop under, when the site that raised it kept one.
+    pub(crate) fn group(&self) -> Option<FailureGroup> {
+        self.group
     }
 
     /// Whether the cause of this stop is the server's refusal to convert a value.
@@ -573,7 +608,11 @@ pub fn coded_from(
     message: impl Into<String>,
     cause: &(dyn std::error::Error + 'static),
 ) -> anyhow::Error {
-    anyhow::Error::new(CodedError::new(code, message).over(retry::classify_driver(driver, cause)))
+    anyhow::Error::new(
+        CodedError::new(code, message)
+            .over(retry::classify_driver(driver, cause))
+            .in_group(group::group_of_driver(driver, cause)),
+    )
 }
 
 /// [`coded_over`] an error `cause` of `driver`, the message `what: cause`.
@@ -911,7 +950,7 @@ pub(crate) mod codes {
         /// this is a non-SQL source (MongoDB) with any `mode:` other than `full`.
         pub const CONFIG_SOURCE_MODE_UNSUPPORTED: Code = usage(
             "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED",
-            "use a mode this source supports (MongoDB: `full`)",
+            "use a mode this source supports (MongoDB: `full` and `cdc`)",
         );
         /// A raw `url:` whose scheme names a different engine than `source.type`.
         pub const CONFIG_SOURCE_URL_SCHEME_MISMATCH: Code = usage(
@@ -1304,7 +1343,7 @@ pub(crate) mod codes {
         /// A batch run's export lease stopped being its own while it ran, so it publishes no manifest and no `_SUCCESS`.
         pub const STATE_RUN_LEASE_LOST: Code = busy(
             "RIVET_STATE_RUN_LEASE_LOST",
-            "run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS`",
+            "run the export again: this run lost its lease (another run took it over while this one was stalled, or the state did not answer until the lease expired) and published no manifest and no `_SUCCESS` after that",
         );
         /// `rivet plan` could not read the source it plans over (no connection, a refused login, a missing table or collection).
         pub const PLAN_SOURCE_UNREADABLE: Code = environment(
@@ -1355,7 +1394,7 @@ pub(crate) mod codes {
         );
         pub const LOAD_ADOPTION_COLUMN_MISMATCH: Code = refusal(
             "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH",
-            "add the export's new columns to the table (`ALTER TABLE … ADD COLUMN`) and re-run; do not rename it aside",
+            "give the table the columns the message names (its old name back to a renamed one, or `ALTER TABLE … ADD COLUMN`) and re-run; do not rename the table aside",
         );
         pub const LOAD_TARGET_NOT_RIVETS: Code = refusal(
             "RIVET_LOAD_TARGET_NOT_RIVETS",
@@ -1374,7 +1413,7 @@ pub(crate) mod codes {
         /// A keyed load's pk or order column lands as a type that does not order or tell rows apart as the source does.
         pub const LOAD_KEY_COLUMN_LANDS_INEXACT: Code = refusal(
             "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT",
-            "declare the column under `columns:` with a type that keeps its order and every digit (`int64`, `decimal(p,s)`, `timestamp_ns`), or cast it in the export's `query:`, as the message names",
+            "declare the column under `columns:` with a type that keeps its order and every digit (`decimal(p,s)`, `timestamp_ns`), or cast it in the export's `query:`, as the message names",
         );
         /// An append load (CDC, incremental, continued key) has no primary key for its dedup.
         pub const LOAD_PRIMARY_KEY_MISSING: Code = usage(
@@ -1391,10 +1430,10 @@ pub(crate) mod codes {
             "RIVET_LOAD_LOOKALIKE_COLUMN",
             "rename the column with Cyrillic look-alike letters in the source to Latin letters, as the message names",
         );
-        /// Two exports of one config resolve to the same warehouse object.
+        /// Two exports of one config resolve to the same warehouse object, or two columns of one export to the same column.
         pub const LOAD_TARGET_COLLISION: Code = usage(
             "RIVET_LOAD_TARGET_COLLISION",
-            "give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own",
+            "give an export with `query:` another `name:` and `prefix:`, or load one of the two into another dataset, schema or database with a config of its own; of two columns with one name, rename one in the source or in a `query:`",
         );
         /// A `destination.prefix` the load cannot list the way the export wrote it.
         pub const LOAD_STAGING_PREFIX_INVALID: Code = usage(
@@ -1451,10 +1490,10 @@ pub(crate) mod codes {
             "RIVET_LOAD_COLUMN_RESPELLED",
             "load the older runs by hand under the old spelling as the message describes, then delete their manifests; every run stays staged",
         );
-        /// A column recorded at microseconds for the warehouse is now delivered at nanoseconds.
+        /// A time column recorded for the warehouse at microseconds or nanoseconds is now delivered at the other unit.
         pub const LOAD_COLUMN_UNIT_CHANGED: Code = refusal(
             "RIVET_LOAD_COLUMN_UNIT_CHANGED",
-            "declare the columns the message names `time` / `timestamp` / `timestamp_tz` under the export's `columns:`; nothing was written",
+            "declare the columns the message names under the export's `columns:` with the type it prints for each; nothing was written",
         );
         /// A column of one table is held under two types whose values do not read equal.
         pub const LOAD_COLUMN_TYPE_CHANGED: Code = refusal(
@@ -1504,7 +1543,7 @@ pub(crate) mod codes {
         /// A manifest whose row count disagrees with its own parts.
         pub const LOAD_MANIFEST_INCONSISTENT: Code = integrity(
             "RIVET_LOAD_MANIFEST_INCONSISTENT",
-            "investigate the run's manifest and parts before loading; re-run the export to replace them",
+            "investigate the run's manifest and parts before loading: restore them, else deliver the rows again as `rivet validate` prints for the export's mode",
         );
         /// A run extracted a different number of rows than its source held.
         pub const LOAD_SOURCE_FILE_MISMATCH: Code = integrity(
@@ -1698,7 +1737,7 @@ pub(crate) mod codes {
         /// An incremental `cursor_column` of a type the cursor cannot render, so it could never advance.
         pub const PLAN_CURSOR_TYPE_UNSUPPORTED: Code = refusal(
             "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED",
-            "use an integer, decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: chunked` or `mode: full`",
+            "use an integer, decimal, text, date, timestamp or uuid `cursor_column:`, or use `mode: full`, or `mode: chunked` where the table has a key",
         );
         /// `settle.column` names a column that is not a date or timestamp.
         pub const CONFIG_SETTLE_COLUMN_NOT_TEMPORAL: Code = usage(
@@ -1733,7 +1772,7 @@ pub(crate) mod codes {
         /// A keyset page ended on the key value it started after: the key's rendering is coarser than its values, so the seek cannot advance.
         pub const SOURCE_KEYSET_KEY_COARSE: Code = refusal(
             "RIVET_SOURCE_KEYSET_KEY_COARSE",
-            "page on a unique key rivet reads exactly: an integer, text, uuid or date column, or a timestamp at microsecond precision or coarser (cast it in a curated query)",
+            "page on a unique key rivet reads exactly: an integer, text, uuid or date column, or a timestamp at microsecond precision or coarser; else use `mode: full`",
         );
         /// `rivet reconcile` found no chunk run recorded for the export.
         pub const STATE_CHUNK_RUN_MISSING: Code = usage(
@@ -1832,7 +1871,7 @@ pub(crate) mod codes {
         /// A transient failure after part of the export was written: a retry inside the run would deliver rows twice.
         pub const RUN_RETRY_WOULD_DUPLICATE: Code = integrity(
             "RIVET_RUN_RETRY_WOULD_DUPLICATE",
-            "run `rivet reconcile` to see what was delivered, then run the export again into a clean prefix, or use a mode with a checkpoint",
+            "run `rivet run` again: it delivers every row the failed run was to deliver, and the files of the failed run belong to no delivery",
         );
         /// The source's columns changed and the export sets `on_schema_drift: fail`.
         pub const RUN_SCHEMA_DRIFT: Code = drift(
@@ -1879,7 +1918,7 @@ pub(crate) mod codes {
         /// A table the CDC reader cannot decode as a whole (Oracle: a column type, name length or width LogMiner does not mine).
         pub const SOURCE_CDC_TABLE_UNSUPPORTED: Code = usage(
             "RIVET_SOURCE_CDC_TABLE_UNSUPPORTED",
-            "export the table in batch (`mode: full`), or capture a table the message's supported list covers",
+            "export the table in batch (`mode: full`, naming in `query:` only the columns batch reads), or capture a table the message's supported list covers",
         );
         /// A `columns_from: grants` table whose account may read no column, or not its key.
         pub const SOURCE_COLUMNS_UNREADABLE: Code = usage(
@@ -1944,7 +1983,7 @@ pub(crate) mod codes {
         /// A MongoDB collection under a keyed load holds `_id` values of more than one BSON type.
         pub const SOURCE_ID_TYPES_MIXED: Code = refusal(
             "RIVET_SOURCE_ID_TYPES_MIXED",
-            "load the collection with `mode: full`, or make its `_id` values one BSON type, drop the change-log table, delete the CDC checkpoint and re-run for a fresh snapshot (loading mixed-type `_id` under a keyed load is tracked in #926)",
+            "re-baseline the stream as the message says, so that its rows carry the type of each `_id` and its load keys on it, or load the collection with `mode: full` under a `destination.prefix` of its own",
         );
         /// An option given a value in a form it does not take (`--format`, `--mode`, `--date`, `--param`).
         pub const CLI_VALUE_INVALID: Code = usage(
@@ -2099,7 +2138,7 @@ pub(crate) mod codes {
         pub const STATE_FILE_CORRUPT: Code = environment(
             "RIVET_STATE_FILE_CORRUPT",
             Retry::Never,
-            "move the state file aside (rivet rebuilds it; cursors and skip-ledgers start fresh), or restore it from a backup",
+            "restore the state file from a backup, or move it aside and run again: rivet rebuilds it, and an export that reads past a stored cursor then stops and says how to go on (one with `{date}` in its destination reads the whole table again)",
         );
         /// `rivet state copy` found no state in the SQLite file it reads.
         pub const STATE_COPY_SOURCE_EMPTY: Code = usage(
@@ -2194,12 +2233,27 @@ fn kind_exit(kind: ErrorKind) -> &'static str {
 pub struct Finding {
     pub id: &'static str,
     pub action: &'static str,
+    /// Whether delivered rows are lost, which a run past its stored progress does not read again.
+    pub loses_rows: bool,
 }
 
 impl Finding {
     /// The finding `id` and what the operator does about it.
     const fn new(id: &'static str, action: &'static str) -> Self {
-        Finding { id, action }
+        Finding {
+            id,
+            action,
+            loses_rows: false,
+        }
+    }
+
+    /// The finding `id` over delivered rows that are lost: how they are delivered again depends on the export's mode, which `rivet validate` prints.
+    const fn lost(id: &'static str, action: &'static str) -> Self {
+        Finding {
+            id,
+            action,
+            loses_rows: true,
+        }
     }
 }
 
@@ -2207,25 +2261,25 @@ impl Finding {
 pub mod findings {
     use crate::error::Finding;
 
-    pub const PART_MISSING: Finding = Finding::new(
+    pub const PART_MISSING: Finding = Finding::lost(
         "RIVET_VERIFY_PART_MISSING",
-        "restore the part from a copy, or run the export again and load the new run",
+        "restore the part from a copy, else deliver its rows again as `rivet validate` prints for the export's mode",
     );
-    pub const PART_SIZE_MISMATCH: Finding = Finding::new(
+    pub const PART_SIZE_MISMATCH: Finding = Finding::lost(
         "RIVET_VERIFY_PART_SIZE_MISMATCH",
-        "the part was cut or replaced after the run: restore it, or run the export again",
+        "the part was cut or replaced after the run: restore it, else deliver its rows again as `rivet validate` prints for the export's mode",
     );
-    pub const PART_CHECKSUM_MISMATCH: Finding = Finding::new(
+    pub const PART_CHECKSUM_MISMATCH: Finding = Finding::lost(
         "RIVET_VERIFY_PART_CHECKSUM_MISMATCH",
-        "the part's bytes changed after the run: restore it, or run the export again",
+        "the part's bytes changed after the run: restore it, else deliver its rows again as `rivet validate` prints for the export's mode",
     );
-    pub const VALUE_CHECKSUM: Finding = Finding::new(
+    pub const VALUE_CHECKSUM: Finding = Finding::lost(
         "RIVET_VERIFY_VALUE_CHECKSUM",
-        "do not load the part: its values are not the ones the run wrote; run the export again",
+        "do not load the part: its values are not the ones the run wrote; deliver its rows again as `rivet validate` prints for the export's mode",
     );
-    pub const PART_ROW_COUNT: Finding = Finding::new(
+    pub const PART_ROW_COUNT: Finding = Finding::lost(
         "RIVET_VERIFY_PART_ROW_COUNT",
-        "do not load the part: it holds another number of rows than the manifest says; run the export again",
+        "do not load the part: it holds another number of rows than the manifest says; deliver its rows again as `rivet validate` prints for the export's mode",
     );
     pub const SOURCE_READBACK: Finding = Finding::new(
         "RIVET_VERIFY_SOURCE_READBACK",
@@ -2243,13 +2297,13 @@ pub mod findings {
         "RIVET_VERIFY_SUCCESS_MALFORMED",
         "another program wrote `_SUCCESS`: find it, then run the export again",
     );
-    pub const SUCCESS_STALE: Finding = Finding::new(
+    pub const SUCCESS_STALE: Finding = Finding::lost(
         "RIVET_VERIFY_SUCCESS_STALE",
-        "`manifest.json` was replaced after `_SUCCESS` was written: find what replaced it, then run the export again",
+        "`manifest.json` was replaced after `_SUCCESS` was written: find what replaced it and restore it, else deliver its rows again as `rivet validate` prints for the export's mode",
     );
-    pub const MANIFEST_INCONSISTENT: Finding = Finding::new(
+    pub const MANIFEST_INCONSISTENT: Finding = Finding::lost(
         "RIVET_VERIFY_MANIFEST_INCONSISTENT",
-        "`manifest.json` was cut or edited: restore it, or run the export again",
+        "`manifest.json` was cut or edited: restore it, else deliver its rows again as `rivet validate` prints for the export's mode",
     );
     pub const MANIFEST_READ_ERROR: Finding = Finding::new(
         "RIVET_VERIFY_MANIFEST_READ_ERROR",
@@ -2275,21 +2329,21 @@ pub mod findings {
         "RIVET_VERIFY_MANIFEST_REQUIRED",
         "run the export, or drop `--prefix` to validate the destination the config names",
     );
-    pub const PARTITION_NOT_DELIVERED: Finding = Finding::new(
+    pub const PARTITION_NOT_DELIVERED: Finding = Finding::lost(
         "RIVET_VERIFY_PARTITION_NOT_DELIVERED",
-        "run the export: the source holds rows for this partition",
+        "the source holds rows for this partition: run the export if they are newer than its last run, else deliver them again as `rivet validate` prints for the export's mode",
     );
-    pub const DELIVERY_ABSENT: Finding = Finding::new(
+    pub const DELIVERY_ABSENT: Finding = Finding::lost(
         "RIVET_VERIFY_DELIVERY_ABSENT",
-        "the files of a recorded run are gone: restore them, or run the export again",
+        "the files of a recorded run are gone: restore them, else deliver its rows again as `rivet validate` prints for the export's mode",
     );
     pub const DELIVERY_UNFINISHED: Finding = Finding::new(
         "RIVET_VERIFY_DELIVERY_UNFINISHED",
         "the run that began at the prefix did not finish and left no manifest: run the export again, then validate",
     );
-    pub const MANIFEST_MISSING: Finding = Finding::new(
+    pub const MANIFEST_MISSING: Finding = Finding::lost(
         "RIVET_VERIFY_MANIFEST_MISSING",
-        "`manifest.json` is gone while `_SUCCESS` stands: restore it, or run the export again",
+        "`manifest.json` is gone while `_SUCCESS` stands: restore it, else deliver its rows again as `rivet validate` prints for the export's mode",
     );
     pub const RUN_NOT_SUCCESSFUL: Finding = Finding::new(
         "RIVET_VERIFY_RUN_NOT_SUCCESSFUL",

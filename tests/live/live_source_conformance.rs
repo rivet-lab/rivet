@@ -12,6 +12,9 @@ use arrow::record_batch::RecordBatch;
 use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use crate::kept_types::kept_types_keep_values;
+use crate::server_truth::{
+    a_hypertable_keeps_its_key, named_keys_hold, the_primary_key_tells_rows_apart,
+};
 use rivet::config::{IncrementalCursorMode, SourceType};
 use rivet::source::catalog::{
     CapturedFacts, CapturedTable, Catalog, ColumnMark, Filled, HoldsNull, nullability,
@@ -360,10 +363,16 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
                 names_the_error_of_a_probe_of_a_user_type(s, engine);
             }
         }
-        SourceMethod::LimitStatements => stops_at_the_lock_limit(s, engine),
+        SourceMethod::LimitStatements => {
+            crate::live_keyset_parallel::assert_a_question_keeps_the_limit_on(engine, s);
+            stops_at_the_lock_limit(s, engine);
+        }
         SourceMethod::Renew => renews_without_the_last_limits(s, engine),
         SourceMethod::ReplicationSlotExists => tells_a_slot(s, engine),
-        SourceMethod::IntrospectForChunking => introspects(s, engine, table),
+        SourceMethod::IntrospectForChunking => {
+            introspects(s, engine, table);
+            named_keys_hold(s, engine);
+        }
         SourceMethod::RefuseUnstreamable => refuses_what_no_stream_captures(s, engine, table),
         SourceMethod::SampleGovernorPressure => samples_the_servers_counter(s, engine),
         SourceMethod::HarmCounters => counters_are_the_engines_own(s, way.counters),
@@ -379,7 +388,13 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
             });
             types_a_literal_as_the_read_delivers_it(s, table);
         }
-        SourceMethod::PrimaryKey => answers_the_key_in_key_order(s, engine, table),
+        SourceMethod::PrimaryKey => {
+            answers_the_key_in_key_order(s, engine, table);
+            the_primary_key_tells_rows_apart(s, engine);
+            if matches!(engine, SqlEngine::Pg) {
+                a_hypertable_keeps_its_key();
+            }
+        }
         SourceMethod::ReadableColumns => reads_every_column(s, engine, table),
         SourceMethod::ColumnNullable => {
             tells_nullable_columns(s, engine, table);
@@ -415,6 +430,7 @@ fn a_sql_engine_answers(engine: SqlEngine, method: SourceMethod) -> Vec<SourceMe
 /// A lock limit of one second.
 const LOCK_LIMIT: StatementLimits = StatementLimits {
     statement_timeout_s: 0,
+    question_timeout_s: 0,
     lock_timeout_s: 1,
 };
 
@@ -445,6 +461,11 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
                 .query_scalar(&Statement::in_test("SELECT @@LOCK_TIMEOUT"))
                 .unwrap();
             assert_eq!(set.as_deref(), Some("1000"), "the session's limit");
+            s.limit_statements(Default::default()).unwrap();
+            let set = s
+                .query_scalar(&Statement::in_test("SELECT @@LOCK_TIMEOUT"))
+                .unwrap();
+            assert_eq!(set.as_deref(), Some("-1"), "no limit of the export before");
         } else {
             assert!(waited >= 500, "waited {waited} ms");
         }
@@ -1229,6 +1250,12 @@ fn mongo_answers(method: SourceMethod) -> Vec<SourceMethod> {
                     .unwrap()
                     .as_deref(),
                 Some("40")
+            );
+            crate::live_stop_class::slow_view(&m, &db);
+            crate::live_keyset_parallel::assert_a_question_keeps_the_standing_limit(
+                s,
+                "SELECT COUNT(*) FROM slow",
+                (count, "40"),
             );
         }
         SourceMethod::Renew => {

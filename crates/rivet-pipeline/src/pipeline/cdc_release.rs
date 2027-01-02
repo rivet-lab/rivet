@@ -91,6 +91,7 @@ impl<'a> EngineSlots<'a> {
             checkpoint: None,
             position: None,
             prior: Default::default(),
+            keys_owed: &[],
             anew: false,
             export_args: None,
         })
@@ -585,7 +586,7 @@ mod tests {
             let kept = !outcome_is_stop;
             assert_eq!(slots.exists("s_o").unwrap(), kept);
             let recorded = slot_positions.confirmed(&position, "s_o").unwrap();
-            assert_eq!(recorded.is_some(), kept);
+            assert_eq!(!recorded.is_empty(), kept);
             assert_eq!(dir.path().join("cdc/o.ckpt").exists(), kept);
             assert_eq!(
                 state

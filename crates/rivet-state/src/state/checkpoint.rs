@@ -1,5 +1,6 @@
 use crate::scalar::{count_usize, to_i64};
 use crate::state::lite::Lite as _;
+use crate::state::metrics::whole_runs;
 use rusqlite::TransactionBehavior;
 
 use crate::error::Result;
@@ -122,10 +123,13 @@ impl ChunkRuns<'_> {
         run_id: &str,
     ) -> Result<Option<String>> {
         self.store.db.query_opt(
-            "SELECT m.run_id FROM export_metrics m JOIN chunk_run c ON c.run_id = ?2 \
-             WHERE m.export_name = ?1 AND m.status = 'success' AND c.source IS NULL \
-               AND m.run_id <> c.run_id AND m.run_at > c.created_at \
-             ORDER BY m.id DESC LIMIT 1",
+            &format!(
+                "SELECT m.run_id FROM export_metrics m JOIN chunk_run c ON c.run_id = ?2 \
+                 WHERE m.export_name = ?1 AND m.status = 'success' AND c.source IS NULL \
+                   AND m.run_id <> c.run_id AND m.run_at > c.created_at AND {} \
+                 ORDER BY m.id DESC LIMIT 1",
+                whole_runs()
+            ),
             &[export_name.into(), run_id.into()],
             |r| r.text(0),
         )

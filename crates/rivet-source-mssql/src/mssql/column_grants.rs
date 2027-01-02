@@ -158,16 +158,7 @@ pub(crate) fn captured_columns(src: &mut MssqlSource, instance: &str) -> Result<
             },
             tiberius::error::Error::code,
         ))
-        .map_err(|e| {
-            crate::source::cdc::step_failed(
-                &MSSQL,
-                &format!(
-                    "sqlserver cdc: reading cdc.captured_columns for capture instance \
-                     '{instance}' (the login needs SELECT on the cdc schema)"
-                ),
-                e,
-            )
-        })?;
+        .map_err(|e| crate::mssql::cdc::catalog_unread("cdc.captured_columns", instance, e))?;
     let mut capture: Option<Capture> = None;
     for row in &rows {
         let (Some(schema), Some(table), Some(name)) = (

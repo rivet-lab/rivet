@@ -1,9 +1,9 @@
 //! What an Oracle error number means: its retry class, the relation it says is missing, a value it refused.
 
-use crate::error::AbsentObject;
 use crate::error::retry::{
     PERMANENT, RetryClass, TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, transient,
 };
+use crate::error::{AbsentObject, FailureGroup};
 
 /// The class of an Oracle number: a lost or killed session reconnects, a session or process cap waits, a lock or resource wait that timed out and a deadlock clear on their own; any other number is final.
 pub(super) fn oracle_number_class(code: usize) -> RetryClass {
@@ -21,6 +21,22 @@ pub(super) fn oracle_number_class(code: usize) -> RetryClass {
 /// Whether an Oracle number refuses a value: ORA-01722 (number), ORA-01858 and ORA-01861 (date format), ORA-01841 (year).
 pub(super) fn oracle_refuses_a_value(code: usize) -> bool {
     matches!(code, 1722 | 1841 | 1858 | 1861)
+}
+
+/// The cause an Oracle number names (<https://docs.oracle.com/en/error-help/db/>).
+pub(super) fn oracle_group(code: usize) -> Option<FailureGroup> {
+    FailureGroup::filed(
+        &code,
+        &[
+            (&[60], FailureGroup::Deadlock),
+            (&[54, 2049, 30006], FailureGroup::LockTimeout),
+            (&[1031], FailureGroup::Privilege),
+            (&[1017, 1045, 28000], FailureGroup::SourceAuth),
+            (&[12505, 12514], FailureGroup::DatabaseNotFound),
+            (&[1652, 1653, 1654], FailureGroup::DiskFull),
+            (&[4030, 4031], FailureGroup::OutOfMemory),
+        ],
+    )
 }
 
 /// The object an Oracle error number names as absent: ORA-00942.
@@ -78,6 +94,27 @@ mod tests {
         }
         for code in [942, 1721, 1840, 1860] {
             assert!(!oracle_refuses_a_value(code), "{code}");
+        }
+    }
+
+    /// The history files a failure under the cause its number names, and a neighbour of it under none.
+    #[test]
+    fn a_number_names_the_group_of_a_failure() {
+        use crate::error::FailureGroup as G;
+        use crate::source::oracle::errors::oracle_group;
+        for (group, codes) in [
+            (Some(G::Deadlock), &[60][..]),
+            (Some(G::LockTimeout), &[54, 2049, 30006]),
+            (Some(G::Privilege), &[1031]),
+            (Some(G::SourceAuth), &[1017, 1045, 28000]),
+            (Some(G::DatabaseNotFound), &[12505, 12514]),
+            (Some(G::DiskFull), &[1652, 1653, 1654]),
+            (Some(G::OutOfMemory), &[4030, 4031]),
+            (None, &[0, 61, 904, 1013, 1651, 1655]),
+        ] {
+            for code in codes {
+                assert_eq!(oracle_group(*code), group, "{code}");
+            }
         }
     }
 }
