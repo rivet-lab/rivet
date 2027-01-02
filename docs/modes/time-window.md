@@ -63,7 +63,8 @@ partitioned table, a table with row security (PostgreSQL). To be sure, read the 
 
 Even with the index it does not find a text that starts with a year in another form (`2026/12/30`,
 `2026 12 30`, `2026-12`), which can sort below the window too, nor every day behind other marks
-(`"20261231"`, `+1767312000`, a tab on some collations).
+(`"20261231"`, `+1767312000`, a tab on some collations), nor a lone `20/12/2026` where the collation passes
+over the `/`.
 
 Oracle reads the text as a time in its own format and stops on any other.
 

@@ -474,7 +474,7 @@ fn day_columns(engine: SqlEngine, first: chrono::NaiveDate) -> Vec<DayColumn> {
     };
     let other = texts(&["01/12/2999"]);
     let hidden = || {
-        let keys = texts(&["0001-01-01", "20/12/2999"]);
+        let keys = texts(&["0001-01-01", "19/12/2999"]);
         day_column("VARCHAR(50)", &keys, &[], &[Days::Window])
     };
     let strays = || DayColumn {
