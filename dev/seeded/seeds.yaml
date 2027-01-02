@@ -6421,6 +6421,7 @@ seeds:
         cells:
           - "lib:a_relative_path_has_moved_only_when_the_old_place_alone_holds_the_export"
           - a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow
+          - a_relative_path_of_partitions_moved_by_the_upgrade_is_refused_until_the_files_follow
       mysql:
         cells: ["lib:a_relative_path_has_moved_only_when_the_old_place_alone_holds_the_export"]
       mssql:
@@ -11954,9 +11955,26 @@ seeds:
       mysql:
         na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
       oracle:
-        na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
+        na: "the switch is in the SQL Server reader; the Oracle batch reader has oracle-broken-text-unnamed, its stream oracle-cdc-broken-text-replaced"
       mongo:
         na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
+  - name: oracle-broken-text-unnamed
+    class: "an Oracle text that is not valid in its own encoding (an NVARCHAR2 with half of a surrogate pair, a VARCHAR2 with bytes that are not UTF-8) stops a batch export as a failed query that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the driver's words `invalid encoded string`; the column is now found by reading fewer and fewer text columns after such a failure"
+    scope: source
+    switch: oracle-broken-text-unnamed
+    engines:
+      oracle:
+        cells:
+          - a_text_with_no_utf8_form_is_refused_by_name_past_a_position_by_key_and_whole
+      postgres:
+        na: "the switch is in the Oracle reader; the PostgreSQL reader has pg-broken-text-unnamed"
+      mysql:
+        na: "the switch is in the Oracle reader; the MySQL reader already names the column of a ucs2 text with half of a surrogate pair"
+      mssql:
+        na: "the switch is in the Oracle reader; the SQL Server reader has mssql-broken-text-unnamed"
+      mongo:
+        na: "the switch is in the Oracle reader; the MongoDB reader has mongo-broken-text-unnamed"
   - name: pg-broken-text-unnamed
     class: "a PostgreSQL text with no UTF-8 form, unchecked bytes of a SQL_ASCII database or an unassigned byte of a WIN1252 one, stops a batch export or a CDC stream as a failed query that names no column, instead of a coded refusal of the value"
     history: "found 2027-01-01 on 0.35.0: exit 1 with the server's words `invalid byte sequence for encoding \"UTF8\"`"
@@ -11972,7 +11990,7 @@ seeds:
       mssql:
         na: "the switch is in the PostgreSQL reader; the SQL Server reader has mssql-broken-text-unnamed"
       oracle:
-        na: "the switch is in the PostgreSQL reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column in a batch export, a follow-up"
+        na: "the switch is in the PostgreSQL reader; the Oracle batch reader has oracle-broken-text-unnamed"
       mongo:
         na: "the switch is in the PostgreSQL reader; the MongoDB reader has mongo-broken-text-unnamed"
   - name: oracle-cdc-broken-text-replaced
@@ -13882,6 +13900,98 @@ seeds:
           - bytes_declared_text_stop_a_stream_load_into_iceberg_oracle
       mongo:
         na: "a collection lands as its `_id` and one document column, which is text under every type `columns:` takes; a_load_of_types_that_read_equal_is_not_stopped asserts its runs load together"
+
+  - name: load-adds-a-lost-column-again
+    class: "a column of the warehouse table that earlier loads filled is dropped or renamed by hand, and `rivet load` adds it again as a new one: every row loaded before reads NULL there, exit 0"
+    history: "2027-01-01 - the walk of changes between two commands: a dropped column on five engines and a renamed one on the four SQL engines into ClickHouse, 0.35.0 too"
+    scope: source
+    switch: load-adds-a-lost-column-again
+    engines:
+      postgres:
+        cells:
+          - a_lost_column_stops_an_incremental_load_postgres
+          - a_lost_column_stops_a_keyset_load_postgres
+          - a_lost_column_stops_a_stream_load_postgres
+          - "lib:a_table_that_lost_a_loaded_column_stops_the_load_on_every_cycle"
+      mysql:
+        cells:
+          - a_lost_column_stops_an_incremental_load_mysql
+          - a_lost_column_stops_a_keyset_load_mysql
+          - a_lost_column_stops_a_stream_load_mysql
+      mssql:
+        cells:
+          - a_lost_column_stops_an_incremental_load_mssql
+          - a_lost_column_stops_a_keyset_load_mssql
+          - a_lost_column_stops_a_stream_load_mssql
+      oracle:
+        cells:
+          - a_lost_column_stops_an_incremental_load_oracle
+          - a_lost_column_stops_a_keyset_load_oracle
+          - a_lost_column_stops_a_stream_load_oracle
+      mongo:
+        cells:
+          - a_lost_column_stops_a_resume_load
+          - a_lost_column_stops_a_stream_load_mongo
+
+  - name: iceberg-tells-columns-apart-by-case
+    class: "a source column gets the same name in another letter case, `rivet load` gives the Iceberg table a second column for it, and the readers, which match names in any case, read one of the two as NULL in every row, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by a hand run on the branch of PR 2205 and on main"
+    scope: source
+    switch: iceberg-tells-columns-apart-by-case
+    engines:
+      postgres:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_postgres
+      mysql:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_mysql
+      mssql:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_mssql
+      oracle:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whose names rivet gives"
+
+  - name: iceberg-forgets-the-names-of-a-column
+    class: "another writer renames a column of the Iceberg table, and `rivet compact` or the next `rivet load` looks for it in the older files by its new name only: their rows read NULL, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by the critic of PR 2217 on its branch and on main"
+    scope: source
+    switch: iceberg-forgets-the-names-of-a-column
+    engines:
+      postgres:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_postgres
+      mysql:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mysql
+      mssql:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql
+      oracle:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle
+      mongo:
+        na: "the walk is a source column renamed beside the table's, and a collection lands as its `_id` and one document column, whose names rivet gives"
+
+  - name: load-takes-two-columns-of-one-name
+    class: "a source table has two columns whose names differ only in letter case, the target takes them for one, and the table `rivet load` makes reads one of them as NULL and the other under its name, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by a hand run on main"
+    scope: target
+    switch: load-takes-two-columns-of-one-name
+    engines:
+      bigquery:
+        cells:
+          - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
+      snowflake:
+        cells:
+          - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
+      clickhouse:
+        na: "ClickHouse tells column names apart by letter case, so both columns land"
+      iceberg:
+        cells:
+          - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
 
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"
