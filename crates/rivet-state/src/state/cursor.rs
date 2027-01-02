@@ -4429,13 +4429,21 @@ mod tests {
             s.cursors().update_with_column(now, "10").unwrap();
             let want = if kept { opened } else { now };
             let held = column(&s, "SELECT population FROM export_state");
-            assert_eq!(held, [want.population.clone()], "{run}");
+            assert_eq!(
+                held.as_slice(),
+                std::slice::from_ref(&want.population),
+                "{run}"
+            );
         }
         let s = store();
         s.cursors().update_with_column(&first, "10").unwrap();
         s.cursors().update_with_column(&later, "11").unwrap();
         let held = column(&s, "SELECT population FROM export_state");
-        assert_eq!(held, [later.population.clone()], "no run is unfinished");
+        assert_eq!(
+            held.as_slice(),
+            std::slice::from_ref(&later.population),
+            "no run is unfinished"
+        );
     }
 
     /// Another spelling of the database is another stream, told by the databases and never as a table created again, until accepted; progress that names no database takes the first it meets, and a run that names none continues.
