@@ -3,6 +3,7 @@
 use crate::journal::{PlanSnapshot, RunEvent, RunJournal};
 use crate::manifest::ManifestPart;
 use crate::pipeline::ipc::{self, ChildEvent};
+use crate::pipeline::job::metrics::OwedRow;
 use crate::pipeline::keyset;
 use crate::pipeline::parent_ui;
 use crate::pipeline::{format_bytes, multi_export_mode, strip_chunked_recovery_hint};
@@ -102,6 +103,8 @@ pub struct RunSummary {
     pub from_first_key: Option<bool>,
     /// The source columns as the run resolved them at OPEN — what the load spec records.
     pub open_mappings: Option<Vec<crate::types::TypeMapping>>,
+    /// What the rows delivered before hold under those columns.
+    pub earlier_rows: crate::pipeline::changed_columns::EarlierRows,
     /// Schema baselines this run observed, stored only when the run ends clean.
     pub pending_baselines: crate::state::PendingBaselines,
     /// The source primary key of the run's table, read at OPEN with the mappings.
@@ -244,7 +247,14 @@ impl RunSummary {
         self.files_committed - self.adopted.len()
     }
 
+    /// A summary of a test, whose final row nobody writes.
+    #[cfg(test)]
     pub(super) fn new(plan: &ResolvedRunPlan) -> Self {
+        Self::owing(plan, &OwedRow::for_test())
+    }
+
+    /// The summary of a run that starts now: the parts recorded under it open a `running` metrics row, so its caller holds the row it `owes`.
+    pub(super) fn owing(plan: &ResolvedRunPlan, _owes: &OwedRow) -> Self {
         let run_id = fresh_run_id(&plan.export_name);
         let mut journal = RunJournal::new(&run_id, &plan.export_name);
         journal.record(RunEvent::PlanResolved(Box::new(plan_snapshot_from(plan))));
@@ -316,6 +326,7 @@ impl RunSummary {
             cursor_high: None,
             from_first_key: None,
             open_mappings: None,
+            earlier_rows: Default::default(),
             pending_baselines: crate::pipeline::schema_drift::baselines_of(plan),
             open_primary_key: None,
             open_finer_than_microsecond: Vec::new(),
@@ -384,6 +395,7 @@ impl RunSummary {
             cursor_high: None,
             from_first_key: None,
             open_mappings: None,
+            earlier_rows: Default::default(),
             pending_baselines: Default::default(),
             open_primary_key: None,
             open_finer_than_microsecond: Vec::new(),

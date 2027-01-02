@@ -130,8 +130,8 @@ pub fn overlay_measured_rows(
     }
     let measured = state
         .metrics()
-        .get_metrics(
-            Some(crate::state::RunScope::new(&diag.export_name, source_key)),
+        .whole_run_history(
+            crate::state::RunScope::new(&diag.export_name, source_key),
             25,
         )
         .ok()

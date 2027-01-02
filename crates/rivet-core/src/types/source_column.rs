@@ -19,6 +19,8 @@ pub struct SourceColumn {
     pub length: Option<u64>,
     /// Fractional-second precision of a temporal type when declared.
     pub(crate) datetime_precision: Option<u8>,
+    /// The number the source's catalog gives the column for as long as it lives; `None` where it gives none or the read does not tell it.
+    pub number: Option<i64>,
 }
 
 impl SourceColumn {
@@ -32,7 +34,13 @@ impl SourceColumn {
             scale: None,
             length: None,
             datetime_precision: None,
+            number: None,
         }
+    }
+
+    /// This column under the `number` its catalog gives it.
+    pub fn numbered(self, number: Option<i64>) -> Self {
+        Self { number, ..self }
     }
 
     /// Convenience constructor for declared decimal columns.
@@ -51,6 +59,7 @@ impl SourceColumn {
             scale: Some(scale),
             length: None,
             datetime_precision: None,
+            number: None,
         }
     }
 }
@@ -69,6 +78,16 @@ mod tests {
         assert_eq!(c.scale, None);
         assert_eq!(c.length, None);
         assert_eq!(c.datetime_precision, None);
+    }
+
+    /// A column has no number until its catalog gives one, and keeps all else it was told.
+    #[test]
+    fn a_column_takes_the_number_of_its_catalog() {
+        let plain = SourceColumn::simple("id", "int8", false);
+        assert_eq!(plain.number, None);
+        let numbered = plain.clone().numbered(Some(3));
+        assert_eq!(numbered.number, Some(3));
+        assert_eq!(numbered.numbered(None), plain);
     }
 
     #[test]

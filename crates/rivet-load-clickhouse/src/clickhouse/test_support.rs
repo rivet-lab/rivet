@@ -11,6 +11,7 @@ pub(super) fn spec(name: &str, ty: RivetType) -> TargetColumnSpec {
         rivet_type: &ty,
         arrow_type: None,
         fidelity: TypeFidelity::Exact,
+        declared_json: false,
     })
 }
 

@@ -302,6 +302,20 @@ Rivet normalises four different source mechanisms behind one `ChangeStream`:
 MySQL and PostgreSQL expose the log to the client; SQL Server does not — there a
 server-side Agent extracts the log into change tables that rivet polls.
 
+### What a stream can follow
+
+The log names the table a row was written to. An object that stores no rows of its own, or whose
+changes the log does not hold, is refused by `check`, `doctor` and `run` before any write
+(`RIVET_SOURCE_CDC_TABLE_UNRESOLVED`, exit 1, unless the table says otherwise). Capture the table
+under it, or export it with `mode: full`.
+
+| Engine | Delivered | Refused |
+| ------ | --------- | ------- |
+| **MySQL** | tables, partitioned ones under their own name | views, those of `information_schema` included; `MERGE`, `FEDERATED` and `performance_schema` tables; `mysql.general_log` and `mysql.slow_log` |
+| **PostgreSQL** | tables and single partitions. With a warning: a parent of inherited tables (its own rows only) and a materialized view (only `REFRESH ... CONCURRENTLY` is logged) | views, partitioned parents, foreign and `UNLOGGED` tables |
+| **SQL Server** | tables with a capture instance, partitioned and temporal ones included | the server itself enables capture on nothing else |
+| **Oracle** | tables, partitioned and index-organized ones included, and materialized views with ALL COLUMNS logging | views, external and global temporary tables; a synonym (`RIVET_SOURCE_TABLE_NOT_FOUND`: name the table) |
+
 ---
 
 ## Permissions & prerequisites
@@ -1087,7 +1101,7 @@ the PK + `__op` above.
 
 Verified cross-engine on a CDC part: **DuckDB** reads `json` natively, **ClickHouse**
 as `String` (`JSONExtract*` parses it), **BigQuery** as `BYTES` (`PARSE_JSON` after
-`SAFE_CONVERT_BYTES_TO_STRING`); integers keep their width (`INT32`/`INT64`) and
+`SAFE_CONVERT_BYTES_TO_STRING`) where it guesses the type, and as `STRING` through `rivet load`; integers keep their width (`INT32`/`INT64`) and
 timestamps their microseconds. The JSON text round-trips losslessly in all three — the
 type that auto-detects differs, the data does not.
 

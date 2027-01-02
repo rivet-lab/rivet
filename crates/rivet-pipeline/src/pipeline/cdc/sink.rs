@@ -18,6 +18,7 @@ use crate::manifest::{
     ColumnFill, ColumnRename, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
     ManifestStatus, PartStatus, RunManifest, file_token,
 };
+use crate::pipeline::cdc::Hold;
 use crate::pipeline::commit::{PartRecord, write_part_file};
 use crate::pipeline::manifest_writer::{
     Commit, is_unmarked_stop, write_manifest, write_manifest_as,
@@ -111,6 +112,11 @@ impl Fills {
         })
     }
 
+    /// The values as a manifest states them.
+    pub(crate) fn stated(self) -> Vec<ColumnFill> {
+        self.stated
+    }
+
     /// These fills with the columns `renamed` since the stream last read the table.
     pub(crate) fn under_new_names(self, renamed: Vec<ColumnRename>) -> Self {
         Self { renamed, ..self }
@@ -152,6 +158,8 @@ pub(crate) struct SinkConfig<'a> {
     pub reschema: Option<Reschema<'a>>,
     /// Whether the outputs' columns were read after the last change this run reads was written (a bounded run).
     pub columns_settled: bool,
+    /// What the run may still do as the holder of its export lease.
+    pub hold: Hold<'a>,
 }
 
 /// Re-resolve one captured table's columns (and gate them by `on_schema_drift`) mid-run.
@@ -334,6 +342,11 @@ struct ClosedPart {
     held: PartFacts,
 }
 
+/// What the name of every part file the capture run `run_id` writes starts with.
+pub(crate) fn part_prefix(run_id: &str) -> String {
+    format!("cdc-{}-", file_token(run_id))
+}
+
 /// Names the temporary directory when the disk refused a part.
 fn unwritten_part(e: anyhow::Error) -> anyhow::Error {
     if !e.chain().any(|c| c.is::<std::io::Error>()) {
@@ -442,6 +455,8 @@ struct Delivered {
     nulled: std::collections::BTreeMap<String, u64>,
     /// How many of `parts` the last per-roll manifest already declared.
     manifested: usize,
+    /// How many of `parts` a manifest was written to declare, whether or not the write was seen to succeed.
+    offered: usize,
     /// Whether this table's `running` marker is already at the destination.
     marked: bool,
 }
@@ -468,6 +483,7 @@ struct SinkRun<'a> {
     state: Option<&'a crate::state::StateStore>,
     /// The most `(rows, bytes)` a transaction may keep out of its open part.
     held_caps: (usize, usize),
+    hold: &'a Hold<'a>,
 }
 
 impl<'a> TableSink<'a> {
@@ -664,6 +680,19 @@ impl TableSink<'_> {
         )
     }
 
+    /// Removes the parts no manifest was asked to declare, whose changes the run that took the export lease reads again.
+    fn remove_undeclared(&self) {
+        for part in self.delivered.parts.iter().skip(self.delivered.offered) {
+            if let Err(e) = self.out.dest.remove(&part.file_name) {
+                log::warn!(
+                    "cdc: '{}': part {} of this run stays, and its changes are delivered by another run too; delete it by hand: {e:#}",
+                    self.out.table,
+                    part.file_name
+                );
+            }
+        }
+    }
+
     /// Whether this table has changes no roll has delivered.
     fn has_rows(&self) -> bool {
         !self.buf.rows.is_empty() || self.open.is_some() || !self.closed.is_empty()
@@ -814,7 +843,8 @@ impl TableSink<'_> {
         warn_of_nulled_dates(engine, &closed);
         for (k, ClosedPart { tmp, held }) in closed.into_iter().enumerate() {
             let file_name = format!(
-                "cdc-{run_token}-{:06}.{}",
+                "{}{:06}.{}",
+                part_prefix(run_token),
                 self.delivered.seq + k,
                 format.label()
             );
@@ -1082,6 +1112,7 @@ fn roll_all(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>, drain: &mut Drain<'_
         crate::test_hook::maybe_pause_at("cdc_after_parts_before_ack");
     }
     if drain.owes_an_ack() {
+        run.hold.confirm()?;
         declare_parts(sinks, run)?;
         drain.save_last()?;
         crate::test_hook::maybe_panic_at("cdc_after_checkpoint_before_ack");
@@ -1100,6 +1131,9 @@ fn declare_parts(sinks: &mut [TableSink<'_>], run: &SinkRun<'_>) -> Result<()> {
         .iter_mut()
         .filter(|s| s.delivered.parts.len() != s.delivered.manifested)
         .collect();
+    for sink in &mut dirty {
+        sink.delivered.offered = sink.delivered.parts.len();
+    }
     let pending: Vec<(&dyn crate::destination::Destination, RunManifest)> = dirty
         .iter()
         .map(|s| (s.out.dest, s.manifest(run)))
@@ -1134,6 +1168,7 @@ pub(crate) fn run_to_files(
             started_at: &cfg.started_at,
             state: cfg.state,
             held_caps: (max_tx_rows(), max_tx_bytes()),
+            hold: &cfg.hold,
         },
         policy: RolloverPolicy {
             rollover_rows: cfg.rollover,
@@ -1146,12 +1181,11 @@ pub(crate) fn run_to_files(
         held_bytes: ResidentBytes::default(),
     };
     let tables: Vec<String> = files.sinks.iter().map(|s| s.out.table.clone()).collect();
-    let drained = files.drain(Drain::new(
-        stream,
-        &tables,
-        cfg.checkpoint.as_deref(),
-        cfg.max_events,
-    ));
+    let permit = || cfg.hold.check();
+    let drained = files.drain(
+        Drain::new(stream, &tables, cfg.checkpoint.as_deref(), cfg.max_events)
+            .while_permitted(&permit),
+    );
 
     crate::test_hook::maybe_panic_at("cdc_before_manifest");
 
@@ -1164,6 +1198,7 @@ fn close_run(
     run: &SinkRun<'_>,
     drain: Result<()>,
 ) -> (Vec<RunManifest>, Result<()>) {
+    let drain = drain.and_then(|()| run.hold.confirm());
     let manifests: Vec<RunManifest> = sinks.iter().map(|s| s.manifest(run)).collect();
     let write_err: Option<anyhow::Error> = if drain.is_ok() {
         let jobs: Vec<(&dyn crate::destination::Destination, &RunManifest)> = sinks
@@ -1178,6 +1213,9 @@ fn close_run(
         .filter_map(Result::err)
         .min_by_key(is_unmarked_stop)
     } else {
+        if run.hold.check().is_err() {
+            sinks.iter().for_each(TableSink::remove_undeclared);
+        }
         for s in sinks
             .iter()
             .filter(|s| s.delivered.marked && s.delivered.manifested == 0)
@@ -1738,6 +1776,7 @@ mod partition_budget_tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let arrays: Vec<ArrayRef> = (0..5i64)
             .map(|k| crate::test_arrow::array_ref(Int64Array::from(vec![k * 10 + 1, k * 10 + 2])))
@@ -1770,6 +1809,7 @@ mod partition_budget_tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let r = crate::plan::rollover::PartitionRollover {
             column: "created_at".into(),
@@ -1803,7 +1843,9 @@ mod partition_budget_tests {
 #[cfg(test)]
 mod tests {
     use crate::config::SourceType;
+    use crate::pipeline::cdc::Hold;
     use crate::pipeline::cdc::sink;
+    use crate::state::LoadLease;
     use std::collections::VecDeque;
 
     use crate::config::FormatType;
@@ -1967,6 +2009,137 @@ mod tests {
         fn checkpoint_of(&self, position: &Position) -> Position {
             position.clone()
         }
+    }
+
+    /// A [`FrontierStream`] whose run loses its lease once `.2` changes are left.
+    struct StallingStream<'l>(FakeStream, Position, usize, &'l LoadLease<'l>);
+
+    impl ChangeStream for StallingStream<'_> {
+        fn engine(&self) -> SourceType {
+            SourceType::Mssql
+        }
+
+        fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
+            None
+        }
+        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
+            None
+        }
+        fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+            if self.0.events.len() == self.2 {
+                self.3.lose_for_test();
+            }
+            self.0.next_change()
+        }
+        fn ack(&mut self, position: &Position) -> Result<()> {
+            self.0.ack(position)
+        }
+        fn drained_frontier(&self) -> Option<Position> {
+            Some(self.1.clone())
+        }
+
+        fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
+            Ok(crate::source::cdc::RowImage::Whole)
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
+            &crate::source::cdc::OpenedKeys::NOT_READ
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(
+            &self,
+            _configured: &str,
+        ) -> Option<crate::source::cdc::ReadableColumns> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
+        }
+    }
+
+    /// The names in `dir` that start with `prefix`.
+    fn names(dir: &std::path::Path, prefix: &str) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(prefix))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A run that loses its export lease keeps what it published, and neither publishes, moves the position nor leaves a part after that.
+    #[test]
+    fn a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position() {
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        for (left, parts, saved) in [(4, 0, None), (3, 0, None), (1, 1, Some(2)), (0, 2, Some(4))] {
+            let (out, at) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let dest = local_dest(&out);
+            let (cols, ckpt) = (int_col(), at.path().join("ck"));
+            let lease = LoadLease::kept_for_test(&state, "k");
+            let events = [insert(1), insert(2), insert(3), insert(4)];
+            let fake = FakeStream {
+                events: events.into(),
+                acked: Vec::new(),
+            };
+            let mut stream =
+                StallingStream(fake, Position::new(serde_json::json!(99)), left, &lease);
+            let (_, outcome) = run_to_files(
+                &mut stream,
+                SinkConfig {
+                    checkpoint: Some(ckpt.clone()),
+                    hold: Hold::of(Some(&lease), "o"),
+                    ..cfg(dest.as_ref(), &cols, FormatType::Parquet, 2)
+                },
+            );
+            let err = outcome.unwrap_err();
+            assert_eq!(
+                crate::error::named_code(&err),
+                Some(crate::error::codes::STATE_RUN_LEASE_LOST),
+                "{err:#}"
+            );
+            assert_eq!(names(out.path(), "cdc-").len(), parts, "{left} left");
+            assert_eq!(stream.0.acked.len(), parts, "{left} left");
+            assert!(names(out.path(), "_SUCCESS").is_empty());
+            assert_eq!(
+                Position::load(&ckpt).unwrap(),
+                saved.map(|n: usize| insert(i64::try_from(n).unwrap()).position),
+                "{left} left"
+            );
+        }
+    }
+
+    /// A run without its lease removes only parts no manifest was written to name: a write that failed here can have landed.
+    #[test]
+    fn a_part_a_manifest_may_name_stays() {
+        let out = tempfile::tempdir().unwrap();
+        let (dest, cols) = (local_dest(&out), int_col());
+        let mut outputs = cfg(dest.as_ref(), &cols, FormatType::Parquet, 2).outputs;
+        let mut sink = TableSink::new(outputs.remove(0));
+        for name in ["cdc-r-0", "cdc-r-1"] {
+            std::fs::write(out.path().join(name), b"x").unwrap();
+            sink.delivered
+                .parts
+                .push(crate::pipeline::commit::PartRecord {
+                    file_name: name.into(),
+                    rows: 1,
+                    bytes: 1,
+                    fingerprint: String::new(),
+                    md5: String::new(),
+                });
+        }
+        sink.delivered.offered = 1;
+        sink.remove_undeclared();
+        assert_eq!(names(out.path(), "cdc-"), ["cdc-r-0"]);
     }
 
     /// A `FakeStream` that also reports a drained frontier.
@@ -2453,6 +2626,7 @@ mod tests {
             delivery: Delivery::Text(TextForm::IsoTimestampNanos),
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         for (native, year, ns, want) in [
             (
@@ -2514,6 +2688,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let events = [ChangeEvent {
             after: Some(vec![RivetValue::TimeNanos(5_100)]),
@@ -2568,6 +2743,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         };
         let cells = |rules: &value::CellRules, native: &str, dt: &DataType| {
             column_cells(&events, &col(native), (rules, dt, false), &[], None).expect("no refusal")
@@ -3415,6 +3591,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }]
     }
 
@@ -3433,6 +3610,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }];
         let day = |n: u32| {
             let mut e = insert(i64::from(n));
@@ -3571,6 +3749,7 @@ mod tests {
             started_at: "",
             state: None,
             held_caps,
+            hold: &Hold::FREE,
         }
     }
 
@@ -4197,6 +4376,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }
     }
 
@@ -4275,6 +4455,7 @@ mod tests {
             read_bytes: Default::default(),
             reschema: None,
             columns_settled: true,
+            hold: Hold::FREE,
         }
     }
 
@@ -4342,6 +4523,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     /// Records every object key written through it, delegating to a real destination.
@@ -4400,6 +4585,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -4488,6 +4677,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -4730,6 +4923,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     /// A part that landed, announced to whoever waits on it.
@@ -4797,6 +4994,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     /// Delegates, and announces once a data part has landed.
@@ -4859,6 +5060,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -5060,6 +5265,10 @@ mod tests {
                 "move is not supported by this destination backend"
             )
         }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
+        }
     }
 
     /// One date column, one transaction spanning `days` days.
@@ -5075,6 +5284,7 @@ mod tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
             once_probed_as: None,
+            number: None,
         }];
         let day = |n: u32| {
             let mut e = insert(i64::from(n));
@@ -5614,6 +5824,7 @@ mod tests {
             read_bytes: Default::default(),
             reschema: None,
             columns_settled: true,
+            hold: Hold::FREE,
         }
     }
 
@@ -5787,6 +5998,10 @@ mod tests {
                 crate::error::codes::INTERNAL_DEST_INVARIANT,
                 "move is not supported by this destination backend"
             )
+        }
+
+        fn abort_unfinished_uploads(&self, _owned: &dyn Fn(&str) -> bool) -> Result<usize> {
+            Ok(0)
         }
     }
 
@@ -5993,6 +6208,7 @@ mod tests {
         config.outputs[0].fills = c_was_old();
         let (manifests, r) = run_to_files(&mut stream, config);
         r.unwrap();
+        assert_eq!(manifests[0].filled_columns, Some(c_was_old().stated()));
         let stated = manifests[0].filled_columns.as_ref().unwrap();
         assert_eq!(stated.len(), 1);
         assert_eq!(

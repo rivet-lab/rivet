@@ -147,6 +147,9 @@ impl SqlEngine {
             postgres_strings: false,
             oracle_q_strings: false,
             flat_comments: false,
+            quoted_strings: false,
+            bracket_names: false,
+            parameter_mark: "$",
         };
         match self {
             Self::Postgres => Lexis {
@@ -156,14 +159,22 @@ impl SqlEngine {
             Self::Mysql => Lexis {
                 mysql_text: true,
                 flat_comments: true,
+                quoted_strings: true,
+                parameter_mark: "@",
                 ..shared
             },
             Self::Oracle => Lexis {
                 oracle_q_strings: true,
+                parameter_mark: ":",
                 flat_comments: true,
                 ..shared
             },
-            Self::Mssql => shared,
+            Self::Mssql => Lexis {
+                quoted_strings: true,
+                bracket_names: true,
+                parameter_mark: "@",
+                ..shared
+            },
         }
     }
 }

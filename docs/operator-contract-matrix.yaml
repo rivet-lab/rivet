@@ -187,6 +187,22 @@ scenarios:
     mssql: { test: a_repair_the_manifest_does_not_name_is_still_owed_mssql }
     oracle: { test: a_repair_the_manifest_does_not_name_is_still_owed_oracle }
 
+  - id: repair_recorded_as_it_ended
+    what: "`rivet metrics` holds one row per `repair --execute`, in the mode `repair`, that says how it ended: refused, killed (closed as interrupted by the next repair) and good; MongoDB has no range chunks to repair"
+    needs: [range_split]
+    postgres: { test: a_repair_is_recorded_as_it_ended_postgres }
+    mysql: { test: a_repair_is_recorded_as_it_ended_mysql }
+    mssql: { test: a_repair_is_recorded_as_it_ended_mssql }
+    oracle: { test: a_repair_is_recorded_as_it_ended_oracle }
+
+  - id: repair_failed_chunk
+    what: "`repair --execute` whose chunk failed ends with that chunk's error, alone or beside a chunk it repaired: the report names both, `reconcile` still flags the failed one, and the repair run again brings the listed parts to the source; MongoDB has no range chunks to repair"
+    needs: [range_split]
+    postgres: { test: a_repair_with_a_failed_chunk_is_a_failure_postgres }
+    mysql: { test: a_repair_with_a_failed_chunk_is_a_failure_mysql }
+    mssql: { test: a_repair_with_a_failed_chunk_is_a_failure_mssql }
+    oracle: { test: a_repair_with_a_failed_chunk_is_a_failure_oracle }
+
   - id: quality_continued
     what: "a run stopped part-way and continued with `--resume` grades `quality:` on every part, the stopped run's too: a repeated value and a NULL in them fail it (exit 3, no `_SUCCESS`), clean data passes, and CSV parts, where empty and NULL look alike, stop it; MongoDB's two columns cannot be NULL or repeat"
     code: [RIVET_RUN_QUALITY_UNVERIFIED]
@@ -1100,6 +1116,14 @@ scenarios:
     mssql: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql }
     oracle: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle }
 
+  - id: source_column_renamed_into_iceberg
+    what: "2027-01-01 finding: a source column of an incremental export loaded into an Iceberg table gets a new name: where the server numbers columns (PostgreSQL, SQL Server) two loads are refused with RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5, and write nothing; on every engine the whole table delivered again after `rivet state reset` has every value under the new name"
+    needs: [mode_incremental]
+    postgres: { test: a_column_renamed_in_the_source_is_delivered_again_in_iceberg_postgres }
+    mysql: { test: a_column_renamed_in_the_source_is_delivered_again_in_iceberg_mysql }
+    mssql: { test: a_column_renamed_in_the_source_is_delivered_again_in_iceberg_mssql }
+    oracle: { test: a_column_renamed_in_the_source_is_delivered_again_in_iceberg_oracle }
+
   - id: stream_column_type_changed_into_iceberg
     what: "2027-01-01 finding: a change stream declares the bytes it loaded into an Iceberg table as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
     needs: [mode_cdc, mode_time_window, cdc_load_iceberg]
@@ -1123,6 +1147,112 @@ scenarios:
     mysql: { test: reserved_column_is_refused_into_snowflake_mysql }
     mssql: { test: reserved_column_is_refused_into_snowflake_mssql }
     oracle: { test: reserved_column_is_refused_into_snowflake_oracle }
+
+  - id: way_out_validate_incremental
+    what: "`rivet validate` finds a part of an incremental export gone or cut, its manifest gone, or the whole prefix gone: it prints that this export needs a new `destination.prefix` and `rivet state reset`; done as printed, the new prefix holds every row of the source once and `validate` passes"
+    code: [RIVET_VALIDATE_FAILED]
+    needs: [mode_incremental]
+    postgres: { test: validate_says_how_an_incremental_export_delivers_lost_rows_again_postgres }
+    mysql: { test: validate_says_how_an_incremental_export_delivers_lost_rows_again_mysql }
+    mssql: { test: validate_says_how_an_incremental_export_delivers_lost_rows_again_mssql }
+    oracle: { test: validate_says_how_an_incremental_export_delivers_lost_rows_again_oracle }
+
+  - id: way_out_validate_window
+    what: "`rivet validate` finds a part of a `time_window` export gone after the window moved past its rows: it prints that `days_window` must first reach them; done as printed, the run delivers every row of the source and `validate` passes"
+    code: [RIVET_VALIDATE_FAILED]
+    needs: [mode_time_window]
+    postgres: { test: validate_says_how_a_window_delivers_lost_rows_again_postgres }
+    mysql: { test: validate_says_how_a_window_delivers_lost_rows_again_mysql }
+    mssql: { test: validate_says_how_a_window_delivers_lost_rows_again_mssql }
+    oracle: { test: validate_says_how_a_window_delivers_lost_rows_again_oracle }
+
+  - id: way_out_validate_cdc
+    what: "`rivet validate` finds a part of a change stream gone: it prints that the stream needs a new baseline under a new `destination.prefix`; done as printed, the baseline and the stream hold every row of the source and `validate` passes"
+    code: [RIVET_VALIDATE_FAILED]
+    needs: [mode_cdc]
+    postgres: { test: validate_says_how_a_stream_delivers_lost_rows_again_postgres }
+    mysql: { test: validate_says_how_a_stream_delivers_lost_rows_again_mysql }
+    mssql: { test: validate_says_how_a_stream_delivers_lost_rows_again_mssql }
+    oracle: { test: validate_says_how_a_stream_delivers_lost_rows_again_oracle }
+    mongo: { test: validate_says_how_a_stream_delivers_lost_rows_again_mongo }
+
+  - id: way_out_store_lost
+    what: "RIVET_DEST_MANIFEST_NOT_WRITTEN: the store goes away after a run that reads one query delivered parts (`mode: full`, with partitions too, and `incremental`): once it is back, `rivet run` again delivers every row of the source once"
+    code: [RIVET_DEST_MANIFEST_NOT_WRITTEN]
+    needs: [mode_incremental]
+    postgres: { test: a_run_again_delivers_what_a_lost_store_cut_off_postgres }
+    mysql: { test: a_run_again_delivers_what_a_lost_store_cut_off_mysql }
+    mssql: { test: a_run_again_delivers_what_a_lost_store_cut_off_mssql }
+    oracle: { test: a_run_again_delivers_what_a_lost_store_cut_off_oracle }
+
+  - id: way_out_spill_dir
+    what: "RIVET_SOURCE_CDC_SPILL_UNWRITABLE: a transaction past the memory cap and a spill directory that cannot be made: the stop names the directory and RIVET_CDC_SPILL_DIR, and a writable one delivers every change"
+    code: [RIVET_SOURCE_CDC_SPILL_UNWRITABLE]
+    needs: [mode_cdc, mode_time_window]
+    postgres: { test: an_unusable_spill_directory_is_named_with_its_variable_postgres }
+    mysql: { test: an_unusable_spill_directory_is_named_with_its_variable_mysql }
+    mssql: { test: an_unusable_spill_directory_is_named_with_its_variable_mssql }
+    oracle: { test: an_unusable_spill_directory_is_named_with_its_variable_oracle }
+
+  - id: way_out_ca_file_missing
+    what: "RIVET_CONFIG_TLS_CA_INVALID: `source.tls.ca_file` names a file that is not there: the run stops before any dial and names the setting (Oracle, which takes no `ca_file`, by RIVET_CONFIG_SOURCE_OPTION_UNSUPPORTED), and the source is delivered once the `tls:` block is right"
+    code: [RIVET_CONFIG_TLS_CA_INVALID]
+    postgres: { test: a_ca_file_that_is_not_there_is_named_before_the_dial_postgres }
+    mysql: { test: a_ca_file_that_is_not_there_is_named_before_the_dial_mysql }
+    mssql: { test: a_ca_file_that_is_not_there_is_named_before_the_dial_mssql }
+    oracle: { test: a_ca_file_that_is_not_there_is_named_before_the_dial_oracle }
+    mongo: { test: a_ca_file_that_is_not_there_is_named_before_the_dial_mongo }
+
+  - id: way_out_state_not_a_database
+    what: "RIVET_STATE_FILE_CORRUPT: the SQLite state file is no database: moved aside as the stop says, the next run of an incremental export stops with RIVET_STATE_PROGRESS_LOST, and `rivet state accept` keeps the progress and delivers the rest"
+    code: [RIVET_STATE_FILE_CORRUPT]
+    needs: [mode_incremental]
+    postgres: { test: a_state_file_that_is_no_database_is_moved_aside_and_the_progress_kept_postgres }
+    mysql: { test: a_state_file_that_is_no_database_is_moved_aside_and_the_progress_kept_mysql }
+    mssql: { test: a_state_file_that_is_no_database_is_moved_aside_and_the_progress_kept_mssql }
+    oracle: { test: a_state_file_that_is_no_database_is_moved_aside_and_the_progress_kept_oracle }
+
+  - id: way_out_mongo_view
+    what: "MongoDB: RIVET_CONFIG_EXPORT_SOURCE_INVALID for a collection whose name `table:` cannot spell names a view under a plain name, which delivers the collection"
+    code: [RIVET_CONFIG_EXPORT_SOURCE_INVALID]
+    varies: none
+    cell: { test: a_dashed_collection_is_exported_through_a_view }
+
+  - id: way_out_mongo_rename
+    what: "MongoDB stream: RIVET_CONFIG_EXPORT_SOURCE_INVALID for a collection whose name `table:` cannot spell names a rename, after which the stream delivers the baseline and a change"
+    code: [RIVET_CONFIG_EXPORT_SOURCE_INVALID]
+    varies: none
+    cell: { test: a_dashed_collection_is_streamed_after_a_rename }
+
+  - id: way_out_mongo_stream_over_view
+    what: "MongoDB stream over a view, a time series collection or a `system.` collection, which no change event names: `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_TABLE_UNRESOLVED (exit 1) where 0.35.0 delivered no change at exit 0; the collection under the view streams, and `mode: full` delivers the view"
+    code: [RIVET_SOURCE_CDC_TABLE_UNRESOLVED]
+    varies: none
+    cell: { test: a_stream_over_a_view_is_refused_before_it_stays_empty }
+
+  - id: way_out_cdc_off_mssql
+    what: "SQL Server: change data capture is off for the whole database: `run`, `check` and `doctor` stop with RIVET_SOURCE_CDC_PREREQUISITE (exit 1), name `sp_cdc_enable_db` and no missing grant, and the two named procedures make the stream deliver"
+    code: [RIVET_SOURCE_CDC_PREREQUISITE]
+    varies: none
+    cell: { test: change_data_capture_off_for_the_database_is_named_as_that }
+
+  - id: way_out_cdc_bfile_oracle
+    what: "Oracle: RIVET_SOURCE_CDC_TABLE_UNSUPPORTED for a table with a BFILE names a batch export whose `query:` leaves the column out, which delivers the table"
+    code: [RIVET_SOURCE_CDC_TABLE_UNSUPPORTED]
+    varies: none
+    cell: { test: a_stream_over_a_bfile_is_exported_in_batch_without_it }
+
+  - id: way_out_too_many_partitions
+    what: "RIVET_LOAD_WAREHOUSE_REJECTED: ClickHouse refuses a first load over more days than one insert takes: the stop names a coarser `granularity:` for a first load and the user's `max_partitions_per_insert_block` for a table already loaded, and each loads every row"
+    code: [RIVET_LOAD_WAREHOUSE_REJECTED]
+    varies: none
+    cell: { test: a_load_over_too_many_partitions_names_the_coarser_granularity }
+
+  - id: way_out_numeric_cursor_postgres
+    what: "PostgreSQL: an incremental cursor of type `numeric` with no precision lands as text: `check` and `load` refuse it with RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), and the named `decimal(20,0)` orders the rows as numbers and loads them"
+    code: [RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT]
+    varies: none
+    cell: { test: a_numeric_cursor_with_no_precision_is_refused }
 
   - id: load_primary_key_landing_finer_than_microsecond
     what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) (or, on SQL Server, not declared at all) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond. A PostgreSQL or MySQL timestamp holds at most microseconds, so the same key is admitted and the load keeps both rows that differ by one microsecond"
@@ -1236,3 +1366,19 @@ scenarios:
     mssql: { test: time_limits_hold_for_every_statement_mssql }
     oracle: { test: time_limits_hold_for_every_statement_oracle }
     mongo: { test: time_limits_hold_for_every_statement_mongo }
+
+  - id: source_column_changed__incremental
+    what: "2027-01-01 finding: between two runs of an incremental export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning and keep the older values under the old name"
+    needs: [mode_incremental]
+    postgres: { test: a_changed_column_keeps_the_rows_of_an_incremental_export_postgres }
+    mysql: { test: a_changed_column_keeps_the_rows_of_an_incremental_export_mysql }
+    mssql: { test: a_changed_column_keeps_the_rows_of_an_incremental_export_mssql }
+    oracle: { test: a_changed_column_keeps_the_rows_of_an_incremental_export_oracle }
+
+  - id: source_column_changed__keyset_incremental
+    what: "2027-01-01 finding: between two runs of a `keyset_incremental` export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning and keep the older values under the old name"
+    needs: [mode_chunked]
+    postgres: { test: a_changed_column_keeps_the_rows_of_a_keyset_export_postgres }
+    mysql: { test: a_changed_column_keeps_the_rows_of_a_keyset_export_mysql }
+    mssql: { test: a_changed_column_keeps_the_rows_of_a_keyset_export_mssql }
+    oracle: { test: a_changed_column_keeps_the_rows_of_a_keyset_export_oracle }

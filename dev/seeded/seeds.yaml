@@ -205,6 +205,57 @@ seeds:
       mongo:
         na: "MongoDB has no column default, and an update that fills a field is logged for each document (an_added_column_the_server_fills_reaches_the_earlier_rows_mongo)"
 
+  - name: batch-columns-known-by-name-alone
+    class: "an export that reads on from a cursor knows its columns by name alone: after two exchange their names, one is dropped and added again, or one is renamed, the rows delivered before keep the values of another column or hold NULL, exit 0"
+    history: "found 2027-01-01 in the walk of changes between two commands"
+    scope: source
+    switch: batch-columns-known-by-name-alone
+    engines:
+      postgres:
+        cells: [a_replaced_column_stops_an_incremental_export_postgres, a_replaced_column_stops_a_keyset_export_postgres]
+      mysql:
+        cells: [a_replaced_column_stops_an_incremental_export_mysql, a_replaced_column_stops_a_keyset_export_mysql]
+      oracle:
+        cells: [a_replaced_column_stops_an_incremental_export_oracle, a_replaced_column_stops_a_keyset_export_oracle]
+      mssql:
+        cells: [a_replaced_column_stops_an_incremental_export_mssql, a_replaced_column_stops_a_keyset_export_mssql]
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
+  - name: batch-added-column-left-null
+    class: "a column added with a default between two runs of an export that reads on from a cursor is NULL in every row delivered before, exit 0"
+    history: "found 2027-01-01 in the walk of changes between two commands"
+    scope: source
+    switch: batch-added-column-left-null
+    engines:
+      postgres:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_postgres, a_changed_column_keeps_the_rows_of_a_keyset_export_postgres]
+      mysql:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_mysql, a_changed_column_keeps_the_rows_of_a_keyset_export_mysql]
+      oracle:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_oracle, a_changed_column_keeps_the_rows_of_a_keyset_export_oracle]
+      mssql:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_mssql, a_changed_column_keeps_the_rows_of_a_keyset_export_mssql]
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
+  - name: adoption-refuses-a-filled-column
+    class: "the first append after a whole-table load refuses a column the source added with a default, though the run tells what the older rows hold in it"
+    history: "found 2027-01-01 in the walk of changes between two commands"
+    scope: source
+    switch: adoption-refuses-a-filled-column
+    engines:
+      postgres:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_postgres]
+      mysql:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_mysql]
+      oracle:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_oracle]
+      mssql:
+        cells: [a_changed_column_keeps_the_rows_of_an_incremental_export_mssql]
+      mongo:
+        na: "MongoDB has no columns: a field that changes its name or gets a value is a change of each document"
+
   - name: clickhouse-part-without-a-filled-column-left-null
     class: "a part written before a column was added with a default lands in a ClickHouse table that has the column with NULL there instead of the default"
     history: "found 2026-12-25 on the stand while the value of an added default was brought to the earlier rows"
@@ -1440,6 +1491,71 @@ seeds:
       lib:
         cells:
           - "lib:a_chunk_is_repaired_only_once_the_manifest_names_its_part"
+
+  - name: repair-row-left-open
+    class: "a command records parts through the writer of a run, which opens a `running` metrics row, and never writes the row of its end: `rivet metrics` showed a finished `rivet repair --execute` as running for ever"
+    history: "2027-01-01 - found by the journeys of repair; also in 0.35.0"
+    scope: source
+    switch: repair-row-left-open
+    engines:
+      postgres:
+        cells:
+          - a_repair_is_recorded_as_it_ended_postgres
+      mysql:
+        cells:
+          - a_repair_is_recorded_as_it_ended_mysql
+      mssql:
+        cells:
+          - a_repair_is_recorded_as_it_ended_mssql
+      oracle:
+        cells:
+          - a_repair_is_recorded_as_it_ended_oracle
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+      lib:
+        cells:
+          - "lib:recorded_work_closes_its_row_however_it_ends"
+
+  - name: repair-of-a-failed-chunk-exits-0
+    class: "a command that goes on after a part of its work failed reports the failure in its text and ends with exit 0, so a pipeline takes it for done"
+    history: "2027-01-01 - a `rivet repair --execute` whose every chunk failed printed `failed 1` and exited 0; also in 0.35.0"
+    scope: source
+    switch: repair-of-a-failed-chunk-exits-0
+    engines:
+      postgres:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_postgres
+      mysql:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_mysql
+      mssql:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_mssql
+      oracle:
+        cells:
+          - a_repair_with_a_failed_chunk_is_a_failure_oracle
+      mongo:
+        na: "a MongoDB export has no range-chunk checkpoint to repair"
+
+  - name: repair-counted-as-a-whole-run
+    class: "the metrics row of a repair, which reads a few chunks, is taken for a run of the whole export: its rows and duration predict the next run, and its failure reads as the failure of the last run"
+    history: "2027-01-01 - written with the fix that gives a repair its final row"
+    scope: source
+    switch: repair-counted-as-a-whole-run
+    engines:
+      postgres:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      mysql:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      mssql:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      oracle:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      mongo:
+        na: "the readers of the metrics history are one SQL condition in the state crate, the same for every source"
+      lib:
+        cells:
+          - "lib:a_repair_is_no_whole_run"
 
   - name: resume-grades-only-its-own-rows
     class: "a run continued after a crash grades `quality:` only over the rows it read itself, so a repeated value or a NULL in the parts of the stopped run ends in `quality: pass`, exit 0 and `_SUCCESS`"
@@ -2949,6 +3065,40 @@ seeds:
       oracle:
         cells:
           - plan_refuses_a_password_the_source_rejects_oracle
+
+  - name: dead-run-upload-left-open
+    class: "a run killed while it sends a part leaves an unfinished multipart upload, which no listing shows and the next run does not take back"
+    history: "2026-12-29 - found in the 0.35.0 checks: after a SIGKILL in the middle of a large part the rerun was right and the upload stayed in the bucket"
+    scope: destination
+    switch: dead-run-upload-left-open
+    engines:
+      local:
+        na: "a local file is written in one piece beside its name, no upload is begun"
+      s3:
+        cells: [a_killed_export_leaves_no_upload_postgres, a_killed_stream_leaves_no_upload_postgres]
+      gcs:
+        cells: [a_killed_export_leaves_no_upload_postgres]
+      azure:
+        na: "Azure drops uncommitted blocks by itself after a week, there is no upload to abort"
+      stdout:
+        na: "stdout is not a store, so no upload in pieces is begun there"
+
+  - name: failed-upload-left-open
+    class: "an upload that fails after its first piece is left unfinished in the bucket"
+    history: "2027-01-01 - found beside dead-run-upload-left-open: the writer was dropped without an abort, as docs/cloud-destinations.md said"
+    scope: destination
+    switch: failed-upload-left-open
+    engines:
+      local:
+        na: "a local file is written in one piece beside its name, no upload is begun"
+      s3:
+        cells: ["lib:a_failed_upload_is_aborted_and_a_whole_one_is_completed"]
+      gcs:
+        cells: ["lib:a_failed_upload_is_aborted_and_a_whole_one_is_completed", "lib:a_dropped_upload_is_aborted_and_never_completed"]
+      azure:
+        na: "Azure drops uncommitted blocks by itself after a week, there is no upload to abort"
+      stdout:
+        na: "stdout is not a store, so no upload in pieces is begun there"
 
   - name: missing-bucket-read-as-no-manifest
     class: a 404 on an object is read as "the object is absent" when the bucket or container itself does not exist
@@ -8048,6 +8198,25 @@ seeds:
           - "lib:a_retry_after_a_failed_first_load_refuses_a_table_that_appeared_since"
           - "lib:a_table_is_rivets_own_only_after_its_first_successful_load"
 
+  - name: ledger-row-lost-with-its-session
+    class: "the connection to a PostgreSQL state drops for a moment under the ledger row that closes a load, the row is not written again, and the table of a first load is refused RIVET_LOAD_TARGET_NOT_RIVETS from then on"
+    history: "found 2027-01-01 by the review of PR 2220, PostgreSQL state, ClickHouse; RED on 0.35.0"
+    scope: source
+    switch: ledger-row-lost-with-its-session
+    engines:
+      postgres:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_postgres]
+      mysql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mysql]
+      mssql:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mssql]
+      mongo:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_mongo]
+      oracle:
+        cells: [a_full_load_whose_first_ledger_row_was_lost_oracle]
+      lib:
+        cells: ["lib:a_repeatable_unit_of_work_outlives_one_lost_session"]
+
   - name: load-of-a-writing-run-owns-nothing
     class: "the first load of a table reads only a run that has not ended, and its ledger row names no run: the table it made reads as someone else's, and every later load is refused RIVET_LOAD_TARGET_NOT_RIVETS"
     history: "found 2027-01-01 by the bug hunt for 0.36 (finding D), ClickHouse, five engines; RED on 0.35.0"
@@ -10202,7 +10371,7 @@ seeds:
     switch: load-key-landed-type-not-admitted
     engines:
       postgres:
-        na: "a PostgreSQL numeric lands as a decimal and a timestamp is at most a microsecond, so no key column lands as text or finer-collapsed"
+        cells: [a_numeric_cursor_with_no_precision_is_refused]
       mysql:
         na: "a MySQL DECIMAL lands as a decimal and DATETIME(6) is at most a microsecond, so no key column lands as text or finer-collapsed"
       mssql:
@@ -10232,6 +10401,51 @@ seeds:
         cells: [an_oracle_stream_keyed_finer_than_a_microsecond_is_refused_by_check_as_by_load, "lib:key_admission_reads_only_an_incremental_or_cdc_export_with_a_load"]
       lib:
         cells: ["lib:key_admission_reads_only_an_incremental_or_cdc_export_with_a_load"]
+
+  - name: bq-json-column-rounds-numbers
+    class: "a source JSON column is loaded into BigQuery as its JSON type, which holds a number as a 64-bit integer or a double: a long number is rounded in the table, or the load is refused, at no word of the operator"
+    history: "2027-01-01 - owner: the text by default, the warehouse's own type only where `columns:` declares the column `json`; every rivet through 0.35.0 declared JSON"
+    scope: target
+    switch: bq-json-column-rounds-numbers
+    engines:
+      bigquery:
+        cells: ["lib:json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared"]
+      snowflake:
+        na: "its own switch, snowflake-json-column-rounds-numbers, covers it"
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
+
+  - name: snowflake-json-column-rounds-numbers
+    class: "a source JSON column is loaded into Snowflake as VARIANT, which holds a number at 38 digits or as a double: a longer one is rounded in the table, at no word of the operator"
+    history: "2027-01-01 - owner: the text by default, the warehouse's own type only where `columns:` declares the column `json`; every rivet through 0.35.0 declared VARIANT"
+    scope: target
+    switch: snowflake-json-column-rounds-numbers
+    engines:
+      snowflake:
+        cells: ["lib:json_lands_as_text_and_as_the_warehouses_own_type_only_when_declared"]
+      bigquery:
+        na: "its own switch, bq-json-column-rounds-numbers, covers it"
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
+
+  - name: load-mixes-json-and-text
+    class: "a load adds rows to a table whose column is of the warehouse's JSON type while it writes that column as text, or the other way round: the warehouse's own error stops it half way, or one column holds two forms of a document"
+    history: "2027-01-01 - owner, by card: stop the load and name both ways on; built with the move of JSON columns to text, where every table of 0.35.0 and older meets it"
+    scope: target
+    switch: load-mixes-json-and-text
+    engines:
+      bigquery:
+        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+      snowflake:
+        cells: ["lib:a_json_column_of_the_other_form_stops_a_load_that_adds_rows"]
+      clickhouse:
+        na: "a document lands as `String`; there is no second type for it"
+      iceberg:
+        na: "an Iceberg load writes files and keeps the text in a `string` column; it has no second type for a document"
 
   - name: load-key-query-finer-unread
     class: "a `query:` export's sub-microsecond key columns are read only from a table catalog, so a query keyed on a column finer than a microsecond records no such fact and `rivet check` exits 0 where the load collapses rows that differ below a microsecond"
@@ -15216,6 +15430,23 @@ seeds:
       oracle:
         cells: [oracle_cdc_refuses_a_table_it_cannot_resolve_before_the_first_ack]
 
+  - name: cdc-object-logged-elsewhere-passes
+    class: "a change stream opens over an object whose changes the log names otherwise or not at all (an Oracle view, external or temporary table; a MySQL MERGE, FEDERATED, performance_schema or server log table, an information_schema view) and every run succeeds without them"
+    history: "MEASURED 2027-01-01 on 0.35.0: check, doctor, run and validate exit 0 over an Oracle view under database-wide ALL COLUMNS logging and over a MySQL MERGE table, and no later change is delivered"
+    scope: source
+    switch: cdc-object-logged-elsewhere-passes
+    engines:
+      postgres:
+        na: "PostgreSQL judges every kind of relation in one place, which the seed cdc-table-not-checked-at-open turns off"
+      mysql:
+        cells: [roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table]
+      mssql:
+        na: "the server enables capture on a table only: sp_cdc_enable_table refuses a view, a synonym and a temporal history table (measured 2027-01-01)"
+      mongo:
+        na: "a view and a time-series collection are judged by the listing of collections, a seed of its own"
+      oracle:
+        cells: [oracle_cdc_refuses_a_view_before_the_first_ack]
+
   - name: cdc-table-name-read-as-written
     class: "one reading of a change stream's `table:` takes the configured text instead of the relation the other readings resolved: another table's columns, baseline or changes reach the export"
     history: "MEASURED on SQL Server 2026-08-26: the snapshot leg read a table of the same name in the default schema and wrote its row as the baseline, exit 0"
@@ -15435,6 +15666,74 @@ seeds:
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
 
+  - name: way-out-blind-to-the-mode
+    class: "`rivet validate` tells an export whose delivered rows are lost to run again, whatever its mode: an incremental export reads only past its cursor and a stream only past its position, so the run exits 0 and the rows stay lost"
+    history: "2027-01-01 - the walk of every printed hint: 60 of 70 rows gone after the advice, `validate` green, on PostgreSQL, MySQL, SQL Server and Oracle, main 3557196 and 0.35.0"
+    scope: source
+    switch: way-out-blind-to-the-mode
+    engines:
+      postgres:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_postgres, validate_says_how_a_stream_delivers_lost_rows_again_postgres]
+      mysql:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_mysql, validate_says_how_a_stream_delivers_lost_rows_again_mysql]
+      mssql:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_mssql, validate_says_how_a_stream_delivers_lost_rows_again_mssql]
+      oracle:
+        cells: [validate_says_how_an_incremental_export_delivers_lost_rows_again_oracle, validate_says_how_a_stream_delivers_lost_rows_again_oracle]
+      mongo:
+        cells: [validate_says_how_a_stream_delivers_lost_rows_again_mongo]
+
+  - name: mongo-cdc-over-a-view-stays-empty
+    class: "a change stream is pointed at a name whose changes the log carries under another one, a view or a time series collection: the baseline arrives, no change ever does, and every command exits 0"
+    history: "2027-01-01 - found by the independent check of the hint that named a view: an insert, an update and a delete after the baseline were never delivered, on 0.35.0 too"
+    scope: source
+    switch: mongo-cdc-over-a-view-stays-empty
+    engines:
+      postgres:
+        na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED"
+      mysql:
+        na: "the catalog check refuses a view by RIVET_SOURCE_CDC_TABLE_UNRESOLVED"
+      mssql:
+        na: "a stream reads a capture instance, which the server makes of a table only"
+      oracle:
+        na: "a view has no supplemental logging, which the open requires"
+      mongo:
+        cells: [a_stream_over_a_view_is_refused_before_it_stays_empty]
+
+  - name: source-ca-file-unread-before-the-dial
+    class: "a `source.tls.ca_file` that is missing or holds no certificate is met only at the dial, and told as a server that cannot be reached, on MySQL with the exit that a scheduler retries"
+    history: "2027-01-01 - the walk of every printed hint on 0.35.0: RIVET_SOURCE_CONNECT_FAILED on MySQL (exit 2), SQL Server and MongoDB (exit 1)"
+    scope: source
+    switch: source-ca-file-unread-before-the-dial
+    engines:
+      mysql:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_mysql]
+      mssql:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_mssql]
+      oracle:
+        na: "the Oracle dial takes no `tls.ca_file` and refuses it by its own code"
+      mongo:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_mongo]
+      postgres:
+        cells: [a_ca_file_that_is_not_there_is_named_before_the_dial_postgres]
+
+  - name: cdc-off-told-as-a-missing-grant
+    class: "change data capture that is off for the whole SQL Server database is told as a login without SELECT on the cdc schema, so the operator grants a right on a schema that is not there"
+    history: "2027-01-01 - the walk of every printed hint on 0.35.0: RIVET_SOURCE_QUERY_FAILED naming the grant from `run`, `check` and `doctor`"
+    scope: source
+    switch: cdc-off-told-as-a-missing-grant
+    engines:
+      mssql:
+        cells: [change_data_capture_off_for_the_database_is_named_as_that]
+      postgres:
+        na: "capture instances and the cdc schema are SQL Server objects"
+      mysql:
+        na: "capture instances and the cdc schema are SQL Server objects"
+      oracle:
+        na: "capture instances and the cdc schema are SQL Server objects"
+      mongo:
+        na: "capture instances and the cdc schema are SQL Server objects"
+
   - name: apply-force-skips-a-finished-export
     class: "`rivet apply <config> --resume --force` skips an export whose prefix is complete, though its help says it runs"
     history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: one part before and after the forced apply on five engines, exit 0"
@@ -15502,6 +15801,40 @@ seeds:
         cells: [the_parts_of_a_failed_run_go_with_the_next_run_oracle, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
       mongo:
         na: "a MongoDB source has no time_window mode"
+
+  - name: stalled-stream-publishes
+    class: "a cdc run that lost its export lease publishes its manifest and moves the position, so the changes of the run that took over are delivered again, or on PostgreSQL the next run asks for a new baseline"
+    history: "2027-01-01 - asked on PR 2177: on 0.35.0 a run stalled past its lease exits 0 and writes its older position over the newer one on MySQL, SQL Server, Oracle and MongoDB; on PostgreSQL the next run stops with a false log gap"
+    scope: source
+    switch: stalled-stream-publishes
+    engines:
+      postgres:
+        cells: [postgres_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      mysql:
+        cells: [mysql_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      mssql:
+        cells: [mssql_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      oracle:
+        cells: [oracle_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+      mongo:
+        cells: [mongo_cdc_that_lost_its_lease_stops, "lib:a_run_without_its_lease_publishes_nothing_more_and_keeps_the_position"]
+
+  - name: expired-lease-not-taken-again
+    class: "a cdc run that slept longer than its lease stops although no other run took the lease, so a healthy stream ends with exit 2"
+    history: "2027-01-01 - found by the review of PR 2230 on its first version: 6 of 6 runs frozen past the lease with nobody else stopped; 0.35.0 went on"
+    scope: source
+    switch: expired-lease-not-taken-again
+    engines:
+      postgres:
+        cells: [postgres_cdc_whose_lease_nobody_took_goes_on]
+      mysql:
+        cells: [mysql_cdc_whose_lease_nobody_took_goes_on]
+      mssql:
+        cells: [mssql_cdc_whose_lease_nobody_took_goes_on]
+      oracle:
+        cells: [oracle_cdc_whose_lease_nobody_took_goes_on]
+      mongo:
+        cells: [mongo_cdc_whose_lease_nobody_took_goes_on]
 
   - name: unit-read-refused-as-duplicate
     class: "a run read in units that lost its source after a delivered file ends with RIVET_RUN_RETRY_WOULD_DUPLICATE (exit 3) in place of the lost connection (exit 2)"

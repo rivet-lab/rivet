@@ -52,6 +52,9 @@ from pathlib import Path
 from .core import Ledger, SkipCause, have, run
 from ..pytools.duckcli import ARGV as DUCKDB
 
+#: The attached names of the two state databases: the SQLite file and the PostgreSQL server.
+SIDES = ("sq", "pg")
+
 # Written by the STORE, not by a run — the migration bookkeeping table is
 # `schema_version` on SQLite and `rivet_schema_version` on Postgres. Two names
 # for one concept, excluded here for the same reason `state_parity` excludes it.
@@ -275,12 +278,12 @@ def verify_state_parity_independent(
                   WHERE export_name = '{export}' GROUP BY 1
                 );
                 """
-                for side in ("sq", "pg")
+                for side in SIDES
             )
             out, ok = _duck(shape_sql)
             lines = [x.strip() for x in out.splitlines() if x.strip()]
             got = {x.split(":", 1)[0]: x.split(":", 1)[1] for x in lines if ":" in x}
-            if not ok or "sq" not in got or "pg" not in got:
+            if not ok or not all(side in got for side in SIDES):
                 problems.append("run_journal: could not extract the event shape")
             elif got["sq"] != got["pg"]:
                 problems.append(
@@ -371,12 +374,12 @@ def verify_state_parity_independent(
                 SELECT '{side}' || ':' || coalesce(md5(string_agg({n}, chr(10) ORDER BY {n})), '-')
                 FROM {source(side)} WHERE export_name = '{export}';
                 """
-                for side in ("sq", "pg")
+                for side in SIDES
             )
             out, ok = _duck(q)
             lines = [x.strip() for x in out.splitlines() if x.strip()]
             got = {x.split(":", 1)[0]: x.split(":", 1)[1] for x in lines if ":" in x}
-            if not ok or "sq" not in got or "pg" not in got:
+            if not ok or not all(side in got for side in SIDES):
                 diffs.append(f"{c}(unreadable)")
             elif got["sq"] != got["pg"]:
                 diffs.append(c)
@@ -386,7 +389,7 @@ def verify_state_parity_independent(
         # are duplicates, which is itself a divergence.
         cnt_q = pre + "".join(
             f"SELECT '{side}:' || count(*) FROM {side}.{t} WHERE export_name = '{export}';"
-            for side in ("sq", "pg")
+            for side in SIDES
         )
         cnt_out, cnt_ok = _duck(cnt_q)
         cnt = {x.split(":", 1)[0]: x.split(":", 1)[1]
@@ -398,12 +401,12 @@ def verify_state_parity_independent(
             dq = pre + "".join(
                 f"SELECT '{side}:' || count(*) FROM {side}.{t} x WHERE x.export_name = '{export}' "
                 f"AND NOT EXISTS (SELECT 1 FROM {side}.{owner} o WHERE o.{r} = x.{r});"
-                for side in ("sq", "pg")
+                for side in SIDES
             )
             d_out, d_ok = _duck(dq)
             dangling = {x.split(":", 1)[0]: x.split(":", 1)[1]
                         for x in d_out.splitlines() if ":" in x}
-            if not d_ok or dangling != {"sq": "0", "pg": "0"}:
+            if not d_ok or any(dangling.get(side) != "0" for side in SIDES):
                 diffs.append(f"{r} resolves to no {owner} row ({dangling or 'unreadable'})")
 
         compared.append(f"{t}({len(data_cols)} cols)")

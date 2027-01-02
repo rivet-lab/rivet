@@ -76,14 +76,6 @@ impl Drop for PgTxnGuard<'_> {
     }
 }
 
-/// Run `read` in a transaction of its own under [`TXN_FORMATS`], so its text is the same on every server and nothing is left on the session.
-pub(crate) fn read_pinned<T>(
-    client: &mut Client,
-    read: impl FnOnce(&mut Client) -> std::result::Result<T, postgres::Error>,
-) -> std::result::Result<T, postgres::Error> {
-    read_under(client, "", read)
-}
-
 /// `SET LOCAL` for each limit that is on, led by `; `.
 pub(crate) fn set_local_limits(limits: crate::tuning::StatementLimits) -> String {
     [
@@ -96,7 +88,7 @@ pub(crate) fn set_local_limits(limits: crate::tuning::StatementLimits) -> String
     .collect()
 }
 
-/// [`read_pinned`] under `limits`.
+/// Run `read` in a transaction of its own under [`TXN_FORMATS`] and `limits`, so its text is the same on every server and nothing is left on the session.
 pub(crate) fn read_pinned_within<T>(
     client: &mut Client,
     limits: crate::tuning::StatementLimits,
@@ -105,7 +97,7 @@ pub(crate) fn read_pinned_within<T>(
     read_under(client, &set_local_limits(limits), read)
 }
 
-/// [`read_pinned`] with floats in their shortest exact text and the text of an unchecked database as stored, for a read whose values arrive as the server's text (`test_decoding`).
+/// [`read_pinned_within`] without a limit, with floats in their shortest exact text and the text of an unchecked database as stored, for a read whose values arrive as the server's text (`test_decoding`).
 pub(crate) fn read_pinned_text<T>(
     client: &mut Client,
     read: impl FnOnce(&mut Client) -> std::result::Result<T, postgres::Error>,
@@ -117,7 +109,7 @@ pub(crate) fn read_pinned_text<T>(
     )
 }
 
-/// [`read_pinned`] with only `pg_catalog` on the search path, so the server spells every other type name with its schema.
+/// [`read_pinned_within`] without a limit, with only `pg_catalog` on the search path, so the server spells every other type name with its schema.
 pub(crate) fn read_pinned_qualified<T>(
     client: &mut Client,
     read: impl FnOnce(&mut Client) -> std::result::Result<T, postgres::Error>,
@@ -210,9 +202,10 @@ mod tests {
     fn a_pinned_read_sets_the_four_formats_for_its_own_transaction_and_commits() {
         let (url, queries) = recording_server();
         let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
-        let read = crate::connect::postgres::read_pinned(&mut client, |c| {
-            c.batch_execute("SELECT 1").map(|()| 7)
-        });
+        let read =
+            crate::connect::postgres::read_pinned_within(&mut client, Default::default(), |c| {
+                c.batch_execute("SELECT 1").map(|()| 7)
+            });
         assert_eq!(read.unwrap(), 7);
         drop(client);
         assert_eq!(sent(queries), [BEGIN_PINNED, "SELECT 1", "COMMIT"]);
@@ -297,7 +290,10 @@ mod tests {
     fn a_pinned_read_that_fails_rolls_back_and_returns_the_error() {
         let (url, queries) = recording_server();
         let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
-        let read = crate::connect::postgres::read_pinned(&mut client, |c| c.batch_execute("fail"));
+        let read =
+            crate::connect::postgres::read_pinned_within(&mut client, Default::default(), |c| {
+                c.batch_execute("fail")
+            });
         assert_eq!(
             read.unwrap_err().as_db_error().map(|e| e.message()),
             Some("refused")

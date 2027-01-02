@@ -202,12 +202,29 @@ pub(crate) fn scripted(script: &'static [(&'static str, Reply)]) -> String {
                             break;
                         }
                     }
+                    None if command.first() == Some(&0x16) => write_prepared(&mut s, &command),
+                    None if command.first() == Some(&0x19) => {}
                     None => write_packet(&mut s, 1, &OK),
                 }
             }
         }
     });
     format!("mysql://root@127.0.0.1:{port}/db")
+}
+
+/// Answer a statement to prepare as one of its `?` parameters and no columns, so that running it gives no row.
+#[cfg(test)]
+fn write_prepared(s: &mut TcpStream, command: &[u8]) {
+    let params = command.split(|b| *b == b'?').skip(1).count();
+    let params = u8::try_from(params).expect("fewer than 256 parameters");
+    write_packet(s, 1, &[0, 1, 0, 0, 0, 0, 0, params, 0, 0, 0, 0]);
+    for seq in 0..params {
+        let param = column_definition("?", 33, 255, 0xfd, 0, 0);
+        write_packet(s, seq + 2, &param);
+    }
+    if params > 0 {
+        write_packet(s, params + 2, &EOF);
+    }
 }
 
 /// The URL of a server that closes a connection on its first ping and answers any other command OK, and the count of the connections it greeted.
