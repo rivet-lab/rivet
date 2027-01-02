@@ -178,7 +178,7 @@ pub(crate) fn readable_columns_of_view(
     })?;
     let (view, columns) = exposed_by(db, base, &listed)?;
     Ok(ReadableColumns {
-        select: format!("SELECT * FROM {view}"),
+        select: crate::sql::TableName::written(&view).select_all(),
         columns,
         unreadable: Vec::new(),
     })
@@ -389,8 +389,18 @@ pub(crate) fn kept_events(kept: Vec<Document>, resumed: Option<&str>) -> Documen
 
 /// The events of `tables`, a rename onto one of them and the end of the database.
 fn captured_events(tables: &[String]) -> Vec<Document> {
+    let named: Vec<&str> = tables
+        .iter()
+        .map(|t| {
+            seeded!(
+                "cdc-table-name-read-as-written",
+                t.split_once('.').map_or(t.as_str(), |(_, rest)| rest),
+                t.as_str()
+            )
+        })
+        .collect();
     vec![
-        doc! { "ns.coll": { "$in": tables } },
+        doc! { "ns.coll": { "$in": named } },
         doc! { "operationType": "rename", "to.coll": { "$in": tables } },
         doc! { "operationType": { "$in": ["dropDatabase", "invalidate"] } },
     ]
@@ -555,7 +565,7 @@ mod tests {
             "orders".to_string(),
             ReadableColumns {
                 columns: vec!["_id".to_string()],
-                select: String::new(),
+                select: crate::sql::Statement::in_test(String::new()),
                 unreadable: Vec::new(),
             },
         )]);

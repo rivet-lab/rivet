@@ -1,6 +1,7 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
+mod broken_text;
 mod captured_facts;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
@@ -42,7 +43,7 @@ use crate::config::TlsConfig;
 pub use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{
     PgTxnGuard, TXN_FORMATS, detect_pg_transaction_pooler, read_pinned_within, set_local_limits,
-    text_row_within, text_rows,
+    text_row_within, text_rows, unchecked_text,
 };
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
@@ -896,18 +897,20 @@ impl Batches<'_> {
     }
 }
 
-/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows.
+/// Run the full export transaction against an open Postgres client: one portal, read a portion at a time, so the server holds no fetched rows; `asked` counts the rows asked for.
 fn pg_run_export(
     client: &mut Client,
     built_sql: &str,
     request: &crate::source::ExportRequest<'_>,
     sink: &mut dyn crate::source::BatchSink,
     digits: Digits,
+    asked: &mut usize,
 ) -> Result<(usize, bool)> {
     let (tuning, column_overrides) = (request.tuning, request.column_overrides);
     let mut txn = client.transaction().pg()?;
     txn.batch_execute(&format!(
-        "{TXN_FORMATS}{NO_PARALLEL_PLAN}{}",
+        "{TXN_FORMATS}{}{NO_PARALLEL_PLAN}{}",
+        unchecked_text(),
         set_local_limits(tuning.limits())
     ))
     .pg()?;
@@ -942,6 +945,7 @@ fn pg_run_export(
     let mut first_portion_done = false;
     loop {
         let requested = ctl.target();
+        *asked += requested;
         let mut portion_rows = 0;
         let mut rows = txn.query_portal_raw(&portal, portion(requested)).pg()?;
         while let Some(row) = rows.next().pg()? {
@@ -991,7 +995,7 @@ fn pg_run_export(
 impl Catalog for PostgresSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         self.within_limits(|client| type_mappings_on(client, query, column_overrides))
@@ -999,7 +1003,7 @@ impl Catalog for PostgresSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -1018,7 +1022,11 @@ impl Catalog for PostgresSource {
             .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Answer<(), HoldsNull>> {
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         let Some(relation) = whole_relation(query) else {
             return self.within_limits(|client| column_nullable_on(client, query, column));
         };
@@ -1030,13 +1038,16 @@ impl Catalog for PostgresSource {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         self.within_limits(|client| explain_read(client, query))
@@ -1193,9 +1204,20 @@ impl crate::source::Source for PostgresSource {
         };
         self.read_untold = true;
 
-        let (total_rows, had_schema) =
-            pg_run_export(&mut self.client, &built.sql, request, sink, digits)
-                .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
+        let mut asked = 0;
+        let (total_rows, had_schema) = pg_run_export(
+            &mut self.client,
+            &built.sql,
+            request,
+            sink,
+            digits,
+            &mut asked,
+        )
+        .map_err(|e| {
+            let (sql, limits) = (one_statement(&built.sql), request.tuning.limits());
+            broken_text::named(&mut self.client, sql, limits, asked, e)
+        })
+        .map_err(|e| timed_out(e, request.tuning.statement_timeout_s))?;
 
         if empty_result_needs_schema(had_schema) {
             sink.on_schema(Arc::new(Schema::empty()))?;
@@ -1222,13 +1244,13 @@ impl crate::source::Source for PostgresSource {
         cdc::slot::slot_exists_on(&mut self.client, slot)
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
         self.scalar_within(sql, 0)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.scalar_within(sql, statement_timeout_s)
@@ -1643,12 +1665,13 @@ mod tests {
                 &mut client,
                 "SELECT id FROM t",
                 &crate::source::ExportRequest::unwrapped(
-                    "SELECT id FROM t",
+                    &crate::sql::Statement::in_test("SELECT id FROM t"),
                     &crate::tuning::SourceTuning::from_config(Some(&cfg)),
                     &crate::types::ColumnOverrides::new(),
                 ),
                 &mut Seen::default(),
                 postgres::Digits::Asked(None),
+                &mut 0,
             )
             .map_err(|e| postgres::timed_out(e, seconds))
             .unwrap_err();
@@ -1794,12 +1817,13 @@ mod tests {
             &mut client,
             "SELECT id FROM t",
             &crate::source::ExportRequest::unwrapped(
-                "SELECT id FROM t",
+                &crate::sql::Statement::in_test("SELECT id FROM t"),
                 &crate::tuning::SourceTuning::from_config(Some(tuning)),
                 &crate::types::ColumnOverrides::new(),
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         )
         .unwrap();
         drop(client);
@@ -1879,12 +1903,13 @@ mod tests {
             &mut client,
             "SELECT t FROM t",
             &crate::source::ExportRequest::unwrapped(
-                "SELECT t FROM t",
+                &crate::sql::Statement::in_test("SELECT t FROM t"),
                 &crate::tuning::SourceTuning::from_config(Some(&cfg)),
                 &crate::types::ColumnOverrides::new(),
             ),
             &mut sink,
             postgres::Digits::Asked(None),
+            &mut 0,
         );
         assert_eq!(read.unwrap(), (2_000, true));
         drop(client);

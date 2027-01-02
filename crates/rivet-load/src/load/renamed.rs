@@ -89,7 +89,7 @@ fn name_before(steps: &[Rename], name: &str) -> Option<String> {
 
 /// The start of the run after which the renames of `runs` count: a warehouse that renames no column goes by the latest whole pass, which brings every row again under the names of its own columns.
 fn renames_count_after(plan: &LoadPlan, runs: &[(String, RunManifest)]) -> Option<String> {
-    if plan.mode != LoadMode::Incremental || plan.load.target.kind().renames_a_column() {
+    if plan.mode != LoadMode::Incremental || plan.warehouse().renames_a_column() {
         return None;
     }
     let passes = runs.iter().filter(|(_, m)| is_whole_pass(m));
