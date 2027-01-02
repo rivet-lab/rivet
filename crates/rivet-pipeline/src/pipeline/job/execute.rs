@@ -365,6 +365,17 @@ fn read_the_source(
     (result, lease_lost)
 }
 
+/// Write the end of the run into its journal and store it; a journal that cannot be stored is told.
+fn close_the_journal(state: &StateStore, summary: &mut RunSummary, kind: &str) {
+    summary.journal.record(RunEvent::RunCompleted {
+        status: summary.status.clone(),
+        error_message: summary.error_message.clone(),
+        duration_ms: summary.duration_ms,
+    });
+    let journaled = state.journals().store_journal(&summary.journal);
+    warn_unstored_journal(journaled, summary, kind);
+}
+
 /// THE post-plan execution script, written once.
 pub(super) fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -450,14 +461,7 @@ pub(super) fn execute_resolved_plan(
     let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
     record_what_the_prefix_lacks(&mut summary, early_gap, &delivery);
 
-    summary.journal.record(RunEvent::RunCompleted {
-        status: summary.status.clone(),
-        error_message: summary.error_message.clone(),
-        duration_ms: summary.duration_ms,
-    });
-
-    let journaled = state.journals().store_journal(&summary.journal);
-    warn_unstored_journal(journaled, &summary, tail.kind);
+    close_the_journal(state, &mut summary, tail.kind);
     ledger_finish_owned_runs(state, &plan.export_name, &ledger_run_id, &summary);
     let outcome = RunOutcome::of(&published.result, published.data_complete, &delivery);
     let ended = EndedRun {
