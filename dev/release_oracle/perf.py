@@ -954,6 +954,50 @@ class _PgRequests:
         """The server's bytes do not matter here."""
 
 
+class _PgRequestsButIdle(_PgRequests):
+    """The same but for the empty query rivet asks a session that was idle for a second, whose number follows the speed of the machine."""
+
+    IDLE, EMPTY = 0.9, b"Q\0\0\0\5\0"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.at = time.monotonic()
+
+    def client(self, data: bytes) -> int:
+        """What `data` completes, an empty query after a wait left out; the end of an earlier statement may come before it and is no request."""
+        asked, waited = super().client(data), time.monotonic() - self.at
+        self.at += waited if asked else 0
+        return asked - (self.EMPTY in data and waited >= self.IDLE)
+
+
+class _MongoRequests:
+    """Counts the commands of an unencrypted MongoDB connection but for `hello`, which the driver sends on a timer."""
+
+    def __init__(self) -> None:
+        self.rest = b""
+
+    def client(self, data: bytes) -> int:
+        """The commands `data` completes: in an OP_MSG (2013) the name is the first key of the document after 26 bytes."""
+        self.rest += data
+        asked = 0
+        while len(self.rest) >= 16 and len(self.rest) >= (size := int.from_bytes(self.rest[:4], "little")):
+            message, self.rest = self.rest[:size], self.rest[size:]
+            asked += int.from_bytes(message[12:16], "little") == 2013 and message[26:].partition(b"\0")[0] != b"hello"
+        return asked
+
+    def server(self) -> None:
+        """The server's bytes do not matter here."""
+
+
+def _hung_up(sock) -> bool:
+    """Whether the other side has closed `sock`, also while its last bytes are still unread."""
+    import select
+
+    poll = select.poll()
+    poll.register(sock, getattr(select, "POLLRDHUP", 0))
+    return bool(poll.poll(0))
+
+
 class _CountingProxy:
     """A loopback TCP forwarder to `target` that counts the connections it accepts and the requests they send."""
 
@@ -964,7 +1008,8 @@ class _CountingProxy:
         self._counter = counter
         self.accepted = 0
         self.requests = 0
-        self.alive = self.peak = 0
+        self.peak = 0
+        self._open: list[socket.socket] = []
         self._lock = threading.Lock()
         self._target = target
         self._srv = socket.create_server(("127.0.0.1", 0))
@@ -991,8 +1036,8 @@ class _CountingProxy:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             counter = self._counter()
             with self._lock:
-                self.alive += 1
-                self.peak = max(self.peak, self.alive)
+                self._open = [s for s in self._open if not _hung_up(s)] + [down]
+                self.peak = max(self.peak, len(self._open))
             for a, b, client in ((down, up, True), (up, down, False)):
                 threading.Thread(target=self._pipe, args=(a, b, client, counter), daemon=True).start()
 
@@ -1012,7 +1057,7 @@ class _CountingProxy:
             pass
         if client:
             with self._lock:
-                self.alive -= 1
+                self._open = [s for s in self._open if s is not a]
         for sock in (a, b):
             try:
                 sock.shutdown(socket.SHUT_RDWR)

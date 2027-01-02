@@ -19,6 +19,7 @@ stacks:
   cdc-scout: {wait: false}
   reader: {wait: true}
   object-stores: {wait: true}
+  state-store: {wait: true}
   cdc-soak: {wait: false}
   compat: {wait: false}
   mysql-stmt: {wait: true}

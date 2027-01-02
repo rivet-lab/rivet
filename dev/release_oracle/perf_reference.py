@@ -17,7 +17,7 @@ from ..pytools.per_engine import PerEngine
 from . import perf_matrix, perf_stream, perf_table
 from .core import ROOT, Ledger, rivet_bin
 from .live_owners import SOURCE_ENGINES
-from .perf import MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _PgRequests, _timed, _tolerance, _Turns, harness_read
+from .perf import MIB, REPS, ROWS, Sample, _best, _cells, _CountingProxy, _MongoRequests, _PgRequestsButIdle, _PgRequests, _timed, _tolerance, _Turns, harness_read
 from .regression import HARM_GRADED
 
 RECORD = ROOT / "docs" / "bench" / "perf-reference.json"
@@ -28,9 +28,10 @@ PATHS = {"reference": ("full", MANY, "keyset"), "cdc-reference": ("cdc",)}
 
 
 class Steady(PerEngine):
-    """How steady equal runs are on one engine, by path: the further `requests` a run may send and the metrics that say nothing; `requests` counts them on the wire."""
+    """How steady equal runs are on one engine, by path: the further `requests` a run may send and the metrics that say nothing; `requests` counts them on the wire, `exact` without what a driver sends on a timer."""
 
     requests: type[_Turns] | type[_PgRequests] = _Turns
+    exact: type[_Turns] | type[_PgRequests] | type[_MongoRequests] = _Turns
     request_slack: dict[str, int] = {}
     unstable: dict[str, tuple[str, ...]] = {}
 
@@ -39,7 +40,7 @@ class PostgresSteady(Steady):
     """Its wire protocol names a request."""
 
     engine = "postgres"
-    requests = _PgRequests
+    requests, exact = _PgRequests, _PgRequestsButIdle
 
 
 class MySqlSteady(Steady):
@@ -66,6 +67,7 @@ class MongoSteady(Steady):
     """The driver checks its servers on a timer."""
 
     engine = "mongo"
+    exact = _MongoRequests
     request_slack = dict.fromkeys(("full", MANY, "cdc"), 5)
 
 
@@ -74,10 +76,11 @@ def _key(engine: str) -> str:
     return perf_table.native(engine, Engine.of(engine).row_key)
 
 
-def proxied(engine: str, url: str) -> tuple[_CountingProxy, str]:
-    """A counting proxy in front of `url`, and `url` through it."""
+def proxied[P: _CountingProxy](engine: str, url: str, kind: type[P] = _CountingProxy, exact: bool = False) -> tuple[P, str]:
+    """A counting proxy of `kind` in front of `url`, and `url` through it; `engine` is empty for a server that is no source."""
     u = urllib.parse.urlsplit(url)
-    proxy = _CountingProxy((u.hostname or "127.0.0.1", u.port or 0), Steady.of(engine).requests)
+    steady = Steady.of(engine) if engine else Steady
+    proxy = kind((u.hostname or "127.0.0.1", u.port or 0), steady.exact if exact else steady.requests)
     login = u.netloc.rpartition("@")[0]
     return proxy, urllib.parse.urlunsplit(u._replace(netloc=(f"{login}@" if login else "") + f"127.0.0.1:{proxy.port}"))
 
@@ -104,7 +107,7 @@ def _costs(engine: str, samples: list[Sample], counted: list[dict[str, int]]) ->
 def _counted(proxy: _CountingProxy, work: Callable[[], Sample]) -> tuple[Sample, dict[str, int]]:
     """`work`, and what it sent through `proxy`."""
     before = proxy.accepted, proxy.requests
-    proxy.peak = proxy.alive
+    proxy.peak = 0
     sample = work()
     return sample, {"connections": proxy.accepted - before[0], "at_once": proxy.peak, "requests": proxy.requests - before[1]}
 
