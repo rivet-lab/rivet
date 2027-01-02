@@ -1,7 +1,7 @@
 //! The question asked of the mined log, and what one row of the answer is.
 
 use crate::source::cdc::ChangeOp;
-use crate::source::oracle::cdc::byte_text::{first_piece, functions, lengths_of, second_piece};
+use crate::source::oracle::cdc::byte_text::marked_pieces;
 use crate::source::oracle::cdc::query::lit;
 use crate::source::oracle::cdc::tables::Captured;
 
@@ -51,16 +51,7 @@ pub(super) enum Ask {
 pub(super) const GOES_ON: usize = FIXED_COLUMNS.len();
 
 /// Select-list index of the second piece of the text ([`Ask::Marked`]).
-pub(super) const SECOND_PIECE: usize = GOES_ON + 3;
-
-/// Select-list index of the byte lengths `side` stores ([`Ask::Text`], [`Ask::Marked`]).
-pub(super) fn length_slot(side: Side) -> usize {
-    GOES_ON
-        + match side {
-            Side::Redo => 1,
-            Side::Undo => 2,
-        }
-}
+pub(super) const SECOND_PIECE: usize = GOES_ON + 1;
 
 /// The operations LogMiner writes for a captured table that change no row of it.
 const ROWLESS_OPERATIONS: &str = "'INTERNAL', 'SELECT_FOR_UPDATE'";
@@ -80,37 +71,39 @@ pub(super) fn value_slot(j: usize, side: Side) -> usize {
 }
 
 /// The column name `DBMS_LOGMNR` takes, quoted so that it matches the catalog's own spelling.
-pub(super) fn mined_column(owner: &str, table: &str, column: &str) -> String {
+fn mined_column(owner: &str, table: &str, column: &str) -> String {
     if seeded!("logminer-folds-a-column-name", true, false) {
         return format!("{owner}.{table}.{column}");
     }
     format!("\"{owner}\".\"{table}\".\"{column}\"")
 }
 
-/// Whether a mined row is a change of `t`, as a predicate.
-pub(super) fn is(t: &Captured) -> String {
-    format!(
-        "SEG_OWNER = {} AND TABLE_NAME = {}",
-        lit(&t.owner),
-        lit(&t.table)
-    )
-}
-
 /// The contents query's select list: the fixed columns, then the text's flag or three slots per column.
 fn contents_select(tables: &[Captured], ask: Ask) -> Vec<String> {
-    if ask != Ask::Calls {
+    if ask == Ask::Text {
         return FIXED_COLUMNS
             .iter()
-            .map(|c| match *c == DDL_TEXT {
-                true => first_piece(ask),
-                false => (*c).into(),
-            })
-            .chain(["TO_CHAR(CSF)".into()])
-            .chain([Side::Redo, Side::Undo].map(|side| lengths_of(tables, side)))
-            .chain((ask == Ask::Marked).then(second_piece))
+            .map(|c| if *c == DDL_TEXT { "SQL_REDO" } else { *c })
+            .chain(["TO_CHAR(CSF)"])
+            .map(String::from)
+            .collect();
+    }
+    if ask == Ask::Marked {
+        let [first, second] = marked_pieces();
+        return contents_select(tables, Ask::Text)
+            .into_iter()
+            .map(|c| if c == "SQL_REDO" { first.clone() } else { c })
+            .chain([second])
             .collect();
     }
     let slots = tables.iter().map(|t| t.columns.len()).max().unwrap_or(0);
+    let is = |t: &Captured| {
+        format!(
+            "SEG_OWNER = {} AND TABLE_NAME = {}",
+            lit(&t.owner),
+            lit(&t.table)
+        )
+    };
     let per_slot = |j: usize, f: &dyn Fn(&str) -> String| {
         let arms: String = tables
             .iter()
@@ -146,6 +139,13 @@ pub(super) fn contents_sql(
     after_commit: u64,
     ask: Ask,
 ) -> String {
+    let is = |t: &Captured| {
+        format!(
+            "SEG_OWNER = {} AND TABLE_NAME = {}",
+            lit(&t.owner),
+            lit(&t.table)
+        )
+    };
     let captured: Vec<String> = tables.iter().map(|t| format!("({})", is(t))).collect();
     let container = if con_name.is_empty() {
         String::new()
@@ -161,12 +161,8 @@ pub(super) fn contents_sql(
         Ask::Text | Ask::Marked => "",
         Ask::Calls => "CSF = 0 AND ",
     };
-    let declared = match ask {
-        Ask::Text | Ask::Marked => functions(tables),
-        Ask::Calls => String::new(),
-    };
     format!(
-        "{declared}SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
+        "SELECT {} FROM V$LOGMNR_CONTENTS WHERE OPERATION = 'MISSING_SCN' OR ({container}\
          (COMMIT_SCN > {after_commit} OR (COMMIT_SCN IS NULL AND OPERATION = 'DDL')) AND (OPERATION = 'DDL' OR \
          (OPERATION NOT IN ({rowless}) AND {whole}({}))))",
         contents_select(tables, ask).join(", "),
@@ -297,8 +293,8 @@ mod tests {
     use crate::source::oracle::cdc::statement::{
         Ask, FIXED_COLUMNS, GOES_ON, SECOND_PIECE, Side, TX_TERMS, Transactions, changes_no_value,
         commit_is_after, commit_of_sql, contents_select, contents_sql, ddl_is_after, image_sides,
-        joins_commit_group, length_slot, not_decoded, presence_slot, row_move_refusal_message,
-        row_operation, value_slot,
+        joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
+        value_slot,
     };
     use crate::source::oracle::cdc::test_support::captured;
 
@@ -375,40 +371,19 @@ mod tests {
         );
     }
 
-    /// The marked form reads the text in two pieces, and the lengths stand where the reader looks for them.
+    /// The marked form asks for the text in two pieces and for nothing else than the plain one.
     #[test]
-    fn the_marked_query_reads_two_pieces_and_the_lengths_of_each_image() {
-        let mut t = captured("APP", "T", &["K", "V", "W"]);
-        t.byte_texts = vec![0, 2];
-        let tables = [captured("APP", "U", &["K"]), t];
-        let select = contents_select(&tables, Ask::Marked);
+    fn the_marked_query_reads_the_text_in_two_pieces() {
+        let one = [captured("APP", "T", &["K", "V"])];
+        let select = contents_select(&one, Ask::Marked);
         assert_eq!(select.len(), SECOND_PIECE + 1);
         assert_eq!(select[8], "TO_NCHAR(SUBSTR(SQL_REDO, 1, 2000))");
         assert_eq!(select[SECOND_PIECE], "TO_NCHAR(SUBSTR(SQL_REDO, 2001))");
-        for (side, values, without) in [
-            (Side::Redo, "REDO_VALUE", "DELETE"),
-            (Side::Undo, "UNDO_VALUE", "INSERT"),
-        ] {
-            assert_eq!(
-                select[length_slot(side)],
-                format!(
-                    "CASE WHEN CSF <> 0 OR OPERATION = '{without}' THEN NULL \
-                     WHEN SEG_OWNER = 'APP' AND TABLE_NAME = 'T' THEN rivet_lengths_1({values}) END"
-                )
-            );
-        }
-        let of =
-            |c: &str| format!("LENGTHB(SYS.DBMS_LOGMNR.MINE_VALUE(v, '\"APP\".\"T\".\"{c}\"'))");
-        let declared = format!(
-            "WITH FUNCTION rivet_lengths_1(v NUMBER) RETURN VARCHAR2 IS PRAGMA UDF; \
-             BEGIN RETURN {} || ',' || {}; END; SELECT ",
-            of("K"),
-            of("W")
-        );
-        for ask in [Ask::Text, Ask::Marked] {
-            assert!(contents_sql(&tables, "", 7, ask).starts_with(&declared));
-        }
-        assert!(contents_sql(&tables, "", 7, Ask::Calls).starts_with("SELECT "));
+        let from = |ask| {
+            let sql = contents_sql(&one, "", 7, ask);
+            sql.split_once(" FROM ").map(|(_, rest)| rest.to_string())
+        };
+        assert_eq!(from(Ask::Marked), from(Ask::Text));
     }
 
     /// The query for the SQL text calls no LogMiner function and reads every row a long text is split over.
@@ -416,9 +391,8 @@ mod tests {
     fn the_text_query_reads_the_whole_text_and_calls_nothing_a_column() {
         let one = [captured("APP", "T", &["K", "V"])];
         let select = contents_select(&one, Ask::Text);
-        assert_eq!((select.len(), GOES_ON), (15, 12));
+        assert_eq!((select.len(), GOES_ON), (13, 12));
         assert_eq!([&select[8], &select[12]], ["SQL_REDO", "TO_CHAR(CSF)"]);
-        assert_eq!(select[13..], ["NULL", "NULL"]);
         let sql = contents_sql(&one, "", 7, Ask::Text);
         assert!(
             !sql.contains("DBMS_LOGMNR") && !sql.contains("CSF = 0"),

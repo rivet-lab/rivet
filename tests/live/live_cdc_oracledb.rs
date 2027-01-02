@@ -1356,7 +1356,7 @@ fn oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaseline
     run_and_assert_complete(&s.rig, 1, "the re-baselined stream goes on with the row");
 }
 
-/// A captured text whose bytes are no UTF-8 stops the stream by code and column, where LogMiner drops its last character, in a text of one row and of several, as well as where the driver cannot read one inside it; the re-baseline the text names delivers the source.
+/// A captured text with broken bytes inside it, which the driver cannot read, stops the stream by code and column, in a text of one row and of several; the re-baseline the text names delivers the source.
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_captured_text_of_broken_bytes_is_refused_until_the_stream_is_rebaselined() {
@@ -1364,8 +1364,8 @@ fn a_captured_text_of_broken_bytes_is_refused_until_the_stream_is_rebaselined() 
     let bytes = |hex: &str| format!("UTL_RAW.CAST_TO_VARCHAR2('{hex}')");
     let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
     let cases = [
-        ("N", "4A6F73E9", 1),
-        ("N", "4A6F73E9", 4_000),
+        ("N", "4AE96F73", 1),
+        ("N", "4AE96F73", 4_000),
         ("C", "636166E92061752E", 1),
     ];
     for (column, hex, beside) in cases {

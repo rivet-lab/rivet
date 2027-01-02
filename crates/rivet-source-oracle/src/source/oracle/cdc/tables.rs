@@ -5,7 +5,6 @@ use crate::source::cdc::OpenedKeys;
 use crate::source::cdc::ReadableColumns;
 use crate::source::engine_interface::SourceLink;
 use crate::source::oracle::OracleSource;
-use crate::source::oracle::cdc::byte_text::byte_texts;
 use crate::source::oracle::cdc::cell::ColKind;
 use crate::source::oracle::cdc::query::{rows, scalar};
 use crate::source::oracle::ddl::RowMove;
@@ -32,8 +31,6 @@ pub(super) struct Captured {
     pub(super) ev_table: String,
     pub(super) columns: Vec<(String, ColKind)>,
     pub(super) names: Arc<[String]>,
-    /// The columns whose texts the database keeps as UTF-8 bytes, by index.
-    pub(super) byte_texts: Vec<usize>,
     /// Whether a row keeps its ROWID for a whole transaction: a heap table without row movement.
     pub(super) rowid_stable: bool,
     /// The tables whose truncate or partition DDL can reach this one's rows through a foreign key or a cluster: schema, and name when the account may read it.
@@ -111,9 +108,8 @@ pub(crate) fn bound_columns_sql() -> String {
     catalog_columns_sql(NAMED_OR_CURRENT_SCHEMA, ":tab")
 }
 
-/// The server's major version, which decides whether LogMiner mines a table with an identity column; then the session's language, which ends in the database character set.
-pub const MAJOR_VERSION_SQL: &str = "SELECT TO_CHAR(MAX(TO_NUMBER(REGEXP_SUBSTR(version, '^[0-9]+')))), \
-     MAX(SYS_CONTEXT('USERENV', 'LANGUAGE')) \
+/// The server's major version, which decides whether LogMiner mines a table with an identity column.
+pub const MAJOR_VERSION_SQL: &str = "SELECT TO_CHAR(MAX(TO_NUMBER(REGEXP_SUBSTR(version, '^[0-9]+')))) \
      FROM product_component_version";
 
 /// Why LogMiner cannot capture `owner.table` whole, or `None` when it can.
@@ -305,8 +301,7 @@ pub(super) fn resolve_tables(
     configured: &[String],
     grants: Option<&HashMap<String, ReadableColumns>>,
 ) -> Result<Vec<Captured>> {
-    let mut server = rows(conn, MAJOR_VERSION_SQL)?.into_iter().flatten();
-    let (major, language) = (major_of(server.next().flatten()), server.next().flatten());
+    let major = major_of(scalar(conn, MAJOR_VERSION_SQL)?);
     let columns_sql = bound_columns_sql();
     let mut out = Vec::new();
     for cfg in configured {
@@ -335,13 +330,6 @@ pub(super) fn resolve_tables(
         )?;
         let (ev_schema, ev_table) = event_spelling(cfg);
         let names: Arc<[String]> = columns.iter().map(|(n, _)| n.clone()).collect();
-        let byte_texts = byte_texts(
-            language.as_deref(),
-            names
-                .iter()
-                .map(|n| catalog.iter().find(|c| c.name == *n))
-                .map(|c| c.map(|c| c.data_type.as_str())),
-        );
         let rowid_stable = rows_about(
             conn,
             "SELECT 'Y' FROM all_tables WHERE owner = :own AND table_name = :tab \
@@ -368,7 +356,6 @@ pub(super) fn resolve_tables(
             ev_table,
             columns,
             names,
-            byte_texts,
             rowid_stable,
             parents,
             key,
