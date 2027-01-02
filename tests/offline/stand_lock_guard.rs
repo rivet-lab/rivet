@@ -205,11 +205,11 @@ fn a_process_of_many_cells_never_waits_out_of_order() {
 #[test]
 fn the_publisher_of_a_port_is_read_from_the_docker_listing() {
     let listing = "rivet-mysql-1\t33060/tcp, 0.0.0.0:3306->3306/tcp, [::]:3306->3306/tcp\n\
-                   rivet-minio-1\t127.0.0.1:9000-9001->9000-9001/tcp\n\
+                   rivet-minio-1\t127.0.0.1:9000-9001->9000-9001/tcp\tminio\n\
                    rivet-duckdb\t\n";
     let of = |port| publisher_of(listing, port);
-    assert_eq!(of(3306), Some("rivet-mysql-1"));
-    assert_eq!(of(9001), Some("rivet-minio-1"));
+    assert_eq!(of(3306), Some(("rivet-mysql-1", "")));
+    assert_eq!(of(9001), Some(("rivet-minio-1", "minio")));
     assert_eq!(of(33060), None);
     assert_eq!(of(330), None);
 }
@@ -226,6 +226,17 @@ fn an_address_no_local_container_publishes_is_refused() {
     assert_eq!(
         at(Ok(published.clone()), "127.0.0.1", port).unwrap(),
         "rivet-mysql-1"
+    );
+    let of_service = |service: &str| {
+        let listing = format!("rivet-x-1\t127.0.0.1:{port}->3306/tcp\t{service}\n");
+        at(Ok(listing), "127.0.0.1", port)
+    };
+    assert_eq!(of_service("mysql").unwrap(), "rivet-x-1");
+    let stranger = of_service("mysql-replica-stmt").unwrap_err();
+    assert!(matches!(stranger, Down::Stranger { .. }), "{stranger}");
+    assert!(
+        stranger.to_string().contains("`mysql-replica-stmt`"),
+        "{stranger}"
     );
     for listing in [Ok(String::new()), Err("docker is not runnable".to_string())] {
         assert!(matches!(

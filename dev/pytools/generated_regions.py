@@ -168,6 +168,10 @@ def self_test() -> None:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     if sys.argv[1:] != ["--self-test"]:
         print(__doc__, file=sys.stderr)
         sys.exit(2)

@@ -1394,6 +1394,65 @@ fn oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaseline
     run_and_assert_complete(&s.rig, 1, "the re-baselined stream goes on with the row");
 }
 
+/// A captured text with broken bytes inside it, which the driver cannot read, stops the stream by code and column, in a text of one row and of several; the re-baseline the text names delivers the source.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_captured_text_of_broken_bytes_is_refused_until_the_stream_is_rebaselined() {
+    let (_oracle, _duckdb) = needs::<(InTurn<Oracle>, DuckDb)>();
+    let bytes = |hex: &str| format!("UTL_RAW.CAST_TO_VARCHAR2('{hex}')");
+    let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+    let cases = [
+        ("N", "4AE96F73", "'w'"),
+        ("N", "4AE96F73", "RPAD('w', 4000, 'w')"),
+        (
+            "N",
+            "4AE96F73",
+            "RPAD('x', 1500, 'x') || UTL_RAW.CAST_TO_VARCHAR2('F09F9880') || RPAD('y', 900, 'y')",
+        ),
+        ("C", "636166E92061752E", "'w'"),
+    ];
+    for (column, hex, beside) in cases {
+        let mut s = graded(
+            "ora_bytes",
+            "id NUMBER(18) PRIMARY KEY, v NUMBER(18), n VARCHAR2(20), c CHAR(8), w VARCHAR2(4000)",
+        );
+        s.rig.run_ok();
+        s.insert(1);
+        let t = s.table.clone();
+        s.sql(&format!(
+            "UPDATE {t} SET n = {}, c = {}, w = {beside} WHERE id = 1",
+            bytes("4A6F73C3A9"),
+            bytes("EFBFBD")
+        ));
+        s.rig.run_ok();
+        s.sql(&format!(
+            "UPDATE {t} SET {column} = {} WHERE id = 1",
+            bytes(hex)
+        ));
+        s.sql(&format!("UPDATE {t} SET {column} = 'x' WHERE id = 1"));
+        let said = s.rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                Remedy::wrong(
+                    "corrects the value and runs again",
+                    Then::Refuses(same),
+                    |_| {},
+                ),
+                Remedy::new(
+                    "Re-baseline the stream in one run",
+                    Then::DeliversTheSource,
+                    |r| apply_rebaseline_remedy(r, false),
+                ),
+            ],
+        );
+        let named = format!(".{column} holds a text with bytes");
+        assert!(said.contains(&named), "{hex} beside {beside}: {said}");
+        run_and_assert_complete(&s.rig, 1, "the re-baselined stream goes on with the row");
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_a_lob_column_is_refused_by_name() {

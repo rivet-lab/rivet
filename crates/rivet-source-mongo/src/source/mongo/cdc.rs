@@ -17,7 +17,7 @@ use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
-    ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, ReadableColumns, Waiting,
+    ChangeEvent, ChangeOp, ChangeStream, DrainMode, OpenedKeys, Position, ReadableColumns, Waiting,
 };
 use crate::source::mongo::broken_text::{Reader, readable};
 use crate::source::mongo::stored::StoredEvent;
@@ -52,6 +52,8 @@ pub(crate) struct MongoChangeStream {
     ids: IdWatch,
     /// Orders events that share a clusterTime.
     clock: OrdinalClock,
+    /// What the open read of the collections, for the schema.
+    opened: OpenedKeys,
 }
 
 /// How far a stream reads.
@@ -623,9 +625,18 @@ pub(crate) fn refuse_an_unreadable_log(url: &str, tls: Option<&TlsConfig>) -> Re
 /// The server's error for a login without the right a command needs.
 const UNAUTHORIZED: i32 = 13;
 
+/// The number the server refused a command with.
+fn server_code(e: &mongodb::error::Error) -> Option<i32> {
+    if let mongodb::error::ErrorKind::Command(refused) = e.kind.as_ref() {
+        Some(refused.code)
+    } else {
+        None
+    }
+}
+
 /// Whether the server refused the command for want of a right.
 fn is_unauthorized(e: &mongodb::error::Error) -> bool {
-    matches!(e.kind.as_ref(), mongodb::error::ErrorKind::Command(c) if c.code == UNAUTHORIZED)
+    server_code(e) == Some(UNAUTHORIZED)
 }
 
 /// The TIME bound: an event whose `cluster_time` is past the open-time cluster time arrived AFTER we opened.
@@ -792,6 +803,30 @@ fn no_token_now() -> anyhow::Error {
     ))
 }
 
+/// `known` with the `_id` types the collections `of` the stream hold, the keyed ones refused as [`id_types::guard_keyed`] does, and the schema of each one read whose rows carry no type.
+fn read_id_types(
+    session: &MongoSession,
+    known: id_types::IdTypes,
+    of: (&[String], &[String]),
+    anew: bool,
+) -> Result<(id_types::IdTypes, OpenedKeys)> {
+    let (configured, keyed) = of;
+    let mut spans = Vec::new();
+    let mut ask = |c: &str| {
+        let span = id_types::id_span_on(session, c)?;
+        spans.push((c.to_string(), span.clone()));
+        Ok(span)
+    };
+    let types = id_types::guard_keyed(known, keyed, anew, &mut ask)?;
+    let types = id_types::note_unkeyed(types, configured, keyed, &mut ask);
+    let untyped = spans.into_iter().filter(|(c, _)| {
+        !types.is_typed(c) && seeded!("mongo-cdc-asks-the-id-range-again", false, true)
+    });
+    let told = untyped.map(|(c, span)| mongo::facts_of_span(&span).map(|facts| (c, facts)));
+    let opened = OpenedKeys::with_facts(told.collect::<Result<Vec<_>>>()?);
+    Ok((types, opened))
+}
+
 impl MongoChangeStream {
     /// Open a database-wide change stream, resuming from `checkpoint` when one exists (else starting at the current oplog position).
     #[allow(clippy::too_many_arguments)]
@@ -826,12 +861,8 @@ impl MongoChangeStream {
             .map(|pos| id_types::IdTypes::from_checkpoint(&pos.0))
             .unwrap_or_default();
         let anew = checkpoint.is_some() && loaded.is_none();
-        let id_types = id_types::guard_keyed(known, keyed_tables, anew, |c| {
-            id_types::id_span_on(&session, c)
-        })?;
-        let id_types = id_types::note_unkeyed(id_types, configured_tables, keyed_tables, |c| {
-            id_types::id_span_on(&session, c)
-        });
+        let (id_types, opened) =
+            read_id_types(&session, known, (configured_tables, keyed_tables), anew)?;
         let place = loaded.as_ref().and_then(|pos| token_data(&pos.0));
         let cap = probe_capability_on(&session);
         cap.log_tier();
@@ -883,6 +914,7 @@ impl MongoChangeStream {
                 warned: false,
             },
             clock,
+            opened,
         };
         if is_fresh
             && let Some(ckpt) = checkpoint
@@ -1361,32 +1393,20 @@ fn to_change_event(
     Ok(ev)
 }
 
-/// Turn a change-stream error into one an operator can act on.
-pub(crate) fn error_names_its_own_cause(e: &anyhow::Error) -> bool {
-    let text = format!("{e:#}");
-    text.contains("16 MB BSON limit")
-}
-
 /// What an operator reads when the server is a standalone, which serves no change stream.
 const STANDALONE_MESSAGE: &str = "mongodb cdc: this MongoDB server is a standalone, and MongoDB serves \
      change streams only on a replica set or a sharded cluster (server error 40573). Point `url:` at \
      a replica-set member or a mongos, or run this server as a one-member replica set (`--replSet` \
      and `rs.initiate()`); a standalone can still be exported with `mode: full`.";
 
-/// Does this driver error text say the server is not a replica set (error 40573)?
-fn names_standalone(text: &str) -> bool {
-    text.contains("Location40573") || text.contains("only supported on replica sets")
-}
+/// The server's error for a change stream asked of a standalone.
+const NOT_A_REPLICA_SET: i32 = 40573;
 
-/// Does this driver error text name an OVERSIZED change event?
-fn names_oversize_event(text: &str) -> bool {
-    text.contains("BSONObjectTooLarge") || text.contains("BSONObj size")
-}
+/// `BSONObjectTooLarge`: a change event over the document limit.
+const EVENT_TOO_LARGE: i32 = 10334;
 
-/// Whether this driver error text names a resume token the oplog no longer holds (server error 286).
-fn names_history_lost(text: &str) -> bool {
-    text.contains("ChangeStreamHistoryLost")
-}
+/// `ChangeStreamHistoryLost`: the oplog no longer holds the resume token.
+const HISTORY_LOST: i32 = 286;
 
 /// Refuse a resume token the oplog rolled past.
 pub(crate) fn history_lost_message(server_said: &str) -> String {
@@ -1400,13 +1420,14 @@ pub(crate) fn history_lost_message(server_said: &str) -> String {
 
 fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
     let text = e.to_string();
-    if is_unauthorized(&e) {
+    let code = server_code(&e);
+    if code == Some(UNAUTHORIZED) {
         return crate::source::cdc::log_unreadable("mongodb", &text, MONGO_CDC_HINT);
     }
-    if names_history_lost(&text) {
+    if code == Some(HISTORY_LOST) {
         return crate::source::cdc::checkpoint_identity::log_gap(history_lost_message(&text));
     }
-    if names_standalone(&text) {
+    if code == Some(NOT_A_REPLICA_SET) {
         return seeded!(
             "mongo-standalone-uncoded",
             anyhow::Error::uncoded_of(&MONGO, e),
@@ -1416,7 +1437,7 @@ fn diagnose_stream_error(e: mongodb::error::Error) -> anyhow::Error {
             ))
         );
     }
-    if names_oversize_event(&text) {
+    if code == Some(EVENT_TOO_LARGE) {
         return crate::source::cdc::checkpoint_identity::undecodable(format!(
             "mongodb cdc: a single change event exceeds MongoDB's 16 MB BSON limit, though \
              rivet asks the server for one image of the document, its key and the envelope \
@@ -1544,8 +1565,8 @@ impl ChangeStream for MongoChangeStream {
         Ok(())
     }
 
-    fn opened_keys(&self) -> &crate::source::cdc::OpenedKeys {
-        &crate::source::cdc::OpenedKeys::NOT_READ
+    fn opened_keys(&self) -> &OpenedKeys {
+        &self.opened
     }
 
     fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
@@ -1660,36 +1681,51 @@ mod tests {
         assert_eq!(classify_op(&OperationType::Drop), OpClass::Skip);
         assert_eq!(classify_op(&OperationType::DropDatabase), OpClass::Skip);
         assert_eq!(classify_op(&OperationType::Rename), OpClass::Skip);
-
-        assert!(
-            error_names_its_own_cause(&test_anyhow!(
-                "change stream event exceeded the 16 MB BSON limit"
-            )),
-            "an error that already names its own cause must suppress the generic \
-             hint — burying it is what sent an operator to check a topology that \
-             was fine"
-        );
-        assert!(
-            !error_names_its_own_cause(&test_anyhow!("connection refused")),
-            "an opaque driver error needs the setup hint; suppressing it there \
-             leaves the operator with nothing actionable"
-        );
     }
 
-    /// The oversize predicate recognises EITHER spelling, and the capability string tells the truth about the version it describes.
+    /// The stream error the server answers with this number, whatever its words.
+    fn refused(code: i32) -> anyhow::Error {
+        let said = serde_json::json!({
+            "code": code, "errmsg": "BSONObj size, only supported on replica sets",
+        });
+        let command = serde_json::from_value(said).unwrap();
+        cdc::diagnose_stream_error(mongodb::error::ErrorKind::Command(command).into())
+    }
+
+    /// The number of the server's refusal alone names the cause of a stopped stream.
     #[test]
-    fn a_standalone_server_is_named_by_either_spelling_of_40573() {
-        assert!(cdc::names_standalone(
-            "Kind: Command failed: Error code 40573 (Location40573): The $changeStream stage \
-             is only supported on replica sets, labels: {}"
-        ));
-        assert!(cdc::names_standalone("Error code 40573 (Location40573)"));
-        assert!(cdc::names_standalone(
-            "The $changeStream stage is only supported on replica sets"
-        ));
-        assert!(!cdc::names_standalone(
-            "Kind: Command failed: Error code 286 (ChangeStreamHistoryLost)"
-        ));
+    fn a_stopped_stream_is_told_by_the_number_of_the_refusal() {
+        for (code, want, says) in [
+            (
+                13,
+                "RIVET_SOURCE_CDC_PREREQUISITE",
+                "may not read the change log",
+            ),
+            (
+                286,
+                "RIVET_SOURCE_CDC_LOG_GAP",
+                "no longer holds the checkpoint's resume token",
+            ),
+            (
+                40573,
+                "RIVET_SOURCE_CDC_PREREQUISITE",
+                "this MongoDB server is a standalone",
+            ),
+            (
+                10334,
+                "RIVET_SOURCE_CDC_UNDECODABLE",
+                "exceeds MongoDB's 16 MB BSON limit",
+            ),
+            (59, "RIVET_SOURCE_QUERY_FAILED", "Error code 59"),
+        ] {
+            let err = refused(code);
+            assert_eq!(
+                crate::error::error_code(&err),
+                Some(want),
+                "{code}: {err:#}"
+            );
+            assert!(format!("{err:#}").contains(says), "{code}: {err:#}");
+        }
         assert!(cdc::STANDALONE_MESSAGE.contains("`mode: full`"));
     }
 
@@ -1699,11 +1735,6 @@ mod tests {
         const LOST: &str = "Kind: Command failed: Error code 286 (ChangeStreamHistoryLost): \
                             Resume of change stream was not possible, as the resume point may \
                             no longer be in the oplog., labels: {}";
-        assert!(cdc::names_history_lost(LOST));
-        assert!(!cdc::names_history_lost(
-            "Kind: Command failed: Error code 40573 (Location40573): The $changeStream stage \
-             is only supported on replica sets"
-        ));
         assert_eq!(
             cdc::history_lost_message(LOST),
             format!(
@@ -1716,19 +1747,7 @@ mod tests {
     }
 
     #[test]
-    fn the_oversize_predicate_and_the_capability_string_say_what_they_mean() {
-        assert!(cdc::names_oversize_event(
-            "Executor error during getMore :: caused by :: BSONObj size: 18874897 is invalid"
-        ));
-        assert!(cdc::names_oversize_event(
-            "PlanExecutor error during aggregation :: BSONObjectTooLarge"
-        ));
-        assert!(
-            !cdc::names_oversize_event("not authorized on db to execute command"),
-            "an unrelated error must NOT be diagnosed as oversize — that would send \
-             an operator to shrink documents over a permissions problem"
-        );
-
+    fn the_capability_string_says_what_the_server_version_gives() {
         let cap = |major: u32| cdc::MongoCdcCapability {
             server_version: format!("{major}.0.0"),
             major,
@@ -1786,9 +1805,9 @@ mod tests {
     use crate::source::mongo::cdc;
     use crate::source::mongo::cdc::{
         BOUND_WAIT_CEILING, Deployment, OpClass, bound_unmet, classify_op, ddl_refusal,
-        ddl_removes_a_capture, decode_resume_token, error_names_its_own_cause, idle_poll_stops,
-        is_mongos, past_time_bound, server_identity, token_floor, token_reached_bound, token_time,
-        until_current_bound, was_read,
+        ddl_removes_a_capture, decode_resume_token, idle_poll_stops, is_mongos, past_time_bound,
+        server_identity, token_floor, token_reached_bound, token_time, until_current_bound,
+        was_read,
     };
     use mongodb::bson::{Document, doc};
     use mongodb::change_stream::event::OperationType;
@@ -2595,6 +2614,15 @@ mod stream_answer_tests {
         fake: &FakeMongo,
         checkpoint: Option<&std::path::Path>,
     ) -> crate::error::Result<MongoChangeStream> {
+        stream_of(fake, checkpoint, &["t".to_string()])
+    }
+
+    /// The stream of the collection `t` of `fake`, with the `keyed` ones merged by `_id`.
+    fn stream_of(
+        fake: &FakeMongo,
+        checkpoint: Option<&std::path::Path>,
+        keyed: &[String],
+    ) -> crate::error::Result<MongoChangeStream> {
         MongoChangeStream::open(
             &fake.url("shop"),
             None,
@@ -2602,7 +2630,7 @@ mod stream_answer_tests {
             DocumentText::default(),
             DrainMode::Continuous,
             &["t".to_string()],
-            &["t".to_string()],
+            keyed,
             None,
         )
     }
@@ -2627,6 +2655,41 @@ mod stream_answer_tests {
             let err = keyed_stream(&fake, checkpoint).err().expect("a refusal");
             crate::error::assert_coded(&err, "RIVET_SOURCE_ID_TYPES_MIXED", 5);
         }
+    }
+
+    /// The ends of the ids are asked once, at the open, which hands on what the catalog would answer of a collection whose rows carry no type; a second question is put to the server.
+    #[test]
+    fn the_open_hands_on_the_schema_of_what_it_asked() {
+        use crate::source::cdc::CdcSchemaResolver;
+        use crate::source::engine_interface::Dial;
+        let overrides = crate::types::ColumnOverrides::new();
+        for (ids, native) in [
+            (vec![], "objectid"),
+            (vec![1, 2], "number (int, long, double or decimal)"),
+        ] {
+            let docs = ids.iter().map(|id| doc! { "_id": id }).collect();
+            let fake = FakeMongo::serving(&[1; 16], docs);
+            let stream = stream_of(&fake, None, &[]).unwrap();
+            let asked = fake.shelf.lock().unwrap().finds;
+            let facts = stream.opened_keys().facts("t").unwrap().clone();
+            assert!(stream.opened_keys().facts("other").is_none());
+            let engine = &crate::source::mongo::MongoEngine;
+            let src = engine.dial(&fake.url("shop"), None, None).unwrap();
+            let mut resolver = CdcSchemaResolver::over(engine, &[], src);
+            resolver.tell("t", facts);
+            let told = resolver.resolve("t", &overrides, None).unwrap();
+            assert_eq!(fake.shelf.lock().unwrap().finds, asked, "{native}");
+            assert_eq!(told[0].source_native_type, native);
+            let (marks, key) = resolver.take_told("t").unwrap();
+            assert!(marks.is_empty());
+            assert_eq!(key, Some(vec!["_id".to_string()]));
+            let again = resolver.resolve("t", &overrides, None).unwrap();
+            assert_eq!(fake.shelf.lock().unwrap().finds, asked + 2, "{native}");
+            assert_eq!(format!("{again:?}"), format!("{told:?}"));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let typed = keyed_stream(&mixed_ids(), Some(&dir.path().join("o.ckpt"))).unwrap();
+        assert!(typed.opened_keys().facts("t").is_none());
     }
 
     /// The types an owed collection holds join the checkpoint the run anchored at; without an owed one it stays as it is.

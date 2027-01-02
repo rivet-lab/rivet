@@ -50,12 +50,38 @@ pub struct TcpForward {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     accepted: Arc<AtomicUsize>,
+    alive: Arc<Alive>,
     sent: Arc<Mutex<Vec<u8>>>,
     requests: Arc<AtomicUsize>,
     most: Arc<AtomicUsize>,
     answers: Arc<Answers>,
     reworded: Arc<Mutex<Vec<Reworded>>>,
     awaited: Arc<Mutex<Awaited>>,
+}
+
+/// The connections open now, and the most that ever were at once.
+#[derive(Default)]
+struct Alive {
+    now: AtomicUsize,
+    most: AtomicUsize,
+}
+
+/// One open connection, counted until its client closes it.
+struct OneAlive(Arc<Alive>);
+
+impl OneAlive {
+    /// Count one more connection.
+    fn of(alive: &Arc<Alive>) -> Arc<Self> {
+        let now = alive.now.fetch_add(1, SeqCst) + 1;
+        alive.most.fetch_max(now, SeqCst);
+        Arc::new(Self(alive.clone()))
+    }
+}
+
+impl Drop for OneAlive {
+    fn drop(&mut self) {
+        self.0.now.fetch_sub(1, SeqCst);
+    }
 }
 
 /// The request a forwarder keeps back before the server sees it.
@@ -95,6 +121,8 @@ struct Tap {
     most: Arc<AtomicUsize>,
     reworded: Arc<Mutex<Vec<Reworded>>>,
     awaited: Arc<Mutex<Awaited>>,
+    /// The connection this tap listens to, counted while it is open.
+    _open: Option<Arc<OneAlive>>,
 }
 
 impl Tap {
@@ -288,7 +316,10 @@ impl TcpForward {
             requests: requests.clone(),
             most: most.clone(),
             reworded: reworded.clone(),
+            _open: None,
         };
+        let alive = Arc::<Alive>::default();
+        let opened = alive.clone();
         let answers = Arc::new(Answers {
             pass: AtomicUsize::new(usize::MAX),
             held: AtomicBool::new(false),
@@ -309,7 +340,10 @@ impl TcpForward {
                 relay(
                     client.try_clone().expect("clone"),
                     server.try_clone().expect("clone"),
-                    Some(tap.clone()),
+                    Some(Tap {
+                        _open: Some(OneAlive::of(&opened)),
+                        ..tap.clone()
+                    }),
                     None,
                 );
                 relay(server, client, None, Some(gate.clone()));
@@ -319,6 +353,7 @@ impl TcpForward {
             addr,
             stop,
             accepted,
+            alive,
             sent,
             requests,
             most,
@@ -430,6 +465,11 @@ impl TcpForward {
     /// The connections this forwarder has accepted so far.
     pub fn accepted(&self) -> usize {
         self.accepted.load(SeqCst)
+    }
+
+    /// The most connections that were open at once so far.
+    pub fn most_at_once(&self) -> usize {
+        self.alive.most.load(SeqCst)
     }
 }
 

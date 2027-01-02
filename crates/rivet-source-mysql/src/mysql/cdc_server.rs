@@ -156,18 +156,14 @@ pub(crate) fn folds_names_on(conn: &mut mysql::Conn) -> Result<bool> {
     let said: Option<i64> = conn
         .query_first("SELECT @@global.lower_case_table_names")
         .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MYSQL,
-                "mysql cdc: reading lower_case_table_names",
-                e,
-            )
+            crate::source::cdc::step_failed(&MYSQL, "mysql cdc: reading lower_case_table_names", e)
         })?;
     let said = said.ok_or_else(|| {
-        crate::error::coded(
+        let stop = crate::error::CodedError::new(
             crate::error::codes::SOURCE_QUERY_FAILED,
-            "mysql cdc: the server reported no lower_case_table_names".to_string(),
-        )
+            "mysql cdc: the server reported no lower_case_table_names",
+        );
+        anyhow::Error::new(stop.ruled(crate::source::cdc::NamesStep))
     })?;
     Ok(folds_case(said))
 }
@@ -223,9 +219,11 @@ pub(crate) fn event_at(
         }))),
         Err(mysql::Error::MySqlError(e)) if e.code == 1220 => Ok(Err(e.message)),
         Err(e) => Err(
-            anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e).context(format!(
-                "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
-            )),
+            anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e).context(
+                crate::source::cdc::Step(format!(
+                    "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
+                )),
+            ),
         ),
     }
 }

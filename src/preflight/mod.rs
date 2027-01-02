@@ -554,7 +554,7 @@ fn print_diagnostic(diag: &ExportDiagnostic) {
     println!("  Mode:         {}", diag.mode);
     let src_suffix = diag
         .row_source
-        .as_deref()
+        .as_ref()
         .map(|s| format!("  ({s})"))
         .unwrap_or_default();
     if let Some(est) = diag.row_estimate {
@@ -705,7 +705,6 @@ mod tests {
         recommend_parallelism,
     };
     use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict};
-    use crate::preflight::doctor::{categorize_dest_error, destination_error_hint};
     use crate::preflight::{
         TargetFailTally, TypeReportOutcome, destination_identity, fatal_violations,
         print_diagnostic, refuse_unknown_target, target_fail_note, type_report,
@@ -821,11 +820,11 @@ mod tests {
             recommended_parallel: (4, "large indexed dataset"),
             warnings: vec![
                 crate::plan::diagnostic::Warning::new(
-                    crate::plan::diagnostic::Severity::Medium,
+                    crate::plan::diagnostic::WarnedBy::SparseRange,
                     "Sparse key range".to_string(),
                 ),
                 crate::plan::diagnostic::Warning::new(
-                    crate::plan::diagnostic::Severity::High,
+                    crate::plan::diagnostic::WarnedBy::ParallelMemory,
                     "memory risk".to_string(),
                 ),
             ],
@@ -1235,11 +1234,6 @@ mod tests {
         }
     }
 
-    fn dest_err(msg: &str, dtype: DestinationType) -> &'static str {
-        let cfg = dest_config(dtype);
-        categorize_dest_error(&test_anyhow!("{}", msg), &cfg)
-    }
-
     fn local_dest(path: &str) -> DestinationConfig {
         DestinationConfig {
             destination_type: DestinationType::Local,
@@ -1285,114 +1279,6 @@ mod tests {
             ..dest_config(DestinationType::S3)
         };
         assert_ne!(destination_identity(&aws), destination_identity(&minio));
-    }
-
-    #[test]
-    fn dest_credential_loading_is_auth_error() {
-        assert_eq!(
-            dest_err(
-                "loading credential to sign http request",
-                DestinationType::Gcs
-            ),
-            "auth error"
-        );
-    }
-
-    #[test]
-    fn dest_permission_denied_is_auth_error() {
-        assert_eq!(
-            dest_err("permission denied on resource bucket", DestinationType::S3),
-            "auth error"
-        );
-    }
-
-    #[test]
-    fn dest_forbidden_is_auth_error() {
-        assert_eq!(
-            dest_err("403 Forbidden", DestinationType::Gcs),
-            "auth error"
-        );
-    }
-
-    #[test]
-    fn dest_unauthorized_is_auth_error() {
-        assert_eq!(
-            dest_err("401 Unauthorized", DestinationType::S3),
-            "auth error"
-        );
-    }
-
-    #[test]
-    fn dest_invalid_grant_is_auth_error() {
-        assert_eq!(
-            dest_err(
-                "invalid_grant: token has been revoked",
-                DestinationType::Gcs
-            ),
-            "auth error"
-        );
-    }
-
-    #[test]
-    fn dest_nosuchbucket_s3_is_bucket_not_found() {
-        assert_eq!(
-            dest_err(
-                "NoSuchBucket: the specified bucket does not exist",
-                DestinationType::S3
-            ),
-            "bucket not found"
-        );
-    }
-
-    #[test]
-    fn dest_not_found_gcs_is_bucket_not_found() {
-        assert_eq!(
-            dest_err("bucket not found (404)", DestinationType::Gcs),
-            "bucket not found"
-        );
-    }
-
-    #[test]
-    fn dest_not_found_local_is_path_not_found() {
-        assert_eq!(
-            dest_err("path not found: /tmp/missing", DestinationType::Local),
-            "path not found"
-        );
-    }
-
-    #[test]
-    fn dest_connection_refused_is_connectivity() {
-        assert_eq!(
-            dest_err("connection refused to endpoint", DestinationType::S3),
-            "connectivity error"
-        );
-    }
-
-    #[test]
-    fn dest_dns_error_is_connectivity() {
-        assert_eq!(
-            dest_err(
-                "error sending request for url (https://rivet-no-such-host.invalid/): client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known",
-                DestinationType::S3
-            ),
-            "connectivity error"
-        );
-    }
-
-    #[test]
-    fn dest_timed_out_is_connectivity() {
-        assert_eq!(
-            dest_err("request timed out after 30s", DestinationType::Gcs),
-            "connectivity error"
-        );
-    }
-
-    #[test]
-    fn dest_unknown_error_is_generic() {
-        assert_eq!(
-            dest_err("something else entirely", DestinationType::S3),
-            "error"
-        );
     }
 
     #[test]
@@ -1692,84 +1578,6 @@ mod tests {
             w.contains("17"),
             "should suggest leaving headroom, got: {w}"
         );
-    }
-
-    fn dest_hint(msg: &str, dt: DestinationType) -> Option<&'static str> {
-        let err = test_anyhow!("{}", msg);
-        let dest = DestinationConfig {
-            destination_type: dt,
-            bucket: Some("b".into()),
-            ..Default::default()
-        };
-        let cat = categorize_dest_error(&err, &dest);
-        destination_error_hint(cat, &dest)
-    }
-
-    #[test]
-    fn dest_s3_auth_error_names_concrete_actions() {
-        let h = dest_hint("permission denied", DestinationType::S3).expect("hint");
-        assert!(
-            h.contains("s3:PutObject") && h.contains("cloud-permissions"),
-            "got: {h}"
-        );
-    }
-
-    #[test]
-    fn dest_gcs_auth_error_names_concrete_actions() {
-        let h = dest_hint("403 Forbidden", DestinationType::Gcs).expect("hint");
-        assert!(
-            h.contains("storage.objects") && h.contains("cloud-permissions"),
-            "got: {h}"
-        );
-    }
-
-    #[test]
-    fn categorize_dest_error_sas_expired_message_returns_sas_expired_category() {
-        let err = test_anyhow!(
-            "Azure SAS token already expired (se=2024-01-01T00:00:00Z). Generate a new SAS and re-export."
-        );
-        let dest = DestinationConfig {
-            destination_type: DestinationType::Azure,
-            bucket: Some("c".into()),
-            ..Default::default()
-        };
-        let cat = categorize_dest_error(&err, &dest);
-        assert_eq!(
-            cat, "sas expired",
-            "expired-SAS error must categorise as 'sas expired', not '{cat}' — ordering in categorize_dest_error is load-bearing"
-        );
-    }
-
-    #[test]
-    fn dest_azure_sas_expired_returns_regenerate_hint() {
-        let h = dest_hint(
-            "Azure SAS token already expired (se=2024-01-01T00:00:00Z)",
-            DestinationType::Azure,
-        )
-        .expect("hint");
-        assert!(
-            h.contains("generate-sas") && h.contains("AZURE_STORAGE_SAS_TOKEN"),
-            "got: {h}"
-        );
-    }
-
-    #[test]
-    fn dest_s3_bucket_not_found_says_no_auto_create() {
-        let h = dest_hint("NoSuchBucket", DestinationType::S3).expect("hint");
-        assert!(
-            h.contains("does NOT auto-create") && h.contains("aws s3 mb"),
-            "got: {h}"
-        );
-    }
-
-    #[test]
-    fn dest_s3_connectivity_error_warns_about_region_mismatch() {
-        let h = dest_hint(
-            "send http request, source: error sending request for url (https://rivet-no-such-host.invalid/): client error (Connect): dns error: failed to lookup address information",
-            DestinationType::S3,
-        )
-        .expect("hint");
-        assert!(h.contains("region") || h.contains("endpoint"), "got: {h}");
     }
 
     /// Only fatal violations are kept, each prefixed with its export and, for a multiplex stream, its table.

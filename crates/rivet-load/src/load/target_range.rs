@@ -4,10 +4,14 @@ use anyhow::{Context, Result};
 use parquet::file::metadata::ParquetMetaData;
 
 use crate::destination::gcs::{GcsStore, Seen};
-use crate::load::part_lists;
+use crate::load::held_types::declared_key;
+use crate::load::missing_tables::remedy;
+use crate::load::part_lists::{self, ListColumn, UnheldNull};
 use crate::load::partition_budget;
 use crate::load::plan;
-use crate::types::target::{TemporalKind, ValueRange};
+use crate::load::renamed::Renames;
+use crate::load::target::ListShape;
+use crate::types::target::{FileColumn, TargetColumnSpec, TemporalKind, ValueRange};
 
 pub const FOOTER_READERS: usize = 8;
 
@@ -69,48 +73,153 @@ pub fn map_footers<T: Send>(
     Ok(out)
 }
 
-/// Refuse a load when a part of `uris` holds a date or timestamp outside the warehouse's range, or a NULL list its table cannot hold.
-pub(crate) fn refuse_unholdable_parts(
+/// How the list columns of a plan load: the form and the NULLs each takes, and the ways on a refusal names.
+struct ListCheck<'p> {
+    plan: &'p plan::LoadPlan,
+    /// Why a NULL list is refused.
+    why: &'static str,
+    columns: Vec<(String, ListShape)>,
+}
+
+impl<'p> ListCheck<'p> {
+    /// The columns of `specs` the warehouse of `plan` wants checked, under the names the files hold them by; `None` when its table keeps every list.
+    fn of(plan: &'p plan::LoadPlan, specs: &[TargetColumnSpec]) -> Option<Self> {
+        let warehouse = plan.warehouse();
+        let why = specs
+            .iter()
+            .find_map(|s| warehouse.null_list_refusal(&s.target_type))?;
+        let columns = specs.iter().filter_map(|spec| {
+            let shape = warehouse.checked_list(&spec.target_type)?;
+            let file = match &spec.read_from {
+                None => plan::file_name(&plan.renames, &spec.column_name),
+                Some(FileColumn::Named(held)) => held,
+                Some(FileColumn::Absent) => return None,
+            };
+            Some((file.to_string(), shape))
+        });
+        Some(Self {
+            plan,
+            why,
+            columns: columns.collect(),
+        })
+    }
+
+    /// The list columns of the part, each with what its warehouse column takes.
+    fn listed(&self, meta: &ParquetMetaData) -> Vec<ListColumn> {
+        let strict = |name: &str| {
+            let mut columns = self.columns.iter();
+            columns.any(|(c, s)| plan::same_column(c, name) && !s.holds_null)
+        };
+        part_lists::list_columns(meta)
+            .into_iter()
+            .map(|name| ListColumn {
+                holds_null: !strict(&name),
+                name,
+            })
+            .collect()
+    }
+
+    /// The ways on from a part this load cannot take, after `choice`.
+    fn again(&self, choice: &str) -> String {
+        let (plan, table) = (self.plan, &self.plan.table);
+        format!(
+            "Nothing was written. {choice}, drop `{table}__changes` and `{table}` where they \
+             exist, and deliver the whole table again: {}",
+            remedy(plan.mode, &plan.export_name)
+        )
+    }
+
+    /// Refuse a part whose list was written in the other form than its column is declared in.
+    fn refuse_the_other_form(&self, meta: &ParquetMetaData, uri: &str) -> Result<()> {
+        if seeded!("list-parts-of-two-forms-mix", true, false) {
+            return Ok(());
+        }
+        let other = self.columns.iter().find(|(column, shape)| {
+            part_lists::element_name(meta, column).is_some_and(|held| held != shape.element)
+        });
+        let Some((column, _)) = other else {
+            return Ok(());
+        };
+        crate::rivet_bail!(
+            crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
+            "{uri}: the list `{column}` was exported before its `list` declaration under \
+             `columns:` was added or taken out, and one column cannot hold both forms. {}",
+            self.again("Keep the declaration you want")
+        )
+    }
+
+    /// Refuse a part holding a list in the other form, or a NULL its column cannot keep.
+    fn refuse_unholdable(
+        &self,
+        store: &GcsStore,
+        key: &str,
+        uri: &str,
+        meta: &ParquetMetaData,
+    ) -> Result<()> {
+        self.refuse_the_other_form(meta, uri)?;
+        let cdc = self.plan.mode == plan::LoadMode::Cdc;
+        match refuse_null_lists(store, (key, uri), meta, (&self.listed(meta), self.why), cdc)? {
+            None => Ok(()),
+            Some(column) => crate::rivet_bail!(
+                crate::error::codes::LOAD_VALUE_OUT_OF_TARGET_RANGE,
+                "{uri}: column `{column}` holds a NULL element, and it is declared `list`: the \
+                 plain array it loads as cannot hold one. {}",
+                self.again(&format!(
+                    "Take `{key}: list` out of `columns:` (the default form keeps the NULL) or \
+                     declare `{key}: text`",
+                    key = declared_key(self.plan, column)
+                ))
+            ),
+        }
+    }
+}
+
+/// Refuse a load when a part of `uris` holds a date or timestamp outside the warehouse's range, or a list its warehouse column cannot keep as it is.
+pub fn refuse_unholdable_parts(
     store: &GcsStore,
     plan: &plan::LoadPlan,
+    renames: &Renames,
     uris: &[String],
 ) -> Result<()> {
     let warehouse = plan.warehouse();
-    let types = || plan.specs.iter().map(|s| &s.target_type);
-    let ranges = types()
-        .map(|t| warehouse.orchestrated_ranges(t))
+    let ranges = plan
+        .specs
+        .iter()
+        .map(|s| warehouse.orchestrated_ranges(&s.target_type))
         .find(|ranges| !ranges.is_empty() && !seeded!("bq-load-skips-range-guard", true, false))
         .unwrap_or_default();
-    let list = types()
-        .find_map(|t| warehouse.null_list_refusal(t))
-        .filter(|_| !seeded!("bigquery-null-array-loads-as-empty", true, false));
-    if ranges.is_empty() && list.is_none() {
-        return Ok(());
-    }
-    let cdc = plan.mode == plan::LoadMode::Cdc;
-    map_footers(store, uris, |key, uri, meta, _| {
-        refuse_outside_ranges(meta, uri, ranges)?;
-        match list {
-            Some(why) => refuse_null_lists(store, (key, uri), meta, why, cdc),
-            None => Ok(()),
+    for group in renames.groups(&plan.specs, uris)? {
+        let lists = ListCheck::of(plan, &group.specs)
+            .filter(|_| !seeded!("bigquery-null-array-loads-as-empty", true, false));
+        if ranges.is_empty() && lists.is_none() {
+            continue;
         }
-    })
-    .map(|_| ())
-    .with_context(|| format!("export `{}`", plan.export_name))
+        map_footers(store, &group.uris, |key, uri, meta, _| {
+            refuse_outside_ranges(meta, uri, ranges)?;
+            match &lists {
+                None => Ok(()),
+                Some(lists) => lists.refuse_unholdable(store, key, uri, meta),
+            }
+        })
+        .with_context(|| format!("export `{}`", plan.export_name))?;
+    }
+    Ok(())
 }
 
-/// Refuse, before any write, a part holding a NULL list, which the table cannot keep for the reason `why`.
-pub fn refuse_null_lists(
+/// Refuse a part holding a NULL list, which the table cannot keep for the reason `why`, before any write; else the first of `columns` holding a NULL element it cannot keep.
+pub fn refuse_null_lists<'c>(
     store: &GcsStore,
     (key, uri): (&str, &str),
     meta: &ParquetMetaData,
-    why: &str,
+    (columns, why): (&'c [ListColumn], &str),
     cdc: bool,
-) -> Result<()> {
-    let columns = part_lists::list_columns(meta);
-    match part_lists::first_null_list(store, key, meta, &columns, cdc)? {
-        None => Ok(()),
-        Some(column) => crate::rivet_bail!(
+) -> Result<Option<&'c str>> {
+    match part_lists::first_unheld_null(store, key, meta, columns, cdc)? {
+        None => Ok(None),
+        Some((column, UnheldNull::Element)) => {
+            Ok(seeded!("plain-list-null-element-unchecked", false, true).then_some(column))
+        }
+        Some((column, UnheldNull::List)) => crate::rivet_bail!(
             crate::error::codes::LOAD_VALUE_OUT_OF_TARGET_RANGE,
             "{uri}: column `{column}` holds a NULL list, and {why}. Nothing was written. {}",
             part_lists::null_list_remedy(column, cdc)

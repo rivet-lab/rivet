@@ -17,9 +17,9 @@ TAGS = ("24.8", "25.8", "26.3", "26.8", "26.10")
 RESULT = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)", re.M)
 
 
-def recreate(tag: str) -> str:
-    """Recreate the stand's ClickHouse on `tag` and return the version it reports once healthy."""
-    env = {**os.environ, "COMPOSE_PROJECT_NAME": "rivet", "RIVET_CLICKHOUSE_TAG": tag}
+def recreate(tag: str | None) -> str:
+    """Recreate the stand's ClickHouse on `tag` (None: the caller's own tag, else the compose pin) and return the version it reports once healthy."""
+    env = {**os.environ, "COMPOSE_PROJECT_NAME": "rivet", **({"RIVET_CLICKHOUSE_TAG": tag} if tag else {})}
     subprocess.run(["docker", "compose", "up", "-d", "--force-recreate", "--renew-anon-volumes", "clickhouse"], cwd=ROOT, env=env, check=True)
     for _ in range(120):
         state = subprocess.run(
@@ -46,12 +46,20 @@ def run_cells(target: list[str], names: list[str], log: Path) -> dict[str, str]:
 
 
 def main() -> None:
-    """Run every gate cell on every tag and print a cell-by-version table."""
+    """Grade every tag, then put the stand's own ClickHouse back whatever happened."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--tags", nargs="+", default=list(TAGS))
     ap.add_argument("--logs", type=Path, default=ROOT / "target" / "clickhouse-versions")
     args = ap.parse_args()
     args.logs.mkdir(parents=True, exist_ok=True)
+    try:
+        grade(args)
+    finally:
+        print(f"== the stand's own tag: server {recreate(None)}", flush=True)
+
+
+def grade(args: argparse.Namespace) -> None:
+    """Run every gate cell on every tag and print a cell-by-version table; any cell not ok exits 1."""
     table: dict[str, dict[str, str]] = {}
     versions: dict[str, str] = {}
     for tag in args.tags:

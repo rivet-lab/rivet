@@ -747,20 +747,20 @@ fn a_linguistic_session_default_does_not_lose_keyset_rows() {
                      UNION ALL SELECT TO_CHAR(UNISTR('\\00E4')) FROM dual UNION ALL SELECT 'Z' FROM dual)",
         t.name()
     ));
-    let trigger = format!("{}_LOGON", t.name());
-    ora_exec(&format!(
-        "CREATE OR REPLACE TRIGGER {trigger} AFTER LOGON ON rivet.SCHEMA BEGIN \
-         EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_SORT = GERMAN_CI'; \
-         EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_COMP = LINGUISTIC'; END;"
-    ));
+    let user = OracleLogonUser::create(
+        "ora_ci",
+        t.name(),
+        "EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_SORT = GERMAN_CI'; \
+         EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_COMP = LINGUISTIC';",
+    );
     let out = tempfile::tempdir().unwrap();
-    let run = Rig::oracle_batch(t.name())
+    let run = Rig::oracle_batch(&format!("RIVET.{}", t.name()))
+        .source_url(&user.url())
         .mode("chunked")
         .export_line("chunk_by_key: K")
         .export_line("chunk_size: 70")
         .dest_path(out.path().to_path_buf())
         .run_args(&[]);
-    ora_exec(&format!("DROP TRIGGER {trigger}"));
     assert!(
         run.status.success(),
         "stderr:\n{}",

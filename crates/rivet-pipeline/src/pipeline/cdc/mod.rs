@@ -209,6 +209,11 @@ fn resolved_outputs<'a>(
         })
         .collect();
     resolver.ask_together(&captured);
+    for (output, table) in outputs.iter().zip(&captured) {
+        if let Some(facts) = stream.opened_keys().facts(&output.table) {
+            resolver.tell(&table.relation, facts.clone());
+        }
+    }
     let mut resolved = Vec::with_capacity(outputs.len());
     let mut probes = std::collections::HashMap::new();
     for o in outputs {

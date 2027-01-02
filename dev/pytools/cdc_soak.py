@@ -93,7 +93,8 @@ ROOT = shell.ROOT
 
 USAGE = (
     "usage: dev/pytools/cdc_soak.py soak [minutes] [rivet-binary]\n"
-    "       dev/pytools/cdc_soak.py source-parity"
+    "       dev/pytools/cdc_soak.py source-parity\n"
+    "       dev/pytools/cdc_soak.py --self-test"
 )
 
 
@@ -761,4 +762,5 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    shell.usage(USAGE)
     shell.main(lambda: main_cli())

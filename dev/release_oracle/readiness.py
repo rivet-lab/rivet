@@ -53,7 +53,7 @@ RETRY_SECS = 3.0
 AG_ROLES = {"mssql-ag-primary": "PRIMARY HEALTHY", "mssql-ag-secondary": "SECONDARY HEALTHY"}
 AG_QUERY = ("SET NOCOUNT ON; SELECT r.replica_server_name, s.role_desc + ' ' + s.synchronization_health_desc "
             "FROM sys.dm_hadr_availability_replica_states s JOIN sys.availability_replicas r ON r.replica_id = s.replica_id")
-AG_START = "dev/mssql-ag/setup.sh"
+AG_START = "dev/mssql-ag/setup.py"
 SA_PASSWORD = "Rivet_Passw0rd!"
 
 
@@ -281,7 +281,7 @@ def check_self_test() -> None:
     roles = {"mssql-ag-primary": "PRIMARY HEALTHY", "mssql-ag-secondary": "SECONDARY HEALTHY"}
     assert ag_problem(lambda: roles) == ""
     sick = ag_problem(lambda: {**roles, "mssql-ag-secondary": "SECONDARY NOT_HEALTHY"})
-    assert "mssql-ag-secondary: SECONDARY NOT_HEALTHY" in sick and "dev/mssql-ag/setup.sh" in sick and "mssql-ag-primary" not in sick, sick
+    assert "mssql-ag-secondary: SECONDARY NOT_HEALTHY" in sick and "dev/mssql-ag/setup.py" in sick and "mssql-ag-primary" not in sick, sick
     swapped = ag_problem(lambda: {"mssql-ag-primary": "SECONDARY HEALTHY", "mssql-ag-secondary": "PRIMARY HEALTHY"})
     assert "mssql-ag-primary: SECONDARY HEALTHY" in swapped, swapped
     assert "no reply" in ag_problem(lambda: {})

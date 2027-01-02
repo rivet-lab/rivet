@@ -68,7 +68,9 @@ pub mod load {
         pub use crate::load::move_target::move_target;
     }
     pub mod part_lists {
-        pub use crate::load::part_lists::{first_null_list, list_columns, null_list_remedy};
+        pub use crate::load::part_lists::{
+            ListColumn, first_null_list, list_columns, null_list_remedy,
+        };
     }
     pub mod part_pos {
         pub use crate::load::part_pos::{column_batches, head_positions};
@@ -121,12 +123,14 @@ pub mod load {
     }
     pub mod target {
         pub use crate::load::target::{
-            DraftLine, LoadDraft, Targets, TypeClash, Warehouse, Warehouses, no_shape_control_note,
+            DraftLine, ListShape, LoadDraft, Targets, TypeClash, Warehouse, Warehouses,
+            no_shape_control_note,
         };
     }
     pub mod target_range {
         pub use crate::load::target_range::{
             FOOTER_READERS, Ranges, map_footers, refuse_null_lists, refuse_outside_ranges,
+            refuse_unholdable_parts,
         };
     }
 }

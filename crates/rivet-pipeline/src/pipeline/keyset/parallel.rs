@@ -1,6 +1,6 @@
 //! The parallel keyset runner: ranges read by workers, each on its own connection.
 
-use crate::access::RunSessions;
+use crate::access::{Another, RunSessions};
 use crate::error::Result;
 use crate::pipeline::chunked::attempt;
 use crate::pipeline::keyset::anchor::{reads_from_first_key, resume_anchor, without_a_misread_run};
@@ -59,7 +59,7 @@ fn range_source(
             return Ok(open);
         }
     }
-    fresh_range_source(idle.sessions, plan, incarnation)
+    fresh_range_source(idle.sessions, plan, incarnation, Another::Worker)
 }
 
 /// A new connection to read a range on, which reads the relation under `incarnation`.
@@ -67,8 +67,9 @@ fn fresh_range_source(
     sessions: &RunSessions,
     plan: &ResolvedRunPlan,
     incarnation: Option<&str>,
+    why: Another,
 ) -> Result<Box<dyn Source>> {
-    let mut fresh = plan.connect(sessions)?;
+    let mut fresh = plan.connect_another(sessions, why)?;
     if let Some(incarnation) = seeded!("mongo-parallel-worker-pins-its-own-uuid", None, incarnation)
     {
         fresh.pin_incarnation(sampled_relation(plan)?, incarnation);
@@ -219,7 +220,7 @@ impl RangeWorker<'_> {
         if attempt::reuses_idle_connection(attempt) {
             range_source(self.idle, plan, self.incarnation)
         } else {
-            fresh_range_source(self.idle.sessions, plan, self.incarnation)
+            fresh_range_source(self.idle.sessions, plan, self.incarnation, Another::Retry)
         }
     }
 
@@ -582,6 +583,22 @@ mod tests {
             keyset::parallel::range_source(&idle, &plan, None).is_ok(),
             "a source with its own sampler is asked no SQL"
         );
+    }
+
+    /// A range opens a connection of its own, and leaves the one another export handed back to the exports that wait.
+    #[test]
+    fn a_range_leaves_the_kept_connection_of_another_export_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = crate::pipeline::chunked::m8_plan(dir.path());
+        plan.source.url = Some("postgresql://nobody@/x?host=/nowhere".into());
+        let sessions = crate::pipeline::test_sessions();
+        let _expected = sessions.expecting(1);
+        sessions.keep(Box::new(
+            crate::source::catalog::scripted::ScriptedSource::default(),
+        ));
+        let idle = crate::pipeline::chunked::IdleSources::new(sessions);
+        assert!(keyset::parallel::range_source(&idle, &plan, None).is_err());
+        assert!(sessions.open(&plan.source).is_ok(), "it is still kept");
     }
 
     /// A key sampler that answers with what it was asked.

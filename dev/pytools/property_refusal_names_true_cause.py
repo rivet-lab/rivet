@@ -181,4 +181,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     sys.exit(main(sys.argv))

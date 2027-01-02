@@ -450,7 +450,7 @@ def run_setup(p: Prepared, limit: float, stop_at: str | None = None, seeded: boo
     with tempfile.TemporaryDirectory(prefix="seed-never-healthy-setup-") as tmp:
         sink = Path(tmp) / "out"
         with sink.open("wb") as fd:
-            proc = subprocess.Popen(["bash", str(ROOT / (p.cell.script or ""))], env=setup_env(p, seeded), stdout=fd, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen([sys.executable, str(ROOT / (p.cell.script or ""))], env=setup_env(p, seeded), stdout=fd, stderr=subprocess.STDOUT)
         end = time.monotonic() + limit
         while proc.poll() is None and time.monotonic() < end and not (stop_at and stop_at in sink.read_text(errors="replace")):
             time.sleep(POLL_S)
@@ -696,8 +696,8 @@ def setup_script_bounds() -> None:
     """A setup script whose child outlives it is stopped at its limit and at its signal, and neither wait is longer than the limit."""
     cell = Cell("s", "r", "e", "f", "i", (), "setup_script", None, "", ())
     with tempfile.TemporaryDirectory(prefix="seed-never-healthy-self-") as tmp:
-        script, pids = Path(tmp) / "setup.sh", Path(tmp) / "pids"
-        script.write_text(f'sleep 300 &\necho $! >> {pids}\necho "$SIGNAL"\nwait\n')
+        script, pids = Path(tmp) / "setup.py", Path(tmp) / "pids"
+        script.write_text(f'import os, subprocess\nchild = subprocess.Popen(["sleep", "300"])\nopen({str(pids)!r}, "a").write(f"{{child.pid}}\\n")\nprint(os.environ["SIGNAL"], flush=True)\nchild.wait()\n')
         fake = Prepared(dataclasses.replace(cell, script=str(script)), "kill", "rivetseedcellself", [], None, "")
         try:
             for stop_at, limit in ((None, 2.0), (REACHED_MARK, 60.0)):

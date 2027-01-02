@@ -1376,15 +1376,15 @@ def sc_load(led: Ledger, engine: str, tag: str, url: str, store: str) -> None:
         from .value_diff import compare_to_parquet
 
         try:
-            bad, missing = compare_to_parquet(engine, url, "users", *parts)
+            bad, one_sided = compare_to_parquet(engine, url, "users", *parts)
         except Exception as e:  # noqa: BLE001 — an oracle that cannot read is a FAIL, never a pass
             _failed(led, engine, tag, "load", store, f"load→{store} value oracle failed: {e}", "oracle-error")
             return
-        if bad or missing:
+        if bad or one_sided:
             _failed(
                 led, engine, tag, "load", store,
                 f"load→{store} {n} rows but values differ from the SOURCE: {bad} row(s) each way, "
-                f"missing columns {missing}", f"values:{bad}",
+                f"columns on one side {one_sided}", f"values:{bad}",
             )
         else:
             _passed(led, engine, tag, "load", store,
@@ -2090,7 +2090,7 @@ _topology(
     ("postgres-failover-follow-known-defect", "pg_cdc_follows_a_failover_to_the_standby"),
 )
 _topology(
-    "docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary && dev/mssql-ag/setup.sh",
+    "docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary && dev/mssql-ag/setup.py",
     (1440, 1441),
     ("mssql-secondary", "mssql_cdc_reads_changes_from_a_readable_secondary"),
     ("mssql-failover-checkpoint", "mssql_checkpoint_follows_a_failover_to_the_secondary"),
@@ -2103,7 +2103,7 @@ _topology(
     ("mongo-failover-follows", "mongo_cdc_follows_a_failover_to_another_replica_set_member"),
 )
 _topology(
-    "docker compose --profile cdc --profile replica up -d mssql-cdc mssql-ag-primary && dev/mssql-ag/setup.sh",
+    "docker compose --profile cdc --profile replica up -d mssql-cdc mssql-ag-primary && dev/mssql-ag/setup.py",
     (1434, 1440),
     # SQL Server's checkpoint carries the database identity: refused on another server's
     # database or after a restore, followed across an availability-group failover.

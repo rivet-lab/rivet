@@ -141,11 +141,10 @@ pub mod error {
     }
     pub mod retry {
         pub use crate::error::retry::{
-            Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, StoreVerdict,
-            TRANSIENT_RECONNECT, TRANSIENT_SAME_CONN, classify_driver, classify_error,
-            classify_io_kind, classify_wire_io, final_number, is_transient, is_transient_status,
-            is_value_conversion, opendal_error, should_back_off, should_retry, spent,
-            store_verdict, transient, wait_before,
+            Attempt, MAX_TRANSIENT_RETRIES, PERMANENT, RetryClass, TRANSIENT_RECONNECT,
+            TRANSIENT_SAME_CONN, classify_driver, classify_error, classify_io_kind,
+            classify_wire_io, final_number, is_transient, is_transient_status, is_value_conversion,
+            opendal_error, should_back_off, should_retry, spent, transient, wait_before,
         };
     }
 }
@@ -209,12 +208,11 @@ pub mod sql {
         TableName, UNHELD_KEY, aggregate_sql, answering_sql, answers_of, bare_column_source,
         bounded_count_sql, bucket_sql, chunk_count_sql, chunk_sql, cursor_edge_sql, first_relation,
         first_row_sql, incremental_rows_sql, incremental_sql, key_window_sql, keyset_page_sql,
-        null_count_sql, null_key_probe_sql, null_row_probe_sql, oracle_catalog_name,
-        oracle_catalog_preds, outer_from_relation, quote_ident, reconcile_count_sql,
-        relations_read, row_count_sql, row_estimate_sql, row_set, rows_of_one_relation,
-        select_all_of, shared_text, single_relation, strip_select_star_from,
-        strip_simple_projection_from, table_from_simple_query, time_window_sql, tuple_page_sql,
-        value_counts_sql, without_values,
+        null_count_sql, null_key_probe_sql, oracle_catalog_name, oracle_catalog_preds,
+        outer_from_relation, quote_ident, reconcile_count_sql, relations_read, row_count_sql,
+        row_estimate_sql, row_set, rows_of_one_relation, select_all_of, shared_text,
+        single_relation, strip_select_star_from, strip_simple_projection_from,
+        table_from_simple_query, time_window_sql, tuple_page_sql, value_counts_sql, without_values,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::sql::{first_rows_clause, row_at_clause};
@@ -269,15 +267,15 @@ pub mod test_stub {
 pub mod types {
     pub use crate::types::{
         ColumnOverrides, ColumnSigns, CursorState, Delivery, EngineTypes, FillValue,
-        KEY_OF_MANY_TYPES, META_TEXT_FORM, MICROS_PER_DAY, NANOSECOND_RANGE, RivetType,
-        SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeFidelity, TypeMapping, UnreadTypes,
-        build_arrow_field, decimal_plain, derive_fidelity, hex_bytes, is_time_of_day,
-        is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration, key_type_native,
-        mysql_datetime_text, oracle_fields_text, oracle_timestamp_text, overrides_for_table,
-        overrides_for_unit, parse_column_overrides, parse_type_str, plan_columns,
-        refuse_cursor_case_miss, refuse_override_case_miss, refuse_override_of_no_column,
-        resolve_column, rivet_type_to_arrow, text_remedy, time_beyond_day,
-        timestamp_nanos_or_refuse, untold_key_column, uuid36, with_key_types,
+        KEY_OF_MANY_TYPES, LIST_ELEMENT, META_TEXT_FORM, MICROS_PER_DAY, NANOSECOND_RANGE,
+        PLAIN_LIST_ELEMENT, RivetType, SourceColumn, TargetOutcome, TextForm, TimeUnit,
+        TypeFidelity, TypeMapping, UnreadTypes, build_arrow_field, decimal_plain, derive_fidelity,
+        hex_bytes, is_time_of_day, is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration,
+        key_type_native, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
+        overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
+        plan_columns, refuse_cursor_case_miss, refuse_override_case_miss,
+        refuse_override_of_no_column, resolve_column, rivet_type_to_arrow, text_remedy,
+        time_beyond_day, timestamp_nanos_or_refuse, untold_key_column, uuid36, with_key_types,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {
@@ -307,7 +305,7 @@ pub mod types {
     }
     pub mod override_table {
         pub use crate::types::override_table::{
-            Kind, TEXTS, columns_declared_text, first_declared_text, is_bit_native,
+            Kind, TEXTS, columns_declared_text, declared_type, first_declared_text, is_bit_native,
             is_never_json_mapping, is_opaque_text_native, is_xml_native, kind_of, override_is_read,
             refuse_unread_stream_text, resolve_column, text_remedy,
         };

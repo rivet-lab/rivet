@@ -2,7 +2,7 @@
 
 > See also: [ADR-0006 — Source-Aware Extraction Prioritization](../adr/0006-source-aware-prioritization.md).
 
-Rivet helps decide **what to extract first**, **what to delay**, and **what to isolate** on shared source hosts. This is an **advisory** planning feature — it does not schedule runs, change execution, or throttle workers.
+Rivet helps decide **what to extract first**, **what to delay**, and **what to isolate** on shared source hosts. `rivet plan` only recommends. `rivet plan --annotate-waves` writes the recommended `wave:` and `parallel_safe:` into the config, and `rivet apply <config>.yaml` runs the exports in that order (see [Wave-ordered execution](cli.md#wave-ordered-execution-yaml-config)).
 
 ---
 
@@ -105,7 +105,7 @@ If two or more members of the same group land in the **heavy** cost classes, Riv
 
 ## Design principles
 
-1. **Advisory, not authoritative.** Recommendations guide operators and external orchestrators; they do not change what Rivet executes.
+1. **Advisory until you write it down.** A recommendation changes nothing by itself; only the `wave:` and `parallel_safe:` keys in the config order a `rivet apply <config>.yaml`, and you may edit them.
 2. **Explainability first.** Every recommendation carries a list of structured reasons; nothing is score-only.
 3. **Metadata is signal, not truth.** When preflight fails or metadata is missing, the `low_confidence_metadata` reason is attached and scores move toward neutral.
 4. **Graceful degradation.** Weaker inputs → weaker (never stronger) recommendations.
@@ -115,7 +115,6 @@ If two or more members of the same group land in the **heavy** cost classes, Riv
 ## Out of scope
 
 - Runtime scheduling / queueing / throttling — Rivet recommends; operators schedule.
-- Automatic execution reordering based on the campaign view — the artifact surfaces the order; no runtime component consumes it.
 - Business-criticality overrides — not inferred from the database; express via `source_group` and `reconcile_required`.
 
 Historical refinement (Epic I) is in scope and implemented — see the section above.

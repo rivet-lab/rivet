@@ -34,7 +34,7 @@ docker run --rm ghcr.io/rivet-lab/rivet:latest --version
 Pre-built binaries are published for **Linux and macOS** (x86-64 + arm64). Other install paths — `cargo install rivet-cli`,
 build from source, plus the full Docker recipe with database-on-host pointers
 (`host.docker.internal` vs `--network host`) — live in the project
-[README § Installation](https://github.com/rivet-lab/rivet/blob/main/README.md#installation).
+[README § Install](https://github.com/rivet-lab/rivet/blob/main/README.md#install).
 Shell completions: `rivet completions bash|zsh|fish`.
 
 ### Try it in 60 seconds — no database of your own
@@ -193,12 +193,13 @@ parallel_export_processes: true   # top-level: parallelize the cheap (parallel_s
 Rivet stops at typed Parquet by default. To load it into a warehouse, add a
 top-level `load:` block to the **same** config and run `rivet load` — the target
 table, column types, and source files are all derived from the export (nothing
-hand-typed):
+hand-typed). The warehouse reads the files itself, so the export's `destination:`
+must be a bucket (BigQuery and Snowflake read GCS only), not `type: local` as above:
 
 ```yaml
 # rivet.yaml — the export above, plus a load target
 load:
-  target: bigquery          # or: snowflake (+ connection / warehouse / database / schema / storage_integration)
+  target: bigquery          # Snowflake, ClickHouse and Iceberg take other keys: see the recipes below
   project: my-gcp-project
   dataset: analytics
   cleanup_source: true      # wipe the staged Parquet once the load is row-count-verified

@@ -10,7 +10,7 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::pipeline::planning;
 use crate::pipeline::pool;
-use crate::plan::diagnostic::HealthVerdict;
+use crate::plan::diagnostic::{HealthVerdict, RowSource, WarnedBy};
 use crate::plan::preflight::get_export_diagnostic;
 use crate::plan::{
     ComputedPlanData, ExportRecommendation, ExtractionStrategy, PlanArtifact, PlanDiagnostics,
@@ -39,7 +39,7 @@ fn refuse_annotate_scoped_to_export(annotate_waves: bool, has_export: bool) -> b
 }
 
 /// What a plan says of a verdict below efficient that no warning explains: the suggestion, else a pointer to `rivet check`.
-fn unexplained_verdict(verdict: &HealthVerdict, suggestion: Option<&str>) -> Option<String> {
+fn unexplained_verdict(verdict: HealthVerdict, suggestion: Option<&str>) -> Option<String> {
     if matches!(verdict, HealthVerdict::Efficient) {
         return None;
     }
@@ -466,7 +466,7 @@ fn build_plan_artifact(
                 warnings.extend(validate_warnings);
                 if warnings.is_empty() {
                     warnings.extend(unexplained_verdict(
-                        &diag.verdict,
+                        diag.verdict,
                         diag.suggestion.as_deref(),
                     ));
                 }
@@ -477,15 +477,14 @@ fn build_plan_artifact(
                     warnings,
                     strategy_rationale,
                 };
-                let row_is_measured = diag
-                    .row_source
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with("measured"));
+                let row_is_measured = matches!(diag.row_source, Some(RowSource::Measured(_)));
                 let computed =
                     compute_plan_data(sessions, &plan, diag.row_estimate, row_is_measured, state)?;
                 let hints = PrioritizationHints {
                     incremental_uses_index: diag.uses_index,
                     cursor_range_observed: diag.cursor_min.is_some() && diag.cursor_max.is_some(),
+                    sparse_range: diag.warnings.iter().any(|w| w.by == WarnedBy::SparseRange),
+                    verdict: Some(diag.verdict),
                 };
                 (computed, plan_diagnostics, hints)
             }
@@ -499,9 +498,8 @@ fn build_plan_artifact(
 
     let history = run_history(state, export, &config.source.state_key());
 
-    let inputs =
-        build_prioritization_inputs(export, &plan, &computed, &plan_diagnostics, hints, history);
-    let recommendation = recommend_export(&inputs, &plan_diagnostics);
+    let inputs = build_prioritization_inputs(export, &plan, &computed, hints, history);
+    let recommendation = recommend_export(&inputs, &plan_diagnostics, hints.verdict);
 
     let ctx = match date {
         Some(d) => {
@@ -1135,7 +1133,7 @@ mod tests {
     #[test]
     fn a_verdict_no_warning_explains_is_explained_unless_it_is_efficient() {
         use crate::plan::diagnostic::HealthVerdict;
-        let said = |v, s| plan_cmd::unexplained_verdict(&v, s);
+        let said = |v, s| plan_cmd::unexplained_verdict(v, s);
         assert_eq!(said(HealthVerdict::Efficient, Some("add an index")), None);
         assert_eq!(
             said(HealthVerdict::Degraded, Some("add an index")).as_deref(),

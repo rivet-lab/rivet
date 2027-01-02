@@ -11,7 +11,9 @@ use crate::load::missing_tables::{
     is_whole_pass, refuse_changes_without_a_base, refuse_missing_table,
 };
 use crate::load::one_column::refuse_columns_of_one_name;
-use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
+use crate::load::partition_budget::{
+    budgeted_uris, partition_budget_ok, partition_label, uris_of_runs,
+};
 use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
 use crate::load::renamed::{self, Renames};
 use crate::load::result::{TableDone, Work};
@@ -1293,15 +1295,28 @@ pub fn up_to_date_label(mode: load::plan::LoadMode) -> &'static str {
     }
 }
 
-/// The checks a plan's staged parts must pass for its warehouse before any write: the partition budget, then the value ranges and NULL lists.
+/// The checks a plan's staged parts must pass for its warehouse before any write: the partition budget, then the value ranges and the lists.
 fn parts_fit_target(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
-    budgeted: &[String],
-    uris: &[String],
+    inputs: &LoadInputs,
 ) -> Result<()> {
-    partition_budget_ok(store, plan, budgeted)?;
-    load::target_range::refuse_unholdable_parts(store, plan, uris)
+    let read = uris_read(plan, inputs)?;
+    let budgeted = budgeted_uris(plan.layout, &inputs.runs, &read);
+    partition_budget_ok(store, plan, &budgeted)?;
+    load::target_range::refuse_unholdable_parts(store, plan, &inputs.renames, &read)
+}
+
+/// The parts of `inputs` this load reads: those of a superseded run are left aside, so they cannot stop it.
+fn uris_read(plan: &load::plan::LoadPlan, inputs: &LoadInputs) -> Result<Vec<String>> {
+    let superseded = seeded!(
+        "a-superseded-run-stops-the-load",
+        Vec::new(),
+        superseded_runs(plan, &inputs.runs)?
+    );
+    let mut runs = inputs.runs.clone();
+    runs.retain(|(_, m)| !superseded.contains(&m.run_id));
+    Ok(uris_of_runs(&runs, &inputs.uris))
 }
 
 /// Prepare a load's inputs, refusing runs whose target table has gone missing or is keyed otherwise.
@@ -1335,7 +1350,6 @@ fn prepare_for_target(job: &LoadJob<'_>, target: &TargetTable) -> Result<Option<
 /// Refuse, before anything is written, a load its target cannot take.
 fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
     let loader = &*job.loader;
-    let budgeted = budgeted_uris(job.plan.layout, &inputs.runs, &inputs.uris);
     let appends = job.mode != load::plan::LoadMode::Full;
     load::refuse_view_as_base(loader, &job.plan.table, job.plan.layout.log_is_disposable())
         .and_then(|()| {
@@ -1353,14 +1367,7 @@ fn may_write(job: &LoadJob<'_>, inputs: &LoadInputs) -> Result<()> {
         .and_then(|()| {
             load::held_types::refuse_held_clash(loader, job.plan, &inputs.specs, &inputs.renames)
         })
-        .and_then(|()| {
-            load::before_write(parts_fit_target(
-                &job.store,
-                job.plan,
-                &budgeted,
-                &inputs.uris,
-            ))
-        })
+        .and_then(|()| load::before_write(parts_fit_target(&job.store, job.plan, inputs)))
 }
 
 /// The shared load envelope: open the store, build the loader, reconcile via the ledger, then run + record.

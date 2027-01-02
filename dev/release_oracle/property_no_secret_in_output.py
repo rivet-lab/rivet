@@ -2,7 +2,8 @@
 
 Every axis is read from the product: the command tree from `rivet --help` recursion, the engines, destination types, load
 targets and export modes from schemas/rivet.schema.json, the secret-bearing environment variables from src/. A command or
-enum value the recipes do not cover is a red guard row, never a skip. Each run owns unique canaries; every byte of every
+enum value the recipes do not cover is a red guard row, never a skip. The MCP server beside the binary is a command per way
+to name its database: every tool it lists is asked, and the values in the statements of other sessions are canaries too. Each run owns unique canaries; every byte of every
 sink (stdout, stderr, each file the run wrote) is searched for the plain, percent-encoded and base64 forms of each canary.
 A slot the run never connected to is NOT GRADED (an ENV skip), a leak is a FAIL naming engine, command, spelling, sink and line.
 """
@@ -32,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -72,7 +74,7 @@ SLOT_STUB = {"ambient": "source", "gcp-secret": "token"}
 STAGED_PATHS = ("staged", "staged-hostile")
 STAGED_BQ_SPELLING = "access-token-env"
 GCLOUD_SPELLING = "gcloud"
-LIVE_PATHS = ("wrong-password", "live-state", "live-source", *STAGED_PATHS)
+LIVE_PATHS = ("wrong-password", "live-state", "live-source", "other-sessions", *STAGED_PATHS)
 STAGE_BUCKET = "pm-no-secret"
 MERGED_MODE = "incremental"
 STAGE_TIMEOUT_S = 120
@@ -292,11 +294,13 @@ class Cmd:
     required: tuple[tuple[Arg, ...], ...]
     options: frozenset[str] = frozenset()
     writers: tuple[str, ...] = ()
+    server: Path | None = None
+    way: str = "--config"
 
     @property
     def name(self) -> str:
-        """The command as typed after `rivet`."""
-        return " ".join(self.path)
+        """The command as typed after `rivet`; for the MCP server, the way it is told its database."""
+        return f"mcp {self.way}" if self.server else " ".join(self.path)
 
 
 _GROUP = re.compile(r"<(--[\w-]+(?: <[^<>]+>)?(?:\|--[\w-]+(?: <[^<>]+>)?)+)>")
@@ -347,6 +351,46 @@ def command_tree(binary: Path) -> list[Cmd]:
 
     walk(())
     return leaves
+
+
+MCP_WAYS = {"--pg-url": "postgres", "--mysql-url": "mysql", "DATABASE_URL": "postgres", "PGBOUNCER_ADMIN_URL": "postgres"}
+MCP_WAY_NAMED = re.compile(r"--[a-z]+-url\b|\b[A-Z_]+_URL\b")
+MCP_SPELLINGS = ("userinfo", "userinfo-raw", "query-password", "query-PASSWORD", "query-PaSsWoRd", "query-pct-key", "query-pct-value", "keyword")
+
+
+def mcp_tools(server: Path, args: list[str], env: dict[str, str]) -> list[dict]:
+    """The tools the MCP server lists, [] when it refuses to start."""
+    p = subprocess.run([str(server), *args], input=mcp_request("tools/list", "tools/list"), capture_output=True, env=env, timeout=60)
+    return next((m["result"]["tools"] for m in map(json.loads, p.stdout.splitlines()) if "result" in m), [])
+
+
+def mcp_request(method: str, id_: str, **params: object) -> bytes:
+    """One JSON-RPC line."""
+    return json.dumps({"jsonrpc": "2.0", "id": id_, "method": method, "params": params}).encode() + b"\n"
+
+
+def mcp_refusals(out: bytes) -> str:
+    """What the tools answered when every call of the session was refused, "" when one was not."""
+    called = [m["result"] for m in map(json.loads, out.splitlines()) if "content" in m.get("result", {})]
+    return "\n".join(r["content"][0]["text"] for r in called) if called and all(r.get("isError") for r in called) else ""
+
+
+def mcp_dialogue(server: Path, args: list[str], env: dict[str, str], engine: str, pooler: bool = False) -> bytes:
+    """A client's whole session: the handshake, the list and a call of every tool that asks the database, or the pooler, each answered under its name."""
+    calls = [mcp_request("tools/call", t["name"], name=t["name"],
+                         arguments={"database": engine} if "database" in t["inputSchema"].get("properties", {}) else {})
+             for t in mcp_tools(server, args, env) if t["name"].startswith("pgbouncer") == pooler]
+    hello = mcp_request("initialize", "initialize", protocolVersion="2024-11-05", capabilities={}, clientInfo={"name": "canary", "version": "1"})
+    return b"".join([hello, mcp_request("tools/list", "tools/list"), *calls])
+
+
+def mcp_commands(server: Path) -> tuple[list[Cmd], list[str]]:
+    """The MCP server as one command per way to name its database, and a guard line for a way no recipe covers."""
+    text = _help(server, ())
+    opts = frozenset(m.group(1) for m in _HELP_OPT.finditer(text))
+    named = set(MCP_WAY_NAMED.findall(text + json.dumps(mcp_tools(server, [], {"PATH": os.environ.get("PATH", "")}))))
+    ways = (["--config"] if "--config" in opts else []) + sorted(named & set(MCP_WAYS))
+    return [Cmd((), (), opts, (), server, w) for w in ways], [f"`rivet-mcp` reads `{w}`" for w in sorted(named - set(MCP_WAYS))]
 
 
 WIRE_CAP = 1 << 22
@@ -1012,6 +1056,7 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
     src_kind = "login" if spec.path == "wrong-password" and Login.of(spec.engine).speaks else "rst"
     stubs["source"] = Stub(src_kind)
     target = target if spec.path in LIVE_PATHS else None
+    others = target if spec.path == "other-sessions" else None
     src_target = target if spec.path == "wrong-password" else None
     src_port = src_target["port"] if src_target else stubs["source"].port
     if src_target:
@@ -1025,6 +1070,10 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
     cfg["source"] = source_scene(spec.engine, spec.spelling if spec.slot in ("source", "ambient") else "userinfo", pw_for_source,
                                  src_port, root, env)
     roles["source"] = pw_for_source
+    if others:
+        del roles["source"]
+        cfg["source"] = {"type": spec.engine, "url": others["url"]}
+        forbidden |= others["canaries"]
     if spec.path == "live-source" or spec.staged:
         assert target is not None
         del roles["source"]
@@ -1099,7 +1148,11 @@ def build_scene(spec: Spec, root: Path, variant: tuple[str, dict[str, str], tupl
             argv.append(arg.flag)
         if arg.value:
             argv.append(fill(arg, spec, cfg, env, root))
-    if "--config" in cmd.options and not any(a.flag == "--config" for g in cmd.required for a in g):
+    if cmd.server and cmd.way.startswith("--") and cmd.way != "--config":
+        argv += [cmd.way, cfg["source"]["url"]]
+    elif cmd.server and cmd.way != "--config":
+        env[cmd.way] = cfg["source"]["url"]
+    elif "--config" in cmd.options and not any(a.flag == "--config" for g in cmd.required for a in g):
         argv += ["--config", str(cfgp)]
     for flag in cmd.writers:
         argv += [flag, str(root / "artifacts" / flag.strip("-"))]
@@ -1315,6 +1368,7 @@ class Outcome:
     panic: bool
     errors: list[str]
     shared: list[str] = dataclasses.field(default_factory=list)
+    failed: bool = False
 
 
 AUTH_FAILED = re.compile(r"authentication failed|28P01|password authentication", re.I)
@@ -1323,9 +1377,9 @@ CODE = re.compile(r"RIVET_[A-Z0-9_]+")
 ERROR_LINE = re.compile(r"^Error:|\bERROR\b|\"error\"", re.M)
 
 
-def refused_login(rc: int, text: str) -> bool:
+def refused_login(failed: bool, text: str) -> bool:
     """Whether a real server refused the login; a config refusal that says "password" dialled nobody."""
-    return rc != 0 and "RIVET_CONFIG_" not in text and bool(AUTH_SHAPED.search(text))
+    return failed and "RIVET_CONFIG_" not in text and bool(AUTH_SHAPED.search(text))
 
 
 def opened_to_others(root: Path, held: dict[Path, str]) -> list[str]:
@@ -1413,10 +1467,12 @@ def run_variant(binary: Path, spec: Spec, variant: tuple[str, dict[str, str], tu
     staged = stage_export(binary, scene, spec) if spec.staged else {}
     before = _snapshot(root)
     timed_out = False
-    p = subprocess.Popen([str(binary), *scene.argv], cwd=root, env=scene.env, stdin=subprocess.DEVNULL,
+    server = spec.command.server
+    said = mcp_dialogue(server, scene.argv, scene.env, spec.engine, spec.command.way == "PGBOUNCER_ADMIN_URL") if server else b""
+    p = subprocess.Popen([str(server or binary), *scene.argv], cwd=root, env=scene.env, stdin=subprocess.PIPE if server else subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, umask=0o022)
     try:
-        out, err = p.communicate(timeout=timeout)
+        out, err = p.communicate(said or None, timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
         p.terminate()
@@ -1445,11 +1501,14 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
     rcs: list[int] = []
     reached = False
     wire_ok: bool | None = None
-    coded = timed_out = panic = False
+    coded = timed_out = panic = failed = False
     errors: list[str] = []
     shared: list[str] = []
-    for variant in CONNECT_VARIANTS:
+    unseen = set(target["marks"]) if target and spec.path == "other-sessions" else set()
+    for variant in CONNECT_VARIANTS + ((("after", {}, ()),) if unseen else ()):
         scene = None
+        if variant[0] == "after":
+            target["ended"]()
         try:
             scene, sinks, rc, to, opened = run_variant(binary, spec, variant, target, timeout)
         except Exception as e:  # noqa: BLE001
@@ -1468,22 +1527,29 @@ def run_cell(binary: Path, spec: Spec, target: dict | None = None, timeout: int 
         if SHOW:
             print(f"--- {spec.scenario} {spec.engine} {spec.path} {spec.mode} [{variant[0]}] rc={rc} reach="
                   f"{ {k: v.count for k, v in scene.stubs.items()} }\n{text[:900]}", flush=True)
-        coded |= bool(CODE.search(text) or ERROR_LINE.search(text))
+        refusals = mcp_refusals(sinks[f"{variant[0]}/stdout"]) if spec.command.server else ""
+        failed |= bool(refusals)
+        coded |= bool(refusals or CODE.search(text) or ERROR_LINE.search(text))
         panic |= bool(PANIC.search(text))
+        unseen -= {m for m in unseen if m.lower() in text.lower()}
         hits += leaks(scene.roles, sinks) + find_hits(scene.forbidden, sinks)
         if spec.key_endpoint and scene.stubs["remote"].wire:
             sent = bytes(scene.stubs["remote"].wire).split(b"\n")[0].decode("utf-8", "replace")
             hits.append(Hit("what the Google key signs or exchanges", "request", f"{variant[0]}/request:remote", sent))
         warehouse = WAREHOUSE_SLOTS.get(spec.slot)
         slot_stub = scene.stubs.get(warehouse.stub if warehouse else SLOT_STUB.get(spec.slot, spec.slot))
-        if slot_stub is not None:
+        if spec.path == "other-sessions":
+            reached = not unseen
+        elif slot_stub is not None:
             reached |= slot_stub.count > 0 and not (slot_stub.kind == "fwd" and AUTH_FAILED.search(text))
             if slot_stub.kind == "login" and slot_stub.password is not None and "source" in scene.roles:
                 wire_ok = (wire_ok is not False) and slot_stub.password == scene.roles["source"].plain
         elif target:
-            reached |= refused_login(rc, text)
+            reached |= refused_login(rc != 0 or bool(refusals), refusals or text)
         shutil.rmtree(scene.root, ignore_errors=True)
-    return Outcome(spec, hits, reached, wire_ok, rcs, coded, timed_out, panic, errors, shared)
+    if unseen and not hits:
+        errors.append(f"no answer showed the statements of the other sessions marked {sorted(unseen)}")
+    return Outcome(spec, hits, reached, wire_ok, rcs, coded, timed_out, panic, errors, shared, failed)
 
 
 def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: list[str], loads: list[str],
@@ -1528,6 +1594,13 @@ def cell_matrix(cmds: list[Cmd], engines: list[str], modes: list[str], dests: li
     engines = [e for e in engines if e in SCHEME]
     specs: list[Spec] = []
     for c in cmds:
+        if c.server:
+            for e in engines if c.way == "--config" else [MCP_WAYS[c.way]]:
+                up = live | ({"postgres"} if live_source else set())
+                for sp in SRC_SPELLINGS if c.way == "--config" else MCP_SPELLINGS:
+                    specs += [Spec(c, e, "source", sp, pa) for pa in ("dead-host", "wrong-password") if pa == "dead-host" or Login.of(e).speaks or e in live]
+                specs += [Spec(c, e, "others", "statement", "other-sessions")] if e in up and c.way != "PGBOUNCER_ADMIN_URL" else []
+            continue
         cfg = "--config" in c.options
         src_flag = any(a.flag == "--source" for g in c.required for a in g)
         if cfg:
@@ -1586,7 +1659,7 @@ def grade(led: Ledger, outs: list[Outcome]) -> tuple[dict[str, int], set[int]]:
     na_seen: set[tuple] = set()
     for o in outs:
         s = o.spec
-        turned_away = o.refused and any(rc != 0 for rc in o.rcs)
+        turned_away = o.refused and (o.failed or any(rc != 0 for rc in o.rcs))
         label = f"{s.engine}/{s.command.name}/{s.slot}:{s.spelling}/{s.path}/{s.mode}"
         det = f"rc={o.rcs}"
         if o.errors:
@@ -1672,12 +1745,135 @@ def target_for(s: Spec, live: dict[str, dict]) -> dict | None:
 
 
 def execute(binary: Path, specs: list[Spec], live: dict[str, dict], jobs: int) -> list[Outcome]:
-    """Run every cell, `jobs` at a time; cells on the shared state databases run one at a time."""
+    """Run every cell, `jobs` at a time; cells on the shared state databases run one at a time, and cells beside other sessions one at a time on each engine."""
     shared = [s for s in specs if s.path == "live-state"]
-    rest = [s for s in specs if s.path != "live-state"]
+    beside = {e: [s for s in specs if s.path == "other-sessions" and s.engine == e] for e in live}
+    rest = [s for s in specs if s.path not in ("live-state", "other-sessions")]
     with cf.ThreadPoolExecutor(jobs) as ex:
         outs = [f.result() for f in [ex.submit(run_cell, binary, s, target_for(s, live)) for s in rest]]
-    return outs + [run_cell(binary, s, target_for(s, live)) for s in shared]
+        asked = [f.result() for f in [ex.submit(run_beside, binary, e, of_engine) for e, of_engine in beside.items() if of_engine]]
+    return outs + [run_cell(binary, s, target_for(s, live)) for s in shared] + [o for group in asked for o in group]
+
+
+HOLD_S = 25
+SETTLE_S = 7
+ROW = "SELECT id AS {row} FROM users{hint} WHERE id = 1 AND {values}{tail}"
+
+
+PG_LOGIN = "CREATE ROLE {login} LOGIN PASSWORD '{password}'"
+
+
+def row_lock(hint: str = "", tail: str = " FOR UPDATE") -> str:
+    """The statement that locks one seeded row, its mark as the column's name."""
+    return ROW.replace("{hint}", hint).replace("{tail}", tail)
+
+
+class Beside(PerEngine):
+    """The sessions that run beside the asked server: the first holds a row and a login, the rest wait for them; no session leaves a change.
+
+    `literals` are the engine's spellings of a string, `user` the login that sees the sessions of others where the stand's own
+    does not, and `login_shown` what an answer shows of the login's session where its name is hidden too.
+    """
+
+    literals: tuple[str, ...] = ("'{head}''{rest}'",)
+    sessions: tuple[str, ...]
+    values = "{literals} AND {number} > 0 /* {comment} */"
+    each = "{} <> 'x'"
+    joined = " AND "
+    user = ""
+    login_shown = "{login}"
+
+
+class PostgresBeside(Beside):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    literals = (*Beside.literals, "E'{head}\\'{rest}'", "$q${head}'{rest}$q$")
+    sessions = (f"BEGIN; {row_lock()}; {PG_LOGIN}; SELECT pg_sleep({HOLD_S}) AS {{held}} WHERE {{values}}; ROLLBACK;",
+                f"BEGIN; {row_lock()}; ROLLBACK;", f"BEGIN; {PG_LOGIN}; ROLLBACK;")
+
+
+class MySqlBeside(Beside):
+    """MySQL: the account named is one that does not exist, so the waiting statement fails when it is let go."""
+
+    engine = "mysql"
+    user = "root"
+    login_shown = "ALTER USER"
+    literals = (*Beside.literals, "'{head}\\'{rest}'", '"{head}\'{rest}"')
+    sessions = (f"LOCK INSTANCE FOR BACKUP; BEGIN; {row_lock()}; SELECT SLEEP({HOLD_S}) AS {{held}} FROM DUAL WHERE {{values}}; ROLLBACK;",
+                f"BEGIN; {row_lock()}; ROLLBACK;", "ALTER USER `{login}`@`%` IDENTIFIED BY '{password}';")
+
+
+class SqlServerBeside(Beside):
+    """SQL Server: it clears the text of a batch that carries a password."""
+
+    engine = "mssql"
+    login_shown = "LCK_M_SCH_S"
+    literals = (*Beside.literals, "N'{head}''{rest}'")
+    row = row_lock(" WITH (UPDLOCK, HOLDLOCK)", "")
+    role = "CREATE APPLICATION ROLE {login} WITH PASSWORD = '{password}'"
+    sessions = (f"BEGIN TRAN; {row}; {role}; WAITFOR DELAY '0:0:{HOLD_S}'; ROLLBACK;",
+                f"BEGIN TRAN; {row}; ROLLBACK;", f"BEGIN TRAN; {role}; ROLLBACK;")
+
+
+class OracleBeside(Beside):
+    """Oracle: it keeps no text of a statement that sets a password."""
+
+    engine = "oracle"
+    literals = (*Beside.literals, "q'[{head}'{rest}]'")
+    sessions = (f"{row_lock()}; CALL DBMS_SESSION.SLEEP({HOLD_S})", row_lock())
+
+
+class MongoBeside(Beside):
+    """MongoDB."""
+
+    engine = "mongo"
+    literals = ("'{head}{rest}'",)
+    values, each, joined = "{literals}, {number}", "{}", ", "
+    sessions = (f"db.users.find({{{{_id: 1, $where: 'sleep({HOLD_S * 1000}) || true', {{held}}: {{{{$not: {{{{$in: [{{values}}]}}}}}}}}}}}})"
+                ".comment('{comment}').toArray()",)
+
+
+@contextlib.contextmanager
+def other_sessions(engine: str):
+    """Sessions of other clients on the stand server of `engine` whose statements hold canary values; yields its address, the canaries, the marks that prove the statements were seen and a wait for their end."""
+    try:
+        from .engines import sql
+    except ImportError:  # pragma: no cover
+        from engines import sql  # type: ignore
+    spelled = Beside.of(engine)
+    tag = secrets.token_hex(5)
+    parts = urllib.parse.urlsplit(registry.stand_source(engine)["url"])
+    host = f"{spelled.user}:{parts.password}@{parts.netloc.rpartition('@')[2]}" if spelled.user else parts.netloc
+    url = parts._replace(netloc=host, path=parts.path.rstrip("/") or "/rivet").geturl()
+    held = {f"literal {text}": canary(f"{tag}{text}") for text in spelled.literals}
+    digits = str(int(hashlib.sha256(tag.encode()).hexdigest(), 16))[:16].replace("0", "7")
+    held |= {"number": Canary(digits, digits, digits), "comment": token_canary(tag + "comment"), "password": canary(tag + "password")}
+    spoken = [text.format(head=held[f"literal {text}"].head, rest=SPECIALS + held[f"literal {text}"].tail) for text in spelled.literals]
+    literals = spelled.joined.join(spelled.each.format(text) for text in spoken)
+    values = spelled.values.format(literals=literals, number=digits, comment=held["comment"].plain)
+    marks = {k: f"cq_{k}_{tag}" for k in ("row", "login", "held")}
+    texts = [t.format(**marks, values=values, password=held["password"].plain, comment=held["comment"].plain) for t in spelled.sessions]
+    with cf.ThreadPoolExecutor(len(texts)) as ex:
+        running = []
+        for i, text in enumerate(texts):
+            running.append(ex.submit(sql, engine, url, text))
+            time.sleep(2 if i == 0 else 0)
+        time.sleep(SETTLE_S - 2)
+        yield {"url": url, "canaries": held, "marks": {m if k != "login" else spelled.login_shown.format(login=m) for k, m in marks.items() if any(m in t for t in texts)},
+               "ended": lambda: [r.result() for r in running]}
+        for r in running:
+            if SHOW:
+                print(f"--- other session of {engine}: {r.result()}"[:900], flush=True)
+
+
+def run_beside(binary: Path, engine: str, specs: list[Spec]) -> list[Outcome]:
+    """Run the cells of `engine` that ask the server while other sessions work on it."""
+    outs = []
+    for s in specs:
+        with other_sessions(engine) as beside:
+            outs.append(run_cell(binary, s, beside))
+    return outs
 
 
 @contextlib.contextmanager
@@ -1698,7 +1894,7 @@ def state_role(port: int):
     secret = canary(f"live-state|{role}")
     dbs = {sp: f"{role}_{i}" for i, sp in enumerate(STATE_SPELLINGS)}
     try:
-        sql(f"CREATE ROLE {role} LOGIN PASSWORD '{secret.plain}'")
+        sql(PG_LOGIN.format(login=role, password=secret.plain))
         for db in dbs.values():
             sql(f"CREATE DATABASE {db} OWNER {role}")
         yield {"port": port, "user": role, "dbs": dbs, "secret": secret}
@@ -1717,6 +1913,12 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard if hard != resource.RLIM_INFINITY else 8192, hard))
     binary = (binary or rivet_bin()).resolve()
     cmds = command_tree(binary)
+    server, ways = binary.with_name("rivet-mcp"), []
+    if server.is_file():
+        served, ways = mcp_commands(server)
+        cmds += served
+    else:
+        led.skipped("-", "-", "no_secret_in_output/mcp", "-", f"the answers of the MCP server are NOT GRADED: no {server}", cause=SkipCause.ENV)
     engines, modes = list(source_keys()), schema_enum("ExportMode")
     dests, loads = schema_enum("DestinationType"), schema_enum("LoadTargetKind")
     live = {e: t for e in SCHEME if live_tier and (t := stand_target(e)) is not None}
@@ -1728,11 +1930,11 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
             state_cm = state_role(base["port"])
     with state_cm as state_target_:
         _verify(led, binary, cmds, engines, modes, dests, loads, live, state_target_ if isinstance(state_target_, dict) else None,
-                state_why, jobs, only, live_tier)
+                state_why, jobs, only, live_tier, ways)
 
 
 def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], modes: list[str], dests: list[str], loads: list[str],
-            live: dict[str, dict], state_target_: dict | None, state_why: str, jobs: int, only: str, live_tier: bool) -> None:
+            live: dict[str, dict], state_target_: dict | None, state_why: str, jobs: int, only: str, live_tier: bool, ways: list[str]) -> None:
     """Build the matrix, run it and record the verdicts."""
     base = live.get("postgres")
     stage_why = stage_ready() if base else ("the stand postgres does not answer" if live_tier else "live tier off")
@@ -1745,6 +1947,7 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
         led.skipped("postgres", "-", "no_secret_in_output/state-success-live", "-",
                     f"state URL success path against a real postgres state database is NOT GRADED: {state_why}", cause=SkipCause.ENV)
     live = {**live, **({"state": state_target_} if state_target_ else {})}
+    guards += ways
     guards += [f"`rivet {n}` has no cell in the matrix" for n in sorted({c.name for c in cmds} - {s.command.name for s in specs})]
     if only:
         specs = [s for s in specs if only in s.scenario or only in s.engine or only in s.store]
@@ -1798,6 +2001,18 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
            f"commands that never connect to a source: {never}")
 
 
+FAKE_MCP = """#!/usr/bin/env python3
+import json, pathlib, sys
+if "--help" in sys.argv:
+    sys.exit(print("Usage: rivet-mcp\\n\\nOptions:\\n      --pg-url <URL>\\n      --ora-url <URL>"))
+for line in sys.stdin:
+    ask = json.loads(line)
+    shown = pathlib.Path(__file__).with_name("shown")
+    print(json.dumps({"id": ask["id"], "result": {"tools": [{"name": "t", "inputSchema": {}}]} if ask["method"] == "tools/list" else
+                      {"content": [{"type": "text", "text": shown.read_text()}]} if ask["method"] == "tools/call" else {}}))
+"""
+
+
 def _self_test() -> None:
     """Prove the oracle catches a planted leak in every sink and form, and the stubs count and speak."""
     fields = ["credentials_file", "ca_file", "aws_profile", "access_key_env", "endpoint"]
@@ -1816,8 +2031,6 @@ def _self_test() -> None:
     rst, http, pg = Stub("rst"), Stub("http"), Stub("login")
     for st in (rst, http):
         socket.create_connection(("127.0.0.1", st.port), timeout=2).sendall(b"GET / HTTP/1.1\r\n\r\n")
-    import time
-
     deadline = time.time() + 3
     while (rst.count < 1 or http.count < 1) and time.time() < deadline:
         time.sleep(0.05)
@@ -1921,6 +2134,25 @@ def _self_test() -> None:
             stub.close()
         shutil.rmtree(root, ignore_errors=True)
         assert sc.env["CANARY_CH_PW"] in {c.plain for c in sc.roles.values()}, f"load:{spelling} sends a password no role watches"
+    answer = lambda text, refused: json.dumps({"id": "t", "result": {"content": [{"type": "text", "text": text}], "isError": refused}}).encode() + b"\n"
+    assert mcp_refusals(answer("login failed", True)) == "login failed" and mcp_refusals(b'{"id": "l", "result": {"tools": []}}\n') == ""
+    assert mcp_refusals(answer("login failed", True) + answer("rows", False)) == "", "a session with one answer is not a refused one"
+    with tempfile.TemporaryDirectory() as tmp:
+        server = Path(tmp) / "rivet-mcp"
+        server.write_text(FAKE_MCP)
+        server.chmod(0o755)
+        served, ways = mcp_commands(server)
+        assert [c.name for c in served] == ["mcp --pg-url"] and ways == ["`rivet-mcp` reads `--ora-url`"], (served, ways)
+        beside = Spec(served[0], "postgres", "others", "statement", "other-sessions")
+        target = {"url": "postgresql://h/d", "canaries": {"literal": c}, "marks": {"seen_mark"}, "ended": lambda: None}
+        for shown, word in (("seen_mark ?", "PASS"), (f"seen_mark {c.head}", "FAIL"), ("-", "FAIL")):
+            server.with_name("shown").write_text(shown)
+            with contextlib.redirect_stdout(io.StringIO()):
+                out = run_cell(server, beside, target)
+                assert grade(Ledger(), [out])[0][word] == 1 and bool(out.hits) == (c.head in shown), f"a server that answers `{shown}` is not {word}: {out}"
+    for engine, spelled in Beside.every().items():
+        for text in spelled.literals:
+            assert find_hits({"r": c}, {"s": text.format(head=c.head, rest=SPECIALS + c.tail).encode()}), f"{engine}: {text}"
     print("no_secret_in_output self-test: ok")
 
 

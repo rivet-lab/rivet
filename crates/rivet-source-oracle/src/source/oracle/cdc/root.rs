@@ -35,10 +35,11 @@ fn enter_the_root(conn: &Connection, con_name: &str) -> Result<()> {
     let switched = conn.execute("ALTER SESSION SET CONTAINER = CDB$ROOT", &[]);
     switched.map(drop).ora().map_err(|e| {
         denied_log(e, |e| {
-            e.context(
+            e.context(crate::source::cdc::Step(
                 "oracle cdc: the capture user must be a COMMON user (C##…) with SET \
-                 CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL",
-            )
+                 CONTAINER, LOGMINING and EXECUTE_CATALOG_ROLE granted CONTAINER=ALL"
+                    .to_string(),
+            ))
         })
     })
 }
@@ -152,10 +153,11 @@ fn flush_redo(conn: &Connection) -> Result<()> {
     .ora()
     .map(drop)
     .map_err(|e| {
-        e.context(
+        e.context(crate::source::cdc::Step(
             "oracle cdc: could not make the server write its redo to disk before mining; without \
-             that, commits still in memory would be skipped",
-        )
+             that, commits still in memory would be skipped"
+                .to_string(),
+        ))
     })
 }
 
@@ -350,7 +352,12 @@ mod tests {
     /// A redo log that kept changing under LogMiner reaches the operator as that, never as a grants problem.
     #[test]
     fn an_oracle_log_set_change_does_not_get_the_setup_hint() {
-        let driver = || test_anyhow!("oracle: ORA-01368: Redo log file header mismatch");
+        let driver = || {
+            oracle::driver_failure(
+                "ORA-01368: Redo log file header mismatch".into(),
+                Some(1368),
+            )
+        };
         let shown = format!(
             "{:#}",
             with_setup_hint(log_set_changed_error(driver()), ORACLE_CDC_HINT)

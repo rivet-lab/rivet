@@ -170,6 +170,7 @@ fn clock_of(rivet_type: &RivetType) -> Option<(Clock, KeptUnit)> {
         | RivetType::Enum
         | RivetType::Interval
         | RivetType::List { .. }
+        | RivetType::PlainList { .. }
         | RivetType::Unsupported { .. } => return None,
     };
     match unit {

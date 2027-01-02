@@ -1,5 +1,6 @@
 //! Deterministic per-export prioritization scoring (ADR-0006).
 
+use crate::plan::diagnostic::HealthVerdict;
 use crate::plan::{
     CostClass, CursorQuality, ExportRecommendation, PlanDiagnostics, PrioritizationInputs,
     PrioritizationStrategyKind, PriorityClass, RecommendationReason, RecommendationReasonKind,
@@ -81,14 +82,13 @@ fn score_strategy(
 pub fn recommend_export(
     inputs: &PrioritizationInputs,
     diagnostics: &PlanDiagnostics,
+    verdict: Option<HealthVerdict>,
 ) -> ExportRecommendation {
     let mut reasons: Vec<RecommendationReason> = Vec::new();
     let mut score: i32 = 50;
 
-    let verdict = diagnostics.verdict.to_ascii_lowercase();
-
     let cost_class = classify_cost(inputs, &mut reasons, &mut score);
-    let risk_class = classify_risk(inputs, diagnostics, verdict.as_str(), &mut score);
+    let risk_class = classify_risk(inputs, diagnostics, verdict, &mut score);
 
     score_strategy(inputs, &mut score, &mut reasons);
 
@@ -123,13 +123,12 @@ pub fn recommend_export(
         });
     }
 
-    if verdict.contains("unsafe") {
-        score -= 25;
-    } else if verdict.contains("degraded") {
-        score -= 12;
-    } else if verdict.contains("efficient") {
-        score += 8;
-    }
+    score += verdict.map_or(0, |v| match v {
+        HealthVerdict::Unsafe => -25,
+        HealthVerdict::Degraded => -12,
+        HealthVerdict::Acceptable => 0,
+        HealthVerdict::Efficient => 8,
+    });
 
     apply_history_signals(inputs, &mut score, &mut reasons);
 
@@ -204,16 +203,16 @@ fn classify_cost(
 fn classify_risk(
     inputs: &PrioritizationInputs,
     diagnostics: &PlanDiagnostics,
-    verdict: &str,
+    verdict: Option<HealthVerdict>,
     score: &mut i32,
 ) -> RiskClass {
     if inputs.sparse_range_risk {
         return RiskClass::High;
     }
-    if verdict.contains("unsafe") {
+    if verdict == Some(HealthVerdict::Unsafe) {
         return RiskClass::High;
     }
-    if verdict.contains("degraded") || diagnostics.warnings.len() > 3 {
+    if verdict == Some(HealthVerdict::Degraded) || diagnostics.warnings.len() > 3 {
         *score -= 4;
         RiskClass::Medium
     } else {
@@ -282,6 +281,7 @@ fn wave_from_score(score: i32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use crate::plan::diagnostic::HealthVerdict;
     use crate::plan::recommend::recommend_export;
     use crate::plan::{
         CostClass, CursorQuality, PlanDiagnostics, PrioritizationInputs,
@@ -316,7 +316,7 @@ mod tests {
     fn tiny_snapshot_scores_high_wave() {
         let mut i = base_inputs();
         i.estimated_rows = Some(5000);
-        let r = recommend_export(&i, &diag_efficient());
+        let r = recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Efficient));
         assert!(r.priority_score >= 60);
         assert_eq!(r.recommended_wave, 1);
     }
@@ -328,18 +328,35 @@ mod tests {
         i.estimated_rows = Some(50_000_000);
         i.chunk_count = Some(40);
         i.sparse_range_risk = true;
-        let mut d = diag_efficient();
-        d.verdict = "DEGRADED".into();
-        let r = recommend_export(&i, &d);
+        let r = recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Degraded));
         assert!(r.priority_score < 50);
         assert!(r.recommended_wave >= 3);
+    }
+
+    /// Each verdict moves the score by its own step, and a plan whose preflight failed by none.
+    #[test]
+    fn each_verdict_moves_the_score_by_its_step() {
+        use crate::plan::RiskClass;
+        let of = |verdict| {
+            let r = recommend_export(&base_inputs(), &diag_efficient(), verdict);
+            (r.priority_score, r.risk_class)
+        };
+        let (blind, _) = of(None);
+        for (verdict, step, risk) in [
+            (HealthVerdict::Efficient, 8, RiskClass::Low),
+            (HealthVerdict::Acceptable, 0, RiskClass::Low),
+            (HealthVerdict::Degraded, -16, RiskClass::Medium),
+            (HealthVerdict::Unsafe, -25, RiskClass::High),
+        ] {
+            assert_eq!(of(Some(verdict)), (blind + step, risk), "{verdict}");
+        }
     }
 
     #[test]
     fn reconcile_required_adds_reason() {
         let mut i = base_inputs();
         i.reconcile_required = true;
-        let r = recommend_export(&i, &diag_efficient());
+        let r = recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Efficient));
         assert!(
             r.reasons
                 .iter()
@@ -353,7 +370,7 @@ mod tests {
         i.strategy = PrioritizationStrategyKind::Incremental;
         i.estimated_rows = Some(2_000_000);
         i.cursor_quality = CursorQuality::StrongMonotonic;
-        let r = recommend_export(&i, &diag_efficient());
+        let r = recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Efficient));
         assert_eq!(r.cost_class, CostClass::Medium);
         assert!(
             r.reasons
@@ -370,7 +387,7 @@ mod tests {
         i.strategy = PrioritizationStrategyKind::Incremental;
         i.estimated_rows = Some(500_000);
         i.cursor_quality = CursorQuality::WeakMultiCandidate;
-        let r = recommend_export(&i, &diag_efficient());
+        let r = recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Efficient));
         assert!(
             r.reasons
                 .iter()
@@ -379,7 +396,7 @@ mod tests {
         );
         let mut strong = i.clone();
         strong.cursor_quality = CursorQuality::StrongMonotonic;
-        let r_strong = recommend_export(&strong, &diag_efficient());
+        let r_strong = recommend_export(&strong, &diag_efficient(), Some(HealthVerdict::Efficient));
         assert!(
             r.priority_score < r_strong.priority_score,
             "weak cursor should score lower than strong cursor ({} vs {})",
@@ -393,7 +410,8 @@ mod tests {
         use crate::plan::history::{HistorySnapshot, LastStatus};
         let mut i = base_inputs();
         i.estimated_rows = Some(10_000);
-        let baseline = recommend_export(&i, &diag_efficient()).priority_score;
+        let baseline =
+            recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Efficient)).priority_score;
         i.history = Some(HistorySnapshot {
             sample_size: 5,
             success_rate: 0.6,
@@ -401,7 +419,7 @@ mod tests {
             avg_duration_ms: 1000,
             last_status: Some(LastStatus::Failed),
         });
-        let r = recommend_export(&i, &diag_efficient());
+        let r = recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Efficient));
         assert!(
             r.priority_score < baseline,
             "score should decrease with recent failure ({} vs {})",
@@ -426,7 +444,7 @@ mod tests {
             avg_duration_ms: 1000,
             last_status: Some(crate::plan::history::LastStatus::Succeeded),
         });
-        let r = recommend_export(&i, &diag_efficient());
+        let r = recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Efficient));
         assert!(
             r.reasons
                 .iter()
@@ -437,7 +455,7 @@ mod tests {
     #[test]
     fn no_history_means_no_historical_reasons() {
         let i = base_inputs();
-        let r = recommend_export(&i, &diag_efficient());
+        let r = recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Efficient));
         assert!(
             r.reasons.iter().all(|x| !matches!(
                 x.kind,
@@ -453,7 +471,7 @@ mod tests {
     fn no_row_estimate_attaches_low_confidence_reason() {
         let mut i = base_inputs();
         i.estimated_rows = None;
-        let r = recommend_export(&i, &diag_efficient());
+        let r = recommend_export(&i, &diag_efficient(), Some(HealthVerdict::Efficient));
         assert!(
             r.reasons
                 .iter()

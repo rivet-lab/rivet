@@ -8,6 +8,15 @@ use crate::load::plan::{LoadMode, PartitionKey};
 use crate::secret::Secret;
 use crate::types::target::{TargetType, TemporalKind, ValueRange};
 
+/// What a column of repeated values takes from a staged part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListShape {
+    /// The name the list's element must have in the file.
+    pub element: &'static str,
+    /// Whether the column can hold a NULL element.
+    pub holds_null: bool,
+}
+
 /// How the column a table holds differs from the one a load writes, where one column cannot take both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeClash {
@@ -17,6 +26,10 @@ pub enum TypeClash {
     TextsIntoJsonList,
     /// The warehouse's own JSON type on its way into a text column.
     JsonIntoText,
+    /// A plain array on its way into a column of repeated records.
+    PlainIntoNested,
+    /// Repeated records on their way into a plain array.
+    NestedIntoPlain,
 }
 
 /// A warehouse target: its SQL dialect, its type and partition rules and what its load checks, as the shared driver asks them.
@@ -76,6 +89,9 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
 
     /// The date and timestamp ranges the shared driver checks the staged footers of a column of type `ty` against before a load; empty when it checks none.
     fn orchestrated_ranges(&self, ty: &TargetType) -> &'static [(TemporalKind, ValueRange)];
+
+    /// How a staged part must hold the lists of a column of type `t`, checked before a load; `None` when the driver checks no list of it.
+    fn checked_list(&self, t: &TargetType) -> Option<ListShape>;
 
     /// Why a NULL list staged for a column of type `ty` is refused before a load; `None` when the table keeps it.
     fn null_list_refusal(&self, ty: &TargetType) -> Option<&'static str>;

@@ -1,6 +1,6 @@
 //! The BigQuery `TargetLoader`: a free `LOAD DATA` with the native types declared inline, over the REST API, each job labelled for cost.
 
-use crate::bq_rest::BigQueryApi;
+use crate::bq_rest::{BigQueryApi, Refusal};
 use crate::config::capability::EngineCapabilities as _;
 use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
@@ -301,7 +301,7 @@ impl TargetLoader for BigQueryLoader {
             .run_query_scalar(&sql, &self.labels("load", table))
         {
             Ok(n) => Ok(n > 0),
-            Err(e) if format!("{e:#}").contains("Not found") => Ok(false),
+            Err(e) if refusal_of(&e) == Some(Refusal::NotFound) => Ok(false),
             Err(e) => Err(e),
         }
     }
@@ -1063,12 +1063,14 @@ fn sanitize_label(s: &str) -> String {
 /// BigQuery's cap on a label value.
 const MAX_LABEL_LEN: usize = 63;
 
+/// What BigQuery refused the statement `e` stopped for.
+fn refusal_of(e: &anyhow::Error) -> Option<Refusal> {
+    crate::error::rule_of::<Refusal>(e)
+}
+
 /// Turn BigQuery's partition-quota failure into an actionable error.
 pub(crate) fn augment_partition_limit(e: anyhow::Error) -> anyhow::Error {
-    let s = e.to_string().to_lowercase();
-    if s.contains("partition")
-        && (crate::error::states_code(&s, "4000") || s.contains("quota") || s.contains("exceed"))
-    {
+    if refusal_of(&e) == Some(Refusal::PartitionLimit) {
         return e.context(
             "BigQuery caps a single load/query job at 4,000 modified partitions — split the \
              Parquet URIs into batches whose partition span is <= 4,000 (e.g. load by date range)",
@@ -1106,7 +1108,7 @@ impl crate::load::target::Warehouse for BigQuery {
 
     fn parse_text(&self, text: &str, ty: &TargetType) -> Option<String> {
         match ty {
-            TargetType::BigQuery(BqType::Json | BqType::Array(_)) => None,
+            TargetType::BigQuery(BqType::Json | BqType::Array(_) | BqType::PlainArray(_)) => None,
             TargetType::BigQuery(t) => Some(format!("SAFE_CAST({text} AS {t})")),
             TargetType::Snowflake(_)
             | TargetType::ClickHouse(_)
@@ -1183,8 +1185,45 @@ impl crate::load::target::Warehouse for BigQuery {
         }
     }
 
+    fn checked_list(&self, t: &TargetType) -> Option<crate::load::target::ListShape> {
+        use crate::load::target::ListShape;
+        match t {
+            TargetType::BigQuery(BqType::Array(_)) => Some(ListShape {
+                element: rivet_core::facade::types::LIST_ELEMENT,
+                holds_null: true,
+            }),
+            TargetType::BigQuery(BqType::PlainArray(_)) => Some(ListShape {
+                element: rivet_core::facade::types::PLAIN_LIST_ELEMENT,
+                holds_null: false,
+            }),
+            TargetType::BigQuery(
+                BqType::Bool
+                | BqType::Int64
+                | BqType::Float64
+                | BqType::Numeric
+                | BqType::BigNumeric
+                | BqType::Date
+                | BqType::Time
+                | BqType::DateTime
+                | BqType::Timestamp
+                | BqType::String
+                | BqType::Bytes
+                | BqType::Json,
+            )
+            | TargetType::Snowflake(_)
+            | TargetType::ClickHouse(_)
+            | TargetType::DuckDb(_)
+            | TargetType::Iceberg(_)
+            | TargetType::Unmapped => None,
+        }
+    }
+
     fn null_list_refusal(&self, ty: &TargetType) -> Option<&'static str> {
-        matches!(ty, TargetType::BigQuery(BqType::Array(_))).then_some(
+        matches!(
+            ty,
+            TargetType::BigQuery(BqType::Array(_) | BqType::PlainArray(_))
+        )
+        .then_some(
             "a BigQuery REPEATED field cannot be NULL: it would load as [], the same value as an \
              empty list",
         )
@@ -1205,11 +1244,16 @@ impl crate::load::target::Warehouse for BigQuery {
         match (writes, held) {
             (BqType::String, BqType::Json) => Some(TypeClash::TextIntoJson),
             (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
-            (BqType::Array(writes), BqType::Array(held)) => match (&**writes, &**held) {
-                (BqType::String, BqType::Json) => Some(TypeClash::TextsIntoJsonList),
-                (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
-                _ => None,
-            },
+            (BqType::PlainArray(_), BqType::Array(_)) => Some(TypeClash::PlainIntoNested),
+            (BqType::Array(_), BqType::PlainArray(_)) => Some(TypeClash::NestedIntoPlain),
+            (BqType::Array(writes), BqType::Array(held))
+            | (BqType::PlainArray(writes), BqType::PlainArray(held)) => {
+                match (&**writes, &**held) {
+                    (BqType::String, BqType::Json) => Some(TypeClash::TextsIntoJsonList),
+                    (BqType::Json, BqType::String) => Some(TypeClash::JsonIntoText),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }

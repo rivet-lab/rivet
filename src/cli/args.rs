@@ -37,15 +37,25 @@ pub struct Cli {
     pub lock_wait: u64,
 }
 
+/// Whether clap stopped because a required `--config` is not on the command line.
+fn config_is_missing(e: &clap::Error) -> bool {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let Some(ContextValue::Strings(missing)) = e.get(ContextKind::InvalidArg) else {
+        return false;
+    };
+    e.kind() == ErrorKind::MissingRequiredArgument
+        && missing
+            .iter()
+            .any(|arg| arg.split(' ').next() == Some("--config"))
+}
+
 /// Parse argv into [`Cli`].
 pub fn parse_cli() -> Cli {
     use clap::Parser;
     match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
-            let missing_config = e.kind() == clap::error::ErrorKind::MissingRequiredArgument
-                && e.to_string().contains("--config");
-            if missing_config {
+            if config_is_missing(&e) {
                 crate::error::best_effort("printing the usage error", e.print());
                 eprintln!(
                     "\nHint: run `rivet init -o rivet.yaml` to scaffold a config, then pass it with `-c rivet.yaml`."
@@ -293,7 +303,7 @@ pub enum Commands {
         /// Path to YAML config file
         #[arg(short, long)]
         config: String,
-        /// Export name to reconcile (must be `mode: chunked`)
+        /// Export name to reconcile (range-chunked: `mode: chunked` without `chunk_by_key`)
         #[arg(short, long)]
         export: String,
         /// Output format: "pretty" (human summary) or "json" (machine-readable report)
@@ -929,7 +939,7 @@ pub struct RepairArgs {
     /// Path to YAML config file
     #[arg(short, long)]
     pub config: String,
-    /// Export name to repair (must be `mode: chunked`)
+    /// Export name to repair (range-chunked: `mode: chunked` without `chunk_by_key`)
     #[arg(short, long)]
     pub export: String,
     /// Path to a reconcile JSON report produced by `rivet reconcile --format json`.
@@ -1035,9 +1045,23 @@ pub struct RunArgs {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::args::{Cli, Commands, InitArgs};
+    use crate::cli::args::{Cli, Commands, InitArgs, config_is_missing};
     use crate::pipeline::ValidateDepth;
     use clap::Parser;
+
+    /// Only a command line without its required `--config` gets the note about it.
+    #[test]
+    fn a_missing_config_is_told_from_any_other_refusal() {
+        for (argv, missing) in [
+            (&["rivet", "run"][..], true),
+            (&["rivet", "run", "--config"][..], false),
+            (&["rivet", "run", "-c", "a.yaml", "--config-x"][..], false),
+            (&["rivet", "init"][..], false),
+        ] {
+            let refused = Cli::try_parse_from(argv).err().unwrap();
+            assert_eq!(config_is_missing(&refused), missing, "{argv:?}");
+        }
+    }
 
     /// Every variable a clap argument reads is an `EnvVar`, so the documented table lists it.
     #[test]

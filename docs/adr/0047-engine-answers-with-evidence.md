@@ -14,8 +14,8 @@
 |----|------|-----------|
 | **EA1** | Three answers | A question about a user's object returns `Result<Answer<P, C>>`, made by `Answer::proven(value, evidence)`, `Answer::refuted(cause)` or `Answer::unknown(why)`. `C` is an enum of the question's own, so a caller names each cause and gives it its code. |
 | **EA2** | One way out | `Answer` is opaque: it cannot be matched. `settle(refuse)` gives the `Proven` value, or the error `refuse` makes of `No::Cause(cause)` or of `No::NotKnown(why)`. |
-| **EA3** | A second question | `or_ask` puts another question, usually about the rows, only when the first is not known. It gets the `Why`, so the second question can differ by reason. What is still unknown after it is settled like a no. |
-| **EA4** | Asked again on every run | An answer about the rows is true of the rows that were read. It is put again on each run and is never stored as an answer about the table. |
+| **EA3** | A second question | `or_ask` puts another question only when the first is not known. It gets the `Why`, so the second question can differ by reason. What is still unknown after it is settled like a no. |
+| **EA4** | No search in the rows on a run | An answer about the rows is true of the rows that were read, so it is never stored as an answer about the table, and asking it again costs a read each time. A `run` puts no question whose cost grows with the table: nothing may be slower than in the release before (amended 2027-01-02). |
 | **EA5** | Unknown does not refuse by itself | A server often does not know a harmless case. Of 52 harmless cursor queries on four SQL engines 8 had no nullability answer, such as `id + 0` on three of them. |
 | **EA6** | A question that only refuses | It returns `Result<Answer<(), C>>`, not `Result<()>`, because it too can be unable to say. A question about a list gives one answer for each element. |
 | **EA7** | A failure is no answer | A question that failed is an `Err` and keeps its code and its retry class. `Why` has no case for it. |
@@ -36,9 +36,9 @@ An incremental export never delivers a row whose cursor becomes NULL after the f
 | MySQL | the description of the query says NOT NULL | it says nullable | the query has no such column |
 | MongoDB | never asked: it has no cursor column | | |
 
-Where it is not known, `or_ask` looks for one row with a NULL cursor, on every `check`, `doctor`, `plan` and `run`, within the export's statement timeout. A source that cannot be asked, or does not answer in time, leaves the warning "was not checked", as before this ADR.
+Only a refuted answer refuses. Where it is not known the export runs, as before this ADR, and nobody searches the rows: a row whose cursor the query makes NULL is usually one whose value comes later, an order paid later, and it is delivered then. `docs/modes/incremental.md` says what happens to one that stays NULL. Under `incremental_cursor_mode: coalesce` the question is not put.
 
-Under `incremental_cursor_mode: coalesce` the question is put to the fallback column. Where the catalog does not prove it, the rows are asked for one with NULL in both columns, and only such a row refuses: a fallback that is merely declared nullable does not. This reaches all four SQL engines, MySQL included.
+The first version of this ADR searched the rows on every command (PR 2221). Over two tables of 300,000 rows with 20,000 new ones and an index on the cursor, that search read twice as much again as the export itself on PostgreSQL and 400 times its pages on Oracle, so it was removed before it was released.
 
 ### How the next steps fit
 
@@ -65,5 +65,5 @@ A step that refuses what an earlier release accepted lists each such refusal in 
 
 - **What the types do not catch.** An engine may be sure and wrong, and an engine crate can write `Evidence::Catalog` without asking the catalog. Only the test of EA10 finds these.
 - **What a caller can still do.** `Answer` has no `==` and no `{:?}`, so it can be neither compared nor printed. These ways around it compile: proving a made-up value with `Answer::proven`, doing so in `or_ask`, `.map(drop)` on a result, `.is_ok()` on it, `.ok()` on the answer or after `settle`, and a `refuse` whose error the caller then ignores, or that treats `NotKnown` as fine. `let _ =` compiles and `clippy::let_underscore_must_use` refuses it in the product crates. Each is visible as such in a review, and none is the plain way to write the code. Where a yes leads to an action, the action takes the proven value as its argument, and then there is no way around it.
-- **Cost.** A second question costs a query on each run where the first has no answer. Over one million PostgreSQL rows the search for a NULL took under 1 ms with an index, 50 to 60 ms on an expression and about 170 ms over a `LEFT JOIN`; over a grouped `LEFT JOIN` of two million rows it took 3.2 s, because the server groups before it can look. The search is bounded by the export's statement timeout. A table read as it is costs Oracle one more read of its catalog and the other engines nothing.
+- **Cost.** `column_nullable` reads the catalog and never the rows, and sends no more requests than 0.35.0 did.
 - **Signatures change question by question.** A question moves on all its engines in one PR, and no question has an old and a new form side by side.

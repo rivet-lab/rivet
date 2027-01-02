@@ -1,4 +1,10 @@
-"""The seed of each stand entry graded by the bytes the server holds: the rows each table must hold, derived from the seed files, read back from the server (ADR-0043 H7)."""
+"""The seed of each stand entry graded by the bytes the server holds: the rows each table must hold, derived from the seed files, read back from the server (ADR-0043 H7).
+
+    python3 -m dev.pytools.stand_seed [--check | --tables | --self-test]
+    python3 -m dev.pytools.stand_seed --load-absent [SERVICE...]
+    python3 -m dev.pytools.stand_seed (--read-back SERVICE... | --read-back-seeded | --outside-the-seed)
+    python3 -m dev.pytools.stand_seed (--expect | --url) SERVICE
+"""
 
 from __future__ import annotations
 
@@ -849,7 +855,7 @@ def run_hook(engine: str, url: str, path: Path) -> bool:
 
 def run_script(script: str, project: str) -> bool:
     """Run the setup script a `loaded_by: setup_script` entry names, from the repo root, against the compose project of the entry."""
-    p = subprocess.run(["bash", str(ROOT / script)], cwd=ROOT, capture_output=True, text=True, env={**os.environ, "RIVET_AG_PROJECT": project})
+    p = subprocess.run([sys.executable, str(ROOT / script)], cwd=ROOT, capture_output=True, text=True, env={**os.environ, "RIVET_AG_PROJECT": project})
     if p.returncode != 0:
         print(f"{script}: refused: exit {p.returncode}: {(p.stderr or p.stdout).strip()[-400:]}")
     return p.returncode == 0
@@ -1094,8 +1100,6 @@ def self_test_fresh() -> None:
 
 def self_test_loaders() -> None:
     """Grade each loader the stand registry names: `loaded_by` decides who loads an entry, a setup script runs once and only when no server it seeds holds the seed, and a server that holds no database yet takes its seed through the init files its first boot runs."""
-    from urllib.parse import urlsplit
-
     from dev.release_oracle import cdc, engines
     from dev.release_oracle.core import Proc
 
@@ -1141,7 +1145,7 @@ def self_test_loaders() -> None:
     load_absent(loader, lambda e, u, t: 1, entries, None, ran, accept)
     assert scripts == [], f"a setup script runs while the servers hold the seed: {scripts}"
     refused = load_absent(loader, lambda e, u, t: 0, entries, None, lambda script, project: False, accept)[0]
-    assert sum("was refused by the server" in m and ".sh" in m for m in refused) == len(named), f"a refused setup script is not a problem: {refused}"
+    assert sum("was refused by the server" in m and ".py" in m for m in refused) == len(named), f"a refused setup script is not a problem: {refused}"
 
     counted: list[str] = []
     real_sqlcmd, cdc._sqlcmd = cdc._sqlcmd, lambda url, q=None, sql=None: counted.append(q) or Proc(("sqlcmd",), 0, "1", "")
@@ -1177,6 +1181,17 @@ def self_test_hooks(entries: dict[str, dict]) -> None:
         assert hooks, f"RED: {service} mounts init files besides its seed and none is derived"
         seeds = {(ROOT / f).resolve() for f in entry["seed"]["files"]}
         assert not {h.resolve() for h in hooks} & seeds, f"RED: a seed file of {service} is run as an init file: {hooks}"
+        assert [h.name for h in hooks] == sorted(h.name for h in hooks) and len(hooks) == 1, f"RED: {service} derives init files {hooks}; the entrypoint runs its first file alone in the maintenance database"
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("b.sql", "a.sql", "seed.sql", "other.cnf"):
+            (Path(tmp) / name).write_text("SELECT 1;")
+        mounts = [f"./{n}:/docker-entrypoint-initdb.d/{i}-{n}" for i, n in enumerate(("b.sql", "a.sql", "seed.sql"))] + ["./other.cnf:/etc/other.cnf"]
+        made = {"file": str(Path(tmp) / "compose.yaml"), "seed": {"files": [str(Path(tmp) / "seed.sql")]}}
+        (Path(tmp) / "compose.yaml").write_text(json.dumps({"services": {"s": {"volumes": mounts}}}))
+        assert [h.name for h in registry.init_hooks("s", made)] == ["b.sql", "a.sql"], f"RED: the init files are the init-hook mounts in mount order, without the seed: {registry.init_hooks('s', made)}"
+    ran_on_seeded: list[str] = []
+    load_absent(lambda e, u, p: True, lambda e, u, t: 1, inits, None, lambda script, project: True, lambda e, u, p: ran_on_seeded.append(u) or True)
+    assert ran_on_seeded == [], f"RED: an init file runs on a server that already holds the seed: {ran_on_seeded}"
     hooked: set[str] = set()
     ran_in: list[str] = []
     MAINTENANCE = engines.maintenance_database("mssql")
@@ -1603,4 +1618,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     sys.exit(main(sys.argv[1:]))

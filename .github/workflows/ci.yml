@@ -18,7 +18,7 @@ on:
   #
   # The queue is what lets `strict` (require-branches-up-to-date) go off. With
   # `strict` on, merging one PR forced every other open PR to pull main, which
-  # is a new head SHA and therefore a full re-run of all 18 required checks —
+  # is a new head SHA and therefore a full re-run of every required check —
   # `Mutants (changed lines)` among them at ~60 minutes. N open PRs cost N^2
   # mutation runs, none of which graded anything that had changed. The queue
   # tests the would-be-merged state once, at merge time, instead.

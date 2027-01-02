@@ -329,6 +329,7 @@ fn clusterable_names_the_types_bigquery_clusters_on() {
         BqType::Bytes,
         BqType::Json,
         BqType::Array(Box::new(BqType::Int64)),
+        BqType::PlainArray(Box::new(BqType::Int64)),
     ] {
         assert!(!clusterable(&t.clone().into()), "{t}");
     }
@@ -708,9 +709,43 @@ fn is_meta_column_matches_only_the_three_cdc_columns() {
     assert!(!is_meta_column("id") && !is_meta_column("__op_code"));
 }
 
+/// The stop of a query job BigQuery refused with these words.
+fn query_refused(words: &str) -> anyhow::Error {
+    let job = serde_json::json!({"status": {
+        "state": "DONE",
+        "errorResult": {"reason": "invalidQuery", "message": words}
+    }});
+    let JobOutcome::Failed(detail) = job_outcome(&job) else {
+        panic!("expected a failed job");
+    };
+    job_failed("job_x", &detail, &job)
+}
+
+/// A missing name is told by BigQuery's reason, whatever the name holds; the words of any other error are not the quota.
+#[test]
+fn a_refusal_is_read_from_the_answer_of_the_warehouse() {
+    use crate::bq_rest::Refusal;
+    let of = Refusal::of;
+    let missing = "Not found: Table p:d.partition_quota__changes";
+    assert_eq!(of(Some("notFound"), missing), Some(Refusal::NotFound));
+    assert_eq!(of(Some("invalidQuery"), "Not found: x"), None);
+    assert_eq!(
+        of(
+            Some("quotaExceeded"),
+            "Quota exceeded: partition modifications"
+        ),
+        Some(Refusal::PartitionLimit)
+    );
+    let own = test_anyhow!("partition quota 4000");
+    assert_eq!(
+        augment_partition_limit(own).to_string(),
+        "partition quota 4000"
+    );
+}
+
 #[test]
 fn augment_partition_limit_fires_only_on_partition_plus_signal() {
-    let aug = |m: &str| augment_partition_limit(test_anyhow!("{m}")).to_string();
+    let aug = |m: &str| augment_partition_limit(query_refused(m)).to_string();
     assert!(aug("too many partitions, allowed 4000").contains("split the"));
     assert!(aug("partition quota reached").contains("split the"));
     assert!(aug("partition count will exceed the limit").contains("split the"));
@@ -720,7 +755,7 @@ fn augment_partition_limit_fires_only_on_partition_plus_signal() {
 
 #[test]
 fn partition_limit_error_is_augmented() {
-    let raw = test_anyhow!("Too many partitions: cannot modify more than 4000 partitions");
+    let raw = query_refused("Too many partitions: cannot modify more than 4000 partitions");
     let msg = augment_partition_limit(raw).to_string();
     assert!(
         msg.contains("split the"),
@@ -1537,6 +1572,7 @@ fn a_compaction_with_neither_buffer_nor_leftover_has_nothing_to_merge() {
 }
 
 use crate::bq_rest::stand::{Stand, json};
+use crate::bq_rest::{JobOutcome, job_failed, job_outcome};
 use crate::load::ShapeControl;
 
 /// How a scripted query job ends.
@@ -1639,9 +1675,10 @@ fn a_change_log_has_prior_changes_only_when_its_probe_counts_one() {
     let stand = world(&[], |sql| match sql {
         s if s.contains("p.d.some__changes") => Job::Scalar(1),
         s if s.contains("p.d.none__changes") => Job::Scalar(0),
-        s if s.contains("p.d.absent__changes") => {
-            Job::Fails("Not found: Table p:d.absent__changes was not found")
-        }
+        s if s.contains("p.d.absent__changes") => Job::FailsWith(
+            "notFound",
+            "Not found: Table p:d.absent__changes was not found",
+        ),
         _ => Job::Fails("Access Denied: Table p:d.denied__changes"),
     });
     let loader = on(&stand);
@@ -1875,21 +1912,10 @@ fn a_bad_clustering_list_is_refused_and_the_partition_expression_is_the_plans() 
 /// The partition-quota augmentation is the one error-mapping the loader promises by name.
 #[test]
 fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
-    use crate::bq_rest::{JobOutcome, job_failed_message, job_outcome};
-    use serde_json::json;
-    let job = json!({"status": {
-        "state": "DONE",
-        "errorResult": {
-            "reason": "invalidQuery",
-            "message": "Too many partitions produced by query, allowed 4000, \
-                        query produces at least 4200 partitions"
-        }
-    }});
-    let JobOutcome::Failed(detail) = job_outcome(&job) else {
-        panic!("expected a failed job");
-    };
-    assert!(detail.contains("Too many partitions") && detail.contains("4000"));
-    let err = augment_partition_limit(test_anyhow!("{}", job_failed_message("job_x", &detail)));
+    let err = augment_partition_limit(query_refused(
+        "Too many partitions produced by query, allowed 4000, \
+         query produces at least 4200 partitions",
+    ));
     assert!(err.to_string().contains("split the"), "{err}");
     let chain = format!("{err:#}");
     assert!(
@@ -1904,8 +1930,11 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
 fn a_table_named_after_the_partition_limit_is_not_the_quota() {
     let said =
         "Cannot query over table 'p.d.events_4000' without a filter over the partition column";
-    let err = augment_partition_limit(test_anyhow!("{said}"));
-    assert_eq!(err.to_string(), said);
+    let err = augment_partition_limit(query_refused(said));
+    assert_eq!(
+        err.to_string(),
+        format!("BigQuery job job_x failed: {said}")
+    );
 }
 
 /// A full load counts its staging table before any statement names the target: a wrong count drops the staging table and leaves the target, a right one replaces it by a clone.
@@ -2323,6 +2352,33 @@ fn a_column_is_renamed_unless_the_table_is_laid_out_by_it() {
     assert_eq!(loader.column_names("t").unwrap().len(), held.len());
 }
 
+/// A nested array takes a file's `item` elements and their NULLs, a plain one `element` and no NULL; no other column is a list, and neither array is read from text.
+#[test]
+fn what_each_form_of_an_array_takes_from_a_part() {
+    use crate::load::target::{ListShape, Warehouse as _};
+    let warehouse = crate::bigquery::BigQuery;
+    let (nested, plain) = (
+        BqType::Array(Box::new(BqType::Int64)),
+        BqType::PlainArray(Box::new(BqType::Int64)),
+    );
+    for (ty, element, holds_null) in [(nested, "item", true), (plain, "element", false)] {
+        let ty = ty.into();
+        let want = ListShape {
+            element,
+            holds_null,
+        };
+        assert_eq!(warehouse.checked_list(&ty), Some(want), "{ty}");
+        assert_eq!(warehouse.parse_text("a", &ty), None, "{ty}");
+    }
+    for ty in [
+        BqType::Json.into(),
+        BqType::String.into(),
+        crate::types::target::SfType::Array.into(),
+    ] {
+        assert_eq!(warehouse.checked_list(&ty), None, "{ty}");
+    }
+}
+
 /// The columns of the tables that exist, an array by its element, come typed from metadata without a query.
 #[test]
 fn the_type_of_each_held_column_is_read_from_the_metadata() {
@@ -2350,6 +2406,10 @@ fn the_type_of_each_held_column_is_read_from_the_metadata() {
         .map(|(said, _)| serde_json::json!({"name": said, "type": said}))
         .collect();
     fields.extend(["JSON", "STRING"].map(array));
+    fields.extend(["INTEGER", "STRING"].map(
+        |item| serde_json::json!({"name": format!("plain {item}"), "type": item, "mode": "REPEATED"}),
+    ));
+    fields.push(serde_json::json!({"name": "must", "type": "STRING", "mode": "REQUIRED"}));
     fields.push(serde_json::json!({"name": "place", "type": "GEOGRAPHY"}));
     let table = serde_json::json!({"type": "TABLE", "schema": {"fields": fields}}).to_string();
     let tables = [("t__changes", &*table.leak()), ("t", VIEW)]
@@ -2369,23 +2429,43 @@ fn the_type_of_each_held_column_is_read_from_the_metadata() {
     for item in ["JSON", "STRING"] {
         want.push((format!("{item}s"), format!("ARRAY<STRUCT<item {item}>>")));
     }
+    for (said, is) in [
+        ("plain INTEGER", "ARRAY<INT64>"),
+        ("plain STRING", "ARRAY<STRING>"),
+        ("must", "STRING"),
+    ] {
+        want.push((said.to_string(), is.to_string()));
+    }
     assert_eq!(held, want);
     assert!(statements(&stand).is_empty());
 }
 
-/// Text and JSON clash in both directions, inside a list too, and nothing else does.
+/// Text and JSON clash in both directions, inside a list too, and so do the two forms of a list; nothing else does.
 #[test]
 fn text_and_json_cannot_share_a_bigquery_column() {
-    use crate::load::target::TypeClash::{JsonIntoText, TextIntoJson, TextsIntoJsonList};
+    use crate::load::target::TypeClash::{
+        JsonIntoText, NestedIntoPlain, PlainIntoNested, TextIntoJson, TextsIntoJsonList,
+    };
     use crate::load::target::Warehouse as _;
     use crate::types::target::{SfType, TargetType};
     let list = |t: BqType| BqType::Array(Box::new(t));
+    let plain = |t: BqType| BqType::PlainArray(Box::new(t));
     let (texts, docs) = (list(BqType::String), list(BqType::Json));
+    let (flat_texts, flat_docs) = (plain(BqType::String), plain(BqType::Json));
     for (writes, held, want) in [
         (BqType::String, BqType::Json, Some(TextIntoJson)),
         (BqType::Json, BqType::String, Some(JsonIntoText)),
         (texts.clone(), docs.clone(), Some(TextsIntoJsonList)),
         (docs.clone(), texts.clone(), Some(JsonIntoText)),
+        (
+            flat_texts.clone(),
+            flat_docs.clone(),
+            Some(TextsIntoJsonList),
+        ),
+        (flat_docs, flat_texts.clone(), Some(JsonIntoText)),
+        (flat_texts.clone(), texts.clone(), Some(PlainIntoNested)),
+        (texts.clone(), flat_texts.clone(), Some(NestedIntoPlain)),
+        (flat_texts.clone(), flat_texts, None),
         (BqType::String, BqType::String, None),
         (BqType::Json, BqType::Json, None),
         (texts.clone(), texts.clone(), None),

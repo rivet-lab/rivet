@@ -2,6 +2,8 @@
 """What a diff changes for a user while its PR body says "No user-visible change": generated reference pages, message texts, error codes and constant values of the released build, each read off both sides of the diff.
 
 Moved code reports nothing: a fact is compared over all changed product files together. Not read: control flow, statement text, a number written inline, a constant built by a call, and a message whose words moved into a `{}` placeholder.
+
+    no_change_claim.py --self-test
 """
 
 from __future__ import annotations
@@ -15,10 +17,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 if __package__:
-    from . import rust_attrs
+    from . import rust_attrs, shell
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rust_attrs  # type: ignore[no-redef]
+    import shell  # type: ignore[no-redef]
 
 Read = Callable[[str], str]
 #: The pages rendered from the built binary or from the registry it prints: commands and their help, config fields and defaults, error codes, environment.
@@ -253,4 +256,5 @@ def self_test() -> int:
 
 
 if __name__ == "__main__":
+    shell.usage(__doc__)
     raise SystemExit(self_test())

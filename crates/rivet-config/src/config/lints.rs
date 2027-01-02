@@ -1,15 +1,21 @@
 //! Lint passes that turn serde's unknown-field errors into a one-line "Did you mean" hint.
 
+use crate::config::yaml_words::YamlWords;
+
 /// Wrap a serde_yaml_ng parse error with a "Did you mean ...?" hint when the unknown field has a close-enough lexical match in the expected-fields list embedded in the error message.
 pub(crate) fn enhance_parse_error(
     err: serde_yaml_ng::Error,
     noted: Option<crate::config::ConfigRule>,
 ) -> anyhow::Error {
     let raw = err.to_string();
-    if let Some(hint) = did_you_mean_from_message(&raw) {
+    let words = YamlWords::from(&err);
+    let meant = words
+        .unknown_field
+        .and_then(|(unknown, expected)| closest_match(&unknown, &expected));
+    if let Some(hint) = meant {
         return yaml_invalid_by(noted, format!("{raw}\n  Did you mean `{hint}`?"));
     }
-    if let Some(hint) = missing_field_hint(&raw) {
+    if let Some(hint) = words.missing_field.as_deref().and_then(missing_field_hint) {
         return yaml_invalid_by(noted, format!("{raw}\n  Hint: {hint}"));
     }
     yaml_invalid_by(noted, raw)
@@ -32,9 +38,7 @@ pub(crate) fn yaml_invalid_by(
 }
 
 /// A remediation line for serde's `missing field \`x\`` errors on the few top-level fields a newcomer is most likely to omit.
-fn missing_field_hint(msg: &str) -> Option<&'static str> {
-    let (_, named) = msg.split_once("missing field `")?;
-    let field = named.split('`').next()?;
+fn missing_field_hint(field: &str) -> Option<&'static str> {
     match field {
         "source" => Some(
             "every config needs a `source:` block (type + url/url_env). Run `rivet init` to scaffold one.",
@@ -48,34 +52,6 @@ fn missing_field_hint(msg: &str) -> Option<&'static str> {
         }
         _ => None,
     }
-}
-
-/// Parse `"unknown field `xxx`, expected one of `a`, `b`, ..."` and return the best lexical match for `xxx` from the expected list, or `None` if the message doesn't fit the shape or nothing is close enough.
-fn did_you_mean_from_message(msg: &str) -> Option<String> {
-    let (unknown, expected) = parse_unknown_field_message(msg)?;
-    closest_match(&unknown, &expected)
-}
-
-/// Extract `(unknown_field, expected_fields)` from a serde unknown- field error string.
-fn parse_unknown_field_message(msg: &str) -> Option<(String, Vec<String>)> {
-    let (_, rest) = msg.split_once("unknown field `")?;
-    let (unknown, after_unknown) = rest.split_once('`')?;
-    let (_, after_expected) = after_unknown.split_once("expected ")?;
-    let after_expected = after_expected
-        .strip_prefix("one of ")
-        .unwrap_or(after_expected);
-
-    let mut expected: Vec<String> = Vec::new();
-    let mut cursor = after_expected;
-    while let Some((_, after_open)) = cursor.split_once('`') {
-        let (name, tail) = after_open.split_once('`')?;
-        expected.push(name.to_string());
-        cursor = tail;
-    }
-    if expected.is_empty() {
-        return None;
-    }
-    Some((unknown.to_string(), expected))
 }
 
 /// Find the closest match for `needle` in `candidates` by case-insensitive Levenshtein distance, with one shortcut.
@@ -141,9 +117,7 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::lints::{
-        closest_match, did_you_mean_from_message, levenshtein, parse_unknown_field_message,
-    };
+    use crate::config::lints::{closest_match, levenshtein};
 
     #[test]
     fn levenshtein_identical_is_zero() {
@@ -212,40 +186,10 @@ mod tests {
     }
 
     #[test]
-    fn parses_serde_unknown_field_shape() {
-        let msg = "unknown field `azure_container`, expected one of `bucket`, `prefix`, `path`";
-        let (unknown, expected) = parse_unknown_field_message(msg).unwrap();
-        assert_eq!(unknown, "azure_container");
-        assert_eq!(expected, vec!["bucket", "prefix", "path"]);
-    }
-
-    #[test]
-    fn parses_with_trailing_location() {
-        let msg = "unknown field `foo`, expected one of `a`, `b` at line 12 column 5";
-        let (unknown, expected) = parse_unknown_field_message(msg).unwrap();
-        assert_eq!(unknown, "foo");
-        assert_eq!(expected, vec!["a", "b"]);
-    }
-
-    #[test]
-    fn returns_none_for_non_matching_message() {
-        let msg = "invalid type: integer `42`, expected a string at line 3 column 5";
-        assert!(parse_unknown_field_message(msg).is_none());
-    }
-
-    #[test]
-    fn end_to_end_typo_suggestion() {
-        let msg = "unknown field `acccess_key_env`, expected one of `bucket`, `access_key_env`, `secret_key_env` at line 14 column 5";
-        assert_eq!(
-            did_you_mean_from_message(msg).as_deref(),
-            Some("access_key_env"),
-        );
-    }
-
-    #[test]
-    fn no_suggestion_when_nothing_is_close() {
-        let msg =
-            "unknown field `flux_capacitor`, expected one of `bucket`, `prefix` at line 1 column 1";
-        assert!(did_you_mean_from_message(msg).is_none());
+    fn a_misspelled_field_suggests_the_closest_and_a_strange_one_nothing() {
+        let expected = ["bucket", "access_key_env", "secret_key_env"].map(String::from);
+        let meant = |field| closest_match(field, &expected);
+        assert_eq!(meant("acccess_key_env").as_deref(), Some("access_key_env"));
+        assert_eq!(meant("flux_capacitor"), None);
     }
 }

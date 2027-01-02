@@ -256,7 +256,9 @@ pub fn execute_repair(
                 && summary.error_message.is_none()
             {
                 summary.status = "skipped".into();
-                summary.skip_reason = Some(reason.clone());
+                summary.skip_reason = Some(crate::pipeline::summary::SkipReason::ChunkLeft(
+                    reason.clone(),
+                ));
             }
             return Ok(());
         }

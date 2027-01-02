@@ -103,6 +103,8 @@ crate::enum_with_variant_names! {
 
         /// One-dimensional array of a scalar Rivet type, stored as Arrow `List`.
         List { inner: Box<RivetType> },
+        /// The same array under a `columns:` declaration of `list`: its Parquet element has the standard name, which BigQuery loads as `ARRAY<T>`.
+        PlainList { inner: Box<RivetType> },
 
         /// A type the driver knows and Rivet has no safe mapping for; carries what the refusal message needs.
         Unsupported { native_type: String, reason: String },
@@ -139,6 +141,7 @@ impl RivetType {
             RivetType::Enum => "enum".into(),
             RivetType::Interval => "interval".into(),
             RivetType::List { inner } => format!("list<{}>", inner.label()),
+            RivetType::PlainList { inner } => format!("plain_list<{}>", inner.label()),
             RivetType::Unsupported { native_type, .. } => format!("unsupported({native_type})"),
         }
     }
@@ -166,7 +169,9 @@ impl RivetType {
             RivetType::Binary => ValueKind::Bytes,
             RivetType::Uuid => ValueKind::Uuid,
             RivetType::Interval => ValueKind::Interval,
-            RivetType::List { inner } => ValueKind::List(Box::new(inner.kind())),
+            RivetType::List { inner } | RivetType::PlainList { inner } => {
+                ValueKind::List(Box::new(inner.kind()))
+            }
             RivetType::Unsupported { .. } => ValueKind::Unknown,
         }
     }
@@ -201,15 +206,16 @@ impl RivetType {
             | RivetType::Enum
             | RivetType::Interval
             | RivetType::List { .. }
+            | RivetType::PlainList { .. }
             | RivetType::Unsupported { .. } => None,
         }
     }
 
-    /// Whether every value a file holds under this type is the same value read as `now`, whatever warehouse reads it.
+    /// Whether every value a file holds under this type is the same value read as `now`, whatever warehouse reads it; the two forms of a list hold equal values, and a warehouse that tells them apart checks the files itself.
     pub fn reads_equal_as(&self, now: &RivetType) -> bool {
         use RivetType::{
-            Decimal, Enum, Float32, Float64, Int16, Int32, Int64, Json, List, String, Text,
-            Timestamp, UInt64,
+            Decimal, Enum, Float32, Float64, Int16, Int32, Int64, Json, List, PlainList, String,
+            Text, Timestamp, UInt64,
         };
         match (self, now) {
             (Int16, Int32 | Int64 | Float64) | (Int32, Int64 | Float64) => true,
@@ -227,7 +233,10 @@ impl RivetType {
             (Timestamp { unit, .. }, Timestamp { unit: now_unit, .. }) => {
                 unit == now_unit && self.kind() == now.kind()
             }
-            (List { inner }, List { inner: now }) => inner.reads_equal_as(now),
+            (
+                List { inner } | PlainList { inner },
+                List { inner: now } | PlainList { inner: now },
+            ) => inner.reads_equal_as(now),
             (_, _) => self == now,
         }
     }
@@ -269,7 +278,14 @@ mod tests {
         }
     }
 
-    /// One of each type, the time types at every unit, and a list of each.
+    /// A list of `inner` under a `list` declaration.
+    fn plain(inner: RivetType) -> RivetType {
+        RivetType::PlainList {
+            inner: Box::new(inner),
+        }
+    }
+
+    /// One of each type, the time types at every unit, and a list of each in both forms.
     fn every_type() -> Vec<RivetType> {
         use TimeUnit::{Microsecond, Millisecond, Nanosecond, Second};
         let mut all = vec![
@@ -299,6 +315,8 @@ mod tests {
             all.extend([stamp(unit, None), stamp(unit, Some("UTC"))]);
         }
         let lists: Vec<RivetType> = all.iter().cloned().map(list).collect();
+        let plain_lists: Vec<RivetType> = all.iter().cloned().map(plain).collect();
+        all.extend(plain_lists);
         all.extend(lists);
         all
     }
@@ -325,10 +343,17 @@ mod tests {
         }
         equal.push((Int16, decimal(10, 2)));
         let all = every_type();
-        let of_lists: Vec<_> = equal
-            .iter()
-            .map(|(was, now)| (list(was.clone()), list(now.clone())))
-            .collect();
+        let same = every_type().into_iter().map(|t| (t.clone(), t));
+        let pairs: Vec<_> = equal.iter().cloned().chain(same).collect();
+        let forms: [fn(RivetType) -> RivetType; 2] = [list, plain];
+        let mut of_lists = Vec::new();
+        for (a, b) in forms.iter().flat_map(|a| forms.iter().map(move |b| (a, b))) {
+            of_lists.extend(
+                pairs
+                    .iter()
+                    .map(|(was, now)| (a(was.clone()), b(now.clone()))),
+            );
+        }
         equal.extend(of_lists);
         for was in &all {
             for now in &all {
@@ -391,6 +416,8 @@ mod tests {
             (RivetType::Uuid, RivetType::Binary, false),
             (list(RivetType::Binary), list(RivetType::Text), false),
             (list(RivetType::Int32), list(RivetType::Int64), true),
+            (list(RivetType::Int32), plain(RivetType::Int64), true),
+            (plain(RivetType::Binary), list(RivetType::Text), false),
         ] {
             assert_eq!(
                 was.is_kind_of(&now),

@@ -1,6 +1,6 @@
 //! The cause the run history groups a failure by, told by types, server numbers and codes, never by words.
 
-use crate::error::retry::{StoreVerdict, store_verdict};
+use crate::error::retry::opendal_error;
 use crate::error::{AbsentObject, CodedError, codes};
 
 use anyhow::Driver;
@@ -17,7 +17,7 @@ pub fn failure_group(err: &anyhow::Error) -> Option<FailureGroup> {
     err.downcast_ref::<CodedError>()
         .and_then(CodedError::group)
         .or_else(|| err.chain().find_map(|e| of_link(driver, e)))
-        .or_else(|| of_store(store_verdict(err)?))
+        .or_else(|| of_store(err))
         .or_else(|| crate::error::absent_object(err).map(of_absent))
         .or_else(|| of_code(crate::error::registered_code(err)?.id))
         .or_else(|| {
@@ -57,12 +57,13 @@ fn of_io(kind: std::io::ErrorKind) -> Option<FailureGroup> {
     }
 }
 
-/// The cause an object store's answer names.
-fn of_store(verdict: StoreVerdict) -> Option<FailureGroup> {
-    Some(match verdict {
-        StoreVerdict::Denied => FailureGroup::Privilege,
-        StoreVerdict::NotFound => FailureGroup::RelationNotFound,
-    })
+/// The cause the first object-store answer in the chain of `err` names by its kind.
+fn of_store(err: &anyhow::Error) -> Option<FailureGroup> {
+    let kind = err.chain().find_map(opendal_error)?.kind();
+    if kind == opendal::ErrorKind::PermissionDenied {
+        return Some(FailureGroup::Privilege);
+    }
+    (kind == opendal::ErrorKind::NotFound).then_some(FailureGroup::RelationNotFound)
 }
 
 /// The cause an absent object is.
@@ -155,6 +156,21 @@ mod tests {
             assert_eq!(failure_group(&err), group, "{kind:?}");
             let flat = recoded(&err, codes::RUN_UNITS_FAILED, "a unit");
             assert_eq!(failure_group(&flat), group, "{kind:?}");
+        }
+    }
+
+    /// A store's answer is filed by its kind through the context layers, and its words name nothing.
+    #[test]
+    fn a_store_answer_is_filed_by_its_kind() {
+        use opendal::ErrorKind;
+        for (kind, group) in [
+            (ErrorKind::PermissionDenied, Some(FailureGroup::Privilege)),
+            (ErrorKind::NotFound, Some(FailureGroup::RelationNotFound)),
+            (ErrorKind::Unexpected, None),
+        ] {
+            let answer = opendal::Error::new(kind, "status: 403 not found");
+            let err = anyhow::Error::uncoded(answer).context("probe");
+            assert_eq!(failure_group(&err), group, "{kind:?}");
         }
     }
 

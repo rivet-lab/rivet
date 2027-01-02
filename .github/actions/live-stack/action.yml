@@ -33,7 +33,7 @@ runs:
     - name: Build the SQL Server availability group, which no healthcheck passes without
       if: ${{ inputs.stack == 'replicas' }}
       shell: bash
-      run: dev/mssql-ag/setup.sh
+      run: dev/mssql-ag/setup.py
 
     - name: Wait for services
       if: ${{ inputs.stack != 'none' }}

@@ -196,9 +196,9 @@ The point of being explicit:
   [docs/cloud-smoke-tests.md](cloud-smoke-tests.md).
 - **24-hour soak tests.**  Not run.  Tracked in `rivet_roadmap.md`
   § 5.1 as P2 future work.
-- **Release-artifact signing / SBOM.**  Tracked in `rivet_roadmap.md`
-  § 5.1 as P1/P2 future work.  When shipped, this checklist gains a
-  signature-verification step and an SBOM-generation step.
+- **Signature verification.**  `release.yml` builds the SBOM and signs
+  `SHA256SUMS.txt` with cosign; the `cosign verify-blob` command in its
+  comment is run by hand.
 - **Cross-platform binary smoke.**  Per-PR `build-release` only builds
   Linux x86_64.  Release-tag builds run the full matrix; manual
   install verification on macOS and Linux arm64 is operator-driven.

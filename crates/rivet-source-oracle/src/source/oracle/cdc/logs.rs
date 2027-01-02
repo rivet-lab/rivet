@@ -90,18 +90,9 @@ pub(crate) fn plan_logs(
 /// How many times one stream re-plans its logs after the redo log set changed under LogMiner.
 const REMINE_ATTEMPTS: u32 = 5;
 
-/// Whether an ORA code means a registered redo file no longer holds what was listed.
-pub(crate) fn log_set_changed(code: u32) -> bool {
-    matches!(code, 310 | 1291 | 1368)
-}
-
-/// Whether a rendered driver error (never rivet's own `oracle cdc:` verdict) carries any ORA code [`log_set_changed`] accepts.
-pub(crate) fn names_a_log_set_change(rendered: &str) -> bool {
-    !rendered.contains("oracle cdc:")
-        && rendered
-            .match_indices("ORA-")
-            .filter_map(|(i, _)| rendered.get(i + 4..i + 9)?.parse().ok())
-            .any(log_set_changed)
+/// Whether `e` is the server's answer that a registered redo file no longer holds what was listed.
+pub(crate) fn log_set_changed(e: &anyhow::Error) -> bool {
+    crate::source::oracle::server_said(e, &[310, 1291, 1368])
 }
 
 /// A registered log set rivet itself found unsound.
@@ -145,7 +136,7 @@ impl crate::error::Coded for LogSetFault {
 
 /// Whether `e` may be cured by re-listing the logs.
 pub(crate) fn re_plannable(e: &anyhow::Error) -> bool {
-    e.is::<LogSetFault>() || names_a_log_set_change(&format!("{e:#}"))
+    e.is::<LogSetFault>() || log_set_changed(e)
 }
 
 /// Whether a `COUNT(*)` of online members still holding a file's sequence proves it unreused.
@@ -179,7 +170,7 @@ pub(crate) fn spend_remine(spent: &mut u32, e: anyhow::Error) -> Result<std::tim
 
 /// `e` as rivet's own verdict when the log set kept changing (no setup hint rides on it), else `e`.
 pub(crate) fn log_set_changed_error(e: anyhow::Error) -> anyhow::Error {
-    if !names_a_log_set_change(&format!("{e:#}")) {
+    if !log_set_changed(&e) {
         return e;
     }
     e.context(crate::error::CodedError::new(
@@ -310,11 +301,19 @@ pub(super) fn register_logs(
 #[cfg(test)]
 mod tests {
     use crate::source::oracle::cdc::logs::{
-        LogSetFault, REMINE_ATTEMPTS, log_set_changed, log_set_changed_error,
-        names_a_log_set_change, plan_logs, re_plannable, read_past, remine_backoff, spend_remine,
-        still_holds,
+        LogSetFault, REMINE_ATTEMPTS, log_set_changed, log_set_changed_error, plan_logs,
+        re_plannable, read_past, remine_backoff, spend_remine, still_holds,
     };
     use crate::source::oracle::cdc::test_support::log;
+
+    /// The driver's error for the server's number `code`.
+    fn said(code: usize) -> anyhow::Error {
+        let words = match code {
+            1031 => "insufficient privileges",
+            _ => "Redo log file header mismatch",
+        };
+        crate::source::oracle::driver_failure(format!("ORA-{code:05}: {words}"), Some(code))
+    }
 
     /// Only the documented "registered file no longer matches" codes re-plan; grants and corruption do not.
     #[test]
@@ -336,34 +335,21 @@ mod tests {
             (1367, false),
             (1369, false),
         ] {
-            assert_eq!(log_set_changed(code), want, "ORA-{code:05}");
+            assert_eq!(log_set_changed(&said(code)), want, "ORA-{code:05}");
         }
     }
 
-    /// The code is read from the driver's rendering; rivet's own verdicts never re-mine.
+    /// A number in the words of an error is no answer of the server, and a wrapped one is.
     #[test]
-    fn a_log_set_change_is_read_from_the_driver_text_only() {
-        for (text, want) in [
-            (
-                "oracle: ORA-01368: Redo log file header mismatch for thread 1 sequence 5757.",
-                true,
-            ),
-            (
-                "oracle: ORA-06512: at line 1\nORA-01291: missing log file",
-                true,
-            ),
-            ("oracle: ORA-00310: archived log contains sequence 7", true),
-            ("oracle: ORA-01031: insufficient privileges", false),
-            ("oracle: ORA-1368", false),
-            ("oracle: ORA-013", false),
-            ("no code at all", false),
-            (
-                "oracle cdc: LogMiner reports missing redo (ORA-01291) — LOST",
-                false,
-            ),
+    fn a_log_set_change_is_read_from_the_number_of_the_server() {
+        assert!(log_set_changed(&said(1291).context("reading the redo")));
+        for words in [
+            "oracle: ORA-01368: Redo log file header mismatch",
+            "oracle cdc: LogMiner reports missing redo (ORA-01291) — LOST",
         ] {
-            assert_eq!(names_a_log_set_change(text), want, "{text}");
+            assert!(!log_set_changed(&test_anyhow!("{words}")), "{words}");
         }
+        assert!(!log_set_changed(&log_set_changed_error(said(1291))));
     }
 
     /// A hole or a reused online file re-plans too, each naming itself when it stays; rivet's other verdicts do not.
@@ -383,12 +369,8 @@ mod tests {
         assert!(format!("{:#}", log_set_changed_error(reused)).starts_with(
             "oracle cdc: the online redo log /redo01.log was reused while LogMiner read sequence 7"
         ));
-        assert!(re_plannable(&test_anyhow!(
-            "oracle: ORA-01368: Redo log file header mismatch"
-        )));
-        assert!(!re_plannable(&test_anyhow!(
-            "oracle: ORA-01031: insufficient privileges"
-        )));
+        assert!(re_plannable(&said(1368)));
+        assert!(!re_plannable(&said(1031)));
         assert!(!re_plannable(&test_anyhow!(
             "oracle cdc: redo sequence 7 of thread 1 is missing — LOST"
         )));
@@ -417,7 +399,7 @@ mod tests {
     /// One stream spends exactly five re-plans on a log that keeps changing, then fails naming it.
     #[test]
     fn a_stream_spends_its_re_plan_budget_once_then_says_what_happened() {
-        let changed = || test_anyhow!("oracle: ORA-01368: Redo log file header mismatch");
+        let changed = || said(1368);
         let mut spent = 0;
         let waits: Vec<u128> = std::iter::from_fn(|| spend_remine(&mut spent, changed()).ok())
             .take(10)
@@ -427,19 +409,19 @@ mod tests {
         let last = spend_remine(&mut spent, changed()).unwrap_err();
         assert!(format!("{last:#}").starts_with("oracle cdc: the redo log changed"));
         let mut fresh = 0;
-        let grants = spend_remine(&mut fresh, test_anyhow!("oracle: ORA-01031: x"));
+        let grants = spend_remine(&mut fresh, said(1031));
         assert_eq!(
             (format!("{:#}", grants.unwrap_err()), fresh),
-            ("oracle: ORA-01031: x".into(), 0)
+            ("oracle: ORA-01031: insufficient privileges".into(), 0)
         );
     }
 
     /// Five re-plans with doubling waits from 200 ms, then the error; never for a non-log error.
     #[test]
     fn re_mining_is_bounded_with_a_doubling_backoff() {
-        let grants = test_anyhow!("oracle: ORA-01031: insufficient privileges");
+        let grants = said(1031);
         assert_eq!(remine_backoff(&grants, 0), None);
-        let changed = test_anyhow!("oracle: ORA-01368: Redo log file header mismatch");
+        let changed = said(1368);
         let ms = |a| remine_backoff(&changed, a).map(|d| d.as_millis());
         assert_eq!(
             (0..=REMINE_ATTEMPTS + 1).map(ms).collect::<Vec<_>>(),
@@ -458,24 +440,14 @@ mod tests {
     /// A spent re-plan budget leads with what happened; any other error passes through untouched.
     #[test]
     fn a_log_set_that_kept_changing_says_so() {
-        let shown = format!(
-            "{:#}",
-            log_set_changed_error(test_anyhow!(
-                "oracle: ORA-01368: Redo log file header mismatch for thread 1 sequence 5757."
-            ))
-        );
+        let shown = format!("{:#}", log_set_changed_error(said(1368)));
         assert!(
             shown.starts_with("oracle cdc: the redo log changed under LogMiner 5 times")
-                && shown.ends_with(
-                    "ORA-01368: Redo log file header mismatch for thread 1 sequence 5757."
-                ),
+                && shown.ends_with("ORA-01368: Redo log file header mismatch"),
             "{shown}"
         );
         let other = "oracle: ORA-01031: insufficient privileges";
-        assert_eq!(
-            format!("{:#}", log_set_changed_error(test_anyhow!("{other}"))),
-            other
-        );
+        assert_eq!(format!("{:#}", log_set_changed_error(said(1031))), other);
     }
 
     #[test]

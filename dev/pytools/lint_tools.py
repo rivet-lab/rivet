@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 from dataclasses import dataclass, field
@@ -256,7 +257,7 @@ def release_binary(tool: Tool, archive: bytes) -> bytes:
 
 
 def download(url: str) -> bytes:
-    """The body of `url`, three attempts."""
+    """The body of `url`, three attempts with a growing pause between them."""
     for attempt in range(3):
         try:
             with urllib.request.urlopen(url, timeout=120) as response:
@@ -264,6 +265,7 @@ def download(url: str) -> bytes:
         except OSError:
             if attempt == 2:
                 raise
+            time.sleep(5 * 3**attempt)
     raise AssertionError("unreachable")
 
 
@@ -409,4 +411,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     raise SystemExit(main(sys.argv[1:]))

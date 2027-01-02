@@ -1,6 +1,6 @@
 //! **Layer: Coordinator entrypoint** — the `rivet run` orchestrator.
 
-use crate::access::RunSessions;
+use crate::access::{Expected, RunSessions};
 use crate::scalar::to_f64;
 use std::path::Path;
 use std::sync::PoisonError;
@@ -526,6 +526,15 @@ fn ends_of<'a>(config: &'a Config, export: &'a ExportConfig) -> refused::Ends<'a
     }
 }
 
+/// The `exports` that wait for a connection of this process: none, when `children` of its own run them all.
+fn exports_that_wait<T>(
+    sessions: &RunSessions,
+    children: Option<T>,
+    exports: usize,
+) -> Expected<'_> {
+    sessions.expecting(if children.is_some() { 0 } else { exports })
+}
+
 /// `rivet run`: every export of the config, or the one named; `parallel` holds `--parallel-exports` and `--parallel-export-processes`, `output` the summary file and `--json`.
 pub fn run(
     config_path: &str,
@@ -555,7 +564,6 @@ pub fn run(
         exports: exports.len(),
         sibling_child: multi_export_concurrent(),
     });
-    let _expected = sessions.expecting(exports.len());
     let opts = RunOptions {
         parallel_snapshots,
         ..asked
@@ -567,6 +575,7 @@ pub fn run(
             log::warn!("{why}");
             None
         });
+    let _expected = exports_that_wait(sessions, children_ok, exports.len());
 
     let started_at = chrono::Utc::now();
 
@@ -771,7 +780,7 @@ pub(crate) fn run_waves(
         log::warn!("apply: config '{config_path}' defines no exports");
         return Ok(());
     }
-    let _expected = sessions.expecting(runnable.len());
+    let _expected = exports_that_wait(sessions, children_ok, runnable.len());
 
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
 

@@ -1216,6 +1216,10 @@ impl crate::load::target::Warehouse for Snowflake {
         &[]
     }
 
+    fn checked_list(&self, _: &TargetType) -> Option<crate::load::target::ListShape> {
+        None
+    }
+
     fn null_list_refusal(&self, _ty: &TargetType) -> Option<&'static str> {
         None
     }

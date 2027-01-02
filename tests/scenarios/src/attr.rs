@@ -10417,15 +10417,6 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cursor_admission.rs", body: "nullable_cursor_is_refused", stem: "nullable_cursor_is_refused" }),
     };
-    SabotageRefusalPlanCursorNullableMadeByTheQuery => {
-        matrix: Sabotage,
-        also: &[Matrix::FailLoud],
-        id: "refusal_plan_cursor_nullable__made_by_the_query",
-        what: "RIVET_PLAN_CURSOR_NULLABLE: the cursor column is NOT NULL in its table and an outer join, an expression, a scalar subquery, a rollup or a union, sent as a query or read from a view, makes NULL of it: every row is delivered while the query returns no NULL, and once a row has one check, doctor, plan and run are refused, exit 5; MySQL, and a view its catalog calls nullable, are refused from the start",
-        codes: &[codes::PLAN_CURSOR_NULLABLE],
-        needs: INCREMENTAL,
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_cursor_admission.rs", body: "a_null_the_query_makes_is_refused", stem: "a_null_the_query_makes_is_refused" }),
-    };
     SabotageRefusalPlanCursorTypeUnsupported => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
@@ -11854,7 +11845,7 @@ define_scenarios! {
         codes: &[codes::LOAD_TARGET_OBJECT_CONFLICT],
         body: Body::External(External {
             file: "src/load_tests/orchestrate.rs",
-            test: "a_json_column_of_the_other_form_stops_a_load_that_adds_rows",
+            test: "a_column_of_the_other_form_stops_a_load_that_adds_rows",
         }),
     };
     WarehouseUuidBigquery => {
@@ -11979,6 +11970,17 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-source-pg/src/source/postgres/cdc/decode.rs",
             test: "multidim_array_literal_is_refused_not_flattened_to_bogus_nulls",
+        }),
+    };
+    CdcTypePlainList => {
+        matrix: CdcTypeFidelity,
+        id: "plainlist",
+        what: "PostgreSQL: an array declared `list` holds the values of the undeclared array in batch, in the snapshot and in the stream, under the element name `element`",
+        codes: &[],
+        oracle: "independent",
+        body: Body::External(External {
+            file: "tests/live/live_list_declaration.rs",
+            test: "an_array_declared_list_is_written_with_equal_values_under_the_standard_element_name",
         }),
     };
     CdcTypePgBitStrings => {

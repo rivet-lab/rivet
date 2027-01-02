@@ -214,7 +214,7 @@ ORACLE_ZONE = f"ALTER SESSION SET TIME_ZONE = '{ORACLE_SESSION_ZONE}'; "
 RIVET_TYPE_FAMILY = {
     "bool": "bool", "int16": "int", "int32": "int", "int64": "int", "u_int64": "int", "float32": "float4", "float64": "float8",
     "decimal": "decimal", "date": "other", "time": "other", "timestamp": "other", "string": "text", "text": "text",
-    "binary": "other", "json": "other", "uuid": "other", "enum": "other", "interval": "other", "list": "other", "unsupported": "other",
+    "binary": "other", "json": "other", "uuid": "other", "enum": "other", "interval": "other", "list": "other", "plain_list": "other", "unsupported": "other",
 }
 
 

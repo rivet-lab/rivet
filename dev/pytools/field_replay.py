@@ -2,6 +2,7 @@
 """Field-shaped A/B: does the fix remove the SYMPTOM, and cost nothing?
 
     python3 -m dev.pytools.field_replay <old-binary> <new-binary>
+    python3 -m dev.pytools.field_replay --self-test
 
 The 2026-08-13 regression was not found by a test — it was found by reading a
 production run's metadata: 52 exports shed workers, keyset exports ran 2-2.7x
@@ -909,4 +910,8 @@ def report(runs: dict) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     shell_main(main)

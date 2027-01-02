@@ -74,6 +74,7 @@ from ..pytools.per_engine import PerEngine
 from .engines import SOURCES
 from .core import (
     Ledger, SkipCause,
+    run_retried,
     ROOT,
     cell_gate,
     cell_parallel,
@@ -900,15 +901,10 @@ def _run_chain(led: Ledger, cell: Cell, url: str, state_url: str, work: Path,
     # ── doctor / check ───────────────────────────────────────────────────────
     for st in ("doctor", "check"):
         args = [st, "-c", str(cfg), *cell.flags.get(st, [])]
-        p = rivet(*args, env=env, timeout=scenarios.NO_TIMEOUT)
         # Read-only source probes; a transient connection blip under the parallel
         # matrix is a false alarm — retry like seed_engine (a real failure fails
         # every attempt; _why below still surfaces an exhausted one).
-        for _ in range(2):
-            if p.ok:
-                break
-            time.sleep(1.5)
-            p = rivet(*args, env=env, timeout=scenarios.NO_TIMEOUT)
+        p = run_retried(lambda args=args: rivet(*args, env=env, timeout=scenarios.NO_TIMEOUT), 3, 1.5, f"{cell.engine} {st}")
         if not _stage(led, cell, tag, st, p.ok, f"exit={p.returncode} " + (p.out.strip().splitlines()[-1][:120] if p.ok and p.out.strip() else _why(p))):
             # The FULL output, because the one-line `_why` is the last line and
             # doctor's last line is always the same generic epilogue — 39 gcs cells

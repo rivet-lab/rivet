@@ -1,4 +1,7 @@
-"""Every name the tests and the gate use on the stand: the stand view (dev/stand/stand.json) and the cloud names in registry.yaml."""
+"""Every name the tests and the gate use on the stand: the stand view (dev/stand/stand.json) and the cloud names in registry.yaml.
+
+    python3 -m dev.pytools.registry --self-test
+"""
 
 from __future__ import annotations
 
@@ -417,6 +420,10 @@ def _self_test() -> None:
 if __name__ == "__main__":
     import sys
 
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     if sys.argv[1:] not in ([], ["--self-test"]):
         sys.exit("usage: registry.py [--self-test]")
     _self_test()

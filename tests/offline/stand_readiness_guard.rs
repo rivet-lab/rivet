@@ -1,7 +1,7 @@
 //! Readiness is owned by the stand entry (ADR-0043 H2): a port held by another server is DOWN naming both identities on every engine with a reader, and every stand container declares its health.
 
 use crate::need;
-use crate::stand::readiness::{Down, Readiness, Version, outside_registry, require_open, tcp_open};
+use crate::stand::readiness::{Down, Readiness, Version, require_open, tcp_open};
 use crate::stand::{self, Entry, Stand, Subject};
 use crate::stand_registry_guard::env;
 use mongodb::bson::{self, Document, doc};
@@ -258,9 +258,10 @@ fn mysql_readiness(stand: &Stand, port: u16) -> Readiness {
 fn a_port_answering_another_server_is_down_naming_both_identities() {
     let port = fake_server(mysql_greeting("5.7.44"));
     let stand = mysql_stand("mysql:8.0.46@sha256:00", port);
-    let tcp = outside_registry("mysql", "127.0.0.1", port);
-    println!("tcp probe on 127.0.0.1:{port}: {tcp:?}");
-    assert_eq!(tcp, Readiness::Up, "the fake server does not accept");
+    assert!(
+        tcp_open(&format!("127.0.0.1:{port}")),
+        "the fake server does not accept"
+    );
     let readiness = mysql_readiness(&stand, port);
     println!("entry readiness: {readiness:?}");
     let Readiness::Down(down) = readiness else {
@@ -685,8 +686,10 @@ fn the_refusal_every_live_test_takes_names_a_stranger_on_the_port() {
     let port = fake_server(mysql_greeting("5.7.44"));
     let stand = mysql_stand("mysql:8.0.46@sha256:00", port);
     let entry = stand.entry("mysql").expect("the fixture entry");
-    let tcp = outside_registry("mysql", "127.0.0.1", port);
-    assert_eq!(tcp, Readiness::Up, "a bare port check sees a server");
+    assert!(
+        tcp_open(&format!("127.0.0.1:{port}")),
+        "a bare port check sees a server"
+    );
     let published = entry.published_at().expect("a published port");
     let reached = [
         Some(("127.0.0.1", port)),

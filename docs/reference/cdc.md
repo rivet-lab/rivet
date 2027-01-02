@@ -239,9 +239,9 @@ names no column of any captured table it applies to stops the run before it writ
 (`RIVET_CONFIG_COLUMN_OVERRIDE_UNKNOWN`).
 
 **Whole-database CDC across engines — and why the config shape differs.**
-`tables:` multiplexing is for **PostgreSQL, MySQL and Oracle**, and that is a property of the
+`tables:` multiplexing is for **PostgreSQL, MySQL, Oracle and MongoDB**, and that is a property of the
 *engine*, not a rivet or driver limit. MySQL exposes one server-wide binlog,
-PostgreSQL one logical slot and Oracle one redo log per database — a single stream carrying every table's changes, so
+PostgreSQL one logical slot, Oracle one redo log and MongoDB one change stream per database — a single stream carrying every table's changes, so
 rivet reads it once and routes by table (and two exports sharing the
 slot/`server_id` would collide — exactly the scarce resource the one-stream form
 conserves). SQL Server has no such stream: CDC is enabled **per table**
@@ -765,7 +765,11 @@ source:
   columns_from: grants
 exports:
   - name: users
+    table: dbo.users
+    mode: cdc
+    format: parquet
     cdc: { capture_instance: dbo_users_grants }
+    destination: { type: local, path: ./output }
 ```
 
 | What | Behaviour |
@@ -1458,7 +1462,7 @@ meets new columns, and tells a renamed column from a new one by:
 | `RENAME COLUMN w TO x` | Goes on. The manifest names it in `renamed_columns` (`[{"from": "w", "to": "x"}]`) and `rivet load` renames the column of the loaded ClickHouse or BigQuery table, then reads the parts written before under their old name. |
 | `DROP COLUMN w`, then `ADD COLUMN w`, or two names exchanged | Stops: the delivered rows hold the values of another column. |
 | PostgreSQL: `ALTER COLUMN w TYPE ...` that rewrote the table, with or without `USING` | Stops where nothing after the run would notice: the warehouse keeps the type of the column, or has a type that takes both. Where `rivet load` refuses the new type, the run goes on and the load stops with its remedy. A change that writes no row, such as `varchar(10)` to `varchar(20)`, passes. A plain `int` to `bigint` rewrites the table and is one type in BigQuery, so an export that loads there stops once: `state accept` is right. |
-| MySQL, Oracle: `MODIFY` or `CHANGE` to a type that may not hold every value as it was (fewer fraction digits, `VARCHAR` to `CHAR`, an `ENUM` without a label it had) | Stops under the same condition. A type that only got wider passes, and so do an index, a comment, a default and a table rebuild. |
+| MySQL, Oracle: `MODIFY` or `CHANGE` to a type that may not hold every value as it was (fewer fraction digits, `VARCHAR` to `CHAR`, an `ENUM` without a label it had), and on MySQL to a character set with fewer letters, by `MODIFY`, `CHANGE` or `CONVERT TO` | Stops under the same condition. A type that only got wider passes, a change to `utf8mb4` included, and so do an index, a comment, a default and a table rebuild. |
 
 Each stop is `RIVET_SOURCE_CDC_COLUMN_NOT_LOGGED` (exit 5), by `run`, `check` and `doctor`, with nothing past the last
 delivered change acknowledged. The way on is to [re-baseline](cdc-failure-modes.md#the-shape-of-every-recovery) the

@@ -508,6 +508,18 @@ impl CodedError {
         self
     }
 
+    /// This stop over `cause`, whose typed verdict and absent object it keeps.
+    pub fn caused_by(self, cause: &anyhow::Error) -> Self {
+        self.over(retry::classify_error(cause))
+            .naming(absent_object(cause))
+            .refusing_value(retry::is_value_conversion(cause))
+            .in_group(seeded!(
+                "stop-loses-the-cause-the-history-files",
+                None,
+                failure_group(cause)
+            ))
+    }
+
     /// This stop over a cause that names `absent` as an object the server does not hold.
     pub fn naming(mut self, absent: Option<AbsentObject>) -> Self {
         self.absent = absent;
@@ -586,17 +598,7 @@ pub fn coded_io(code: Code, message: impl Into<String>, source: std::io::Error) 
 
 /// [`coded`] over `cause`, whose typed verdict and absent object the stop keeps.
 pub fn coded_over(code: Code, message: impl Into<String>, cause: &anyhow::Error) -> anyhow::Error {
-    anyhow::Error::new(
-        CodedError::new(code, message)
-            .over(retry::classify_error(cause))
-            .naming(absent_object(cause))
-            .refusing_value(retry::is_value_conversion(cause))
-            .in_group(seeded!(
-                "stop-loses-the-cause-the-history-files",
-                None,
-                failure_group(cause)
-            )),
-    )
+    anyhow::Error::new(CodedError::new(code, message).caused_by(cause))
 }
 
 /// [`coded`] over the borrowed error `cause` of `driver`, whose typed verdict the stop keeps.
@@ -1730,7 +1732,7 @@ pub(crate) mod codes {
         /// An incremental `cursor_column` that can hold NULL, whose NULL rows the cursor would deliver once and never again.
         pub const PLAN_CURSOR_NULLABLE: Code = refusal(
             "RIVET_PLAN_CURSOR_NULLABLE",
-            "make the cursor column NOT NULL, leave its NULL rows out as the message says, or set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` that grows together with the cursor and run `rivet state reset -c <config> --export <name>` once",
+            "make the cursor column NOT NULL, or set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:` that grows together with the cursor and run `rivet state reset -c <config> --export <name>` once",
         );
         /// An incremental `cursor_column` of a type the cursor cannot render, so it could never advance.
         pub const PLAN_CURSOR_TYPE_UNSUPPORTED: Code = refusal(

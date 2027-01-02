@@ -7,6 +7,9 @@ pub mod destination {
         add_transient_retries, create_destination, create_destination_for_probe, dest_for_table,
         log_capabilities, transient_retries_summary, transient_retries_total, trim_probe_error,
     };
+    pub mod fault {
+        pub use crate::destination::fault::{StoreFault, fault_of, object_is_absent};
+    }
     pub mod gcs {
         pub use crate::destination::gcs::{GcsStore, Seen};
         pub use crate::destination::store_writer::StoreWriter;

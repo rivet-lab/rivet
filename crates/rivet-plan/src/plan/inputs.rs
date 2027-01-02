@@ -1,20 +1,25 @@
-//! Build [`PrioritizationInputs`](super::PrioritizationInputs) from resolved plan, computed data, preflight diagnostics, and optional preflight hints.
+//! Build [`PrioritizationInputs`](super::PrioritizationInputs) from resolved plan, computed data, and optional preflight hints.
 
 use crate::config::ExportConfig;
 use crate::scalar::{count_u64, to_u32};
 
 use crate::config::IncrementalCursorMode;
 
+use crate::plan::diagnostic::HealthVerdict;
 use crate::plan::{
-    ComputedPlanData, CursorQuality, ExtractionStrategy, HistorySnapshot, PlanDiagnostics,
-    PrioritizationInputs, PrioritizationStrategyKind, ResolvedRunPlan, SourceFreshnessHint,
+    ComputedPlanData, CursorQuality, ExtractionStrategy, HistorySnapshot, PrioritizationInputs,
+    PrioritizationStrategyKind, ResolvedRunPlan, SourceFreshnessHint,
 };
 
 /// Extra signals available only when preflight succeeded (index use, cursor bounds).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct PrioritizationHints {
     pub incremental_uses_index: bool,
     pub cursor_range_observed: bool,
+    /// The preflight warned of a key range most of whose chunk windows are empty.
+    pub sparse_range: bool,
+    /// The preflight verdict; `None` when the preflight failed.
+    pub verdict: Option<HealthVerdict>,
 }
 
 /// Assemble prioritization inputs for one export.
@@ -22,16 +27,12 @@ pub fn build_prioritization_inputs(
     export: &ExportConfig,
     plan: &ResolvedRunPlan,
     computed: &ComputedPlanData,
-    diagnostics: &PlanDiagnostics,
     hints: PrioritizationHints,
     history: Option<HistorySnapshot>,
 ) -> PrioritizationInputs {
-    let sparse_range_risk = diagnostics.warnings.iter().any(|w| {
-        let lower = w.to_lowercase();
-        lower.contains("sparse") && lower.contains("range")
-    });
+    let sparse_range_risk = hints.sparse_range;
 
-    let cursor_quality = infer_cursor_quality(plan, &hints);
+    let cursor_quality = infer_cursor_quality(plan, hints);
 
     let estimated_rows = computed.row_estimate.map(count_u64);
 
@@ -43,7 +44,7 @@ pub fn build_prioritization_inputs(
 
     let reconcile_required = plan.reconcile || export.reconcile_required;
 
-    let source_freshness_hint = infer_freshness_hint(plan, computed, diagnostics);
+    let source_freshness_hint = infer_freshness_hint(plan, computed);
 
     let history = history.filter(|h| !h.is_empty());
 
@@ -62,7 +63,7 @@ pub fn build_prioritization_inputs(
     }
 }
 
-fn infer_cursor_quality(plan: &ResolvedRunPlan, hints: &PrioritizationHints) -> CursorQuality {
+fn infer_cursor_quality(plan: &ResolvedRunPlan, hints: PrioritizationHints) -> CursorQuality {
     match &plan.strategy {
         ExtractionStrategy::Incremental(p) => match p.mode {
             IncrementalCursorMode::Coalesce => {
@@ -105,7 +106,6 @@ fn infer_cursor_quality(plan: &ResolvedRunPlan, hints: &PrioritizationHints) -> 
 fn infer_freshness_hint(
     plan: &ResolvedRunPlan,
     _computed: &ComputedPlanData,
-    _diagnostics: &PlanDiagnostics,
 ) -> Option<SourceFreshnessHint> {
     match &plan.strategy {
         ExtractionStrategy::TimeWindow { days_window, .. } if *days_window <= 7 => {
@@ -126,8 +126,7 @@ mod tests {
     use crate::plan::inputs::{PrioritizationHints, build_prioritization_inputs};
     use crate::plan::test_support::test_plan;
     use crate::plan::{
-        ComputedPlanData, CursorQuality, ExtractionStrategy, PlanDiagnostics, ResolvedRunPlan,
-        SourceFreshnessHint,
+        ComputedPlanData, CursorQuality, ExtractionStrategy, ResolvedRunPlan, SourceFreshnessHint,
     };
 
     fn export_cfg(name: &str) -> ExportConfig {
@@ -157,14 +156,6 @@ mod tests {
         }
     }
 
-    fn empty_diagnostics() -> PlanDiagnostics {
-        PlanDiagnostics {
-            verdict: "ok".into(),
-            warnings: vec![],
-            strategy_rationale: String::new(),
-        }
-    }
-
     fn incremental_plan(mode: IncrementalCursorMode) -> ResolvedRunPlan {
         minimal_plan(ExtractionStrategy::Incremental(IncrementalCursorPlan {
             primary_column: "updated_at".into(),
@@ -182,7 +173,6 @@ mod tests {
             &export,
             &plan,
             &empty_computed(),
-            &empty_diagnostics(),
             PrioritizationHints::default(),
             None,
         );
@@ -197,15 +187,9 @@ mod tests {
         let hints = PrioritizationHints {
             incremental_uses_index: true,
             cursor_range_observed: true,
+            ..Default::default()
         };
-        let inputs = build_prioritization_inputs(
-            &export,
-            &plan,
-            &empty_computed(),
-            &empty_diagnostics(),
-            hints,
-            None,
-        );
+        let inputs = build_prioritization_inputs(&export, &plan, &empty_computed(), hints, None);
         assert_eq!(inputs.cursor_quality, CursorQuality::StrongMonotonic);
     }
 
@@ -216,15 +200,9 @@ mod tests {
         let hints = PrioritizationHints {
             incremental_uses_index: true,
             cursor_range_observed: false,
+            ..Default::default()
         };
-        let inputs = build_prioritization_inputs(
-            &export,
-            &plan,
-            &empty_computed(),
-            &empty_diagnostics(),
-            hints,
-            None,
-        );
+        let inputs = build_prioritization_inputs(&export, &plan, &empty_computed(), hints, None);
         assert_eq!(inputs.cursor_quality, CursorQuality::WeakTime);
     }
 
@@ -235,15 +213,9 @@ mod tests {
         let hints = PrioritizationHints {
             incremental_uses_index: false,
             cursor_range_observed: true,
+            ..Default::default()
         };
-        let inputs = build_prioritization_inputs(
-            &export,
-            &plan,
-            &empty_computed(),
-            &empty_diagnostics(),
-            hints,
-            None,
-        );
+        let inputs = build_prioritization_inputs(&export, &plan, &empty_computed(), hints, None);
         assert_eq!(inputs.cursor_quality, CursorQuality::WeakMultiCandidate);
     }
 
@@ -255,7 +227,6 @@ mod tests {
             &export,
             &plan,
             &empty_computed(),
-            &empty_diagnostics(),
             PrioritizationHints::default(),
             None,
         );
@@ -269,15 +240,9 @@ mod tests {
         let hints = PrioritizationHints {
             incremental_uses_index: true,
             cursor_range_observed: true,
+            ..Default::default()
         };
-        let inputs = build_prioritization_inputs(
-            &export,
-            &plan,
-            &empty_computed(),
-            &empty_diagnostics(),
-            hints,
-            None,
-        );
+        let inputs = build_prioritization_inputs(&export, &plan, &empty_computed(), hints, None);
         assert_eq!(inputs.cursor_quality, CursorQuality::WeakMultiCandidate);
     }
 
@@ -288,15 +253,9 @@ mod tests {
         let hints = PrioritizationHints {
             incremental_uses_index: true,
             cursor_range_observed: false,
+            ..Default::default()
         };
-        let inputs = build_prioritization_inputs(
-            &export,
-            &plan,
-            &empty_computed(),
-            &empty_diagnostics(),
-            hints,
-            None,
-        );
+        let inputs = build_prioritization_inputs(&export, &plan, &empty_computed(), hints, None);
         assert_eq!(inputs.cursor_quality, CursorQuality::WeakTime);
     }
 
@@ -312,7 +271,6 @@ mod tests {
             &export,
             &plan,
             &empty_computed(),
-            &empty_diagnostics(),
             PrioritizationHints::default(),
             None,
         );
@@ -334,51 +292,29 @@ mod tests {
             &export,
             &plan,
             &empty_computed(),
-            &empty_diagnostics(),
             PrioritizationHints::default(),
             None,
         );
         assert!(inputs.source_freshness_hint.is_none());
     }
 
+    /// The risk is the hint the preflight's own check gives, in both directions.
     #[test]
-    fn sparse_range_warning_sets_risk_flag() {
-        let plan = minimal_plan(ExtractionStrategy::Snapshot);
-        let export = export_cfg("orders");
-        let diags = PlanDiagnostics {
-            verdict: "warning".into(),
-            warnings: vec!["sparse range detected — consider smaller chunks".into()],
-            strategy_rationale: String::new(),
-        };
-        let inputs = build_prioritization_inputs(
-            &export,
-            &plan,
-            &empty_computed(),
-            &diags,
-            PrioritizationHints::default(),
-            None,
-        );
-        assert!(inputs.sparse_range_risk);
-    }
-
-    #[test]
-    fn unrelated_warning_does_not_set_risk_flag() {
-        let plan = minimal_plan(ExtractionStrategy::Snapshot);
-        let export = export_cfg("orders");
-        let diags = PlanDiagnostics {
-            verdict: "warning".into(),
-            warnings: vec!["index missing on cursor column".into()],
-            strategy_rationale: String::new(),
-        };
-        let inputs = build_prioritization_inputs(
-            &export,
-            &plan,
-            &empty_computed(),
-            &diags,
-            PrioritizationHints::default(),
-            None,
-        );
-        assert!(!inputs.sparse_range_risk);
+    fn the_sparse_range_hint_is_the_risk_flag() {
+        for sparse_range in [true, false] {
+            let hints = PrioritizationHints {
+                sparse_range,
+                ..Default::default()
+            };
+            let inputs = build_prioritization_inputs(
+                &export_cfg("orders"),
+                &minimal_plan(ExtractionStrategy::Snapshot),
+                &empty_computed(),
+                hints,
+                None,
+            );
+            assert_eq!(inputs.sparse_range_risk, sparse_range);
+        }
     }
 
     #[test]
@@ -395,7 +331,6 @@ mod tests {
             &export,
             &plan,
             &computed,
-            &empty_diagnostics(),
             PrioritizationHints::default(),
             None,
         );
@@ -410,7 +345,6 @@ mod tests {
             &export,
             &plan,
             &empty_computed(),
-            &empty_diagnostics(),
             PrioritizationHints::default(),
             None,
         );
@@ -439,7 +373,6 @@ mod tests {
             &export,
             &plan,
             &computed,
-            &empty_diagnostics(),
             PrioritizationHints::default(),
             None,
         );
@@ -455,7 +388,6 @@ mod tests {
             &export,
             &plan,
             &empty_computed(),
-            &empty_diagnostics(),
             PrioritizationHints::default(),
             None,
         );
@@ -470,7 +402,6 @@ mod tests {
             &export,
             &plan,
             &empty_computed(),
-            &empty_diagnostics(),
             PrioritizationHints::default(),
             None,
         );

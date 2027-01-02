@@ -73,7 +73,7 @@ jobs:
         if: ${{ !inputs.binary_sha256 }}
         with:
           name: graded-rivet
-          path: ${{ runner.temp }}/graded/rivet
+          path: ${{ runner.temp }}/graded
           if-no-files-found: error
           retention-days: 1
 
