@@ -126,7 +126,7 @@ pub(super) fn judge_open_columns(
         return Ok(());
     };
     let said = schema_drift::refuse_open_drift(state, plan, &open, summary)
-        .and_then(|()| changed_columns::settle(plan, state, engines, &open, summary));
+        .and_then(|()| changed_columns::settle(plan, state, engines, (&open, None), summary));
     summary.open_mappings = Some(open);
     said
 }

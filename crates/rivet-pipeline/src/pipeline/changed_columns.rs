@@ -8,6 +8,7 @@ use crate::pipeline::column_moves::{Moves, surely_added};
 use crate::pipeline::schema_drift;
 use crate::pipeline::summary::RunSummary;
 use crate::plan::ResolvedRunPlan;
+use crate::plan::type_probe::{ReadAs, probe_mappings};
 use crate::source::catalog::Filled;
 use crate::source::cdc::value::RivetValue;
 use crate::source::engine_interface::Engines;
@@ -24,6 +25,8 @@ pub struct EarlierRows {
     pub filled: Vec<ColumnFill>,
     /// The columns of the run as the next one is judged by; `None` for an export without such rows.
     pub(super) columns: Option<Vec<SchemaColumn>>,
+    /// Where the run asks again when the table changes while it reads.
+    engines: Option<Engines>,
 }
 
 /// The table of `plan` when its run reads on from progress and so never again the rows it delivered.
@@ -56,14 +59,28 @@ fn progress_of(state: &StateStore, plan: &ResolvedRunPlan) -> Result<(Option<Str
 /// The columns recorded with the rows delivered before, the ones `open` has now, and what became of them; `None` when no such rows or columns are on record.
 type Since = Option<(Vec<SchemaColumn>, Moves)>;
 
-/// What became of the recorded columns of `plan` by `now`, refused when a name stands for another column than it did.
-fn moves_since(plan: &ResolvedRunPlan, state: &StateStore, now: &[SchemaColumn]) -> Result<Since> {
-    let (interrupted, delivered) = progress_of(state, plan)?;
+/// A run and the columns it opened with.
+type Opened = (String, Vec<SchemaColumn>);
+
+/// What became of the recorded columns of `plan`, or of those a run opened `within`, by `now`, refused when a name stands for another column than it did.
+fn moves_since(
+    plan: &ResolvedRunPlan,
+    state: &StateStore,
+    now: &[SchemaColumn],
+    within: Option<Opened>,
+) -> Result<Since> {
+    let is_within = within.is_some();
+    let (interrupted, delivered) = match &within {
+        Some((run, _)) => (Some(run.clone()), true),
+        None => progress_of(state, plan)?,
+    };
     if !delivered {
         return Ok(None);
     }
     let baselines = schema_drift::baselines_of(plan);
-    let Some(was) = baselines.effective(state, &plan.export_name)? else {
+    let opened = within.map(|(_, was)| was).map(Ok);
+    let was = opened.or_else(|| baselines.effective(state, &plan.export_name).transpose());
+    let Some(was) = was.transpose()? else {
         return Ok(None);
     };
     let moves = Moves::known_by(&was, now);
@@ -71,7 +88,7 @@ fn moves_since(plan: &ResolvedRunPlan, state: &StateStore, now: &[SchemaColumn])
         return Err(replaced_refusal(plan, &moves.replaced));
     }
     if let Some(run) = interrupted.filter(|_| !moves.renamed.is_empty()) {
-        return Err(renamed_under_a_run(plan, &run, &moves.renamed));
+        return Err(renamed_under_a_run(plan, (&run, is_within), &moves.renamed));
     }
     Ok(Some((was, moves)))
 }
@@ -83,7 +100,7 @@ pub(super) fn refuse_replaced(
     open: &[TypeMapping],
 ) -> Result<()> {
     match table_read_on(plan) {
-        Some(_) => moves_since(plan, state, &numbered_columns(open)).map(|_| ()),
+        Some(_) => moves_since(plan, state, &numbered_columns(open), None).map(|_| ()),
         None => Ok(()),
     }
 }
@@ -93,17 +110,19 @@ pub(super) fn settle(
     plan: &ResolvedRunPlan,
     state: &StateStore,
     engines: Engines,
-    open: &[TypeMapping],
+    (open, within): (&[TypeMapping], Option<Opened>),
     summary: &mut RunSummary,
 ) -> Result<()> {
     let Some(table) = table_read_on(plan) else {
         return Ok(());
     };
     let columns = numbered_columns(open);
-    let Some((was, moves)) = moves_since(plan, state, &columns)? else {
+    let Some((was, moves)) = moves_since(plan, state, &columns, within)? else {
         summary.earlier_rows = EarlierRows {
+            renamed: Vec::new(),
+            filled: Vec::new(),
             columns: Some(columns),
-            ..EarlierRows::default()
+            engines: Some(engines),
         };
         return Ok(());
     };
@@ -125,10 +144,32 @@ pub(super) fn settle(
         renamed: renamed.collect(),
         filled: Fills::of(open, held, rules, &Default::default())?.stated(),
         columns: Some(columns),
+        engines: Some(engines),
     };
     for line in renamed_lines(plan, &summary.earlier_rows.renamed) {
         log::info!("{line}");
     }
+    Ok(())
+}
+
+/// Settle a table that changed while the run read it: the pages read before hold the columns the run opened with, so what came since is told as if the change fell before the run; refused when those pages hold another column under a name.
+pub(super) fn settle_within(
+    plan: &ResolvedRunPlan,
+    state: &StateStore,
+    summary: &mut RunSummary,
+) -> Result<()> {
+    let opened = std::mem::take(&mut summary.earlier_rows);
+    let (Some(was), Some(engines)) = (opened.columns, opened.engines) else {
+        return Ok(());
+    };
+    let (read, query) = (ReadAs::by(plan), plan.typed_query());
+    let mut source = engines.create_source(&plan.source)?;
+    let now = probe_mappings(source.as_mut(), read, query, &plan.column_overrides)?;
+    drop(source);
+    let within = Some((summary.run_id.clone(), was));
+    settle(plan, state, engines, (&now, within), summary)?;
+    summary.earlier_rows.renamed = opened.renamed;
+    summary.earlier_rows.filled.extend(opened.filled);
     Ok(())
 }
 
@@ -201,17 +242,17 @@ fn replaced_refusal(plan: &ResolvedRunPlan, columns: &[String]) -> anyhow::Error
              exchanged, a column was dropped and added again, or (where the server numbers no \
              column) the columns were put in another order. This run reads only new rows, so the \
              rows delivered before would keep the values of the old column under the name. \
-             Nothing was read or written.\n  Hint: {}.",
+             No row of this run is loaded.\n  Hint: {}.",
             columns.join("`, `"),
             ways_out(export)
         ),
     )
 }
 
-/// The refusal of a rename under the interrupted `run`, whose parts may hold either name.
+/// The refusal of a rename under the interrupted `run`, or while it read the table (`within`): its parts may hold either name.
 fn renamed_under_a_run(
     plan: &ResolvedRunPlan,
-    run: &str,
+    (run, within): (&str, bool),
     renamed: &[(String, String)],
 ) -> anyhow::Error {
     let export = &plan.export_name;
@@ -219,17 +260,24 @@ fn renamed_under_a_run(
         .iter()
         .map(|(from, to)| format!("`{from}` is now `{to}`"))
         .collect();
-    coded(
-        codes::RUN_COLUMN_REPLACED,
+    let told = told.join(", ");
+    let message = if within {
         format!(
-            "export '{export}': {}, and the interrupted run '{run}' has delivered a part of the \
-             table already, so its files would hold one column under two names. Nothing was read \
-             or written.\n  Hint: `rivet state reset -c <config> --export {export}` abandons that \
-             run and makes the next one read the whole table again; or give the column its old \
-             name back until the run is finished.",
-            told.join(", ")
-        ),
-    )
+            "export '{export}': {told}, renamed while the run '{run}' read the table, so its \
+             files hold one column under two names. The run is recorded failed and `rivet load` \
+             does not read it.\n  Hint: run the export again: it reads the rows of this run under \
+             the new name."
+        )
+    } else {
+        format!(
+            "export '{export}': {told}, and the interrupted run '{run}' has delivered a part of \
+             the table already, so its files would hold one column under two names. Nothing was \
+             read or written.\n  Hint: `rivet state reset -c <config> --export {export}` abandons \
+             that run and makes the next one read the whole table again; or give the column its \
+             old name back until the run is finished."
+        )
+    };
+    coded(codes::RUN_COLUMN_REPLACED, message)
 }
 
 /// Log `message` and keep it in the journal of the run.
@@ -329,10 +377,11 @@ fn accept_columns(
 #[cfg(test)]
 mod tests {
     use crate::journal::RunEvent;
+    use crate::manifest::ColumnRename;
     use crate::pipeline::TEST_ENGINES;
     use crate::pipeline::changed_columns::{
         EarlierRows, accept, accept_columns, hold_for_the_next, numbered_columns, refuse_replaced,
-        renamed_lines, settle, values_of,
+        renamed_lines, settle, settle_within, values_of,
     };
     use crate::pipeline::connecting_engine::Connecting;
     use crate::pipeline::schema_drift::baselines_of;
@@ -388,7 +437,13 @@ mod tests {
         let plan = plan();
         let mut summary = RunSummary::new(&plan);
         let state = delivered(&plan, was);
-        settle(&plan, &state, TEST_ENGINES, &open(now), &mut summary)?;
+        settle(
+            &plan,
+            &state,
+            TEST_ENGINES,
+            (&open(now), None),
+            &mut summary,
+        )?;
         Ok(summary)
     }
 
@@ -435,7 +490,14 @@ mod tests {
             };
             refuse_replaced(&full, &state, &open(&now)).unwrap();
             let mut summary = RunSummary::new(&full);
-            settle(&full, &state, TEST_ENGINES, &open(&now), &mut summary).unwrap();
+            settle(
+                &full,
+                &state,
+                TEST_ENGINES,
+                (&open(&now), None),
+                &mut summary,
+            )
+            .unwrap();
             assert!(summary.earlier_rows.columns.is_none());
         }
     }
@@ -452,7 +514,7 @@ mod tests {
             .unwrap();
         let mut summary = RunSummary::new(&plan);
         let now = open(&[("id", 1), ("a", 3)]);
-        settle(&plan, &state, TEST_ENGINES, &now, &mut summary).unwrap();
+        settle(&plan, &state, TEST_ENGINES, (&now, None), &mut summary).unwrap();
         let EarlierRows { columns, .. } = summary.earlier_rows;
         assert_eq!(names(&columns.unwrap()), ["id", "a"]);
     }
@@ -616,6 +678,47 @@ mod tests {
         assert_eq!(accept(&full, &state, TEST_ENGINES).unwrap(), None);
     }
 
+    /// A table that changed while a run read it is asked for its columns again: an added one is stated with its value, in the order and under the numbers of the server, what was stated at the start stays, and another column under a name or a renamed one stops the run.
+    #[test]
+    fn a_change_within_a_run_is_settled_by_the_columns_of_now() {
+        let plan = plan();
+        let state = StateStore::open_in_memory().unwrap();
+        let stated = || ColumnRename {
+            from: "x".into(),
+            to: "a".into(),
+            parts_before: None,
+        };
+        let within = |was: &[(&str, i64)]| {
+            let mut summary = RunSummary::new(&plan);
+            summary.earlier_rows = EarlierRows {
+                renamed: vec![stated()],
+                columns: Some(numbered_columns(&open(was))),
+                engines: Some(SERVED),
+                ..EarlierRows::default()
+            };
+            settle_within(&plan, &state, &mut summary).map(|()| summary.earlier_rows)
+        };
+        let told = within(&[("id", 1), ("a", 3)]).unwrap();
+        let now = numbered_columns(&open(&[("id", 1), ("a", 3), ("d", 4)]));
+        assert_eq!(told.columns, Some(now));
+        assert_eq!(told.filled.len(), 1, "{:?}", told.filled);
+        assert_eq!(told.filled[0].column, "d");
+        assert_eq!(told.renamed, [stated()]);
+
+        let replaced = within(&[("id", 1), ("a", 2)]).unwrap_err();
+        crate::error::assert_coded(&replaced, "RIVET_RUN_COLUMN_REPLACED", 4);
+        assert!(format!("{replaced:#}").contains("No row of this run is loaded"));
+
+        let renamed = within(&[("id", 1), ("b", 3)]).unwrap_err();
+        crate::error::assert_coded(&renamed, "RIVET_RUN_COLUMN_REPLACED", 4);
+        let said = format!("{renamed:#}");
+        assert!(
+            said.contains("`b` is now `a`, renamed while the run"),
+            "{said}"
+        );
+        assert!(said.contains("run the export again"), "{said}");
+    }
+
     /// The value the server tells for an added column is stated for the load.
     #[test]
     fn a_told_value_is_stated_for_the_load() {
@@ -623,7 +726,7 @@ mod tests {
         let state = delivered(&plan, &[("id", 1), ("a", 3)]);
         let now = open(&[("id", 1), ("a", 3), ("d", 4)]);
         let mut summary = RunSummary::new(&plan);
-        settle(&plan, &state, SERVED, &now, &mut summary).unwrap();
+        settle(&plan, &state, SERVED, (&now, None), &mut summary).unwrap();
         let [stated] = &summary.earlier_rows.filled[..] else {
             panic!("one value: {:?}", summary.earlier_rows)
         };

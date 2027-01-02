@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Result, coded, codes};
-use crate::pipeline::{RunSummary, manifest_writer, schema_drift};
+use crate::pipeline::{RunSummary, changed_columns, manifest_writer, schema_drift};
 use crate::plan::ResolvedRunPlan;
 use crate::plan::type_probe::unit_mappings;
 use crate::source::Described;
@@ -45,11 +45,21 @@ struct Kept {
 impl UnitColumns {
     /// The columns one unit's read described.
     pub(super) fn of(described: &Described<'_>, plan: &ResolvedRunPlan) -> Result<Self> {
-        Ok(Self {
-            read: unit_mappings(described, &plan.column_overrides)?,
-            finer: described.finer.iter().flat_map(|f| f.all()).collect(),
-            ..Self::default()
-        })
+        let mut units = Self::reading(unit_mappings(described, &plan.column_overrides)?);
+        units.finer = described.finer.iter().flat_map(|f| f.all()).collect();
+        Ok(units)
+    }
+
+    /// The columns `read`, nothing else told of them.
+    fn reading(read: Vec<TypeMapping>) -> Self {
+        Self {
+            read,
+            finer: BTreeSet::new(),
+            partial: BTreeSet::new(),
+            retyped: BTreeSet::new(),
+            last: None,
+            before: None,
+        }
     }
 
     /// Take in the columns another unit read: a new one is added, and one of two types keeps the type that reads the values of both, or is noted as retyped. Whether that told anything new.
@@ -59,17 +69,15 @@ impl UnitColumns {
         }
         self.before = self.before.take().or_else(|| other.before.clone());
         let mut grew = false;
-        if let ([_, ..], [_, ..]) = (&self.read[..], &other.read[..]) {
-            for name in names_apart(&self.read, &other.read) {
-                grew |= self.partial.insert(name);
-            }
+        let apart = match (&self.read[..], &other.read[..]) {
+            ([_, ..], [_, ..]) => names_apart(&self.read, &other.read),
+            _ => Vec::new(),
+        };
+        for name in apart.into_iter().chain(other.partial.iter().cloned()) {
+            grew |= self.partial.insert(name);
         }
-        for name in &other.partial {
-            grew |= self.partial.insert(name.clone());
-        }
-        let mut place = self.read.len();
-        for new in other.read.iter().rev() {
-            grew |= self.take(new.clone(), &mut place);
+        for new in &other.read {
+            grew |= self.take(new.clone());
         }
         for name in &other.finer {
             grew |= self.finer.insert(name.clone());
@@ -81,14 +89,16 @@ impl UnitColumns {
         grew
     }
 
-    /// Take in one column, a new one at `place`, which then is where the column stands; whether it told anything new.
-    fn take(&mut self, new: TypeMapping, place: &mut usize) -> bool {
-        let mut held = self.read.iter_mut().enumerate();
-        let Some((at, held)) = held.find(|(_, m)| m.column_name == new.column_name) else {
-            self.read.insert(*place, new);
+    /// Take in one column; whether it told anything new.
+    fn take(&mut self, new: TypeMapping) -> bool {
+        let held = self
+            .read
+            .iter_mut()
+            .find(|m| m.column_name == new.column_name);
+        let Some(held) = held else {
+            self.read.push(new);
             return true;
         };
-        *place = at;
         let [was, now] = [&*held, &new].map(LoadSpecColumn::from_mapping);
         if now.reads_equal_as(&was) {
             return false;
@@ -175,7 +185,7 @@ impl UnitColumns {
             return Ok(*asked);
         }
         let read = ReadColumns::of_run(state, run_id)?;
-        let before = match read.kept() {
+        let before = match &read.kept {
             Some(json) => Self::from_json(json)?,
             None => Self::of_an_older_rivet(plan, state, run_id)?,
         };
@@ -212,10 +222,9 @@ impl UnitColumns {
                  over instead of continuing it"
             );
         }
-        Ok(Self {
-            read: columns.iter().map(LoadSpecColumn::to_mapping).collect(),
-            ..Self::default()
-        })
+        Ok(Self::reading(
+            columns.iter().map(LoadSpecColumn::to_mapping).collect(),
+        ))
     }
 
     /// These columns with the ones read by an earlier process of the run `run_id`.
@@ -294,9 +303,13 @@ fn holds(columns: &[TypeMapping], name: &str) -> bool {
 
 /// The names only one of `a` and `b` holds.
 fn names_apart(a: &[TypeMapping], b: &[TypeMapping]) -> Vec<String> {
-    let in_a = a.iter().filter(|m| !holds(b, &m.column_name));
-    let in_b = b.iter().filter(|m| !holds(a, &m.column_name));
-    in_a.chain(in_b).map(|m| m.column_name.clone()).collect()
+    let sides = [(a, b), (b, a)];
+    let all = sides
+        .iter()
+        .flat_map(|(one, other)| one.iter().map(move |m| (&m.column_name, other)));
+    all.filter(|(name, other)| !holds(other, name))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Put `columns` into `held`, each in place of the one of its name or at the end.
@@ -324,8 +337,6 @@ pub(super) fn record_unit_columns(
     };
     let gone = own.gone(open, &units);
     let finer = units.finer.clone();
-    let names = units.read.iter().map(|m| m.column_name.clone());
-    let places: BTreeMap<String, usize> = names.zip(0..).collect();
     let later = units.beyond(open);
     if seeded!("run-records-the-first-page-only", true, false) {
         return Ok(());
@@ -334,11 +345,6 @@ pub(super) fn record_unit_columns(
     let later = crate::types::plan_columns(later, policy, &subject)?;
     let delivered = schema_drift::delivered_columns(&later);
     let named = |name: &String| holds(&later, name);
-    if let Some(columns) = &mut summary.earlier_rows.columns {
-        columns.extend(delivered.iter().cloned());
-        columns.sort_by_key(|c| places.get(&c.name));
-        columns.dedup_by_key(|c| c.name.clone());
-    }
     let as_opened = later.is_empty() && gone.is_empty();
     put(
         &mut summary.open_finer_than_microsecond,
@@ -352,6 +358,7 @@ pub(super) fn record_unit_columns(
     let Some(state) = state.filter(|_| !as_opened) else {
         return Ok(());
     };
+    changed_columns::settle_within(plan, state, summary)?;
     let baseline = summary.pending_baselines.in_force(state, &plan.export_name);
     let Some(held) = baseline else {
         return Ok(());
@@ -390,10 +397,7 @@ pub(super) fn refuse_beyond_finished_run(
         return Ok(());
     };
     let recorded: Vec<TypeMapping> = recorded.columns.iter().map(|c| c.to_mapping()).collect();
-    let mut all = UnitColumns {
-        read: recorded.clone(),
-        ..UnitColumns::default()
-    };
+    let mut all = UnitColumns::reading(recorded.clone());
     all.merge(&repaired);
     let mut apart: Vec<String> = all.retyped.iter().map(|r| r.column.clone()).collect();
     apart.extend(all.beyond(&recorded).into_iter().map(|m| m.column_name));
@@ -527,32 +531,6 @@ mod tests {
         }
     }
 
-    /// A column that came during the run stands for the next one where the source has it, in any order of the pages, and the others keep the number the catalog gave them.
-    #[test]
-    fn the_next_run_is_judged_by_the_columns_in_the_order_of_the_source() {
-        let plan = test_plan();
-        let [id, came, v] = ["id", "came", "v"].map(|n| column(n, RivetType::Int64, true));
-        let first = page(&plan, &[id.clone(), v.clone()], &[]);
-        let later = page(&plan, &[id.clone(), came, v.clone()], &[]);
-        for pages in [[first.clone(), later.clone()], [later, first]] {
-            let state = StateStore::open_in_memory().unwrap();
-            let mut summary = RunSummary::new(&plan);
-            let open = vec![id.clone(), v.clone()];
-            let mut columns = crate::pipeline::schema_drift::delivered_columns(&open);
-            for (column, number) in columns.iter_mut().zip(1..) {
-                column.mark = Some(crate::state::CatalogMark::numbered(number));
-            }
-            summary.earlier_rows.columns = Some(columns);
-            summary.open_mappings = Some(open);
-            let (run, policy) = ((&plan, Some(&state)), TypePolicy::warn_only());
-            record_unit_columns(run, &policy, joined(pages.into()), &mut summary).unwrap();
-            let judged = summary.earlier_rows.columns.unwrap().into_iter();
-            let judged: Vec<_> = judged.map(|c| (c.name, c.mark.map(|m| m.number))).collect();
-            let want = [("id", Some(1)), ("came", None), ("v", Some(2))];
-            assert_eq!(judged, want.map(|(n, mark)| (n.to_string(), mark)));
-        }
-    }
-
     /// A column retyped after the run opened and before its first page is recorded as every page read it, and one a page reads narrower stays.
     #[test]
     fn a_column_retyped_before_the_first_page_is_recorded_as_read() {
@@ -682,7 +660,7 @@ mod tests {
         let kept = || {
             ReadColumns::of_run(&state, "r1")
                 .unwrap()
-                .kept()
+                .kept
                 .unwrap()
                 .to_string()
         };
@@ -759,11 +737,7 @@ mod tests {
                 ..Default::default()
             });
             fan.keep_columns(&told, &plan, (&state, "r1")).unwrap();
-            let kept = ReadColumns::of_run(&state, "r1")
-                .unwrap()
-                .kept()
-                .unwrap()
-                .to_string();
+            let kept = ReadColumns::of_run(&state, "r1").unwrap().kept.unwrap();
             shape(&UnitColumns::from_json(&kept).unwrap().read).len()
         };
         assert_eq!([keep("a"), keep("b")], [1, 2]);

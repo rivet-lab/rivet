@@ -26,11 +26,15 @@ fn with_a_round_to_read(kind: SourceType) -> Option<(Served, SqlEngine)> {
 
 /// Run the export with the statements `change` made at its source once its first page is read.
 fn run_over(s: &Served, e: SqlEngine, change: &[String]) -> std::process::Output {
+    run_beside(s, || change.iter().for_each(|sql| e.exec(sql)))
+}
+
+/// Run the export and `alter` its source once its first page is read.
+pub(crate) fn run_beside(s: &Served, alter: impl Fn()) -> std::process::Output {
     let rig = s.export_rig();
     let (envs, is_held) = rig.held_at("after_keyset_page:0", 4000);
     let envs = envs.each_ref().map(|(name, value)| (*name, value.as_str()));
-    let alter = |_: &Rig| change.iter().for_each(|sql| e.exec(sql));
-    rig.beside_a_live_run(&envs, is_held, alter).run
+    rig.beside_a_live_run(&envs, is_held, |_: &Rig| alter()).run
 }
 
 /// `column` as the catalog of `e`, and so the warehouse, spells it.

@@ -155,14 +155,19 @@ impl Progress<'_> {
 pub struct ReadColumns {
     run_id: String,
     shape: Option<RunShape>,
+    /// The columns [`Self::keep`] kept, empty before the first; `None` for a run an older version opened.
+    pub kept: Option<String>,
 }
 
 impl ReadColumns {
     /// Those of the run `run_id`.
     pub fn of_run(store: &StateStore, run_id: &str) -> Result<Self> {
+        let shape = store.progress().stored_run_shape(run_id)?;
+        let kept = |RunShape(fields): &RunShape| fields.get(READ_COLUMNS).cloned();
         Ok(Self {
             run_id: run_id.to_string(),
-            shape: store.progress().stored_run_shape(run_id)?,
+            kept: shape.as_ref().and_then(kept),
+            shape,
         })
     }
 
@@ -171,6 +176,7 @@ impl ReadColumns {
         let Some(RunShape(fields)) = &mut self.shape else {
             return Ok(());
         };
+        self.kept = Some(columns.to_string());
         fields.insert(READ_COLUMNS.to_string(), columns.to_string());
         let shape = RunShape(fields.clone()).to_json();
         store.db.execute(
@@ -178,12 +184,6 @@ impl ReadColumns {
             &[self.run_id.as_str().into(), shape.into()],
         )?;
         Ok(())
-    }
-
-    /// The columns [`Self::keep`] kept, empty before the first; `None` for a run an older version opened.
-    pub fn kept(&self) -> Option<&str> {
-        let RunShape(fields) = self.shape.as_ref()?;
-        fields.get(READ_COLUMNS).map(String::as_str)
     }
 }
 
@@ -209,8 +209,8 @@ mod tests {
         progress.record_run_shape("here", &now.opened()).unwrap();
         progress.record_run_shape("older", &now).unwrap();
         let of_run = |run| ReadColumns::of_run(&s, run).unwrap();
-        assert_eq!(of_run("here").kept(), Some(""));
-        assert_eq!(of_run("older").kept(), None);
+        assert_eq!(of_run("here").kept.as_deref(), Some(""));
+        assert_eq!(of_run("older").kept.as_deref(), None);
         let changes = progress.run_shape_changes("e", "here", &now).unwrap();
         assert!(changes.is_empty(), "{changes:?}");
         assert!(RunShape::default().opened().is_empty());
@@ -222,18 +222,18 @@ mod tests {
         let progress = s.progress();
         let of_run = || ReadColumns::of_run(&s, "r1").unwrap();
         of_run().keep(&s, "[1]").unwrap();
-        assert_eq!(of_run().kept(), None);
+        assert_eq!(of_run().kept.as_deref(), None);
         let opened = shape(&[("compression", "zstd")]);
         progress.record_run_shape("r1", &opened).unwrap();
         for kept in ["[1]", "[1,2]"] {
             let mut told = of_run();
             told.keep(&s, kept).unwrap();
-            assert_eq!((told.kept(), &told), (Some(kept), &of_run()));
+            assert_eq!((told.kept.as_deref(), &told), (Some(kept), &of_run()));
         }
         let changes = progress.run_shape_changes("e", "r1", &opened).unwrap();
         assert!(changes.is_empty(), "{changes:?}");
         progress.forget_run_shape("r1").unwrap();
-        assert_eq!(of_run().kept(), None);
+        assert_eq!(of_run().kept.as_deref(), None);
     }
 
     #[test]

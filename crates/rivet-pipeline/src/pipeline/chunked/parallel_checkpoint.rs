@@ -463,10 +463,7 @@ mod tests {
                 .list_chunk_tasks_for_run(run_id)
                 .unwrap();
             runs.finalize_chunk_run_completed(run_id).unwrap();
-            (
-                tasks[0].status.clone(),
-                columns().kept().unwrap().to_string(),
-            )
+            (tasks[0].status.clone(), columns().kept.unwrap())
         };
         let (status, kept) = left("r1", None);
         assert_eq!(status, "completed");
