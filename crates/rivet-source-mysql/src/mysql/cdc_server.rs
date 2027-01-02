@@ -217,8 +217,15 @@ pub(crate) fn event_at(
             end,
             info: String::from_utf8_lossy(&info).into_owned(),
         }))),
-        Err(mysql::Error::MySqlError(e)) if e.code == 1220 => Ok(Err(EventUnread::of(e.message))),
-        Err(e) => Err(
+        Err(e) => Ok(Err(event_unread(e, file, at)?)),
+    }
+}
+
+/// What the server's error 1220 says of the event asked for at `file:at`; any other failure is the read's own stop.
+fn event_unread(e: mysql::Error, file: &str, at: u64) -> Result<EventUnread> {
+    match e {
+        mysql::Error::MySqlError(e) if e.code == 1220 => Ok(EventUnread::of(e.message)),
+        e => Err(
             anyhow::Error::met(&codes::SOURCE_QUERY_FAILED, &MYSQL, e).context(
                 crate::source::cdc::Step(format!(
                     "mysql cdc: reading the checkpoint's commit event at `{file}:{at}`"
@@ -249,5 +256,30 @@ pub(crate) fn binlog_coordinates(row: &mysql::Row) -> Result<(String, u64)> {
             codes::INTERNAL_SOURCE_INVARIANT,
             "mysql cdc: the binlog status row does not start with a file and a position"
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::mysql::cdc::identity::EventUnread;
+    use crate::mysql::cdc_server::event_unread;
+
+    /// Error 1220 is an answer about the event; another number stops the read, whatever its words.
+    #[test]
+    fn only_error_1220_is_an_answer_about_the_event() {
+        let met = |code| {
+            let message = "Could not find target log".to_string();
+            let state = "HY000".to_string();
+            let said = mysql::MySqlError {
+                state,
+                message,
+                code,
+            };
+            event_unread(mysql::Error::MySqlError(said), "b.1", 457)
+        };
+        assert_eq!(met(1220).expect("an answer"), EventUnread::FileAbsent);
+        let stop = met(1227).expect_err("a refused read");
+        crate::error::assert_coded(&stop, "RIVET_SOURCE_QUERY_FAILED", 1);
+        assert!(format!("{stop:#}").contains("`b.1:457`"), "{stop:#}");
     }
 }
