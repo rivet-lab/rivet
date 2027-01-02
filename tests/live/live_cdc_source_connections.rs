@@ -271,7 +271,6 @@ fn held_by_exports_in_processes(engine: SqlEngine, slow: &str) -> [usize; 2] {
             .query(&query)
             .also_export("second", &query)
             .also_export("third", &query)
-            .no_oracle(COUNTED)
             .behind_a_forward();
         let in_processes = ["--parallel-export-processes"];
         let out = if apply {

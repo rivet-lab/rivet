@@ -4129,7 +4129,6 @@ dependencies = [
 name = "rivet-cli-access"
 version = "0.35.0"
 dependencies = [
- "log",
  "rivet-cli-config",
  "rivet-cli-core",
  "rivet-cli-error",

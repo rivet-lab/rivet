@@ -165,9 +165,8 @@ impl RunSessions {
         Ok(told)
     }
 
-    /// A new connection beside the kept ones, for the reason `why`.
-    pub fn another(&self, cfg: &SourceConfig, why: Another) -> Result<Box<dyn Source>> {
-        log::debug!(target: "rivet::access", "another source connection: {why:?}");
+    /// A new connection beside the kept ones, for the reason the caller names.
+    pub fn another(&self, cfg: &SourceConfig, _why: Another) -> Result<Box<dyn Source>> {
         self.dial(cfg)
     }
 

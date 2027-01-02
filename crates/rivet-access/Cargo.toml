@@ -12,13 +12,12 @@ name = "rivet_access"
 path = "src/lib.rs"
 
 [dependencies]
-anyhow = { workspace = true }
-log = "0.4"
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-source = { workspace = true }
 
 [dev-dependencies]
+anyhow = { workspace = true }
 rivet-source = { workspace = true, features = ["testkit"] }
 serde_yaml_ng = "0.10"
 
