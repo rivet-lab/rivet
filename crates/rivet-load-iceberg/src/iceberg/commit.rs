@@ -11,11 +11,9 @@ use crate::iceberg::avro::{
     Content, Entry, EntryFile, ManifestCounts, ManifestFile, NoPartition, manifest, manifest_list,
 };
 use crate::iceberg::metadata::{History, Layout, Schemas, Snapshot, TableMetadata, WRITER};
-use crate::iceberg::schema::{Column, Ids, Schema, StructKind, columns_of, name_mapping};
+use crate::iceberg::names::{NAME_MAPPING, Names};
+use crate::iceberg::schema::{Column, Ids, Schema, StructKind, columns_of};
 use crate::iceberg::vector::{Mask, Place, puffin};
-
-/// The table property that gives files without field ids the ids of their columns.
-const NAME_MAPPING: &str = "schema.name-mapping.default";
 
 /// The entry status of a file an earlier snapshot added.
 pub(crate) const KEPT: i32 = 0;
@@ -176,12 +174,18 @@ fn adopt_schema(table: &mut TableMetadata, change: &Change<'_>) -> Result<Schema
         last: table.schema.last_column_id,
     };
     let mut keep_rows = change.how == How::Append;
+    let names = match change.how {
+        How::Append => Names::of(table)?,
+        How::Replace => Names::default(),
+    };
+    let mut new = Vec::new();
     for files in change.schemas.iter().rev() {
-        fields = columns_of(files, &fields, keep_rows, &mut ids)?;
+        fields = columns_of(files, &fields, (&names, keep_rows), &mut ids)?;
+        new.extend(fields.iter().cloned());
         keep_rows = true;
     }
     table.schema.last_column_id = ids.last;
-    let mapping = name_mapping(&fields).or_code(&codes::RUN_PART_NOT_WRITTEN)?;
+    let mapping = Names::with(&fields, &new, table)?.mapping()?;
     table.properties.insert(NAME_MAPPING.to_string(), mapping);
     if let Some(same) = table.schema.schemas.iter().find(|s| s.fields == fields) {
         table.schema.current_schema_id = same.schema_id;

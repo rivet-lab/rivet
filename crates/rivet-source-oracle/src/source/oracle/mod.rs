@@ -2,6 +2,7 @@
 
 mod added_columns;
 mod arrow_convert;
+mod broken_text;
 pub(crate) mod cdc;
 mod column_alters;
 pub(crate) mod column_grants;
@@ -61,7 +62,13 @@ impl<T> Ora<T> for std::result::Result<T, oracledb::Error> {
 fn coded_failure(e: &oracledb::Error) -> anyhow::Error {
     let number = server_number(e);
     let class = number.map_or_else(|| driver_class(e), errors::oracle_number_class);
-    failure_of_class(with_causes(e), number, class)
+    let stop = failure_of_class(with_causes(e), number, class);
+    anyhow::Error::new(
+        match e.kind() == &oracledb::ErrorKind::InvalidEncodedString {
+            true => stop.ruled(broken_text::Unreadable),
+            false => stop,
+        },
+    )
 }
 
 /// The class of a failure the driver raised itself: a closed or silent connection reconnects, a socket error follows its kind, anything else is final.
@@ -114,7 +121,7 @@ fn failure_of_class(
     msg: String,
     number: Option<usize>,
     class: crate::error::retry::RetryClass,
-) -> anyhow::Error {
+) -> crate::error::CodedError {
     let code = crate::error::codes::SOURCE_QUERY_FAILED;
     let text = match known_failure_hint(&msg) {
         Some(hint) => format!("oracle: {msg}\n  hint: {hint}"),
@@ -125,10 +132,10 @@ fn failure_of_class(
         .naming(number.and_then(errors::oracle_absent))
         .refusing_value(number.is_some_and(errors::oracle_refuses_a_value))
         .in_group(number.and_then(errors::oracle_group));
-    anyhow::Error::new(match number {
+    match number {
         Some(number) => stop.ruled(OraNumber(number)),
         None => stop,
-    })
+    }
 }
 
 /// [`failure_of_class`] by the server's number alone, as a test names a failure.
@@ -136,7 +143,7 @@ fn failure_of_class(
 fn driver_failure(msg: String, number: Option<usize>) -> anyhow::Error {
     let permanent = crate::error::retry::PERMANENT;
     let class = number.map_or(permanent, errors::oracle_number_class);
-    failure_of_class(msg, number, class)
+    anyhow::Error::new(failure_of_class(msg, number, class))
 }
 
 fn known_failure_hint(msg: &str) -> Option<&'static str> {
@@ -637,6 +644,17 @@ impl OracleSource {
         Some(out)
     }
 
+    /// The statement `sql`, whose execution brings the first rows of a read that asks for `fetch` at a time.
+    fn first_rows_of(&self, sql: &str, fetch: u32) -> Result<oracledb::Statement> {
+        self.conn
+            .statement(sql)
+            .ora()?
+            .fetch_array_size(fetch.min(FIRST_ROWS))
+            .prefetch_rows(1)
+            .build()
+            .ora()
+    }
+
     /// Column metadata of `query` without fetching a row.
     fn describe(&self, query: &str) -> Result<Vec<Metadata>> {
         let mut stmt = self
@@ -860,14 +878,7 @@ impl OracleSource {
 
         let started = std::time::Instant::now();
         let fetch = u32::try_from(request.tuning.batch_size.max(1)).unwrap_or(u32::MAX);
-        let stmt = self
-            .conn
-            .statement(&built.sql)
-            .ora()?
-            .fetch_array_size(fetch.min(FIRST_ROWS))
-            .prefetch_rows(1)
-            .build()
-            .ora()?;
+        let stmt = self.first_rows_of(&built.sql, fetch)?;
         self.conn.set_call_timeout(stmt_timeout).ora()?;
         let timed_out = |e: anyhow::Error| match stmt_timeout {
             Some(budget) if budget_spent(started.elapsed(), budget) => {
@@ -880,10 +891,17 @@ impl OracleSource {
             .cursor_param
             .as_deref()
             .map(|v| seek_bind(v, seek_key));
-        let mut cursor = match &seek {
-            Some(v) => stmt.query(&[v.as_db()]).ora().map_err(timed_out)?,
-            None => stmt.query(&[]).ora().map_err(timed_out)?,
+        let bind = seek.as_ref().map(SeekBind::as_db);
+        let named = |rows: usize, e: anyhow::Error| {
+            let asked = rows + request.tuning.batch_size.max(1);
+            broken_text::named(self, &built.sql, bind, asked, e)
         };
+        let binds: Vec<&dyn oracledb::ToDbValue> = bind.into_iter().collect();
+        let mut cursor = stmt
+            .query(&binds)
+            .ora()
+            .map_err(timed_out)
+            .map_err(|e| named(0, e))?;
         let (row_index, metas, native) = described(cursor.columns(), &projection)?;
         refuse_sub_micro_cursor(request.incremental, &metas, &native)?;
         request.tell(
@@ -921,7 +939,9 @@ impl OracleSource {
             ctl.throttle(n);
             Ok(())
         };
+        let mut rows = 0;
         let take = |row: Row| -> Result<()> {
+            rows += 1;
             if let Some(budget) = stmt_timeout
                 && budget_spent(started.elapsed(), budget)
             {
@@ -935,7 +955,7 @@ impl OracleSource {
             }
             Ok(())
         };
-        each_row(&mut cursor, fetch, take, timed_out)?;
+        each_row(&mut cursor, fetch, take, timed_out).map_err(|e| named(rows, e))?;
         if !held.rows().is_empty() {
             emit(&mut held, &mut ctl)?;
         }
@@ -2372,7 +2392,11 @@ mod error_code_tests {
         let err = driver_failure("ORA-00942: table or view does not exist".into(), Some(942));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         let closed = crate::error::retry::TRANSIENT_RECONNECT;
-        let err = failure_of_class("unexpected end of file".into(), None, closed);
+        let err = anyhow::Error::new(failure_of_class(
+            "unexpected end of file".into(),
+            None,
+            closed,
+        ));
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 2);
         assert!(err.to_string().contains("hint:"), "{err}");
         let err = alias_required("ROWID");

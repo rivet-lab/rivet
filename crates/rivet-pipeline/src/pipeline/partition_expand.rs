@@ -143,11 +143,10 @@ fn build_partition_children(
 /// The child of `parent` that runs under the stored name `name`, without the day bounds of its bucket; `None` when no partition of it bears that name.
 pub(crate) fn child_named(parent: &ExportConfig, name: &str) -> Option<ExportConfig> {
     let col = parent.partition_by.as_deref()?;
-    let label = name.strip_prefix(&parent.name)?.strip_prefix("__")?;
+    let label = crate::config::unit_name::partition_label(&parent.name, name)?;
     let path_value = match label {
         partition::NULL_BUCKET_LABEL => HIVE_NULL_PARTITION,
-        value if partition::is_child_label(value) => value,
-        _ => return None,
+        value => value,
     };
     Some(make_child(parent, col, path_value, label, None))
 }
