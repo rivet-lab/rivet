@@ -457,10 +457,11 @@ fn stops_at_the_lock_limit(s: &mut Noted, engine: SqlEngine) {
         s.catalog()
             .type_mappings(&Statement::in_test(&query), &Default::default())
     };
-    match engine {
-        SqlEngine::Mysql => keeps_the_limit_the_next_read_needs(s, MYSQL_REQUESTS, 4),
-        SqlEngine::Mssql => keeps_the_limit_the_next_read_needs(s, MSSQL_REQUESTS, 2),
-        SqlEngine::Pg | SqlEngine::Oracle => {}
+    if matches!(engine, SqlEngine::Mysql) {
+        keeps_the_limit_the_next_read_needs(s, MYSQL_REQUESTS, 4);
+    }
+    if matches!(engine, SqlEngine::Mssql) {
+        keeps_the_limit_the_next_read_needs(s, MSSQL_REQUESTS, 2);
     }
     s.limit_statements(LOCK_LIMIT).unwrap();
     assert_eq!(described(s).unwrap().len(), 2);
