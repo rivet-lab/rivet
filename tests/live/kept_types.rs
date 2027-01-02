@@ -20,6 +20,13 @@ fn declared_types(engine: SqlEngine) -> Vec<Declared> {
             ("DOUBLE(8,1)", "1.234"),
             ("FLOAT(10,3)", "1.234"),
             ("DOUBLE(10,3)", "1.234"),
+            ("VARCHAR(9) CHARACTER SET ascii", "'a'"),
+            ("VARCHAR(9) CHARACTER SET latin1", "'é'"),
+            ("VARCHAR(9) CHARACTER SET latin2", "'ž'"),
+            ("VARCHAR(9) CHARACTER SET sjis", "'日'"),
+            ("VARCHAR(9) CHARACTER SET utf8mb3", "'€'"),
+            ("VARCHAR(9) CHARACTER SET utf8mb4", "'😀'"),
+            ("TEXT CHARACTER SET gb18030", "'😀'"),
         ],
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => &[("FLOAT(5)", "1.234"), ("VECTOR", "'[1,2]'")],
@@ -47,6 +54,7 @@ fn session(engine: SqlEngine) -> Box<dyn FnMut(&str) -> bool> {
     match engine {
         SqlEngine::Mysql => {
             let mut conn = mysql_connect();
+            conn.query_drop("SET sql_mode = ''").unwrap();
             Box::new(move |sql| conn.query_drop(sql).is_ok())
         }
         #[cfg(feature = "oracle")]
@@ -76,6 +84,10 @@ fn finds_a_row(engine: SqlEngine, sql: &str) -> bool {
 fn twin_of(engine: SqlEngine, from: &str) -> (String, &'static str) {
     let lob = "DBMS_LOB.COMPARE(TO_NCLOB(c), TO_NCLOB({w})) <> 0";
     match (engine.source_type(), from) {
+        (SourceType::Mysql, text) if text.contains("CHAR") || text.contains("TEXT") => (
+            from.to_string(),
+            "{w} IS NOT NULL AND NOT (HEX(CONVERT(c USING utf8mb4)) <=> HEX(CONVERT({w} USING utf8mb4)))",
+        ),
         (SourceType::Mysql, _) => (from.to_string(), "{w} IS NOT NULL AND NOT (c <=> {w})"),
         (_, "LONG") => ("CLOB".to_string(), lob),
         (_, "LONG RAW") => ("BLOB".to_string(), "DBMS_LOB.COMPARE(c, {w}) <> 0"),
