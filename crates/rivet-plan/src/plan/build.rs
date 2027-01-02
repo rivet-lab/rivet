@@ -898,9 +898,10 @@ pub fn chunk_column_not_integer(export: &str, column: &str, where_found: &str) -
         format!(
             "export '{export}': chunk_column '{column}' {where_found} is not an integer-family column — \
              range chunking derives integer min/max boundaries and slices with `BETWEEN`, so a \
-             numeric/decimal/float/text key silently drops every value between two window \
-             boundaries. Use `chunk_by_key: {column}` (keyset — any orderable indexed key), an \
-             integer column, or `mode: full`."
+             numeric/decimal/float/text/binary key silently drops every value between two window \
+             boundaries. Name an integer column, cast a key of whole numbers to an integer in the \
+             export's `query:`, page a `table:` by `chunk_by_key: {column}` (keyset — any \
+             orderable unique indexed key), or use `mode: full`."
         ),
     ))
 }

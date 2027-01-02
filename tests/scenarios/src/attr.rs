@@ -2503,6 +2503,18 @@ define_scenarios! {
             stem: "keyset_resume_two_run",
         }),
     };
+    ChunkingColumnWindowsWouldSkipIsRefused => {
+        matrix: Chunking,
+        id: "range_chunk_column_windows_would_skip_is_refused",
+        what: "a `chunk_column` under `query:` whose values windows of whole numbers skip is refused by RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER with nothing written, as it is under `table:`: a float, a text, bytes or a MySQL `enum` (MIN and MAX of the texts 1 to 60 are 1 and 9, so 9 rows of 60 were delivered with exit 0). The text cast to an integer in the `query:` delivers every row, and an Oracle `NUMBER` of no declared scale is read.",
+        codes: &[],
+        needs: &[Capability::Mode(ExportMode::Chunked)],
+        body: Body::LiveSource(LiveBody {
+            file: "tests/live/chunking_stand.rs",
+            body: "a_chunk_column_windows_would_skip_is_refused",
+            stem: "a_chunk_column_windows_would_skip_is_refused",
+        }),
+    };
     ChunkingKeysetCompositePrimaryKey => {
         matrix: Chunking,
         id: "keyset_composite_primary_key",

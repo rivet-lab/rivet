@@ -11,7 +11,7 @@ Use `mode: chunked` when the table is too large for a single `full` export. Rive
 
 ## Required fields
 
-- `chunk_column` -- a numeric, date, or timestamp column to partition by (typically the primary key). **Auto-resolved from the single-integer primary key** if you use the `table: schema.name` shortcut (works on Postgres, MySQL, and SQL Server) — warn-level log line: `` export 'orders_chunked': chunk_column not set — auto-resolved to 'id' from the single-integer primary key on public.orders. Set `chunk_column:` explicitly to pin the choice and silence this warning. ``
+- `chunk_column` -- a numeric, date, or timestamp column to partition by (typically the primary key). Ranges need whole numbers: a float, a decimal with a scale, a text, bytes or a MySQL `enum` is refused with `RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER`, under `query:` as under `table:`. A text that holds whole numbers can be cast to an integer in the `query:`. An Oracle `NUMBER` of no declared scale, or `FLOAT`, is taken for a whole number: a row whose value has a fraction can fall between two ranges, so use `mode: full` for such a column. **Auto-resolved from the single-integer primary key** if you use the `table: schema.name` shortcut (works on Postgres, MySQL, and SQL Server) — warn-level log line: `` export 'orders_chunked': chunk_column not set — auto-resolved to 'id' from the single-integer primary key on public.orders. Set `chunk_column:` explicitly to pin the choice and silence this warning. ``
 
 ## Chunking strategies — pick one
 

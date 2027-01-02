@@ -2298,36 +2298,75 @@ fn stand_pool_split_cloud_crash_then_resume_declares_every_id_postgres() {
     pool_split_cloud(Some(("RIVET_TEST_ERROR_AT", "chunk_export:1")));
 }
 
-/// A `double precision` chunk_column under `query:` is refused by code before a byte is written: integer windows would skip the fractional keys.
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_float_chunk_column_under_query_is_refused_by_code_postgres() {
-    let e = SqlEngine::Pg;
+/// A `chunk_column` under `query:` whose values windows of whole numbers would skip is refused by code before a byte is written: a fraction lies between two windows, and the MIN and MAX of a text or of bytes are taken in text order. The cast the refusal names delivers every row. An Oracle `NUMBER` of no declared scale is read: its MIN and MAX are taken as of a number.
+fn a_chunk_column_windows_would_skip_is_refused(kind: SourceType) {
+    let e = sql(kind);
     e.alive();
-    let (table, _guard) = e.create(
-        "chunk_float",
-        "k DOUBLE PRECISION PRIMARY KEY, id BIGINT NOT NULL, time_spent INT NULL",
+    let quoted = |id: i64| format!("'{id}'");
+    let refused = |ty: &str, spell: &dyn Fn(i64) -> String| {
+        let (_table, _guard, rig) = ranged_over(e, ty, "k", spell);
+        assert_refused(
+            &rig.run(),
+            Refused::by_code("RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER", 1),
+        );
+    };
+    let double = if e.folds_upper() {
+        "BINARY_DOUBLE"
+    } else {
+        "DOUBLE PRECISION"
+    };
+    refused(double, &|id| match id {
+        10 => "10.5".into(),
+        _ => id.to_string(),
+    });
+    refused("VARCHAR(20)", &quoted);
+    let (binary, whole) = match e {
+        SqlEngine::Pg => ("BYTEA", "BIGINT"),
+        SqlEngine::Mysql => ("VARBINARY(20)", "SIGNED"),
+        SqlEngine::Mssql => ("VARBINARY(20)", "BIGINT"),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => ("RAW(20)", "NUMBER(18)"),
+    };
+    refused(binary, &|id| {
+        if kind == SourceType::Mssql {
+            format!("CAST('{id}' AS VARBINARY(20))")
+        } else {
+            quoted(id)
+        }
+    });
+    if kind == SourceType::Mysql {
+        let values: Vec<String> = (1..=40).map(quoted).collect();
+        refused(&format!("ENUM({})", values.join(", ")), &quoted);
+    }
+    if e.folds_upper() {
+        let (_table, _guard, rig) = ranged_over(e, "NUMBER", "k", &|id| id.to_string());
+        rig.run_ok();
+    }
+    let cast = format!("CAST(k AS {whole}) AS k");
+    let (_table, _guard, rig) = ranged_over(e, "VARCHAR(20)", &cast, &quoted);
+    assert!(rig.run().status.success(), "the cast the refusal names");
+    assert_eq!(read_ids(&rig.out_dir()), (1..=40).collect::<Vec<i64>>());
+}
+
+/// A table of 40 rows numbered by `k` of type `ty`, each value spelled by `spell`, and its export by ranges of `k` under a `query:` that selects `key`.
+fn ranged_over(
+    e: SqlEngine,
+    ty: &str,
+    key: &str,
+    spell: &dyn Fn(i64) -> String,
+) -> (String, Box<dyn std::any::Any>, Rig) {
+    let (table, guard) = e.create(
+        "chunk_skip",
+        &format!("id {} PRIMARY KEY, k {ty} NOT NULL", e.range_int()),
     );
-    e.exec(&format!(
-        "INSERT INTO {table} SELECT g, g, 0 FROM generate_series(1, 40) g; \
-         INSERT INTO {table} VALUES (10.5, 41, 0), (20.5, 42, 0), (30.5, 43, 0)"
-    ));
-    let out = tempfile::tempdir().unwrap();
+    e.insert_rows(&table, "id, k", 1..=40, |id| {
+        format!("({id}, {})", spell(id))
+    });
     let rig = e
         .rig(&table)
-        .query(&format!("SELECT k, id, time_spent FROM {table}"))
-        .restage("chunked", &["chunk_column: k", "chunk_size: 10"])
-        .dest_path(out.path().to_path_buf());
-    let run = rig.run();
-    assert_refused(
-        &run,
-        Refused::by_code("RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER", 1),
-    );
-    assert_eq!(
-        read_ids(out.path()),
-        Vec::<i64>::new(),
-        "the refused run wrote nothing"
-    );
+        .query(&format!("SELECT id, {key} FROM {table}"));
+    let rig = e.staged(rig, "chunked", &["chunk_column: k", "chunk_size: 10"]);
+    (table, guard, rig)
 }
 
 // ─── Oracle arm of the stand (docs/chunking, cli-flag, cross-config, fail-loud, pool-split matrices) ───
@@ -2491,6 +2530,35 @@ fn stand_pool_split_keyset_recovers_a_crash_mssql() {
 fn stand_pool_split_keyset_recovers_a_crash_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_keyset_split_recovers_from_a_crash(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_column_windows_would_skip_is_refused_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_chunk_column_windows_would_skip_is_refused(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_column_windows_would_skip_is_refused_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_chunk_column_windows_would_skip_is_refused(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_column_windows_would_skip_is_refused_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_chunk_column_windows_would_skip_is_refused(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_chunk_column_windows_would_skip_is_refused_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_chunk_column_windows_would_skip_is_refused(SourceType::Oracle)
 }
 
 #[test]
