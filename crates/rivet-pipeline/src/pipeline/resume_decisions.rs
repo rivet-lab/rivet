@@ -177,6 +177,7 @@ mod tests {
             key: key.into(),
             size_bytes: size,
             content_md5: None,
+            changed_at: None,
         }
     }
 

@@ -883,6 +883,17 @@ seeds:
       sqlite-state:
         cells: ["lib:a_migration_copies_the_old_state_beside_it_before_the_first_ddl"]
 
+  - name: reader-upgrades-the-state
+    class: "a command that only looks migrates a state of an older release, so the older release is refused RIVET_STATE_SCHEMA_NEWER on its next run"
+    history: "2027-01-01 - the critic of PR 2212: `validate` opened the state to ask for the recorded runs and upgraded it on the way"
+    scope: state
+    switch: reader-upgrades-the-state
+    engines:
+      postgres-state:
+        cells: ["lib:a_reader_leaves_the_server_state_of_an_older_release_as_it_is"]
+      sqlite-state:
+        cells: ["lib:a_reader_leaves_the_state_file_of_an_older_release_as_it_is"]
+
   - name: state-migration-commit-dropped
     class: a state schema migration whose COMMIT failed is reported as done, so the process goes on over a state that was not migrated and what it writes there is lost
     history: "2026-12-26 on main 5ad186a9: a v39 SQLite state outside WAL with a reader open, `state finish-run` printed that the run was stamped, exit 0, and the row stayed `running`; `run` stopped as RIVET_STATE_NOT_WRITABLE with `cannot start a transaction within a transaction`"
@@ -2225,6 +2236,23 @@ seeds:
       lib:
         cells:
           - "lib:a_plan_with_an_unexpanded_partition_token_is_refused_before_any_write"
+
+  - name: validate-answers-for-the-last-run-alone
+    class: "a command that verifies a delivery reads the newest manifest alone, so the files of an earlier run that no later run replaced can be gone or damaged while it prints PASSED and exits 0"
+    history: "2027-01-01 - the walk of rivet's hints (source, CDC, validate), on main cb0863d: 50 of 50 cases of lost or damaged earlier runs were green, five engines, cursor exports and CDC"
+    scope: source
+    switch: validate-answers-for-the-last-run-alone
+    engines:
+      postgres:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_postgres, postgres_cdc_resume_captures_only_new_changes]
+      mysql:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mysql, mysql_cdc_resume_captures_only_new_changes]
+      mssql:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mssql, mssql_cdc_resume_captures_only_new_changes]
+      oracle:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_oracle, oracle_cdc_resume_captures_only_new_changes]
+      mongo:
+        cells: [validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mongo, mongo_cdc_resume_captures_only_new_changes]
 
   - name: validate-reads-literal-partition-prefix
     class: "a command that verifies a delivered tree takes the declared export list instead of the run set, so a `partition_by` export is read at the literal `{partition}` prefix, finds no manifest, and exits 0 as a legacy run with a partition deleted"
@@ -5173,6 +5201,57 @@ seeds:
         cells: [a_source_whose_newest_rows_are_gone_is_refused_and_walked_out_oracle, "lib:a_source_with_no_row_at_or_past_the_cursor_is_refused"]
       lib:
         cells: ["lib:a_source_with_no_row_at_or_past_the_cursor_is_refused"]
+
+  - name: removed-part-read-again-as-empty
+    class: "a resume over a finished export whose part was removed takes the part out of the manifest and puts none of its rows back, exit 0"
+    history: "see #1364 - 2027-01-01, before the restore every such resume was refused and the export had to run whole again; this seed is the restore that reads nothing"
+    scope: source
+    switch: removed-part-read-again-as-empty
+    engines:
+      postgres:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_postgres, resume_over_a_finished_export_with_a_gone_part_is_refused_postgres]
+      mysql:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_mysql, resume_over_a_finished_export_with_a_gone_part_is_refused_mysql]
+      mssql:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_mssql, resume_over_a_finished_export_with_a_gone_part_is_refused_mssql]
+      mongo:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_mongo, resume_over_a_finished_export_with_a_gone_part_is_refused_mongo]
+      oracle:
+        cells: [resume_over_a_gone_part_delivers_it_again_after_a_killed_run_oracle, resume_over_a_finished_export_with_a_gone_part_is_refused_oracle]
+
+  - name: lost-file-of-an-earlier-run-untold
+    class: "a resume of a cursor export looks only for the files of the last run that delivered rows, so a lost file of an earlier run stays lost, exit 0"
+    history: "see #1364 - 2027-01-01, every release before 0.36; the owner's rule is that a resume reads what is missing, whichever run delivered it"
+    scope: source
+    switch: lost-file-of-an-earlier-run-untold
+    engines:
+      postgres:
+        cells: [resume_over_the_last_runs_gone_part_delivers_it_again_postgres, resume_over_complete_gone_postgres]
+      mysql:
+        cells: [resume_over_the_last_runs_gone_part_delivers_it_again_mysql, resume_over_complete_gone_mysql]
+      mssql:
+        cells: [resume_over_the_last_runs_gone_part_delivers_it_again_mssql, resume_over_complete_gone_mssql]
+      mongo:
+        cells: [resume_over_complete_gone_mongo]
+      oracle:
+        cells: [resume_over_the_last_runs_gone_part_delivers_it_again_oracle, resume_over_complete_gone_oracle]
+
+  - name: restored-delivery-ungraded
+    class: "a resume that reads a lost file of a finished export again publishes the delivery without the quality rules, the count and the verification the export asks for, and ends exit 0 over a delivery that breaks them"
+    history: "see #1364 - 2027-01-01, found by the independent review of PR 2200 before it was merged; `--validate` and `--reconcile` were told as not run"
+    scope: source
+    switch: restored-delivery-ungraded
+    engines:
+      postgres:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_postgres]
+      mysql:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_mysql]
+      mssql:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_mssql]
+      mongo:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_mongo]
+      oracle:
+        cells: [resume_over_a_finished_export_with_a_gone_part_is_refused_oracle]
 
   - name: progress-not-bound-to-the-schema-read
     class: "the cursor or the unfinished run of a SQL export is not bound to the schema its bare table names are found in, so after only the login of the source URL changes the run reads another table of the same name from the old position and ends exit 0"

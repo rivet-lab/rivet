@@ -4277,8 +4277,25 @@ fn validate_fails_on_a_marker_without_a_manifest(kind: SourceType) {
     }
 }
 
-/// The sabotage row `corrupt_prefix_removed` on the source `kind`.
+/// An export of the source `kind` that continued a stored cursor, then the files of its first run damaged: the last run does not answer for them, and the way out `validate` prints delivers the source.
+fn validate_sees_an_earlier_run_that_is_gone(kind: SourceType) {
+    let Continuing {
+        rig, grow, _guard, ..
+    } = continuing(kind, "sab_earlier");
+    rig.run_ok();
+    grow(N + 1..=N + 3);
+    rig.run_ok();
+    rig.validate_answers_for(
+        "--resume`, which reads the rows of every missing file again",
+        |_| {
+            ok(rig.run_args(&["--resume"]));
+        },
+    );
+}
+
+/// The sabotage row `corrupt_prefix_removed` on the source `kind`: the whole prefix, and the files of one earlier run of a cursor export.
 fn validate_fails_on_a_removed_prefix_of_a_recorded_delivery(kind: SourceType) {
+    validate_sees_an_earlier_run_that_is_gone(kind);
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => {
             validate_sees_sql(engine, Harm::PrefixRemoved);

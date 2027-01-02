@@ -258,6 +258,34 @@ fn unless_gone<T>(r: std::io::Result<T>) -> Result<Option<T>> {
     kept.or_code(&codes::DEST_REQUEST_FAILED)
 }
 
+/// The listing entry of the file `key`.
+fn object_meta(key: String, meta: &std::fs::Metadata) -> crate::destination::ObjectMeta {
+    crate::destination::ObjectMeta {
+        key,
+        size_bytes: meta.len(),
+        content_md5: None,
+        changed_at: changed_at(meta),
+    }
+}
+
+/// When the file was last written, or put in its place by a rename that keeps the time it was written.
+#[cfg(unix)]
+fn changed_at(meta: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    use std::os::unix::fs::MetadataExt as _;
+    let since = std::time::Duration::new(
+        u64::try_from(meta.ctime()).ok()?,
+        u32::try_from(meta.ctime_nsec()).ok()?,
+    );
+    let placed = std::time::UNIX_EPOCH.checked_add(since)?;
+    Some(meta.modified().ok()?.max(placed))
+}
+
+/// When the file was last written.
+#[cfg(not(unix))]
+fn changed_at(meta: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    meta.modified().ok()
+}
+
 impl crate::destination::Destination for LocalDestination {
     fn write(
         &self,
@@ -317,11 +345,7 @@ impl crate::destination::Destination for LocalDestination {
                     .strip_prefix(base)
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_else(|_| dir.to_string_lossy().into_owned());
-                out.push(crate::destination::ObjectMeta {
-                    key: rel,
-                    size_bytes: meta.len(),
-                    content_md5: None,
-                });
+                out.push(object_meta(rel, &meta));
                 continue;
             }
             for entry in unless_gone(std::fs::read_dir(&dir))?.into_iter().flatten() {
@@ -339,11 +363,7 @@ impl crate::destination::Destination for LocalDestination {
                         .strip_prefix(base)
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-                    out.push(crate::destination::ObjectMeta {
-                        key: rel,
-                        size_bytes: m.len(),
-                        content_md5: None,
-                    });
+                    out.push(object_meta(rel, &m));
                 }
             }
         }
@@ -358,11 +378,7 @@ impl crate::destination::Destination for LocalDestination {
     fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
         let path = self.safe_join(key)?;
         match std::fs::metadata(&path) {
-            Ok(m) if m.is_file() => Ok(Some(crate::destination::ObjectMeta {
-                key: key.to_string(),
-                size_bytes: m.len(),
-                content_md5: None,
-            })),
+            Ok(m) if m.is_file() => Ok(Some(object_meta(key.to_string(), &m))),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(anyhow::Error::surfaced(&codes::DEST_REQUEST_FAILED, e)),
@@ -1025,6 +1041,25 @@ mod tests {
         let m = dest.head("part-000001.parquet").unwrap().unwrap();
         assert_eq!(m.key, "part-000001.parquet");
         assert_eq!(m.size_bytes, 1234);
+    }
+
+    /// A file tells when it was put in its place, whatever older write time it carries, and a newer write time counts.
+    #[test]
+    fn a_file_changed_when_it_was_placed_or_written_whichever_is_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dest_at(dir.path());
+        let file = std::fs::File::create(dir.path().join("p")).unwrap();
+        let placed = file.metadata().unwrap().modified().unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        let changed = || {
+            let told = dest.head("p").unwrap().unwrap().changed_at;
+            assert_eq!(dest.list_prefix("").unwrap()[0].changed_at, told);
+            told.unwrap()
+        };
+        file.set_modified(placed + hour).unwrap();
+        assert_eq!(changed(), placed + hour);
+        file.set_modified(placed - hour).unwrap();
+        assert_eq!(changed() >= placed, cfg!(unix));
     }
 
     #[test]

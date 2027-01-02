@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::destination::ObjectMeta;
 use crate::error::Code;
-use crate::manifest::{ManifestStatus, RunManifest};
+use crate::manifest::{ManifestStatus, PartStatus, RunManifest};
 use crate::pipeline::manifest_reconcile::{PartPresence, parts_against_listing};
 
 /// One read of the prefix: its value, or why it could not be read.
@@ -47,8 +47,26 @@ pub struct PrefixEvidence {
     pub manifest: Read<Option<RunManifest>>,
     pub listing: Read<Vec<ObjectMeta>>,
     pub last_delivery: Read<Option<RunManifest>>,
+    /// The deliveries the state expects here that the listing does not hold whole; `None` where the state was not asked.
+    pub incomplete: Read<Option<Vec<Delivered>>>,
+    /// Whether `rivet load` took the run `manifest.json` names, so its parts may be gone.
+    pub canonical_is_loaded: bool,
     pub state: StateView,
     pub part_ranges: BTreeMap<String, PartRange>,
+}
+
+/// A delivered run as its manifest at the prefix declares it, or as the state does where no manifest names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Delivered {
+    pub run: RunManifest,
+    pub named: bool,
+}
+
+/// A delivered run the prefix does not hold whole, with its gone parts; none where only its manifest is gone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GoneRun {
+    pub run: RunManifest,
+    pub parts: Vec<GonePart>,
 }
 
 /// A part the manifest names that is not at the prefix as recorded.
@@ -68,16 +86,25 @@ pub enum ReadStep {
 }
 
 /// What the destination prefix holds for one export (ADR-0041 D1).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PrefixVerdict {
     Absent,
     Untracked,
-    Partial { run_id: Option<String> },
+    Partial {
+        run_id: Option<String>,
+    },
     Lost,
     Complete,
-    CompleteGone { parts: Vec<GonePart> },
+    CompleteGone {
+        runs: Vec<GoneRun>,
+        unfinished: bool,
+        untracked: Vec<String>,
+    },
     Foreign(Foreign),
-    Unreadable { step: ReadStep, cause: String },
+    Unreadable {
+        step: ReadStep,
+        cause: String,
+    },
     NotInspectable,
 }
 
@@ -135,6 +162,7 @@ pub enum ResumeAction {
     Continue,
     Delta,
     Skip,
+    Restore,
     Refuse(Refusal),
 }
 
@@ -217,9 +245,27 @@ pub fn inspect(ev: &PrefixEvidence) -> PrefixVerdict {
     if let Read::Failed(cause) = &ev.last_delivery {
         return unreadable(ReadStep::Manifest, cause);
     }
+    let incomplete = match &ev.incomplete {
+        Read::Done(d) => d.as_deref(),
+        Read::Failed(cause) => return unreadable(ReadStep::Manifest, cause),
+    };
+    let gone = gone_runs(ev, incomplete.unwrap_or_default(), listing);
     match manifest {
-        Some(m) => inspect_with_manifest(ev, m, marker, listing),
-        None => inspect_without_manifest(&ev.state, marker, listing),
+        Some(m) => inspect_with_manifest(ev, m, marker, listing, gone),
+        None => {
+            let verdict = inspect_without_manifest(&ev.state, marker, listing);
+            if verdict != PrefixVerdict::Lost || incomplete.is_none() {
+                return verdict;
+            }
+            if gone.is_empty() {
+                return PrefixVerdict::Complete;
+            }
+            PrefixVerdict::CompleteGone {
+                runs: gone,
+                unfinished: ev.state.unfinished_run.is_some() || ev.state.last_run_failed,
+                untracked: listing.iter().map(|o| o.key.clone()).collect(),
+            }
+        }
     }
 }
 
@@ -237,6 +283,7 @@ fn inspect_with_manifest(
     m: &RunManifest,
     marker: bool,
     listing: &[ObjectMeta],
+    mut gone: Vec<GoneRun>,
 ) -> PrefixVerdict {
     if let Some(found) = foreign(ev, m) {
         return PrefixVerdict::Foreign(found);
@@ -246,6 +293,7 @@ fn inspect_with_manifest(
     let partial = || PrefixVerdict::Partial {
         run_id: ev.state.unfinished_run.clone().or(Some(m.run_id.clone())),
     };
+    let told = matches!(&ev.incomplete, Read::Done(Some(_)));
     let earlier = m.parts.is_empty() && last_delivery(ev).is_some();
     let last = if m.status == ManifestStatus::Success && !earlier {
         Some(m)
@@ -254,16 +302,32 @@ fn inspect_with_manifest(
     };
     match last {
         Some(d) => {
-            let parts = gone_parts(ev, d, listing);
-            if !parts.is_empty() {
-                PrefixVerdict::CompleteGone { parts }
+            let parts = match ev.canonical_is_loaded && d.run_id == m.run_id {
+                true => Vec::new(),
+                false => gone_parts(ev, d, listing),
+            };
+            if !parts.is_empty() && gone.iter().all(|g| g.run.run_id != d.run_id) {
+                let run = d.clone();
+                gone.push(GoneRun { run, parts });
+            }
+            if !gone.is_empty() {
+                PrefixVerdict::CompleteGone {
+                    runs: gone,
+                    unfinished,
+                    untracked: untracked_keys(m, listing),
+                }
             } else if unfinished {
                 partial()
             } else {
                 PrefixVerdict::Complete
             }
         }
-        None if ev.state.recorded_success => PrefixVerdict::Lost,
+        None if !gone.is_empty() => PrefixVerdict::CompleteGone {
+            runs: gone,
+            unfinished,
+            untracked: untracked_keys(m, listing),
+        },
+        None if ev.state.recorded_success && !told => PrefixVerdict::Lost,
         None => partial(),
     }
 }
@@ -274,6 +338,16 @@ fn last_delivery(ev: &PrefixEvidence) -> Option<&RunManifest> {
         Read::Done(Some(c)) if c.status == ManifestStatus::Success => Some(c),
         Read::Done(_) | Read::Failed(_) => None,
     }
+}
+
+/// Those of `expected` that have a part gone or no manifest that names them.
+fn gone_runs(ev: &PrefixEvidence, expected: &[Delivered], listing: &[ObjectMeta]) -> Vec<GoneRun> {
+    expected
+        .iter()
+        .map(|d| (d.named, d.run.clone(), gone_parts(ev, &d.run, listing)))
+        .filter(|(named, _, parts)| !named || !parts.is_empty())
+        .map(|(_, run, parts)| GoneRun { run, parts })
+        .collect()
 }
 
 /// The parts `d` names that are not at the prefix as recorded, each with its range.
@@ -330,6 +404,18 @@ pub(crate) fn inspect_without_manifest(
     }
 }
 
+/// The keys of `listing` that `manifest` does not name and that are not rivet's own bookkeeping.
+fn untracked_keys(manifest: &RunManifest, listing: &[ObjectMeta]) -> Vec<String> {
+    let named = |key: &str| {
+        let mut parts = manifest.parts.iter();
+        parts.any(|p| p.path == key && p.status != PartStatus::Quarantined)
+    };
+    let keys = listing.iter().map(|o| &o.key);
+    keys.filter(|key| !is_control_object(key) && !named(key))
+        .cloned()
+        .collect()
+}
+
 /// Whether a key is rivet's own bookkeeping rather than a delivered part.
 fn is_control_object(key: &str) -> bool {
     let base = key.rsplit('/').next().unwrap_or(key);
@@ -374,9 +460,8 @@ pub fn resume_action(kind: VerdictKind, class: ModeClass, force: bool) -> Resume
         (V::Complete, M::CheckpointedPaging) => A::Refuse(Refusal::AlreadyComplete),
         (V::Complete, M::Cursor | M::Cdc) => A::Delta,
         (V::CompleteGone, M::Cdc) => A::Delta,
-        (V::CompleteGone, M::Snapshot | M::CheckpointedPaging | M::Cursor | M::SplitUnit) => {
-            A::Refuse(Refusal::PartsGone)
-        }
+        (V::CompleteGone, M::Snapshot | M::CheckpointedPaging | M::Cursor) => A::Restore,
+        (V::CompleteGone, M::SplitUnit) => A::Refuse(Refusal::PartsGone),
         (V::Lost, M::Snapshot | M::CheckpointedPaging | M::Cursor | M::Cdc | M::SplitUnit) => {
             A::Refuse(Refusal::DeliveryLost)
         }
@@ -451,6 +536,7 @@ mod tests {
             key: key.into(),
             size_bytes: size,
             content_md5: None,
+            changed_at: None,
         }
     }
 
@@ -463,6 +549,8 @@ mod tests {
             manifest: Read::Done(m),
             listing: Read::Done(listing),
             last_delivery: Read::Done(None),
+            incomplete: Read::Done(None),
+            canonical_is_loaded: false,
             state: StateView::default(),
             part_ranges: BTreeMap::new(),
         }
@@ -499,13 +587,69 @@ mod tests {
             obj("manifest.json", 1),
             obj("_SUCCESS", 1),
         ]);
-        let PrefixVerdict::CompleteGone { parts } = inspect(&ev) else {
+        let PrefixVerdict::CompleteGone { runs, .. } = inspect(&ev) else {
             panic!("a removed part must not read as complete");
         };
+        let parts = &runs[0].parts;
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "b.parquet");
         assert_eq!(parts[0].presence, PartPresence::Missing);
         assert_eq!(parts[0].range, PartRange::Unrecorded);
+    }
+
+    /// What the state expects decides beside the manifest: an earlier run with a gone part, a run nothing names, a loaded run and a prefix whose manifest is gone or a failed run's.
+    #[test]
+    fn the_runs_the_state_expects_are_looked_for() {
+        use crate::pipeline::prefix_verdict::Delivered;
+        let earlier = |part: &str, named| {
+            let mut run = manifest(ManifestStatus::Success, &[(part, 5)]);
+            run.run_id = "earlier".into();
+            Read::Done(Some(vec![Delivered { run, named }]))
+        };
+        let gone = |ev: &PrefixEvidence| {
+            let verdict = inspect(ev);
+            let PrefixVerdict::CompleteGone {
+                runs, unfinished, ..
+            } = verdict
+            else {
+                return (vec![(format!("{:?}", verdict.kind()), 0)], None);
+            };
+            let said = runs.iter().map(|g| (g.run.run_id.clone(), g.parts.len()));
+            (said.collect(), Some(unfinished))
+        };
+        let is = |run: &str, parts| (vec![(run.to_string(), parts)], Some(false));
+        let plain = |kind: &str| (vec![(kind.to_string(), 0)], None);
+        let mut ev = complete_prefix();
+        ev.incomplete = earlier("lost.parquet", true);
+        assert_eq!(gone(&ev), is("earlier", 1));
+        ev.incomplete = earlier("a.parquet", false);
+        assert_eq!(gone(&ev), is("earlier", 1), "another size");
+        ev.incomplete = Read::Done(Some(vec![]));
+        assert_eq!(gone(&ev), plain("Complete"));
+        ev.listing = Read::Done(vec![]);
+        assert_eq!(gone(&ev), is("r1", 2), "the manifest's own run");
+        ev.canonical_is_loaded = true;
+        assert_eq!(gone(&ev), plain("Complete"), "a loaded run");
+
+        let mut bare = evidence(false, None, vec![obj("a.parquet", 5)]);
+        bare.state.recorded_success = true;
+        assert_eq!(gone(&bare), plain("Lost"), "the state was not asked");
+        bare.incomplete = Read::Done(Some(vec![]));
+        assert_eq!(gone(&bare), plain("Complete"));
+        bare.incomplete = earlier("a.parquet", false);
+        assert_eq!(gone(&bare), is("earlier", 0), "only the manifest is gone");
+        assert!(matches!(
+            inspect(&bare),
+            PrefixVerdict::CompleteGone { untracked, .. } if untracked == ["a.parquet"]
+        ));
+        bare.state.last_run_failed = true;
+        assert_eq!(gone(&bare).1, Some(true));
+
+        bare.manifest = Read::Done(Some(manifest(ManifestStatus::Failed, &[])));
+        bare.incomplete = Read::Done(Some(vec![]));
+        assert_eq!(gone(&bare), plain("Partial"));
+        bare.incomplete = Read::Failed("timed out".into());
+        assert_eq!(gone(&bare), plain("Unreadable"));
     }
 
     /// A part at another size is gone as well.
@@ -542,9 +686,10 @@ mod tests {
                 hi: Some("150".into()),
             },
         );
-        let PrefixVerdict::CompleteGone { parts } = inspect(&ev) else {
+        let PrefixVerdict::CompleteGone { runs, .. } = inspect(&ev) else {
             panic!("both parts are gone");
         };
+        let parts = &runs[0].parts;
         assert_eq!(
             parts[0].range,
             PartRange::Part {
@@ -597,9 +742,10 @@ mod tests {
                 from_first_key: None,
             });
             ev.manifest = Read::Done(Some(m));
-            let PrefixVerdict::CompleteGone { parts } = inspect(&ev) else {
+            let PrefixVerdict::CompleteGone { runs, .. } = inspect(&ev) else {
                 panic!("the part is gone");
             };
+            let parts = &runs[0].parts;
             assert_eq!(parts[0].range, want, "lo={lo:?} hi={hi:?}");
         }
     }
@@ -901,7 +1047,7 @@ mod tests {
             ),
             (
                 VerdictKind::CompleteGone,
-                [gone, gone, r1, gone, A::Delta, gone],
+                [A::Restore, A::Restore, r1, A::Restore, A::Delta, gone],
             ),
             (VerdictKind::Lost, [lost, lost, r1, lost, lost, lost]),
             (VerdictKind::ForeignMode, [foreign; 6]),

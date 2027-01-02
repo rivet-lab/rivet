@@ -267,7 +267,7 @@ impl Reader<'_> {
 }
 
 /// A new connection to the source of `plan`, which reads its collection under the UUID the plan is bound to.
-fn fresh_source(
+pub(super) fn fresh_source(
     engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
 ) -> Result<Box<dyn Source>> {

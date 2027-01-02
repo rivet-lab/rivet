@@ -9,10 +9,12 @@ use chrono::NaiveDate;
 use crate::config::{Config, ExportConfig};
 use crate::destination::placeholder::PlaceholderContext;
 use crate::error::Result;
+use crate::pipeline::due_delivery::{DueLedger, Told, WayOut};
 use crate::pipeline::prefix_verdict::PrefixVerdict;
 use crate::pipeline::run_set::RunSet;
 use crate::pipeline::validate_manifest::ManifestVerification;
-use crate::pipeline::validate_manifest::{ValidateDepth, verify_at_destination};
+use crate::pipeline::validate_manifest::{Failure, ValidateDepth, verify_with_due};
+use crate::state::DueRun;
 
 /// Output format mirroring the `rivet reconcile` / `rivet repair` pattern.
 pub enum ValidateOutputFormat {
@@ -36,6 +38,14 @@ pub struct ValidateTarget {
 }
 
 impl ValidateTarget {
+    /// The same asked of the folder `{date}` named on `day`.
+    fn on(&self, day: NaiveDate) -> Self {
+        Self {
+            date: Some(day),
+            ..self.clone()
+        }
+    }
+
     fn placeholder_context(&self, export_name: &str) -> PlaceholderContext {
         let mut ctx = match self.date {
             Some(d) => PlaceholderContext::for_date(d, export_name),
@@ -77,26 +87,112 @@ fn exports_to_validate(
         })
 }
 
+/// One export as `validate` was asked to grade it.
+struct Asked<'a> {
+    export: &'a ExportConfig,
+    target: &'a ValidateTarget,
+    warehouses: crate::load::target::Warehouses,
+    ledger: &'a DueLedger,
+    /// How this export delivers lost rows again, `None` under a pinned `--prefix`.
+    way_out: Option<WayOut>,
+}
+
+impl<'a> Asked<'a> {
+    /// `export` of the config at `config_path`, graded at `target` against `ledger`.
+    fn new(
+        config: &Config,
+        config_path: &str,
+        export: &'a ExportConfig,
+        (target, warehouses): (&'a ValidateTarget, crate::load::target::Warehouses),
+        ledger: &'a DueLedger,
+    ) -> Self {
+        Self {
+            export,
+            target,
+            warehouses,
+            ledger,
+            way_out: target
+                .prefix_override
+                .is_none()
+                .then(|| WayOut::of(config, config_path, export)),
+        }
+    }
+
+    /// The days before whose own folder, under a `{date}`, holds a run that is still due; none where a day was asked for.
+    fn other_days(&self) -> std::collections::BTreeSet<NaiveDate> {
+        if self.target.date.is_some() {
+            return std::collections::BTreeSet::new();
+        }
+        let export = self.export;
+        let baseline = export.cdc.as_ref().is_some_and(|c| c.has_baseline());
+        let single = export.table.as_slice();
+        let tables = export.multiplex_tables().unwrap_or(single);
+        let legs = tables.iter().filter(|_| baseline);
+        let legs = legs.map(|table| crate::manifest::snapshot_leg_name(&export.name, table));
+        let names: Vec<String> = std::iter::once(export.name.clone()).chain(legs).collect();
+        let asked = expanded_destination(export, self.target);
+        let on = |day| expanded_destination(export, &self.target.on(day));
+        self.ledger
+            .other_days(&names, &asked, on)
+            .unwrap_or_default()
+    }
+
+    /// The due runs `read` finds; a state that does not say them is a finding where the last run is not the whole export.
+    fn due(
+        &self,
+        read: impl FnOnce(&DueLedger) -> Told<Vec<DueRun>>,
+        hard_failures: &mut Vec<String>,
+    ) -> Vec<DueRun> {
+        read(self.ledger).unwrap_or_else(|e| {
+            let told = format!(
+                "export '{}': only the last run was verified: the state that records the earlier \
+                 ones could not be read: {e}",
+                self.export.name
+            );
+            let whole = self.way_out.as_ref().is_some_and(WayOut::is_any_run);
+            if !whole && !hard_failures.contains(&told) {
+                hard_failures.push(told);
+            }
+            Vec::new()
+        })
+    }
+}
+
+/// The ledger the exports are graded against: none for a pinned prefix and for a depth that reads no part.
+fn ledger_of(config_path: &str, config: &Config, target: &ValidateTarget) -> DueLedger {
+    if seeded!("validate-answers-for-the-last-run-alone", true, false)
+        || target.prefix_override.is_some()
+        || !target.depth.runs_part_reconcile()
+    {
+        return DueLedger::empty();
+    }
+    DueLedger::open(config_path, &config.source)
+}
+
 /// Verify every prefix one export delivers to.
 fn verify_export(
-    export: &ExportConfig,
-    (target, warehouses): (&ValidateTarget, crate::load::target::Warehouses),
+    asked: &Asked<'_>,
     all_results: &mut Vec<ExportVerdict>,
     hard_failures: &mut Vec<String>,
 ) {
-    let expanded_dest = expanded_destination(export, target);
+    let export = asked.export;
+    let expanded_dest = expanded_destination(export, asked.target);
     let multiplex = export.multiplex_tables();
     let has_snapshot = export.mode == crate::config::ExportMode::Cdc
         && export.cdc.as_ref().is_some_and(|c| c.has_baseline());
     match multiplex {
         Some(tables) => {
             for table in tables {
+                let due = asked.due(
+                    |l| l.changes(&export.name, &expanded_dest, table),
+                    hard_failures,
+                );
                 verify_cdc_table(
                     crate::pipeline::cdc_job::dest_for_table(&expanded_dest, table),
                     format!("{}/{}", export.name, table),
                     table,
-                    export,
-                    (target, warehouses),
+                    asked,
+                    &due,
                     has_snapshot,
                     all_results,
                     hard_failures,
@@ -104,24 +200,30 @@ fn verify_export(
             }
         }
         None if export.mode == crate::config::ExportMode::Cdc => {
+            let table = export.table.as_deref().unwrap_or_default();
+            let due = asked.due(
+                |l| l.changes(&export.name, &expanded_dest, table),
+                hard_failures,
+            );
             verify_cdc_table(
                 expanded_dest,
                 export.name.clone(),
-                export.table.as_deref().unwrap_or_default(),
-                export,
-                (target, warehouses),
+                table,
+                asked,
+                &due,
                 has_snapshot,
                 all_results,
                 hard_failures,
             );
         }
         None => {
+            let due = asked.due(|l| l.at(&export.name, &expanded_dest), hard_failures);
             verify_one_prefix(
                 expanded_dest,
                 export.name.clone(),
                 Some(export.name.clone()),
-                export,
-                (target, warehouses),
+                asked,
+                &due,
                 false,
                 false,
                 all_results,
@@ -202,16 +304,33 @@ pub fn run_validate_command(
     let mut all_results: Vec<ExportVerdict> = Vec::with_capacity(exports.len());
     let mut hard_failures: Vec<String> = Vec::new();
 
+    let mut ledger = ledger_of(config_path, &config, &target);
     for export in &exports {
-        let graded = all_results.len();
-        verify_export(
+        let on = |day| expanded_destination(export, &target.on(day));
+        if let Err(e) = ledger.follow(&export.name, on) {
+            hard_failures.push(format!(
+                "export '{}': the folders of its earlier runs could not be read: {e}",
+                export.name
+            ));
+        }
+        let asked = Asked::new(
+            &config,
+            config_path,
             export,
             (&target, assembly.warehouses),
-            &mut all_results,
-            &mut hard_failures,
+            &ledger,
         );
-        for verdict in all_results.iter_mut().skip(graded) {
-            verdict.mode = Some(crate::plan::load_settings::load_mode_of(&config, export));
+        verify_export(&asked, &mut all_results, &mut hard_failures);
+        for day in asked.other_days() {
+            let of_day = target.on(day);
+            let asked = Asked::new(
+                &config,
+                config_path,
+                export,
+                (&of_day, assembly.warehouses),
+                &ledger,
+            );
+            verify_export(&asked, &mut all_results, &mut hard_failures);
         }
     }
 
@@ -321,11 +440,17 @@ pub fn grade_against_source(
             ));
             continue;
         }
+        let asked_prefix = resolved_prefix_for_display(&expanded_destination(export, target));
+        let passing = results.iter().position(|r| {
+            r.name == export.name
+                && r.resolved_prefix == asked_prefix
+                && r.verification.manifest_found
+                && r.verification.passed
+        });
         let unread = not_applicable(export, config.source.source_type).or_else(|| {
-            (!results.iter().any(|r| {
-                r.name == export.name && r.verification.manifest_found && r.verification.passed
-            }))
-            .then(|| "no passing delivery to read back".to_string())
+            passing
+                .is_none()
+                .then(|| "no passing delivery to read back".to_string())
         });
         if let Some(reason) = unread {
             let nested = format!("{}/", export.name);
@@ -342,9 +467,7 @@ pub fn grade_against_source(
             }
             continue;
         }
-        let Some(r) = results.iter_mut().find(|r| {
-            r.name == export.name && r.verification.manifest_found && r.verification.passed
-        }) else {
+        let Some(r) = passing.and_then(|at| results.get_mut(at)) else {
             continue;
         };
         let graded = crate::destination::create_destination(&expanded_destination(export, target))
@@ -440,17 +563,15 @@ pub struct ExportVerdict {
     pub resolved_prefix: String,
     pub verification: ManifestVerification,
     pub recorded_as: Option<(String, crate::config::DestinationConfig)>,
-    /// How the export reads its source, which decides how lost rows are delivered again.
-    pub mode: Option<crate::plan::load_settings::LoadMode>,
+    /// How this export delivers lost rows again.
+    pub way_out: Option<WayOut>,
 }
 
 impl ExportVerdict {
     /// How the export delivers again the rows its findings say are lost; `None` when none are.
-    fn delivers_again(&self) -> Option<String> {
-        let lost = self.verification.failures.iter().any(|f| f.loses_rows());
-        self.mode
-            .filter(|_| lost)
-            .map(|m| m.delivers_again(", then `rivet load` if the export is loaded"))
+    fn way_out(&self) -> Option<String> {
+        let lost = self.verification.failures.iter().any(Failure::loses_rows);
+        self.way_out.as_ref().filter(|_| lost).map(WayOut::told)
     }
 }
 
@@ -468,20 +589,22 @@ fn verify_cdc_table(
     table_dest: crate::config::DestinationConfig,
     display_name: String,
     table: &str,
-    export: &crate::config::ExportConfig,
-    (target, warehouses): (&ValidateTarget, crate::load::target::Warehouses),
+    asked: &Asked<'_>,
+    due: &[DueRun],
     has_snapshot: bool,
     all_results: &mut Vec<ExportVerdict>,
     hard_failures: &mut Vec<String>,
 ) {
     if has_snapshot {
         let snap = crate::pipeline::cdc_job::dest_for_table(&table_dest, "snapshot");
+        let leg = crate::manifest::snapshot_leg_name(&asked.export.name, table);
+        let baseline = asked.due(|l| l.at(&leg, &snap), hard_failures);
         verify_one_prefix(
             snap,
             format!("{display_name}/snapshot"),
-            Some(crate::manifest::snapshot_leg_name(&export.name, table)),
-            export,
-            (target, warehouses),
+            Some(leg),
+            asked,
+            &baseline,
             false,
             false,
             all_results,
@@ -492,8 +615,8 @@ fn verify_cdc_table(
         table_dest,
         display_name,
         None,
-        export,
-        (target, warehouses),
+        asked,
+        due,
         true,
         has_snapshot,
         all_results,
@@ -544,6 +667,7 @@ fn grade_part_values(
     dest: &dyn crate::destination::Destination,
     export: &ExportConfig,
     display_name: &str,
+    due: &[DueRun],
     all_results: &mut [ExportVerdict],
     hard_failures: &mut Vec<String>,
 ) {
@@ -556,7 +680,7 @@ fn grade_part_values(
             },
         );
     }
-    match crate::pipeline::value_readback::validate_manifest_checksums(dest, "") {
+    match crate::pipeline::value_readback::validate_manifest_checksums(dest, "", due) {
         Ok(found) => {
             use crate::pipeline::validate_manifest::Failure;
             use crate::pipeline::value_readback::ReadbackFault;
@@ -568,9 +692,10 @@ fn grade_part_values(
                     total: found.parts,
                 });
             }
-            if let Some(fault) = found.fault
-                && let Some(ev) = all_results.last_mut()
-            {
+            for fault in found.faults {
+                let Some(ev) = all_results.last_mut() else {
+                    break;
+                };
                 ev.verification.passed = false;
                 let failure = match fault {
                     ReadbackFault::AlteredPart(p) => p.into(),
@@ -599,13 +724,14 @@ fn verify_one_prefix(
     expanded_dest: crate::config::DestinationConfig,
     display_name: String,
     ran_as: Option<String>,
-    export: &crate::config::ExportConfig,
-    (target, warehouses): (&ValidateTarget, crate::load::target::Warehouses),
+    asked: &Asked<'_>,
+    due: &[DueRun],
     run_cdc_pos_check: bool,
     drop_snapshot_untracked: bool,
     all_results: &mut Vec<ExportVerdict>,
     hard_failures: &mut Vec<String>,
 ) {
+    let (export, target) = (asked.export, asked.target);
     let resolved_prefix = resolved_prefix_for_display(&expanded_dest);
     let recorded_as = ran_as
         .filter(|_| target.prefix_override.is_none())
@@ -627,7 +753,7 @@ fn verify_one_prefix(
         );
         return;
     }
-    match verify_at_destination(warehouses, &*dest, "", target.depth) {
+    match verify_with_due(asked.warehouses, &*dest, "", target.depth, due) {
         Ok(mut v) => {
             v.enforce_content_policy(export.verify.requires_content());
             if drop_snapshot_untracked {
@@ -643,14 +769,21 @@ fn verify_one_prefix(
                 v.require_manifest_present(&resolved_prefix);
             } else if let Some(window) = &export.partition_window {
                 v.require_partition_delivered(&resolved_prefix, &window.parent);
+            } else if !due.is_empty() {
+                v.require_recorded_delivery(&resolved_prefix, &export.name);
             }
+            let delivered = v.manifest_found || !due.is_empty();
+            let way_out = asked.way_out.clone().map(|way| match delivered {
+                true => way,
+                false => way.of_an_undelivered(),
+            });
             let manifest_verified = v.manifest_found && v.passed;
             all_results.push(ExportVerdict {
                 name: display_name.clone(),
                 resolved_prefix,
                 verification: v,
                 recorded_as,
-                mode: None,
+                way_out,
             });
             if target.depth.runs_part_download()
                 && run_cdc_pos_check
@@ -659,7 +792,14 @@ fn verify_one_prefix(
                 grade_positions(&*dest, &display_name, all_results, hard_failures);
             }
             if target.depth.runs_part_download() && manifest_verified {
-                grade_part_values(&*dest, export, &display_name, all_results, hard_failures);
+                grade_part_values(
+                    &*dest,
+                    export,
+                    &display_name,
+                    due,
+                    all_results,
+                    hard_failures,
+                );
             }
         }
         Err(e) => {
@@ -673,7 +813,7 @@ fn verify_one_prefix(
 
 /// One line under the findings that lost rows: how this export delivers them again.
 fn render_way_out(h: &mut impl std::io::Write, r: &ExportVerdict) -> std::io::Result<()> {
-    match r.delivers_again() {
+    match r.way_out() {
         Some(way) => writeln!(h, "  way out:   restore the files from a copy, or: {way}"),
         None => Ok(()),
     }
@@ -820,7 +960,7 @@ fn render_json(
                     "export_name": r.name,
                     "resolved_prefix": r.resolved_prefix,
                     "verification": verification_json(&r.verification),
-                    "way_out": r.delivers_again(),
+                    "way_out": r.way_out(),
                 })
             })
             .collect::<Vec<_>>(),
@@ -919,7 +1059,7 @@ pub mod test_support {
                 };
                 (export.to_string(), dest)
             }),
-            mode: None,
+            way_out: None,
         }
     }
 }
@@ -927,10 +1067,12 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use crate::config::{Config, ExportConfig};
+    use crate::pipeline::due_delivery::{DueLedger, WayOut};
+    use crate::pipeline::test_warehouse::TEST_WAREHOUSES;
     use crate::pipeline::validate_cmd::test_support::*;
     use crate::pipeline::validate_cmd::{
-        ExportVerdict, ValidateOutputFormat, ValidateTarget, grade_against_source,
-        nothing_to_validate, render_pretty, report_unexpanded_partitions,
+        Asked, ExportVerdict, ValidateOutputFormat, ValidateTarget, grade_against_source,
+        ledger_of, nothing_to_validate, render_pretty, report_unexpanded_partitions,
         resolved_prefix_for_display, run_validate_command, settle_recorded_deliveries,
         verdict_fails_exit, verify_export,
     };
@@ -1009,10 +1151,13 @@ mod tests {
         }
     }
 
-    /// A verdict over lost rows ends with the way out of its export's mode; one that lost none, or whose mode is unknown, prints none.
+    /// A verdict over lost rows ends with the way out of its export; one that lost none, or has no way out, prints none.
     #[test]
     fn only_lost_rows_are_followed_by_the_way_out_of_the_mode() {
-        use crate::plan::load_settings::LoadMode;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
+        let way = WayOut::of(&config, "c.yaml", &config.exports[0]);
         let missing = || VFailure::PartMissing {
             part_id: 0,
             path: "part-0.parquet".into(),
@@ -1024,7 +1169,7 @@ mod tests {
         let unread = || VFailure::ManifestReadError {
             detail: "permission denied".into(),
         };
-        let printed = |failure: VFailure, mode: Option<LoadMode>| {
+        let printed = |failure: VFailure, way_out: Option<WayOut>| {
             let verdict = ExportVerdict {
                 verification: ManifestVerification {
                     legacy_run: false,
@@ -1032,22 +1177,22 @@ mod tests {
                     failures: vec![failure],
                     ..ManifestVerification::legacy()
                 },
-                mode,
+                way_out,
                 ..bare_verdict("orders", "file:///data/out", false)
             };
             let mut out: Vec<u8> = Vec::new();
             render_pretty(&mut out, &[verdict], &[]).unwrap();
             String::from_utf8(out).unwrap()
         };
-        for mode in [LoadMode::Full, LoadMode::Incremental, LoadMode::Cdc] {
-            let way = mode.delivers_again(", then `rivet load` if the export is loaded");
-            let line = format!("  way out:   restore the files from a copy, or: {way}\n");
-            let text = printed(missing(), Some(mode));
-            assert!(text.contains(&line), "{mode:?}: {text}");
-            for kept in [untracked(), unread()] {
-                let text = printed(kept, Some(mode));
-                assert!(!text.contains("way out:"), "{mode:?}: {text}");
-            }
+        let line = format!(
+            "  way out:   restore the files from a copy, or: {}\n",
+            way.told()
+        );
+        let text = printed(missing(), Some(way.clone()));
+        assert!(text.contains(&line), "{text}");
+        for kept in [untracked(), unread()] {
+            let text = printed(kept, Some(way.clone()));
+            assert!(!text.contains("way out:"), "{text}");
         }
         assert!(!printed(missing(), None).contains("way out:"));
     }
@@ -1081,7 +1226,7 @@ mod tests {
             resolved_prefix: "./output/orders/".into(),
             verification: ManifestVerification::legacy(),
             recorded_as: None,
-            mode: None,
+            way_out: None,
         };
         let mut out: Vec<u8> = Vec::new();
         render_pretty(&mut out, std::slice::from_ref(&verdict), &[]).unwrap();
@@ -1109,7 +1254,7 @@ mod tests {
                     ..read_error_verdict()
                 },
                 recorded_as: None,
-                mode: None,
+                way_out: None,
             };
             let mut out: Vec<u8> = Vec::new();
             render_pretty(&mut out, &[verdict], errors).unwrap();
@@ -1740,13 +1885,18 @@ mod tests {
         let cfg = serde_yaml_ng::from_str::<Config>(
             "source:\n  type: postgres\n  url: postgresql://localhost/db\nexports:\n\
              \x20 - { name: inc, table: t, mode: incremental, cursor_column: u, format: parquet, destination: { type: local, path: /tmp/x } }\n\
+             \x20 - { name: day, table: t, mode: full, format: parquet, destination: { type: local, path: /tmp/x } }\n\
              \x20 - { name: gone, table: t, mode: full, format: parquet, destination: { type: local, path: /tmp/x } }\n",
         )
         .expect("a config");
-        let mut inc = bare_verdict("inc", "u", false);
-        inc.verification.manifest_found = true;
-        inc.verification.passed = true;
-        let mut results = vec![inc, bare_verdict("gone", "u", false)];
+        let passing_elsewhere = |name: &str| {
+            let mut verdict = bare_verdict(name, "u", false);
+            verdict.verification.manifest_found = true;
+            verdict.verification.passed = true;
+            verdict
+        };
+        let gone = bare_verdict("gone", "u", false);
+        let mut results = vec![passing_elsewhere("inc"), passing_elsewhere("day"), gone];
         let mut hard = Vec::new();
         grade_against_source(
             crate::pipeline::TEST_ENGINES,
@@ -1973,6 +2123,113 @@ mod tests {
         assert!(v.has_failures() && !v.legacy_run && verdict_fails_exit(v));
     }
 
+    /// The state is asked for the due runs where parts are read and no `--prefix` pins the last run.
+    #[test]
+    fn the_state_is_asked_at_every_depth_that_reads_parts_without_a_pinned_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        std::fs::write(dir.path().join(".rivet_state.db"), "no database").unwrap();
+        let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
+        let asks = |depth, prefix: Option<&str>| {
+            let target = ValidateTarget {
+                depth,
+                prefix_override: prefix.map(str::to_string),
+                ..Default::default()
+            };
+            let ledger = ledger_of(cfg.to_str().unwrap(), &config, &target);
+            ledger.at("orders", &config.exports[0].destination).is_err()
+        };
+        assert!(asks(ValidateDepth::Sample, None) && asks(ValidateDepth::Full, None));
+        assert!(!asks(ValidateDepth::Light, None) && !asks(ValidateDepth::Full, Some("p")));
+    }
+
+    /// A recorded run whose files are all gone fails with the way out of its mode, and a prefix no run delivered to with a plain run.
+    #[test]
+    fn a_lost_due_run_is_told_with_the_way_out_of_its_mode() {
+        for recorded in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out");
+            std::fs::create_dir_all(&out).unwrap();
+            let cfg = write_cfg(dir.path(), &out);
+            let yaml = std::fs::read_to_string(&cfg).unwrap();
+            let cursor = "mode: incremental\n    cursor_column: id";
+            std::fs::write(&cfg, yaml.replace("mode: full", cursor)).unwrap();
+            let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
+            let dest = &config.exports[0].destination;
+            if recorded {
+                record_run(&cfg, "orders", "r1", &dest.uri(), "success");
+                let state = crate::state::StateStore::open(cfg.to_str().unwrap()).unwrap();
+                let source = config.source.state_key();
+                state.runs().record_run_source("r1", &source).unwrap();
+                let part = crate::state::DurablePart {
+                    run_id: "r1",
+                    export_name: "orders",
+                    file_name: "p",
+                    rows: 1,
+                    bytes: 1,
+                    format: "parquet",
+                    compression: None,
+                    mode: "incremental",
+                    cursor_high: None,
+                    content_fingerprint: "xxh3:1",
+                    content_md5: "",
+                };
+                state.parts().record_durable_part(part).unwrap();
+            }
+            let (target, mut results) = (ValidateTarget::default(), Vec::new());
+            let ledger = ledger_of(cfg.to_str().unwrap(), &config, &target);
+            let asked = Asked::new(
+                &config,
+                "c.yaml",
+                &config.exports[0],
+                (&target, TEST_WAREHOUSES),
+                &ledger,
+            );
+            verify_export(&asked, &mut results, &mut Vec::new());
+            let way = results[0].way_out.as_ref().unwrap();
+            assert_eq!(way.is_any_run(), !recorded);
+            assert_eq!(results[0].verification.has_failures(), recorded);
+        }
+    }
+
+    /// A state that does not answer is one finding of an export whose last run is not the whole of it, and none of any other.
+    #[test]
+    fn an_unanswered_question_is_told_once_and_only_of_a_cursor_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = write_cfg(dir.path(), &dir.path().join("out"));
+        let full = std::fs::read_to_string(&cfg).unwrap();
+        let cursor = full.replace("mode: full", "mode: incremental\n    cursor_column: id");
+        for (yaml, want) in [(full, 0), (cursor, 1)] {
+            std::fs::write(&cfg, yaml).unwrap();
+            let config = Config::load_with_params(cfg.to_str().unwrap(), None).unwrap();
+            let (target, ledger) = (ValidateTarget::default(), DueLedger::empty());
+            let asked = Asked::new(
+                &config,
+                "c.yaml",
+                &config.exports[0],
+                (&target, TEST_WAREHOUSES),
+                &ledger,
+            );
+            let mut told = Vec::new();
+            for _ in 0..2 {
+                assert!(asked.due(|_| Err("[CODE] no".into()), &mut told).is_empty());
+            }
+            assert_eq!(told.len(), want, "{told:?}");
+        }
+    }
+
+    /// A target asked for another day keeps all else it asks.
+    #[test]
+    fn a_target_on_another_day_changes_its_day_alone() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 31);
+        let asked = ValidateTarget {
+            depth: ValidateDepth::Sample,
+            ..Default::default()
+        };
+        let on = asked.on(day.unwrap());
+        assert_eq!((on.date, on.depth), (day, ValidateDepth::Sample));
+    }
+
     /// A bare verdict with no recorded success for its export at its prefix stays the legacy pass.
     #[test]
     fn a_bare_verdict_without_a_recorded_success_stays_legacy() {
@@ -2125,21 +2382,22 @@ mod tests {
         let batch = write_cfg(dir.path(), &dir.path().join("out"));
         let cdc = write_single_cdc_cfg(dir.path(), &dir.path().join("cdc-out"));
         let recorded = |cfg: &Path, prefix: Option<&str>| {
-            let export = Config::load_with_params(cfg.to_str().unwrap(), None)
-                .unwrap()
-                .exports
-                .remove(0);
+            let path = cfg.to_str().unwrap();
+            let config = Config::load_with_params(path, None).unwrap();
             let target = ValidateTarget {
                 prefix_override: prefix.map(str::to_string),
                 ..ValidateTarget::default()
             };
             let (mut results, mut hard) = (Vec::new(), Vec::new());
-            verify_export(
-                &export,
-                (&target, crate::pipeline::TEST_ASSEMBLY.warehouses),
-                &mut results,
-                &mut hard,
+            let ledger = DueLedger::empty();
+            let asked = Asked::new(
+                &config,
+                path,
+                &config.exports[0],
+                (&target, TEST_WAREHOUSES),
+                &ledger,
             );
+            verify_export(&asked, &mut results, &mut hard);
             assert!(hard.is_empty(), "{hard:?}");
             results
                 .into_iter()

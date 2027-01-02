@@ -185,6 +185,7 @@ impl GcsStore {
                     .content_md5()
                     .filter(|_| self.lists_md5)
                     .map(str::to_string),
+                changed_at: e.metadata().last_modified().map(Into::into),
             })
             .collect())
     }

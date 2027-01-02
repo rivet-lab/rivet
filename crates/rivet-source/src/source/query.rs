@@ -26,11 +26,12 @@ fn cursor_columns(plan: &IncrementalCursorPlan) -> anyhow::Result<CursorColumns<
     })
 }
 
-/// Build the effective extraction query for a base query + optional incremental cursor.
+/// Build the effective extraction query for a base query + optional incremental cursor; `upper`, inclusive, asks for the rows an earlier run read, NULL cursors with its first and settled ones without a second wait.
 pub(crate) fn build_incremental_query(
     base_query: &Statement,
     incremental: Option<&IncrementalCursorPlan>,
     cursor: Option<&CursorState>,
+    upper: Option<&str>,
     engine: SqlEngine,
 ) -> anyhow::Result<BuiltQuery> {
     let Some(plan) = incremental else {
@@ -41,7 +42,7 @@ pub(crate) fn build_incremental_query(
         engine,
         base_query,
         cursor_columns(plan)?,
-        last,
+        (last, upper),
     ))
 }
 
@@ -115,7 +116,13 @@ pub fn build_export_query(
             let window = (cursor, request.upper_bound);
             keyset_page_sql(engine, request.query, &plan.primary_column, window, limit)
         }
-        _ => build_incremental_query(request.query, request.incremental, request.cursor, engine)?,
+        _ => build_incremental_query(
+            request.query,
+            request.incremental,
+            request.cursor,
+            request.upper_bound,
+            engine,
+        )?,
     })
 }
 
@@ -393,6 +400,7 @@ mod tests {
             &asked(base_query),
             incremental,
             cursor,
+            None,
             engine,
         )
         .unwrap()
@@ -408,6 +416,7 @@ mod tests {
             &asked("SELECT 1"),
             Some(&plan),
             None,
+            None,
             pg,
         );
         let edge = build_edge_query(&asked("SELECT 1"), &plan, None, CursorEdge::Newest, pg);
@@ -416,6 +425,49 @@ mod tests {
             let err = err.expect("refused");
             crate::error::assert_coded(&err, "RIVET_INTERNAL_SOURCE_INVARIANT", 6);
         }
+    }
+
+    /// The rows of an earlier run: up to its high, with the NULL cursors its first run delivered and no second settle wait.
+    #[test]
+    fn an_upper_bound_asks_for_the_rows_an_earlier_run_read() {
+        let build = crate::source::query::build_incremental_query;
+        let mut settled = single("updated_at");
+        settled.settle = Some(crate::source::cursor_plan::SettlePlan {
+            after_secs: 60,
+            column: Some("seen_at".into()),
+        });
+        for plan in [&single("updated_at"), &settled] {
+            for (after, want) in [
+                (
+                    None,
+                    "WHERE (\"updated_at\" <= E'9' OR \"updated_at\" IS NULL) ORDER BY",
+                ),
+                (
+                    Some("5"),
+                    "WHERE \"updated_at\" > E'5' AND \"updated_at\" <= E'9' ORDER BY",
+                ),
+            ] {
+                let from = cursor_with(after);
+                let pg = SqlEngine::Postgres;
+                let sql = build(&asked("SELECT 1"), Some(plan), Some(&from), Some("9"), pg)
+                    .unwrap()
+                    .sql
+                    .into_text();
+                assert!(sql.contains(want), "{after:?}: {sql}");
+            }
+        }
+        let pair = coalesce("updated_at", "created_at");
+        let sql = build(
+            &asked("SELECT 1"),
+            Some(&pair),
+            None,
+            Some("9"),
+            SqlEngine::Mysql,
+        )
+        .unwrap()
+        .sql
+        .into_text();
+        assert!(sql.contains("<= '9' OR COALESCE("), "{sql}");
     }
 
     #[test]

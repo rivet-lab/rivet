@@ -1579,7 +1579,7 @@ define_scenarios! {
     RefusalLoadLostPartIncremental => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__incremental",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: an incremental run lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Incremental)],
         body: Body::LiveSource(LiveBody {
@@ -1591,7 +1591,7 @@ define_scenarios! {
     RefusalLoadLostPartKeysetIncremental => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__keyset_incremental",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a `keyset_incremental` run lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         needs: &[Capability::Mode(ExportMode::Chunked)],
         body: Body::LiveSource(LiveBody {
@@ -1603,7 +1603,7 @@ define_scenarios! {
     RefusalLoadLostPartResume => {
         matrix: FailLoud,
         id: "refusal_load_lost_part__resume",
-        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run lost one part; two loads name the part, exit 5 and leave the table as it was, and a new prefix, `rivet state reset`, `rivet run`, then load delivers the source.",
+        what: "RIVET_LOAD_RUN_NOT_LOADABLE into ClickHouse: a MongoDB `resume: true` run lost one part; two loads name the part, exit 5 and leave the table as it was, and `rivet run --resume`, then load delivers the source.",
         codes: &[codes::LOAD_RUN_NOT_LOADABLE],
         body: Body::External(External {
             file: "tests/live/live_load_missing_part.rs",
@@ -7361,7 +7361,7 @@ define_scenarios! {
     ContractWayOutValidateIncremental => {
         matrix: OperatorContract,
         id: "way_out_validate_incremental",
-        what: "`rivet validate` finds a part of an incremental export gone or cut, its manifest gone, or the whole prefix gone: it prints that this export needs a new `destination.prefix` and `rivet state reset`; done as printed, the new prefix holds every row of the source once and `validate` passes",
+        what: "`rivet validate` finds a part of an incremental export gone or cut, its manifest gone, or the whole prefix gone: it prints `rivet run --resume`, which reads the rows of every missing file again; done as printed, the prefix holds every row of the source once and `validate` passes",
         codes: &[codes::VALIDATE_FAILED],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody {

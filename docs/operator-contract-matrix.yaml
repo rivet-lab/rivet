@@ -1149,7 +1149,7 @@ scenarios:
     oracle: { test: reserved_column_is_refused_into_snowflake_oracle }
 
   - id: way_out_validate_incremental
-    what: "`rivet validate` finds a part of an incremental export gone or cut, its manifest gone, or the whole prefix gone: it prints that this export needs a new `destination.prefix` and `rivet state reset`; done as printed, the new prefix holds every row of the source once and `validate` passes"
+    what: "`rivet validate` finds a part of an incremental export gone or cut, its manifest gone, or the whole prefix gone: it prints `rivet run --resume`, which reads the rows of every missing file again; done as printed, the prefix holds every row of the source once and `validate` passes"
     code: [RIVET_VALIDATE_FAILED]
     needs: [mode_incremental]
     postgres: { test: validate_says_how_an_incremental_export_delivers_lost_rows_again_postgres }

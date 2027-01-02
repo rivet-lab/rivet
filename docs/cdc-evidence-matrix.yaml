@@ -188,6 +188,14 @@ defects:
     oracle: { na: "the stream's own frontier save is gated on `outstanding`, set when a commit is handed out and cleared only by an ack of that exact position; there is no latch a partial ack can clear" }
     mongo: { na: "no source-side acknowledgement: the default no-op ChangeStream::ack; the position moves only through the checkpoint the sink saves after a flush (roll_all) or at a fully acked drain" }
 
+  - id: validate-answers-for-the-last-run-alone
+    what: "a command that verifies a delivery reads the newest manifest alone, so the files of an earlier run that no later run replaced can be gone or damaged while it prints PASSED and exits 0"
+    postgres: { caught_by: ["validate_fails_on_a_removed_prefix_of_a_recorded_delivery_postgres", "postgres_cdc_resume_captures_only_new_changes"] }
+    mysql: { caught_by: ["validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mysql", "mysql_cdc_resume_captures_only_new_changes"] }
+    mssql: { caught_by: ["validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mssql", "mssql_cdc_resume_captures_only_new_changes"] }
+    oracle: { caught_by: ["validate_fails_on_a_removed_prefix_of_a_recorded_delivery_oracle", "oracle_cdc_resume_captures_only_new_changes"] }
+    mongo: { caught_by: ["validate_fails_on_a_removed_prefix_of_a_recorded_delivery_mongo", "mongo_cdc_resume_captures_only_new_changes"] }
+
   - id: position-below-log-start-moved-up
     what: "a resume position below the log's low watermark is moved up to it instead of refused, so the changes in between are skipped under exit 0"
     postgres: { na: "the seed is SQL Server's poll statement; this engine has no change-table low watermark to move a position up to" }

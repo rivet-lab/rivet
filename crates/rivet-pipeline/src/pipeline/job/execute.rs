@@ -1,5 +1,7 @@
 //! The one script every batch run goes through after its plan is resolved.
 
+use std::ops::ControlFlow;
+
 use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::journal::RunEvent;
@@ -7,7 +9,7 @@ use crate::pipeline::chunked::run_chunked_parallel_checkpoint;
 use crate::pipeline::dead_parts::{publish_under_lease, settle_run_lease};
 use crate::pipeline::finalize::{finalize_export, finalize_manifest, finalize_run_report};
 use crate::pipeline::job::gates::{
-    judge_reconcile, reconcile_counts, resolve_final_result, should_reconcile,
+    grade_restored, judge_reconcile, reconcile_counts, resolve_final_result, should_reconcile,
     validate_then_publish_marker, validation_gate,
 };
 use crate::pipeline::job::harm::{HarmBracket, run_diagnosis};
@@ -31,6 +33,7 @@ use crate::pipeline::job::status::{
     settle_summary_status,
 };
 use crate::pipeline::open_columns::{TypesFrom, judge_open_columns, read_tells_types};
+use crate::pipeline::restore::Restore;
 use crate::pipeline::single::{refuse_a_cursor_past_the_manifest, run_with_reconnect};
 use crate::pipeline::stored_progress::AdmittedProgress;
 use crate::pipeline::summary::RunSummary;
@@ -76,6 +79,8 @@ pub(super) struct RunTail<'a> {
     force: bool,
     /// The snapshot leg of a change-stream export.
     cdc_leg: bool,
+    /// The gone parts of a finished run `--resume` reads again first.
+    pub(super) restore: Option<Restore>,
     /// The quality measurements the units of a split export share.
     split_quality: Option<&'a crate::pipeline::quality_readback::SplitQuality>,
 }
@@ -100,6 +105,7 @@ impl<'a> RunTail<'a> {
                 false,
                 export.snapshot_parent.is_some()
             ),
+            restore: None,
             split_quality: opts.split_quality,
         }
     }
@@ -116,17 +122,20 @@ impl<'a> RunTail<'a> {
     }
 }
 
+/// What a run holds before it reads: its progress, its lease, and the plan of a recovered checkpoint run.
+type Claim<'s> = (
+    AdmittedProgress<'s>,
+    crate::state::LoadLease<'s>,
+    Option<ResolvedRunPlan>,
+);
+
 /// The export's run lease and progress claim, with the plan of a checkpoint run recovered from a dead one; the run copy and `_SUCCESS` earlier runs left missing are written first, because this run replaces the `manifest.json` that names them.
 fn claim_export_run<'s>(
     warehouses: crate::load::target::Warehouses,
     state: &'s StateStore,
     plan: &ResolvedRunPlan,
     tail: &TailPolicy<'_>,
-) -> Result<(
-    AdmittedProgress<'s>,
-    crate::state::LoadLease<'s>,
-    Option<ResolvedRunPlan>,
-)> {
+) -> Result<Claim<'s>> {
     let lease =
         chunked::claim_run(state, plan).map_err(|e| match crate::error::named_code(&e) {
             Some(_) => e,
@@ -146,12 +155,59 @@ fn claim_export_run<'s>(
             close_a_delivered_run(warehouses, state, plan, tail.family, &progress)?
         )
     );
+    Ok((progress, lease, recovered))
+}
+
+/// [`claim_export_run`], then the gone parts of finished runs read again under that claim and graded; the told summary where the run ends with them, else the claim, once the destination names a delivery up to its stored cursor.
+fn claim_and_restore<'s>(
+    state: &'s StateStore,
+    plan: &ResolvedRunPlan,
+    tail: &TailPolicy<'_>,
+    meta: &mut MetaConn<'_>,
+) -> Result<ControlFlow<Box<RunSummary>, Claim<'s>>> {
+    let claim = claim_export_run(meta.warehouses(), state, plan, tail)?;
+    if let Some(restore) = &tail.run.restore {
+        let mut summary = OwedRow::none_for(plan);
+        let goes_on = restore.goes_on();
+        let count = should_reconcile(tail.run.allow_reconcile, plan.reconcile, goes_on);
+        restore.before_run(
+            meta.assembly(),
+            state,
+            plan,
+            &claim.1,
+            &mut summary,
+            &mut |own, m, graded| grade_restored(own, count, m, meta, graded),
+        )?;
+        if !goes_on {
+            return told_restore(meta.warehouses(), plan, tail, summary);
+        }
+    }
+    let (progress, _, recovered) = &claim;
     seeded!(
         "cursor-past-manifest-continued",
         (),
-        refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), &progress)?
+        refuse_a_cursor_past_the_manifest(recovered.as_ref().unwrap_or(plan), progress)?
     );
-    Ok((progress, lease, recovered))
+    Ok(ControlFlow::Continue(claim))
+}
+
+/// The end of a run that only restored: its `--validate` verdict, then its `summary` printed, reported and notified.
+fn told_restore<C>(
+    warehouses: crate::load::target::Warehouses,
+    plan: &ResolvedRunPlan,
+    tail: &TailPolicy<'_>,
+    mut summary: RunSummary,
+) -> Result<ControlFlow<Box<RunSummary>, C>> {
+    if plan.validate {
+        summary.validated = Some(true);
+        finalize::finalize_validate_manifest(warehouses, plan, &mut summary, tail.kind);
+        validation_gate(&summary)?;
+    }
+    summary.print();
+    finalize_run_report(tail.config_path, &summary, tail.kind);
+    crate::notify::maybe_send(tail.run.notifications, &summary);
+    summary.told = true;
+    Ok(ControlFlow::Break(Box::new(summary)))
 }
 
 /// Run `plan` on the batch runner its strategy dispatches to.
@@ -403,11 +459,12 @@ pub(super) fn execute_resolved_plan(
         Err(e) => return refused_to_start(plan, e),
     };
     let plan = bound.plan.as_ref().unwrap_or(plan);
-    let (progress, run_lease, recovered) =
-        match claim_export_run(meta.warehouses(), state, plan, &tail) {
-            Ok(claim) => claim,
-            Err(e) => return refused_to_start(plan, e),
-        };
+    let claimed = claim_and_restore(state, plan, &tail, &mut meta);
+    let (progress, run_lease, recovered) = match claimed {
+        Ok(ControlFlow::Continue(claim)) => claim,
+        Ok(ControlFlow::Break(ended)) => return (Ok(()), *ended),
+        Err(e) => return refused_to_start(plan, e),
+    };
     let plan = recovered.as_ref().unwrap_or(plan);
     let meter = RunMeter::running();
     let (owed, mut summary) = OwedRow::opened(plan);

@@ -21,7 +21,7 @@ postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1
 rivet-config = { workspace = true }
 rivet-core = { workspace = true }
 rivet-env = { workspace = true }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["backup", "bundled"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }

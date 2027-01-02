@@ -180,14 +180,10 @@ pub(crate) struct CloudDestination<B: CloudBackend> {
 /// Default retry budget for real exports: OpenDAL retries individual HTTP calls this many times before giving up to the chunk worker's outer loop.
 const DEFAULT_MAX_RETRIES: usize = 5;
 
-/// Normalize a destination prefix to the object-store trailing-slash convention.
-fn normalize_prefix(p: String) -> String {
-    let p = p.trim_start_matches('/').to_string();
-    if p.is_empty() || p.ends_with('/') {
-        p
-    } else {
-        format!("{p}/")
-    }
+/// A destination prefix as the store's keys spell it: no empty segment and no `.`, since a key is written without them, and a slash at the end.
+fn normalize_prefix(p: &str) -> String {
+    let segments = p.split('/').filter(|segment| !matches!(*segment, "" | "."));
+    segments.map(|segment| format!("{segment}/")).collect()
 }
 
 /// Whether the error a listing's first page ended with says the container is absent.
@@ -254,7 +250,7 @@ impl<B: CloudBackend> CloudDestination<B> {
             B::build_operator(config)?.layer(retry_layer(max_times, &crate::error::retry::spent));
         let op = blocking::Operator::new(async_op).or_code(&codes::DEST_REQUEST_FAILED)?;
 
-        let prefix = normalize_prefix(config.prefix.clone().unwrap_or_default());
+        let prefix = normalize_prefix(config.prefix.as_deref().unwrap_or_default());
 
         Ok(Self {
             _runtime: runtime,
@@ -449,6 +445,7 @@ impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
                 } else {
                     None
                 },
+                changed_at: entry.metadata().last_modified().map(Into::into),
             });
         }
         Ok(out)
@@ -495,6 +492,7 @@ impl<B: CloudBackend> crate::destination::Destination for CloudDestination<B> {
                 key: key.to_string(),
                 size_bytes: meta.content_length(),
                 content_md5: meta.content_md5().map(str::to_string),
+                changed_at: meta.last_modified().map(Into::into),
             })),
             Err(e) if e.kind() == opendal::ErrorKind::NotFound => {
                 seeded!(
@@ -610,22 +608,29 @@ mod tests {
     use crate::config::{DestinationConfig, DestinationType};
     use crate::destination::gcs::GcsBackend;
 
+    /// The prefix a listing is cut by is the one opendal writes the keys under, so a listed key is relative whatever slashes the config has.
     #[test]
     fn normalize_prefix_appends_a_trailing_slash_only_when_needed() {
-        assert_eq!(normalize_prefix("exports/mydata".into()), "exports/mydata/");
-        assert_eq!(
-            normalize_prefix("exports/mydata/".into()),
-            "exports/mydata/"
-        );
-        assert_eq!(normalize_prefix(String::new()), "");
-        assert_eq!(normalize_prefix("a".into()), "a/");
-        assert_eq!(normalize_prefix("/lead/x/".into()), "lead/x/");
-        assert_eq!(normalize_prefix("/lead/x".into()), "lead/x/");
-        assert_eq!(
-            normalize_prefix("/".into()),
-            "",
-            "a lone slash is the bucket ROOT, not a directory named empty"
-        );
+        for (written, want) in [
+            ("exports/mydata", "exports/mydata/"),
+            ("exports/mydata/", "exports/mydata/"),
+            ("exports//mydata//", "exports/mydata/"),
+            ("/lead/x", "lead/x/"),
+            (" /lead/x/", " /lead/x/"),
+            ("./lead/./x", "lead/x/"),
+            ("a", "a/"),
+            ("", ""),
+            ("/", ""),
+        ] {
+            let prefix = normalize_prefix(written);
+            assert_eq!(prefix, want, "{written:?}");
+            let key = opendal::raw::normalize_path(&format!("{written}/part.parquet"));
+            assert_eq!(
+                key.strip_prefix(&prefix),
+                Some("part.parquet"),
+                "{written:?}"
+            );
+        }
     }
 
     #[test]
@@ -1115,6 +1120,7 @@ mod tests {
             key: "p/part.parquet".into(),
             size_bytes: 5,
             content_md5: Some("bWQ1".into()),
+            changed_at: Some(std::time::UNIX_EPOCH + std::time::Duration::from_hours(497_808)),
         };
         assert_eq!(listed, [part]);
         for (store, trusted) in [

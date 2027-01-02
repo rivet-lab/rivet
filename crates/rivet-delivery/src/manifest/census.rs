@@ -165,6 +165,14 @@ impl<'a> ManifestCensus<'a> {
             .collect()
     }
 
+    /// The [`Self::completed_split_units`] no later whole run or run of the same unit superseded.
+    pub fn standing_split_units(&self, family: &str) -> Vec<&CensusRun<'a>> {
+        self.completed_split_units(family)
+            .into_iter()
+            .filter(|r| !self.superseded(r))
+            .collect()
+    }
+
     /// The destination keys of every `Committed` part the runs of `family` declare; an empty family claims nothing.
     pub fn claimed_parts(
         &self,
@@ -508,6 +516,32 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["r1"]);
         assert!(census.completed_split_units("").is_empty());
+    }
+
+    /// A later run of the same unit or of the whole export takes a unit out of what stands; a later sibling does not.
+    #[test]
+    fn a_unit_stands_until_it_or_the_whole_export_runs_again() {
+        let unit = |run: &str, name: &str, started: &str| {
+            let mut unit = m(run, name, "daily");
+            unit.split_window = Some(window(None, Some("1000")));
+            unit.started_at = started.into();
+            keyed(run, unit)
+        };
+        let mut all = vec![
+            unit("r1", "daily#0", "2027-01-01T00:00:00Z"),
+            unit("r2", "daily#1", "2027-01-01T00:00:01Z"),
+            unit("r3", "daily#1", "2027-01-02T00:00:00Z"),
+        ];
+        let standing = |all: &[(String, RunManifest)]| -> Vec<String> {
+            let census = ManifestCensus::new(all);
+            let units = census.standing_split_units("daily");
+            units.iter().map(|r| r.manifest.run_id.clone()).collect()
+        };
+        assert_eq!(standing(&all), ["r1", "r3"]);
+        let mut whole = m("r4", "daily", "daily");
+        whole.started_at = "2027-01-03T00:00:00Z".into();
+        all.push(keyed("r4", whole));
+        assert!(standing(&all).is_empty());
     }
 
     /// A later-started split sibling that finished first does not supersede a live sibling.

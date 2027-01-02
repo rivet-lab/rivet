@@ -3,12 +3,12 @@
 pub mod state {
     pub use crate::state::{
         Accepted, BaselineLog, Boundary, CatalogMark, ChunkRuns, ChunkTaskInfo, ChunkTasks,
-        ContinuedRun, Cursors, DeliveredRun, DurablePart, ExportMetric, ExportProgression,
+        ContinuedRun, Cursors, DeliveredRun, DueRun, DurablePart, ExportMetric, ExportProgression,
         FilePart, FileRecord, FinishOutcome, FoundTable, Journals, KeysetRangePart, KeysetRangeRow,
         KeysetRanges, Landing, Leases, LoadLease, LoadRecord, LoadSpec, LoadSpecColumn, LoadSpecs,
         LoadStatus, Loads, MetricRow, Metrics, NOTHING_DONE, OnLeaseLoss, PartLog,
         PendingBaselines, Progress, ProgressClaim, ProgressKey, Progression, REPAIR_MODE,
-        RecordedRun, RunAggregate, RunAggregateEntry, RunScope, RunShape, Runs, RunsAt,
+        ReadRange, RecordedRun, RunAggregate, RunAggregateEntry, RunScope, RunShape, Runs, RunsAt,
         SchemaChange, SchemaColumn, Schemas, SlotPositions, SlotStream, StateRef, StateStore,
         StrategySnapshot, TargetTable, arrow_schema_to_columns, file_token, incarnation_of_tables,
         joins_capture, lock_wait_s, population_of, schema_change_between, schema_fingerprint,

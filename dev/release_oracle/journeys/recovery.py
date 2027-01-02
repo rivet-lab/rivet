@@ -23,7 +23,7 @@ from dev.release_oracle.core import docker_exec
 from .stand import GCS, Postgres, parquet_rows
 from .walk import UNPRIVILEGED, Walk
 
-UNFINISHED, GONE = "RIVET_STATE_CHUNK_RUN_UNFINISHED", "RIVET_DEST_COMMITTED_PART_GONE"
+UNFINISHED = "RIVET_STATE_CHUNK_RUN_UNFINISHED"
 
 
 def interrupted(w: Walk) -> None:
@@ -106,9 +106,9 @@ def damaged_files(w: Walk, t: str, of: str) -> None:
         w.cli(f"validate {of}", want=3, code="RIVET_VERIFY_", why=why)
     part.unlink()
     w.cli(f"validate {of}", want=3, code="RIVET_VERIFY_", why="a file is gone")
-    w.cli(f"run {of} --resume", want=5, code=GONE, why="a finished file is gone")
-    part.write_bytes(whole)
-    w.cli(f"validate {of}", why="the file is back")
+    w.cli(f"run {of} --resume", why="a finished file is gone: its rows are read again")
+    w.same("after the gone file was read again the files hold the source", w.files(w.latest()), w.source(t))
+    w.cli(f"validate {of}", why="the rows are back")
     manifest = part.parent / "manifest.json"
     text = manifest.read_text(encoding="utf-8")
     manifest.write_text(text[: len(text) // 2], encoding="utf-8")
