@@ -51,7 +51,7 @@ env_vars! {
     LockWait => "RIVET_LOCK_WAIT";
     /// Default of `--run-id` for `rivet load` and `rivet compact`: the correlation id stamped on warehouse jobs.
     RunId => "RIVET_RUN_ID";
-    /// Default of `rivet-mcp --pg-url`; also the name the example configs give `url_env`.
+    /// Default of `rivet-mcp --pg-url`, ignored when `--config` names a PostgreSQL source; also the name the example configs give `url_env`.
     DatabaseUrl => "DATABASE_URL";
     /// The pgBouncer admin console URL the MCP pgBouncer tools connect to.
     PgbouncerAdminUrl => "PGBOUNCER_ADMIN_URL";

@@ -222,16 +222,18 @@ fn a_relative_destination_path_moved_by_the_upgrade_is_refused_until_the_files_f
     );
 }
 
-/// The same upgrade from the pinned release before 0.32 (`RIVET_MIGRATION_CARRIER_BIN`), so the move and its refusal are graded every gate.
+/// The same upgrade from the pinned release before 0.32 (`RIVET_MIGRATION_CARRIER_BIN`), graded every gate, for a plain path and for one of a day and the export's name. Fix cell of #2207.
 #[test]
 #[ignore = "live: requires docker compose postgres and RIVET_MIGRATION_CARRIER_BIN"]
 fn a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow() {
-    relative_path_moved_from(
-        Rig::as_migration_carrier,
-        true,
-        "./out",
-        &["cursor_column: id"],
-    );
+    for path in ["./out", "./out/{date}/{export}"] {
+        relative_path_moved_from(
+            Rig::as_migration_carrier,
+            true,
+            path,
+            &["cursor_column: id"],
+        );
+    }
 }
 
 /// The same upgrade of a `partition_by` export, whose files name the partition they are of and lie a directory deeper under `{date}`. Fix cell of #2207.
