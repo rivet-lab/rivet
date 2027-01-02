@@ -8913,7 +8913,7 @@ seeds:
       mysql:
         na: "MySQL has no user-defined column types"
       mssql:
-        cells: [keyset_key_is_refused_mssql_alias_type_over_datetime2_7, keyset_key_is_refused_on_a_one_chunk_table_mssql_alias_type_over_datetime2_7, init_scaffolds_a_keyset_key_for_an_alias_type_over_datetime2_7_primary_key_mssql, "lib:the_sub_microsecond_probe_reads_the_system_type_under_an_alias"]
+        cells: [keyset_key_is_refused_mssql_alias_type_over_datetime2_7, keyset_key_is_refused_on_a_one_chunk_table_mssql_alias_type_over_datetime2_7, init_scaffolds_a_keyset_key_for_an_alias_of_datetime2_6_and_none_for_one_of_datetime2_7_mssql, "lib:the_sub_microsecond_probe_reads_the_system_type_under_an_alias"]
       oracle:
         na: "Oracle has no scalar alias types for a column"
       mongo:
@@ -8944,22 +8944,56 @@ seeds:
           - "lib:a_named_key_beside_a_static_bigquery_token_is_refused_by_code"
           - "lib:two_named_identities_are_refused_by_code"
 
-  - name: fine-timestamp-lands-at-microseconds
-    class: "a SQL Server datetime2(7) or datetimeoffset(7) column is delivered as a microsecond timestamp and its 7th digit is dropped, on batch and CDC, and the keyset or chunk key refusal that the microsecond landing causes stays"
-    history: "ADR-0038 CP1 engine step, owner decision 2026-11-18 (fix, do not ledger); RED on main 2026-11-18: the type ledger delivers Timestamp(ns), delivered Timestamp(us)"
+  - name: fine-timestamp-cut-reported-exact
+    class: "a SQL Server datetime2(7) or datetimeoffset(7) column is delivered at microseconds and reported exact, so `check`, `check --strict` and the run do not say that the 100 ns digit is cut"
+    history: "owner decision 2027-01-01: the default is microseconds, which holds every date of the type, and the cut digit is told; it replaces the nanosecond default of 2026-11-18, which stopped on 0001-01-01 and 9999-12-31"
     scope: source
-    switch: fine-timestamp-lands-at-microseconds
+    switch: fine-timestamp-cut-reported-exact
     engines:
       mssql:
-        cells: [mssql_cdc_delivers_values_as_batch_does, a_datetime2_7_key_delivers_the_seeded_ids_once_at_its_own_precision_mssql, "lib:a_fine_timestamp_column_is_nanoseconds_and_its_neighbours_are_untouched"]
+        cells: [a_fine_timestamp_is_microseconds_over_every_date_and_says_what_it_cuts, "lib:a_fine_timestamp_column_is_microseconds_and_says_what_it_drops"]
       postgres:
-        na: "PostgreSQL timestamp and timestamptz are microsecond natively, so no digit is lost"
+        na: "PostgreSQL timestamp and timestamptz are microsecond natively, so no digit is cut"
       mysql:
-        na: "MySQL datetime(6) and timestamp(6) are microsecond natively, so no digit is lost"
+        na: "MySQL datetime(6) and timestamp(6) are microsecond natively, so no digit is cut"
       mongo:
-        na: "a BSON date is millisecond natively, so no digit is lost"
+        na: "a BSON date is millisecond natively, so no digit is cut"
       oracle:
-        na: "2026-11-18: the Oracle TIMESTAMP(9) engine step (ADR-0038 CP1) is the follow-up PR; the seam lives on the SQL Server reader until it lands"
+        na: "an undeclared Oracle TIMESTAMP(7..9) is delivered as nanosecond text, so no digit is cut (seed oracle-timestamp-ns-undeclared-truncated)"
+
+  - name: fine-cursor-cut-with-its-column
+    class: "the stored cursor of an incremental export over a SQL Server datetime2(7) or datetimeoffset(7) column delivered at microseconds loses the 100 ns digit, so every idle run delivers the newest row again"
+    history: "up to 0.35.0 under `columns: timestamp`; found 2027-01-01 while microseconds became the default"
+    scope: source
+    switch: fine-cursor-cut-with-its-column
+    engines:
+      mssql:
+        cells: [an_idle_incremental_over_a_cut_cursor_delivers_nothing_again, "lib:a_cut_cursor_is_told_with_the_digits_of_the_server"]
+      postgres:
+        na: "PostgreSQL timestamp and timestamptz are microsecond natively, so no digit is cut"
+      mysql:
+        na: "MySQL datetime(6) and timestamp(6) are microsecond natively, so no digit is cut"
+      mongo:
+        na: "a BSON date is millisecond natively, so no digit is cut"
+      oracle:
+        na: "the Oracle reader refuses an incremental cursor finer than a microsecond (RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND)"
+
+  - name: recorded-nanoseconds-loaded-as-microseconds
+    class: "a run after an upgrade delivers a SQL Server datetime2(7) or datetimeoffset(7) column at microseconds for a warehouse table an earlier release loaded at nanoseconds, so one column holds rows with and without the 100 ns digit, or the load fails after the parts are written"
+    history: "2027-01-01: the microsecond default came with the guard; releases 0.34.0 and 0.35.0 recorded and loaded nanoseconds"
+    scope: source
+    switch: recorded-nanoseconds-loaded-as-microseconds
+    engines:
+      mssql:
+        cells: [recorded_nanoseconds_refuse_a_microsecond_run_before_it_writes, a_stream_of_recorded_nanoseconds_refuses_a_microsecond_run_before_it_writes, "lib:only_a_kept_recorded_unit_reaches_the_probe"]
+      postgres:
+        na: "no PostgreSQL release recorded a nanosecond column"
+      mysql:
+        na: "no MySQL release recorded a nanosecond column"
+      mongo:
+        na: "no MongoDB release recorded a nanosecond column"
+      oracle:
+        na: "no Oracle release recorded an undeclared nanosecond column: TIMESTAMP(7..9) is text"
 
   - name: mssql-ns-override-out-of-range-null
     class: "a SQL Server or Oracle value outside 1677-09-21..2262-04-11 under a `timestamp_ns` / `timestamp_tz_ns` override is written as NULL with exit 0 instead of being refused by code"
@@ -12194,7 +12228,7 @@ seeds:
 
   - name: mssql-time7-lands-at-microseconds
     class: "a SQL Server time(7) (the bare `time` default) is delivered as Time64(µs) and its 100ns digit is dropped, on batch and CDC, exit 0"
-    history: "type matrix class MSSQL_SCALE_SEVEN_TRUNC (known_red 2026-11-16, 68 pairs across ClickHouse, BigQuery and Snowflake); the twin of fine-timestamp-lands-at-microseconds (datetime2(7), #1083); owner decision 2026-11-20: fix, deliver Time64(ns)"
+    history: "type matrix class MSSQL_SCALE_SEVEN_TRUNC (known_red 2026-11-16, 68 pairs across ClickHouse, BigQuery and Snowflake); the twin of the datetime2(7) truncation (#1083); owner decision 2026-11-20: fix, deliver Time64(ns)"
     scope: source
     switch: mssql-time7-lands-at-microseconds
     engines:
@@ -15468,3 +15502,156 @@ seeds:
         cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
+
+  - name: apply-force-skips-a-finished-export
+    class: "`rivet apply <config> --resume --force` skips an export whose prefix is complete, though its help says it runs"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: one part before and after the forced apply on five engines, exit 0"
+    scope: source
+    switch: apply-force-skips-a-finished-export
+    engines:
+      postgres:
+        cells: [resume_force_runs_over_a_complete_prefix_postgres]
+      mysql:
+        cells: [resume_force_runs_over_a_complete_prefix_mysql]
+      mssql:
+        cells: [resume_force_runs_over_a_complete_prefix_mssql]
+      oracle:
+        cells: [resume_force_runs_over_a_complete_prefix_oracle]
+      mongo:
+        cells: [resume_force_runs_over_a_complete_prefix_mongo]
+
+  - name: failed-unit-not-journaled
+    class: "a run that failed at a chunk, page or range leaves a journal that names no failed unit"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: `ChunkFailed` only from the sequential checkpoint runner, none from the other five read shapes"
+    scope: source
+    switch: failed-unit-not-journaled
+    engines:
+      postgres:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_postgres]
+      mysql:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mysql]
+      mssql:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mssql]
+      oracle:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_oracle]
+      mongo:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mongo]
+
+  - name: failed-manifest-keeps-its-parts
+    class: "the parts of a run that failed stay beside the next delivery because the failed manifest names them, so a reader of every file sees their rows twice"
+    history: "2027-01-01 - asked by the owner on PR 2177: a failed run of any batch mode left its parts for good (PostgreSQL: 408 to 800 rows for 400)"
+    scope: source
+    switch: failed-manifest-keeps-its-parts
+    engines:
+      postgres:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_postgres, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      mysql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mysql, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      mssql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mssql, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      oracle:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_oracle, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      mongo:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mongo, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+
+  - name: window-run-keeps-the-parts-of-its-day
+    class: "a time_window run leaves the parts of a run of the same day that failed or died, although it reads the same window again, so a reader of every file sees the rows twice"
+    history: "2027-01-01 - asked on PR 2177: a failed and a killed time_window run, then a good one: 800 rows for 400 on PostgreSQL, MySQL, SQL Server and Oracle"
+    scope: source
+    switch: window-run-keeps-the-parts-of-its-day
+    engines:
+      postgres:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_postgres, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      mysql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mysql, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      mssql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mssql, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      oracle:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_oracle, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      mongo:
+        na: "a MongoDB source has no time_window mode"
+
+  - name: unit-read-refused-as-duplicate
+    class: "a run read in units that lost its source after a delivered file ends with RIVET_RUN_RETRY_WOULD_DUPLICATE (exit 3) in place of the lost connection (exit 2)"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: sequential chunked and keyset runs exit 3 where the parallel ones exit 2, five engines"
+    scope: source
+    switch: unit-read-refused-as-duplicate
+    engines:
+      postgres:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_postgres, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+      mysql:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_mysql, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+      mssql:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_mssql, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+      oracle:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_oracle, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+      mongo:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_mongo, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+
+  - name: dead-scratch-file-kept
+    class: "a temp file a killed run left in `TMPDIR` stays there for good"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: one file left after the kill and after the next run, five engines"
+    scope: source
+    switch: dead-scratch-file-kept
+    engines:
+      postgres:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_postgres]
+      mysql:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_mysql]
+      mssql:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_mssql]
+      oracle:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_oracle]
+      mongo:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_mongo]
+
+  - name: stop-loses-the-cause-the-history-files
+    class: "a stop that restates a driver error drops the group of the failure, so `error_class` is empty or taken from the words of the message"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: a missing table named `deadlock_gone` was filed as `deadlock`, five engines"
+    scope: source
+    switch: stop-loses-the-cause-the-history-files
+    engines:
+      postgres:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+      mysql:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+      mssql:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+      oracle:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+      mongo:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+
+  - name: range-query-of-a-parallel-run-asked-once
+    class: "the min/max question of a parallel chunked run is asked once, outside the retries, so one cut connection ends the run"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: one cut at the question, `max_retries: 1`: exit 2 and 0 retries, now exit 0 and 1 retry"
+    scope: source
+    switch: range-query-of-a-parallel-run-asked-once
+    engines:
+      postgres:
+        cells: ["lib:a_range_question_cut_once_is_asked_again"]
+      mysql:
+        cells: ["lib:a_range_question_cut_once_is_asked_again"]
+      mssql:
+        cells: ["lib:a_range_question_cut_once_is_asked_again"]
+      oracle:
+        cells: ["lib:a_range_question_cut_once_is_asked_again"]
+      mongo:
+        na: "MongoDB pages by `_id` and asks no range question"
+
+  - name: continued-run-recorded-twice
+    class: "a run that continues a stopped one leaves two success rows in `run_status` for one exit 0: its own and the continued run's"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: no_debris_after_stop range/after_chunk_file/fault, `run_end:success_row_without_delivery` on the four SQL engines"
+    scope: source
+    switch: continued-run-recorded-twice
+    engines:
+      postgres:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_postgres]
+      mysql:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_mysql]
+      mssql:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_mssql]
+      oracle:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_oracle]
+      mongo:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_mongo]

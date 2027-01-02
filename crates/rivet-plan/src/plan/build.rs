@@ -308,6 +308,7 @@ pub fn build_plan_on(
         bytes_read: Default::default(),
         parts_landed: Default::default(),
         nulled_cells: Default::default(),
+        window_day: Default::default(),
         single_pass_of,
         collection_incarnation: None,
         found_tables: Vec::new(),

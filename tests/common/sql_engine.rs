@@ -146,7 +146,7 @@ pub fn drop_table_sql(name: &str) -> String {
 }
 
 /// The statement that adds `rows`, a VALUES list or a query, to `table`.
-fn add_rows_sql(table: &str, rows: &str) -> String {
+pub fn add_rows_sql(table: &str, rows: &str) -> String {
     format!("INSERT INTO {table} {rows}")
 }
 

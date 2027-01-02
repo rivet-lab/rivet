@@ -130,7 +130,8 @@ fn failure_of_class(
     let stop = crate::error::CodedError::new(code, text)
         .over(class)
         .naming(number.and_then(errors::oracle_absent))
-        .refusing_value(number.is_some_and(errors::oracle_refuses_a_value));
+        .refusing_value(number.is_some_and(errors::oracle_refuses_a_value))
+        .in_group(number.and_then(errors::oracle_group));
     match number {
         Some(number) => stop.ruled(OraNumber(number)),
         None => stop,

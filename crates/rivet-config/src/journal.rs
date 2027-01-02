@@ -55,7 +55,7 @@ pub enum RunEvent {
         rows: i64,
         file_name: Option<String>,
     },
-    /// A chunk task failed (may be retried up to `max_chunk_attempts`).
+    /// A chunk, a keyset page or a key range failed after its retries, for the `attempt`th time in this run.
     ChunkFailed {
         chunk_index: i64,
         error: String,
@@ -178,6 +178,12 @@ impl RunJournal {
                 )
             })
             .collect()
+    }
+
+    /// How many times the chunk `index` failed so far.
+    pub fn failures_of_chunk(&self, index: i64) -> i64 {
+        let failed = |e: &&JournalEntry| matches!(e.event, RunEvent::ChunkFailed { chunk_index, .. } if chunk_index == index);
+        self.entries.iter().filter(failed).fold(0, |n, _| n + 1)
     }
 
     /// The longest single-chunk wall time in milliseconds; `None` when no `ChunkStarted` pairs with a `ChunkCompleted`.
