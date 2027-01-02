@@ -8,10 +8,10 @@ use crate::plan::{ExtractionStrategy, ResolvedRunPlan, build};
 use crate::source::Source;
 use crate::source::engine_interface::EngineInterface;
 use crate::sql::dialect::SqlEngine;
-use crate::sql::{KeyBound, KeySeeks, KeySide, Statement};
+use crate::sql::{KeyBound, KeySeeks, KeySide, Reach, Statement};
 use crate::types::{ColumnOverrides, RivetType};
 
-/// Most seeks one window is judged by: each one reads the source once where the column has no index.
+/// Most seeks one window is judged by.
 const SEEKS: usize = 5;
 
 /// A text below the window that means a day, or belongs to a column written so, in a form the comparison leaves out.
@@ -159,17 +159,39 @@ fn after(
     }
 }
 
-/// Whether the texts the window leaves out are days it may leave out, asked by the first text of each century below it; not known when the seeks or the seconds run out.
+/// What the days of `window` are judged over at no pass over its table: the whole column where an index sorts it, the first rows of any other table, nothing for a view, a join or a group.
+fn judged_rows(
+    src: &mut dyn Source,
+    engine: SqlEngine,
+    window: &Window<'_>,
+) -> Result<Option<Statement>> {
+    let Some(reach) = Reach::of(engine, window.query, window.column) else {
+        return Ok(None);
+    };
+    let Some(kind) = reach.kind_sql() else {
+        return Ok(None);
+    };
+    Ok(
+        match src.query_scalar_within(&kind, window.seconds)?.as_deref() {
+            Some("I") => reach.every_row(),
+            Some(_) => reach.head(),
+            None => None,
+        },
+    )
+}
+
+/// Whether the texts of `rows` the window leaves out are days it may leave out, asked by the first text of each century below it; not known when the seeks or the seconds run out.
 fn iso_days(
     src: &mut dyn Source,
     engine: SqlEngine,
     window: &Window<'_>,
+    rows: &Statement,
 ) -> Result<Answer<(), OtherForm>> {
     if seeded!("day-text-form-unchecked", true, false) {
         return Ok(Answer::proven((), Evidence::Rows));
     }
     let asked = std::time::Instant::now();
-    let seeks = KeySeeks::of(engine, window.query, window.column);
+    let seeks = KeySeeks::of(engine, rows, window.column);
     let until = KeyBound::new(KeySide::Below, window.opens.format("%Y-%m-%d").to_string());
     let (mut from, mut passed) = (KeyBound::new(KeySide::Past, ""), false);
     for _ in 0..SEEKS {
@@ -204,7 +226,11 @@ fn refuse_other_day_form(
     if !mappings.iter().any(text) {
         return Ok(());
     }
-    match iso_days(src, SqlEngine::try_from(source)?, window)?.settle(|no| no) {
+    let engine = SqlEngine::try_from(source)?;
+    let Some(rows) = judged_rows(src, engine, window)? else {
+        return Ok(());
+    };
+    match iso_days(src, engine, window, &rows)?.settle(|no| no) {
         Ok(_) => Ok(()),
         Err(No::NotKnown(_)) => {
             let why = "the texts below the window were not read to an end";
@@ -324,15 +350,27 @@ mod tests {
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
     use crate::types::{RivetType, SourceColumn, TypeMapping};
 
-    /// A source whose column `d` is read as `own` unless `columns:` declares it, and whose seeks land on `texts` in turn.
+    /// [`landing_in`] a table with an index that sorts `d`.
     fn landing(own: RivetType, texts: &[&'static str]) -> ScriptedSource {
+        landing_in(Some("I"), own, texts)
+    }
+
+    /// A source whose relation is of `kind`, whose column `d` is read as `own` unless `columns:` declares it, and whose seeks land on `texts` in turn.
+    fn landing_in(
+        kind: Option<&'static str>,
+        own: RivetType,
+        texts: &[&'static str],
+    ) -> ScriptedSource {
         let catalog = ScriptedCatalog::default().mapping_with(move |_, declared| {
             let column = SourceColumn::simple("d", "native", false);
             let read_as = declared.get("d").unwrap_or(&own).clone();
             Ok(vec![TypeMapping::from_source(&column, read_as)])
         });
         let (texts, at) = (texts.to_vec(), std::cell::Cell::new(0));
-        ScriptedSource::over(catalog).scalar_with(move |_| {
+        ScriptedSource::over(catalog).scalar_with(move |sql| {
+            if !sql.contains("ORDER BY") {
+                return Ok(kind.map(str::to_string));
+            }
             at.set(at.get() + 1);
             Ok(texts.get(at.get() - 1).map(|t| t.to_string()))
         })
@@ -414,7 +452,11 @@ mod tests {
             let mut src = landing(own.clone(), texts);
             let got = judged(&mut src, &config_of("mssql", WINDOW));
             assert_eq!(got.is_err(), refused, "{own:?} {texts:?}");
-            assert_eq!(src.seen_timeouts, vec![Some(7); asked], "{own:?} {texts:?}");
+            assert_eq!(
+                src.seen_timeouts,
+                vec![Some(7); asked + usize::from(asked > 0)],
+                "{own:?} {texts:?}"
+            );
             if let (Err(e), Some(last)) = (got, texts.last()) {
                 let found = format!("time_column `d` is text and holds {last:?}");
                 assert!(e.to_string().contains(&found), "{e:#}");
@@ -423,7 +465,7 @@ mod tests {
         }
         let mut endless = landing(RivetType::String, &["-"; 200]);
         judged(&mut endless, &config_of("mssql", WINDOW)).expect("the run goes on with a warning");
-        assert_eq!(endless.seen_timeouts.len(), 5);
+        assert_eq!(endless.seen_timeouts.len(), 6);
     }
 
     /// Each seek goes on from the next century, past the punctuation after two texts of it, and from the year of the window after an old day written day first.
@@ -450,8 +492,8 @@ mod tests {
         ] {
             let mut src = landing(RivetType::String, &texts);
             judged(&mut src, &config_of("postgres", WINDOW)).unwrap();
-            assert_eq!(src.seen_sql.len(), 3, "{texts:?}");
-            for (sql, from) in src.seen_sql.iter().zip(starts) {
+            assert_eq!(src.seen_sql.len(), 4, "{texts:?}");
+            for (sql, from) in src.seen_sql.iter().skip(1).zip(starts) {
                 assert!(
                     sql.contains(&format!("WHERE \"d\" {from} AND \"d\" < E'2")),
                     "{sql}"
@@ -459,6 +501,45 @@ mod tests {
                 assert!(sql.ends_with("ORDER BY \"d\" LIMIT 1"), "{sql}");
             }
         }
+    }
+
+    /// An index is sought over the whole column, a table without one over its first rows alone, and a view or a join not at all.
+    #[test]
+    fn no_question_reads_the_table_once_more() {
+        let config = config_of("postgres", WINDOW);
+        let ask = |kind, query: &str| {
+            let mut src = landing_in(kind, RivetType::String, &["01/12/2999"]);
+            let query = crate::sql::Statement::in_test(query);
+            let none = |_| panic!("the plan's own connection is asked");
+            let of = (&config, &config.exports[0]);
+            let refused = admit_window(Some(&mut src), none, of, &query, 7).is_err();
+            (refused, src.seen_sql)
+        };
+        for (kind, query, over) in [
+            (
+                Some("I"),
+                "SELECT d FROM t",
+                Some("(SELECT d AS \"d\" FROM t)"),
+            ),
+            (Some("T"), "SELECT d FROM t", Some("FROM t LIMIT 100)")),
+            (
+                Some("T"),
+                "SELECT d FROM t WHERE a = 1",
+                Some("(SELECT * FROM t LIMIT 100) t WHERE a = 1)"),
+            ),
+            (None, "SELECT d FROM v", None),
+        ] {
+            let (refused, asked) = ask(kind, query);
+            assert_eq!(refused, over.is_some(), "{query}");
+            assert_eq!(asked.len(), 1 + usize::from(refused), "{query}");
+            let sought = asked.get(1).zip(over);
+            assert!(
+                sought.is_none_or(|(sql, over)| sql.contains(over)),
+                "{asked:?}"
+            );
+        }
+        let join = ask(Some("I"), "SELECT d FROM t JOIN u ON t.id = u.id");
+        assert_eq!(join, (false, Vec::new()));
     }
 
     /// A text is read by its first digits: a year, a day or a month before the year, or no day.
@@ -623,6 +704,7 @@ mod tests {
             let case = format!("{strategy:?} {own:?} {source:?}");
             plan.source.source_type = source;
             plan.strategy = strategy;
+            plan.base_query = crate::sql::Statement::in_test("SELECT d FROM t");
             plan.column_overrides = [("d".to_string(), RivetType::String)].into();
             let got = readmit_sealed_window(&mut landing(own, &["01/12/2999"]), &plan);
             assert_eq!(got.is_err(), refused, "{case}");

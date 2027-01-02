@@ -1,6 +1,7 @@
 //! The dialect facts the four SQL engines share, keyed by [`SqlEngine`]: identifier quoting, derived-table aliases, the "first N rows" spellings, value literals and the source clock, the cursor bind marker, the count and row-estimate shapes, the uuid order and the era suffix, and the floors of the memory cap.
 
 use crate::engine::SourceType;
+use crate::sql::NamePart;
 use crate::sql::lexis::Lexis;
 use crate::sql::statement::Statement;
 
@@ -470,6 +471,87 @@ pub fn row_estimate_sql(engine: SqlEngine, table_ident: &str) -> Option<Statemen
             )))
         }
     }
+}
+
+/// What the catalog says `relation`, whose names are `parts`, is: `I` for a table with a whole, usable index that sorts `column` as the server does, `T` for any other table, no row for anything else, nor without `column` for a MySQL table of large values, which its derived rows would copy; `None` on Oracle, whose windows are not compared as text.
+pub(crate) fn table_kind_sql(
+    engine: SqlEngine,
+    relation: &str,
+    parts: &[NamePart],
+    column: Option<&NamePart>,
+) -> Option<Statement> {
+    let kind = |sorted: Option<String>| match sorted {
+        Some(exists) => format!("CASE WHEN EXISTS ({exists}) THEN 'I' ELSE 'T' END"),
+        None => "'T'".to_string(),
+    };
+    Some(Statement::spelled(match engine {
+        SqlEngine::Postgres => {
+            let sorted = column.map(|c| {
+                let name = match c.quoted {
+                    true => c.name.clone(),
+                    false => c.name.to_ascii_lowercase(),
+                };
+                format!(
+                    "SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
+                     JOIN pg_class x ON x.oid = i.indexrelid JOIN pg_am m ON m.oid = x.relam \
+                     JOIN pg_opclass o ON o.oid = i.indclass[0] \
+                     WHERE i.indrelid = c.oid AND a.attname = {} AND i.indisvalid AND i.indpred IS NULL \
+                     AND m.amname = 'btree' AND o.opcdefault AND i.indcollation[0] = a.attcollation",
+                    escape_pg_literal(&name)
+                )
+            });
+            format!(
+                "SELECT {} FROM pg_class c WHERE c.oid = to_regclass({}) AND c.relkind IN ('r', 'p', 'm') AND NOT c.relrowsecurity",
+                kind(sorted),
+                escape_pg_literal(relation)
+            )
+        }
+        SqlEngine::Mysql => {
+            let (table, schema) = parts.split_last()?;
+            let schema = schema.last().map_or_else(
+                || "DATABASE()".to_string(),
+                |s| escape_mysql_literal(&s.name),
+            );
+            let sorted = column.map(|c| {
+                format!(
+                    "SELECT 1 FROM information_schema.STATISTICS s WHERE s.TABLE_SCHEMA = t.TABLE_SCHEMA \
+                     AND s.TABLE_NAME = t.TABLE_NAME AND s.COLUMN_NAME = {} AND s.SEQ_IN_INDEX = 1 \
+                     AND s.INDEX_TYPE = 'BTREE' AND s.SUB_PART IS NULL /*!80000 AND s.IS_VISIBLE = 'YES' */",
+                    escape_mysql_literal(&c.name)
+                )
+            });
+            let copied = match column {
+                Some(_) => "",
+                None => {
+                    " AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS l WHERE l.TABLE_SCHEMA = t.TABLE_SCHEMA \
+                     AND l.TABLE_NAME = t.TABLE_NAME \
+                     AND l.DATA_TYPE IN ('mediumblob', 'longblob', 'mediumtext', 'longtext', 'json'))"
+                }
+            };
+            format!(
+                "SELECT {} FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = {schema} AND t.TABLE_NAME = {} AND t.TABLE_TYPE = 'BASE TABLE'{copied}",
+                kind(sorted),
+                escape_mysql_literal(&table.name)
+            )
+        }
+        SqlEngine::Mssql => {
+            let sorted = column.map(|c| {
+                format!(
+                    "SELECT 1 FROM sys.indexes i JOIN sys.index_columns k ON k.object_id = i.object_id AND k.index_id = i.index_id \
+                     JOIN sys.columns c ON c.object_id = k.object_id AND c.column_id = k.column_id \
+                     WHERE i.object_id = t.object_id AND c.name = {} AND k.key_ordinal = 1 AND i.type IN (1, 2) \
+                     AND i.is_disabled = 0 AND i.is_hypothetical = 0 AND i.has_filter = 0",
+                    escape_mssql_literal(&c.name)
+                )
+            });
+            format!(
+                "SELECT {} FROM sys.tables t WHERE t.object_id = OBJECT_ID({})",
+                kind(sorted),
+                escape_mssql_literal(relation)
+            )
+        }
+        SqlEngine::Oracle => return None,
+    }))
 }
 
 /// Quote `s` as an Oracle VARCHAR2 literal (`'` doubled).

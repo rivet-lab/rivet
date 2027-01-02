@@ -672,6 +672,20 @@ fn a_window_over_a_number_is_refused(engine: SqlEngine) {
     assert_eq!((ids.into_iter().collect::<Vec<_>>(), rows), (vec![0], 1));
 }
 
+/// A day written day first behind 300 days of a text column is found by the index that starts with the column, where the first rows do not show it.
+fn a_window_seeks_the_index_of_its_text(engine: SqlEngine) {
+    let columns = format!("k VARCHAR(40) NOT NULL, id {} PRIMARY KEY", engine.int32());
+    let (table, _guard) = engine.create("oes_ind", &columns);
+    let today = chrono::Utc::now().date_naive();
+    let days = (0..300).map(|n| format!("'{}'", today - chrono::Duration::days(n)));
+    let keys: Vec<String> = days.chain(["'01/12/2999'".to_string()]).collect();
+    insert_keys(engine, &table, &keys, 0);
+    engine.exec(&format!("CREATE INDEX {table}_k ON {table} (k)"));
+    let window = ["time_column: k", "days_window: 5"];
+    let rig = engine.staged(engine.rig(&table), "time_window", &window);
+    assert_refused(&rig.run(), Refused::by_code(NO_DAYS.0, NO_DAYS.1));
+}
+
 /// An empty table with a key `k` and an `id` constrained as `(k, id)` says, or keyed by both in [`Mode::Composite`]; the rig that exports it in `mode`, and the table's guard.
 fn seeking(
     engine: SqlEngine,
@@ -714,6 +728,9 @@ fn seeking(
     let rig = engine.staged(engine.rig(&export), kind, &seek);
     (table, rig, guard)
 }
+
+/// The body of a cell of a window over one table.
+type Window = fn(SqlEngine);
 
 /// The body of a cell: the engine, its key column type, the mode.
 type Cell = fn(SqlEngine, &str, Mode);
@@ -770,11 +787,19 @@ fn grade(engine: SqlEngine) {
         println!("ORDER-EQUALS-SEEK FAIL {engine:?}/ledger {line}");
     }
     red.extend(walk);
-    let number = catch_unwind(|| a_window_over_a_number_is_refused(engine));
-    let word = if number.is_ok() { "PASS" } else { "FAIL" };
-    println!("ORDER-EQUALS-SEEK {word} {engine:?}/number/Window");
-    if number.is_err() {
-        red.push(format!("{engine:?}/number/Window"));
+    let windows: [(&str, Window); 2] = [
+        ("number", a_window_over_a_number_is_refused),
+        ("index", a_window_seeks_the_index_of_its_text),
+    ];
+    let columns = day_columns(engine, chrono::Utc::now().date_naive());
+    let compares_text = columns.iter().any(|c| c.refused.contains(&Days::Window));
+    for (name, grade) in windows.into_iter().take(1 + usize::from(compares_text)) {
+        let passed = catch_unwind(|| grade(engine)).is_ok();
+        let word = if passed { "PASS" } else { "FAIL" };
+        println!("ORDER-EQUALS-SEEK {word} {engine:?}/{name}/Window");
+        if !passed {
+            red.push(format!("{engine:?}/{name}/Window"));
+        }
     }
     assert!(red.is_empty(), "page order and seek disagree in: {red:?}");
 }

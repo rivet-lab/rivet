@@ -54,10 +54,17 @@ server sorts that below `2026-12-01`, or a column of months (`2026-12`). One old
 zero date (`0000-00-00`) and a text that is no day (`n/a`, `-`, `0`, an empty one) do not stop the run; a
 text built like a day (`10:30:00`, `1.2.3`) or a second old stray does.
 
-Keep an index on the column: with one the look is one or two seeks. Without one it is one more scan of the
-source, two when the column holds days of two centuries, and never more than five; a `query:` with a join
-runs its join once more even with the index. All of it together is bound by `statement_timeout_s`. When
-the scans or the seconds run out, the run goes on with a warning.
+The look never reads the table once more, so how far it sees depends on the column:
+
+| The query reads | The look |
+|---|---|
+| every row of a table, the column as it is, with an index that starts with the column | the whole column, by at most five index seeks |
+| any other query of one table: no such index, a `WHERE`, an expression | the first 100 rows the server meets |
+| a view, a join, a subquery, a `GROUP BY`; on MySQL also a `WHERE` or an expression over a table with a `LONGTEXT`, `LONGBLOB` or `JSON` column | none |
+
+So without an index a column written in another form throughout is refused, but a day written otherwise
+only further down the table is left out without a word, as is any such day of a view or a join. Keep an
+index on the column, or read it as a date through `query:`.
 
 It does not find a stray such as `2026 12 30`, `2026/12/30` or `2026-12` in a column that is otherwise
 `YYYY-MM-DD`: such a text can sort below the window and is then left out. Nor does it find every day
