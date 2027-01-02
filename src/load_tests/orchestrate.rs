@@ -2826,6 +2826,59 @@ mod load_ledger_tests {
         }
     }
 
+    /// The warehouse is asked about the key only when the loaded rows were read by another one or no run told how they were read.
+    #[test]
+    fn a_load_by_the_recorded_key_asks_the_warehouse_nothing_about_it() {
+        use load::plan::CdcLayout::LogAndView;
+        use load::plan::LoadMode::Incremental;
+        const TABLE: &str = "recorded";
+        let (ids, other): (&[&str], &[&str]) = (&["id", "v"], &["v"]);
+        for (why, before, asked) in [
+            ("the same key", Some((ids, "id")), false),
+            ("an older rivet, every column", Some((ids, "")), false),
+            ("an older rivet, no columns", Some((&[][..], "")), true),
+            ("nothing on record", None, true),
+            ("another key", Some((ids, "v")), true),
+            ("before the column", Some((other, "")), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let plan = retyped_plan(&dir, TABLE, (Incremental, LogAndView), "r-1");
+            let recorded = |run: &str, columns: &[&str], key: &str| {
+                let key = [key.to_string()];
+                let columns: Vec<_> = (texts(columns).into_iter())
+                    .map(|c| c.marked_read_by(&key))
+                    .collect();
+                let specs = state.load_specs();
+                specs
+                    .record_load_spec(&plan.export_name, None, "", &columns, None, run)
+                    .unwrap();
+            };
+            if let Some((columns, key)) = before {
+                delivered_before(&state, &plan, "db.recorded", "r-0", "incremental", 3);
+                recorded("r-0", columns, key);
+            }
+            stage_ended(&dir, "r-1", "incremental", 0, None);
+            recorded("r-1", ids, "id");
+            let held = load::renamed::HeldColumn {
+                name: "v".into(),
+                lays_out: false,
+            };
+            let fake = crate::load_tests::fake_loader(1)
+                .with_kind(TABLE, load::ObjectKind::View)
+                .with_kind("recorded__changes", load::ObjectKind::Table)
+                .with_columns("recorded__changes", vec![held])
+                .holding("recorded__changes", 3);
+            let seen = cycle(&dir, &state, &plan, "L", fake);
+            let told = |r: &String| r.contains("rows without it");
+            assert_eq!(
+                seen.refusal.as_ref().is_some_and(told),
+                asked,
+                "{why}: {seen:?}"
+            );
+        }
+    }
+
     /// Two columns the target takes for one stop every load with nothing written, also when only a waiting older run has both; a target that tells them apart takes them.
     #[test]
     fn two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one() {

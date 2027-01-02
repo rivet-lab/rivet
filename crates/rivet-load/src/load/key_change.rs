@@ -131,17 +131,31 @@ fn is_rekeyed(plan: &LoadPlan, read: &[String]) -> bool {
     !(covers(read, &plan.pk) && covers(&plan.pk, read))
 }
 
-/// Whether the loaded rows of `plan` were read by another key, or, where no run recorded one, before the key had all its columns.
-fn is_loaded_by_another_key(
+/// What the record of the loaded rows tells of a key.
+enum OnRecord {
+    /// Every row was read with each of its columns.
+    HasTheKey,
+    /// Rows were read by another key, or before the key had all its columns.
+    MayLackIt,
+    /// No run says how its rows were read.
+    Untold,
+}
+
+/// What the loaded runs of `plan` recorded about its key.
+fn key_on_record(
     plan: &LoadPlan,
     state: &StateStore,
     (loader, target): (&dyn TargetLoader, &TargetTable),
     renames: &Renames,
-) -> Result<bool> {
+) -> Result<OnRecord> {
     let (specs, unit) = (state.load_specs(), plan.unit.as_deref());
     let now = |c: &String| renames.name_of_loaded(c);
     if let Some(read) = specs.last_loaded_read_key(&plan.export_name, unit, target)? {
-        return Ok(is_rekeyed(plan, &read.iter().map(now).collect::<Vec<_>>()));
+        let read: Vec<String> = read.iter().map(now).collect();
+        return Ok(match is_rekeyed(plan, &read) {
+            true => OnRecord::MayLackIt,
+            false => OnRecord::HasTheKey,
+        });
     }
     let same = |a: &str, b: &str| loader.same_column(a, b);
     let lacks = |columns: &Vec<LoadSpecColumn>| {
@@ -152,7 +166,13 @@ fn is_loaded_by_another_key(
         !held.is_empty() && !key_in(plan, &held, same).1.is_empty()
     };
     let loaded = specs.loaded_columns(&plan.export_name, unit, target)?;
-    Ok(loaded.iter().any(lacks))
+    Ok(if loaded.iter().any(lacks) {
+        OnRecord::MayLackIt
+    } else if loaded.is_empty() || loaded.iter().any(Vec::is_empty) {
+        OnRecord::Untold
+    } else {
+        OnRecord::HasTheKey
+    })
 }
 
 /// Refuse a load that folds rows by a key some of them have no value of: the tables it writes to that keep their rows, and the `runs` it reads from `store`.
@@ -173,14 +193,12 @@ pub(crate) fn refuse_rows_without_the_key(
             keyless_rows_refusal(&fqtn, plan, &holder, absent),
         ))
     };
-    let kept = before_write(tables_kept(plan, loader, replaces_the_base(plan, runs)))?;
-    let rekeyed = !kept.is_empty()
-        && before_write(is_loaded_by_another_key(
-            plan,
-            state,
-            (loader, target),
-            renames,
-        ))?;
+    let record = before_write(key_on_record(plan, state, (loader, target), renames))?;
+    let kept = match record {
+        OnRecord::HasTheKey => Vec::new(),
+        _ => before_write(tables_kept(plan, loader, replaces_the_base(plan, runs)))?,
+    };
+    let by_another = matches!(record, OnRecord::MayLackIt);
     for table in kept {
         let held = before_write(loader.column_names(&table))?;
         let now = |c: String| (c.clone(), renames.name_of_loaded(&c));
@@ -190,7 +208,7 @@ pub(crate) fn refuse_rows_without_the_key(
         if !held.is_empty() && !absent.is_empty() {
             return refuse(holder(), &absent);
         }
-        for (key, own) in plan.pk.iter().zip(&own).filter(|_| rekeyed) {
+        for (key, own) in plan.pk.iter().zip(&own).filter(|_| by_another) {
             if before_write(loader.rows_without(&table, own))? > 0 {
                 return refuse(holder(), std::slice::from_ref(key));
             }
