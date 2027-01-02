@@ -30,7 +30,7 @@ Ids are stable: D = design rule and R = Rust rule (full text in docs/dev/design-
 
 | Id | Rule | Held by |
 |---|---|---|
-| D1 D5 D19 | An engine branch lives only in an interface home | `tests/offline/engine_interface_ratchets.rs` for a `match` or `==` on the engine enum under `src/` and `crates/`; `make lint-ast` `no-engine-term-in-shared-name` for a shared name that holds one engine's log position or type; `dev/pytools/engine_branches.py` for a Python branch or table on a source or warehouse name, zero in the folders its `HELD` names; a branch on an engine's name as text in Rust, any branch in `tests/`, and one in the Python folders not held yet, is yours to hold |
+| D1 D5 D19 | An engine branch lives only in an interface home | `tests/offline/engine_interface_ratchets.rs` for a `match` or `==` on the engine enum under `src/` and `crates/`; `make lint-ast` `no-engine-term-in-shared-name` for a shared name that holds one engine's log position or type; `dev/pytools/engine_branches.py` for a Python branch or table on a source or warehouse name; a branch on an engine's name as text in Rust, and any branch in `tests/`, is yours to hold |
 | D3 R4 P24 | No error without a code | type `rivet_error::Error` (`anyhow` in every crate), `clippy.toml` disallowed macros, `make lint-ast` `no-uncoded-anyhow-macro` |
 | D3 R4 P24 | Classify by type, not by text | `tests/offline/invariant_ratchets.rs` in `redact.rs`, `error.rs` and `error/retry.rs` only; elsewhere it is yours to hold |
 | D6 | Layers point one way; engines do not import each other; a shared crate holds no database driver, in its tests either | the crate graph, cargo-deny bans generated from `workspace.metadata.layers` and `workspace.metadata.drivers`, `tests/offline/module_layer_guard.rs` |

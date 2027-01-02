@@ -47,7 +47,7 @@ PostgreSQL and MySQL sources):
 
 | Source type | Lands as | How `rivet load` gets it right |
 |---|---|---|
-| JSON / `jsonb` | `VARIANT` — navigable (`meta:k`) | `PARSE_JSON($1:col)` in the COPY transform |
+| JSON / `jsonb` | `VARCHAR(134217728)`, the text with every digit; read a field with `PARSE_JSON(meta):k`. `columns: {meta: json}` builds `VARIANT` instead, [at your own risk](../type-mapping.md#json-columns-in-the-warehouse) | the text as it stands; `PARSE_JSON($1:col)` in the COPY transform for a declared column |
 | `timestamptz` | `TIMESTAMP_TZ` — instant preserved (`…Z`) | `ALTER SESSION SET TIMEZONE = 'UTC'` before COPY |
 | `timestamp` / `datetime`, `TIME` | `TIMESTAMP_NTZ`, `TIME` — microseconds kept | `USE_LOGICAL_TYPE = TRUE` in the inline Parquet format |
 | binary / `bytea` | `BINARY` — raw bytes, `0xFF`-safe | `BINARY_AS_TEXT = FALSE` in the inline Parquet format, `$1:col::BINARY` in the COPY transform |

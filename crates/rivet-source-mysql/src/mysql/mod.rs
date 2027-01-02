@@ -577,7 +577,7 @@ fn mysql_keyset_columns(rows: Vec<(String, String, String)>) -> Vec<(String, boo
 
 fn build_mysql_ssl_opts(cfg: &TlsConfig) -> SslOpts {
     let mut ssl = SslOpts::default();
-    if let Some(path) = &cfg.ca_file {
+    if let Some(path) = cfg.ca_file.as_ref().filter(|_| cfg.checks_certificate()) {
         ssl = ssl.with_root_cert_path(Some(std::path::PathBuf::from(path)));
     }
     match cfg.mode {
@@ -1281,6 +1281,14 @@ impl Catalog for MysqlSource {
         added_columns::filled_without_a_change(conn.as_mut(), table, added)
     }
 
+    fn held_by_older_rows(
+        &mut self,
+        table: TableName<'_>,
+        added: &[String],
+    ) -> Result<Vec<crate::source::catalog::Filled>> {
+        self.filled_without_a_change(table, added, false)
+    }
+
     fn column_marks(
         &mut self,
         table: TableName<'_>,
@@ -1745,6 +1753,14 @@ mod tests {
                 ..mode(TlsMode::VerifyFull)
             }),
             (false, false, Some("/etc/ca.pem".to_string()))
+        );
+        assert_eq!(
+            opts(TlsConfig {
+                ca_file: Some("/etc/ca.pem".into()),
+                ..mode(TlsMode::Require)
+            }),
+            (true, true, None),
+            "a file nothing is checked against is not read"
         );
         assert_eq!(
             opts(TlsConfig {

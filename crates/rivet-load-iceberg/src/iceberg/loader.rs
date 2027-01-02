@@ -353,6 +353,10 @@ impl TargetLoader for IcebergLoader {
         no_sql("compare its columns")
     }
 
+    fn held_types(&self, _names: &[String]) -> Result<Vec<crate::load::HeldType>> {
+        Ok(Vec::new())
+    }
+
     fn column_names(&self, table: &str) -> Result<Vec<String>> {
         if table != self.table {
             return Ok(Vec::new());

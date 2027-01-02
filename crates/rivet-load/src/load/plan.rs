@@ -586,6 +586,7 @@ fn push_meta_columns(
                 rivet_type,
                 arrow_type: None,
                 fidelity: crate::types::TypeFidelity::Exact,
+                declared_json: false,
             }));
         }
     }
@@ -995,6 +996,7 @@ pub fn retype_plan(
         export,
         plan.unit.clone(),
         mappings,
+        &crate::config::declared_types(export, &cfg.exports, plan.unit.as_deref())?,
         &crate::types::policy::TypePolicy::warn_only(),
         Some(target),
         &spec.finer_than_microsecond_columns(),

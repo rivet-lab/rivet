@@ -17,11 +17,12 @@ from pathlib import Path
 
 import yaml
 
+from ..pytools.engines import Engine
 from .stand_disk import vm_run
 
 __all__ = ["HEAVY", "MSSQL_LIMIT_MB", "MSSQL_MEM_LIMIT", "admitted", "unbounded_mssql"]
 
-HEAVY = frozenset({"oracle", "mssql"})
+HEAVY = frozenset(key for key, e in Engine.every().items() if e.heavy)
 FLOOR_GIB = 4.5
 WAIT_SECS = 600.0
 POLL_SECS = 15.0
