@@ -1,5 +1,5 @@
 - **An `incremental` or `keyset_incremental` export kept the values of another column in the rows delivered before, after
-  two columns of its table exchanged their names, or one was dropped and added again.** Exit 0 on PostgreSQL, MySQL,
+  two columns of its table exchanged their names, or one was dropped and added again, at once or some runs later.** Exit 0 on PostgreSQL, MySQL,
   SQL Server and Oracle (0.35.0 does it too). **Now** `run`, `check` and `plan` stop with `RIVET_RUN_COLUMN_REPLACED`
   (exit 4) before a row is read. **What to do:** `rivet state reset` and a run to read the whole table again, or `rivet
   state accept` when the older rows are right as they are. On MySQL and Oracle a column moved to another place stops

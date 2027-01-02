@@ -962,7 +962,7 @@ scenarios:
     cell: { test: a_change_log_over_a_table_without_a_new_column_is_refused_and_walked_out }
 
   - id: source_column_replaced__incremental
-    what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of an incremental export, two columns exchange their names, and later one is dropped and added again under its name: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are"
+    what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of an incremental export, two columns exchange their names, and later one is dropped and added again under its name, at once and with a run in between: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are"
     code: [RIVET_RUN_COLUMN_REPLACED]
     needs: [mode_incremental]
     postgres: { test: a_replaced_column_stops_an_incremental_export_postgres }
@@ -971,13 +971,22 @@ scenarios:
     oracle: { test: a_replaced_column_stops_an_incremental_export_oracle }
 
   - id: source_column_replaced__keyset_incremental
-    what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of a `keyset_incremental` export, two columns exchange their names, and later one is dropped and added again under its name: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are"
+    what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of a `keyset_incremental` export, two columns exchange their names, and later one is dropped and added again under its name, at once and with a run in between: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are"
     code: [RIVET_RUN_COLUMN_REPLACED]
     needs: [mode_chunked]
     postgres: { test: a_replaced_column_stops_a_keyset_export_postgres }
     mysql: { test: a_replaced_column_stops_a_keyset_export_mysql }
     mssql: { test: a_replaced_column_stops_a_keyset_export_mssql }
     oracle: { test: a_replaced_column_stops_a_keyset_export_oracle }
+
+  - id: source_column_replaced__partitioned
+    what: "RIVET_RUN_COLUMN_REPLACED on a `partition_by` incremental export: a column is dropped, a run delivers rows, and the column is added again under its name: the run is refused, exit 4, and names only `rivet state reset` of the declared export, because the progress of a partition cannot be accepted; the run after it delivers every partition"
+    code: [RIVET_RUN_COLUMN_REPLACED]
+    needs: [mode_incremental]
+    postgres: { test: a_replaced_column_stops_a_partitioned_export_postgres }
+    mysql: { test: a_replaced_column_stops_a_partitioned_export_mysql }
+    mssql: { test: a_replaced_column_stops_a_partitioned_export_mssql }
+    oracle: { test: a_replaced_column_stops_a_partitioned_export_oracle }
 
   - id: warehouse_column_lost__incremental
     what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of an incremental export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too"

@@ -1,7 +1,9 @@
 //! An incremental export whose table had columns renamed, exchanged, replaced or added with a value between two runs, and what ClickHouse serves of the rows delivered before.
 
+use crate::common::need::needs_source;
 use crate::common::*;
-use crate::live_load_missing_table::{Feed, Served};
+use crate::live_load_missing_part::Pipeline;
+use crate::live_load_missing_table::{Feed, Served, run_beside};
 use rivet::config::SourceType;
 
 const REPLACED: Refused<'_> = Refused::by_code("RIVET_RUN_COLUMN_REPLACED", 4);
@@ -45,6 +47,22 @@ impl Changing {
         self.s.add_a_round();
         let set = format!("SET {same} = id, {minus} = -id WHERE {same} IS NULL");
         self.e.exec(&format!("UPDATE {} {set}", self.table));
+    }
+
+    /// One more round of rows, whose column `same` holds the key.
+    fn round_of(&mut self, same: &str) {
+        self.s.add_a_round();
+        let set = format!("SET {same} = id WHERE {same} IS NULL");
+        self.e.exec(&format!("UPDATE {} {set}", self.table));
+    }
+
+    /// Reset the export, stop the run after its first page where the export reads by pages, and deliver every row with the run that goes on.
+    fn resets_and_is_stopped_once(&mut self) {
+        let rig = self.s.export_rig();
+        let out = rig.cli(&["state", "reset", "--export", rig.export_name()]);
+        assert!(out.status.success(), "state reset: {out:?}");
+        run_beside(&self.s.files, rig, self.s.stoppable);
+        self.delivers();
     }
 
     /// Run and load the export.
@@ -122,6 +140,11 @@ impl Changing {
         n.expect("a count").expect("a number")
     }
 
+    /// How many rows the warehouse serves without a value of `column`.
+    fn nulls(&self, column: &str) -> usize {
+        self.others(&format!("{column} IS NOT NULL"))
+    }
+
     /// `check` and then `run` are refused twice; `rivet state accept` lets the export go on with the older rows as they are, and `rivet state reset` delivers every row under the names of now.
     fn stops_and_walks_out(&mut self, now: (&str, &str)) {
         let (same, minus) = now;
@@ -171,6 +194,106 @@ fn a_replaced_column_stops_the_export(served: Option<Served>) {
         assert_eq!(c.others("b = id") + c.others("a = -id"), 0);
         c.round("b", "a");
     }
+
+    c.delivers();
+    c.e.exec(&format!("ALTER TABLE {} DROP COLUMN a", c.table));
+    c.round_of("b");
+    c.delivers();
+    c.add(&format!("a {}", c.e.int64()));
+    c.round("b", "a");
+    let rig = c.s.export_rig_mut();
+    rig.refuses_twice_then(&["check"], &[], REPLACED, vec![]);
+    rig.refuses_twice_then(&["run"], &[], REPLACED, vec![]);
+    c.resets_and_is_stopped_once();
+    assert_eq!(c.others("b = id"), 0);
+    assert_eq!(c.others("a = -id"), c.nulls("a"));
+}
+
+/// A view is made anew with a column left out, with one put between the others, and, where the server tells a view from a table, with two in another order: the export goes on without a word, and its manifest names no renamed column.
+fn a_view_made_anew_is_read_on(kind: SourceType) {
+    needs_source::<()>(kind);
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        panic!("an engine with views");
+    };
+    let (table, _guard) = e.range_table("anew");
+    let select = |columns: &str| format!("SELECT {columns} FROM {table}");
+    let view = e.view("anew", &select("id, ext_id, time_spent, label"));
+    let rig = Pipeline::Incremental.stage(e, e.rig(view.name()));
+    e.insert(&table, 1..=5, 30, Some(10));
+    rig.run_ok();
+    let orders = [
+        Some("id, time_spent, label"),
+        Some("id, updated_at, time_spent, label"),
+        (!matches!(e, SqlEngine::Mysql)).then_some("id, label, updated_at, time_spent"),
+    ];
+    for (columns, first) in orders.into_iter().flatten().zip([6, 11, 16]) {
+        view.made_anew(&select(columns));
+        e.insert(&table, first..=first + 4, 30, Some(10));
+        rig.run_ok();
+    }
+    for manifest in files_under(&rig.out_dir()) {
+        if manifest.ends_with("manifest.json") {
+            let text = std::fs::read_to_string(&manifest).expect("a manifest");
+            assert!(!text.contains("renamed_columns"), "{text}");
+        }
+    }
+}
+
+/// A column of a partitioned export is replaced: every partition with new rows stops, and the one way out it names starts every partition over.
+fn a_replaced_column_stops_a_partitioned_export(kind: SourceType) {
+    needs_source::<()>(kind);
+    let LiveSource::Sql(e) = LiveSource::of(kind) else {
+        panic!("an engine with columns");
+    };
+    let (table, _guard) = e.range_table("replparts");
+    let add = format!("ALTER TABLE {table} ADD b {}", e.int64());
+    e.exec(&add);
+    let (day, dest) = (24 * 60, tempfile::tempdir().expect("a destination"));
+    let (cursor, by) = match e.folds_upper() {
+        true => ("ID", "SERVER_TIME"),
+        false => ("id", "server_time"),
+    };
+    let lines = [
+        format!("cursor_column: {cursor}"),
+        format!("partition_by: {by}"),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let mut rig = e
+        .staged(e.rig(&table), "incremental", &lines)
+        .dest_path(dest.path().join("{partition}"));
+    let rows = |first: i64| {
+        e.insert(&table, first..=first + 1, day + 30, Some(10));
+        e.insert(&table, first + 2..=first + 3, 2 * day + 30, Some(10));
+    };
+    rows(1);
+    rig.run_ok();
+    e.exec(&format!("ALTER TABLE {table} DROP COLUMN b"));
+    rows(5);
+    rig.run_ok();
+    e.exec(&add);
+    rows(9);
+    let name = rig.export_name().to_string();
+    let way = format!("`rivet state reset -c <config> --export {name}`");
+    let said = rig.run_expect_fail();
+    assert!(!said.contains("state accept"), "{said}");
+    rig.refuses_twice_and_walks_out(
+        &["run"],
+        &[],
+        REPLACED,
+        vec![
+            Remedy::wrong("runs it once more", Then::Refuses(REPLACED), |r| {
+                r.run_expect_fail();
+            }),
+            Remedy::new(&way, Then::DeliversTheSource, |r| {
+                let out = r.cli(&["state", "reset", "--export", r.export_name()]);
+                assert!(out.status.success(), "state reset: {out:?}");
+                for old in std::fs::read_dir(dest.path()).expect("the partitions") {
+                    std::fs::remove_dir_all(old.expect("a partition").path()).expect("removed");
+                }
+            })
+            .in_place(),
+        ],
+    );
 }
 
 /// A column added with a default has the value in the rows delivered before; one renamed keeps its values under the new name where the server numbers columns, and is named with the old one in a warning, whose `state reset` brings them, where it does not.
@@ -282,6 +405,64 @@ fn a_replaced_column_stops_a_keyset_export_mssql() {
 fn a_replaced_column_stops_a_keyset_export_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     a_replaced_column_stops_a_keyset_export(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_replaced_column_stops_a_partitioned_export_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_replaced_column_stops_a_partitioned_export(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_replaced_column_stops_a_partitioned_export_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_replaced_column_stops_a_partitioned_export(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_replaced_column_stops_a_partitioned_export_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_replaced_column_stops_a_partitioned_export(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_replaced_column_stops_a_partitioned_export_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_replaced_column_stops_a_partitioned_export(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_view_made_anew_is_read_on_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_view_made_anew_is_read_on(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_view_made_anew_is_read_on_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_view_made_anew_is_read_on(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_view_made_anew_is_read_on_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_view_made_anew_is_read_on(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_view_made_anew_is_read_on_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_view_made_anew_is_read_on(SourceType::Oracle)
 }
 
 #[test]

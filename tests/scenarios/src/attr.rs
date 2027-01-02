@@ -9218,7 +9218,7 @@ define_scenarios! {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
         id: "source_column_replaced__incremental",
-        what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of an incremental export, two columns exchange their names, and later one is dropped and added again under its name: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are",
+        what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of an incremental export, two columns exchange their names, and later one is dropped and added again under its name, at once and with a run in between: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are",
         codes: &[codes::RUN_COLUMN_REPLACED],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_replaced_column_stops_an_incremental_export", stem: "a_replaced_column_stops_an_incremental_export" }),
@@ -9227,15 +9227,32 @@ define_scenarios! {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],
         id: "source_column_replaced__keyset_incremental",
-        what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of a `keyset_incremental` export, two columns exchange their names, and later one is dropped and added again under its name: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are",
+        what: "RIVET_RUN_COLUMN_REPLACED into ClickHouse: between two runs of a `keyset_incremental` export, two columns exchange their names, and later one is dropped and added again under its name, at once and with a run in between: `check` and `run` are refused before a row is read, exit 4, another run leaves the refusal; `rivet state reset` delivers every row under the names of now, and `rivet state accept` goes on with the older rows as they are",
         codes: &[codes::RUN_COLUMN_REPLACED],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_replaced_column_stops_a_keyset_export", stem: "a_replaced_column_stops_a_keyset_export" }),
     };
+    SabotageSourceColumnReplacedPartitioned => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "source_column_replaced__partitioned",
+        what: "RIVET_RUN_COLUMN_REPLACED on a `partition_by` incremental export: a column is dropped, a run delivers rows, and the column is added again under its name: the run is refused, exit 4, and names only `rivet state reset` of the declared export, because the progress of a partition cannot be accepted; the run after it delivers every partition",
+        codes: &[codes::RUN_COLUMN_REPLACED],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_replaced_column_stops_a_partitioned_export", stem: "a_replaced_column_stops_a_partitioned_export" }),
+    };
+    ContractSourceViewMadeAnew => {
+        matrix: OperatorContract,
+        id: "source_view_made_anew",
+        what: "2027-01-01 finding: the view an incremental export reads is made anew with a column left out, with one put between the others, and with two in another order (not on MySQL, which does not tell a view from a table without one more question): every run goes on and no manifest names a renamed column",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_view_made_anew_is_read_on", stem: "a_view_made_anew_is_read_on" }),
+    };
     ContractSourceColumnChangedIncremental => {
         matrix: OperatorContract,
         id: "source_column_changed__incremental",
-        what: "2027-01-01 finding: between two runs of an incremental export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning and keep the older values under the old name",
+        what: "2027-01-01 finding: between two runs of an incremental export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning, and the older rows are NULL under the new name until `rivet state reset`",
         codes: &[],
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_changed_column_keeps_the_rows_of_an_incremental_export", stem: "a_changed_column_keeps_the_rows_of_an_incremental_export" }),
@@ -9243,7 +9260,7 @@ define_scenarios! {
     ContractSourceColumnChangedKeyset => {
         matrix: OperatorContract,
         id: "source_column_changed__keyset_incremental",
-        what: "2027-01-01 finding: between two runs of a `keyset_incremental` export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning and keep the older values under the old name",
+        what: "2027-01-01 finding: between two runs of a `keyset_incremental` export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning, and the older rows are NULL under the new name until `rivet state reset`",
         codes: &[],
         needs: CHUNKED,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_changed_columns.rs", body: "a_changed_column_keeps_the_rows_of_a_keyset_export", stem: "a_changed_column_keeps_the_rows_of_a_keyset_export" }),
