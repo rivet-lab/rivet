@@ -176,6 +176,8 @@ mod live_crash_recovery;
 
 #[path = "live/live_bare_table_name.rs"]
 mod live_bare_table_name;
+#[path = "live/live_changed_columns.rs"]
+mod live_changed_columns;
 #[path = "live/live_crash_soak.rs"]
 mod live_crash_soak;
 #[path = "live/live_cross_config.rs"]
