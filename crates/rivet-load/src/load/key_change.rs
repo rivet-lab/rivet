@@ -196,7 +196,9 @@ pub(crate) fn refuse_rows_without_the_key(
     let record = before_write(key_on_record(plan, state, (loader, target), renames))?;
     let kept = match record {
         OnRecord::HasTheKey => Vec::new(),
-        _ => before_write(tables_kept(plan, loader, replaces_the_base(plan, runs)))?,
+        OnRecord::MayLackIt | OnRecord::Untold => {
+            before_write(tables_kept(plan, loader, replaces_the_base(plan, runs)))?
+        }
     };
     let by_another = matches!(record, OnRecord::MayLackIt);
     for table in kept {
