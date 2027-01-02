@@ -226,7 +226,10 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
             },
             mine: ConfigStreams::of(config, config_path, folder.as_deref()),
             one_place: folder.is_some()
-                || export.destination.destination_type != DestinationType::Local,
+                || !matches!(
+                    export.destination.destination_type,
+                    DestinationType::Local | DestinationType::Stdout
+                ),
             folder,
             file: OldFile {
                 at: named.map(|raw| resolve_checkpoint(raw, dir)),
@@ -674,6 +677,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
 
     /// Refuse a stream another config reads too, over other tables: each would skip the changes the other read; writes nothing.
     pub fn refuse_a_shared_stream(&self) -> Result<()> {
+        refuse_hosts_not_told_apart(self)?;
         let row = self.own_row()?;
         match &row {
             None => self.file.refuse_another_reader()?,
@@ -857,13 +861,39 @@ impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
     }
 }
 
+/// Refuse a stream that delivers to a folder or the output of this host and names no checkpoint in a state other hosts may share: two hosts with one config would be one stream, and each would skip what the other read. A server that holds the log for its reader has one reader anyway.
+fn refuse_hosts_not_told_apart<S>(stream: &StreamPosition<S>) -> Result<()> {
+    if stream.state.is_none()
+        || stream.one_place
+        || stream.pinned
+        || stream.stream.mark.is_some()
+        || seeded!(
+            "cdc-hosts-without-a-checkpoint-share-a-position",
+            true,
+            false
+        )
+    {
+        return Ok(());
+    }
+    crate::rivet_bail!(
+        codes::CONFIG_MODE_SETTING_INVALID,
+        "cdc: export '{}' delivers to this host alone (a local folder or stdout), keeps its state \
+         in PostgreSQL and names no `cdc.checkpoint:`. Another host may run the same config, and \
+         nothing would tell the two apart, so each would skip the changes the other read. Nothing \
+         was read. Add `checkpoint: ./cdc.ckpt` under `cdc:`, a path on a disk of this host that \
+         outlives the run: the position stays in the state, and a small file beside that path says \
+         whose it is",
+        stream.stream.named.export
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use crate::cdc_position::{StreamPosition, may_be_one_table};
     use crate::cdc_readers::stream_of;
     use crate::config::{Config, ExportConfig};
     use crate::source::cdc::{Position, PositionStore as _};
-    use crate::state::{CdcPositionRow, StateStore};
+    use crate::state::{CdcPositionRow, StateRef, StateStore};
     use crate::stream_mark::StreamMark;
     use rivet_core::facade::change_order::stands_before;
 
@@ -871,6 +901,9 @@ mod tests {
 
     /// What the place of a config in a bucket begins with here.
     const BUCKET: &str = "s3:";
+
+    /// The place of a config that writes to its own output here.
+    const STDOUT: &str = "-";
 
     /// Every engine whose server does not hold the log for its reader.
     const UNPINNED: [&str; 4] = ["mysql", "mssql", "oracle", "mongo"];
@@ -941,6 +974,7 @@ mod tests {
                     "{{ type: s3, bucket: b, region: us-east-1, prefix: \"{}/{prefix}\" }}",
                     dir.display().to_string().trim_start_matches('/')
                 ),
+                None if of.out == STDOUT => "{ type: stdout }".to_string(),
                 None => format!(
                     "{{ type: local, path: \"{}\" }}",
                     dir.join(of.out).display()
@@ -984,6 +1018,53 @@ mod tests {
         }
     }
 
+    /// `of` as a config that names no checkpoint may be on `state`: into a bucket where hosts may share the state and no server tells them apart.
+    fn told_apart<'a>(state: &StateStore, of: Of<'a>) -> Of<'a> {
+        let out = match of.out {
+            _ if of.engine == PINNED || matches!(state.state_ref(), StateRef::Sqlite(_)) => of.out,
+            "new" => "s3:new",
+            _ => "s3:out",
+        };
+        Of { out, ..of }
+    }
+
+    /// Two hosts with one config, each with a local folder of its own, are one stream in a shared state: where the config names no checkpoint the run stops before it reads, on every engine whose server does not hold the log.
+    #[test]
+    fn hosts_no_checkpoint_tells_apart_are_refused() {
+        each_backend(|state, dir| {
+            let shared = matches!(state.state_ref(), StateRef::Postgres(_));
+            for engine in UNPINNED.into_iter().chain([PINNED]) {
+                for (out, ck) in [
+                    ("out", ""),
+                    (STDOUT, ""),
+                    ("s3:out", ""),
+                    ("out", "./o.ckpt"),
+                ] {
+                    let of = Of {
+                        engine,
+                        out,
+                        ck,
+                        export: engine,
+                        ..O
+                    };
+                    let asked = position(dir, of, state).settle();
+                    let stops =
+                        shared && engine != PINNED && !out.starts_with(BUCKET) && ck.is_empty();
+                    assert_eq!(asked.is_err(), stops, "{engine}, {out}, {ck}");
+                    if let Err(refused) = asked {
+                        crate::error::assert_coded(
+                            &refused,
+                            "RIVET_CONFIG_MODE_SETTING_INVALID",
+                            1,
+                        );
+                        let said = format!("{refused:#}");
+                        assert!(said.contains("checkpoint: ./cdc.ckpt"), "{said}");
+                    }
+                }
+            }
+        });
+    }
+
     /// What a run keeps is what the next one reads, named as the state's, and no file is made.
     #[test]
     fn a_position_is_kept_in_the_state_and_in_no_file() {
@@ -995,7 +1076,7 @@ mod tests {
                     out: engine,
                     ..O
                 };
-                let p = position(dir, own, state);
+                let p = position(dir, told_apart(state, own), state);
                 assert_eq!(p.load().unwrap(), None);
                 assert!(p.is_unknown().unwrap());
                 p.settle().unwrap();
@@ -1152,16 +1233,19 @@ mod tests {
                     for still_read in [true, false] {
                         let dir = dir.join(format!("{engine}{i}{still_read}"));
                         std::fs::create_dir(&dir).unwrap();
-                        let before = position(&dir, Of { engine, ..O }, state);
+                        let before = position(&dir, told_apart(state, Of { engine, ..O }), state);
                         before.save(&at(7)).unwrap();
                         let file = if still_read { "copy.yaml" } else { O.file };
                         let now = position(
                             &dir,
-                            Of {
-                                file,
-                                engine,
-                                ..edit
-                            },
+                            told_apart(
+                                state,
+                                Of {
+                                    file,
+                                    engine,
+                                    ..edit
+                                },
+                            ),
                             state,
                         );
                         let want = (!still_read).then(|| at(7));
@@ -2408,8 +2492,10 @@ mod tests {
     #[test]
     fn a_stream_read_anew_takes_nothing_from_an_earlier_place() {
         each_backend(|state, dir| {
-            position(dir, O, state).save(&at(7)).unwrap();
-            let edited = || position(dir, Of { out: "new", ..O }, state);
+            position(dir, told_apart(state, O), state)
+                .save(&at(7))
+                .unwrap();
+            let edited = || position(dir, told_apart(state, Of { out: "new", ..O }), state);
             assert_eq!(edited().load().unwrap(), Some(at(7)));
             let anew = edited().read_anew(true);
             anew.settle().unwrap();
@@ -2453,18 +2539,22 @@ mod tests {
     #[test]
     fn a_stream_two_configs_read_over_other_tables_is_refused() {
         each_backend(|state, dir| {
-            let first = position(dir, O, state);
+            let first = position(dir, told_apart(state, O), state);
             first.save(&at(1)).unwrap();
             let same = Of {
                 file: "b.yaml",
                 ..O
             };
-            position(dir, same, state).refuse_a_shared_stream().unwrap();
+            position(dir, told_apart(state, same), state)
+                .refuse_a_shared_stream()
+                .unwrap();
             let other = Of {
                 table: "items",
                 ..same
             };
-            let refused = position(dir, other, state).settle().unwrap_err();
+            let refused = position(dir, told_apart(state, other), state)
+                .settle()
+                .unwrap_err();
             crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_CHECKPOINT_SHARED", 5);
             let said = format!("{refused:#}");
             assert!(
@@ -2472,7 +2562,7 @@ mod tests {
                 "{said}"
             );
             std::fs::remove_file(dir.join(O.file)).unwrap();
-            let now = position(dir, other, state);
+            let now = position(dir, told_apart(state, other), state);
             now.settle().unwrap();
             assert_eq!(now.load().unwrap(), Some(at(1)));
         });
