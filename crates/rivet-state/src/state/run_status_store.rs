@@ -77,10 +77,10 @@ fn dead_run_rows() -> String {
     format!("{} AND status = 'running'", own_runs())
 }
 
-/// Whether the recorded destination `prefix` is `uri`, a trailing slash or a relative spelling aside.
-fn is_at(prefix: &str, uri: &str) -> bool {
+/// Whether the destination `prefix` a run of `export` recorded is `uri`, a trailing slash or a relative spelling aside.
+fn is_at(prefix: &str, uri: &str, export: &str) -> bool {
     let (prefix, want) = (prefix.trim_end_matches('/'), uri.trim_end_matches('/'));
-    prefix == want || crate::config::destination::anchors(prefix, want)
+    crate::config::destination::continues_at(prefix, want, export)
 }
 
 /// The `export_metrics` rows of `?1` whose run is among the `run_status` rows `runs` selects, has no run, or is a run the ledger lost: the one place a metric history is scoped.
@@ -169,7 +169,7 @@ impl<'a> RunsAt<'a> {
         )?;
         Ok(recorded
             .into_iter()
-            .find_map(|(run, prefix)| is_at(&prefix, self.uri).then_some(run)))
+            .find_map(|(run, prefix)| is_at(&prefix, self.uri, self.scope.export).then_some(run)))
     }
 
     /// The newest run of a `--split` unit (`{export}#{i}`) of the export that did not end in success.
@@ -189,7 +189,7 @@ impl<'a> RunsAt<'a> {
             .into_iter()
             .find(|(_, name, prefix, source)| {
                 is_unit(name)
-                    && is_at(prefix, self.uri)
+                    && is_at(prefix, self.uri, self.scope.export)
                     && is_of_scope(self.scope, source.as_deref())
             })
             .map(|(run, ..)| run))
@@ -440,9 +440,9 @@ impl Runs<'_> {
             &[scope.export.into()],
             |r| (r.text(0), r.opt_text(1)),
         )?;
-        Ok(recorded
-            .iter()
-            .any(|(p, stored)| is_at(p, uri) && is_of_scope(scope, stored.as_deref())))
+        Ok(recorded.iter().any(|(p, stored)| {
+            is_at(p, uri, scope.export) && is_of_scope(scope, stored.as_deref())
+        }))
     }
 
     /// The destination prefix one run recorded at its start, or `None` when the ledger never saw it.

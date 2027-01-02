@@ -7298,6 +7298,22 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveInto(LiveBody { file: "tests/live/live_load_changed_type.rs", body: "columns_turned_text_stop_the_load", stem: "columns_turned_text_stop_a_load_into_iceberg" }, ExportTarget::Iceberg),
     };
+    ContractColumnNamedInAnotherCaseIntoIceberg => {
+        matrix: OperatorContract,
+        id: "column_named_in_another_case_into_iceberg",
+        what: "2027-01-01 finding: a source column gets the same name in another letter case between two runs of an incremental export into an Iceberg table, whose readers match names in any case: every row keeps its value under the newest name, after the name is given back and after `rivet compact` too",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_column_case.rs", body: "a_column_named_in_another_case_keeps_its_values", stem: "a_column_named_in_another_case_keeps_its_values_in_iceberg" }, ExportTarget::Iceberg),
+    };
+    ContractColumnRenamedInTheIcebergTable => {
+        matrix: OperatorContract,
+        id: "column_renamed_in_the_iceberg_table",
+        what: "2027-01-01 finding: another writer renames a column of an Iceberg table an incremental export fills: every row keeps its value under the new name after `rivet compact`, after a load of a source that took the new name too, and once the name is given back; a source that has both names as two columns is refused twice with RIVET_LOAD_ADOPTION_COLUMN_MISMATCH, exit 5, and the whole table delivered again under a new prefix has both",
+        codes: &[],
+        needs: INCREMENTAL,
+        body: Body::LiveInto(LiveBody { file: "tests/live/live_load_column_case.rs", body: "a_column_renamed_in_the_table_keeps_its_values", stem: "a_column_renamed_in_the_table_keeps_its_values_in_iceberg" }, ExportTarget::Iceberg),
+    };
     ContractStreamColumnTypeChangedIntoIceberg => {
         matrix: OperatorContract,
         id: "stream_column_type_changed_into_iceberg",
@@ -9024,6 +9040,41 @@ define_scenarios! {
         what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH: an adopted warehouse table missing the export's new columns",
         codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
         body: Body::External(External { file: "tests/live/live_load_refusals.rs", test: "a_change_log_over_a_table_without_a_new_column_is_refused_and_walked_out" }),
+    };
+    SabotageWarehouseColumnLostIncremental => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_column_lost__incremental",
+        what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of an incremental export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        needs: INCREMENTAL,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_column.rs", body: "a_lost_column_stops_an_incremental_load", stem: "a_lost_column_stops_an_incremental_load" }),
+    };
+    SabotageWarehouseColumnLostKeyset => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_column_lost__keyset_incremental",
+        what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a `keyset_incremental` export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        needs: CHUNKED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_column.rs", body: "a_lost_column_stops_a_keyset_load", stem: "a_lost_column_stops_a_keyset_load" }),
+    };
+    SabotageWarehouseColumnLostResume => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_column_lost__resume",
+        what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a MongoDB `resume: true` export is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        body: Body::External(External { file: "tests/live/live_load_lost_column.rs", test: "a_lost_column_stops_a_resume_load" }),
+    };
+    SabotageWarehouseColumnLostCdc => {
+        matrix: Sabotage,
+        also: &[Matrix::FailLoud],
+        id: "warehouse_column_lost__cdc",
+        what: "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH into ClickHouse: a column of the change log of a change stream is renamed by hand, then dropped, after two loads filled it: two loads are refused, exit 5, and write nothing, another run leaves the refusal; its name given back loads every value, the column added by hand loads with NULL in the rows from before, and the whole table delivered again has every value, for the next round too",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        needs: CDC_LOADED,
+        body: Body::LiveSource(LiveBody { file: "tests/live/live_load_lost_column.rs", body: "a_lost_column_stops_a_stream_load", stem: "a_lost_column_stops_a_stream_load" }),
     };
     SabotageWarehouseTableDroppedIncremental => {
         matrix: Sabotage,
