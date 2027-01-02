@@ -415,6 +415,20 @@ fn single_int_key(
     })
 }
 
+/// Whether the table bound to the last `?` of the schema `in` is a MERGE table: each of the tables it reads holds its keys alone. MySQL 5.7 opens every table of the server for a name that is not a constant of the question.
+macro_rules! key_of_each_part {
+    ($in:literal, $name:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM information_schema.TABLES m WHERE m.TABLE_SCHEMA = ",
+            $in,
+            " AND m.TABLE_NAME = ",
+            $name,
+            " AND m.ENGINE = 'MRG_MYISAM')"
+        )
+    };
+}
+pub(crate) use key_of_each_part;
+
 /// Probe `information_schema` for stats chunked-mode planning needs.
 fn introspect_mysql_on(
     conn: &mut mysql::PooledConn,
@@ -453,7 +467,8 @@ fn introspect_mysql_on(
 
     let keyset_rows: Vec<(String, String, String)> = conn
         .exec(
-            "SELECT s.COLUMN_NAME, s.INDEX_NAME, c.IS_NULLABLE \
+            concat!(
+                "SELECT s.COLUMN_NAME, s.INDEX_NAME, c.IS_NULLABLE \
          FROM information_schema.STATISTICS s \
          JOIN information_schema.COLUMNS c \
            ON c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME \
@@ -463,8 +478,11 @@ fn introspect_mysql_on(
            AND NOT EXISTS ( \
              SELECT 1 FROM information_schema.STATISTICS s2 \
              WHERE s2.TABLE_SCHEMA = s.TABLE_SCHEMA AND s2.TABLE_NAME = s.TABLE_NAME \
-               AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2)",
-            (&schema, &table),
+               AND s2.INDEX_NAME = s.INDEX_NAME AND s2.SEQ_IN_INDEX = 2) \
+           AND NOT ",
+                key_of_each_part!("?", "?")
+            ),
+            (&schema, &table, &schema, &table),
         )
         .my()?;
     let keyset_keys = crate::keyset_keys_primary_first(&mysql_keyset_columns(keyset_rows));
@@ -1142,11 +1160,21 @@ impl Catalog for MysqlSource {
             let verbatim = guard.conn().no_backslash_escape();
             let written = |name: Option<&str>| mysql::Value::from(name).as_sql(verbatim);
             let sql = format!(
-                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-                 WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE({}, DATABASE()) \
-                 AND TABLE_NAME = {} ORDER BY ORDINAL_POSITION",
-                written(schema),
-                written(Some(name))
+                concat!(
+                    "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+                     WHERE CONSTRAINT_NAME = 'PRIMARY' \
+                     AND TABLE_SCHEMA = COALESCE({schema}, DATABASE()) \
+                     AND TABLE_NAME = {name} AND NOT ",
+                    key_of_each_part!("COALESCE({schema}, DATABASE())", "{name}"),
+                    " ORDER BY ORDINAL_POSITION"
+                ),
+                schema = written(schema),
+                name = written(Some(name))
+            );
+            let sql = seeded!(
+                "unheld-key-told-as-a-key",
+                sql.replace("MRG_MYISAM", "-"),
+                sql
             );
             guard.conn().query(sql).my()
         })?;

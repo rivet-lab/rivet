@@ -2,7 +2,7 @@
 
 use crate::config::capability::EngineCapabilities as _;
 use crate::scalar::{count_usize, to_i64};
-use crate::sql::{Statement, TableName};
+use crate::sql::{Statement, TableName, UNHELD_KEY};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -986,7 +986,7 @@ fn check_chunk_by_key(
                 "export '{}': chunk_by_key {} is not a usable composite keyset key on {} — a \
                  list must be the table's PRIMARY KEY columns in key order (the primary key is \
                  [{}]), each of an integer / string / date / timestamp without time zone / uuid \
-                 type. Name the primary key's columns in order, key on a single unique column, \
+                 type. {UNHELD_KEY}. Name the primary key's columns in order, key on a single unique column, \
                  or use `mode: full`.",
                 export.name,
                 chunk_key,
@@ -998,7 +998,7 @@ fn check_chunk_by_key(
         let cause = introspection
             .refused_keyset_key(key)
             .map(|c| format!(" Column '{key}' {c}."))
-            .unwrap_or_default();
+            .unwrap_or_else(|| format!(" {UNHELD_KEY}."));
         crate::rivet_bail!(
             crate::error::codes::PLAN_CHUNK_KEY_UNUSABLE,
             "export '{}': chunk_by_key '{}' is not a usable keyset key on {} — it must be a \

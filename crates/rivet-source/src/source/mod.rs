@@ -36,7 +36,7 @@ pub(crate) use crate::config::dial::require_url_has_host;
 /// Summary of a source table relevant to chunked-mode planning.
 #[derive(Debug, Clone, Default)]
 pub struct TableIntrospection {
-    /// Name of the single integer-family PK column, if present and safe to range-chunk.
+    /// Name of the single integer-family column of the declared primary key, for ranges; its values may repeat, and the run refuses a NULL among them.
     pub single_int_pk: Option<String>,
     /// Single-column, NOT NULL, **unique** index columns of the table, PK first then the rest by name (OPT-4).
     pub keyset_keys: Vec<String>,

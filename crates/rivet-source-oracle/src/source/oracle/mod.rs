@@ -1132,7 +1132,9 @@ fn text_rows(cursor: oracledb::Cursor) -> Result<TextRows> {
 const KEYS_SQL: &str = "SELECT c.constraint_type, cc.column_name \
      FROM all_constraints c JOIN all_cons_columns cc \
        ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name \
-     WHERE c.constraint_type IN ('P', 'R') AND c.table_name = :tab \
+     WHERE (c.constraint_type = 'R' \
+            OR c.constraint_type = 'P' AND c.status = 'ENABLED' AND c.validated = 'VALIDATED') \
+       AND c.table_name = :tab \
        AND c.owner = NVL(:own, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')) \
      ORDER BY cc.position";
 
@@ -1250,7 +1252,15 @@ impl Catalog for OracleSource {
         let Some((owner, name)) = owner_and_table(&captured_relation(table.as_written())) else {
             return Ok(None);
         };
-        let keys = rows_about(&self.conn, KEYS_SQL, owner.as_deref(), &name)?;
+        let sql = seeded!(
+            "unheld-key-told-as-a-key",
+            &KEYS_SQL.replace(
+                " AND c.status = 'ENABLED' AND c.validated = 'VALIDATED'",
+                ""
+            ),
+            KEYS_SQL
+        );
+        let keys = rows_about(&self.conn, sql, owner.as_deref(), &name)?;
         Ok(crate::source::non_empty_keys(columns_of_kind("P", &keys)))
     }
 
