@@ -49,9 +49,9 @@ rivet run --config events.yaml --validate
 A text `time_column` is compared as text, so its days must be written `YYYY-MM-DD`. Before the run rivet
 looks below the window for a text that means a day but sorts on the wrong side of it, and refuses the
 export with `RIVET_CONFIG_MODE_SETTING_INVALID` when it finds one: a day or a month written first
-(`01/12/2026`), a day behind a space, seconds since 1970, a column of `2026/12/05` where the server
-sorts that below `2026-12-01`, or a column of months (`2026-12`). One old stray (`01/01/1900`), a zero
-date (`0000-00-00`) and a text that is no day (`n/a`, `-`, `0`, an empty one) do not stop the run.
+(`01/12/2026`), a day behind a space or a quote, seconds since 1970, a column of `2026/12/05` where the
+server sorts that below `2026-12-01`, or a column of months (`2026-12`). One old stray (`01/01/1900`), a
+zero date (`0000-00-00`) and a text that is no day (`n/a`, `-`, `0`, an empty one) do not stop the run.
 
 Keep an index on the column: with one the look is one or two seeks. Without one it is one more scan of the
 source, two when the column holds days of two centuries, and never more than five; a `query:` with a join

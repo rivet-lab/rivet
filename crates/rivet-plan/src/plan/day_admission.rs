@@ -32,7 +32,7 @@ struct Window<'a> {
 enum Text<'a> {
     /// Its first four digits are a year or stand where one would: it sorts among the years.
     Year(i32),
-    /// A space, a day or a month stands before the year, which is `None` when it has not four digits; `head` is what precedes it.
+    /// A space, a mark, a day or a month stands before the year, which is `None` when it has not four digits; `head` is what precedes it.
     DayFirst { head: &'a str, year: Option<i32> },
     /// It is no day.
     Other,
@@ -57,13 +57,11 @@ fn groups(text: &str) -> Vec<(&str, &str)> {
 fn read_text(text: &str) -> Text<'_> {
     let year_of = |run: &str| run.parse().ok().filter(|_| run.len() == 4);
     let groups = groups(text);
-    let (head, first) = match groups.first() {
-        Some((head, run))
-            if head.trim_start().is_empty() && run.starts_with(|c: char| c.is_ascii_digit()) =>
-        {
-            (*head, *run)
-        }
-        _ => return Text::Other,
+    let Some((head, first)) = groups
+        .first()
+        .filter(|(_, run)| run.starts_with(|c: char| c.is_ascii_digit()))
+    else {
+        return Text::Other;
     };
     let packed = |form| chrono::NaiveDate::parse_from_str(first, form).is_ok();
     let Some((four, rest)) = first.split_at_checked(4) else {
@@ -81,10 +79,21 @@ fn read_text(text: &str) -> Text<'_> {
             year: year_of(rest),
         };
     }
-    match (head, year_of(four)) {
+    match (*head, year_of(four)) {
         ("", Some(year)) => Text::Year(year),
-        (_, year) => Text::DayFirst { head, year },
+        (head, year) if groups.len() > 2 || head.trim_start().is_empty() => {
+            Text::DayFirst { head, year }
+        }
+        _ => Text::Other,
     }
+}
+
+/// Whether `text` starts with the digits of a count of seconds or milliseconds since 1970, and not with a packed day and hour.
+fn counts_time(text: &str) -> bool {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let day = text.get(..8).unwrap_or_default();
+    let packed = chrono::NaiveDate::parse_from_str(day, "%Y%m%d").is_ok() && day >= "19";
+    matches!(text.len() - rest.len(), 10 | 13) && !packed
 }
 
 /// `day` in the form of `text` when that one starts with a year but sorts otherwise than `YYYY-MM-DD`, names a month, or counts seconds or milliseconds since 1970.
@@ -99,9 +108,9 @@ fn written_as(text: &str, day: chrono::NaiveDate) -> Option<String> {
             let day = day.format("%Y-%m-%d").to_string();
             Some(day.replace('-', &joint.to_string()))
         }
-        (8, _) => Some(day.format("%Y%m%d").to_string()),
-        (10, None) => Some(instant().timestamp().to_string()),
-        (13, None) => Some(instant().timestamp_millis().to_string()),
+        (10, _) if counts_time(text) => Some(instant().timestamp().to_string()),
+        (13, _) if counts_time(text) => Some(instant().timestamp_millis().to_string()),
+        (8 | 10 | 12 | 14, _) => Some(day.format("%Y%m%d").to_string()),
         _ => None,
     }
 }
@@ -132,8 +141,7 @@ fn after(
         },
         Text::Year(year) => {
             let last = year / 100 >= opens.year() / 100;
-            let digits = text.trim_end();
-            let counts = digits.len() > 8 && digits.chars().all(|c| c.is_ascii_digit());
+            let counts = counts_time(&text);
             match written_as(&text, opens).filter(|_| last || counts) {
                 Some(day) if from.at == day => Err(Answer::refuted(OtherForm(text))),
                 Some(day) => Ok(KeyBound::new(KeySide::From, day)),
@@ -144,7 +152,9 @@ fn after(
                 )),
             }
         }
-        Text::Other if from.at.is_empty() => Ok(KeyBound::new(KeySide::From, "0")),
+        Text::Other if !from.at.is_empty() && !text.starts_with(|c: char| c.is_ascii_digit()) => {
+            Ok(KeyBound::new(KeySide::From, "0"))
+        }
         Text::Other => Ok(KeyBound::new(KeySide::Past, text)),
     }
 }
@@ -358,6 +368,21 @@ mod tests {
             (RivetType::Text, day_first, true, 1),
             (RivetType::String, &["0001-01-01", "20/12/2999"], true, 2),
             (RivetType::String, &["-", "5.12.2999"], true, 2),
+            (
+                RivetType::String,
+                &["\"2018-12-31\"", "\"2999-12-31\""],
+                true,
+                2,
+            ),
+            (RivetType::String, &["-", "(05/12/2999)"], true, 2),
+            (RivetType::String, &["#1234", "#2999"], false, 3),
+            (
+                RivetType::String,
+                &["1700000000.5", "9999999999.5"],
+                true,
+                2,
+            ),
+            (RivetType::String, &["2999010110"], false, 2),
             (RivetType::String, &["01/12/99"], true, 1),
             (RivetType::String, &[" 2999-12-31"], true, 1),
             (RivetType::String, &[" 1999-12-31", "2018-03-01"], false, 2),
@@ -401,7 +426,7 @@ mod tests {
         assert_eq!(endless.seen_timeouts.len(), 5);
     }
 
-    /// Each seek goes on from the next century, past the punctuation at once, and from the year of the window after an old day written day first.
+    /// Each seek goes on from the next century, past the punctuation after two texts of it, and from the year of the window after an old day written day first.
     #[test]
     fn a_seek_goes_on_from_where_a_day_could_be_left_out() {
         let year = window_opens(chrono::Utc::now().date_naive(), 7)
@@ -413,8 +438,9 @@ mod tests {
                 ["0001-01-01", "1999-12-31"],
                 ["> E''", ">= E'01'", ">= E'20'"],
             ),
-            (["-aa", "0"], ["> E''", ">= E'0'", "> E'0'"]),
-            (["-aa", "01/02/1999"], ["> E''", ">= E'0'", &day_first]),
+            (["-aa", "-bb"], ["> E''", "> E'-aa'", ">= E'0'"]),
+            (["-aa", "0"], ["> E''", "> E'-aa'", "> E'0'"]),
+            (["-aa", "01/02/1999"], ["> E''", "> E'-aa'", &day_first]),
         ] {
             let mut src = landing(RivetType::String, &texts);
             judged(&mut src, &config_of("postgres", WINDOW)).unwrap();
@@ -446,6 +472,11 @@ mod tests {
             ("05122026", day_first("0512", Some(2026))),
             ("12312026", day_first("1231", Some(2026))),
             (" 2026-12-05", day_first(" ", Some(2026))),
+            (" 20261205", day_first(" ", Some(2026))),
+            ("\"2026-12-05\"", day_first("\"", Some(2026))),
+            ("(05/12/2026)", day_first("(05/12/", Some(2026))),
+            ("-05/12/26", day_first("-05/12/", None)),
+            ("#1234", Text::Other),
             ("12/2026", Text::Other),
             ("202", Text::Other),
             ("0", Text::Other),
@@ -470,7 +501,13 @@ mod tests {
             ("20180131T10", Some("20261205")),
             ("1700000000", Some("1796428800")),
             ("1700000000000", Some("1796428800000")),
-            ("1700000000x", None),
+            ("1700000000.25", Some("1796428800")),
+            ("2018013110", Some("20261205")),
+            ("1800010110", Some("1796428800")),
+            ("201801311059", Some("20261205")),
+            ("20180131105900", Some("20261205")),
+            ("170000000000", Some("20261205")),
+            ("17000000000", None),
             ("1700000000   ", Some("1796428800")),
             ("201801", Some("202612")),
             ("2018-01", Some("2026-12")),
