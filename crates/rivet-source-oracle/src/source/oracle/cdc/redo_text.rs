@@ -1,5 +1,6 @@
 //! Column values read from the SQL text LogMiner prints for one row change.
 
+use crate::source::oracle::cdc::byte_text::MARK;
 use crate::source::oracle::cdc::statement::Side;
 
 /// What one image holds of each captured column: `None` when the text does not name it, `Some(None)` for NULL.
@@ -8,9 +9,14 @@ type Image = Vec<Option<Printed>>;
 /// One value of the SQL text: `Ok(None)` for NULL.
 pub(super) type Printed = Result<Option<String>, NoUtf8>;
 
-/// A text with half of a surrogate pair, which has no UTF-8 form.
+/// Why a text has no UTF-8 form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct NoUtf8;
+pub(super) enum NoUtf8 {
+    /// It holds half of a surrogate pair.
+    HalfPair,
+    /// It holds bytes that are no UTF-8 character.
+    Bytes,
+}
 
 /// The SQL text of a change has a shape this reader does not know.
 #[derive(Debug)]
@@ -56,8 +62,8 @@ impl Images {
     }
 }
 
-/// The part of a statement not read yet.
-struct Rest<'a>(&'a str);
+/// The part of a statement not read yet, and whether its broken bytes are marked.
+struct Rest<'a>(&'a str, bool);
 
 impl Rest<'_> {
     /// Step over `word`, or stay.
@@ -101,6 +107,7 @@ impl Rest<'_> {
         let mut units: Vec<u16> = Vec::new();
         let mut out = String::new();
         let mut whole = true;
+        let mut broken = false;
         loop {
             let escaped = self.eat("UNISTR(").is_some();
             if escaped {
@@ -108,15 +115,20 @@ impl Rest<'_> {
                 self.eat(")")?;
             } else {
                 whole &= read_into(&mut out, &mut units);
-                out.push_str(&self.literal()?);
+                let text = self.literal()?;
+                broken |= self.1 && text.contains(MARK);
+                out.push_str(&text);
             }
             if self.eat("||").is_none() {
                 break;
             }
         }
+        if broken {
+            return Some(Err(NoUtf8::Bytes));
+        }
         whole &= read_into(&mut out, &mut units);
         let whole = seeded!("oracle-cdc-broken-text-replaced", true, whole);
-        Some(whole.then_some(Some(out)).ok_or(NoUtf8))
+        Some(whole.then_some(Some(out)).ok_or(NoUtf8::HalfPair))
     }
 
     /// One quoted text, or the first argument of a conversion LogMiner prints around it.
@@ -172,8 +184,8 @@ fn unistr(text: &str) -> Option<Vec<u16>> {
     Some(units)
 }
 
-/// Read an `insert`, `update` or `delete` LogMiner printed for a table with `columns`; `None` for a text of another shape.
-pub(super) fn images(sql: &str, columns: &[String]) -> Option<Images> {
+/// Read an `insert`, `update` or `delete` LogMiner printed for a table with `columns`; `None` for a text of another shape. A mark in a text `marked` for broken bytes refuses its value.
+pub(super) fn images(sql: &str, columns: &[String], marked: bool) -> Option<Images> {
     let mut images = Images {
         undo: vec![None; columns.len()],
         redo: vec![None; columns.len()],
@@ -188,7 +200,7 @@ pub(super) fn images(sql: &str, columns: &[String]) -> Option<Images> {
         }
         hint = hint.wrapping_add(1);
     };
-    let mut rest = Rest(sql);
+    let mut rest = Rest(sql, marked);
     if rest.eat("insert into").is_some() {
         rest.table()?;
         rest.eat("(")?;
@@ -259,18 +271,36 @@ mod tests {
     /// Each column of `sql` as `(redo, undo)`: `-` is not named, `NULL` is NULL.
     fn read(sql: &str, columns: &[&str]) -> Option<Vec<(String, String)>> {
         let columns: Vec<String> = columns.iter().map(|c| c.to_string()).collect();
-        let mut images = images(sql, &columns)?;
+        let mut images = images(sql, &columns, false)?;
         let mut side = |j, side| match images.take(j, side) {
             None => "-".to_string(),
             Some(Ok(None)) => "NULL".to_string(),
             Some(Ok(Some(text))) => format!("[{text}]"),
-            Some(Err(NoUtf8)) => "no UTF-8".to_string(),
+            Some(Err(_)) => "no UTF-8".to_string(),
         };
         Some(
             (0..columns.len())
                 .map(|j| (side(j, Side::Redo), side(j, Side::Undo)))
                 .collect(),
         )
+    }
+
+    /// A mark stands for broken bytes only in a text read marked, and never in the escapes of a national text.
+    #[test]
+    fn a_mark_refuses_its_value_only_in_a_marked_text() {
+        let sql =
+            "insert into \"O\".\"T\"(\"A\",\"B\",\"C\") values ('a\u{fffd}','b',UNISTR('\\FFFD'));";
+        let columns = ["A", "B", "C"].map(String::from);
+        let of = |marked| {
+            let mut read = images(sql, &columns, marked).expect(sql);
+            [0, 1, 2].map(|j| read.take(j, Side::Redo))
+        };
+        let text = |t: &str| Some(Ok(Some(t.to_string())));
+        assert_eq!(of(false), [text("a\u{fffd}"), text("b"), text("\u{fffd}")]);
+        assert_eq!(
+            of(true),
+            [Some(Err(NoUtf8::Bytes)), text("b"), text("\u{fffd}")]
+        );
     }
 
     /// The literals below are LogMiner's own of 26ai and 21c under the session settings of the stream.

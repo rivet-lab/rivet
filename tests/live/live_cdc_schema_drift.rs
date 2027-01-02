@@ -1877,11 +1877,16 @@ fn a_replaced_or_rewritten_column_stops(scn: CdcScenario, on: Moving<'_>) {
     stops_until_accepted_or_re_baselined(scn, on.exec, unlogged);
 }
 
-/// MySQL: a type change after which the server holds another value in the rows already delivered stops the stream, twice: the members of a SET in another order, and digits cut, by an ALTER in what it shows and by the copy of a schema-change tool in what it holds.
+/// MySQL: a type change after which the server holds another value in the rows already delivered stops the stream, twice: the members of a SET in another order, and digits cut, by an ALTER in what it shows and by the copy of a schema-change tool in what it holds, and a character set with fewer letters, which turns the others into `?` without strict mode.
 fn a_value_the_new_type_spells_anew_stops(exec: &dyn Fn(&str)) {
     for (from, value, to) in [
         ("SET('a','b')", "'a,b'", "SET('b','a')"),
         ("DOUBLE", "1.234", "DOUBLE(5,1)"),
+        (
+            "CHAR(9) CHARACTER SET utf8mb4",
+            "'é'",
+            "CHAR(9) CHARACTER SET latin1",
+        ),
     ] {
         let cols = format!("id BIGINT PRIMARY KEY, v BIGINT, w {from}");
         let baselined = |r: Rig, _: &str| r.cdc("initial: snapshot").export_line(DRIFT_WARN);

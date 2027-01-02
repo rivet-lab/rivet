@@ -36,6 +36,7 @@ exports:
     chunk_size: 250000
     chunk_checkpoint: true
     parallel: 4
+    format: parquet
     destination: { type: gcs, bucket: my-bucket, prefix: "exports/orders/" }
 
   - name: stream                       # the CDC export
@@ -45,6 +46,7 @@ exports:
       checkpoint: ./cdc/stream.ckpt
       backfill: auto                   # baseline through the recipe, after the anchor
       until_current: true
+    format: parquet
     destination: { type: gcs, bucket: my-bucket, prefix: "exports/stream/" }
 
 load: { target: bigquery, project: my-proj, dataset: my_ds, pk: auto }

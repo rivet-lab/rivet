@@ -102,20 +102,22 @@ fn a_query_pair_password_in_the_state_url_reaches_no_output() {
             ),
         ));
         for (name, out) in &outputs {
-            if key == "password" && !out.status.success() {
-                leaked.push(format!("{key}: `{name}` failed: {}", said(out)));
-            }
+            assert!(
+                key != "password" || out.status.success() || said(out).contains(SECRET),
+                "{key}: `{name}` failed, no leak: {}",
+                said(out)
+            );
             if said(out).contains(SECRET) {
                 leaked.push(format!("{key}: {name}: {}", said(out)));
             }
         }
         if key == "password" {
             let doctor = said(&outputs[1].1);
-            if !doctor.contains("[OK]  State (postgres ") || !doctor.contains("password=***") {
-                leaked.push(format!(
-                    "doctor does not name the state with the password masked: {doctor}"
-                ));
-            }
+            assert!(
+                doctor.contains(SECRET)
+                    || doctor.contains("[OK]  State (postgres ") && doctor.contains("password=***"),
+                "doctor does not name the state with the password masked: {doctor}"
+            );
         }
     }
 

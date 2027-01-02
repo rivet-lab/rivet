@@ -349,6 +349,17 @@ def main(fn: Callable[[], int | None]) -> None:
         raise SystemExit(130)
 
 
+def usage(doc: str | None) -> None:
+    """Exit 0 printing `doc` when the first argument asks for help, 2 when it is a `--flag` that `doc` does not name."""
+    first = next(iter(sys.argv[1:]), "")
+    if first in ("-h", "--help"):
+        print(doc)
+        raise SystemExit(0)
+    if first.startswith("--") and first.partition("=")[0] not in (doc or ""):
+        print(f"unknown flag {first}\n{doc}", file=sys.stderr)
+        raise SystemExit(2)
+
+
 def _self_test() -> int:
     """`capture` overlays env and raises on timeout; `psql_state` and `duckdb_list` build their argv."""
     import tempfile
@@ -394,4 +405,5 @@ def _self_test() -> int:
 
 
 if __name__ == "__main__":
+    usage("shell.py --self-test")
     sys.exit(_self_test() if sys.argv[1:] == ["--self-test"] else 2)

@@ -12,6 +12,7 @@ const ANSWER: Duration = Duration::from_secs(3);
 const MYSQL_HANDSHAKE_V10: u8 = 10;
 const MYSQL_ERR: u8 = 0xff;
 const SHOWN: usize = 80;
+const LISTING: &str = "{{.Names}}\t{{.Ports}}\t{{.Label \"com.docker.compose.service\"}}";
 
 /// A server version as dotted numbers: `16.14`, `8.0.46`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,7 +264,7 @@ impl Entry {
         }
     }
 
-    /// The container `listing` says publishes `host:port`; an open address without one is refused, for a file lock does not reach another machine.
+    /// The container `listing` says publishes `host:port`; one of another compose service is a stranger, and an open address without one is refused, for a file lock does not reach another machine.
     pub fn publisher_at(
         &self,
         host: &str,
@@ -272,7 +273,15 @@ impl Entry {
     ) -> Result<String, Down> {
         let why = match listing {
             Ok(text) => match publisher_of(&text, port).filter(|_| is_loopback(host)) {
-                Some(container) => return Ok(container.to_string()),
+                Some((_, other)) if !other.is_empty() && other != self.service => {
+                    return Err(Down::Stranger {
+                        service: self.service.clone(),
+                        addr: format!("{host}:{port}"),
+                        want: self.identity(),
+                        answered: format!("the compose service `{other}`"),
+                    });
+                }
+                Some((container, _)) => return Ok(container.to_string()),
                 None => "no container of this machine publishes it".to_string(),
             },
             Err(e) => e,
@@ -351,18 +360,6 @@ pub fn require_open(port: u16, what: &str) {
         tcp_open(&format!("127.0.0.1:{port}")),
         "fixture: {what} is not up on :{port}"
     );
-}
-
-/// Ready when a compose service outside the registry accepts at `host:port`; it carries no identity to compare.
-pub fn outside_registry(service: &str, host: &str, port: u16) -> Readiness {
-    let addr = format!("{host}:{port}");
-    match accepting(&addr) {
-        Some(_) => Readiness::Up,
-        None => Readiness::Down(Down::Closed {
-            service: service.to_string(),
-            addr,
-        }),
-    }
 }
 
 /// What the server on `socket` says it is, read the way `wire` answers: the one place that names each engine's reader.
@@ -500,7 +497,7 @@ fn is_loopback(host: &str) -> bool {
 /// The name and published ports of every running container, one tab-separated line each.
 fn docker_listing() -> Result<String, String> {
     let out = std::process::Command::new("docker")
-        .args(["ps", "--format", "{{.Names}}\t{{.Ports}}"])
+        .args(["ps", "--format", LISTING])
         .output()
         .map_err(|e| format!("docker is not runnable: {e}"))?;
     if !out.status.success() {
@@ -509,8 +506,8 @@ fn docker_listing() -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The container that publishes host port `port` in a `docker_listing` text.
-pub fn publisher_of(listing: &str, port: u16) -> Option<&str> {
+/// The container that publishes host port `port` in a `docker_listing` text, and the compose service it runs (empty for a container no compose file started).
+pub fn publisher_of(listing: &str, port: u16) -> Option<(&str, &str)> {
     let covers = |published: &str| {
         let Some((host_side, _)) = published.split_once("->") else {
             return false;
@@ -521,9 +518,12 @@ pub fn publisher_of(listing: &str, port: u16) -> Option<&str> {
     };
     listing
         .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .find(|(_, ports)| ports.split(", ").any(covers))
-        .map(|(name, _)| name)
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            Some((fields.next()?, fields.next()?, fields.next().unwrap_or("")))
+        })
+        .find(|(_, ports, _)| ports.split(", ").any(covers))
+        .map(|(name, _, service)| (name, service))
 }
 
 /// The docker health of `container`, or why docker could not say.

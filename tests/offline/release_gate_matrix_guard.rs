@@ -255,9 +255,6 @@ fn every_gate_function_has_a_ledger_row_and_vice_versa() {
     // the preflights rule below — a `test` claim with no driver is decoration.
     for e in seq(&gate, "infra") {
         let id = scalar(e.get("id").unwrap());
-        // state_upgrade / state_concurrency are status:test WITHOUT their own
-        // verify_: their notes say (and the call-site guard verifies) they are
-        // driven by the state_migrations preflight's cargo filters.
         // `partial` counts too: a critic deleted verify_tls_required outright
         // (fn + __all__ + call site) and every guard stayed green, because
         // `partial` was the one status that required nothing. Two of the four
@@ -266,9 +263,7 @@ fn every_gate_function_has_a_ledger_row_and_vice_versa() {
         if matches!(
             e.get("status").map(scalar).as_deref(),
             Some("test" | "partial")
-        ) && id != "state_upgrade"
-            && id != "state_concurrency"
-        {
+        ) {
             // A row may be driven by a differently-named function (the
             // warehouse_load half runs through `run_bigquery_golden`), so the
             // note may carry the driver instead — and the sibling guard below

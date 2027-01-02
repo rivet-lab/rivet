@@ -130,11 +130,10 @@ GROUP BY 1;
 - **A `partition_by` export cannot be sealed.** `rivet plan --format json --output <file>` refuses it with
   `RIVET_PLAN_PARTITION_TOKEN_UNEXPANDED` before writing the artifact. Apply the config instead:
   `rivet apply <config.yaml>` or `rivet run`.
-- **Validating a single partition today:** point `validate` at the concrete
-  prefix —
+- **Validating:** `rivet validate --config c.yaml --export events` checks every
+  partition of the export; it reads the partition list from the source. To check one
+  partition without the source, point it at the concrete prefix —
   `rivet validate --config c.yaml --export events --prefix events/created_at=2023-01-01`.
-  Validating every partition of an export by its parent name in one command is
-  not yet wired.
 
 ## Choosing a chunking strategy per partition (large partitions)
 

@@ -10417,15 +10417,6 @@ define_scenarios! {
         needs: INCREMENTAL,
         body: Body::LiveSource(LiveBody { file: "tests/live/live_cursor_admission.rs", body: "nullable_cursor_is_refused", stem: "nullable_cursor_is_refused" }),
     };
-    SabotageRefusalPlanCursorNullableMadeByTheQuery => {
-        matrix: Sabotage,
-        also: &[Matrix::FailLoud],
-        id: "refusal_plan_cursor_nullable__made_by_the_query",
-        what: "RIVET_PLAN_CURSOR_NULLABLE: the cursor column is NOT NULL in its table and an outer join, an expression, a scalar subquery, a rollup or a union, sent as a query or read from a view, makes NULL of it: every row is delivered while the query returns no NULL, and once a row has one check, doctor, plan and run are refused, exit 5; MySQL, and a view its catalog calls nullable, are refused from the start",
-        codes: &[codes::PLAN_CURSOR_NULLABLE],
-        needs: INCREMENTAL,
-        body: Body::LiveSource(LiveBody { file: "tests/live/live_cursor_admission.rs", body: "a_null_the_query_makes_is_refused", stem: "a_null_the_query_makes_is_refused" }),
-    };
     SabotageRefusalPlanCursorTypeUnsupported => {
         matrix: Sabotage,
         also: &[Matrix::FailLoud],

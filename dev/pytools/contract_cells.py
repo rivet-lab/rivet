@@ -1,4 +1,7 @@
-"""One generated live cell: the `#[test]` that runs a body for one engine, and what a body must be to have one (ADR-0042 D8, ADR-0043 H9); dev/pytools/scenario_matrix.py writes them."""
+"""One generated live cell: the `#[test]` that runs a body for one engine, and what a body must be to have one (ADR-0042 D8, ADR-0043 H9); dev/pytools/scenario_matrix.py writes them.
+
+    python3 -m dev.pytools.contract_cells --self-test
+"""
 
 from __future__ import annotations
 
@@ -436,6 +439,9 @@ def self_test() -> None:
 
 
 if __name__ == "__main__":
+    from dev.pytools import shell
+
+    shell.usage(__doc__)
     if sys.argv[1:] != ["--self-test"]:
         print(__doc__, file=sys.stderr)
         sys.exit(2)

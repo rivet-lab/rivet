@@ -54,9 +54,10 @@ fn task_9_1_moderate_dataset_exports_within_time_budget() {
         "moderate dataset export failed; stderr:\n{}",
         String::from_utf8_lossy(&out_run.stderr)
     );
-    assert!(
-        elapsed < BUDGET,
-        "moderate dataset ({ROWS} rows, batch_size=500) exceeded {BUDGET:?} budget: {elapsed:?}"
+    assert_wall_clock(
+        elapsed,
+        BUDGET,
+        &format!("a moderate dataset ({ROWS} rows, batch_size=500)"),
     );
 
     // Sanity: exactly one parquet was produced and its row count matches.
@@ -160,7 +161,7 @@ fn task_9_2_chunked_parallelism_exports_all_rows_without_duplicates() {
         "parallel chunked export failed; stderr:\n{}",
         String::from_utf8_lossy(&out_run.stderr)
     );
-    assert!(elapsed < BUDGET);
+    assert_wall_clock(elapsed, BUDGET, "a parallel chunked export");
 
     let mut ids = dir_parquet_ids(out.path());
     ids.sort_unstable();

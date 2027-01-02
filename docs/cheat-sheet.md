@@ -181,7 +181,7 @@ source:
   tls: { mode: {{TLS}} }
 exports:
   - name: {{NAME}}_cdc
-    table: {{TABLE}}               # or tables: [a, b]  (one stream, PG/MySQL only)
+    table: {{TABLE}}               # or tables: [a, b]  (one stream; not on SQL Server)
     mode: cdc
     format: parquet
     cdc:
@@ -216,8 +216,8 @@ rivet compact -c rivet.yaml    # BigQuery: MERGE the buffer into the base, drop 
 - **ClickHouse:** the cycle is `run` + `load` only. The change log is a
   `ReplacingMergeTree`, the view reads it with `FINAL`, and `rivet compact` does nothing.
   The generated block carries no `layout:` and no `partition:`.
-- **Snowflake:** `rivet init` has no Snowflake flags. Scaffold with `--gcs-bucket` and
-  add the `load:` block from §3.
+- **Snowflake:** the `--snowflake-*` flags write the whole `load:` block; `--gcs-bucket`
+  is required beside them.
 
 Every value in the generated `load:` block is a guess from the catalog — review it
 before the first load. It carries `target: bigquery`, `pk: auto`, `cluster_by: auto`,

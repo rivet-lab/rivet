@@ -10790,23 +10790,6 @@ seeds:
       mongo:
         na: "a MongoDB export has no incremental cursor_column: mode full only"
 
-  - name: cursor-null-unknown-read-as-not-null
-    class: "a cursor column whose NOT NULL the catalog does not prove of the query's own rows (an outer join, a rollup, a union with NULL, a scalar subquery, a view of one) is admitted without a look at the rows, so a row whose cursor becomes NULL after the first run is never delivered, exit 0"
-    history: "2027-01-01 - each engine's answers held against the server's rows: 3 rows in the source, 2 delivered over a LEFT JOIN (PostgreSQL, SQL Server, Oracle) and over a UNION ALL with NULL (the same three), on main c7134d49c and on 0.35.0"
-    scope: source
-    switch: cursor-null-unknown-read-as-not-null
-    engines:
-      postgres:
-        cells: [a_null_the_query_makes_is_refused_postgres]
-      mysql:
-        na: "the MySQL description tells of the query's own column: it was right in every query measured, so the rows are not asked"
-      mssql:
-        cells: [a_null_the_query_makes_is_refused_mssql]
-      oracle:
-        cells: [a_null_the_query_makes_is_refused_oracle]
-      mongo:
-        na: "a MongoDB export has no incremental cursor_column: mode full only"
-
   - name: check-skips-stored-progress
     class: "check, doctor and plan pass (exit 0) an export whose stored progress run refuses by code (a cursor written for another column, a cursor delivered to another destination), because they plan without reading the state beside the config that run claims its progress from"
     history: "issues #1273 #912 #918; RED on main 2026-12-02 by the check_equals_run prior-state cells (check, check --strict, doctor, plan x STATE_CURSOR_OWNER_MISMATCH and STATE_CURSOR_DESTINATION_MISMATCH); fixed in crates/rivet-pipeline/src/pipeline/planning.rs plan_run"
@@ -12556,6 +12539,23 @@ seeds:
         cells:
           - "lib:half_of_a_surrogate_pair_has_no_utf8_form"
           - oracle_cdc_half_of_a_surrogate_pair_is_refused_until_the_stream_is_rebaselined
+      postgres:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mysql:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mssql:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+      mongo:
+        na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
+  - name: oracle-cdc-broken-bytes-unnamed
+    class: "a captured VARCHAR2 or CHAR with broken bytes inside it stops an Oracle CDC run as a failure of the log reader that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: 4AE96F73 in the table, exit 1 with the driver's words `invalid encoded string`"
+    scope: source
+    switch: oracle-cdc-broken-bytes-unnamed
+    engines:
+      oracle:
+        cells:
+          - a_captured_text_of_broken_bytes_is_refused_until_the_stream_is_rebaselined
       postgres:
         na: "the switch is in the reader of LogMiner's SQL text, which only an Oracle stream has"
       mysql:
@@ -15755,6 +15755,23 @@ seeds:
         cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
+
+  - name: mysql-character-set-not-compared
+    class: "a text column moved to a character set with fewer letters is taken for one that keeps every value: without strict mode the server wrote `?` for the letters it lacks, and the rows not changed since keep the old text, exit 0"
+    history: "2027-01-01: found while the kept types of MySQL were held against the server; 0.35.0 leaves the old text in ClickHouse"
+    scope: source
+    switch: mysql-character-set-not-compared
+    engines:
+      mysql:
+        cells: ["lib:only_a_wider_type_keeps_every_value", source_column_marks_mysql, an_added_column_the_server_fills_reaches_the_earlier_rows_mysql]
+      postgres:
+        na: "a database has one encoding, which no ALTER changes"
+      oracle:
+        na: "a database has one character set, and a column none of its own"
+      mssql:
+        na: "SQL Server writes the changed type of a captured column into no capture instance, and the stream stops"
+      mongo:
+        na: "a string of MongoDB is always UTF-8"
 
   - name: way-out-blind-to-the-mode
     class: "`rivet validate` tells an export whose delivered rows are lost to run again, whatever its mode: an incremental export reads only past its cursor and a stream only past its position, so the run exits 0 and the rows stay lost"

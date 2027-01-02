@@ -1,6 +1,7 @@
 //! The question asked of the mined log, and what one row of the answer is.
 
 use crate::source::cdc::ChangeOp;
+use crate::source::oracle::cdc::byte_text::{PIECES, marked_piece};
 use crate::source::oracle::cdc::query::lit;
 use crate::source::oracle::cdc::tables::Captured;
 
@@ -40,12 +41,17 @@ pub(super) enum Ask {
     /// The SQL text of the change, printed by LogMiner once a row and read here.
     #[default]
     Text,
+    /// The same text with a mark in the place of bytes that are no character, for a log the driver cannot read.
+    Marked,
     /// Three function calls a column, for a text this reader cannot read.
     Calls,
 }
 
 /// Select-list index of the flag that says the SQL text goes on in the next row ([`Ask::Text`]).
 pub(super) const GOES_ON: usize = FIXED_COLUMNS.len();
+
+/// Select-list indexes of the pieces of the text after its first ([`Ask::Marked`]).
+pub(super) const MORE_PIECES: std::ops::Range<usize> = GOES_ON + 1..GOES_ON + PIECES;
 
 /// The operations LogMiner writes for a captured table that change no row of it.
 const ROWLESS_OPERATIONS: &str = "'INTERNAL', 'SELECT_FOR_UPDATE'";
@@ -80,6 +86,16 @@ fn contents_select(tables: &[Captured], ask: Ask) -> Vec<String> {
             .map(|c| if *c == DDL_TEXT { "SQL_REDO" } else { *c })
             .chain(["TO_CHAR(CSF)"])
             .map(String::from)
+            .collect();
+    }
+    if ask == Ask::Marked {
+        return contents_select(tables, Ask::Text)
+            .into_iter()
+            .map(|c| match c == "SQL_REDO" {
+                true => marked_piece(0),
+                false => c,
+            })
+            .chain((1..PIECES).map(marked_piece))
             .collect();
     }
     let slots = tables.iter().map(|t| t.columns.len()).max().unwrap_or(0);
@@ -144,7 +160,7 @@ pub(super) fn contents_sql(
         ROWLESS_OPERATIONS.to_string()
     );
     let whole = match ask {
-        Ask::Text => "",
+        Ask::Text | Ask::Marked => "",
         Ask::Calls => "CSF = 0 AND ",
     };
     format!(
@@ -277,7 +293,7 @@ impl Transactions {
 mod tests {
     use crate::source::cdc::ChangeOp;
     use crate::source::oracle::cdc::statement::{
-        Ask, FIXED_COLUMNS, GOES_ON, Side, TX_TERMS, Transactions, changes_no_value,
+        Ask, FIXED_COLUMNS, GOES_ON, MORE_PIECES, Side, TX_TERMS, Transactions, changes_no_value,
         commit_is_after, commit_of_sql, contents_select, contents_sql, ddl_is_after, image_sides,
         joins_commit_group, not_decoded, presence_slot, row_move_refusal_message, row_operation,
         value_slot,
@@ -355,6 +371,22 @@ mod tests {
             contents_sql(&tables, "PDB1", 42, Ask::Calls),
             include_str!("../fixtures/contents_two_tables.sql")
         );
+    }
+
+    /// The marked form asks for the text in pieces and for nothing else than the plain one.
+    #[test]
+    fn the_marked_query_reads_the_text_in_pieces() {
+        let one = [captured("APP", "T", &["K", "V"])];
+        let select = contents_select(&one, Ask::Marked);
+        let piece = |from: usize| format!("TO_NCHAR(SUBSTR(SQL_REDO, {from}, 1000))");
+        assert_eq!(select.len(), MORE_PIECES.end);
+        assert_eq!(select[8], piece(1));
+        assert_eq!(select[MORE_PIECES], [1001, 2001, 3001].map(piece));
+        let from = |ask| {
+            let sql = contents_sql(&one, "", 7, ask);
+            sql.split_once(" FROM ").map(|(_, rest)| rest.to_string())
+        };
+        assert_eq!(from(Ask::Marked), from(Ask::Text));
     }
 
     /// The query for the SQL text calls no LogMiner function and reads every row a long text is split over.

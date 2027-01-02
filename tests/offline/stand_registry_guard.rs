@@ -11,6 +11,7 @@ mod registry;
 use crate::need::ENTRIES;
 use crate::{need, stand};
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Every file under `dir` with one of `exts`, recursively, skipping build and scratch trees.
@@ -249,6 +250,7 @@ fn env_rs_refusals(file: &syn::File) -> Vec<String> {
 
 #[test]
 fn env_rs_endpoints_are_the_compose_endpoints() {
+    let _one = driven::tests::ONE_AT_A_TIME.lock();
     assert_eq!(
         env_rs_refusals(&env_file()),
         Vec::<String>::new(),
@@ -414,16 +416,39 @@ fn a_url_override_moves_the_dsn_and_the_probed_address_together() {
     assert!(entry.published_with(&portless).is_err());
 }
 
-/// Every stream source (the CDC source a stream cell reads) sits in each live stack, so every live lane starts it.
+/// Every stream source (the CDC source a stream cell reads) sits in each live stack and in the scout stack when the scout lane reads its engine, so every live lane starts it.
 #[test]
 fn every_stream_source_is_in_every_live_stack() {
-    let mut seen = 0;
+    let read = |path: &str| -> serde_yaml_ng::Value {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        serde_yaml_ng::from_str(&std::fs::read_to_string(file).expect(path)).expect(path)
+    };
+    let nightly = read(".github/workflows/nightly-live.yml");
+    let scouted: BTreeSet<&str> =
+        nightly["jobs"]["cdc-version-scout"]["strategy"]["matrix"]["include"]
+            .as_sequence()
+            .expect("the scout lane's matrix")
+            .iter()
+            .map(|row| row["engine"].as_str().expect("a scouted engine"))
+            .collect();
+    let registry = read("dev/stand/registry.yaml");
+    let streams: BTreeSet<&str> = registry["dialects"]
+        .as_mapping()
+        .expect("the dialects")
+        .values()
+        .filter_map(|d| d["cdc_service"].as_str())
+        .collect();
+    let mut seen = BTreeSet::new();
     for entry in compose_defaults().entries() {
         if !entry.stream_source {
             continue;
         }
-        seen += 1;
-        for stack in [stand::Stack::Lean, stand::Stack::Full] {
+        seen.insert(entry.service.as_str());
+        let scout = entry.wire().is_some_and(|w| scouted.contains(w.label()));
+        let lanes = [stand::Stack::Lean, stand::Stack::Full]
+            .into_iter()
+            .chain(scout.then_some(stand::Stack::CdcScout));
+        for stack in lanes {
             assert!(
                 entry.stacks.contains(&stack),
                 "stream source `{}` is not in the `{}` stack, so that lane starts no CDC source for it",
@@ -432,9 +457,9 @@ fn every_stream_source_is_in_every_live_stack() {
             );
         }
     }
-    assert!(
-        seen >= 4,
-        "the stand names too few stream sources ({seen}); the guard is vacuous"
+    assert_eq!(
+        seen, streams,
+        "the stream sources are not the services the registry's dialects stream from"
     );
 }
 

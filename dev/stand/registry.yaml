@@ -214,6 +214,28 @@ seed_read:
   mongo: {client: 'cli=$(command -v mongosh || command -v mongo); $cli --quiet @auth@--eval "$1"', marker: 'print(db.getSiblingDB("rivet_seeded").done.findOne() ? 1 : 0)', reached: 'print(db.getSiblingDB("rivet_seed_cell").reached.findOne() ? 1 : 0)'}
   mssql: {client: 'sqlcmd=$(ls /opt/mssql-tools18/bin/sqlcmd 2>/dev/null || ls /opt/mssql-tools/bin/sqlcmd); $sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -h -1 -Q "SET NOCOUNT ON; $1"', reached: "SELECT COUNT(*) FROM rivet.sys.tables WHERE name = 'rivet_seed_cell_reached'"}
 
+# What a test makes on a server outside its tables: `{}` is the object's name, `made` and `dropped` end its CREATE and DROP,
+# `scope: database` is listed in each persistent database, `scope: here` carries the machine's tag, `disown` runs in each
+# persistent database first, `suffix` follows the test's own name.
+server_objects:
+  postgres:
+    - {kind: PUBLICATION, name: '"{}"', listing: SELECT pubname FROM pg_publication, scope: database}
+    - {kind: DATABASE, name: '"{}"', listing: SELECT datname FROM pg_database}
+    - {kind: ROLE, name: '"{}"', listing: SELECT rolname FROM pg_roles, made: ' LOGIN; GRANT CONNECT ON DATABASE rivet TO "{}"', disown: 'DROP OWNED BY "{}" CASCADE'}
+  mysql:
+    - {kind: DATABASE, name: '`{}`', listing: SHOW DATABASES}
+    - {kind: USER, name: "'{}'@'%'", listing: "SELECT user FROM mysql.user WHERE host = '%'"}
+  mssql:
+    - {kind: DATABASE, name: '[{}]', listing: SELECT name FROM sys.databases}
+    - {kind: EVENT SESSION, name: '[{}]', listing: SELECT name FROM sys.server_event_sessions, dropped: ' ON SERVER', scope: here}
+    - {kind: LOGIN, name: '[{}]', listing: "SELECT name FROM sys.server_principals WHERE type = 'S'", scope: here}
+  oracle:
+    - {kind: TRIGGER, name: '"{}"', listing: "SELECT trigger_name FROM user_triggers WHERE base_object_type LIKE 'SCHEMA%';", made: " AFTER LOGON ON rivet.SCHEMA BEGIN NULL; END;\n/", dropped: ';', suffix: _LOGON}
+    - {kind: USER, name: '"{}"', listing: SELECT username FROM all_users;, made: ' IDENTIFIED BY "x1";', dropped: ' CASCADE;'}
+  clickhouse:
+    - {kind: DATABASE, name: '`{}`', listing: SHOW DATABASES}
+    - {kind: USER, name: '`{}`', listing: SHOW USERS}
+
 slot_hosts: [rivet-pg-cdc-primary-1, rivet-pg-cdc-standby-1]
 
 bigquery:

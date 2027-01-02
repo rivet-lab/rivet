@@ -580,6 +580,14 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_reads_the_bytes_a_batch_holds() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/batch_memory.json"))
+                .unwrap();
+        assert_eq!(fixture["max_held_bytes"], MAX_HELD_BYTES);
+    }
+
+    #[test]
     fn a_wide_row_after_narrow_ones_ends_the_batch_and_the_next_one_starts_empty() {
         let mut held = Held::default();
         assert!(!held.takes('a', 1, 10));

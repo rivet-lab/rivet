@@ -84,7 +84,7 @@ fn secondary() -> String {
     format!("{PROJECT}-mssql-ag-secondary-1")
 }
 
-/// Runs `bash dev/mssql-ag/setup.sh` against a fake `docker` whose marker gate and seed answer as `mode` says.
+/// Runs `python3 dev/mssql-ag/setup.py` against a fake `docker` whose marker gate and seed answer as `mode` says.
 fn setup_run(mode: &str) -> Run {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -97,8 +97,8 @@ fn setup_run(mode: &str) -> Run {
         dir.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let out = std::process::Command::new("bash")
-        .arg(root.join("dev/mssql-ag/setup.sh"))
+    let out = std::process::Command::new("python3")
+        .arg(root.join("dev/mssql-ag/setup.py"))
         .env("PATH", path)
         .env("RIVET_AG_PROJECT", PROJECT)
         .env("FAKE_GATE", mode)
@@ -109,7 +109,7 @@ fn setup_run(mode: &str) -> Run {
         .env("FAKE_INIT", root.join("dev/mssql/stand-init.sql"))
         .env("FAKE_LOG", &log)
         .output()
-        .expect("bash runs the setup script");
+        .expect("python3 runs the setup script");
     Run {
         ok: out.status.success(),
         log: std::fs::read_to_string(&log)
@@ -152,7 +152,7 @@ fn the_marker_is_touched_only_after_a_seed_the_gate_could_not_skip() {
         let touched: Vec<&String> = log.iter().filter(|l| l.starts_with("TOUCH")).collect();
         match mode {
             "present" => {
-                assert!(run.ok, "{mode}: setup.sh failed: {log:?}");
+                assert!(run.ok, "{mode}: setup.py failed: {log:?}");
                 assert!(
                     seeds.is_empty(),
                     "{mode}: a present marker seeded again: {log:?}"
@@ -172,7 +172,7 @@ fn the_marker_is_touched_only_after_a_seed_the_gate_could_not_skip() {
                 );
             }
             _ => {
-                assert!(run.ok, "{mode}: setup.sh failed: {log:?}");
+                assert!(run.ok, "{mode}: setup.py failed: {log:?}");
                 assert_eq!(seeds, vec![&seed], "{mode}: {log:?}");
                 assert_eq!(
                     touched,

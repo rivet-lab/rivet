@@ -1912,7 +1912,7 @@ fn mssql_cdc_a_marker_only_snapshot_survives_a_fresh_state_db() {
 }
 
 #[test]
-#[ignore = "live+gate-only: requires docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary, then dev/mssql-ag/setup.sh"]
+#[ignore = "live+gate-only: requires docker compose --profile replica up -d mssql-ag-primary mssql-ag-secondary, then dev/mssql-ag/setup.py"]
 fn mssql_cdc_reads_changes_from_a_readable_secondary() {
     let (_mssql_ag_primary, _mssql_ag_secondary, _duckdb) =
         needs::<(MssqlAgPrimary, MssqlAgSecondary, DuckDb)>();
@@ -2145,7 +2145,7 @@ fn mssql_checkpoint_on_a_database_restored_from_backup_is_refused() {
 }
 
 #[test]
-#[ignore = "live+gate-only: requires the replica-profile availability group :1440/:1441 (dev/mssql-ag/setup.sh)"]
+#[ignore = "live+gate-only: requires the replica-profile availability group :1440/:1441 (dev/mssql-ag/setup.py)"]
 fn mssql_checkpoint_follows_a_failover_to_the_secondary() {
     let (_mssql_ag_primary, _mssql_ag_secondary, _duckdb) =
         needs::<(MssqlAgPrimary, MssqlAgSecondary, DuckDb)>();

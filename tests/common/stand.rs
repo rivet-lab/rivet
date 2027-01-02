@@ -1525,7 +1525,7 @@ fn is_seed_path(path: &str) -> bool {
 fn is_script_path(path: &str) -> bool {
     !path.starts_with('/')
         && !path.split('/').any(|p| p == ".." || p == ".")
-        && path.ends_with(".sh")
+        && path.ends_with(".py")
 }
 
 fn seed_files(service: &str, value: &Value) -> Result<Vec<String>, StandError> {

@@ -90,6 +90,7 @@ source:
 exports:
   - name: warehouse
     query: SELECT * FROM orders
+    format: parquet
     destination:
       type: s3
       bucket: my-exports

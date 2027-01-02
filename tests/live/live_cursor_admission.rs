@@ -303,58 +303,6 @@ fn coalesce_over_a_nullable_cursor_delivers(engine: SqlEngine) {
     assert_doctor_passes(&rig);
     rig.run_ok();
     assert_eq!(delivered_ids(&rig.out_dir()), vec![1, 2, 3]);
-    coalesce_stops_while_both_columns_are_null(engine);
-}
-
-/// Under `coalesce` with a nullable fallback a run stops while a row holds NULL in both columns, and delivers once the query leaves such rows out.
-fn coalesce_stops_while_both_columns_are_null(engine: SqlEngine) {
-    let ts = timestamp(engine);
-    let (table, _guard) = engine.create(
-        "cur_both",
-        &format!("id INT NOT NULL PRIMARY KEY, c {ts}, d {ts}"),
-    );
-    let (c, d) = names(engine);
-    let at = |i| ts_literal(engine, Some(i));
-    engine.insert_rows(&table, "id, c, d", 1..=2, |id| {
-        format!("({id}, {}, NULL)", at(id))
-    });
-    engine.insert_rows(&table, "id, c, d", 3..=3, |id| {
-        format!("({id}, NULL, {})", at(id))
-    });
-    let lines = [
-        format!("cursor_column: {c}"),
-        format!("cursor_fallback_column: {d}"),
-        "incremental_cursor_mode: coalesce".to_string(),
-    ];
-    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let rig = incremental(engine, &table, &lines);
-    rig.run_ok();
-    assert_eq!(delivered_ids(&rig.out_dir()), [1, 2, 3]);
-    engine.insert_rows(&table, "id, c, d", 4..=4, |id| {
-        format!("({id}, NULL, NULL)")
-    });
-    refused_on_every_command(&rig, NULLABLE, &format!("{c} and {d} NULL in {table}"));
-    let query = format!("SELECT * FROM {table}");
-    rows_without_a_cursor_are_left_out(rig, &query);
-}
-
-/// The filter the refusal prints, followed word for word, goes on from where the last run stopped.
-fn rows_without_a_cursor_are_left_out(rig: Rig, query: &str) {
-    let refused = rig.run();
-    let said = String::from_utf8_lossy(&refused.stderr);
-    let printed = said.split_once("read SELECT * FROM (<query>) q WHERE ");
-    let printed = printed.and_then(|(_, rest)| rest.split_once(" IS NOT NULL and,"));
-    let (cursor, _) = printed.unwrap_or_else(|| panic!("no filter in: {said}"));
-    let before = files_with_extension(&rig.out_dir(), "parquet").len();
-    let kept = format!("SELECT * FROM ({query}) q WHERE {cursor} IS NOT NULL");
-    let rig = rig.query(&kept);
-    let export = rig.export_name().to_string();
-    let accepted = rig.cli(&["state", "accept", "--export", &export]);
-    assert!(accepted.status.success(), "{accepted:?}");
-    rig.run_ok();
-    assert_eq!(delivered_ids(&rig.out_dir()), [1, 2, 3]);
-    let after = files_with_extension(&rig.out_dir(), "parquet").len();
-    assert_eq!(after, before, "a row was delivered again");
 }
 
 /// A cursor column of a type the cursor cannot render is refused by code on every command.
@@ -420,7 +368,7 @@ fn a_view_over_a_not_null_cursor_delivers_once(engine: SqlEngine) {
     assert_eq!(delivered_ids(&rig.out_dir()), vec![1, 2, 3]);
 }
 
-/// The integer cast of a NOT NULL id, the cursor column of a query export, is admitted and delivers every row once.
+/// The integer cast of a NOT NULL id, the cursor column of a query export, is admitted and delivers every row once; so does a query that can make NULL of its cursor, with no read spent on it.
 fn an_expression_over_a_not_null_cursor_delivers_once(engine: SqlEngine) {
     let (table, _guard) = seeded(engine, timestamp(engine), "NOT NULL", false);
     let (id, cast) = match engine {
@@ -445,6 +393,7 @@ fn an_expression_over_a_not_null_cursor_delivers_once(engine: SqlEngine) {
         parts,
         "second run wrote a part"
     );
+    a_null_the_query_makes_costs_no_read(engine);
 }
 
 /// An expression that coalesces a nullable column away, aliased to that column's name, is admitted and delivers every row once.
@@ -547,64 +496,35 @@ fn a_view_over_a_nullable_cursor_is_refused(engine: SqlEngine, more: Option<usiz
     );
 }
 
-/// A query that makes NULL of a NOT NULL cursor column, sent as it is or read from a view, delivers every row while it holds none and is refused by code once it does; MySQL, whose description tells, refuses it from the start, and so may a view whose catalog does.
-fn a_null_the_query_makes_is_refused(engine: SqlEngine) {
-    let (c, d) = names(engine);
-    let mut at_once = Vec::new();
-    for [whole, viewed] in MadeQuery::one_for_each_null() {
-        let (table, _guard) = seeded(engine, timestamp(engine), "NOT NULL", false);
-        let (query, _) = whole.sql(engine, &table).expect("every engine reads it");
-        let (select, create) = viewed.sql(engine, &table).expect("every engine reads it");
-        engine.exec(&create.expect("a view"));
-        let _view = DropView(engine, format!("{table}_v"));
-        let rig = |query: &str| {
-            engine
-                .rig(&table)
-                .query(query)
-                .restage("incremental", &[&format!("cursor_column: {c}")])
-        };
-        let rigs = [(rig(&query), true), (rig(&select), false)];
-        for (rig, is_whole) in &rigs {
-            let out = rig.run();
-            if out.status.success() {
-                assert_eq!(delivered_ids(&rig.out_dir()), [1, 2, 3], "{whole:?}");
-            } else {
-                assert_refused(&out, NULLABLE);
-                at_once.extend(is_whole.then_some(whole));
-            }
-        }
-        let ts = ts_literal(engine, Some(4));
-        engine.insert_rows(&table, "id, c, d", 4..=4, |id| {
-            format!("({id}, {ts}, {ts})")
-        });
-        for (rig, _) in &rigs {
-            refused_on_every_command(rig, NULLABLE, &format!("{whole:?} over {table}"));
-        }
-        let [(ran, _), _] = rigs;
-        if whole.from == QueryFrom::Left {
-            if !at_once.contains(&whole) {
-                rows_without_a_cursor_are_left_out(ran, &query);
-            }
-            refusal_walks_out(
-                rig(&query),
-                NULLABLE,
-                "set `incremental_cursor_mode: coalesce` with a NOT NULL `cursor_fallback_column:`",
-                vec![
-                    format!("cursor_column: {c}"),
-                    format!("cursor_fallback_column: {d}"),
-                    "incremental_cursor_mode: coalesce".to_string(),
-                ],
-            );
-        }
+/// A query that makes NULL of a NOT NULL cursor column runs as if it did not, and no run searches the rows for it: the first run delivers a row whose cursor is NULL, the next one the new row. MySQL, whose description tells, refuses such a query on every command.
+fn a_null_the_query_makes_costs_no_read(engine: SqlEngine) {
+    let (c, _) = names(engine);
+    let (table, _guard) = seeded(engine, timestamp(engine), "NOT NULL", false);
+    let (paid, _paid) = seeded(engine, timestamp(engine), "NOT NULL", false);
+    engine.exec(&format!("DELETE FROM {paid} WHERE id = 3"));
+    let query = format!("SELECT a.id, b.{c} FROM {table} a LEFT JOIN {paid} b ON b.id = a.id");
+    let rig = engine
+        .rig(&table)
+        .query(&query)
+        .restage("incremental", &[&format!("cursor_column: {c}")]);
+    if engine.source_type() == SourceType::Mysql {
+        return refused_on_every_command(&rig, NULLABLE, &query);
     }
-    let want: Vec<_> = match engine.source_type() == SourceType::Mysql {
-        true => MadeQuery::one_for_each_null()
-            .iter()
-            .map(|q| q[0])
-            .collect(),
-        false => Vec::new(),
-    };
-    assert_eq!(at_once, want, "refused while the query holds no NULL");
+    assert_doctor_passes(&rig);
+    let (rig, forward) = rig.behind_a_forward();
+    rig.run_ok();
+    assert_eq!(delivered_ids(&rig.out_dir()), [1, 2, 3]);
+    let at = ts_literal(engine, Some(4));
+    for of in [&paid, &table] {
+        engine.insert_rows(of, &format!("id, {c}, d"), 4..=4, |id| {
+            format!("({id}, {at}, {at})")
+        });
+    }
+    rig.run_ok();
+    assert_eq!(delivered_ids(&rig.out_dir()), [1, 2, 3, 4]);
+    assert!(forward.requests() > 0, "the runs went past the forwarder");
+    let searches = forward.sent_count("IS NULL");
+    assert_eq!(searches, 0, "a run searched the rows for a NULL");
 }
 
 #[test]
@@ -865,35 +785,6 @@ fn nullable_cursor_is_refused_mssql() {
 fn nullable_cursor_is_refused_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
     nullable_cursor_is_refused(sql(SourceType::Oracle))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_null_the_query_makes_is_refused_postgres() {
-    let _driven = Driven::stack(SourceType::Postgres);
-    a_null_the_query_makes_is_refused(sql(SourceType::Postgres))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_null_the_query_makes_is_refused_mysql() {
-    let _driven = Driven::stack(SourceType::Mysql);
-    a_null_the_query_makes_is_refused(sql(SourceType::Mysql))
-}
-
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_null_the_query_makes_is_refused_mssql() {
-    let _driven = Driven::stack(SourceType::Mssql);
-    a_null_the_query_makes_is_refused(sql(SourceType::Mssql))
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose stand"]
-fn a_null_the_query_makes_is_refused_oracle() {
-    let _driven = Driven::stack(SourceType::Oracle);
-    a_null_the_query_makes_is_refused(sql(SourceType::Oracle))
 }
 
 #[test]

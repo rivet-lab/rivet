@@ -675,17 +675,28 @@ const WHY_NO_CAPTURE: &str = "SELECT s FROM ( \
            AND a.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions) \
            AND a.stop_execution_date IS NULL) w ORDER BY part, at";
 
+/// Panic with the stand's own down mark once the capture job `failed` for `bound_s` seconds: a slow stand, never a red of the product.
+fn capture_job_within(waited: std::time::Duration, bound_s: u64, failed: &str) {
+    assert!(
+        waited < std::time::Duration::from_secs(bound_s),
+        "{}",
+        need::marked(
+            "mssql-cdc",
+            &format!(
+                "the capture job {failed} within {bound_s}s: {:?}",
+                mssql_cdc_query_strings(WHY_NO_CAPTURE)
+            )
+        )
+    );
+}
+
 /// Block until the database has a max LSN: for some seconds after CDC is first enabled, until the capture job's first scan, it has none and a baseline is refused.
 pub fn wait_for_a_max_lsn() {
     let asked = std::time::Instant::now();
     let mut warmed = false;
     while mssql_cdc_query_i64(HAS_A_MAX_LSN) == 0 {
         let waited = asked.elapsed();
-        assert!(
-            waited < std::time::Duration::from_secs(120),
-            "fixture: the capture job gave the database no max LSN within 120s: {:?}",
-            mssql_cdc_query_strings(WHY_NO_CAPTURE)
-        );
+        capture_job_within(waited, 120, "gave the database no max LSN");
         if waited > std::time::Duration::from_secs(15) {
             if !warmed {
                 resume_capture_job();
@@ -741,10 +752,7 @@ fn a_reached_capture_instance() -> rig::MssqlCdcTable {
          WHERE capture_instance = N'{ci}' AND start_lsn <= sys.fn_cdc_get_max_lsn()"
     )) == 0
     {
-        assert!(
-            asked.elapsed() < std::time::Duration::from_secs(60),
-            "fixture: the capture job did not reach {ci} within 60s"
-        );
+        capture_job_within(asked.elapsed(), 60, &format!("did not reach {ci}"));
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     held
@@ -758,10 +766,7 @@ pub fn stop_capture_job() {
     );
     while mssql_cdc_query_i64(CAPTURE_JOB_RUNNING) > 0 {
         mssql_cdc_try_exec("EXEC sys.sp_cdc_stop_job @job_type = N'capture'");
-        assert!(
-            asked.elapsed() < std::time::Duration::from_secs(60),
-            "fixture: the capture job did not stop within 60s"
-        );
+        capture_job_within(asked.elapsed(), 60, "did not stop");
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
@@ -794,10 +799,7 @@ impl Drop for CaptureJobStalled {
         }
         let back = std::time::Instant::now();
         while mssql_cdc_query_i64(CAPTURE_JOB_RUNNING) == 0 {
-            assert!(
-                back.elapsed() < std::time::Duration::from_secs(60),
-                "fixture: the capture job did not start again within 60s"
-            );
+            capture_job_within(back.elapsed(), 60, "did not start again");
             std::thread::sleep(std::time::Duration::from_millis(250));
             resume_capture_job();
         }

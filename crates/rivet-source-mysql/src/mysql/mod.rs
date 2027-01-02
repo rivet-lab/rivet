@@ -6,6 +6,7 @@ pub(crate) mod cdc;
 mod cdc_names;
 mod cdc_server;
 mod cell_fix;
+mod character_sets;
 mod column_alters;
 mod column_charset;
 mod column_grants;

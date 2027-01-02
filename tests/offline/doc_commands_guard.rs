@@ -1,4 +1,4 @@
-//! Every `rivet ...` command a user page shows parses with the clap tree the binary runs (ADR-0043 H15).
+//! Every `rivet ...` command and every whole config a user page shows parses as the binary parses it (ADR-0043 H15).
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -14,6 +14,20 @@ const FIRST_INTERNAL_SECTION: &str = "# Evidence & quality";
 /// The values tried in turn for a placeholder whose argument lists no possible values.
 const PLACEHOLDER_VALUES: &[&str] = &["1", "key=value", "2026-01-01"];
 
+/// The values of the cheat sheet's `{{NAME}}` placeholders inside a config.
+const CONFIG_PLACEHOLDERS: &[(&str, &str)] = &[
+    ("{{SOURCE_TYPE}}", "postgres"),
+    ("{{TLS}}", "disable"),
+    ("{{NAME}}", "orders"),
+    ("{{TABLE}}", "orders"),
+    ("{{CKPT_DIR}}", "./cdc"),
+    ("{{CDC_PARAM}}", "slot: rivet_orders"),
+    ("{{DEST}}", "{ type: local, path: ./output }"),
+    ("{{CDC_DEST}}", "{ type: local, path: ./output }"),
+];
+
+static YAML_BLOCK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?ms)^ *```ya?ml[^\n]*\n(.*?)^ *```").expect("regex"));
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\{\{[A-Z_]+\}\}(?:\{\{[A-Z_]+\}\})*|<[^<>|]*[^<>|\s]>").expect("regex")
 });
@@ -271,6 +285,81 @@ fn every_command_of_a_user_page_parses() {
         bad,
         Vec::<String>::new(),
         "of {seen} documented commands these do not parse; fix the page"
+    );
+}
+
+/// The pages at the root of the repository (`README.md`, `SECURITY.md`, ...), repo-relative.
+fn root_pages() -> Vec<String> {
+    let root = std::fs::read_dir(env!("CARGO_MANIFEST_DIR")).expect("repository root");
+    root.filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".md"))
+        .collect()
+}
+
+/// The YAML blocks of `page` that hold a whole config (`source:` and `exports:`), each with its line.
+fn configs_on(page: &str) -> Vec<(usize, String)> {
+    YAML_BLOCK
+        .captures_iter(page)
+        .filter_map(|c| {
+            let body = c.get(1)?;
+            let text = unindented(body.as_str());
+            let has = |key: &str| text.lines().any(|l| l.starts_with(key));
+            (has("source:") && has("exports:"))
+                .then(|| (page[..body.start()].matches('\n').count() + 1, text))
+        })
+        .collect()
+}
+
+/// `block` without the indentation its first line has.
+fn unindented(block: &str) -> String {
+    let margin = block.len() - block.trim_start_matches(' ').len();
+    let cut = |l: &str| l.get(margin..).unwrap_or_default().to_string();
+    block.lines().map(cut).collect::<Vec<_>>().join("\n")
+}
+
+/// `page:line: the config's error` for every whole config of `page` the binary refuses.
+fn config_problems(rel: &str, page: &str) -> Vec<String> {
+    configs_on(page)
+        .into_iter()
+        .filter_map(|(line, text)| {
+            let filled = CONFIG_PLACEHOLDERS
+                .iter()
+                .fold(text, |t, (name, value)| t.replace(name, value));
+            let e = rivet_config::facade::config::Config::from_yaml(&filled).err()?;
+            Some(format!("{rel}:{line}: {e:#}"))
+        })
+        .collect()
+}
+
+#[test]
+fn every_whole_config_of_a_user_page_is_accepted() {
+    let mut bad = Vec::new();
+    let mut seen = 0;
+    for rel in user_pages().into_iter().chain(root_pages()) {
+        let page = read(&rel);
+        seen += configs_on(&page).len();
+        bad.extend(config_problems(&rel, &page));
+    }
+    assert!(seen > 0, "no page shows a config: the reader reads nothing");
+    assert_eq!(
+        bad,
+        Vec::<String>::new(),
+        "of {seen} documented configs these are refused; fix the page"
+    );
+}
+
+#[test]
+fn a_refused_config_is_named_with_its_page_and_line() {
+    let export = "  - name: orders\n    table: orders\n    destination: {{DEST}}\n";
+    let config = format!("source: {{ type: postgres, url_env: U }}\nexports:\n{export}");
+    let page =
+        format!("Text.\n\n```yaml\n{config}    format: parquet\n```\n\n```yaml\n{config}```\n");
+    let found = config_problems("page.md", &page);
+    assert!(
+        found.len() == 1
+            && found[0].starts_with("page.md:13: ")
+            && found[0].contains("missing field `format`"),
+        "{found:?}"
     );
 }
 
