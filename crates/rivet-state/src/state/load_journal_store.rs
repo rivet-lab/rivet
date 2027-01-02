@@ -133,7 +133,7 @@ impl Loads<'_> {
         let run_ids_json =
             serde_json::to_string(&read).or_code(&crate::error::codes::INTERNAL_STATE_INVARIANT)?;
         let mark_loaded = rec.status == LoadStatus::Success.as_str();
-        self.store.db.transaction(|| {
+        self.store.db.repeatable(|| {
             if seeded!(
                 "unnamed-loads-never-adopted",
                 false,

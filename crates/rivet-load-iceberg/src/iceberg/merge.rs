@@ -546,6 +546,45 @@ pub(crate) fn batches(
     Ok(())
 }
 
+/// The rows of `held` no vector hides that hold NULL in `column`, or are in a file without it.
+pub(crate) fn visible_nulls(place: Place<'_>, held: &Held, column: &str) -> Result<u64> {
+    let (names, vectors) = (Names::of(&held.metadata)?, vectors_of(Some(held)));
+    let files: Vec<String> = held.paths().map(str::to_string).collect();
+    let in_file = |key: &str, uri: &str, meta: &ParquetMetaData| {
+        let hidden = match vectors.get(uri) {
+            Some((_, vector)) => place.hidden(vector)?,
+            None => RoaringTreemap::new(),
+        };
+        let meta = typed(meta)?;
+        let asked = (&[column][..], &names);
+        if as_written(&meta, asked).is_empty() {
+            let rows = meta.metadata().file_metadata().num_rows();
+            return Ok(crate::scalar::count_u64(rows) - hidden.len());
+        }
+        let mut nulls = 0;
+        batches(
+            place.store,
+            (key, &meta),
+            asked,
+            |_| Ok(true),
+            |start, batch| {
+                let values = self::column(batch, column, uri)?;
+                let empty = (start..).zip(0..values.len());
+                nulls += empty
+                    .filter(|(row, i)| values.is_null(*i) && !hidden.contains(*row))
+                    .map(|_| 1)
+                    .sum::<u64>();
+                Ok(())
+            },
+        )?;
+        Ok(nulls)
+    };
+    let found = map_footers(place.store, &files, |key, uri, meta, _| {
+        in_file(key, uri, meta).with_context(|| format!("counting the NULLs of {uri}"))
+    })?;
+    Ok(found.iter().sum())
+}
+
 /// The vectors `held` has, by data file, each with the number of rows it hides.
 pub(crate) fn vectors_of(held: Option<&Held>) -> HashMap<String, (i64, &Entry)> {
     let entries = held.map_or(&[][..], |h| &h.vectors).iter();

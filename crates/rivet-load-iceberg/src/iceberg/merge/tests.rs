@@ -232,6 +232,21 @@ fn the_latest_change_of_a_key_wins() {
     assert_eq!(d.version(), Some(2));
 }
 
+/// A NULL is counted in each file that has the column, and every row of a file that has not; a row a later one replaced is not counted.
+#[test]
+fn the_rows_without_a_value_are_the_visible_ones() {
+    let dir = directory();
+    assert_eq!(dir.loader.rows_without("t", "c").unwrap(), 0, "no table");
+    let order = CompactOrder::Cursor(CursorKey::of("c", &[]));
+    let first = [dir.read_rows("a.parquet", &[1, 2, 3], "x", &[None, None, Some(7)])];
+    dir.merge(Some(&first), &[], &order, 3).unwrap();
+    let nulls = |column: &str| dir.loader.rows_without("t", column).unwrap();
+    assert_eq!((nulls("c"), nulls("id"), nulls("gone")), (2, 0, 3));
+    let second = [dir.read_rows("b.parquet", &[2, 4], "y", &[Some(8), Some(9)])];
+    dir.merge(None, &[&second], &order, 2).unwrap();
+    assert_eq!((nulls("c"), nulls("C"), nulls("gone")), (1, 1, 4));
+}
+
 /// A load repeated over a table that holds its files changes nothing and mends the version hint.
 #[test]
 fn a_repeated_merge_changes_nothing() {

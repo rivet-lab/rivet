@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::journal::RunEvent;
 use crate::pipeline::chunked::run_chunked_parallel_checkpoint;
 use crate::pipeline::dead_parts::{publish_under_lease, settle_run_lease};
-use crate::pipeline::finalize::{finalize_manifest, finalize_run_report};
+use crate::pipeline::finalize::{finalize_export, finalize_manifest, finalize_run_report};
 use crate::pipeline::job::gates::{
     judge_reconcile, reconcile_counts, resolve_final_result, should_reconcile,
     validate_then_publish_marker, validation_gate,
@@ -35,7 +35,9 @@ use crate::pipeline::single::{refuse_a_cursor_past_the_manifest, run_with_reconn
 use crate::pipeline::stored_progress::AdmittedProgress;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver::runner_of;
-use crate::pipeline::{BatchRunner, RunOptions, chunked, finalize, frame, incarnation, run};
+use crate::pipeline::{
+    BatchRunner, RunOptions, changed_columns, chunked, finalize, frame, incarnation, run,
+};
 use crate::plan::ResolvedRunPlan;
 use crate::state::{ProgressClaim, StateStore};
 
@@ -202,6 +204,18 @@ fn run_batch_runner(
             chunk_source,
         ),
     }
+}
+
+/// A failed read: its records are finalized and its error keeps its own code.
+fn failed_read(
+    e: anyhow::Error,
+    plan: &ResolvedRunPlan,
+    cdc_leg: bool,
+    meta: &MetaConn<'_>,
+    summary: &mut RunSummary,
+) -> anyhow::Error {
+    finalize::finalize_export_records(summary);
+    coded_read_failure(e, plan, cdc_leg, meta)
 }
 
 /// `e` with the code of a revoked column or a missing relation where the read failed for one.
@@ -408,7 +422,6 @@ pub(super) fn execute_resolved_plan(
     let cause = capture_open_forensics(plan, state, &mut summary, tail.record_load_spec, &mut meta);
 
     let harm = HarmBracket::open_on(meta.get());
-
     let run = &tail.run;
     journal_plan_warnings(&mut summary, &run.plan_warnings);
 
@@ -418,16 +431,12 @@ pub(super) fn execute_resolved_plan(
     let (result, lease_lost) =
         read_the_source(gate, state, plan, claimed, &mut summary, source, &mut meta);
     let data_complete = result.is_ok();
-    let result = match result {
-        Ok(()) => finalize::finalize_export(plan, Some(state), run.split_quality, &mut summary),
-        Err(e) => {
-            finalize::finalize_export_records(&mut summary);
-            Err(coded_read_failure(e, plan, run.cdc_leg, &meta))
-        }
-    };
+    let result = result
+        .map_err(|e| failed_read(e, plan, run.cdc_leg, &meta, &mut summary))
+        .and_then(|()| finalize_export(plan, Some(state), run.split_quality, &mut summary))
+        .and_then(|()| changed_columns::ask_of_added(plan, meta.engines(), &mut summary));
 
     meter.record_on(plan, &mut summary);
-
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
     let failed = result.is_err();
     settle_summary_status(plan, &mut summary, tail.kind, &result);

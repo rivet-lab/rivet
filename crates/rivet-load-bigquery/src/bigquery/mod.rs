@@ -341,12 +341,25 @@ impl TargetLoader for BigQueryLoader {
         Ok(held.into_iter().map(|c| c.name).collect())
     }
 
+    fn look_at(&self, table: &str) -> Result<crate::load::looks::Look> {
+        let (kind, meta) = self.api()?.kind_and_metadata(&self.dataset, table)?;
+        let held = meta.as_ref().map(parse_columns).unwrap_or_default();
+        let columns = held.into_iter().map(|c| c.name).collect();
+        Ok(crate::load::looks::Look { kind, columns })
+    }
+
     fn same_column(&self, a: &str, b: &str) -> bool {
         a.eq_ignore_ascii_case(b)
     }
 
     fn row_count(&self, table: &str) -> Result<u64> {
         self.count_rows(table)
+    }
+
+    fn rows_without(&self, table: &str, column: &str) -> Result<u64> {
+        let sql = crate::load::cdc::rows_without_sql(self.warehouse(), &self.fqtn(table), column);
+        self.api()?
+            .run_query_scalar(&sql, &self.labels("load", table))
     }
 
     fn check_adoption(

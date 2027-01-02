@@ -1,6 +1,7 @@
 //! The stop for a warehouse table that is gone while the runs to load hold only what changed since.
 
 use crate::error::Result;
+use crate::load::looks::Looks;
 use crate::load::orchestrate::is_baseline_leg;
 use crate::load::plan::{LoadMode, LoadPlan};
 use crate::load::{ObjectKind, TargetLoader, before_write, refused};
@@ -248,12 +249,13 @@ fn is_emptied(loader: &dyn TargetLoader, table: &str, changes: &str, held: Held)
 pub fn refuse_missing_table(
     plan: &LoadPlan,
     state: &StateStore,
-    loader: &dyn TargetLoader,
+    looks: &Looks<'_>,
     runs: &[Keyed],
 ) -> Result<Option<String>> {
     if delivers_the_whole_table(plan.mode, runs) {
         return Ok(None);
     }
+    let loader = looks.loader;
     let delivered = before_write(state.loads().delivered_runs(&plan.table, &plan.gcs_prefix))?;
     let earlier = not_read_again(delivered, runs);
     let on_record = earlier.iter().any(|r| r.carried_rows);
@@ -266,8 +268,11 @@ pub fn refuse_missing_table(
     }
     let changes = format!("{}__changes", plan.table);
     let held = Held {
-        table: before_write(loader.object_kind(&plan.table))?,
-        changes: before_write(loader.object_kind(&changes))?,
+        table: match loader.merges().is_some() || plan.layout.log_is_disposable() {
+            true => looks.at(&plan.table)?.kind,
+            false => looks.kind_of(&plan.table)?,
+        },
+        changes: looks.at(&changes)?.kind,
     };
     if !on_record {
         if held.table != ObjectKind::Absent || held.changes != ObjectKind::Absent {

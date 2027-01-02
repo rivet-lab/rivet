@@ -15,8 +15,8 @@ use crate::clickhouse::changelog::{
 };
 use crate::clickhouse::database::DatabaseState;
 use crate::clickhouse::ddl::{
-    alter_add_columns_sql, columns_ddl, create_table_sql, object_kind_of, order_by, swap_in,
-    table_engine, unsafe_column,
+    alter_add_columns_sql, columns_ddl, create_table_sql, look_of, object_kind_of, order_by,
+    swap_in, table_engine, unsafe_column,
 };
 use crate::clickhouse::parts::{
     Part, PartRead, PartRole, checked_parts, open_checked, pull_source, pullable,
@@ -573,6 +573,17 @@ impl TargetLoader for ClickhouseLoader {
         Ok(held.into_iter().map(|c| c.name).collect())
     }
 
+    fn look_at(&self, table: &str) -> Result<crate::load::looks::Look> {
+        let out = self.server.query(&format!(
+            "SELECT t.engine, c.name FROM (SELECT engine, name FROM system.tables WHERE {}) AS t \
+             LEFT JOIN (SELECT table, name, position FROM system.columns WHERE {}) AS c \
+             ON c.table = t.name ORDER BY c.position FORMAT TSVRaw",
+            self.system_filter(table, "name"),
+            self.system_filter(table, "table")
+        ))?;
+        Ok(look_of(&out))
+    }
+
     fn same_column(&self, a: &str, b: &str) -> bool {
         a == b
     }
@@ -580,6 +591,11 @@ impl TargetLoader for ClickhouseLoader {
     fn row_count(&self, table: &str) -> Result<u64> {
         self.server
             .number(&format!("SELECT count() FROM {}", self.quoted(table)))
+    }
+
+    fn rows_without(&self, table: &str, column: &str) -> Result<u64> {
+        let sql = crate::load::cdc::rows_without_sql(self.warehouse(), &self.fqtn(table), column);
+        self.server.number(&sql)
     }
 
     fn check_adoption(

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::error::{Result, coded, codes};
 use crate::load::TargetLoader;
 use crate::load::cdc::CompactOrder;
-use crate::load::missing_tables::{is_whole_pass, remedy};
+use crate::load::missing_tables::{is_whole_pass, remedy, whole_table_again};
 use crate::load::plan::{LoadMode, LoadPlan, Rename, file_name, folded};
 use crate::load::reconcile::resolve_parts;
 use crate::manifest::RunManifest;
@@ -292,12 +292,13 @@ fn take(
         ));
     }
     match held.get_mut(at) {
-        Some(column) if column.lays_out => Err(refusal(
+        Some(column) if column.lays_out => Err(refused_for(
             plan,
             &format!(
                 "the source renamed column `{from}` to `{to}`, and `{fqtn}` is sorted, clustered or \
                  partitioned by `{from}`, which the warehouse does not rename"
             ),
+            &laid_out_anew(plan, fqtn),
         )),
         Some(column) => {
             column.name.clone_from(to);
@@ -331,15 +332,27 @@ fn way_out(plan: &LoadPlan) -> String {
     }
 }
 
+/// How the table of `plan` gets its columns under their names of now when the loaded one is laid out by an older name, also of its key: none of its rows stays.
+fn laid_out_anew(plan: &LoadPlan, fqtn: &str) -> String {
+    match plan.mode {
+        LoadMode::Cdc => way_out(plan),
+        LoadMode::Full | LoadMode::Incremental => format!(
+            "To go on, {}",
+            whole_table_again(fqtn.trim_end_matches("__changes"), plan)
+        ),
+    }
+}
+
 /// The refusal of a rename the loaded tables cannot take, for the reason `why`.
 fn refusal(plan: &LoadPlan, why: &str) -> anyhow::Error {
+    refused_for(plan, why, &way_out(plan))
+}
+
+/// [`refusal`] with the way on `way`.
+fn refused_for(plan: &LoadPlan, why: &str, way: &str) -> anyhow::Error {
     crate::load::refused(
         codes::LOAD_TARGET_OBJECT_CONFLICT,
-        format!(
-            "`{}`: {why}. Nothing was written. {}",
-            plan.table,
-            way_out(plan)
-        ),
+        format!("`{}`: {why}. Nothing was written. {way}", plan.table),
     )
 }
 

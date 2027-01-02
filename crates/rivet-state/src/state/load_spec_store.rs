@@ -22,7 +22,7 @@ pub struct LoadSpecColumn {
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub finer_than_microsecond: bool,
-    /// Whether the change stream that recorded the column told its rows apart by it.
+    /// Whether the run that recorded the column had it in the key its load folds rows by.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_read_key: bool,
 }
@@ -105,7 +105,7 @@ impl LoadSpecColumn {
     }
 }
 
-/// The columns marked as the key the rows were read by; `None` where a batch run or an older rivet recorded them.
+/// The columns marked as the key the rows were read by; `None` where a full run or an older rivet recorded them.
 fn read_key_of(columns: Vec<LoadSpecColumn>) -> Option<Vec<String>> {
     let key: Vec<String> = columns
         .into_iter()
@@ -348,6 +348,40 @@ impl LoadSpecs<'_> {
         Ok(specs)
     }
 
+    /// Record that the rows of the run of `spec` are folded by its columns `key` from now on, whatever key they were read by.
+    pub fn record_folded_by(&self, spec: &LoadSpec, run_id: &str, key: &[String]) -> Result<()> {
+        let mut columns = spec.columns.clone();
+        for column in &mut columns {
+            column.in_read_key = key.contains(&column.name);
+        }
+        let columns = serde_json::to_string(&columns).or_code(&codes::INTERNAL_STATE_INVARIANT)?;
+        let was = "FROM export_load_spec_run r JOIN load_spec_version v ON v.spec_id = r.spec_id
+                     WHERE r.export_name = ?1 AND r.unit = ?2 AND r.run_id = ?3";
+        let unit = spec.unit.as_deref().unwrap_or("");
+        self.store.db.transaction(|| {
+            self.store.db.execute(
+                &format!(
+                    "INSERT INTO load_spec_version
+                         (export_name, unit, columns_json, primary_key_json, captured_at)
+                     SELECT ?1, ?2, ?4, v.primary_key_json, v.captured_at {was}"
+                ),
+                &[
+                    spec.export_name.as_str().into(),
+                    unit.into(),
+                    run_id.into(),
+                    columns.as_str().into(),
+                ],
+            )?;
+            self.store.db.execute(
+                "UPDATE export_load_spec_run SET spec_id = (SELECT MAX(spec_id)
+                     FROM load_spec_version WHERE export_name = ?1 AND unit = ?2)
+                 WHERE export_name = ?1 AND unit = ?2 AND run_id = ?3",
+                &[spec.export_name.as_str().into(), unit.into(), run_id.into()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// What the run last loaded into `target` recorded, of the runs of this unit that recorded a key.
     pub fn last_loaded(
         &self,
@@ -380,7 +414,7 @@ impl LoadSpecs<'_> {
         .transpose()
     }
 
-    /// The key the run last loaded into `target` was read by, of the runs of this unit that recorded their columns.
+    /// The key the rows last loaded into `target` were read or folded by, of the runs of this unit that recorded their columns; an export without rows brought none.
     pub fn last_loaded_read_key(
         &self,
         export_name: &str,
@@ -393,6 +427,9 @@ impl LoadSpecs<'_> {
              JOIN load_spec_version v ON v.spec_id = r.spec_id
              WHERE l.target_table = ?1 AND l.target_server IN (?2, '')
                AND r.export_name = ?3 AND r.unit = ?4
+               AND NOT EXISTS (SELECT 1 FROM export_metrics m
+                     WHERE m.run_id = l.source_run_id AND m.status = 'success'
+                       AND m.mode <> 'cdc' AND m.total_rows = 0)
              ORDER BY l.loaded_at DESC, r.captured_at DESC LIMIT 1",
             &[
                 target.table.as_str().into(),
@@ -1679,6 +1716,40 @@ mod tests {
             assert_eq!(load("r3", "b", &[], 3), None);
             assert_eq!(last("a"), names(&["id", "Code"]));
             assert_eq!(last("b"), None, "recorded without a key");
+            let run = format!("{name}-r2");
+            let specs = s.load_specs();
+            let spec = || {
+                specs
+                    .load_spec_of_run(&name, Some("a"), &run)
+                    .unwrap()
+                    .unwrap()
+            };
+            specs
+                .record_folded_by(&spec(), &run, &["id".into()])
+                .unwrap();
+            assert_eq!(last("a"), names(&["id"]), "the load folded by another key");
+            assert_eq!(spec().columns.len(), 2, "the columns stay");
+            let first = format!("{name}-r1");
+            let first = specs.load_spec_of_run(&name, Some("a"), &first).unwrap();
+            assert_eq!(first.unwrap().read_key(), names(&["id"]));
+            assert_eq!(load("r4", "a", &["Code"], 4), names(&["Code"]));
+            assert_eq!(last("a"), names(&["Code"]));
+            for (rows, mode, want) in [
+                (0, "cdc", "Code"),
+                (1, "incremental", "Code"),
+                (0, "incremental", "id"),
+            ] {
+                let metric = crate::state::MetricRow {
+                    export_name: name.clone(),
+                    run_id: format!("{name}-r4"),
+                    total_rows: rows,
+                    status: "success".into(),
+                    mode: Some(mode.into()),
+                    ..Default::default()
+                };
+                s.metrics().record_metric_full(&metric).unwrap();
+                assert_eq!(last("a"), names(&[want]), "{mode} {rows}");
+            }
             let plain = serde_json::to_string(&col("id", RivetType::Int64)).unwrap();
             assert!(!plain.contains("in_read_key"), "{plain}");
         }

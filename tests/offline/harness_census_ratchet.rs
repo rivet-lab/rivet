@@ -117,7 +117,8 @@ const HAND_CELL_CEILING: u64 = 0; // ratchet-pin: harness-hand-cells (review 202
 // 1192 -> 1184 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 1184 -> 1183 (2027-01-01): dev/cdc-oracle asks a class per engine.
 // 1179 -> 1178 (2027-01-01): the cells of an undeclared fine timestamp carry no engine in their names.
-const ENGINE_NAMED_FN_CEILING: u64 = 1178; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1178 -> 1177 (2027-01-01): the MCP tools are asked by one body over the engines.
+const ENGINE_NAMED_FN_CEILING: u64 = 1177; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

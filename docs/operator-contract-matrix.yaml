@@ -1116,6 +1116,14 @@ scenarios:
     mssql: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql }
     oracle: { test: a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle }
 
+  - id: source_column_renamed_into_iceberg
+    what: "2027-01-01 finding: a source column of an incremental export loaded into an Iceberg table gets a new name: where the server numbers columns (PostgreSQL, SQL Server) two loads are refused with RIVET_LOAD_TARGET_OBJECT_CONFLICT, exit 5, and write nothing; on every engine the whole table delivered again after `rivet state reset` has every value under the new name"
+    needs: [mode_incremental]
+    postgres: { test: a_column_renamed_in_the_source_is_delivered_again_in_iceberg_postgres }
+    mysql: { test: a_column_renamed_in_the_source_is_delivered_again_in_iceberg_mysql }
+    mssql: { test: a_column_renamed_in_the_source_is_delivered_again_in_iceberg_mssql }
+    oracle: { test: a_column_renamed_in_the_source_is_delivered_again_in_iceberg_oracle }
+
   - id: stream_column_type_changed_into_iceberg
     what: "2027-01-01 finding: a change stream declares the bytes it loaded into an Iceberg table as text: RIVET_LOAD_COLUMN_TYPE_CHANGED refuses two loads, exit 5, and writes nothing, and the whole table delivered again under a new prefix without the declaration holds the source, for the next change too; MongoDB has one document column, which is text under every type it may declare"
     needs: [mode_cdc, mode_time_window, cdc_load_iceberg]
@@ -1358,3 +1366,27 @@ scenarios:
     mssql: { test: time_limits_hold_for_every_statement_mssql }
     oracle: { test: time_limits_hold_for_every_statement_oracle }
     mongo: { test: time_limits_hold_for_every_statement_mongo }
+
+  - id: source_view_made_anew
+    what: "2027-01-01 finding: the view an incremental export reads is made anew with a column left out, with one put between the others, and with two in another order (not on MySQL, which does not tell a view from a table without one more question): every run goes on and no manifest names a renamed column"
+    needs: [mode_incremental]
+    postgres: { test: a_view_made_anew_is_read_on_postgres }
+    mysql: { test: a_view_made_anew_is_read_on_mysql }
+    mssql: { test: a_view_made_anew_is_read_on_mssql }
+    oracle: { test: a_view_made_anew_is_read_on_oracle }
+
+  - id: source_column_changed__incremental
+    what: "2027-01-01 finding: between two runs of an incremental export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning, and the older rows are NULL under the new name until `rivet state reset`"
+    needs: [mode_incremental]
+    postgres: { test: a_changed_column_keeps_the_rows_of_an_incremental_export_postgres }
+    mysql: { test: a_changed_column_keeps_the_rows_of_an_incremental_export_mysql }
+    mssql: { test: a_changed_column_keeps_the_rows_of_an_incremental_export_mssql }
+    oracle: { test: a_changed_column_keeps_the_rows_of_an_incremental_export_oracle }
+
+  - id: source_column_changed__keyset_incremental
+    what: "2027-01-01 finding: between two runs of a `keyset_incremental` export loaded into ClickHouse, a column is added with a default and a later one is renamed: every older row has the default's value, and its values under the new name where the server numbers columns (PostgreSQL, SQL Server); MySQL and Oracle name both columns in a warning, and the older rows are NULL under the new name until `rivet state reset`"
+    needs: [mode_chunked]
+    postgres: { test: a_changed_column_keeps_the_rows_of_a_keyset_export_postgres }
+    mysql: { test: a_changed_column_keeps_the_rows_of_a_keyset_export_mysql }
+    mssql: { test: a_changed_column_keeps_the_rows_of_a_keyset_export_mssql }
+    oracle: { test: a_changed_column_keeps_the_rows_of_a_keyset_export_oracle }

@@ -10,7 +10,7 @@ use crate::load::renamed::{Renames, oldest_first};
 use crate::load::run_specs::RunSpecs;
 use crate::load::{TargetLoader, before_write, refused};
 use crate::manifest::RunManifest;
-use crate::state::{LoadSpecColumn, TargetTable};
+use crate::state::LoadSpecColumn;
 
 /// A column the run `run` wrote as `was`, and this load takes for `now`.
 struct Retyped {
@@ -97,8 +97,8 @@ fn still_held(plan: &LoadPlan, loader: &dyn TargetLoader, column: &str) -> Resul
 /// Refuse to build one table from values of two types: of the `runs` to load that wrote a row (a run that recorded no columns, such as a baseline, is of the next one that did), and of the newest loaded one that has the column where the warehouse holds its rows, whether or not its own types would take both.
 pub(crate) fn refuse_retyped_columns(
     plan: &LoadPlan,
-    read: &RunSpecs<'_>,
-    (loader, target): (&dyn TargetLoader, &TargetTable),
+    specs: &RunSpecs<'_>,
+    loader: &dyn TargetLoader,
     (runs, renames): (&[(String, RunManifest)], &Renames),
 ) -> Result<()> {
     let Some((pinned, _)) = &plan.pinned_run else {
@@ -108,7 +108,7 @@ pub(crate) fn refuse_retyped_columns(
         return Ok(());
     }
     let columns_of = |run: &str| -> Result<Option<Vec<LoadSpecColumn>>> {
-        let spec = read.of_run(run)?;
+        let spec = specs.of_run(run)?;
         let manifest = runs.iter().find(|(_, m)| m.run_id == run);
         Ok(spec.map(|s| match manifest {
             Some((key, _)) => renamed(s.columns, |name| renames.name_now(key, name)),
@@ -142,8 +142,7 @@ pub(crate) fn refuse_retyped_columns(
     }
     let mut held = Vec::new();
     let mut compared = BTreeSet::new();
-    let loaded =
-        read.of_loaded(|s| s.loaded_columns(&plan.export_name, plan.unit.as_deref(), target))?;
+    let loaded = specs.loaded_columns()?;
     for (older_loads, columns) in loaded.into_iter().enumerate() {
         let mut columns = renamed(columns, |name| renames.name_of_loaded(name));
         columns.retain(|c| compared.insert(c.name.clone()));

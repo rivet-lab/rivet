@@ -126,7 +126,8 @@ const INSERT_PIN: usize = 1345; // ratchet-pin: statement-insert (review 2027-02
 // 731 -> 728 (2027-01-01): dev/pytools/ab_regression.py takes each engine's server and statements from the walk's stand.
 // 728 -> 716 (2027-01-01): ADR-0043 H14 step 5, the batch, CDC and load cells make their tables from its one spec.
 // 716 -> 715 (2027-01-01): the undeclared fine-timestamp cell keeps one table for its run.
-const DROP_PIN: usize = 715; // ratchet-pin: statement-drop (review 2027-02-01)
+// 715 -> 712 (2027-01-01): the CDC refusals of a view on MySQL and Oracle leave their drops to the guards.
+const DROP_PIN: usize = 712; // ratchet-pin: statement-drop (review 2027-02-01)
 
 // 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
 // 64 -> 63 (2026-12-26): the two Oracle accounts are made by one `OracleUser`.

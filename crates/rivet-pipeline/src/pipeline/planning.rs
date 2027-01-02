@@ -5,10 +5,10 @@ use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Stream};
 use crate::pipeline::cdc_job;
 use crate::pipeline::chunked;
 use crate::pipeline::load_spec;
-use crate::pipeline::schema_drift;
 use crate::pipeline::stored_progress;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver;
+use crate::pipeline::{changed_columns, schema_drift};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -56,7 +56,7 @@ pub struct PlannedExport {
 /// One batch export that `run` would plan and go on to execute; only [`plan_and_admit`] makes one.
 pub struct AdmittedExport {
     pub planned: PlannedExport,
-    _rehearsed: stored_progress::Rehearsed,
+    rehearsed: stored_progress::Rehearsed,
 }
 
 /// The batch plan of one export, with a missing relation coded and a rejected plan refused: the one build `run` executes.
@@ -148,6 +148,7 @@ pub(crate) fn admit_columns(
     plan_open_columns(plan, &mut open, strict, None)?;
     if let (Some(state), Some(open)) = (state, &open) {
         schema_drift::refuse_open_drift(state, plan, open, &mut RunSummary::default())?;
+        changed_columns::refuse_replaced(plan, state, open)?;
     }
     refuse_unreadable_statement(src, plan, &names)
 }
@@ -286,13 +287,14 @@ pub fn plan_and_admit(
         let src = connected(src);
         stored_progress::Rehearsed::of(state, config, &p.plan, src, config_path).map(|r| AdmittedExport {
             planned: p,
-            _rehearsed: r,
+            rehearsed: r,
         })
     })
     .and_then(|p| refuse_recorded_unit(crate::pipeline::Assembly { engines, warehouses }, state, config, export, config_dir, params).map(|()| p))
     .and_then(|p| match src.as_deref_mut() {
         Ok(s) => {
-            admit_columns((s, state), config, &p.planned.plan, export, config_dir, params, flags.strict)?;
+            let plan = p.rehearsed.bound(&p.planned.plan);
+            admit_columns((s, state), config, plan, export, config_dir, params, flags.strict)?;
             crate::pipeline::keyset::boundaries::refuse_an_unreadable_ceiling(s, state, &p.planned.plan)?;
             if cut_chunks {
                 refuse_uncuttable_chunks(s, &p.planned.plan)?;
@@ -595,7 +597,7 @@ pub mod test_support {
     pub fn admitted(planned: planning::PlannedExport) -> planning::AdmittedExport {
         planning::AdmittedExport {
             planned,
-            _rehearsed: crate::pipeline::stored_progress::Rehearsed::for_tests(),
+            rehearsed: crate::pipeline::stored_progress::Rehearsed::for_tests(),
         }
     }
 
