@@ -12,7 +12,9 @@ use crate::source::cdc::checkpoint_identity::{
     CheckpointOwner, RECOVER, checkpoint_invalid, drop_owner, log_gap, refuse_a_shared_checkpoint,
     refuse_the_checkpoint_of,
 };
-use crate::source::cdc::{CheckpointFile, Position, PositionStore, never_back, resolve_checkpoint};
+use crate::source::cdc::{
+    CheckpointFile, Position, PositionStore, ReadTo, never_back, resolve_checkpoint,
+};
 use crate::state::{CdcPositionRow, CdcReader, CdcStream, StateStore, WentOnFrom};
 use crate::stream_mark::{MarkedStream, StreamMark};
 use anyhow::OrCode as _;
@@ -645,7 +647,7 @@ impl<S: Borrow<StateStore>> StreamPosition<S> {
         self.refuse_a_shared_stream()?;
         match self.found()? {
             Found::InFile(position) => {
-                self.save(&position)?;
+                self.save(&ReadTo::kept(position))?;
             }
             Found::Before(was, _) => {
                 log::info!(
@@ -764,12 +766,12 @@ impl<S: Borrow<StateStore>> PositionStore for StreamPosition<S> {
         })
     }
 
-    fn save(&self, position: &Position) -> Result<()> {
-        let text = position.json().to_string();
+    fn save(&self, to: &ReadTo) -> Result<()> {
+        let text = to.position().json().to_string();
         let keep = || self.keep(Some(&text));
         match self.own_row()?.is_none() && matches!(self.found()?, Found::Before(..)) {
             true => keep(),
-            false => never_back(self, position, keep),
+            false => never_back(self, to, keep),
         }
     }
 
@@ -786,7 +788,7 @@ mod tests {
     use crate::cdc_position::{StreamPosition, may_be_one_table};
     use crate::cdc_readers::stream_of;
     use crate::config::{Config, ExportConfig};
-    use crate::source::cdc::{Position, PositionStore as _};
+    use crate::source::cdc::{Position, PositionStore as _, ReadTo};
     use crate::state::{CdcPositionRow, StateStore};
     use crate::stream_mark::StreamMark;
     use rivet_core::facade::change_order::stands_before;
@@ -897,6 +899,11 @@ mod tests {
         Position::new(serde_json::json!({ "lsn": format!("0/{n}") }))
     }
 
+    /// Everything up to `n` is delivered.
+    fn till(n: i64) -> ReadTo {
+        ReadTo::delivered(at(n))
+    }
+
     /// Both state backends this process reaches, each with a folder of its own.
     fn each_backend(test: impl Fn(&StateStore, &std::path::Path)) {
         let stores = [
@@ -923,15 +930,15 @@ mod tests {
                 assert_eq!(p.load().unwrap(), None);
                 assert!(p.is_unknown().unwrap());
                 p.settle().unwrap();
-                p.save(&at(1)).unwrap();
-                p.save(&at(2)).unwrap();
-                p.save(&at(1)).unwrap();
+                p.save(&till(1)).unwrap();
+                p.save(&till(2)).unwrap();
+                p.save(&till(1)).unwrap();
                 assert_eq!(p.load().unwrap(), Some(at(2)), "{engine}");
                 assert_eq!(p.place(), format!("export {engine} in the state DB"));
                 p.forget_the_anchor().unwrap();
                 assert_eq!(p.load().unwrap(), None);
                 assert!(!p.is_unknown().unwrap(), "it was told to start over");
-                p.save(&at(1)).unwrap();
+                p.save(&till(1)).unwrap();
                 assert_eq!(p.load().unwrap(), Some(at(1)), "a new start may be earlier");
                 p.start_over().unwrap();
             }
@@ -958,7 +965,7 @@ mod tests {
             assert!(!file.exists() && !owner.exists());
             assert_eq!(Position::load(&moved).unwrap(), Some(at(1)));
             assert_eq!(p.moved_out_of(), Some(moved.clone()));
-            p.save(&at(5)).unwrap();
+            p.save(&till(5)).unwrap();
             at(5).save(&file).unwrap();
             p.settle().unwrap();
             assert_eq!(p.load().unwrap(), Some(at(5)), "a stop before the rename");
@@ -970,7 +977,7 @@ mod tests {
                 assert_eq!(Position::load(&file).unwrap(), Some(at(beside)));
             }
             let shared = position(dir, Of { out: "s3:out", ..F }, state);
-            shared.save(&at(5)).unwrap();
+            shared.save(&till(5)).unwrap();
             let refused = shared.settle().unwrap_err();
             crate::error::assert_coded(&refused, "RIVET_SOURCE_CDC_CHECKPOINT_INVALID", 5);
             let command = crate::source::cdc::checkpoint_identity::CheckpointOwner::command();
@@ -993,7 +1000,7 @@ mod tests {
             for with_file in [false, true] {
                 let export = if with_file { "both" } else { "row" };
                 let p = position(dir, Of { export, ..F }, state);
-                p.save(&at(1)).unwrap();
+                p.save(&till(1)).unwrap();
                 state.exec_for_test(&format!(
                     "UPDATE cdc_position SET config = NULL WHERE export_name = '{export}' AND source LIKE '%{}%'",
                     host(dir, "h")
@@ -1031,7 +1038,7 @@ mod tests {
                     ..O
                 };
                 for (out, n) in [(written, 3), (filled, 7), (elsewhere, 9)] {
-                    position(dir, of(out), state).save(&at(n)).unwrap();
+                    position(dir, of(out), state).save(&till(n)).unwrap();
                 }
                 state.exec_for_test(&format!(
                     "UPDATE cdc_position SET config = NULL WHERE source LIKE '%{}%'",
@@ -1053,7 +1060,7 @@ mod tests {
                     rows,
                     "{written}: nothing is written before a run keeps one"
                 );
-                p.save(&at(8)).unwrap();
+                p.save(&till(8)).unwrap();
                 assert_eq!(p.load().unwrap(), Some(at(8)), "{written}");
                 assert_eq!(left(), 0, "{written}: one row replaces them");
                 p.forget_the_anchor().unwrap();
@@ -1077,7 +1084,7 @@ mod tests {
                         let dir = dir.join(format!("{engine}{i}{still_read}"));
                         std::fs::create_dir(&dir).unwrap();
                         let before = position(&dir, Of { engine, ..O }, state);
-                        before.save(&at(7)).unwrap();
+                        before.save(&till(7)).unwrap();
                         let file = if still_read { "copy.yaml" } else { O.file };
                         let now = position(
                             &dir,
@@ -1096,7 +1103,7 @@ mod tests {
                         let own = state.cdc_positions().of(&now.stream.named).unwrap();
                         assert_eq!(own, None, "a run that fails leaves no row: {case}");
                         if !still_read {
-                            now.save(&at(8)).unwrap();
+                            now.save(&till(8)).unwrap();
                             let row = state.cdc_positions().of(&before.stream.named).unwrap();
                             let stays = row.unwrap().position.unwrap();
                             assert_eq!(before.read(&stays).unwrap(), at(7), "{case}");
@@ -1129,17 +1136,17 @@ mod tests {
                     let case = format!("{engine}, way {i}");
                     let n = i64::try_from(i).unwrap() * 20;
                     of("o").start_over().unwrap();
-                    of("o").save(&at(n + 11)).unwrap();
+                    of("o").save(&till(n + 11)).unwrap();
                     for (step, name) in (1..).zip(way) {
                         let now = of(name);
                         now.settle().unwrap();
-                        now.save(&at(n + 11 + step)).unwrap();
+                        now.save(&till(n + 11 + step)).unwrap();
                     }
                     let back = of("o");
                     let stands = at(n + 11 + i64::try_from(way.len()).unwrap());
                     assert_eq!(back.load().unwrap(), Some(stands), "{case}");
-                    back.save(&at(n + 11)).unwrap();
-                    back.save(&at(n + 19)).unwrap();
+                    back.save(&till(n + 11)).unwrap();
+                    back.save(&till(n + 19)).unwrap();
                     assert_eq!(back.load().unwrap(), Some(at(n + 19)), "{case}");
                     let again = of(way[0]);
                     assert_eq!(again.load().unwrap(), Some(at(n + 19)), "{case}");
@@ -1169,19 +1176,19 @@ mod tests {
                             position(dir, of, state)
                         }
                     });
-                    a("s").save(&at(3)).unwrap();
+                    a("s").save(&till(3)).unwrap();
                     assert_eq!(
                         b("s").load().unwrap(),
                         Some(at(3)),
                         "{engine}: the first run"
                     );
-                    b("s").save(&at(3)).unwrap();
+                    b("s").save(&till(3)).unwrap();
                     assert_eq!(
                         a("s").load().unwrap(),
                         Some(at(3)),
                         "{engine}: nothing was read"
                     );
-                    b("s").save(&at(6)).unwrap();
+                    b("s").save(&till(6)).unwrap();
                     if engine == PINNED {
                         let why = a("s").load().unwrap_err();
                         let code = crate::error::codes::SOURCE_CDC_LOG_GAP;
@@ -1194,7 +1201,7 @@ mod tests {
                     } else {
                         assert_eq!(a("s").load().unwrap(), Some(at(3)), "{engine}: its own");
                     }
-                    a("s").save(&at(7)).unwrap();
+                    a("s").save(&till(7)).unwrap();
                     assert_eq!(a("s").load().unwrap(), Some(at(7)), "{engine}");
                     if engine != PINNED {
                         assert_eq!(b("s").load().unwrap(), Some(at(6)), "{engine}: the other");
@@ -1238,16 +1245,16 @@ mod tests {
                 };
                 let whole = || of("whole", "t1, t2");
                 let (one, two) = (|| of("one", "t1"), || of("two", "t2"));
-                whole().save(&at(3)).unwrap();
-                one().save(&at(4)).unwrap();
+                whole().save(&till(3)).unwrap();
+                one().save(&till(4)).unwrap();
                 assert_eq!(two().load().unwrap(), Some(at(3)), "{engine}: split");
-                two().save(&at(6)).unwrap();
-                one().save(&at(5)).unwrap();
-                two().save(&at(7)).unwrap();
+                two().save(&till(6)).unwrap();
+                one().save(&till(5)).unwrap();
+                two().save(&till(7)).unwrap();
                 goes_on_from_its_own(engine, &whole(), 3);
                 let joined = of("joined", "t1, t2");
                 assert_eq!(joined.load().unwrap(), Some(at(5)), "{engine}: joined");
-                joined.save(&at(8)).unwrap();
+                joined.save(&till(8)).unwrap();
                 goes_on_from_its_own(engine, &whole(), 3);
             }
         });
@@ -1272,20 +1279,20 @@ mod tests {
                         state,
                     )
                 };
-                of("b", "t2").save(&at(4)).unwrap();
-                of("a", "t1").save(&at(6)).unwrap();
+                of("b", "t2").save(&till(4)).unwrap();
+                of("a", "t1").save(&till(6)).unwrap();
                 let joined = of("a", "t1, t2");
                 assert_eq!(joined.load().unwrap(), Some(at(4)), "{engine}");
-                joined.save(&at(5)).unwrap();
+                joined.save(&till(5)).unwrap();
                 assert_eq!(
                     joined.load().unwrap(),
                     Some(at(5)),
                     "{engine}: part of the way"
                 );
-                joined.save(&at(7)).unwrap();
+                joined.save(&till(7)).unwrap();
                 goes_on_from_its_own(engine, &of("b", "t2"), 4);
                 of("b", "t2").start_over().unwrap();
-                of("b", "t2").save(&at(8)).unwrap();
+                of("b", "t2").save(&till(8)).unwrap();
                 let joined = of("a", "t1, t2, t3");
                 joined.start_over().unwrap();
                 assert_eq!(joined.load().unwrap(), None, "{engine}: told to start over");
@@ -1314,8 +1321,8 @@ mod tests {
                         state,
                     )
                 };
-                of("b", "t2", "s2").save(&at(4)).unwrap();
-                of("a", "t1", "s1").save(&at(6)).unwrap();
+                of("b", "t2", "s2").save(&till(4)).unwrap();
+                of("a", "t1", "s1").save(&till(6)).unwrap();
                 for slot in ["s1", "s2", "s3"] {
                     let why = of(name, "t1, t2", slot).load().unwrap_err();
                     let code = crate::error::codes::SOURCE_CDC_LOG_GAP;
@@ -1346,7 +1353,7 @@ mod tests {
                 let joined = of(name, "t1, t2", "s1");
                 joined.start_over().unwrap();
                 assert_eq!(joined.load().unwrap(), None, "{name}");
-                joined.save(&at(9)).unwrap();
+                joined.save(&till(9)).unwrap();
                 assert_eq!(joined.load().unwrap(), Some(at(9)), "{name}");
             }
         });
@@ -1362,11 +1369,11 @@ mod tests {
                 export.destination.path = Some(dir.join(out).display().to_string());
                 StreamPosition::of(&config, &export, &path, Some(state))
             };
-            into("a").save(&at(1)).unwrap();
+            into("a").save(&till(1)).unwrap();
             assert_eq!(into("b").load().unwrap(), Some(at(1)), "a new place");
-            into("b").save(&at(5)).unwrap();
+            into("b").save(&till(5)).unwrap();
             assert_eq!(into("a").load().unwrap(), Some(at(1)));
-            into("a").save(&at(2)).unwrap();
+            into("a").save(&till(2)).unwrap();
             assert_eq!(into("b").load().unwrap(), Some(at(5)));
         });
     }
@@ -1397,7 +1404,7 @@ mod tests {
                     assert_eq!(found, Some(at(n)), "{engine}: {said}, {place} {value}");
                 };
                 let save = |said: &str, place: &str, value: &str, n: i64| {
-                    stream(said, place, value).save(&at(n)).unwrap();
+                    stream(said, place, value).save(&till(n)).unwrap();
                 };
                 save("one", "out", "a", 1);
                 stands("two", "out", "b", 1);
@@ -1443,9 +1450,9 @@ mod tests {
             };
             let unplaced = stream(of("none", "s"), "b");
             unplaced.keep_the_start(None).unwrap();
-            stream(of("none", "s"), "a").save(&at(1)).unwrap();
+            stream(of("none", "s"), "a").save(&till(1)).unwrap();
             assert_eq!(unplaced.load().unwrap(), None, "it starts at the beginning");
-            stream(of("v", "s_${D}"), "a").save(&at(1)).unwrap();
+            stream(of("v", "s_${D}"), "a").save(&till(1)).unwrap();
             let beside = stream(of("v", "s_${D}"), "b").load().unwrap();
             assert_eq!(beside, None, "a value with a slot of its own");
             let edited = stream(of("v", "other"), "a").load().unwrap();
@@ -1479,7 +1486,7 @@ mod tests {
                     let stream = position(&dir, of, state);
                     let found = stream.load().unwrap();
                     assert_eq!(found, from.map(at), "{engine}, {n}: {export} {out} {host}");
-                    stream.save(&at(n)).unwrap();
+                    stream.save(&till(n)).unwrap();
                 }
             }
         });
@@ -1545,7 +1552,7 @@ mod tests {
                 if let Some(kept) = kept.get(at_file) {
                     assert_eq!(one.load().unwrap(), Some(at(*kept)), "{walked:#?}");
                 }
-                one.save(&at(step)).unwrap();
+                one.save(&till(step)).unwrap();
                 kept.insert(at_file, step);
                 let rows = state
                     .cdc_positions()
@@ -1568,7 +1575,7 @@ mod tests {
             let first = Of { engine, ..F };
             let now = position(dir, first, &state);
             now.start_over().unwrap();
-            now.save(&at(3)).unwrap();
+            now.save(&till(3)).unwrap();
             let second = Of {
                 file: "b.yaml",
                 export: "b",
@@ -1638,7 +1645,7 @@ mod tests {
                         let now = on(day);
                         now.settle().unwrap();
                         assert_eq!(now.load().unwrap(), last.map(at), "{engine}, {n}: {day}");
-                        now.save(&at(n)).unwrap();
+                        now.save(&till(n)).unwrap();
                         last = Some(n);
                     }
                 }
@@ -1682,7 +1689,7 @@ mod tests {
                     now.settle().unwrap();
                     let own = stands.insert(host, n).map(at);
                     assert_eq!(now.load().unwrap(), own, "{engine}, {out}: {host}, run {n}");
-                    now.save(&at(n)).unwrap();
+                    now.save(&till(n)).unwrap();
                 }
                 for host in ["h1", "h2"] {
                     if host == "h2" {
@@ -1742,11 +1749,11 @@ mod tests {
                 let mut kept = run("r1");
                 kept.stream.mark = None;
                 kept.stream.named.checkpoint = "cdc@home/o.ckpt".into();
-                kept.save(&at(3)).unwrap();
+                kept.save(&till(3)).unwrap();
                 let now = run("r2");
                 now.settle().unwrap();
                 assert_eq!(now.load().unwrap(), Some(at(3)), "{engine}, {out}");
-                now.save(&at(4)).unwrap();
+                now.save(&till(4)).unwrap();
                 assert!(StreamMark::is_id(&run("r3").stream.now().checkpoint));
                 assert_eq!(run("r3").load().unwrap(), Some(at(4)), "{engine}, {out}");
             }
@@ -1770,12 +1777,12 @@ mod tests {
             let mark = |host: &str| dir.join(host).join("o.ckpt.stream");
             let first = run("h1");
             first.settle().unwrap();
-            first.save(&at(1)).unwrap();
+            first.save(&till(1)).unwrap();
             let second = || run("h2");
             second().settle().unwrap();
             assert_eq!(second().load().unwrap(), Some(at(1)), "{engine}");
             assert!(!mark("h2").exists(), "a question leaves no mark");
-            second().save(&at(2)).unwrap();
+            second().save(&till(2)).unwrap();
             assert_eq!(run("h1").load().unwrap(), Some(at(2)), "{engine}");
             let held = |host: &str| std::fs::read_to_string(mark(host)).unwrap();
             assert_eq!(held("h1"), held("h2"));
@@ -1805,7 +1812,7 @@ mod tests {
                     assert_eq!(found, Some(at(want)), "{engine}, {case}, {out}, {vars:?}");
                 };
                 let save = |case: &str, out: &str, vars: &[(&str, &str)], n: i64| {
-                    position(case, out, vars).save(&at(n)).unwrap();
+                    position(case, out, vars).save(&till(n)).unwrap();
                 };
                 let (a, b) = (("D", "a"), ("D", "b"));
                 let eu = ("R", "eu");
@@ -1863,7 +1870,7 @@ mod tests {
             for run in 1..7_i64 {
                 let before = (run > 1).then(|| at(run - 1));
                 assert_eq!(of_run(run).load().unwrap(), before, "run {run}");
-                of_run(run).save(&at(run)).unwrap();
+                of_run(run).save(&till(run)).unwrap();
             }
             assert_eq!(of_run(2).load().unwrap(), Some(at(2)));
         });
@@ -1899,7 +1906,7 @@ mod tests {
                         last[place].map(at),
                         "{engine}, {out}, run {run}"
                     );
-                    one.save(&at(run + 1)).unwrap();
+                    one.save(&till(run + 1)).unwrap();
                     last[place] = Some(run + 1);
                     if run == 5 {
                         one.reset().unwrap();
@@ -1998,7 +2005,7 @@ mod tests {
                         }
                         *given = Some((step, place.stream.named.clone()));
                     }
-                    place.save(&at(step)).unwrap();
+                    place.save(&till(step)).unwrap();
                 }
             }
         });
@@ -2041,7 +2048,7 @@ mod tests {
                 };
                 let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
                 write("c.yaml", &text(&["first", "two"]));
-                of("c.yaml", "first", "a").save(&at(3)).unwrap();
+                of("c.yaml", "first", "a").save(&till(3)).unwrap();
                 for value in ["a", "b"] {
                     let two = of("c.yaml", "two", value);
                     assert_eq!(two.load().unwrap(), None, "{engine}, {value}");
@@ -2053,7 +2060,7 @@ mod tests {
                 assert_eq!(three(), None, "{engine}: the other file cannot be told");
                 write("c.yaml", &text(&["two"]));
                 assert_eq!(three(), None, "{engine}: another name, another place");
-                of("c.yaml", "two", "a").save(&at(5)).unwrap();
+                of("c.yaml", "two", "a").save(&till(5)).unwrap();
                 write("c.yaml", &text(&["two"]).replace("${V}", "${V}/x"));
                 let two = of("c.yaml", "two", "a").load().unwrap();
                 assert_eq!(two, Some(at(5)), "{engine}: an edit of its own place");
@@ -2111,7 +2118,7 @@ mod tests {
                     },
                     state,
                 );
-                was.save(&at(7)).unwrap();
+                was.save(&till(7)).unwrap();
                 std::fs::remove_file(dir.join(O.file)).unwrap();
                 let got = position(dir, Of { host: &host, ..now }, state).load();
                 assert_eq!(got.unwrap(), want, "case {i}");
@@ -2124,7 +2131,7 @@ mod tests {
     #[test]
     fn a_stream_read_anew_takes_nothing_from_an_earlier_place() {
         each_backend(|state, dir| {
-            position(dir, O, state).save(&at(7)).unwrap();
+            position(dir, O, state).save(&till(7)).unwrap();
             let edited = || position(dir, Of { out: "new", ..O }, state);
             assert_eq!(edited().load().unwrap(), Some(at(7)));
             let anew = edited().read_anew(true);
@@ -2132,7 +2139,7 @@ mod tests {
             assert_eq!(anew.load().unwrap(), None);
             for (engine, want) in [(PINNED, None), ("mysql", Some(at(9)))] {
                 let own = || position(dir, Of { engine, ..O }, state);
-                own().save(&at(9)).unwrap();
+                own().save(&till(9)).unwrap();
                 assert_eq!(own().load().unwrap(), Some(at(9)), "{engine}");
                 assert_eq!(own().read_anew(true).load().unwrap(), want, "{engine}");
                 let _ = std::fs::create_dir(dir.join("o.ckpt"));
@@ -2154,7 +2161,7 @@ mod tests {
     #[test]
     fn a_row_that_names_no_config_is_left_to_its_own_stream() {
         each_backend(|state, dir| {
-            position(dir, O, state).save(&at(7)).unwrap();
+            position(dir, O, state).save(&till(7)).unwrap();
             state.exec_for_test(&format!(
                 "UPDATE cdc_position SET config = NULL WHERE source LIKE '%{}%'",
                 host(dir, "h")
@@ -2170,7 +2177,7 @@ mod tests {
     fn a_stream_two_configs_read_over_other_tables_is_refused() {
         each_backend(|state, dir| {
             let first = position(dir, O, state);
-            first.save(&at(1)).unwrap();
+            first.save(&till(1)).unwrap();
             let same = Of {
                 file: "b.yaml",
                 ..O
@@ -2221,7 +2228,7 @@ mod tests {
             let p = position(dir, F, state);
             std::fs::write(dir.join("o.ckpt"), "{not json").unwrap();
             let in_file = p.load().unwrap_err();
-            p.save(&at(1)).unwrap_err();
+            p.save(&till(1)).unwrap_err();
             p.start_over().unwrap();
             state.exec_for_test(&format!(
                 "UPDATE cdc_position SET position = '{{not json' WHERE source LIKE '%{}%'",
@@ -2242,7 +2249,7 @@ mod tests {
         assert_eq!(p.load().unwrap(), None);
         at(1).save(&dir.path().join("o.ckpt")).unwrap();
         assert_eq!(p.load().unwrap(), Some(at(1)));
-        let refused = p.save(&at(2)).unwrap_err();
+        let refused = p.save(&till(2)).unwrap_err();
         crate::error::assert_coded(&refused, "RIVET_INTERNAL_STATE_INVARIANT", 6);
     }
 

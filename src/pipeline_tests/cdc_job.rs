@@ -171,8 +171,8 @@ const DEAD_MONGO: &str = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS
 /// A position file in `dir` holding `json`.
 fn kept(dir: &std::path::Path, json: serde_json::Value) -> crate::source::cdc::CheckpointFile {
     let file = crate::source::cdc::CheckpointFile(dir.join("o.ckpt"));
-    crate::source::cdc::PositionStore::save(&file, &crate::source::cdc::Position::new(json))
-        .unwrap();
+    let at = crate::source::cdc::ReadTo::kept(crate::source::cdc::Position::new(json));
+    crate::source::cdc::PositionStore::save(&file, &at).unwrap();
     file
 }
 

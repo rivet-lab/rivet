@@ -157,7 +157,7 @@ mod tests {
     use crate::pipeline::cdc_position::{
         Unrecorded, kept_by_a_stream, record_the_anchor, refuse_a_lost_position,
     };
-    use crate::source::cdc::{Position, PositionStore as _};
+    use crate::source::cdc::{Position, PositionStore as _, ReadTo};
     use crate::state::StateStore;
 
     /// Every engine whose server does not hold the log for its reader.
@@ -213,7 +213,7 @@ mod tests {
             let stream = Stream::alone(TEST_ASSEMBLY, &config, &export, &path);
             kept_by_a_stream(stream, &state)
                 .unwrap()
-                .save(&at(1))
+                .save(&ReadTo::delivered(at(1)))
                 .unwrap();
             let read = stream.position(Some(&state)).load().unwrap();
             assert_eq!(read, Some(at(1)), "{engine}");
@@ -237,10 +237,10 @@ mod tests {
             let position =
                 Stream::alone(TEST_ASSEMBLY, &config, &export, &path).position(Some(&state));
             if before {
-                position.save(&at(1)).unwrap();
+                position.save(&ReadTo::delivered(at(1))).unwrap();
             }
             let unrecorded = Unrecorded::of(&config, &export, &path, &state);
-            position.save(&at(2)).unwrap();
+            position.save(&ReadTo::delivered(at(2))).unwrap();
             if delivered {
                 state
                     .baselines()
@@ -266,7 +266,7 @@ mod tests {
             }),
             ("an earlier run wrote one", false, |_, stream, state| {
                 let position = stream.position(Some(state));
-                position.save(&at(1)).unwrap();
+                position.save(&ReadTo::delivered(at(1))).unwrap();
                 record_the_anchor(stream, state, &Ok(()));
                 state.exec_for_test("DELETE FROM cdc_position");
             }),
@@ -313,7 +313,10 @@ mod tests {
             let state = StateStore::open_in_memory().unwrap();
             let (path, config, export) = stream(dir.path(), engine, "out");
             let stream = Stream::alone(TEST_ASSEMBLY, &config, &export, &path);
-            stream.position(Some(&state)).save(&at(1)).unwrap();
+            stream
+                .position(Some(&state))
+                .save(&ReadTo::delivered(at(1)))
+                .unwrap();
             record_the_anchor(stream, &state, &Ok(()));
             state.exec_for_test("DELETE FROM cdc_position; UPDATE export_state SET stream = '{'");
             let refused = refuse_a_lost_position(stream, Some(&state)).unwrap_err();
@@ -364,7 +367,10 @@ mod tests {
             let (path, config, export) = stream(dir.path(), engine, "out");
             let stream = Stream::alone(TEST_ASSEMBLY, &config, &export, &path);
             if position {
-                stream.position(Some(&state)).save(&at(1)).unwrap();
+                stream
+                    .position(Some(&state))
+                    .save(&ReadTo::delivered(at(1)))
+                    .unwrap();
             }
             record_the_anchor(stream, &state, &outcome);
             let (key, destination) = crate::pipeline::cdc_position::capture_of(stream);

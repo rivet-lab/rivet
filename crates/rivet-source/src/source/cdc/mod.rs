@@ -9,6 +9,8 @@ use anyhow::OrCode as _;
 pub use declared_text::DeclaredText;
 pub use position_store::{CheckpointFile, KeptPosition, PositionStore, never_back};
 pub(crate) mod identity;
+mod next;
+pub use next::{Next, ReadTo, StreamEnd, Waiting};
 pub(crate) mod partition_guard;
 pub(crate) mod position_store;
 /// The routing rule under the name the engines call it by; the file sink is `pipeline::cdc::sink`.
@@ -443,11 +445,8 @@ impl OpenedKeys {
 
 /// The seam every engine reader satisfies: a blocking pull of canonical changes.
 pub trait ChangeStream {
-    /// The next change; `None` when the stream has ended, or waits for more log ([`ChangeStream::waiting`]).
-    fn next_change(&mut self) -> Option<Result<ChangeEvent>>;
-
-    /// The wait a stream that stays up is in after it handed out nothing; `None` once it has ended.
-    fn waiting(&mut self) -> Option<&mut dyn Waiting>;
+    /// The next change, or why there is none; an end is told again on each later read, and an acknowledgement may let the stream go on.
+    fn next(&mut self) -> Result<Next<'_>>;
 
     /// What the capture can supply for `tables`, asked on this stream's own connection; a question the server did not answer is an error, never [`RowImage::Whole`].
     fn row_image(&mut self, _tables: &[String]) -> Result<RowImage>;
@@ -467,9 +466,6 @@ pub trait ChangeStream {
     /// `columns_from: grants`: the columns of `configured` this run may deliver; `None` = all.
     fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns>;
 
-    /// After a clean drain, a position past everything read that nothing captured can precede; never past a change the stream read and did not hand out.
-    fn drained_frontier(&self) -> Option<Position>;
-
     /// The checkpoint to persist for `position`; an engine adds what verifies a later resume.
     fn checkpoint_of(&self, position: &Position) -> Position;
 
@@ -478,15 +474,6 @@ pub trait ChangeStream {
 
     /// The connection a stream read to its end leaves for the next question of the run; `None` for one nothing else can be asked on.
     fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>>;
-}
-
-/// A stream that waits for more log, asked outside a transaction and with nothing left to hand out.
-pub trait Waiting {
-    /// Whether the stream has read the log up to where it ended at open.
-    fn caught_up(&self) -> bool;
-
-    /// End the stream where it stands, refused when what it read may no longer be trusted.
-    fn stop(&mut self) -> Result<()>;
 }
 
 /// The resident bytes of the changes one buffer holds.
@@ -1994,11 +1981,8 @@ mod mod_decisions {
     fn an_adapter_that_resolves_no_identity_returns_none_not_a_fabricated_pair() {
         struct Unresolving;
         impl ChangeStream for Unresolving {
-            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-                None
-            }
-            fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-                None
+            fn next(&mut self) -> Result<crate::source::cdc::Next<'_>> {
+                Ok(crate::source::cdc::Next::scripted(None))
             }
 
             fn ack(&mut self, _position: &Position) -> Result<()> {
@@ -2029,10 +2013,6 @@ mod mod_decisions {
             }
 
             fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
-                None
-            }
-
-            fn drained_frontier(&self) -> Option<Position> {
                 None
             }
 
@@ -2532,11 +2512,8 @@ mod tests {
                 None
             }
 
-            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-                None
-            }
-            fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-                self.0.pop_front().map(Ok)
+            fn next(&mut self) -> Result<crate::source::cdc::Next<'_>> {
+                Ok(crate::source::cdc::Next::scripted(self.0.pop_front()))
             }
 
             fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
@@ -2560,10 +2537,6 @@ mod tests {
             }
 
             fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
-                None
-            }
-
-            fn drained_frontier(&self) -> Option<Position> {
                 None
             }
 
@@ -2895,11 +2868,8 @@ mod tests {
             None
         }
 
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
-            self.0.take().map(Ok)
+        fn next(&mut self) -> Result<crate::source::cdc::Next<'_>> {
+            Ok(crate::source::cdc::Next::scripted(self.0.take()))
         }
 
         fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
@@ -2923,10 +2893,6 @@ mod tests {
         }
 
         fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
-            None
-        }
-
-        fn drained_frontier(&self) -> Option<Position> {
             None
         }
 
@@ -2979,11 +2945,8 @@ mod tests {
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
         }
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
-            self.0.pop_front().map(Ok)
+        fn next(&mut self) -> Result<crate::source::cdc::Next<'_>> {
+            Ok(crate::source::cdc::Next::scripted(self.0.pop_front()))
         }
 
         fn ack(&mut self, position: &Position) -> Result<()> {
@@ -3009,10 +2972,6 @@ mod tests {
         }
 
         fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
-            None
-        }
-
-        fn drained_frontier(&self) -> Option<Position> {
             None
         }
 
@@ -3150,11 +3109,17 @@ mod tests {
             None
         }
 
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
-            self.events.pop_front().map(Ok)
+        fn next(&mut self) -> Result<crate::source::cdc::Next<'_>> {
+            Ok(match self.events.pop_front() {
+                Some(ev) => crate::source::cdc::Next::Change(Box::new(ev)),
+                None => crate::source::cdc::Next::Ended(
+                    self.frontier
+                        .clone()
+                        .map_or(cdc::StreamEnd::AtLastCommit("the script is over"), |at| {
+                            cdc::StreamEnd::ReadTo(cdc::ReadTo::end_of_log(at))
+                        }),
+                ),
+            })
         }
 
         fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
@@ -3181,10 +3146,6 @@ mod tests {
             None
         }
 
-        fn drained_frontier(&self) -> Option<Position> {
-            self.frontier.clone()
-        }
-
         fn checkpoint_of(&self, position: &Position) -> Position {
             position.clone()
         }
@@ -3204,11 +3165,8 @@ mod tests {
         fn row_image(&mut self, _tables: &[String]) -> Result<cdc::RowImage> {
             Ok(self.1.clone())
         }
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
-            self.0.pop_front().map(Ok)
+        fn next(&mut self) -> Result<crate::source::cdc::Next<'_>> {
+            Ok(crate::source::cdc::Next::scripted(self.0.pop_front()))
         }
 
         fn retention_warnings(&mut self) -> Vec<String> {
@@ -3228,10 +3186,6 @@ mod tests {
         }
 
         fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
-            None
-        }
-
-        fn drained_frontier(&self) -> Option<Position> {
             None
         }
 
@@ -3599,10 +3553,7 @@ mod tests {
             None
         }
 
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<cdc::ChangeEvent>> {
+        fn next(&mut self) -> Result<crate::source::cdc::Next<'_>> {
             panic!("run must not poll the stream when --max-events 0");
         }
 
@@ -3627,10 +3578,6 @@ mod tests {
         }
 
         fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
-            None
-        }
-
-        fn drained_frontier(&self) -> Option<Position> {
             None
         }
 

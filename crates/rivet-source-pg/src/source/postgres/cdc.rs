@@ -17,11 +17,11 @@ use crate::config::dial::postgres::{POSTGRES, Pg};
 use crate::connect::postgres::read_pinned_text;
 use crate::error::Result;
 use crate::source::cdc::KeptPosition;
-use crate::source::cdc::PositionStore;
 use crate::source::cdc::tx_buffer::{Committed, SpooledTail, TxBuffer};
 use crate::source::cdc::{
     ChangeEvent, ChangeStream, DrainMode, Position, PriorRun, ReadableColumns,
 };
+use crate::source::cdc::{Next, PositionStore, ReadTo, StreamEnd};
 use crate::source::engine_interface::SourceLink;
 use crate::source::postgres::cdc::checkpoint::{
     confirmed_at, confirmed_first, is_malformed_lsn, resumed_slot, settle_the_checkpoint,
@@ -884,7 +884,7 @@ impl PgChangeStream {
         if let Some(kept) = &self.slot.checkpoint
             && seeded!("pg-slot-advanced-before-its-record", false, true)
         {
-            kept.save(&confirmed_at(lsn))?;
+            kept.save(&ReadTo::delivered(confirmed_at(lsn)))?;
         }
         self.client
             .query_typed(
@@ -948,25 +948,22 @@ impl ChangeStream for PgChangeStream {
         self.scope.readable.as_ref()?.get(configured).cloned()
     }
 
-    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-        None
-    }
-    fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+    fn next(&mut self) -> Result<Next<'_>> {
         loop {
             while self.held.is_empty() && !self.window.exhausted {
-                if let Err(e) = self.fill() {
-                    return Some(Err(e));
-                }
+                self.fill()?;
             }
             if !self.held.is_empty() {
                 match self.next_held() {
-                    Some(handed) => return Some(handed),
+                    Some(handed) => return handed.map(|ev| Next::Change(Box::new(ev))),
                     None => continue,
                 }
             }
             self.release_empty_frontier();
             if self.window.exhausted {
-                return None;
+                return Ok(Next::Ended(StreamEnd::AtLastCommit(
+                    "the slot keeps the position, and moved it itself past a log without a change",
+                )));
             }
         }
     }
@@ -996,10 +993,6 @@ impl ChangeStream for PgChangeStream {
     fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
         None
     }
-
-    fn drained_frontier(&self) -> Option<Position> {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -1018,7 +1011,7 @@ mod tests {
         ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, Position, PriorRun,
         ReadableColumns, assert_names_refused_port, assert_setup_hint,
     };
-    use crate::source::cdc::{KeptPosition, PositionStore as _};
+    use crate::source::cdc::{KeptPosition, Next, PositionStore as _};
     use crate::source::postgres::cdc::cell::map_pg_value;
     use crate::source::postgres::cdc::checkpoint::confirmed_at;
     use crate::source::postgres::cdc::decode::parse_test_decoding;
@@ -1467,14 +1460,22 @@ mod tests {
             stream
         };
         assert!(filled().next_held().is_some());
-        let change = filled().next_change().expect("a held change").unwrap();
+        let change = filled()
+            .next()
+            .map(Next::change)
+            .transpose()
+            .expect("a held change")
+            .unwrap();
         assert_eq!(
             (change.table.as_str(), change.after, change.committed),
             ("t", Some(vec![RivetValue::Int(1)]), true)
         );
         let (mut ended, queries) = one_row_stream(10);
         ended.window.exhausted = true;
-        assert!(ended.next_change().is_none());
+        assert!(matches!(
+            ended.next(),
+            Ok(Next::Ended(crate::source::cdc::StreamEnd::AtLastCommit(_)))
+        ));
         drop(ended);
         let sent = crate::connect::postgres::wire_recorder::sent(queries);
         assert!(!sent.iter().any(|q| q.contains("peek")), "{sent:?}");
@@ -1990,15 +1991,14 @@ mod tests {
         }
     }
 
-    /// A Postgres stream names no resolved identity and no drained frontier.
+    /// A Postgres stream names no resolved identity.
     #[test]
-    fn a_pg_stream_answers_no_resolved_identity_or_drained_frontier() {
+    fn a_pg_stream_answers_no_resolved_identity() {
         use crate::connect::postgres::wire_recorder::recording_server;
         use crate::source::cdc::ChangeStream;
         let (url, _queries) = recording_server();
         let stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
         assert_eq!(stream.resolved_identity("t"), None);
-        assert_eq!(stream.drained_frontier(), None);
     }
 
     #[test]
@@ -2218,7 +2218,7 @@ mod tests {
             .unwrap();
 
         let mut ops = Vec::new();
-        while let Some(ev) = s.next_change() {
+        while let Some(ev) = s.next().map(Next::change).transpose() {
             let ev = ev.unwrap();
             if ev.table == "cdc_unit" {
                 ops.push(ev.op);

@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::config::{CDC_SILENT_STOP, SourceType};
 use crate::error::Result;
 use crate::source::cdc::{
-    ChangeEvent, ChangeStream, Position, PositionStore, RowImage, TxnSeq,
+    ChangeEvent, ChangeStream, Next, Position, PositionStore, ReadTo, RowImage, StreamEnd, TxnSeq,
     open_partial_image_refusal,
 };
 
@@ -25,7 +25,7 @@ pub enum Read {
 pub enum DrainEnd {
     /// The stream had nothing more to hand out, and every commit it handed out is acknowledged.
     Drained,
-    /// Changes may be left: the event cap stopped the drain, a commit is not acknowledged yet, or a change was read whose transaction was not taken to its end.
+    /// Changes may be left: the stream was not read to its end, the event cap stopped the drain, a commit is not acknowledged yet, or a change was read whose transaction was not taken to its end.
     Short,
 }
 
@@ -92,11 +92,21 @@ impl Keeper<'_> {
         self.permit.map_or(Ok(()), |ask| ask())
     }
 
-    /// Keep `position` while that is permitted.
-    fn save(&self, position: &Position) -> Result<()> {
+    /// Keep `to` while that is permitted.
+    fn save(&self, to: &ReadTo) -> Result<()> {
         self.permitted()?;
-        self.store.map_or(Ok(()), |at| at.save(position))
+        self.store.map_or(Ok(()), |at| at.save(to))
     }
+}
+
+/// How far the changes a drain handed out were taken.
+#[derive(Default)]
+struct Taken {
+    last_commit: Option<Position>,
+    /// Whether the source was not told about the last commit yet.
+    unacked: bool,
+    /// Whether a change was read past the last commit.
+    open: bool,
 }
 
 /// A change stream under drain: the only caller of its read, and the keeper of what was delivered and acknowledged.
@@ -109,10 +119,9 @@ pub struct Drain<'s> {
     silence: Silence,
     /// Whether the pass under way handed out a change.
     yielded: bool,
-    last_commit: Option<Position>,
-    unacked: bool,
-    /// Whether a change was read past the last commit taken.
-    open: bool,
+    /// How the stream said it ended on the last read, none after a change.
+    end: Option<StreamEnd>,
+    taken: Taken,
     cap: EventCap,
 }
 
@@ -134,9 +143,8 @@ impl<'s> Drain<'s> {
             seq: TxnSeq::default(),
             silence: Silence::default(),
             yielded: false,
-            last_commit: None,
-            unacked: false,
-            open: false,
+            end: None,
+            taken: Taken::default(),
             cap: EventCap {
                 max: max_events,
                 delivered: 0,
@@ -157,8 +165,8 @@ impl<'s> Drain<'s> {
             Some(mut ev) => {
                 self.yielded |= seeded!("cdc-drain-pass-count-pinned-at-zero", false, true);
                 self.seq.stamp(&mut ev);
-                self.open = seeded!("cdc-frontier-passes-an-undelivered-change", false, true);
-                Ok(Read::Change(Box::new(ev)))
+                self.taken.open = seeded!("cdc-frontier-passes-an-undelivered-change", false, true);
+                Ok(Read::Change(ev))
             }
             None if std::mem::take(&mut self.yielded) => Ok(Read::PassOver),
             None => Ok(Read::End),
@@ -166,24 +174,29 @@ impl<'s> Drain<'s> {
     }
 
     /// The next change of the stream, `None` when it paused or ended, or was silent for too long and is ended here.
-    fn next_while_heard(&mut self) -> Result<Option<ChangeEvent>> {
+    fn next_while_heard(&mut self) -> Result<Option<Box<ChangeEvent>>> {
+        let engine = self.stream.engine();
+        self.end = None;
         loop {
             if !self.yielded {
                 self.keeper.permitted()?;
             }
-            if let Some(ev) = self.stream.next_change() {
-                let ev = ev?;
-                self.silence.heard(self.stream.engine(), self.tables, &ev);
-                return Ok(Some(ev));
-            }
-            let Some(wait) = self.stream.waiting() else {
-                return Ok(None);
+            let wait = match self.stream.next()? {
+                Next::Change(ev) => {
+                    self.silence.heard(engine, self.tables, &ev);
+                    return Ok(Some(ev));
+                }
+                Next::Paused(wait) => wait,
+                Next::Ended(end) => {
+                    self.end = Some(end);
+                    return Ok(None);
+                }
             };
             if wait.caught_up() {
                 self.silence.caught_up();
             }
             if self.silence.is_over() {
-                wait.stop()?;
+                self.end = Some(wait.stop()?);
                 return Ok(None);
             }
         }
@@ -196,9 +209,9 @@ impl<'s> Drain<'s> {
 
     /// Note that everything up to the commit at `position` was taken.
     pub fn commit(&mut self, position: Position) {
-        self.last_commit = Some(position);
-        self.unacked = true;
-        self.open = false;
+        self.taken.last_commit = Some(position);
+        self.taken.unacked = true;
+        self.taken.open = false;
     }
 
     /// Count `changes` against the event cap.
@@ -212,7 +225,7 @@ impl<'s> Drain<'s> {
             return Ok(false);
         }
         if seeded!("capped-run-skips-remainder", true, false) {
-            while let Some(Ok(rest)) = self.stream.next_change() {
+            while let Next::Change(rest) = self.stream.next()? {
                 if rest.committed {
                     self.save(&rest.position)?;
                     self.commit(rest.position);
@@ -224,42 +237,55 @@ impl<'s> Drain<'s> {
 
     /// Whether a commit was taken that the source was not told about.
     pub fn owes_an_ack(&self) -> bool {
-        self.unacked
+        self.taken.unacked
     }
 
     /// Write the commit at `position` where the drain keeps its position, when it keeps one.
     pub fn save(&self, position: &Position) -> Result<()> {
-        self.keeper.save(&self.stream.checkpoint_of(position))
+        self.keep(ReadTo::delivered(position.clone()))
+    }
+
+    /// Write `to` where the drain keeps its position, with what the engine adds to verify a later resume.
+    fn keep(&self, to: ReadTo) -> Result<()> {
+        self.keeper.save(&to.map(|p| self.stream.checkpoint_of(p)))
     }
 
     /// Keep the last commit taken.
     pub fn save_last(&self) -> Result<()> {
-        self.last_commit.as_ref().map_or(Ok(()), |p| self.save(p))
+        self.taken
+            .last_commit
+            .as_ref()
+            .map_or(Ok(()), |p| self.save(p))
     }
 
     /// Tell the source that everything up to the last commit taken is delivered.
     pub fn ack(&mut self) -> Result<()> {
         self.keeper.permitted()?;
-        if let Some(p) = &self.last_commit {
+        if let Some(p) = &self.taken.last_commit {
             self.stream.ack(p)?;
         }
-        self.unacked = false;
+        self.taken.unacked = false;
         Ok(())
     }
 
-    /// Close the drain, for every output: refuse an image that went partial while it ran, then checkpoint past everything a drained stream read.
-    pub fn close(self) -> Result<DrainEnd> {
+    /// Close the drain, for every output: refuse an image that went partial while it ran, then keep the position past everything a stream read when it says where it ended.
+    pub fn close(mut self) -> Result<DrainEnd> {
         if let (true, RowImage::Partial { why }) = (
             seeded!("cdc-hot-added-column-dropped", false, true),
             self.stream.row_image(self.tables)?,
         ) {
             return Err(open_partial_image_refusal(self.stream.engine(), &why));
         }
-        if self.cap.hit || self.unacked || self.open {
+        let end = self.end.take();
+        let short = self.cap.hit || self.taken.unacked || self.taken.open;
+        let Some(end) = end.filter(|_| !short) else {
             return Ok(DrainEnd::Short);
-        }
-        if let Some(frontier) = self.stream.drained_frontier() {
-            self.save(&frontier)?;
+        };
+        match end {
+            StreamEnd::ReadTo(to) => self.keep(to)?,
+            StreamEnd::AtLastCommit(why) => {
+                log::debug!("cdc: the position stays at the last commit delivered: {why}");
+            }
         }
         Ok(DrainEnd::Drained)
     }
@@ -272,7 +298,8 @@ mod tests {
     use crate::source::cdc::CheckpointFile;
     use crate::source::cdc::drain::{Drain, DrainEnd, Read, Silence};
     use crate::source::cdc::{
-        ChangeEvent, ChangeOp, ChangeStream, Position, ReadableColumns, RowImage, Waiting,
+        ChangeEvent, ChangeOp, ChangeStream, Next, Position, ReadTo, ReadableColumns, RowImage,
+        StreamEnd, Waiting,
     };
     use std::collections::VecDeque;
     use std::time::Instant;
@@ -282,6 +309,8 @@ mod tests {
         script: VecDeque<Option<ChangeEvent>>,
         acked: Vec<serde_json::Value>,
         image: RowImage,
+        /// How it says it ended.
+        end: StreamEnd,
         /// Whether the stream stays up, and whether it has read the log to its end at open.
         up: Option<bool>,
     }
@@ -290,19 +319,19 @@ mod tests {
         fn caught_up(&self) -> bool {
             self.up == Some(true)
         }
-        fn stop(&mut self) -> Result<()> {
+        fn stop(&mut self) -> Result<StreamEnd> {
             self.up = None;
-            Ok(())
+            Ok(self.end.clone())
         }
     }
 
     impl ChangeStream for Scripted {
-        fn waiting(&mut self) -> Option<&mut dyn Waiting> {
-            self.up?;
-            Some(self)
-        }
-        fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-            self.script.pop_front().flatten().map(Ok)
+        fn next(&mut self) -> Result<Next<'_>> {
+            Ok(match (self.script.pop_front().flatten(), self.up) {
+                (Some(ev), _) => Next::Change(Box::new(ev)),
+                (None, Some(_)) => Next::Paused(self),
+                (None, None) => Next::Ended(self.end.clone()),
+            })
         }
         fn row_image(&mut self, _tables: &[String]) -> Result<RowImage> {
             Ok(self.image.clone())
@@ -323,9 +352,6 @@ mod tests {
         }
         fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
             None
-        }
-        fn drained_frontier(&self) -> Option<Position> {
-            Some(at(99))
         }
         fn checkpoint_of(&self, position: &Position) -> Position {
             position.clone()
@@ -367,6 +393,7 @@ mod tests {
             script: script.iter().map(|c| c.map(change)).collect(),
             acked: Vec::new(),
             image: RowImage::Whole,
+            end: StreamEnd::ReadTo(ReadTo::end_of_log(at(99))),
             up: None,
         }
     }
@@ -455,9 +482,19 @@ mod tests {
         }
         assert_eq!(cut.close().unwrap(), DrainEnd::Short);
         assert_eq!(saved(&ck), None, "a change was read and not taken");
-        let whole = Drain::new(&mut s, &[], Some(&ck), None);
-        assert_eq!(whole.close().unwrap(), DrainEnd::Drained);
-        assert_eq!(saved(&ck), Some(99));
+        let unread = Drain::new(&mut s, &[], Some(&ck), None);
+        assert_eq!(unread.close().unwrap(), DrainEnd::Short);
+        assert_eq!(saved(&ck), None, "nobody read the stream to its end");
+        for (end, kept) in [
+            (StreamEnd::AtLastCommit("a change was left"), None),
+            (StreamEnd::ReadTo(ReadTo::end_of_log(at(99))), Some(99)),
+        ] {
+            s.end = end;
+            let mut whole = Drain::new(&mut s, &[], Some(&ck), None);
+            assert!(matches!(whole.read().unwrap(), Read::End));
+            assert_eq!(whole.close().unwrap(), DrainEnd::Drained);
+            assert_eq!(saved(&ck), kept);
+        }
         s.image = RowImage::Partial {
             why: "MINIMAL".into(),
         };
@@ -486,6 +523,7 @@ mod tests {
         assert!(drain.read().is_err());
         assert_eq!(saved(&ck), None);
         held.set(true);
+        assert!(matches!(drain.read().unwrap(), Read::End));
         drain.commit(at(2));
         drain.save_last().unwrap();
         drain.ack().unwrap();
@@ -505,7 +543,7 @@ mod tests {
     fn a_stream_is_silent_from_the_end_of_the_log_until_a_change_of_its_tables() {
         let own = ["s.t".to_string()];
         let other = ["s.other".to_string()];
-        let ev = stream(&[Some((1, true))]).next_change().unwrap().unwrap();
+        let ev = stream(&[Some((1, true))]).next().unwrap().change().unwrap();
         let mut q = Silence::default();
         q.heard(SourceType::Mysql, &own, &ev);
         assert!(q.since.is_none() && !q.is_over(), "still behind");

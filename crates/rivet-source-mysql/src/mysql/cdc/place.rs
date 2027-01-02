@@ -2,7 +2,7 @@
 
 use crate::error::{Result, codes};
 use crate::mysql::cdc::identity::CheckpointIdentity;
-use crate::source::cdc::Position;
+use crate::source::cdc::{Position, ReadTo, StreamEnd};
 use serde_json::{Value as Json, json};
 
 /// The checkpoint key holding the start time of a file named with no commit in it, which tells it from a later file of the same name.
@@ -65,24 +65,29 @@ impl QuietEnd {
         &self,
         bound: Option<&(String, u64)>,
         identity: &(String, String),
-    ) -> Option<Position> {
-        let (file, pos) = bound.filter(|_| self.drained)?;
-        let started = self.bound_started?;
+    ) -> StreamEnd {
+        let Some((file, pos)) = bound.filter(|_| self.drained) else {
+            return StreamEnd::AtLastCommit("the log was not read to its end at open");
+        };
+        let Some(started) = self.bound_started else {
+            return StreamEnd::AtLastCommit("the start of the last file was not read");
+        };
         let moved_on = seeded!(
             "quiet-source-leaves-the-checkpoint-behind",
             false,
             commit_past_bound(file, 0, Some(&(self.held_file.clone(), 0)))
         );
-        moved_on.then(|| {
-            Position::new(json!({
-                "file": file,
-                "pos": pos,
-                "server_uuid": identity.0,
-                "gtid_executed": identity.1,
-                "commit": null,
-                FILE_STARTED: started,
-            }))
-        })
+        if !moved_on {
+            return StreamEnd::AtLastCommit("the position is in the last file already");
+        }
+        StreamEnd::ReadTo(ReadTo::end_of_log(Position::new(json!({
+            "file": file,
+            "pos": pos,
+            "server_uuid": identity.0,
+            "gtid_executed": identity.1,
+            "commit": null,
+            FILE_STARTED: started,
+        }))))
     }
 }
 
@@ -112,6 +117,11 @@ pub(super) struct Follow {
 }
 
 impl LogPlace {
+    /// How a dump that hands out nothing more ended.
+    pub(super) fn end(&self) -> StreamEnd {
+        self.quiet.frontier(self.bound.as_ref(), &self.identity)
+    }
+
     /// Note that a dump that stays up read an event that ends at `log_pos`.
     pub(super) fn note_read(&mut self, log_pos: u64) {
         if let Some(follow) = self.follow.as_mut().filter(|f| !f.caught_up) {
@@ -317,7 +327,10 @@ mod tests {
     fn a_drain_moves_the_checkpoint_only_off_an_older_binlog() {
         let id = ("uuid".to_string(), "g:1-5".to_string());
         let bound = ("binlog.000009".to_string(), 157u64);
-        let to = ended("binlog.000007").frontier(Some(&bound), &id).unwrap();
+        let to = ended("binlog.000007")
+            .frontier(Some(&bound), &id)
+            .read_to()
+            .unwrap();
         let mut want = serde_json::json!({"file": "binlog.000009", "pos": 157,
             "server_uuid": "uuid", "gtid_executed": "g:1-5", "commit": null});
         want[FILE_STARTED] = 70.into();
@@ -326,18 +339,29 @@ mod tests {
             ("binlog.000009", "the commit in the bound's file is kept"),
             ("binlog.000010", "a later file is never left"),
         ] {
-            assert!(ended(held).frontier(Some(&bound), &id).is_none(), "{why}");
+            assert!(
+                ended(held).frontier(Some(&bound), &id).read_to().is_none(),
+                "{why}"
+            );
         }
         let mut cut = ended("binlog.000007");
         cut.drained = false;
-        assert!(cut.frontier(Some(&bound), &id).is_none(), "not drained");
+        assert!(
+            cut.frontier(Some(&bound), &id).read_to().is_none(),
+            "not drained"
+        );
         let mut unseen = ended("binlog.000007");
         unseen.bound_started = None;
         assert!(
-            unseen.frontier(Some(&bound), &id).is_none(),
+            unseen.frontier(Some(&bound), &id).read_to().is_none(),
             "the bound's file was never reached"
         );
-        assert!(ended("binlog.000007").frontier(None, &id).is_none());
+        assert!(
+            ended("binlog.000007")
+                .frontier(None, &id)
+                .read_to()
+                .is_none()
+        );
     }
 
     /// Only a commit that hands something out moves the held file.

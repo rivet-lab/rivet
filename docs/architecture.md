@@ -115,9 +115,10 @@ the `rivet cdc` command) is the other. It has its own pluggable seam, parallel
 to `Source`: the `ChangeStream` trait in `crates/rivet-source/src/source/cdc/mod.rs`.
 
 ```rust
-// A blocking pull of canonical changes. `None` ⇒ no more changes right now.
-pub(crate) trait ChangeStream {
-    fn next_change(&mut self) -> Option<Result<ChangeEvent>>;
+// A blocking pull of canonical changes: a change, a pause of a stream that stays up, or an end
+// that says whether the log was read up to it. Only that end moves the position past the last commit.
+pub trait ChangeStream {
+    fn next(&mut self) -> Result<Next<'_>>;
     // Acknowledge that every change up to `position` is durably persisted.
     // Consume-on-read engines (PostgreSQL slot advance) defer the real consume
     // here so a crash before a durable write re-reads (at-least-once).

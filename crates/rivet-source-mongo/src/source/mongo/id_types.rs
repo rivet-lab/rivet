@@ -1,6 +1,6 @@
 //! The `_id` BSON types a keyed MongoDB CDC collection has delivered, persisted in the checkpoint.
 
-use crate::source::cdc::{Position, PositionStore};
+use crate::source::cdc::{Position, PositionStore, ReadTo};
 use crate::source::mongo::errors::Mongo as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -424,9 +424,9 @@ pub(super) fn record_owed(
     let known = IdTypes::from_checkpoint(position.json());
     let session = MongoSession::connect(url, tls)?;
     let now = guard_keyed(known, owed, true, |c| id_span_on(&session, c))?;
-    checkpoint.save(&Position::new(
+    checkpoint.save(&ReadTo::kept(Position::new(
         now.stamp_checkpoint(position.json().clone()),
-    ))
+    )))
 }
 
 #[cfg(test)]

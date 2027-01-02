@@ -495,7 +495,7 @@ defects:
     postgres: { na: "the slot itself keeps the log, and a drain with no row releases it through release_empty_frontier" }
     mysql: { caught_by: ["retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql", "lib:a_drain_moves_the_checkpoint_only_off_an_older_binlog"] }
     mssql: { na: "the drained frontier already moves the checkpoint to the open-time bound; mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap grades it" }
-    oracle: { na: "save_frontier already moves the checkpoint to the position pinned at the open on every drained run" }
+    oracle: { caught_by: ["lib:a_window_read_to_its_end_moves_the_position_there"] }
     mongo: { caught_by: ["retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo"] }
 
   - id: continuous-cdc-never-ends-over-a-silent-table
@@ -519,7 +519,7 @@ defects:
     postgres: { na: "the slot itself keeps the log, and a drain with no row releases it through release_empty_frontier" }
     mysql: { caught_by: ["retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql"] }
     mssql: { caught_by: ["mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap"] }
-    oracle: { na: "the stream itself saves the position pinned at the open on every drained run (save_frontier), whatever the output" }
+    oracle: { na: "the drive is one for every engine and the lib cell grades it; no Oracle cell ends `rivet cdc` over a log that is then removed" }
     mongo: { caught_by: ["retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo"] }
     every_engine: { caught_by: ["lib:the_ndjson_driver_checkpoints_the_drained_end"] }
 

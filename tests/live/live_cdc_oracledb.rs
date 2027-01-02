@@ -1660,7 +1660,7 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
 #[ignore = "live: requires docker compose stand"]
 fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_read() {
     use rivet::source::cdc::{
-        CdcConfig, CdcOpts, DrainMode, KeptPosition, PeekBound, create_change_stream,
+        CdcConfig, CdcOpts, DrainMode, KeptPosition, Next, PeekBound, create_change_stream,
     };
     use rivet::source::engine_interface::{NothingKept, SourceLink};
     use rivet_core::facade::test_stub::warn_log::{
@@ -1703,7 +1703,12 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
     assert_eq!(stream.retention_warnings(), Vec::<String>::new());
     let readable = stream.readable_columns(&name).expect("the resolved grants");
     assert_eq!(readable.columns, ["ID", "V"]);
-    let first = stream.next_change().expect("the first row").unwrap();
+    let first = stream
+        .next()
+        .map(Next::change)
+        .transpose()
+        .expect("the first row")
+        .unwrap();
     let root = oracle
         .url()
         .replace("rivet:rivet@", "system:rivet@")
@@ -1713,7 +1718,7 @@ fn oracle_cdc_an_open_stream_mines_again_when_its_logs_were_reused_after_the_rea
         ora_exec_on(&root, "ALTER SYSTEM SWITCH LOGFILE");
     }
     let mut seen = vec![format!("{:?}", first.after)];
-    while let Some(change) = stream.next_change() {
+    while let Some(change) = stream.next().map(Next::change).transpose() {
         seen.push(format!("{:?}", change.unwrap().after));
     }
     assert_eq!(seen.len(), 3, "each row once: {seen:?}");

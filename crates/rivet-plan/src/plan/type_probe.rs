@@ -512,7 +512,7 @@ fn captured_unit(
 #[cfg(test)]
 mod tests {
     use crate::plan::type_probe;
-    use crate::source::cdc::PositionStore as _;
+    use crate::source::cdc::{Position, PositionStore as _, ReadTo};
     use rivet_load::facade::cdc_position::StreamPosition;
 
     /// A question is asked over the kept connection, which waits for the next one after an answer and not after a refusal.
@@ -595,7 +595,7 @@ mod tests {
         let keep = |position: serde_json::Value| {
             let config = config(cdc);
             StreamPosition::of(&config, &config.exports[0], &path, Some(&state))
-                .save(&crate::source::cdc::Position::new(position))
+                .save(&ReadTo::delivered(Position::new(position)))
                 .unwrap();
         };
         keep(serde_json::json!({"u": 1}));

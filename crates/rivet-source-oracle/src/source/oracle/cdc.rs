@@ -14,20 +14,18 @@ pub(crate) mod tables;
 use crate::config::{SourceType, TlsConfig};
 use crate::error::Result;
 use crate::source::cdc::KeptPosition;
-use crate::source::cdc::PositionStore;
 use crate::source::cdc::sorted_log::{SortedLog, SortedRows};
 use crate::source::cdc::value::RivetValue;
 use crate::source::cdc::{
     ChangeEvent, ChangeOp, ChangeStream, OpenedKeys, Position, ReadableColumns,
 };
+use crate::source::cdc::{Next, PositionStore, ReadTo, StreamEnd};
 use crate::source::oracle::cdc::cell::{SIGNED_YEAR_PIN, mined_cell, no_utf8_form, read_as_text};
 use crate::source::oracle::cdc::ddl_log::committed_after;
 use crate::source::oracle::cdc::logs::{
     LogFile, missing_redo, prove_not_reused, read_past, register_logs, spend_remine,
 };
-use crate::source::oracle::cdc::position::{
-    OraIdentity, Scns, frontier_is_due, resumed_from, with_identity,
-};
+use crate::source::oracle::cdc::position::{OraIdentity, Scns, resumed_from, with_identity};
 use crate::source::oracle::cdc::query::container;
 use crate::source::oracle::cdc::redo_text::{NoUtf8, Printed, UnreadText, images};
 use crate::source::oracle::cdc::root::{end_mining, low_water_here, pin_frontier, root_identity};
@@ -62,7 +60,7 @@ pub(crate) struct OracleChangeStream {
     keys: OpenedKeys,
     miner: Miner,
     window: Window,
-    anchor: Anchor,
+    identity: OraIdentity,
     group: Group,
     owed: Owed,
     /// A captured table's TRUNCATE, raised on the pass after the changes before it are acked.
@@ -108,10 +106,18 @@ struct Window {
     exhausted: bool,
 }
 
-/// Where the stream keeps its position, and the database that position belongs to.
-struct Anchor {
-    identity: OraIdentity,
-    checkpoint: KeptPosition,
+impl Window {
+    /// How a stream with no row of the window left to hand out ended; `refuses` when the log goes on with a statement it refuses.
+    fn end(&self, refuses: bool) -> StreamEnd {
+        if refuses {
+            return StreamEnd::AtLastCommit("the log goes on with a statement that is refused");
+        }
+        let is_past = self.exhausted && self.frontier.commit_scn > self.from.commit_scn;
+        if !is_past || seeded!("quiet-source-leaves-the-checkpoint-behind", true, false) {
+            return StreamEnd::AtLastCommit("the log ends where the stream began");
+        }
+        StreamEnd::ReadTo(ReadTo::end_of_log(self.frontier.position()))
+    }
 }
 
 /// What was handed out and is not acknowledged yet.
@@ -210,7 +216,8 @@ impl OracleChangeStream {
                     frontier.commit_scn,
                     crate::source::cdc::checkpoint_identity::RECOVER
                 );
-                checkpoint.save(&with_identity(&frontier.position(), &identity))?;
+                let here = with_identity(&frontier.position(), &identity);
+                checkpoint.save(&ReadTo::anchor(here))?;
                 frontier
             }
         };
@@ -229,10 +236,7 @@ impl OracleChangeStream {
                 mined_through: from.commit_scn,
                 exhausted: from.commit_scn >= frontier.commit_scn,
             },
-            anchor: Anchor {
-                identity,
-                checkpoint,
-            },
+            identity,
             group: Group::default(),
             owed: Owed::default(),
             truncated: None,
@@ -256,7 +260,7 @@ impl OracleChangeStream {
             end_mining(&self.conn);
             match start_mining(
                 &self.conn,
-                &self.anchor.identity,
+                &self.identity,
                 &self.tables,
                 (after, self.window.frontier),
                 self.miner.ask,
@@ -485,24 +489,6 @@ impl OracleChangeStream {
         }
         Ok(())
     }
-
-    fn save_frontier(&mut self) -> Result<()> {
-        if self.truncated.is_none()
-            && frontier_is_due(
-                self.window.exhausted,
-                self.owed.outstanding.is_some(),
-                self.window.frontier,
-                self.window.from,
-            )
-        {
-            self.anchor.checkpoint.save(&with_identity(
-                &self.window.frontier.position(),
-                &self.anchor.identity,
-            ))?;
-            self.window.from = self.window.frontier;
-        }
-        Ok(())
-    }
 }
 
 /// The redo and undo values of column `j` the contents query called LogMiner for ([`Ask::Calls`]).
@@ -640,16 +626,13 @@ impl Drop for OracleChangeStream {
 }
 
 impl ChangeStream for OracleChangeStream {
-    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-        None
-    }
-    fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+    fn next(&mut self) -> Result<Next<'_>> {
         if self.group.rows.is_none()
             && let Some(why) = &self.truncated
         {
-            return Some(Err(crate::source::cdc::checkpoint_identity::truncated(
+            return Err(crate::source::cdc::checkpoint_identity::truncated(
                 why.clone(),
-            )));
+            ));
         }
         while self.group.rows.is_none() && !self.window.exhausted {
             match self.fill() {
@@ -658,40 +641,31 @@ impl ChangeStream for OracleChangeStream {
                 Err(e) if e.is::<UnreadText>() => {
                     log::warn!(target: "rivet::source::oracle::cdc", "{e:#}");
                     self.miner.ask = Ask::Calls;
-                    if let Err(e) = self.mine() {
-                        return Some(Err(e));
-                    }
+                    self.mine()?;
                 }
                 Err(e) => {
-                    let remined = spend_remine(&mut self.miner.remines, e)
-                        .map(std::thread::sleep)
-                        .and_then(|()| self.mine());
-                    if let Err(e) = remined {
-                        return Some(Err(e));
-                    }
+                    std::thread::sleep(spend_remine(&mut self.miner.remines, e)?);
+                    self.mine()?;
                 }
             }
         }
         let next = self.group.rows.as_mut().map(SortedRows::next_change);
         self.group.rows.take_if(|group| group.is_empty());
-        match next.transpose().map(Option::flatten) {
-            Err(e) => Some(Err(e)),
-            Ok(Some(mut ev)) => {
-                ev.committed = seeded!("committed-every-event", true, ev.committed);
-                self.owed.note(&ev);
-                Some(Ok(ev))
-            }
-            Ok(None) => self.save_frontier().err().map(Err),
-        }
+        let Some(mut ev) = next.transpose()?.flatten() else {
+            return Ok(Next::Ended(self.window.end(self.truncated.is_some())));
+        };
+        ev.committed = seeded!("committed-every-event", true, ev.committed);
+        self.owed.note(&ev);
+        Ok(Next::Change(Box::new(ev)))
     }
 
     fn ack(&mut self, position: &Position) -> Result<()> {
         self.owed.ack(position);
-        self.save_frontier()
+        Ok(())
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
-        with_identity(position, &self.anchor.identity)
+        with_identity(position, &self.identity)
     }
 
     fn engine(&self) -> SourceType {
@@ -721,10 +695,6 @@ impl ChangeStream for OracleChangeStream {
     fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
         None
     }
-
-    fn drained_frontier(&self) -> Option<Position> {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -739,8 +709,37 @@ mod tests {
         create_change_stream,
     };
     use crate::source::oracle::OracleEngine;
-    use crate::source::oracle::cdc::Owed;
+    use crate::source::oracle::cdc::position::Scns;
     use crate::source::oracle::cdc::statement::Side;
+    use crate::source::oracle::cdc::{Owed, Window};
+
+    /// A stream that read its window to the end lets the position stand there; one that did not, moved nowhere or goes on with a refused statement leaves it at the last commit.
+    #[test]
+    fn a_window_read_to_its_end_moves_the_position_there() {
+        let at = |n: u64| Scns {
+            low_water: n,
+            commit_scn: n,
+        };
+        for (exhausted, to, refuses, moves) in [
+            (true, 10, false, true),
+            (false, 10, false, false),
+            (true, 5, false, false),
+            (true, 10, true, false),
+        ] {
+            let window = Window {
+                from: at(5),
+                frontier: at(to),
+                mined_through: 5,
+                exhausted,
+            };
+            let told = window.end(refuses).read_to();
+            assert_eq!(
+                told,
+                moves.then(|| at(to).position()),
+                "{exhausted} {to} {refuses}"
+            );
+        }
+    }
 
     /// A text with no UTF-8 form that an update replaced stops only a consumer of the old image; one that is delivered stops the change.
     #[test]

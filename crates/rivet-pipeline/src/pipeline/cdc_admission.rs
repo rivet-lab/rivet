@@ -701,7 +701,10 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         let path = dir.path().join("rivet.yaml").display().to_string();
         let stream = Stream::alone(crate::pipeline::TEST_ASSEMBLY, &config, export, &path);
-        stream.position(Some(&state)).save(&at("0/10")).unwrap();
+        stream
+            .position(Some(&state))
+            .save(&crate::source::cdc::ReadTo::delivered(at("0/10")))
+            .unwrap();
         let admitted = AdmittedStream {
             stream,
             baselines: all_taken(taken),

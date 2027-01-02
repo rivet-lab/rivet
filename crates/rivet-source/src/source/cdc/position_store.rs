@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::error::Result;
-use crate::source::cdc::Position;
+use crate::source::cdc::{Position, ReadTo};
 use rivet_core::facade::change_order::stands_before;
 
 /// The one place a change stream reads its position from and writes it to.
@@ -12,20 +12,20 @@ pub trait PositionStore {
     /// The position the stream goes on from, `None` on a first run.
     fn load(&self) -> Result<Option<Position>>;
 
-    /// Keep `position` by [`never_back`], so that it is read back whatever stops this process or this machine next.
-    fn save(&self, position: &Position) -> Result<()>;
+    /// Keep `to` by [`never_back`], so that it is read back whatever stops this process or this machine next.
+    fn save(&self, to: &ReadTo) -> Result<()>;
 
     /// The place, as a message names it.
     fn place(&self) -> String;
 }
 
-/// Write `position` into `store` unless the one it keeps stands past it in the same log: the one rule every store saves by.
+/// Write `to` into `store` unless the one it keeps stands past it in the same log: the one rule every store saves by.
 pub fn never_back(
     store: &dyn PositionStore,
-    position: &Position,
+    to: &ReadTo,
     write: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let goes_back = |kept: Position| stands_before(position.json(), kept.json());
+    let goes_back = |kept: Position| stands_before(to.position().json(), kept.json());
     if seeded!(
         "a-kept-cdc-position-goes-back",
         false,
@@ -34,7 +34,7 @@ pub fn never_back(
         log::debug!(
             "cdc: {} already stands past {}",
             store.place(),
-            position.json()
+            to.position().json()
         );
         return Ok(());
     }
@@ -50,8 +50,8 @@ impl PositionStore for CheckpointFile {
         Position::load(&self.0)
     }
 
-    fn save(&self, position: &Position) -> Result<()> {
-        never_back(self, position, || position.save(&self.0))
+    fn save(&self, to: &ReadTo) -> Result<()> {
+        never_back(self, to, || to.position().save(&self.0))
     }
 
     fn place(&self) -> String {
@@ -85,8 +85,8 @@ impl PositionStore for KeptPosition {
         self.store().load()
     }
 
-    fn save(&self, position: &Position) -> Result<()> {
-        self.store().save(position)
+    fn save(&self, to: &ReadTo) -> Result<()> {
+        self.store().save(to)
     }
 
     fn place(&self) -> String {
@@ -102,8 +102,8 @@ impl std::fmt::Debug for KeptPosition {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::Position;
     use crate::source::cdc::position_store::{CheckpointFile, KeptPosition, PositionStore};
+    use crate::source::cdc::{Position, ReadTo};
 
     /// A file store holds nothing until it is written, and every clone of a kept one reads what another wrote.
     #[test]
@@ -113,7 +113,7 @@ mod tests {
         let kept = KeptPosition::in_store(CheckpointFile(file.clone()));
         assert_eq!(kept.load().unwrap(), None);
         let at = Position::new(serde_json::json!({ "lsn": "0/10" }));
-        kept.clone().save(&at).unwrap();
+        kept.clone().save(&ReadTo::kept(at.clone())).unwrap();
         assert_eq!(kept.load().unwrap(), Some(at.clone()));
         assert_eq!(CheckpointFile(file.clone()).load().unwrap(), Some(at));
         assert_eq!(
@@ -156,10 +156,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let store = KeptPosition::in_file(dir.path().join("c.ckpt"));
             let [kept, back, on] = [kept, back, on].map(Position::new);
-            store.save(&kept).unwrap();
-            store.save(&back).unwrap();
+            store.save(&ReadTo::kept(kept.clone())).unwrap();
+            store.save(&ReadTo::kept(back)).unwrap();
             assert_eq!(store.load().unwrap(), Some(kept));
-            store.save(&on).unwrap();
+            store.save(&ReadTo::kept(on.clone())).unwrap();
             assert_eq!(store.load().unwrap(), Some(on));
         }
     }

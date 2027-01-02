@@ -3,7 +3,7 @@
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::cdc::Position;
-use crate::source::cdc::PositionStore;
+use crate::source::cdc::{PositionStore, ReadTo};
 use crate::source::oracle::cdc::logs::{list_logs, plan_logs};
 use crate::source::oracle::cdc::position::{resumed_from, with_identity};
 use crate::source::oracle::cdc::query::{container, scn};
@@ -95,10 +95,8 @@ pub(crate) fn pin_checkpoint_at_current(
     let (_, con_name, con_dbid) = container(&conn)?;
     let low_water = low_water_here(&conn)?;
     let identity = root_identity(&conn, con_name, con_dbid)?;
-    kept.save(&with_identity(
-        &pin_frontier(&conn, low_water)?.position(),
-        &identity,
-    ))
+    let here = with_identity(&pin_frontier(&conn, low_water)?.position(), &identity);
+    kept.save(&ReadTo::anchor(here))
 }
 
 #[cfg(test)]

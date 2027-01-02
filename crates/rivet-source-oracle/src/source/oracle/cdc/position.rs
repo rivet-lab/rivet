@@ -167,16 +167,6 @@ pub(super) fn with_identity(position: &Position, id: &OraIdentity) -> Position {
     Position::new(v)
 }
 
-/// Whether an idle or fully acknowledged drain may move the checkpoint to the open-time frontier.
-pub(crate) fn frontier_is_due(
-    exhausted: bool,
-    outstanding: bool,
-    frontier: Scns,
-    from: Scns,
-) -> bool {
-    exhausted && !outstanding && frontier.commit_scn > from.commit_scn
-}
-
 /// Where the checkpoint `pos` of `path` resumes, refused when it is of another database.
 pub(super) fn resumed_from(
     pos: &Position,
@@ -197,7 +187,7 @@ mod tests {
     use crate::source::cdc::Position;
     use crate::source::cdc::checkpoint_identity::IdentityVerdict;
     use crate::source::oracle::cdc::position::{
-        OraIdentity, Scns, frontier_is_due, identity_verdict, with_identity,
+        OraIdentity, Scns, identity_verdict, with_identity,
     };
     use crate::source::oracle::cdc::root::low_water_of;
     use crate::source::oracle::cdc::test_support::id;
@@ -283,17 +273,5 @@ mod tests {
         );
         let inverted = Position::new(serde_json::json!({"low_water": "10", "commit_scn": "9"}));
         assert!(Scns::from_position(&inverted, "ck").is_err());
-    }
-
-    #[test]
-    fn the_frontier_moves_only_when_drained_acknowledged_and_ahead() {
-        let at = |c| Scns {
-            low_water: 1,
-            commit_scn: c,
-        };
-        assert!(frontier_is_due(true, false, at(10), at(5)));
-        assert!(!frontier_is_due(false, false, at(10), at(5)));
-        assert!(!frontier_is_due(true, true, at(10), at(5)));
-        assert!(!frontier_is_due(true, false, at(5), at(5)));
     }
 }

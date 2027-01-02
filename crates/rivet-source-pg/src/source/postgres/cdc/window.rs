@@ -2,7 +2,7 @@
 
 use crate::config::dial::postgres::Pg;
 use crate::error::Result;
-use crate::source::cdc::{DrainMode, PositionStore};
+use crate::source::cdc::{DrainMode, PositionStore, ReadTo};
 use crate::source::postgres::cdc::checkpoint::confirmed_at;
 use crate::source::postgres::pgoutput::BARRIER_PREFIX;
 use crate::source::postgres::td_line;
@@ -203,7 +203,7 @@ pub(in crate::source::postgres) fn skip_to_now(
 ) -> Result<()> {
     let now = visible_log_end(&mut stream.client)?;
     if let Some(kept) = kept {
-        kept.save(&confirmed_at(&now))?;
+        kept.save(&ReadTo::anchor(confirmed_at(&now)))?;
     }
     stream.advance_slot(&now)
 }

@@ -542,7 +542,9 @@ pub(crate) fn foreign_twin_test(
 mod tests {
     use crate::error::Result;
     use crate::source::cdc::value::RivetValue;
-    use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, PeekBound, PriorRun};
+    use crate::source::cdc::{
+        ChangeEvent, ChangeOp, ChangeStream, DrainMode, Next, PeekBound, PriorRun,
+    };
     use crate::source::engine_interface::SlotMove;
     use crate::source::postgres::cdc::PgChangeStream;
     use crate::source::postgres::cdc::slot::SlotPlugin;
@@ -592,7 +594,7 @@ mod tests {
     /// The `(table, operation)` of every change left, acknowledged at each commit.
     fn left(stream: &mut PgChangeStream) -> Vec<(String, ChangeOp)> {
         let mut out = Vec::new();
-        while let Some(ev) = stream.next_change() {
+        while let Some(ev) = stream.next().map(Next::change).transpose() {
             let ev = ev.unwrap();
             if ev.committed {
                 stream.ack(&ev.position).unwrap();
@@ -688,7 +690,7 @@ mod tests {
         fn drain(&self, side: &str, tables: &[&str], rows: usize) -> Vec<ChangeEvent> {
             let mut stream = self.open(side, tables, rows);
             let mut out = Vec::new();
-            while let Some(ev) = stream.next_change() {
+            while let Some(ev) = stream.next().map(Next::change).transpose() {
                 let ev = ev.unwrap();
                 if ev.committed {
                     stream.ack(&ev.position).unwrap();
@@ -1297,7 +1299,7 @@ mod tests {
             let mut stream = p
                 .open(side, &["public.k"], 10_000)
                 .reading_declared_text(declared.clone());
-            std::iter::from_fn(|| stream.next_change())
+            std::iter::from_fn(|| stream.next().map(Next::change).transpose())
                 .map(Result::unwrap)
                 .collect()
         };
@@ -1409,7 +1411,7 @@ mod tests {
                     .into_iter()
                     .map(|mode| {
                         let mut stream = open_at(&p.url, &slot, &tables, 10_000, mode).unwrap();
-                        std::iter::from_fn(|| stream.next_change())
+                        std::iter::from_fn(|| stream.next().map(Next::change).transpose())
                             .map(Result::unwrap)
                             .collect()
                     })
@@ -1507,15 +1509,16 @@ mod tests {
         ] {
             let slot = format!("{}_new", p.db);
             let mut stream = open_at(&p.url, &slot, &["public.k"], 100, mode).unwrap();
-            let types: Vec<Option<Vec<String>>> = std::iter::from_fn(|| stream.next_change())
-                .map(|ev| ev.unwrap())
-                .map(|ev| {
-                    let types = ev.image_types.map(|t| t.to_vec());
-                    let names = ev.image_names.map(|n| n.len());
-                    assert!(types.is_none() || types.as_ref().map(Vec::len) == names);
-                    types
-                })
-                .collect();
+            let types: Vec<Option<Vec<String>>> =
+                std::iter::from_fn(|| stream.next().map(Next::change).transpose())
+                    .map(|ev| ev.unwrap())
+                    .map(|ev| {
+                        let types = ev.image_types.map(|t| t.to_vec());
+                        let names = ev.image_names.map(|n| n.len());
+                        assert!(types.is_none() || types.as_ref().map(Vec::len) == names);
+                        types
+                    })
+                    .collect();
             let numeric = format!("1700:{}", (9 << 16) + 2 + 4);
             let want = [
                 vec!["23:-1", &numeric, "25:-1"],
@@ -1570,7 +1573,7 @@ mod tests {
         for mode in [DrainMode::BoundedAtOpen, DrainMode::Continuous] {
             let slot = format!("{}_new", p.db);
             let mut unacked = open_at(&p.url, &slot, &["public.k"], 4, mode).unwrap();
-            let seen = std::iter::from_fn(|| unacked.next_change()).take(20);
+            let seen = std::iter::from_fn(|| unacked.next().map(Next::change).transpose()).take(20);
             let ids: Vec<_> = seen.map(|ev| ev.unwrap().after).collect();
             assert!((1..10).contains(&ids.len()), "{mode:?}: {ids:?}");
         }
@@ -1615,7 +1618,7 @@ mod tests {
             )
             .unwrap();
             let mut delivered = 0;
-            while let Some(change) = stream.next_change() {
+            while let Some(change) = stream.next().map(Next::change).transpose() {
                 stream.ack(&change.unwrap().position).unwrap();
                 delivered += 1;
             }
@@ -1647,7 +1650,12 @@ mod tests {
         p.client.batch_execute("INSERT INTO k VALUES (2)").unwrap();
         let at = p.confirmed("new");
         let mut stream = p.open("new", &["public.k"], 100);
-        let err = stream.next_change().unwrap().unwrap_err();
+        let err = stream
+            .next()
+            .map(Next::change)
+            .transpose()
+            .unwrap()
+            .unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_SOURCE_CDC_LOG_GAP"),
@@ -1672,13 +1680,23 @@ mod tests {
             p.client.batch_execute(sql).unwrap();
         }
         let mut stream = p.open("new", &["public.k"], 100);
-        let first = stream.next_change().unwrap().unwrap();
+        let first = stream
+            .next()
+            .map(Next::change)
+            .transpose()
+            .unwrap()
+            .unwrap();
         assert!(
             first.poison.as_ref().is_some_and(|w| w.contains("dropped")),
             "{first:?}"
         );
         stream.ack(&first.position).unwrap();
-        let err = stream.next_change().unwrap().unwrap_err();
+        let err = stream
+            .next()
+            .map(Next::change)
+            .transpose()
+            .unwrap()
+            .unwrap_err();
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_SOURCE_CDC_TRUNCATED"),
@@ -1711,7 +1729,12 @@ mod tests {
     /// The stream's first refusal: its error, or why a change may not be written.
     fn first_refusal(stream: &mut PgChangeStream) -> String {
         loop {
-            match stream.next_change().expect("the stream refuses") {
+            match stream
+                .next()
+                .map(Next::change)
+                .transpose()
+                .expect("the stream refuses")
+            {
                 Ok(ev) => {
                     if let Some(why) = ev.poison {
                         return why;
@@ -1973,9 +1996,10 @@ mod tests {
             p.client.batch_execute(sql).unwrap();
         }
         let mut stream = p.made(&["public.k"]).unwrap();
-        let changes: Vec<ChangeEvent> = std::iter::from_fn(|| stream.next_change())
-            .map(Result::unwrap)
-            .collect();
+        let changes: Vec<ChangeEvent> =
+            std::iter::from_fn(|| stream.next().map(Next::change).transpose())
+                .map(Result::unwrap)
+                .collect();
         for (change, value) in changes.iter().zip([10, 20, 20]) {
             let row = if change.op == ChangeOp::Delete {
                 &change.before
@@ -2108,7 +2132,12 @@ mod tests {
                 "DROP TABLE b; CREATE TABLE b (id int PRIMARY KEY); INSERT INTO b VALUES (1)",
             )
             .unwrap();
-        let err = endless.next_change().unwrap().unwrap_err();
+        let err = endless
+            .next()
+            .map(Next::change)
+            .transpose()
+            .unwrap()
+            .unwrap_err();
         assert_eq!(crate::error::error_code(&err), Some(GAP), "{err:#}");
         drop(endless);
         let text = refused(p.made(&["public.b"]), GAP);

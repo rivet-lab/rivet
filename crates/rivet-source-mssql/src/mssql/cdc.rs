@@ -2,7 +2,7 @@
 
 use crate::error::codes;
 use crate::mssql::errors::{MSSQL, Ms as _, text_refused};
-use crate::source::cdc::PositionStore;
+use crate::source::cdc::{Next, PositionStore, ReadTo, StreamEnd};
 use anyhow::OrCode as _;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde_json::json;
@@ -1607,6 +1607,26 @@ impl MssqlChangeStream {
             .find(|(configured, _)| self.relation.is(configured))
             .map(|(_, r)| r.columns.len())
     }
+
+    /// How a stream that read its window to the end ended.
+    fn end(&self) -> StreamEnd {
+        let Window {
+            exhausted,
+            bound,
+            head,
+            from_lsn,
+            ..
+        } = &self.window;
+        let quiet = seeded!(
+            "continuous-cdc-quiet-table-leaves-the-checkpoint-behind",
+            None,
+            head.as_deref()
+        );
+        drained_frontier(*exhausted, bound.as_deref().or(quiet), from_lsn.as_deref()).map_or(
+            StreamEnd::AtLastCommit("the log ends where the stream began"),
+            |lsn| StreamEnd::ReadTo(ReadTo::end_of_log(Position::new(json!({ "lsn": lsn })))),
+        )
+    }
 }
 
 impl ChangeStream for MssqlChangeStream {
@@ -1656,27 +1676,7 @@ impl ChangeStream for MssqlChangeStream {
         with_identity(position, self.identity.as_ref())
     }
 
-    fn drained_frontier(&self) -> Option<crate::source::cdc::Position> {
-        let Window {
-            exhausted,
-            bound,
-            head,
-            from_lsn,
-            ..
-        } = &self.window;
-        let quiet = seeded!(
-            "continuous-cdc-quiet-table-leaves-the-checkpoint-behind",
-            None,
-            head.as_deref()
-        );
-        drained_frontier(*exhausted, bound.as_deref().or(quiet), from_lsn.as_deref())
-            .map(|lsn| Position::new(json!({ "lsn": lsn })))
-    }
-
-    fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-        None
-    }
-    fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+    fn next(&mut self) -> Result<Next<'_>> {
         loop {
             let next = self.held.next(crate::source::cdc::spill::decode_event);
             if seeded!(
@@ -1696,13 +1696,9 @@ impl ChangeStream for MssqlChangeStream {
                 continue;
             }
             match next {
-                Some(handed) => return Some(handed),
-                None if self.window.exhausted => return None,
-                None => {
-                    if let Err(e) = self.fill() {
-                        return Some(Err(e));
-                    }
-                }
+                Some(handed) => return handed.map(|ev| Next::Change(Box::new(ev))),
+                None if self.window.exhausted => return Ok(Next::Ended(self.end())),
+                None => self.fill()?,
             }
         }
     }
@@ -1908,10 +1904,8 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
             ),
         )
     })?;
-    ckpt.save(&with_identity(
-        &Position::new(serde_json::json!({ "lsn": anchor })),
-        identity.as_ref(),
-    ))
+    let here = Position::new(serde_json::json!({ "lsn": anchor }));
+    ckpt.save(&ReadTo::anchor(with_identity(&here, identity.as_ref())))
 }
 
 /// A server-rendered LSN (`0x…`) as the bare lowercase hex a checkpoint stores.
@@ -2228,7 +2222,7 @@ mod tests {
         row_image_verdict,
     };
     use crate::source::cdc::value::RivetValue;
-    use crate::source::cdc::{ChangeOp, ChangeStream, DrainMode};
+    use crate::source::cdc::{ChangeOp, ChangeStream, DrainMode, Next};
     use crate::source::engine_interface::SourceLink;
     use chrono::NaiveTime;
     use tiberius::{ColumnData, Row};
@@ -2553,7 +2547,7 @@ mod tests {
         )
         .unwrap();
         let mut ops = Vec::new();
-        while let Some(ev) = s.next_change() {
+        while let Some(ev) = s.next().map(Next::change).transpose() {
             ops.push(ev.unwrap().op);
         }
         exec(

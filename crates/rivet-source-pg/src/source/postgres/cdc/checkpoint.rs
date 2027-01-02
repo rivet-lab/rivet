@@ -1,7 +1,7 @@
 //! Whether a stored checkpoint still belongs to the slot it is resumed on.
 
 use crate::error::Result;
-use crate::source::cdc::{Position, PositionStore, PriorRun};
+use crate::source::cdc::{Position, PositionStore, PriorRun, ReadTo};
 use crate::source::engine_interface::SourceLink;
 use crate::source::postgres::cdc::slot::{
     FoundSlot, SlotAction, refuse_a_foreign_slot_plugin, slot_action, slot_on,
@@ -91,7 +91,7 @@ pub(super) fn settle_the_position(
         None => slot_on(client, slot)?.and_then(|made| made.confirmed),
     };
     match confirmed.as_deref().map(confirmed_at) {
-        Some(at) if kept.load()?.as_ref() != Some(&at) => kept.save(&at),
+        Some(at) if kept.load()?.as_ref() != Some(&at) => kept.save(&ReadTo::anchor(at)),
         _ => Ok(()),
     }
 }
@@ -140,9 +140,9 @@ pub(super) fn settle_the_checkpoint(
                  checkpoint rewritten; from now on a slot past the checkpoint is refused",
                 own = saved.json()["lsn"].as_str().unwrap_or_default()
             );
-            kept.save(&adopted(&saved, &at))
+            kept.save(&ReadTo::kept(adopted(&saved, &at)))
         }
-        Some((saved, OpenVerdict::Mark)) => kept.save(&confirmed_first(&saved)),
+        Some((saved, OpenVerdict::Mark)) => kept.save(&ReadTo::kept(confirmed_first(&saved))),
         Some((_, OpenVerdict::Keep | OpenVerdict::Refuse(_))) | None => Ok(()),
     }
 }
@@ -234,7 +234,7 @@ fn slot_advanced_by_another(at: SlotRef<'_>, own: &str, confirmed: Option<&str>)
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::{Position, PositionStore, never_back};
+    use crate::source::cdc::{Position, PositionStore, ReadTo, never_back};
     use crate::source::postgres::cdc::checkpoint::{
         SlotRef, confirmed_at, is_malformed_lsn, refuse_a_slot_another_reader_advanced,
         settle_the_position, slot_advanced_by_another,
@@ -351,9 +351,9 @@ mod tests {
             Ok(self.0.borrow().clone())
         }
 
-        fn save(&self, position: &Position) -> crate::error::Result<()> {
-            never_back(self, position, || {
-                *self.0.borrow_mut() = Some(position.clone());
+        fn save(&self, to: &ReadTo) -> crate::error::Result<()> {
+            never_back(self, to, || {
+                *self.0.borrow_mut() = Some(to.position().clone());
                 self.1.set(self.1.get() + 1);
                 Ok(())
             })

@@ -4119,7 +4119,8 @@ seeds:
       mssql:
         na: "the drained frontier already moves the checkpoint to the open-time bound; mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap grades it"
       oracle:
-        na: "save_frontier already moves the checkpoint to the position pinned at the open on every drained run"
+        switch: quiet-source-leaves-the-checkpoint-behind
+        cells: ["lib:a_window_read_to_its_end_moves_the_position_there"]
 
   - name: continuous-cdc-never-ends-over-a-silent-table
     class: "a run in continuous mode that stays up never ends over a silent table: a change below the rollover stays in memory and is never delivered, and the checkpoint stays behind, so a restart is refused as a log gap once the server drops the older log"
@@ -4171,7 +4172,7 @@ seeds:
       mssql:
         cells: [mssql_cdc_quiet_table_checkpoint_advances_so_cleanup_is_not_a_false_gap]
       oracle:
-        na: "the stream itself saves the position pinned at the open on every drained run (save_frontier), whatever the output"
+        na: "the drive is one for every engine and the lib cell grades it; no Oracle cell ends `rivet cdc` over a log that is then removed"
       lib:
         cells:
           - "lib:the_ndjson_driver_checkpoints_the_drained_end"

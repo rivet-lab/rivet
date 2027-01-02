@@ -1837,7 +1837,7 @@ mod tests {
     use crate::config::SourceType;
     use crate::pipeline::cdc::Hold;
     use crate::pipeline::cdc::sink;
-    use crate::source::cdc::KeptPosition;
+    use crate::source::cdc::{KeptPosition, Next, ReadTo, StreamEnd};
     use crate::state::LoadLease;
     use std::collections::VecDeque;
 
@@ -1958,14 +1958,11 @@ mod tests {
             None
         }
 
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+        fn next(&mut self) -> Result<Next<'_>> {
             if self.events.is_empty() {
                 runaway_fuse();
             }
-            self.events.pop_front().map(Ok)
+            Ok(Next::scripted(self.events.pop_front()))
         }
         fn ack(&mut self, position: &Position) -> Result<()> {
             self.acked.push(position.clone());
@@ -1995,10 +1992,6 @@ mod tests {
             None
         }
 
-        fn drained_frontier(&self) -> Option<Position> {
-            None
-        }
-
         fn checkpoint_of(&self, position: &Position) -> Position {
             position.clone()
         }
@@ -2015,22 +2008,20 @@ mod tests {
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
         }
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+        fn next(&mut self) -> Result<Next<'_>> {
             if self.0.events.len() == self.2 {
                 self.3.lose_for_test();
             }
-            self.0.next_change()
+            Ok(match self.0.next()? {
+                Next::Ended(_) => {
+                    Next::Ended(StreamEnd::ReadTo(ReadTo::end_of_log(self.1.clone())))
+                }
+                other @ (Next::Change(_) | Next::Paused(_)) => other,
+            })
         }
         fn ack(&mut self, position: &Position) -> Result<()> {
             self.0.ack(position)
         }
-        fn drained_frontier(&self) -> Option<Position> {
-            Some(self.1.clone())
-        }
-
         fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
             Ok(crate::source::cdc::RowImage::Whole)
         }
@@ -2146,19 +2137,17 @@ mod tests {
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
         }
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-            self.0.next_change()
+        fn next(&mut self) -> Result<Next<'_>> {
+            Ok(match self.0.next()? {
+                Next::Ended(_) => {
+                    Next::Ended(StreamEnd::ReadTo(ReadTo::end_of_log(self.1.clone())))
+                }
+                other @ (Next::Change(_) | Next::Paused(_)) => other,
+            })
         }
         fn ack(&mut self, position: &Position) -> Result<()> {
             self.0.ack(position)
         }
-        fn drained_frontier(&self) -> Option<Position> {
-            Some(self.1.clone())
-        }
-
         fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
             Ok(crate::source::cdc::RowImage::Whole)
         }
@@ -2389,12 +2378,9 @@ mod tests {
             None
         }
 
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+        fn next(&mut self) -> Result<Next<'_>> {
             runaway_fuse();
-            self.events.pop_front().map(Ok)
+            Ok(Next::scripted(self.events.pop_front()))
         }
         fn ack(&mut self, _position: &Position) -> Result<()> {
             self.ack_count += 1;
@@ -2443,10 +2429,6 @@ mod tests {
             &self,
             _configured: &str,
         ) -> Option<crate::source::cdc::ReadableColumns> {
-            None
-        }
-
-        fn drained_frontier(&self) -> Option<Position> {
             None
         }
 
@@ -2499,14 +2481,11 @@ mod tests {
                 None
             }
 
-            fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-                None
-            }
-            fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+            fn next(&mut self) -> Result<Next<'_>> {
                 runaway_fuse();
                 match self.events.pop_front() {
-                    Some(e) => Some(Ok(e)),
-                    None => Some(Err(test_anyhow!("stream read failed mid-drain"))),
+                    Some(e) => Ok(Next::Change(Box::new(e))),
+                    None => Err(test_anyhow!("stream read failed mid-drain")),
                 }
             }
             fn ack(&mut self, position: &Position) -> Result<()> {
@@ -2534,10 +2513,6 @@ mod tests {
                 &self,
                 _configured: &str,
             ) -> Option<crate::source::cdc::ReadableColumns> {
-                None
-            }
-
-            fn drained_frontier(&self) -> Option<Position> {
                 None
             }
 
@@ -6101,13 +6076,11 @@ mod tests {
         fn into_source(self: Box<Self>) -> Option<Box<dyn crate::source::Source>> {
             None
         }
-        fn waiting(&mut self) -> Option<&mut dyn crate::source::cdc::Waiting> {
-            None
-        }
-        fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
-            self.0
-                .next_change()
-                .or_else(|| Some(Err(test_anyhow!("stopped"))))
+        fn next(&mut self) -> Result<Next<'_>> {
+            match self.0.next()? {
+                Next::Change(ev) => Ok(Next::Change(ev)),
+                Next::Paused(_) | Next::Ended(_) => Err(test_anyhow!("stopped")),
+            }
         }
         fn ack(&mut self, position: &Position) -> Result<()> {
             self.0.ack(position)
@@ -6133,10 +6106,6 @@ mod tests {
             &self,
             _configured: &str,
         ) -> Option<crate::source::cdc::ReadableColumns> {
-            None
-        }
-
-        fn drained_frontier(&self) -> Option<Position> {
             None
         }
 

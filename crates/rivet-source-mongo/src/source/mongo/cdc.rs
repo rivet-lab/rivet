@@ -1,7 +1,7 @@
 //! **Layer: Execution** — MongoDB CDC via change streams.
 
 use crate::error::codes;
-use crate::source::cdc::PositionStore;
+use crate::source::cdc::{Next, PositionStore, ReadTo, StreamEnd};
 use crate::source::mongo;
 use crate::source::mongo::column_grants;
 use crate::source::mongo::errors::{MONGO, Mongo as _};
@@ -62,8 +62,8 @@ enum Reading {
     ToTheEnd,
     /// On, waiting for more: whether it read the oplog to its end at open, and an event since it last paused.
     On { caught_up: bool, woke: bool },
-    /// No further: at the token up to which every change was handed out, none when the stream left a change it had read or lost its cursor.
-    Over(Option<Position>),
+    /// No further.
+    Over(StreamEnd),
 }
 
 impl Reading {
@@ -74,7 +74,7 @@ impl Reading {
                 caught_up: before || now,
                 woke,
             },
-            false => Self::Over(None),
+            false => Self::Over(StreamEnd::AtLastCommit("the server closed the cursor")),
         }
     }
 }
@@ -890,7 +890,7 @@ impl MongoChangeStream {
             && let Some(token) = this.stream.driver.resume_token().or(from)
         {
             let pos = encode_resume_token(&token, (0, 0))?;
-            ckpt.save(&this.checkpoint_of(&pos))?;
+            ckpt.save(&ReadTo::anchor(this.checkpoint_of(&pos)))?;
             log::warn!(target: "rivet::source::mongo::cdc",
                 "mongodb cdc: no checkpoint at `{}` — anchoring the resume token at the \
                  CURRENT oplog position, so anything written before now is NOT captured. \
@@ -959,7 +959,9 @@ impl MongoChangeStream {
                     self.reading = seeded!(
                         "mongo-cdc-reads-on-past-a-change-it-left",
                         Reading::ToTheEnd,
-                        Reading::Over(None)
+                        Reading::Over(StreamEnd::AtLastCommit(
+                            "the stream read a change made after its open and left it"
+                        ))
                     );
                     return None;
                 }
@@ -973,9 +975,25 @@ impl MongoChangeStream {
         None
     }
 
+    /// How a stream that hands out nothing more ended.
+    fn end_told(&self) -> StreamEnd {
+        match &self.reading {
+            Reading::Over(end) => end.clone(),
+            Reading::ToTheEnd | Reading::On { .. } => {
+                StreamEnd::AtLastCommit("the stream has not ended")
+            }
+        }
+    }
+
     /// The end of a stream that handed out every change up to its current token.
     fn over_here(&self) -> Reading {
-        Reading::Over(self.position_at((self.clock.ct, self.clock.ord)))
+        let at = self
+            .position_at((self.clock.ct, self.clock.ord))
+            .filter(|_| seeded!("quiet-source-leaves-the-checkpoint-behind", false, true));
+        Reading::Over(at.map_or(
+            StreamEnd::AtLastCommit("the server gave no resume token"),
+            |at| StreamEnd::ReadTo(ReadTo::end_of_log(at)),
+        ))
     }
 }
 
@@ -1481,17 +1499,13 @@ impl Waiting for MongoChangeStream {
     }
 
     /// End at the resume token the stream read up to.
-    fn stop(&mut self) -> Result<()> {
+    fn stop(&mut self) -> Result<StreamEnd> {
         self.reading = self.over_here();
-        Ok(())
+        Ok(self.end_told())
     }
 }
 
 impl ChangeStream for MongoChangeStream {
-    fn waiting(&mut self) -> Option<&mut dyn Waiting> {
-        matches!(self.reading, Reading::On { .. }).then_some(self)
-    }
-
     fn engine(&self) -> crate::config::SourceType {
         crate::config::SourceType::Mongo
     }
@@ -1500,33 +1514,31 @@ impl ChangeStream for MongoChangeStream {
         None
     }
 
-    fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+    fn next(&mut self) -> Result<Next<'_>> {
         let mut waiting = None;
-        loop {
-            let cse = match self.next_event(&mut waiting)? {
-                Ok(cse) => cse,
-                Err(e) => return Some(Err(e)),
-            };
+        while let Some(cse) = self.next_event(&mut waiting).transpose()? {
             match classify_op(&cse.operation_type) {
                 OpClass::Row => {
                     let admitted = self.ids.admit(&cse).and_then(|typed| {
                         stamp_event(&mut self.clock, cse.cluster_time).map(|stamp| (stamp, typed))
                     });
-                    return Some(
-                        admitted.and_then(|(stamp, typed)| self.capture.deliver(cse, stamp, typed)),
-                    );
+                    let ev = admitted
+                        .and_then(|(stamp, typed)| self.capture.deliver(cse, stamp, typed))?;
+                    return Ok(Next::Change(Box::new(ev)));
                 }
                 OpClass::Skip => {
                     let Capture {
                         db_name, tables, ..
                     } = &self.capture;
-                    if let Err(e) = refuse_a_ddl_event(&cse, db_name, tables) {
-                        return Some(Err(e));
-                    }
+                    refuse_a_ddl_event(&cse, db_name, tables)?;
                 }
-                OpClass::Invalidate => return Some(Err(invalidated())),
+                OpClass::Invalidate => return Err(invalidated()),
             }
         }
+        Ok(match self.reading {
+            Reading::On { .. } => Next::Paused(self),
+            Reading::ToTheEnd | Reading::Over(_) => Next::Ended(self.end_told()),
+        })
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
@@ -1562,15 +1574,6 @@ impl ChangeStream for MongoChangeStream {
             select,
             unreadable: Vec::new(),
         })
-    }
-
-    fn drained_frontier(&self) -> Option<Position> {
-        match &self.reading {
-            Reading::Over(at) => at
-                .clone()
-                .filter(|_| seeded!("quiet-source-leaves-the-checkpoint-behind", false, true)),
-            Reading::ToTheEnd | Reading::On { .. } => None,
-        }
     }
 }
 
@@ -2575,7 +2578,10 @@ mod engine_interface_tests {
 
 #[cfg(test)]
 mod stream_answer_tests {
-    use crate::source::cdc::{ChangeStream, CheckpointFile, DrainMode, PositionStore, RowImage};
+    use crate::source::cdc::{
+        ChangeStream, CheckpointFile, DrainMode, Next, PositionStore, ReadTo, RowImage, StreamEnd,
+        Waiting,
+    };
     use crate::source::mongo::DocumentText;
     use crate::source::mongo::cdc::{
         MongoChangeStream, OpenBound, Reading, never_named, read_to, refuse_absent_captures,
@@ -2690,10 +2696,9 @@ mod stream_answer_tests {
         assert_eq!(stream.retention_warnings(), Vec::<String>::new());
         assert_eq!(stream.resolved_identity("t"), None);
         assert_eq!(stream.readable_columns("t"), None);
-        assert_eq!(stream.drained_frontier(), None);
         let end = crate::source::cdc::Position::new(serde_json::json!({"_data": "82"}));
-        stream.reading = Reading::Over(Some(end.clone()));
-        assert_eq!(stream.drained_frontier(), Some(end));
+        stream.reading = Reading::Over(StreamEnd::ReadTo(ReadTo::end_of_log(end.clone())));
+        assert_eq!(stream.next().unwrap().read_to(), Some(end));
     }
 
     /// A bounded drain that met a change made after its open leaves the checkpoint before that change, though the log goes quiet behind it.
@@ -2926,29 +2931,32 @@ mod stream_answer_tests {
             .expect("a stream opens on the fake server")
         };
         let mut stream = open(DrainMode::Continuous);
-        assert!(!stream.waiting().expect("it stays up").caught_up());
+        assert!(!Waiting::caught_up(&stream));
         let on = |caught_up, woke| Reading::On { caught_up, woke };
         stream.reading = on(true, true);
-        assert!(stream.next_change().is_none());
+        assert!(matches!(stream.next(), Ok(Next::Paused(_))));
         assert_eq!(stream.reading, on(true, false), "a pause reads nothing");
-        let wait = stream.waiting().unwrap();
-        assert!(wait.caught_up());
-        wait.stop().unwrap();
-        assert!(stream.next_change().is_none() && stream.waiting().is_none());
-        let at = stream.drained_frontier().unwrap();
+        assert!(Waiting::caught_up(&stream));
+        let told = stream.stop().unwrap();
+        let at = stream.next().unwrap().read_to().unwrap();
+        assert_eq!(told, StreamEnd::ReadTo(ReadTo::end_of_log(at.clone())));
         assert_eq!(at.json()["_data"], "00");
         for (caught_up, woke, alive, then) in [
             ([true, false], false, true, on(true, false)),
             ([false, true], false, true, on(true, false)),
             ([false, false], true, false, on(false, true)),
-            ([true, true], false, false, Reading::Over(None)),
+            (
+                [true, true],
+                false,
+                false,
+                Reading::Over(StreamEnd::AtLastCommit("the server closed the cursor")),
+            ),
         ] {
             assert_eq!(Reading::after(caught_up, woke, alive), then);
         }
         let mut closed = open(DrainMode::Continuous);
-        assert!(closed.next_change().is_none());
-        assert!(closed.waiting().is_none(), "the server closed the cursor");
-        assert!(closed.drained_frontier().is_none());
+        let end = closed.next().unwrap();
+        assert!(matches!(end, Next::Ended(StreamEnd::AtLastCommit(_))));
     }
 
     /// The oplog is read to its end at open by an event of that time or later, or by an empty batch whose token is past it.

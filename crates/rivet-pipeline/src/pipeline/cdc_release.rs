@@ -337,7 +337,7 @@ mod tests {
         EngineSlots, FirstRun, NewSlot, SlotProbe, SlotServer, not_released_message,
     };
     use crate::pipeline::summary::RunSummary;
-    use crate::source::cdc::{Position, PositionStore as _};
+    use crate::source::cdc::{Position, PositionStore as _, ReadTo};
     use crate::source::engine_interface::CdcSlots;
     use crate::state::{ProgressKey, StateStore};
     use rivet_load::facade::cdc_position::StreamPosition;
@@ -534,7 +534,7 @@ mod tests {
                     .unwrap();
             slots.held.borrow_mut().push("s_o".into());
             let position = StreamPosition::of(&config, &export, &path, Some(&state));
-            position.save(&anchor()).unwrap();
+            position.save(&ReadTo::anchor(anchor())).unwrap();
             let key = key_of(&config, &export);
             let dest = export.destination.state_key();
             state
@@ -568,7 +568,7 @@ mod tests {
             FirstRun::proven(&config, &export, &state, &path, Some((pg_slots(), &slots))).unwrap();
         slots.held.borrow_mut().push("s_o".into());
         let position = StreamPosition::of(&config, &export, &path, Some(&state));
-        position.save(&anchor()).unwrap();
+        position.save(&ReadTo::anchor(anchor())).unwrap();
         state
             .baselines()
             .mark_snapshot_done("o", "orders", "out/snapshot", "r1")
@@ -598,7 +598,7 @@ mod tests {
             .expect("this source has delivered nothing");
         slots.held.borrow_mut().push("s_o".into());
         let position = StreamPosition::of(&config, &export, &path, Some(&state));
-        position.save(&anchor()).unwrap();
+        position.save(&ReadTo::anchor(anchor())).unwrap();
         first.release(&state, &stopped(), Some(&slots));
         assert!(!slots.exists("s_o").unwrap());
         assert_eq!(position.load().unwrap(), None);
@@ -619,7 +619,7 @@ mod tests {
         )
         .unwrap();
         let position = StreamPosition::of(&config, &export, &path, Some(&state));
-        position.save(&anchor()).unwrap();
+        position.save(&ReadTo::anchor(anchor())).unwrap();
         let key = key_of(&config, &export);
         let dest = export.destination.state_key();
         state
@@ -821,7 +821,7 @@ mod tests {
             let state = StateStore::open_in_memory().unwrap();
             let first = FirstRun::of(ENGINES, &config, &export, &state, &path, None).unwrap();
             let position = StreamPosition::of(&config, &export, &path, Some(&state));
-            position.save(&anchor()).unwrap();
+            position.save(&ReadTo::anchor(anchor())).unwrap();
             let key = key_of(&config, &export);
             let dest = export.destination.state_key();
             state
@@ -861,7 +861,7 @@ mod tests {
             position: StreamPosition::of(&config, &export, &path, Some(&state)),
             export: export.name.clone(),
         };
-        first.position.save(&anchor()).unwrap();
+        first.position.save(&ReadTo::anchor(anchor())).unwrap();
         let key = key_of(&config, &export);
         let dest = export.destination.state_key();
         state

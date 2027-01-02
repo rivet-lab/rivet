@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests {
     use crate::source::cdc::value::RivetValue;
-    use crate::source::cdc::{ChangeEvent, ChangeStream, DrainMode, PriorRun};
+    use crate::source::cdc::{ChangeEvent, ChangeStream, DrainMode, Next, PriorRun};
     use crate::source::postgres::cdc::PgChangeStream;
     use crate::source::postgres::cdc::cell::map_pg_value;
     use crate::source::postgres::cdc::decode::parse_test_decoding;
@@ -262,7 +262,7 @@ mod tests {
         ))
         .unwrap();
         let mut got = Vec::new();
-        while let Some(ev) = stream.next_change() {
+        while let Some(ev) = stream.next().map(Next::change).transpose() {
             let ev = ev.unwrap();
             if ev.table.starts_with("pgd_vf") {
                 got.push((ev.image_names.clone(), ev.after.clone()));
@@ -370,7 +370,7 @@ mod tests {
             Ok(mut stream) => {
                 c.batch_execute("INSERT INTO public.pgd_cast VALUES (1, '{10.0.0.1}', 'x')")
                     .unwrap();
-                while let Some(ev) = stream.next_change() {
+                while let Some(ev) = stream.next().map(Next::change).transpose() {
                     match ev {
                         Ok(ev) => got.push((ev.image_names.clone(), ev.after.clone())),
                         Err(e) => panic!("{tag}: the read is refused: {e:#}"),
@@ -439,7 +439,7 @@ mod tests {
     )
     .unwrap();
         let mut got = Vec::new();
-        while let Some(ev) = stream.next_change() {
+        while let Some(ev) = stream.next().map(Next::change).transpose() {
             let ev = ev.unwrap();
             if ev.table == "pgd_arr" {
                 got.push((ev.image_names.clone(), ev.after.clone()));
@@ -543,7 +543,7 @@ mod tests {
             .unwrap();
         }
         let mut got = Vec::new();
-        while let Some(ev) = stream.next_change() {
+        while let Some(ev) = stream.next().map(Next::change).transpose() {
             let ev = ev.unwrap();
             if ev.table == "t" {
                 got.push((ev.image_names.clone(), ev.after.clone()));
@@ -796,7 +796,7 @@ mod tests {
         c.batch_execute(after).unwrap();
         let mut stream = open();
         let mut got = Vec::new();
-        while let Some(ev) = stream.next_change() {
+        while let Some(ev) = stream.next().map(Next::change).transpose() {
             let ev = ev.unwrap();
             if ev.table == "t" {
                 got.push(ev);
@@ -1546,7 +1546,7 @@ mod tests {
         let before = settled_transactions(&mut admin, &db);
         let mut stream = open(mode);
         let mut events = 0;
-        while let Some(ev) = stream.next_change() {
+        while let Some(ev) = stream.next().map(Next::change).transpose() {
             let ev = ev.unwrap();
             assert_eq!(
                 (ev.poison.clone(), last_cell(&ev)),
@@ -1635,14 +1635,24 @@ mod tests {
             )
             .unwrap();
             c.batch_execute("INSERT INTO t VALUES (1, 42)").unwrap();
-            let first = stream.next_change().unwrap().unwrap();
+            let first = stream
+                .next()
+                .map(Next::change)
+                .transpose()
+                .unwrap()
+                .unwrap();
             stream.ack(&first.position).unwrap();
             c.batch_execute(
                 "ALTER TABLE t ALTER COLUMN b TYPE int; DROP DOMAIN d; CREATE DOMAIN d AS text; \
          ALTER TABLE t ALTER COLUMN b TYPE d; INSERT INTO t VALUES (2, '007')",
             )
             .unwrap();
-            let second = stream.next_change().unwrap().unwrap();
+            let second = stream
+                .next()
+                .map(Next::change)
+                .transpose()
+                .unwrap()
+                .unwrap();
             drop(stream);
             drop(c);
             admin
@@ -1705,7 +1715,7 @@ mod tests {
     )
     .unwrap();
         let mut events = 0;
-        while let Some(ev) = stream.next_change() {
+        while let Some(ev) = stream.next().map(Next::change).transpose() {
             ev.unwrap();
             events += 1;
         }
@@ -1785,7 +1795,7 @@ mod tests {
              INSERT INTO public.pgd_role_t VALUES (1, '{10.0.0.1}', 'x')",
             )
             .unwrap();
-            while let Some(ev) = stream.next_change() {
+            while let Some(ev) = stream.next().map(Next::change).transpose() {
                 match ev {
                     Ok(ev) if ev.table == "pgd_role_t" => {
                         got.push((ev.image_names.clone(), ev.after.clone()));

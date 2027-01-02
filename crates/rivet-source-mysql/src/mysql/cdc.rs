@@ -40,9 +40,9 @@ use crate::mysql::cdc_server::{
     row_image_on, server_identity,
 };
 use crate::mysql::errors::{MYSQL, My};
-use crate::source::cdc::PositionStore;
 use crate::source::cdc::tx_buffer::Committed;
 use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position, Waiting};
+use crate::source::cdc::{Next, PositionStore, ReadTo, StreamEnd};
 use crate::source::column_grants as grants;
 use crate::source::engine_interface::SourceLink;
 use anyhow::OrCode as _;
@@ -331,14 +331,14 @@ impl MysqlChangeStream {
         let mode = DrainMode::BoundedAtOpen;
         let mut stream = Self::open(url, look_id(), file, pos, mode, tls, tables.to_vec())?;
         stream.place.quiet.expected_started = saved.as_ref().and_then(file_started);
-        for change in stream {
-            match change {
-                Ok(_) => {}
+        loop {
+            match stream.next() {
+                Ok(Next::Change(_)) => {}
+                Ok(Next::Paused(_) | Next::Ended(_)) => return Ok(()),
                 Err(e) if tells_of_the_position(crate::error::error_code(&e)) => return Err(e),
                 Err(_) => return Ok(()),
             }
         }
-        Ok(())
     }
 
     /// Persist the source's CURRENT position to `ckpt`.
@@ -371,9 +371,9 @@ impl MysqlChangeStream {
                 ),
             )
         })?;
-        ckpt.save(&Position::new(serde_json::json!({
+        ckpt.save(&ReadTo::anchor(Position::new(serde_json::json!({
             "file": file, "pos": pos, "server_uuid": uuid, "gtid_executed": gtid, "commit": null
-        })))
+        }))))
     }
 
     /// Open a stream from the source's *current* position (`SHOW MASTER STATUS`).
@@ -731,59 +731,40 @@ fn boundary_marker(op: ChangeOp, position: &Position) -> ChangeEvent {
     }
 }
 
-impl Iterator for MysqlChangeStream {
-    type Item = Result<ChangeEvent>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let ev = self.next_change();
-            if ev.is_some() || self.waiting().is_none() {
-                return ev;
-            }
-        }
-    }
-}
-
 impl Waiting for MysqlChangeStream {
     fn caught_up(&self) -> bool {
         self.place.follow.as_ref().is_some_and(|f| f.caught_up)
     }
 
     /// End at the start of the file the dump is in, where a resume finds its first event.
-    fn stop(&mut self) -> Result<()> {
+    fn stop(&mut self) -> Result<StreamEnd> {
         self.refuse_changed_grants()?;
         let place = &mut self.place;
         place.follow = None;
         place.past_bound = true;
         place.quiet.drained = true;
         place.bound = Some((place.file.clone(), BINLOG_START));
-        Ok(())
+        Ok(place.end())
     }
 }
 
 impl ChangeStream for MysqlChangeStream {
-    fn waiting(&mut self) -> Option<&mut dyn Waiting> {
-        self.place.follow.as_ref()?;
-        Some(self)
-    }
-
-    fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
+    fn next(&mut self) -> Result<Next<'_>> {
         loop {
             if let Some(e) = self.spill_error.take() {
-                return Some(Err(e));
+                return Err(e);
             }
             if let Some(ev) = self.committed.next(crate::source::cdc::spill::decode_event) {
-                return Some(ev);
+                return ev.map(|ev| Next::Change(Box::new(ev)));
             }
-            if self.place.pauses() {
-                return None;
-            }
-            match self.fill() {
-                Ok(true) => {}
-                Ok(false) => return None,
-                Err(e) => return Some(Err(e)),
+            if self.place.pauses() || !self.fill()? {
+                break;
             }
         }
+        Ok(match self.place.follow {
+            Some(_) => Next::Paused(self),
+            None => Next::Ended(self.place.end()),
+        })
     }
 
     fn row_image(&mut self, _tables: &[String]) -> Result<crate::source::cdc::RowImage> {
@@ -821,16 +802,6 @@ impl ChangeStream for MysqlChangeStream {
         Ok(())
     }
 
-    fn drained_frontier(&self) -> Option<Position> {
-        let LogPlace {
-            quiet,
-            bound,
-            identity,
-            ..
-        } = &self.place;
-        quiet.frontier(bound.as_ref(), identity)
-    }
-
     fn checkpoint_of(&self, position: &Position) -> Position {
         position.clone()
     }
@@ -853,6 +824,20 @@ mod tests {
     use mysql::prelude::Queryable;
     use mysql::{Conn, Opts};
     use serde_json::Value as Json;
+
+    /// The changes `stream` hands out until it ends, read on through its pauses.
+    fn changes(stream: &mut MysqlChangeStream) -> impl Iterator<Item = Result<ChangeEvent>> + '_ {
+        std::iter::from_fn(|| {
+            loop {
+                match stream.next() {
+                    Ok(Next::Change(ev)) => return Some(Ok(*ev)),
+                    Ok(Next::Paused(_)) => {}
+                    Ok(Next::Ended(_)) => return None,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+        })
+    }
 
     const URL: &str = "mysql://rivet:rivet@127.0.0.1:3307/rivet";
 
@@ -1123,7 +1108,7 @@ mod tests {
         c.query_drop("DELETE FROM cdc_unit WHERE id = 1").unwrap();
 
         let mut events = Vec::new();
-        for ev in stream.by_ref() {
+        for ev in changes(&mut stream) {
             let ev = ev.unwrap();
             if ev.table == "cdc_unit" {
                 events.push(ev);
@@ -1178,7 +1163,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            s.by_ref()
+            changes(&mut s)
                 .map(|e| e.unwrap())
                 .all(|e| e.table != "cdc_idle_first"),
             "run 1 must drain zero changes for this table"
@@ -1204,8 +1189,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let got = s2
-            .by_ref()
+        let got = changes(&mut s2)
             .map(|e| e.unwrap())
             .find(|e| e.table == "cdc_idle_first");
         assert!(
@@ -1232,8 +1216,7 @@ mod tests {
         .unwrap();
         c.query_drop("INSERT INTO cdc_resume VALUES (1, 100)")
             .unwrap();
-        let a = s
-            .by_ref()
+        let a = changes(&mut s)
             .map(|e| e.unwrap())
             .find(|e| e.table == "cdc_resume")
             .unwrap();
@@ -1259,8 +1242,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let b = s2
-            .by_ref()
+        let b = changes(&mut s2)
             .map(|e| e.unwrap())
             .find(|e| e.table == "cdc_resume")
             .unwrap();
@@ -1406,8 +1388,7 @@ mod tests {
                 Vec::new(),
             )
             .unwrap();
-            assert!(stream.next_change().is_none(), "no change");
-            let got = stream.drained_frontier().map(|p| p.json().clone());
+            let got = stream.next().unwrap().read_to().map(|p| p.json().clone());
             let want = want.map(|(file, pos, started)| {
                 let mut at = serde_json::json!({"file": file, "pos": pos,
                     "server_uuid": "uuid", "gtid_executed": "", "commit": null});
@@ -1445,18 +1426,19 @@ mod tests {
         };
         let mut stream = open();
         while stream.place.file != "binlog.000009" {
-            assert!(stream.next_change().is_none(), "a pause");
-            let behind = stream.place.file == "binlog.000007";
-            let wait = stream.waiting().expect("the dump stays up");
-            assert!(!(behind && wait.caught_up()));
+            let Next::Paused(wait) = stream.next().unwrap() else {
+                panic!("the dump stays up");
+            };
+            let caught_up = wait.caught_up();
+            assert!(!(caught_up && stream.place.file == "binlog.000007"));
         }
-        assert!(stream.next_change().is_none());
-        assert!(stream.drained_frontier().is_none(), "it still reads");
-        let wait = stream.waiting().unwrap();
+        let Next::Paused(wait) = stream.next().unwrap() else {
+            panic!("it still reads");
+        };
         assert!(wait.caught_up());
-        wait.stop().unwrap();
-        assert!(stream.next_change().is_none() && stream.waiting().is_none());
-        let at = stream.drained_frontier().unwrap();
+        let told = wait.stop().unwrap();
+        let at = stream.next().unwrap().read_to().unwrap();
+        assert_eq!(told, StreamEnd::ReadTo(ReadTo::end_of_log(at.clone())));
         let at = at.json();
         assert_eq!(
             (&at["file"], &at["pos"], &at[FILE_STARTED]),
@@ -1464,9 +1446,8 @@ mod tests {
         );
         let mut inside = open();
         inside.grants.in_transaction = true;
-        assert!(inside.next_change().is_none());
-        assert!(inside.waiting().is_none(), "read on to the end of the dump");
-        assert!(inside.drained_frontier().is_none());
+        let end = inside.next().unwrap();
+        assert!(matches!(end, Next::Ended(StreamEnd::AtLastCommit(_))));
     }
 
     /// A grant change met in the log is not passed over when the server cannot be asked again; with none met, or no grants to hold to, nothing is asked.

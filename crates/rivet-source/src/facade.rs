@@ -38,16 +38,17 @@ pub mod source {
         pub use crate::source::cdc::drain::{Drain, Read};
         pub use crate::source::cdc::{
             CdcConfig, CdcOpts, CdcSchemaResolver, ChangeEvent, ChangeOp, ChangeStream,
-            CheckpointFile, DeclaredText, DrainMode, KeptPosition, OpenedKeys, PORTION, PeekBound,
-            Position, PositionStore, PriorRun, ReadableColumns, ResidentBytes, RowImage, TxnFramer,
-            TxnSeq, Waiting, create_change_stream, enrich_schema_and_table,
-            ensure_checkpoint_anchor, grants_moved_mid_resolve, log_unreadable, max_tx_bytes,
-            max_tx_rows, named_image_arity_mismatch, never_back, never_followed,
-            open_partial_image_refusal, partial_image_refusal, refuse_a_partial_image,
-            refuse_by_override_table, refuse_reserved_columns, resolve_cdc_columns,
-            resolve_checkpoint, resumes_from, retype_for_stream, run, schema_read_error,
-            source_type_from_url, stopped_delete_warning, stream_override_refusal, table_absent,
-            table_unreadable, undeclared_key_column, validate_table_ident, with_setup_hint,
+            CheckpointFile, DeclaredText, DrainMode, KeptPosition, Next, OpenedKeys, PORTION,
+            PeekBound, Position, PositionStore, PriorRun, ReadTo, ReadableColumns, ResidentBytes,
+            RowImage, StreamEnd, TxnFramer, TxnSeq, Waiting, create_change_stream,
+            enrich_schema_and_table, ensure_checkpoint_anchor, grants_moved_mid_resolve,
+            log_unreadable, max_tx_bytes, max_tx_rows, named_image_arity_mismatch, never_back,
+            never_followed, open_partial_image_refusal, partial_image_refusal,
+            refuse_a_partial_image, refuse_by_override_table, refuse_reserved_columns,
+            resolve_cdc_columns, resolve_checkpoint, resumes_from, retype_for_stream, run,
+            schema_read_error, source_type_from_url, stopped_delete_warning,
+            stream_override_refusal, table_absent, table_unreadable, undeclared_key_column,
+            validate_table_ident, with_setup_hint,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::source::cdc::{assert_names_refused_port, assert_setup_hint};
