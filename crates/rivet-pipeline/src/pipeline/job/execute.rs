@@ -167,7 +167,7 @@ fn claim_and_restore<'s>(
 ) -> Result<ControlFlow<Box<RunSummary>, Claim<'s>>> {
     let claim = claim_export_run(meta.warehouses(), state, plan, tail)?;
     if let Some(restore) = &tail.run.restore {
-        let mut summary = crate::pipeline::summary::of_recorded(plan);
+        let mut summary = OwedRow::none_for(plan);
         let goes_on = restore.goes_on();
         let count = should_reconcile(tail.run.allow_reconcile, plan.reconcile, goes_on);
         restore.before_run(
