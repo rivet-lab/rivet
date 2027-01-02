@@ -1,6 +1,8 @@
 //! Reads of an export's rows in the order of a key or a cursor: an incremental read, the row at a cursor's edge, a keyset page.
 
-use crate::sql::dialect::{SqlEngine, alias, bind_marker, derived, page_limit, quote_ident};
+use crate::sql::dialect::{
+    SqlEngine, alias, bind_marker, bound_again, derived, page_limit, quote_ident,
+};
 use crate::sql::statement::Statement;
 
 /// The column a coalesced cursor is read back from.
@@ -88,7 +90,8 @@ impl CursorColumns<'_> {
         let young = self.expr(engine, &young_ref);
         let mut young_where = vec![format!("{young} IS NOT NULL")];
         if let Some(v) = last {
-            let at = engine.key_literal(v, base, &self.expr(engine, ""));
+            let spelled = || engine.key_literal(v, base, &self.expr(engine, ""));
+            let at = bound_again(engine).map_or_else(spelled, str::to_string);
             young_where.push(past(engine, &young, v, &at));
         }
         young_where.push(format!("{} >= {threshold}", target(&young_ref)));
@@ -292,7 +295,7 @@ pub fn tuple_page_sql(
         .and_then(<[String]>::first)
         .and_then(|lead| engine.seek_floor(lead))
         .zip(cols.first())
-        .map(|(floor, lead)| format!("{lead} > {floor}"));
+        .map(|(floor, lead)| format!("{lead} >= {floor}"));
     let preds: Vec<String> = [
         floor,
         last.map(|v| tuple_after(cols.get(..v.len()).unwrap_or_default(), &lits(v)))

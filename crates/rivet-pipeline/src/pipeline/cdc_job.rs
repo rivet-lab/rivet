@@ -933,7 +933,8 @@ fn run_cdc_inner(
     admitted: &cdc_admission::AdmittedStream<'_>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
     let config_dir = dir_of(config_path);
-    let kept = cdc_position::kept_by_a_stream(engines, config, export, state);
+    let stream = admitted.stream();
+    let kept = cdc_position::kept_by_a_stream(engines, config, stream.export, state);
     let (url, position) = match config.source.resolve_url().and_then(|url| Ok((url, kept?))) {
         Ok(kept) => kept,
         Err(e) => return (Vec::new(), Err(e)),
@@ -957,13 +958,12 @@ fn run_cdc_inner(
     }
 
     let pending = std::sync::Mutex::new(crate::state::PendingBaselines::default());
-    let stream = admitted.stream();
     let schema_gate = |table: &str,
                        relation: &str,
                        cols: &[crate::types::TypeMapping],
                        marks: Option<Vec<crate::source::catalog::ColumnMark>>,
                        catalog: &mut dyn crate::source::catalog::Catalog| {
-        let at = crate::pipeline::cdc_added::Records::of(export, table);
+        let at = crate::pipeline::cdc_added::Records::of(stream.export, table);
         let mut held = pending.lock().unwrap_or_else(|p| p.into_inner());
         let asked = crate::pipeline::cdc_added::Asked {
             config,

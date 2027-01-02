@@ -35,6 +35,23 @@ seeds:
       oracle:
         na: "a value is delivered in a typed column, not rendered into one JSON text by rivet"
 
+  - name: unheld-key-told-as-a-key
+    class: "the catalog names a primary key the server does not hold over every row the table gives: switched off, never validated, or enforced in each of the tables a read gathers alone; the load merges rows by it and a composite keyset reads past them, exit 0"
+    history: "2027-01-01 - each engine's answers held against the server's rows: an incremental load into ClickHouse left 12 of 24 rows (PostgreSQL inheritance parent) and 6 of 24 (SQL Server and Oracle, a disabled key), a composite chunk_by_key delivered 15 of 20, on main c7134d49c and on 0.35.0"
+    scope: source
+    switch: unheld-key-told-as-a-key
+    engines:
+      postgres:
+        cells: [source_primary_key_postgres, a_key_the_server_does_not_hold_stops_the_load_postgres]
+      mssql:
+        cells: [source_primary_key_mssql, a_key_the_server_does_not_hold_stops_the_load_mssql]
+      oracle:
+        cells: [source_primary_key_oracle, a_key_the_server_does_not_hold_stops_the_load_oracle]
+      mysql:
+        cells: [source_primary_key_mysql, a_key_the_server_does_not_hold_stops_the_load_mysql]
+      mongo:
+        na: "the unique index of a collection's `_id` cannot be dropped or switched off"
+
   - name: bare-table-name-read-in-a-fixed-schema
     class: "the planner reads the catalog of `public.<table>` / `dbo.<table>` for a `table:` written without a schema, while the login's own SELECT reads another schema's table: a chunk key that is no key there is accepted and rows are lost at exit 0"
     history: "2026-12-25 - the search for one decision written twice: `chunk_by_key` delivered 2,942 of 3,000 rows, exit 0, PostgreSQL and SQL Server, on main 86522bb52 and on 0.34.0"
@@ -6421,6 +6438,7 @@ seeds:
         cells:
           - "lib:a_relative_path_has_moved_only_when_the_old_place_alone_holds_the_export"
           - a_relative_path_moved_by_upgrading_the_pinned_release_is_refused_until_the_files_follow
+          - a_relative_path_of_partitions_moved_by_the_upgrade_is_refused_until_the_files_follow
       mysql:
         cells: ["lib:a_relative_path_has_moved_only_when_the_old_place_alone_holds_the_export"]
       mssql:
@@ -9435,6 +9453,187 @@ seeds:
       oracle:
         cells: ["lib:a_percent_encoded_query_key_that_names_a_password_is_masked"]
 
+  - name: seek-key-order-unchecked
+    class: "a column the server sorts by another relation than it compares the cursor by is accepted as a cursor or a key: the run passes rows below the one it stopped at and never delivers them, exit 0"
+    history: "found 2027-01-01 by a walk of every key type of five engines on 0.35.0: an ENUM or SET cursor lost every later row of an earlier label, a BIT cursor and key lost rows in every mode, a SQL_VARIANT cursor delivered the same rows on every run"
+    scope: source
+    engines:
+      postgres:
+        na: "every PostgreSQL type a cursor renders is compared by its own btree order on both sides; order_equals_seek_postgres grades it"
+      mysql:
+        switch: seek-key-order-unchecked
+        cells: [order_equals_seek_mysql, "lib:a_cursor_sorted_otherwise_than_compared_is_refused_with_its_way_on"]
+      mssql:
+        switch: seek-key-order-unchecked
+        cells: [order_equals_seek_mssql]
+      oracle:
+        na: "the session pins NLS_SORT and NLS_COMP to BINARY, so Oracle sorts and compares text alike; order_equals_seek_oracle grades it"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: mysql-seek-binds-text
+    class: "the cursor of a COALESCE over BIGINT is bound as text, and MySQL 5.7 compares an expression with a text as doubles: keys above 2^53 that round alike are passed, exit 0"
+    history: "found 2027-01-01 on MySQL 5.7.44 with 0.35.0: after 9007199254740992 the row 9007199254740993 was never delivered; 8.0.22 and newer type the marker by its context"
+    scope: source
+    engines:
+      postgres:
+        na: "the cursor is an untyped literal the server resolves to the key's type"
+      mysql:
+        switch: mysql-seek-binds-text
+        cells: ["lib:a_cursor_is_bound_as_its_column_holds_it"]
+      mssql:
+        na: "the cursor is a literal read through the key's own type"
+      oracle:
+        na: "the bind is converted to the type of the key expression"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: mysql-year-zero-read-as-2000
+    class: "a YEAR key of zero is written `0` in the seek, which MySQL reads as the year 2000: every year up to 2000 is passed, exit 0"
+    history: "found 2027-01-01 by a walk of every type of the type ledger as a key: 0.35.0 passed 1901 to 2000 after 0000 in every keyset mode"
+    scope: source
+    engines:
+      postgres:
+        na: "the engine has no YEAR type, a zero is zero"
+      mysql:
+        switch: mysql-year-zero-read-as-2000
+        cells: ["lib:a_zero_key_is_written_as_its_engine_reads_it", "order_equals_seek_mysql"]
+      mssql:
+        na: "the engine has no YEAR type, a zero is zero"
+      oracle:
+        na: "the engine has no YEAR type, a zero is zero"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: seek-literal-signs-a-far-year
+    class: "a timestamp key above the year 9999 is rendered with a sign PostgreSQL does not read, so every read past it stops"
+    history: "found 2027-01-01 on 0.35.0: a key of year 12026 ended keyset and incremental runs with RIVET_SOURCE_QUERY_FAILED"
+    scope: source
+    engines:
+      postgres:
+        switch: seek-literal-signs-a-far-year
+        cells: [order_equals_seek_postgres, "lib:a_year_past_9999_renders_without_a_sign"]
+      mysql:
+        na: "no date of this engine is above the year 9999"
+      mssql:
+        na: "no date of this engine is above the year 9999"
+      oracle:
+        na: "no date of this engine is above the year 9999"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: mssql-day-compared-as-text
+    class: "a day literal is the digits YYYYMMDD, and SQL Server compares a text column with them as text: day chunks and partitions over ISO dates deliver no row, a window leaves out its first day, exit 0"
+    history: "found 2027-01-01 on 0.35.0: chunk_by_days over a VARCHAR of ISO dates delivered 0 of 5 rows"
+    scope: source
+    engines:
+      postgres:
+        na: "the literal is the ISO date, which an ISO text starts with; order_equals_seek_postgres grades it"
+      mysql:
+        na: "the literal is the ISO date, which an ISO text starts with; order_equals_seek_mysql grades it"
+      mssql:
+        switch: mssql-day-compared-as-text
+        cells: [order_equals_seek_mssql, "lib:a_day_is_spelled_for_the_engine_and_the_key"]
+      oracle:
+        na: "the server converts the text to a date by the format rivet pins; order_equals_seek_oracle grades it"
+      mongo:
+        na: "a MongoDB export takes no time window, day chunk or partition"
+
+  - name: mssql-bound-in-its-own-offset
+    class: "the lowest DATETIMEOFFSET is read as the date of its own offset while the day literals are UTC: a row east of UTC lies before the first day chunk or partition and is left out, exit 0"
+    history: "found 2027-01-01 on 0.35.0: a row at 01:00 +05:30 of the first day was not delivered by chunk_by_days"
+    scope: source
+    engines:
+      postgres:
+        na: "the session is pinned to UTC and prints a timestamptz in it; order_equals_seek_postgres grades it"
+      mysql:
+        na: "no MySQL type keeps an offset: a TIMESTAMP is read in UTC"
+      mssql:
+        switch: mssql-bound-in-its-own-offset
+        cells: [order_equals_seek_mssql]
+      oracle:
+        na: "the bound and the day are both read in the session's own zone, pinned to UTC; order_equals_seek_oracle grades it"
+      mongo:
+        na: "a MongoDB export takes no time window, day chunk or partition"
+
+  - name: seek-key-declared-type-unchecked
+    class: "a text or bytes column that `columns:` declares another type is accepted as a cursor or a key: the cursor holds the declared value, the server compares the stored one, and rows are passed or delivered again on every run, exit 0"
+    history: "found 2027-01-01 on 0.35.0 by an independent check: a MySQL VARCHAR declared timestamp, a MySQL BINARY(16) and an Oracle RAW(16) declared uuid lost rows in an incremental export"
+    scope: source
+    engines:
+      postgres:
+        switch: seek-key-declared-type-unchecked
+        cells: ["lib:a_column_declared_out_of_its_own_order_is_refused_to_a_page_and_a_cursor", "lib:a_cursor_declared_out_of_its_own_order_is_refused"]
+      mysql:
+        switch: seek-key-declared-type-unchecked
+        cells: ["lib:a_column_declared_out_of_its_own_order_is_refused_to_a_page_and_a_cursor", "lib:a_cursor_declared_out_of_its_own_order_is_refused"]
+      mssql:
+        switch: seek-key-declared-type-unchecked
+        cells: ["lib:a_column_declared_out_of_its_own_order_is_refused_to_a_page_and_a_cursor", "lib:a_cursor_declared_out_of_its_own_order_is_refused"]
+      oracle:
+        switch: seek-key-declared-type-unchecked
+        cells: ["lib:a_column_declared_out_of_its_own_order_is_refused_to_a_page_and_a_cursor", "lib:a_cursor_declared_out_of_its_own_order_is_refused"]
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: seek-uuid-text-form-unchecked
+    class: "uuid text declared `uuid` is read as a cursor or a key in a form the server sorts apart from the uuid (upper case under a case-sensitive collation, braces, no hyphens): rows are passed or delivered again, exit 0"
+    history: "found 2027-01-01 by an independent check: 0.35.0 lost 21 of 40 rows of a SQL Server VARCHAR key with braces and delivered MySQL rows again under utf8mb4_bin"
+    scope: source
+    engines:
+      postgres:
+        na: "a uuid is bound as a uuid, so uuid text is refused as the key"
+      mysql:
+        switch: seek-uuid-text-form-unchecked
+        cells: ["lib:uuid_text_a_read_seeks_by_has_its_hyphens", "order_equals_seek_mysql"]
+      mssql:
+        switch: seek-uuid-text-form-unchecked
+        cells: ["lib:uuid_text_a_read_seeks_by_has_its_hyphens", "order_equals_seek_mssql"]
+      oracle:
+        na: "a uuid is bound as a uuid, so uuid text is refused as the key"
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: sealed-plan-seek-unchecked
+    class: "`rivet apply` runs a plan an older rivet sealed over a key this one refuses, or over day chunks counted in the offset of each row: rows are passed, exit 0"
+    history: "found 2027-01-01 by an independent check: plans of 0.35.0 over a BIT key, an ENUM cursor and a DATETIMEOFFSET day chunk lost rows when applied by the fixed build"
+    scope: source
+    engines:
+      postgres:
+        switch: sealed-plan-seek-unchecked
+        cells: ["lib:a_plan_of_another_rivet_reads_its_day_chunks_again"]
+      mysql:
+        switch: sealed-plan-seek-unchecked
+        cells: ["lib:a_plan_of_another_rivet_reads_its_day_chunks_again"]
+      mssql:
+        switch: sealed-plan-seek-unchecked
+        cells: ["lib:a_plan_of_another_rivet_reads_its_day_chunks_again"]
+      oracle:
+        switch: sealed-plan-seek-unchecked
+        cells: ["lib:a_plan_of_another_rivet_reads_its_day_chunks_again"]
+      mongo:
+        na: "MongoDB keyset paging is not a SQL path"
+
+  - name: window-column-type-unchecked
+    class: "a time window is compared with a column that holds no time: MySQL compares the number of the year, so the run exports nothing or the whole table, exit 0"
+    history: "found 2027-01-01 on 0.35.0: a time_window over an INT delivered no row of small numbers and every row of epoch seconds"
+    scope: source
+    engines:
+      postgres:
+        switch: window-column-type-unchecked
+        cells: [order_equals_seek_postgres]
+      mysql:
+        switch: window-column-type-unchecked
+        cells: [order_equals_seek_mysql]
+      mssql:
+        switch: window-column-type-unchecked
+        cells: [order_equals_seek_mssql]
+      oracle:
+        switch: window-column-type-unchecked
+        cells: [order_equals_seek_oracle]
+      mongo:
+        na: "a MongoDB export takes no time window, day chunk or partition"
+
   - name: mssql-datetime-seek-off-its-tick
     class: "the seek literal of an instant is a DATETIME2(7) whatever the key's type, and a SQL Server DATETIME keeps ticks of 1/300 s no decimal text holds: a cursor on a tick ending in 3 delivers its own row again on every run, one ending in 7 is refused as past the source (RIVET_STATE_CURSOR_PAST_SOURCE), a keyset page or range delivers its last row twice, and a composite key page that ends between rows of one DATETIME loses the rest of them, exit 0"
     history: "found 2027-01-01 beside other 0.36 work; RED on 0.35.0 and main 3557196: 200,000 rows keyed by a DATETIME are delivered as 200,014 (sequential) and 200,013 (parallel), 20,000 rows keyed by (DATETIME, id) as 19,973, and the idle rerun of an incremental export is refused or repeats a row"
@@ -9442,7 +9641,7 @@ seeds:
     engines:
       mssql:
         switch: mssql-datetime-seek-off-its-tick
-        cells: [order_equals_seek_mssql, "lib:a_mssql_datetime_tick_is_sought_through_the_keys_own_type"]
+        cells: [order_equals_seek_mssql, "lib:a_mssql_timestamp_is_sought_through_the_keys_own_type"]
       postgres:
         na: "a PostgreSQL timestamp holds whole microseconds, the unit of the cursor; order_equals_seek_postgres grades it"
       mysql:
@@ -11954,9 +12153,26 @@ seeds:
       mysql:
         na: "a ucs2 text with half of a surrogate pair is already refused by the name of its column, batch and CDC; the other character sets refuse it at the write"
       oracle:
-        na: "the switch is in the SQL Server reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column, a follow-up"
+        na: "the switch is in the SQL Server reader; the Oracle batch reader has oracle-broken-text-unnamed, its stream oracle-cdc-broken-text-replaced"
       mongo:
         na: "the switch is in the SQL Server reader; the MongoDB reader has mongo-broken-text-unnamed"
+  - name: oracle-broken-text-unnamed
+    class: "an Oracle text that is not valid in its own encoding (an NVARCHAR2 with half of a surrogate pair, a VARCHAR2 with bytes that are not UTF-8) stops a batch export as a failed query that names no column, instead of a coded refusal of the value"
+    history: "found 2027-01-01 on 0.35.0: exit 1 with the driver's words `invalid encoded string`; the column is now found by reading fewer and fewer text columns after such a failure"
+    scope: source
+    switch: oracle-broken-text-unnamed
+    engines:
+      oracle:
+        cells:
+          - a_text_with_no_utf8_form_is_refused_by_name_past_a_position_by_key_and_whole
+      postgres:
+        na: "the switch is in the Oracle reader; the PostgreSQL reader has pg-broken-text-unnamed"
+      mysql:
+        na: "the switch is in the Oracle reader; the MySQL reader already names the column of a ucs2 text with half of a surrogate pair"
+      mssql:
+        na: "the switch is in the Oracle reader; the SQL Server reader has mssql-broken-text-unnamed"
+      mongo:
+        na: "the switch is in the Oracle reader; the MongoDB reader has mongo-broken-text-unnamed"
   - name: pg-broken-text-unnamed
     class: "a PostgreSQL text with no UTF-8 form, unchecked bytes of a SQL_ASCII database or an unassigned byte of a WIN1252 one, stops a batch export or a CDC stream as a failed query that names no column, instead of a coded refusal of the value"
     history: "found 2027-01-01 on 0.35.0: exit 1 with the server's words `invalid byte sequence for encoding \"UTF8\"`"
@@ -11972,7 +12188,7 @@ seeds:
       mssql:
         na: "the switch is in the PostgreSQL reader; the SQL Server reader has mssql-broken-text-unnamed"
       oracle:
-        na: "the switch is in the PostgreSQL reader; 2027-01-01: an Oracle NVARCHAR2 with half of a surrogate pair is still a failed query without its column in a batch export, a follow-up"
+        na: "the switch is in the PostgreSQL reader; the Oracle batch reader has oracle-broken-text-unnamed"
       mongo:
         na: "the switch is in the PostgreSQL reader; the MongoDB reader has mongo-broken-text-unnamed"
   - name: oracle-cdc-broken-text-replaced
@@ -13882,6 +14098,98 @@ seeds:
           - bytes_declared_text_stop_a_stream_load_into_iceberg_oracle
       mongo:
         na: "a collection lands as its `_id` and one document column, which is text under every type `columns:` takes; a_load_of_types_that_read_equal_is_not_stopped asserts its runs load together"
+
+  - name: load-adds-a-lost-column-again
+    class: "a column of the warehouse table that earlier loads filled is dropped or renamed by hand, and `rivet load` adds it again as a new one: every row loaded before reads NULL there, exit 0"
+    history: "2027-01-01 - the walk of changes between two commands: a dropped column on five engines and a renamed one on the four SQL engines into ClickHouse, 0.35.0 too"
+    scope: source
+    switch: load-adds-a-lost-column-again
+    engines:
+      postgres:
+        cells:
+          - a_lost_column_stops_an_incremental_load_postgres
+          - a_lost_column_stops_a_keyset_load_postgres
+          - a_lost_column_stops_a_stream_load_postgres
+          - "lib:a_table_that_lost_a_loaded_column_stops_the_load_on_every_cycle"
+      mysql:
+        cells:
+          - a_lost_column_stops_an_incremental_load_mysql
+          - a_lost_column_stops_a_keyset_load_mysql
+          - a_lost_column_stops_a_stream_load_mysql
+      mssql:
+        cells:
+          - a_lost_column_stops_an_incremental_load_mssql
+          - a_lost_column_stops_a_keyset_load_mssql
+          - a_lost_column_stops_a_stream_load_mssql
+      oracle:
+        cells:
+          - a_lost_column_stops_an_incremental_load_oracle
+          - a_lost_column_stops_a_keyset_load_oracle
+          - a_lost_column_stops_a_stream_load_oracle
+      mongo:
+        cells:
+          - a_lost_column_stops_a_resume_load
+          - a_lost_column_stops_a_stream_load_mongo
+
+  - name: iceberg-tells-columns-apart-by-case
+    class: "a source column gets the same name in another letter case, `rivet load` gives the Iceberg table a second column for it, and the readers, which match names in any case, read one of the two as NULL in every row, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by a hand run on the branch of PR 2205 and on main"
+    scope: source
+    switch: iceberg-tells-columns-apart-by-case
+    engines:
+      postgres:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_postgres
+      mysql:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_mysql
+      mssql:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_mssql
+      oracle:
+        cells:
+          - a_column_named_in_another_case_keeps_its_values_in_iceberg_oracle
+      mongo:
+        na: "a collection lands as its `_id` and one document column, whose names rivet gives"
+
+  - name: iceberg-forgets-the-names-of-a-column
+    class: "another writer renames a column of the Iceberg table, and `rivet compact` or the next `rivet load` looks for it in the older files by its new name only: their rows read NULL, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by the critic of PR 2217 on its branch and on main"
+    scope: source
+    switch: iceberg-forgets-the-names-of-a-column
+    engines:
+      postgres:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_postgres
+      mysql:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mysql
+      mssql:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_mssql
+      oracle:
+        cells:
+          - a_column_renamed_in_the_table_keeps_its_values_in_iceberg_oracle
+      mongo:
+        na: "the walk is a source column renamed beside the table's, and a collection lands as its `_id` and one document column, whose names rivet gives"
+
+  - name: load-takes-two-columns-of-one-name
+    class: "a source table has two columns whose names differ only in letter case, the target takes them for one, and the table `rivet load` makes reads one of them as NULL and the other under its name, exit 0"
+    history: "2027-01-01 - PostgreSQL incremental into Iceberg read by DuckDB, by a hand run on main"
+    scope: target
+    switch: load-takes-two-columns-of-one-name
+    engines:
+      bigquery:
+        cells:
+          - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
+      snowflake:
+        cells:
+          - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
+      clickhouse:
+        na: "ClickHouse tells column names apart by letter case, so both columns land"
+      iceberg:
+        cells:
+          - "lib:two_columns_of_one_name_stop_the_load_where_the_target_takes_them_for_one"
 
   - name: keyset-pass-builds-no-base
     class: "under `layout: base_buffer` the first run of an export that continues past its last key goes to the buffer, `rivet load` exits 0, and `rivet compact` finds no base to merge into"

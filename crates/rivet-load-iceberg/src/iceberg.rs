@@ -6,6 +6,7 @@ mod expire;
 pub(crate) mod loader;
 mod merge;
 mod metadata;
+mod names;
 mod rewrite;
 mod schema;
 mod table;

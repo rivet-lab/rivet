@@ -230,12 +230,16 @@ mod live_keyset_metrics;
 mod live_keyset_parallel;
 #[path = "live/live_load_changed_type.rs"]
 mod live_load_changed_type;
+#[path = "live/live_load_column_case.rs"]
+mod live_load_column_case;
 #[path = "live/live_load_ended_run.rs"]
 mod live_load_ended_run;
 #[path = "live/live_load_key_admission.rs"]
 mod live_load_key_admission;
 #[path = "live/live_load_lease_keeper.rs"]
 mod live_load_lease_keeper;
+#[path = "live/live_load_lost_column.rs"]
+mod live_load_lost_column;
 #[path = "live/live_load_lost_ledger_row.rs"]
 mod live_load_lost_ledger_row;
 #[path = "live/live_load_missing_part.rs"]
@@ -442,6 +446,8 @@ mod sec_terminal_inject;
 mod sec_tls_defaults;
 #[path = "live/seek_order_matrix.rs"]
 mod seek_order_matrix;
+#[path = "live/server_truth.rs"]
+mod server_truth;
 
 #[path = "live/oracle_sensitivity.rs"]
 mod oracle_sensitivity;
