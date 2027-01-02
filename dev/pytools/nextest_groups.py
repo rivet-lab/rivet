@@ -133,8 +133,7 @@ def self_test() -> int:
                "m::c": (0, line.format("m::c", "mongo")), "m::plain": (0, "RIVET-STAND-NEEDS m::plain oracle\n"), "m::mute": (0, "")}
     queued = queues(answers)
     failures = []
-    if queued != {"mongo": ["m::c"], "oracle": ["m::a", "m::b"]}:
-        failures.append(f"queues: {queued}")
+    assert queued == {"mongo": ["m::c"], "oracle": ["m::a", "m::b"]}, f"queues: {queued}"
     want = "[test-groups.oracle-queue]\nmax-threads = 1\n\n[[profile.default.overrides]]\nfilter = '''\ntest(=m::a) or\ntest(=m::b)\n'''\ntest-group = 'oracle-queue'\n"
     if block(queued) != want:
         failures.append(f"block: {block(queued)}")

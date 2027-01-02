@@ -24,6 +24,7 @@ from dev.pytools.error_sites import TEST_MOD, blank, is_test_file
 from dev.pytools.error_sites import sites as exit_sites
 from dev.pytools.engine_keys import source_keys
 from dev.pytools.harness_census import engines as engine_words
+from dev.pytools.warehouses import Warehouse
 from dev.pytools.workspace import product_src
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,10 +48,10 @@ def source_tokens() -> dict[str, tuple[str, ...]]:
 
 
 ENGINES = {
-    "source": {**source_tokens(), "clickhouse": ("clickhouse",), "duckdb": ["duckdb"]},
-    "warehouse": {"bigquery": ("bigquery", "bq"), "snowflake": ("snowflake",), "clickhouse": ("clickhouse",)},
+    "source": {**source_tokens(), **{word: (word,) for word in ("clickhouse", "duckdb")}},
+    "warehouse": {key: (key, *w.words) for key, w in Warehouse.every().items()},
     "store": {"gcs": ("gcs",), "s3": ("s3",), "azure": ("azure",), "local": ("local",), "stdout": ("stdout",)},
-    "state": {"sqlite": ("sqlite",), "postgres": ("postgres", "postgresql", "pg")},
+    "state": {backend: source_tokens().get(backend, (backend,)) for backend in ("sqlite", "postgres")},
 }
 OPTIONAL = {"source": {"clickhouse", "duckdb"}, "store": {"stdout"}}
 
@@ -487,10 +488,11 @@ def self_test() -> int:
         assert all(re.compile(w.split("::", 1)[1]) for w in s.witness), s
     assert len({s.name for s in SEAMS}) == len(SEAMS)
     files = {
-        **{f"crates/rivet-source/src/source/{e}/cdc.rs": "fn start() {}\n" for e in source_keys() if e != "oracle"},
+        **{f"crates/rivet-source/src/source/{e}/cdc.rs": "fn start() {}\n" for e in source_keys()},
         "crates/rivet-source/src/source/postgres/cdc.rs": "fn start() -> Result<()> { bail!(\"no slot\"); }\n",
         "src/load/clickhouse.rs": "fn load() {}\n",
         "src/load/snowflake.rs": "fn load() {}\n",
+        "src/load/iceberg.rs": "fn load() {}\n",
         "src/load/bigquery/mod.rs": "fn load() {}\n",
         "src/load/bigquery/ddl.rs": "fn ddl() {}\n",
         "src/plan/mod.rs": "fn pick(t: SourceType) {\n    match t {\n        SourceType::Postgres => a(),\n        SourceType::Mysql => b(),\n    }\n}\nfn all(t: SourceType) {\n    match t {\n        SourceType::Postgres | SourceType::Oracle => a(),\n        _ => b(),\n    }\n}\n",
@@ -500,6 +502,7 @@ def self_test() -> int:
         "tests/common/run.rs": "fn r() { Command::new(\"rivet\"); }\n",
         "dev/release_oracle/known_red.py": "KNOWN_RED = {}\n",
     }
+    del files["crates/rivet-source/src/source/oracle/cdc.rs"]
     got = {e["name"]: e for e in build(files)}
     paths = {c["concept"]: c for c in got["source engine copies (files)"]["concepts"]}
     assert paths["crates/rivet-source/src/source/{engine}/cdc.rs"]["missing"] == ["oracle"], paths

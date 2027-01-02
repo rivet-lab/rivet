@@ -3406,6 +3406,7 @@ mod tests {
                 delivery: crate::types::Delivery::Native,
                 refusal: None,
                 once_probed_as: None,
+                number: None,
             })
             .collect();
         let k = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

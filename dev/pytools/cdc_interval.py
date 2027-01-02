@@ -83,6 +83,7 @@ Usage (env-only invocation works exactly as before):
 
 from __future__ import annotations
 
+import abc
 import argparse
 import contextlib
 import os
@@ -102,6 +103,9 @@ else:  # executed as a plain script: `python3 dev/pytools/cdc_interval.py`
     import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
     from duckcli import ARGV as DUCKDB  # type: ignore[no-redef]
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import SomeEngines  # noqa: E402
 
 # ── the ten-table heat spectrum ────────────────────────────────────────────────
 # The point of the spectrum is that ONE stream with ONE checkpoint has to serve
@@ -317,6 +321,7 @@ class Db:
     container: str
     argv: tuple[str, ...]
     numeric_prefix: str = ""  # MSSQL's `SET NOCOUNT ON; `
+    probe: str = "SELECT 1"
 
     def sql(self, statement: str, *, timeout: float | None = 600) -> shell.Proc:
         return shell.docker_exec(self.container, *self.argv, statement, timeout=timeout)
@@ -358,7 +363,8 @@ def mssql_db(container: str = MSSQL_CONTAINER) -> Db:
 
 def mongo_db(container: str = MONGO_CONTAINER, dbname: str = "soakdb") -> Db:
     # The whole db is watched; `sk` is the collection and `_id` the key.
-    return Db("mongo", container, ("mongosh", "--quiet", "--port", "27017", dbname, "--eval"))
+    return Db("mongo", container, ("mongosh", "--quiet", "--port", "27017", dbname, "--eval"),
+              probe="print(db.runCommand({ping:1}).ok)")
 
 
 def db_of(name: str) -> Db:
@@ -375,11 +381,10 @@ def require_db(db: Db) -> None:
     default arm that once reported a store UP without contacting it.
     """
     hint = f"docker compose --profile cdc up -d {registry.cdc_services()[db.name]}"
-    probe = "print(db.runCommand({ping:1}).ok)" if db.name == "mongo" else "SELECT 1"
     p = shell.docker("inspect", "-f", "{{.State.Running}}", db.container, timeout=60)
     if not p.ok or p.stdout.strip() != "true":
         raise shell.Fail(f"container {db.container} is not running", hint=hint)
-    if db.first_int(probe) is None:
+    if db.first_int(db.probe) is None:
         raise shell.Fail(
             f"{db.name} in {db.container} did not answer a probe query", hint=hint
         )
@@ -1296,10 +1301,6 @@ def pin_run(rivet: Path, cfg: Path, label: str) -> None:
 
 
 # ── baseline_mem.sh ────────────────────────────────────────────────────────────
-#: The one-backlog drains by the engine name the command line takes; each drain enters itself below its body.
-BASELINES: dict[str, Callable[..., None]] = {}
-
-
 def baseline_pg(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, log: Log) -> None:
     """PostgreSQL: hypothesis under test is that the slot peek is O(total backlog)."""
     db = pg_db()
@@ -1364,9 +1365,6 @@ exports:
         )
 
 
-BASELINES["pg"] = baseline_pg
-
-
 def baseline_mysql(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, log: Log) -> None:
     """MySQL: hypothesis is that streaming the binlog gives O(largest txn) — flat RSS."""
     db = mysql_db()
@@ -1421,9 +1419,6 @@ exports:
             "retained_wal=n/a",
             flush=True,
         )
-
-
-BASELINES["mysql"] = baseline_mysql
 
 
 def baseline_mssql(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, log: Log) -> None:
@@ -1531,7 +1526,35 @@ exports:
         )
 
 
-BASELINES["mssql"] = baseline_mssql
+class Baseline(SomeEngines):
+    """An engine whose change stream is measured on one big backlog."""
+
+    run: Callable[..., None]
+
+
+class PgBaseline(Baseline):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    run = staticmethod(baseline_pg)
+
+
+class MyBaseline(Baseline):
+    """MySQL."""
+
+    engine = "mysql"
+    run = staticmethod(baseline_mysql)
+
+
+class MsBaseline(Baseline):
+    """SQL Server."""
+
+    engine = "mssql"
+    run = staticmethod(baseline_mssql)
+
+
+#: The one-backlog drains by the engine name the command line takes.
+BASELINES = {registry.short(engine): one.run for engine, one in Baseline.every().items()}
 
 
 def baseline_mem(
@@ -1575,6 +1598,202 @@ SOAK_USAGE = f"usage: soak-all <{'|'.join(SOAK_ENGINES)}>"
 # O(backlog) regression blows well past 1.5x over a 12x backlog growth
 # (10 -> 120 min), while normal allocator noise stays far below it.
 RSS_TREND_NUMERATOR, RSS_TREND_DENOMINATOR = 3, 2
+
+
+class SoakSide(SomeEngines):
+    """What the interval soak asks of one engine: the source block of its config, its table `sk` and the clean-up."""
+
+    source: str
+    key = "id"
+
+    def position(self, slot: str) -> str:
+        """The `cdc:` keys between the checkpoint and `until_current`."""
+        return ""
+
+    @abc.abstractmethod
+    def create(self, db: Db) -> None:
+        """Create the captured table or collection."""
+
+    @abc.abstractmethod
+    def insert(self, a: int, b: int, pad: str) -> str:
+        """The statement that inserts ids a..b."""
+
+    def count(self, db: Db) -> str:
+        """The rows of the source, as text."""
+        return db.q("SELECT COUNT(*) FROM sk", timeout=None)
+
+    def settle(self, db: Db) -> None:
+        """Wait until every committed row can be read from the stream."""
+
+    def pinned(self, slot: str) -> str:
+        """What an interrupted soak leaves pinned on the server, as the end of the message about it."""
+        return ""
+
+    def clean(self, db: Db, slot: str) -> None:
+        """Drop what the soak created."""
+        db.q("DROP TABLE IF EXISTS sk")
+
+
+class PgSide(SoakSide):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    source = f'source: {{ type: postgres, url: "{PG_URL}" }}\n'
+
+    def position(self, slot: str) -> str:
+        """Its slot."""
+        return f"slot: {slot}, "
+
+    def create(self, db: Db) -> None:
+        """One table."""
+        db.sql(
+            "DROP TABLE IF EXISTS sk; CREATE TABLE sk (id bigint primary key, "
+            "v bigint not null, pad varchar(64) not null)"
+        ).check("create sk")
+
+    def insert(self, a: int, b: int, pad: str) -> str:
+        """From `generate_series`."""
+        return f"INSERT INTO sk SELECT g,g,'{pad}' FROM generate_series({a},{b}) g"
+
+    def pinned(self, slot: str) -> str:
+        """The slot."""
+        return (f"; slot {slot} is STILL PINNING WAL — drop it with SELECT "
+                f"pg_drop_replication_slot('{slot}');")
+
+    def clean(self, db: Db, slot: str) -> None:
+        """The slot, then the table."""
+        db.q(
+            f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots "
+            f"WHERE slot_name='{slot}'"
+        )
+        super().clean(db, slot)
+
+
+class MySide(SoakSide):
+    """MySQL."""
+
+    engine = "mysql"
+    source = f'source: {{ type: mysql, url: "{MYSQL_URL}" }}\n'
+
+    def position(self, slot: str) -> str:
+        """Its own server_id."""
+        return "server_id: 49333, "
+
+    def create(self, db: Db) -> None:
+        """One table."""
+        db.sql(
+            "DROP TABLE IF EXISTS sk; CREATE TABLE sk (id bigint primary key, "
+            "v bigint not null, pad varchar(64) not null)"
+        ).check("create sk")
+
+    def insert(self, a: int, b: int, pad: str) -> str:
+        """From a recursive query."""
+        return (
+            "SET SESSION cte_max_recursion_depth=1000000; "
+            f"INSERT INTO sk (id,v,pad) SELECT n,n,'{pad}' FROM "
+            f"(WITH RECURSIVE s(n) AS (SELECT {a} UNION ALL SELECT n+1 FROM s "
+            f"WHERE n < {b}) SELECT n FROM s) q"
+        )
+
+
+class MsSide(SoakSide):
+    """SQL Server, whose Agent copies the changes after the commit."""
+
+    engine = "mssql"
+    source = f"""source:
+  type: mssql
+  url: "{MSSQL_URL}"
+  tls: {{ accept_invalid_certs: true }}
+"""
+
+    def position(self, slot: str) -> str:
+        """Its capture instance."""
+        return "capture_instance: dbo_sk, "
+
+    def create(self, db: Db) -> None:
+        """The table and its capture instance, once the Agent has it online."""
+        db.sql(
+            "IF OBJECT_ID('dbo.sk') IS NOT NULL DROP TABLE dbo.sk; "
+            "CREATE TABLE dbo.sk (id bigint primary key, v bigint not null, "
+            "pad varchar(64) not null);"
+        ).check("create dbo.sk")
+        db.sql(
+            "IF EXISTS (SELECT 1 FROM cdc.change_tables WHERE capture_instance='dbo_sk') "
+            "EXEC sys.sp_cdc_disable_table @source_schema='dbo',@source_name='sk',"
+            "@capture_instance='dbo_sk';"
+        )
+        db.sql(
+            "EXEC sys.sp_cdc_enable_table @source_schema='dbo',@source_name='sk',"
+            "@role_name=NULL,@capture_instance='dbo_sk',@supports_net_changes=0;"
+        ).check("sp_cdc_enable_table dbo_sk")
+        online = "SELECT COUNT(*) FROM cdc.change_tables WHERE capture_instance='dbo_sk'"
+        if not shell.wait_until(lambda: (db.first_int(online) or 0) >= 1, tries=20, delay=2.0):
+            raise shell.Fail(
+                "MSSQL: capture instance dbo_sk never came online after 40s",
+                hint="is SQL Server Agent running in the container?",
+            )
+
+    def insert(self, a: int, b: int, pad: str) -> str:
+        """From a cross join of two catalog views."""
+        return (
+            f"SET NOCOUNT ON; INSERT INTO dbo.sk (id,v,pad) SELECT TOP ({b - a + 1}) "
+            f"{a - 1}+ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), "
+            f"{a - 1}+ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), '{pad}' "
+            "FROM sys.all_columns x CROSS JOIN sys.all_columns y;"
+        )
+
+    def count(self, db: Db) -> str:
+        """The first integer: `sqlcmd` prints more than the count."""
+        v = db.first_int("SELECT COUNT_BIG(*) FROM dbo.sk", timeout=None)
+        return "" if v is None else str(v)
+
+    def settle(self, db: Db) -> None:
+        """The change table: a drain fired too early sees a short backlog and looks like data loss."""
+        want = self.count(db)
+        target = int(want) if want.isdigit() else 0
+        for _ in range(60):
+            if (db.first_int("SELECT COUNT_BIG(*) FROM cdc.dbo_sk_CT") or 0) >= target:
+                return
+            time.sleep(3)
+        shell.warn(
+            f"MSSQL: Agent did not reach CT>={target} in 180s — the drain below may "
+            "measure a partial backlog and report a COUNT mismatch"
+        )
+
+    def clean(self, db: Db, slot: str) -> None:
+        """The capture instance, then the table."""
+        db.q(
+            "EXEC sys.sp_cdc_disable_table @source_schema='dbo',@source_name='sk',"
+            "@capture_instance='dbo_sk'; DROP TABLE IF EXISTS dbo.sk;"
+        )
+
+
+class MongoSide(SoakSide):
+    """MongoDB."""
+
+    engine, key = "mongo", '"_id"'
+    source = f'source: {{ type: mongo, url: "{MONGO_URL}" }}\n'
+
+    def create(self, db: Db) -> None:
+        """The first insert makes the collection."""
+        db.q("db.sk.drop()")
+
+    def insert(self, a: int, b: int, pad: str) -> str:
+        """In batches of 5000 documents."""
+        return (
+            f"var d=[]; for(var i={a};i<={b};i++){{d.push({{_id:i,v:i,"
+            f"pad:'{pad}'}}); if(d.length===5000){{db.sk.insertMany(d);"
+            "d.length=0;}} if(d.length)db.sk.insertMany(d)"
+        )
+
+    def count(self, db: Db) -> str:
+        """The documents."""
+        v = db.first_int("print(db.sk.countDocuments())", timeout=None)
+        return "" if v is None else str(v)
+
+    def clean(self, db: Db, slot: str) -> None:
+        """The collection."""
+        db.q("db.sk.drop()")
 
 
 class Soak:
@@ -1622,6 +1841,7 @@ class Soak:
         self.stop = Stop(work / "churn.stop")
         self.pause = Flag(work / "churn.pause")
         self.db = db_of(engine)
+        self.side = SoakSide.of(registry.engine_named(engine))
         self._workers: list[threading.Thread] = []
 
     # ── per-engine SQL ─────────────────────────────────────────────────────────
@@ -1630,117 +1850,21 @@ class Soak:
         self.out.mkdir(parents=True, exist_ok=True)
         forget_position(self.ckpt)
         shell.atomic_write(self.next_file, "1\n")
-        if self.engine == "pg":
-            self.db.sql(
-                "DROP TABLE IF EXISTS sk; CREATE TABLE sk (id bigint primary key, "
-                "v bigint not null, pad varchar(64) not null)"
-            ).check("create sk")
-            cfg = f"""source: {{ type: postgres, url: "{PG_URL}" }}
-exports:
-  - {{ name: sk, table: sk, mode: cdc, format: parquet, cdc: {{ checkpoint: "{self.ckpt}", slot: {self.slot}, until_current: true, rollover: {ROLLOVER} }}, destination: {{ type: local, path: "{self.out}" }} }}
+        self.side.create(self.db)
+        cfg = f"""{self.side.source}exports:
+  - {{ name: sk, table: sk, mode: cdc, format: parquet, cdc: {{ checkpoint: "{self.ckpt}", {self.side.position(self.slot)}until_current: true, rollover: {ROLLOVER} }}, destination: {{ type: local, path: "{self.out}" }} }}
 """
-        elif self.engine == "mysql":
-            self.db.sql(
-                "DROP TABLE IF EXISTS sk; CREATE TABLE sk (id bigint primary key, "
-                "v bigint not null, pad varchar(64) not null)"
-            ).check("create sk")
-            cfg = f"""source: {{ type: mysql, url: "{MYSQL_URL}" }}
-exports:
-  - {{ name: sk, table: sk, mode: cdc, format: parquet, cdc: {{ checkpoint: "{self.ckpt}", server_id: 49333, until_current: true, rollover: {ROLLOVER} }}, destination: {{ type: local, path: "{self.out}" }} }}
-"""
-        elif self.engine == "mssql":
-            self.db.sql(
-                "IF OBJECT_ID('dbo.sk') IS NOT NULL DROP TABLE dbo.sk; "
-                "CREATE TABLE dbo.sk (id bigint primary key, v bigint not null, "
-                "pad varchar(64) not null);"
-            ).check("create dbo.sk")
-            self.db.sql(
-                "IF EXISTS (SELECT 1 FROM cdc.change_tables WHERE capture_instance='dbo_sk') "
-                "EXEC sys.sp_cdc_disable_table @source_schema='dbo',@source_name='sk',"
-                "@capture_instance='dbo_sk';"
-            )
-            self.db.sql(
-                "EXEC sys.sp_cdc_enable_table @source_schema='dbo',@source_name='sk',"
-                "@role_name=NULL,@capture_instance='dbo_sk',@supports_net_changes=0;"
-            ).check("sp_cdc_enable_table dbo_sk")
-            if not shell.wait_until(
-                lambda: (
-                    self.db.first_int(
-                        "SELECT COUNT(*) FROM cdc.change_tables "
-                        "WHERE capture_instance='dbo_sk'"
-                    )
-                    or 0
-                )
-                >= 1,
-                tries=20,
-                delay=2.0,
-            ):
-                raise shell.Fail(
-                    "MSSQL: capture instance dbo_sk never came online after 40s",
-                    hint="is SQL Server Agent running in the container?",
-                )
-            cfg = f"""source:
-  type: mssql
-  url: "{MSSQL_URL}"
-  tls: {{ accept_invalid_certs: true }}
-exports:
-  - {{ name: sk, table: sk, mode: cdc, format: parquet, cdc: {{ checkpoint: "{self.ckpt}", capture_instance: dbo_sk, until_current: true, rollover: {ROLLOVER} }}, destination: {{ type: local, path: "{self.out}" }} }}
-"""
-        elif self.engine == "mongo":
-            self.db.q("db.sk.drop()")
-            cfg = f"""source: {{ type: mongo, url: "{MONGO_URL}" }}
-exports:
-  - {{ name: sk, table: sk, mode: cdc, format: parquet, cdc: {{ checkpoint: "{self.ckpt}", until_current: true, rollover: {ROLLOVER} }}, destination: {{ type: local, path: "{self.out}" }} }}
-"""
-        else:  # unreachable: the constructor validates. Present because the bash's
-            # missing default arm is exactly how a store got reported UP unprobed.
-            raise shell.Fail(f"unknown engine: {self.engine}", hint=SOAK_USAGE)
         shell.atomic_write(self.cfg, cfg)
         pin_run(self.rivet, self.cfg, self.engine)  # pin the anchor, drain 0
 
     def insert_rows(self, a: int, b: int) -> shell.Proc:
-        if self.engine == "pg":
-            return self.db.sql(
-                f"INSERT INTO sk SELECT g,g,'{self.pad}' FROM generate_series({a},{b}) g",
-                timeout=None,
-            )
-        if self.engine == "mysql":
-            return self.db.sql(
-                "SET SESSION cte_max_recursion_depth=1000000; "
-                f"INSERT INTO sk (id,v,pad) SELECT n,n,'{self.pad}' FROM "
-                f"(WITH RECURSIVE s(n) AS (SELECT {a} UNION ALL SELECT n+1 FROM s "
-                f"WHERE n < {b}) SELECT n FROM s) q",
-                timeout=None,
-            )
-        if self.engine == "mssql":
-            return self.db.sql(
-                f"SET NOCOUNT ON; INSERT INTO dbo.sk (id,v,pad) SELECT TOP ({b - a + 1}) "
-                f"{a - 1}+ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), "
-                f"{a - 1}+ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), '{self.pad}' "
-                "FROM sys.all_columns x CROSS JOIN sys.all_columns y;",
-                timeout=None,
-            )
-        if self.engine == "mongo":
-            return self.db.sql(
-                f"var d=[]; for(var i={a};i<={b};i++){{d.push({{_id:i,v:i,"
-                f"pad:'{self.pad}'}}); if(d.length===5000){{db.sk.insertMany(d);"
-                "d.length=0;}} if(d.length)db.sk.insertMany(d)",
-                timeout=None,
-            )
-        raise shell.Fail(f"unknown engine: {self.engine}", hint=SOAK_USAGE)
+        """Insert ids a..b in one statement."""
+        return self.db.sql(self.side.insert(a, b, self.pad), timeout=None)
 
     def src_count(self) -> str:
         """Source truth, as a STRING — it is compared to duckdb's rendering with
         `=`, exactly as the bash did, so an empty result mismatches loudly."""
-        if self.engine in ("pg", "mysql"):
-            return self.db.q("SELECT COUNT(*) FROM sk", timeout=None)
-        if self.engine == "mssql":
-            v = self.db.first_int("SELECT COUNT_BIG(*) FROM dbo.sk", timeout=None)
-            return "" if v is None else str(v)
-        if self.engine == "mongo":
-            v = self.db.first_int("print(db.sk.countDocuments())", timeout=None)
-            return "" if v is None else str(v)
-        raise shell.Fail(f"unknown engine: {self.engine}", hint=SOAK_USAGE)
+        return self.side.count(self.db)
 
     def dest_distinct(self) -> str:
         """A single-table export writes its parts to the destination path
@@ -1748,25 +1872,10 @@ exports:
         Mongo's JSON-blob model."""
         if not any(self.out.glob("cdc-*.parquet")):
             return "0"
-        key = '"_id"' if self.engine == "mongo" else "id"
         return duckdb_csv(
-            f"SELECT COUNT(DISTINCT {key}) FROM read_parquet('{self.out}/cdc-*.parquet') "
+            f"SELECT COUNT(DISTINCT {self.side.key}) FROM read_parquet('{self.out}/cdc-*.parquet') "
             "WHERE __op='insert'",
             log=None,  # the bash sent this one's stderr to /dev/null
-        )
-
-    def mssql_agent_catchup(self) -> None:
-        """MSSQL only: the Agent extracts into the change table asynchronously, so
-        a drain fired too early sees a short backlog and looks like data loss."""
-        want = self.src_count()
-        target = int(want) if want.isdigit() else 0
-        for _ in range(60):
-            if (self.db.first_int("SELECT COUNT_BIG(*) FROM cdc.dbo_sk_CT") or 0) >= target:
-                return
-            time.sleep(3)
-        shell.warn(
-            f"MSSQL: Agent did not reach CT>={target} in 180s — the drain below may "
-            "measure a partial backlog and report a COUNT mismatch"
         )
 
     def cleanup(self, *, keep: bool) -> None:
@@ -1774,29 +1883,10 @@ exports:
             shell.warn(
                 f"interrupted — {self.engine} fixture kept "
                 f"(table sk / collection sk, checkpoint {self.ckpt})"
-                + (
-                    f"; slot {self.slot} is STILL PINNING WAL — drop it with SELECT "
-                    f"pg_drop_replication_slot('{self.slot}');"
-                    if self.engine == "pg"
-                    else ""
-                )
+                + self.side.pinned(self.slot)
             )
             return
-        if self.engine == "pg":
-            self.db.q(
-                f"SELECT pg_drop_replication_slot('{self.slot}') FROM pg_replication_slots "
-                f"WHERE slot_name='{self.slot}'"
-            )
-            self.db.q("DROP TABLE IF EXISTS sk")
-        elif self.engine == "mysql":
-            self.db.q("DROP TABLE IF EXISTS sk")
-        elif self.engine == "mssql":
-            self.db.q(
-                "EXEC sys.sp_cdc_disable_table @source_schema='dbo',@source_name='sk',"
-                "@capture_instance='dbo_sk'; DROP TABLE IF EXISTS dbo.sk;"
-            )
-        elif self.engine == "mongo":
-            self.db.q("db.sk.drop()")
+        self.side.clean(self.db, self.slot)
 
     # ── churn ──────────────────────────────────────────────────────────────────
     def read_next(self) -> int:
@@ -1857,8 +1947,7 @@ exports:
                 time.sleep(mins * 60)
                 self.pause.set()
                 time.sleep(3)  # quiesce so source count == what will drain
-                if self.engine == "mssql":
-                    self.mssql_agent_catchup()
+                self.side.settle(self.db)
                 d = drain(self.rivet, self.cfg, self.work, self.tt, self.log)
                 sc = self.src_count()
                 dd = self.dest_distinct()

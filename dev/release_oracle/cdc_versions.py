@@ -200,12 +200,12 @@ def self_test() -> None:
     entries = registry.stand_entries()
     assert all(entries[s.service]["subject"] == {"engine": s.engine} for s in real.values()), "a row names a service of another engine"
     assert all(stand_needs.entries_at(grid.CDC_STAND[s.engine]) == (s.service,) for s in real.values()), "the grid drives another server than the one restarted"
-    doc = {"cdc_versions": {"pg": {"service": "s", "release_env": "V", "tags": ["17"]}}}
-    server = servers(doc, {"s": "pg:${T:-1.2@sha256:aa}"})[0]
-    assert server == Server("pg", "s", "pg", "T", "V", "", ("17",)), server
-    for bad, images in ((doc, {"s": "pg:1.2@sha256:aa"}), ({"cdc_versions": {}}, {}),
-                        ({"cdc_versions": {"pg": {**doc["cdc_versions"]["pg"], "tags": []}}}, {"s": "pg:${T:-1}"}),
-                        ({"cdc_versions": {"pg": {**doc["cdc_versions"]["pg"], "release_sql": "q"}}}, {"s": "pg:${T:-1}"})):
+    doc = {"cdc_versions": {"db": {"service": "s", "release_env": "V", "tags": ["17"]}}}
+    server = servers(doc, {"s": "db:${T:-1.2@sha256:aa}"})[0]
+    assert server == Server("db", "s", "db", "T", "V", "", ("17",)), server
+    for bad, images in ((doc, {"s": "db:1.2@sha256:aa"}), ({"cdc_versions": {}}, {}),
+                        ({"cdc_versions": {"db": {**doc["cdc_versions"]["db"], "tags": []}}}, {"s": "db:${T:-1}"}),
+                        ({"cdc_versions": {"db": {**doc["cdc_versions"]["db"], "release_sql": "q"}}}, {"s": "db:${T:-1}"})):
         try:
             servers(bad, images)
         except ValueError:
@@ -216,17 +216,17 @@ def self_test() -> None:
         """A docker whose pull exits `pull` and whose image has `env` and `digests`."""
         return lambda *args, **_: Proc(args, pull, "", "denied") if args[0] == "pull" else Proc(args, 0, json.dumps({"env": list(env), "digests": digests}), "")
 
-    got = resolve(server, "17", scripted(["A=b=c", "V=17.12-1.pgdg13+1"], ["other@sha256:00", "pg@sha256:ff"]))
+    got = resolve(server, "17", scripted(["A=b=c", "V=17.12-1.pgdg13+1"], ["other@sha256:00", "db@sha256:ff"]))
     assert got.pin == "17.12@sha256:ff", got
-    for what, ask in {"no pull": scripted(["V=17.12"], ["pg@sha256:ff"], 1), "no version": scripted([], ["pg@sha256:ff"]), "no digest": scripted(["V=17.12"], None),
-                      "another version": scripted(["V=170.1"], ["pg@sha256:ff"])}.items():
+    for what, ask in {"no pull": scripted(["V=17.12"], ["db@sha256:ff"], 1), "no version": scripted([], ["db@sha256:ff"]), "no digest": scripted(["V=17.12"], None),
+                      "another version": scripted(["V=170.1"], ["db@sha256:ff"])}.items():
         try:
             resolve(server, "17", ask)
         except NotStarted:
             continue
         raise AssertionError(f"{what}: resolved")
     asked = replace(server, engine="mssql", release_env="", release_sql="q")
-    tagged = resolve(asked, "2022-latest", scripted([], ["pg@sha256:ff"]))
+    tagged = resolve(asked, "2022-latest", scripted([], ["db@sha256:ff"]))
     assert tagged.pin == "2022-latest@sha256:ff", tagged
     said = answered(asked, tagged, lambda *_: Proc([], 0, "Server 2022 (CU28) - 16.0.4335.5 (X64)", ""))
     assert said.answered == "16.0.4335.5" and said.pin == tagged.pin, said

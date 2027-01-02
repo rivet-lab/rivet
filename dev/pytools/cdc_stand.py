@@ -59,6 +59,7 @@ WHAT IS DELIBERATELY DIFFERENT FROM THE BASH (each one a bug it shipped):
 
 from __future__ import annotations
 
+import abc
 import os
 import platform
 import re
@@ -76,6 +77,9 @@ else:  # executed as a plain script: `python3 dev/pytools/cdc_stand.py`
     import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
     from duckcli import ARGV as DUCKDB  # type: ignore[no-redef]
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import SomeEngines  # noqa: E402
 
 ROOT = shell.ROOT
 
@@ -568,53 +572,195 @@ PAD = "x" * 48  # a 48-byte payload column, so a row is wide enough to be honest
 PERF_SLOT = registry.mint("perf_pg")
 
 
+class Perf(SomeEngines):
+    """One engine of the throughput matrix: its source and `cdc:` lines, its captured table `pf`, the backlog seed and the clean-up."""
+
+    source: str
+    key = "id"
+
+    @abc.abstractmethod
+    def create(self) -> None:
+        """Create the captured table or collection."""
+
+    @abc.abstractmethod
+    def seed(self, n: int) -> None:
+        """Insert `n` rows with one server-side statement."""
+
+    @abc.abstractmethod
+    def clean(self) -> None:
+        """Drop what the run created."""
+
+    def position(self) -> str:
+        """The `cdc:` keys between the checkpoint and `until_current`."""
+        return ""
+
+    def settle(self, n: int) -> None:
+        """Wait until the seeded backlog can be drained."""
+
+
+class PgPerf(Perf):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    source = 'source: { type: postgres, url: "postgresql://rivet:rivet@127.0.0.1:5434/rivet" }\n'
+
+    def position(self) -> str:
+        """Its slot."""
+        return f"slot: {PERF_SLOT}, "
+
+    def create(self) -> None:
+        """One table."""
+        pg_sql("DROP TABLE IF EXISTS pf; CREATE TABLE pf(id bigint primary key, v int, pad varchar(64))")
+
+    def seed(self, n: int) -> None:
+        """From `generate_series`."""
+        pg_sql(f"INSERT INTO pf SELECT g, g%1000, '{PAD}' FROM generate_series(1,{n}) g", timeout=None)
+
+    def clean(self) -> None:
+        """The slot too: a leaked one pins WAL on the stand forever."""
+        pg_sql(
+            f"SELECT pg_drop_replication_slot('{PERF_SLOT}') FROM pg_replication_slots "
+            f"WHERE slot_name='{PERF_SLOT}'"
+        )
+        pg_sql("DROP TABLE IF EXISTS pf")
+
+
+class MyPerf(Perf):
+    """MySQL."""
+
+    engine = "mysql"
+    source = 'source: { type: mysql, url: "mysql://rivet:rivet@127.0.0.1:3307/rivet" }\n'
+
+    def position(self) -> str:
+        """A server_id no other harness uses (soak 47001/49333, the parity sweep 47523): two replicas that share one kick each other off the stream."""
+        return "server_id: 9911, "
+
+    def create(self) -> None:
+        """One table."""
+        my_sql("DROP TABLE IF EXISTS pf; CREATE TABLE pf(id bigint primary key, v int, pad varchar(64))")
+
+    def seed(self, n: int) -> None:
+        """From a recursive query."""
+        my_sql(
+            f"SET SESSION cte_max_recursion_depth=100000000; INSERT INTO pf "
+            f"SELECT g, g%1000, '{PAD}' FROM (WITH RECURSIVE s(g) AS "
+            f"(SELECT 1 UNION ALL SELECT g+1 FROM s WHERE g<{n}) SELECT g FROM s) q",
+            timeout=None,
+        )
+
+    def clean(self) -> None:
+        """The table."""
+        my_sql("DROP TABLE IF EXISTS pf")
+
+
+class MsPerf(Perf):
+    """SQL Server."""
+
+    engine = "mssql"
+    source = (
+        "source:\n"
+        "  type: mssql\n"
+        f'  url: "sqlserver://sa:{SA_PASSWORD}@127.0.0.1:1434/rivet"\n'
+        "  tls: { accept_invalid_certs: true }\n"
+    )
+
+    def position(self) -> str:
+        """Its capture instance."""
+        return "capture_instance: dbo_pf, "
+
+    def create(self) -> None:
+        """The table and its capture instance, after an older one is disabled."""
+        ms_sql(
+            "IF EXISTS(SELECT 1 FROM cdc.change_tables WHERE capture_instance='dbo_pf') "
+            "EXEC sys.sp_cdc_disable_table @source_schema='dbo',@source_name='pf',"
+            "@capture_instance='dbo_pf';"
+        )
+        ms_sql(
+            "IF OBJECT_ID('dbo.pf') IS NOT NULL DROP TABLE dbo.pf; "
+            "CREATE TABLE dbo.pf(id bigint primary key, v int, pad varchar(64));"
+        )
+        ms_sql(
+            "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name='rivet')=0 "
+            "EXEC sys.sp_cdc_enable_db;"
+        )
+        ms_sql(
+            "EXEC sys.sp_cdc_enable_table @source_schema='dbo',@source_name='pf',"
+            "@role_name=NULL,@capture_instance='dbo_pf',@supports_net_changes=0;"
+        )
+
+    def seed(self, n: int) -> None:
+        """From a recursive query."""
+        ms_sql(
+            f"WITH n AS (SELECT 1 g UNION ALL SELECT g+1 FROM n WHERE g<{n}) "
+            f"INSERT INTO dbo.pf SELECT g, g%1000, '{PAD}' FROM n OPTION (MAXRECURSION 0);",
+            nocount=True,
+            timeout=None,
+        )
+
+    def settle(self, n: int) -> None:
+        """The Agent copies later: a drain before it has caught up measures a partial backlog."""
+        shell.log("waiting for Agent capture...", tag=registry.short(self.engine))
+        if not mssql_catchup(n):
+            shell.warn(
+                "mssql: the Agent did not extract "
+                f"{n} rows into cdc.dbo_pf_CT within 240s — "
+                "the drain below measures a PARTIAL backlog"
+            )
+
+    def clean(self) -> None:
+        """The capture instance first: a leaked one fails the next run's enable."""
+        ms_sql(
+            "EXEC sys.sp_cdc_disable_table @source_schema='dbo',@source_name='pf',"
+            "@capture_instance='dbo_pf'; DROP TABLE IF EXISTS dbo.pf;"
+        )
+
+
+class MongoPerf(Perf):
+    """MongoDB."""
+
+    engine, key = "mongo", '"_id"'
+    source = (
+        "source: { type: mongo, url: "
+        '"mongodb://127.0.0.1:27018/perfdb?directConnection=true&serverSelectionTimeoutMS=5000" }\n'
+    )
+
+    def create(self) -> None:
+        """The first insert makes the collection."""
+        mo_sql("db.pf.drop()")
+
+    def seed(self, n: int) -> None:
+        """In batches of 5000 documents."""
+        mo_sql(
+            f"var d=[];for(var i=1;i<={n};i++){{d.push({{_id:i,v:i%1000,pad:'{PAD}'}});"
+            "if(d.length===5000){db.pf.insertMany(d);d.length=0;}}"
+            "if(d.length)db.pf.insertMany(d)",
+            timeout=None,
+        )
+
+    def clean(self) -> None:
+        """The collection."""
+        mo_sql("db.pf.drop()")
+
+
+def perf_of(engine: str) -> Perf:
+    """The matrix's answers for an engine by its command-line name; an unknown one is refused."""
+    if engine not in PERF_ENGINES:
+        raise shell.Fail(f"unknown engine '{engine}' (expected one of: {', '.join(PERF_ENGINES)})")
+    return Perf.of(registry.engine_named(engine))
+
+
 def _cfg_text(engine: str, ckpt: Path, out: Path) -> str:
     """One bounded (`until_current: true`) `mode: cdc` export named `pf`.
 
     `until_current` is what makes this a MEASURABLE unit of work: the run stops
     at the backlog that existed when it opened instead of tailing forever.
     """
-    if engine == "pg":
-        return (
-            'source: { type: postgres, url: "postgresql://rivet:rivet@127.0.0.1:5434/rivet" }\n'
-            "exports:\n"
-            "  - { name: pf, table: pf, mode: cdc, format: parquet, "
-            f'cdc: {{ checkpoint: "{ckpt}", slot: {PERF_SLOT}, until_current: true }}, '
-            f'destination: {{ type: local, path: "{out}" }} }}\n'
-        )
-    if engine == "mysql":
-        # A server_id distinct from every other harness (soak uses 47001/49333,
-        # the parity sweep 47523): two replicas sharing an id kick each other off
-        # the binlog stream.
-        return (
-            'source: { type: mysql, url: "mysql://rivet:rivet@127.0.0.1:3307/rivet" }\n'
-            "exports:\n"
-            "  - { name: pf, table: pf, mode: cdc, format: parquet, "
-            f'cdc: {{ checkpoint: "{ckpt}", server_id: 9911, until_current: true }}, '
-            f'destination: {{ type: local, path: "{out}" }} }}\n'
-        )
-    if engine == "mssql":
-        return (
-            "source:\n"
-            "  type: mssql\n"
-            f'  url: "sqlserver://sa:{SA_PASSWORD}@127.0.0.1:1434/rivet"\n'
-            "  tls: { accept_invalid_certs: true }\n"
-            "exports:\n"
-            "  - { name: pf, table: pf, mode: cdc, format: parquet, "
-            f'cdc: {{ checkpoint: "{ckpt}", capture_instance: dbo_pf, until_current: true }}, '
-            f'destination: {{ type: local, path: "{out}" }} }}\n'
-        )
-    if engine == "mongo":
-        return (
-            "source: { type: mongo, url: "
-            '"mongodb://127.0.0.1:27018/perfdb?directConnection=true&serverSelectionTimeoutMS=5000" }\n'
-            "exports:\n"
-            "  - { name: pf, table: pf, mode: cdc, format: parquet, "
-            f'cdc: {{ checkpoint: "{ckpt}", until_current: true }}, '
-            f'destination: {{ type: local, path: "{out}" }} }}\n'
-        )
-    raise shell.Fail(
-        f"unknown engine '{engine}' (expected one of: {', '.join(PERF_ENGINES)})"
+    of = perf_of(engine)
+    return (
+        f"{of.source}exports:\n"
+        "  - { name: pf, table: pf, mode: cdc, format: parquet, "
+        f'cdc: {{ checkpoint: "{ckpt}", {of.position()}until_current: true }}, '
+        f'destination: {{ type: local, path: "{out}" }} }}\n'
     )
 
 
@@ -643,72 +789,13 @@ def setup_engine(engine: str, work: Path, rivet: Path) -> Path:
     server-side at slot creation and SQL Server floors at `fn_cdc_get_min_lsn`,
     so for them the pin is belt-and-suspenders.
     """
-    if engine == "pg":
-        pg_sql("DROP TABLE IF EXISTS pf; CREATE TABLE pf(id bigint primary key, v int, pad varchar(64))")
-    elif engine == "mysql":
-        my_sql("DROP TABLE IF EXISTS pf; CREATE TABLE pf(id bigint primary key, v int, pad varchar(64))")
-    elif engine == "mssql":
-        ms_sql(
-            "IF EXISTS(SELECT 1 FROM cdc.change_tables WHERE capture_instance='dbo_pf') "
-            "EXEC sys.sp_cdc_disable_table @source_schema='dbo',@source_name='pf',"
-            "@capture_instance='dbo_pf';"
-        )
-        ms_sql(
-            "IF OBJECT_ID('dbo.pf') IS NOT NULL DROP TABLE dbo.pf; "
-            "CREATE TABLE dbo.pf(id bigint primary key, v int, pad varchar(64));"
-        )
-        ms_sql(
-            "IF (SELECT is_cdc_enabled FROM sys.databases WHERE name='rivet')=0 "
-            "EXEC sys.sp_cdc_enable_db;"
-        )
-        ms_sql(
-            "EXEC sys.sp_cdc_enable_table @source_schema='dbo',@source_name='pf',"
-            "@role_name=NULL,@capture_instance='dbo_pf',@supports_net_changes=0;"
-        )
-    elif engine == "mongo":
-        mo_sql("db.pf.drop()")
-    else:
-        raise shell.Fail(
-            f"unknown engine '{engine}' (expected one of: {', '.join(PERF_ENGINES)})"
-        )
-
+    perf_of(engine).create()
     cfg = write_cfg(engine, work)
     shell.run([str(rivet), "state", "reset", "-c", str(cfg), "-e", "pf"], cwd=ROOT, timeout=None)
     # The anchor run is allowed to fail (nothing to capture yet on some engines);
     # what it must not do is abort the matrix.
     shell.run([str(rivet), "run", "-c", str(cfg)], cwd=ROOT, timeout=None)
     return cfg
-
-
-def seed(engine: str, n: int) -> None:
-    """Seed the backlog with a single server-side statement per engine — driving
-    N inserts from the client would measure the harness, not the capture."""
-    if engine == "pg":
-        pg_sql(
-            f"INSERT INTO pf SELECT g, g%1000, '{PAD}' FROM generate_series(1,{n}) g",
-            timeout=None,
-        )
-    elif engine == "mysql":
-        my_sql(
-            f"SET SESSION cte_max_recursion_depth=100000000; INSERT INTO pf "
-            f"SELECT g, g%1000, '{PAD}' FROM (WITH RECURSIVE s(g) AS "
-            f"(SELECT 1 UNION ALL SELECT g+1 FROM s WHERE g<{n}) SELECT g FROM s) q",
-            timeout=None,
-        )
-    elif engine == "mssql":
-        ms_sql(
-            f"WITH n AS (SELECT 1 g UNION ALL SELECT g+1 FROM n WHERE g<{n}) "
-            f"INSERT INTO dbo.pf SELECT g, g%1000, '{PAD}' FROM n OPTION (MAXRECURSION 0);",
-            nocount=True,
-            timeout=None,
-        )
-    elif engine == "mongo":
-        mo_sql(
-            f"var d=[];for(var i=1;i<={n};i++){{d.push({{_id:i,v:i%1000,pad:'{PAD}'}});"
-            "if(d.length===5000){db.pf.insertMany(d);d.length=0;}}"
-            "if(d.length)db.pf.insertMany(d)",
-            timeout=None,
-        )
 
 
 def mssql_catchup(n: int, *, tries: int = 120, delay: float = 2.0) -> bool:
@@ -732,9 +819,8 @@ def drained_rows(engine: str, work: Path) -> int:
     parts = sorted(out.glob("cdc-*.parquet"))
     if not parts:
         return 0
-    key = '"_id"' if engine == "mongo" else "id"
     value = duckdb_scalar(
-        f"SELECT COUNT(DISTINCT {key}) FROM read_parquet('{out}/cdc-*.parquet') "
+        f"SELECT COUNT(DISTINCT {perf_of(engine).key}) FROM read_parquet('{out}/cdc-*.parquet') "
         "WHERE __op='insert'"
     )
     if value is None:
@@ -743,27 +829,6 @@ def drained_rows(engine: str, work: Path) -> int:
         shell.bad(f"{engine}: {len(parts)} part(s) written but duckdb could not read them")
         return 0
     return int(value)
-
-
-def cleanup_engine(engine: str) -> None:
-    """Drop what the run created. This is `finally`-scoped for a reason: a leaked
-    `perf_pg` slot keeps pinning WAL on the stand forever, and a leaked `dbo_pf`
-    capture instance makes the next run's `sp_cdc_enable_table` fail."""
-    if engine == "pg":
-        pg_sql(
-            f"SELECT pg_drop_replication_slot('{PERF_SLOT}') FROM pg_replication_slots "
-            f"WHERE slot_name='{PERF_SLOT}'"
-        )
-        pg_sql("DROP TABLE IF EXISTS pf")
-    elif engine == "mysql":
-        my_sql("DROP TABLE IF EXISTS pf")
-    elif engine == "mssql":
-        ms_sql(
-            "EXEC sys.sp_cdc_disable_table @source_schema='dbo',@source_name='pf',"
-            "@capture_instance='dbo_pf'; DROP TABLE IF EXISTS dbo.pf;"
-        )
-    elif engine == "mongo":
-        mo_sql("db.pf.drop()")
 
 
 ROW_FMT = "{:<10} {:<9} {:<8} {:<10} {:<8}"
@@ -811,15 +876,8 @@ def perf(
         cfg = setup_engine(e, work_dir, rivet)
         try:
             shell.log(f"seeding {rows} rows...", tag=e)
-            seed(e, rows)
-            if e == "mssql":
-                shell.log("waiting for Agent capture...", tag=e)
-                if not mssql_catchup(rows):
-                    shell.warn(
-                        "mssql: the Agent did not extract "
-                        f"{rows} rows into cdc.dbo_pf_CT within 240s — "
-                        "the drain below measures a PARTIAL backlog"
-                    )
+            perf_of(e).seed(rows)
+            perf_of(e).settle(rows)
             shell.log("timed bounded drain...", tag=e)
             timed = timed_run([str(rivet), "run", "-c", str(cfg)], work_dir / f"{e}.time")
             if not timed.proc.ok:
@@ -835,7 +893,7 @@ def perf(
                 ROW_FMT.format(e, str(drained), f"{timed.seconds:.2f}s", f"{rps:.0f}", f"{rss_mb}MB")
             )
         finally:
-            cleanup_engine(e)
+            perf_of(e).clean()
 
     print()
     print(f"=== CDC capture-throughput (bulk backlog of {rows} rows, {rivet.name}) ===")

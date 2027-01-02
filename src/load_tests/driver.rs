@@ -220,6 +220,8 @@ pub(crate) struct Held {
     pub(crate) types: Vec<crate::load::HeldType>,
     /// Whether the target takes two column names that differ only in letter case for one.
     folds_names: bool,
+    /// Whether the target renames no column, whatever it holds.
+    renames_nothing: bool,
 }
 
 /// What the load asked of the fake.
@@ -264,6 +266,12 @@ impl FakeLoader {
     /// A loader of a target that takes merges, whose tables say rivet made them.
     pub(crate) fn that_merges(mut self) -> Self {
         self.held.says_rivets = Some(true);
+        self
+    }
+
+    /// A loader of a target that renames no column.
+    pub(crate) fn that_renames_nothing(mut self) -> Self {
+        self.held.renames_nothing = true;
         self
     }
 
@@ -385,7 +393,7 @@ impl TargetLoader for FakeLoader {
     }
 
     fn renames(&self) -> Option<&dyn renamed::RenameControl> {
-        if self.columns.is_empty() {
+        if self.columns.is_empty() || self.held.renames_nothing {
             None
         } else {
             Some(self)
@@ -1045,6 +1053,36 @@ fn an_adopted_table_is_compared_by_the_exports_columns_without_the_meta_ones() {
     specs.extend(cdc::meta_column_specs(&crate::bigquery::BigQuery));
     assert!(adoptable(&f, "t", &specs, Ownership::Own).unwrap());
     assert_eq!(*f.seen.overlap_asked.borrow(), ["id"]);
+}
+
+/// A column the table to adopt lacks is let through only when the runs tell its older value.
+#[test]
+fn an_adopted_table_may_lack_a_column_whose_older_value_is_told() {
+    let column = |name: &str, fill: Option<&str>| TargetColumnSpec {
+        column_name: name.into(),
+        fill: fill.map(|v| crate::types::FillValue::Text(v.into())),
+        ..spec_ok().remove(0)
+    };
+    let held = |name: &str| rivet_load::facade::load::renamed::HeldColumn {
+        name: name.into(),
+        lays_out: false,
+    };
+    let adopts = |specs: &[TargetColumnSpec], overlap: (u64, u64)| {
+        let mut f = full_load_left(5).with_columns("t", vec![held("id"), held("n")]);
+        f.held.overlap = Some(overlap);
+        adoptable(&f, "t", specs, Ownership::Own)
+    };
+    let (id, n) = (column("id", None), column("n", Some("1")));
+    let told = [id.clone(), n.clone(), column("d", Some("7"))];
+    assert!(adopts(&told, (2, 2)).unwrap());
+    for (specs, overlap) in [
+        (&told[..], (3, 2)),
+        (&[id.clone(), n, column("d", None)], (2, 2)),
+        (&[id, column("d", None), column("e", Some("7"))], (2, 1)),
+    ] {
+        let err = adopts(specs, overlap).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH", 5);
+    }
 }
 
 /// A target table name is spliced into DDL: each dotted part must be a plain identifier.
