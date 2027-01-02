@@ -19,14 +19,6 @@
 use rivet_core::facade::types::target::{ExportTarget, TargetInput, TargetStatus};
 use rivet_core::facade::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
 
-const TARGETS: [ExportTarget; 5] = [
-    ExportTarget::DuckDb,
-    ExportTarget::BigQuery,
-    ExportTarget::Snowflake,
-    ExportTarget::ClickHouse,
-    ExportTarget::Iceberg,
-];
-
 /// The curated all-types row — every [`RivetType`] variant, including the
 /// adversarial boundaries: the lossy `UInt64` (overflows on warehouse autoload),
 /// the naive vs tz-aware timestamps, and the recoverable logical types (`Json`,
@@ -112,7 +104,7 @@ fn resolve(
 /// assertion is driven by what the resolver itself declares.
 #[test]
 fn resolver_remediation_contract_holds_across_all_targets() {
-    for tgt in TARGETS {
+    for tgt in ExportTarget::ALL {
         for (name, native, rivet) in all_types() {
             let spec = resolve(tgt, name, native, rivet);
             let ctx = format!("{tgt:?}/{name}");

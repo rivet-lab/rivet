@@ -412,7 +412,8 @@ mod tests {
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let declared = ["x", "a", "b", "C"].map(|c| (c.to_string(), RivetType::Uuid));
         let none = crate::types::ColumnOverrides::from(declared);
-        let plain = crate::source::ExportRequest::unwrapped("q", &tuning, &none);
+        let asked = crate::sql::Statement::in_test("q");
+        let plain = crate::source::ExportRequest::unwrapped(&asked, &tuning, &none);
         let rest = ["c".to_string()];
         let seeks = crate::source::ExportRequest {
             incremental: Some(&plan),

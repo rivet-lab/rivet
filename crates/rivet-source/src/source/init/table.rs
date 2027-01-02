@@ -116,15 +116,6 @@ pub fn is_timestamp_type(t: &str) -> bool {
     t.contains("timestamp") || t.contains("datetime") || t == "date"
 }
 
-/// `SELECT *` over the identifiers `parts` (schema, table), quoted for `source`.
-pub fn select_all(source: crate::sql::dialect::SqlEngine, parts: &[&str]) -> String {
-    let quoted: Vec<String> = parts
-        .iter()
-        .map(|p| crate::sql::quote_ident(source, p))
-        .collect();
-    format!("SELECT * FROM {}", quoted.join("."))
-}
-
 /// A table read from the catalog, with the cause its type probe failed when the user cannot SELECT it.
 pub type Introspected = (TableInfo, Option<String>);
 
@@ -321,7 +312,7 @@ fn glob_match(pattern: &str, name: &str) -> bool {
 mod tests {
     use crate::source::init::table::{
         ColumnInfo, TableFilter, TableInfo, catalog_order, glob_match, mark_keyset_refusals,
-        probe_keyset_refusals, require_readable, scan_step, select_all, unreadable_table_warning,
+        probe_keyset_refusals, require_readable, scan_step, unreadable_table_warning,
     };
 
     fn col(name: &str) -> ColumnInfo {
@@ -382,21 +373,6 @@ mod tests {
             matches!(scan_step(Ok((info, None)), &mut unreadable), Ok(Some(i)) if i.table == "t")
         );
         assert!(unreadable.is_empty());
-    }
-
-    /// `SELECT *` quotes every part of the name the way its engine quotes identifiers.
-    #[test]
-    fn select_all_quotes_each_part_for_its_engine() {
-        use crate::sql::dialect::SqlEngine;
-        for (source, expected) in [
-            (SqlEngine::Postgres, "SELECT * FROM \"s\".\"t\""),
-            (SqlEngine::Mysql, "SELECT * FROM `s`.`t`"),
-            (SqlEngine::Mssql, "SELECT * FROM [s].[t]"),
-            (SqlEngine::Oracle, "SELECT * FROM \"s\".\"t\""),
-        ] {
-            assert_eq!(select_all(source, &["s", "t"]), expected, "{source:?}");
-        }
-        assert_eq!(select_all(SqlEngine::Mysql, &["t"]), "SELECT * FROM `t`");
     }
 
     /// A single-table init stops on a table whose types could not be read, coded, naming the table, the cause and the remedy.

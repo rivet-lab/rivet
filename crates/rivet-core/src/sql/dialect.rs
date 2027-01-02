@@ -2,6 +2,7 @@
 
 use crate::engine::SourceType;
 use crate::sql::lexis::Lexis;
+use crate::sql::statement::Statement;
 
 /// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
 pub const PROBE_BATCH_SIZE: usize = 500;
@@ -191,7 +192,7 @@ pub fn quote_for_source(source: SourceType, name: &str) -> String {
 }
 
 /// A derived table's alias as referenced (`_rivet.col`); Oracle needs it quoted, since an unquoted identifier may not start with `_`.
-pub fn alias(engine: SqlEngine, name: &str) -> String {
+pub(crate) fn alias(engine: SqlEngine, name: &str) -> String {
     match engine {
         SqlEngine::Oracle => format!("\"{name}\""),
         SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => name.to_string(),
@@ -199,7 +200,7 @@ pub fn alias(engine: SqlEngine, name: &str) -> String {
 }
 
 /// A derived table's alias as declared after `FROM (...)`: `AS name`, or the bare quoted name on Oracle, which rejects `AS` before a table alias.
-pub fn derived(engine: SqlEngine, name: &str) -> String {
+pub(crate) fn derived(engine: SqlEngine, name: &str) -> String {
     match engine {
         SqlEngine::Oracle => alias(engine, name),
         SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => format!("AS {name}"),
@@ -207,7 +208,7 @@ pub fn derived(engine: SqlEngine, name: &str) -> String {
 }
 
 /// "The first `n` rows" clause after an `ORDER BY`, in the form the keyset sampler writes.
-pub fn first_rows(engine: SqlEngine, n: impl std::fmt::Display) -> String {
+pub(crate) fn first_rows(engine: SqlEngine, n: impl std::fmt::Display) -> String {
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql => format!("LIMIT {n}"),
         SqlEngine::Mssql | SqlEngine::Oracle => format!("OFFSET 0 ROWS FETCH NEXT {n} ROWS ONLY"),
@@ -215,7 +216,7 @@ pub fn first_rows(engine: SqlEngine, n: impl std::fmt::Display) -> String {
 }
 
 /// "The single row at offset `off`" clause after an `ORDER BY`.
-pub fn row_at(engine: SqlEngine, off: i64) -> String {
+pub(crate) fn row_at(engine: SqlEngine, off: i64) -> String {
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql => format!("LIMIT 1 OFFSET {off}"),
         SqlEngine::Mssql | SqlEngine::Oracle => format!("OFFSET {off} ROWS FETCH NEXT 1 ROWS ONLY"),
@@ -223,7 +224,7 @@ pub fn row_at(engine: SqlEngine, off: i64) -> String {
 }
 
 /// "The first `limit` rows" clause of a keyset page; Oracle spells it `FETCH FIRST` here and `OFFSET 0 ROWS FETCH NEXT` in [`first_rows`].
-pub fn page_limit(engine: SqlEngine, limit: usize) -> String {
+pub(crate) fn page_limit(engine: SqlEngine, limit: usize) -> String {
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql => format!("LIMIT {limit}"),
         SqlEngine::Mssql => format!("OFFSET 0 ROWS FETCH NEXT {limit} ROWS ONLY"),
@@ -232,7 +233,7 @@ pub fn page_limit(engine: SqlEngine, limit: usize) -> String {
 }
 
 /// The marker a cursor value is bound through, or `None` when the engine reads it as an inline literal.
-pub fn bind_marker(engine: SqlEngine) -> Option<&'static str> {
+pub(crate) fn bind_marker(engine: SqlEngine) -> Option<&'static str> {
     match engine {
         SqlEngine::Mysql => Some("?"),
         SqlEngine::Oracle => Some(":1"),
@@ -241,7 +242,7 @@ pub fn bind_marker(engine: SqlEngine) -> Option<&'static str> {
 }
 
 /// The right-hand side of a second compare with the cursor beside the one that binds it: the same marker where a bind value fills every one, `None` where the cursor is spelled again.
-pub fn bound_again(engine: SqlEngine) -> Option<&'static str> {
+pub(crate) fn bound_again(engine: SqlEngine) -> Option<&'static str> {
     match engine {
         SqlEngine::Mysql => bind_marker(engine),
         SqlEngine::Postgres | SqlEngine::Mssql | SqlEngine::Oracle => None,
@@ -249,7 +250,7 @@ pub fn bound_again(engine: SqlEngine) -> Option<&'static str> {
 }
 
 /// One text value that joins the numeric expressions `items` with commas.
-pub fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
+pub(crate) fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
     let cast = |open: &str, close: &str, plus: &str| {
         items
             .iter()
@@ -266,15 +267,15 @@ pub fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
 }
 
 /// The scan-free row estimate the keyset sampler plans by; MySQL's is too rough for a density line, so only the sampler reads it.
-pub fn sampler_estimate_sql(engine: SqlEngine, table: &str) -> Option<String> {
+pub fn sampler_estimate_sql(engine: SqlEngine, table: &str) -> Option<Statement> {
     match engine {
         SqlEngine::Mysql => {
             let (schema, name) = crate::sql::TableName::written(table).schema_and_name();
             let schema = schema.map_or("DATABASE()".to_string(), |s| format!("'{s}'"));
-            Some(format!(
+            Some(Statement::spelled(format!(
                 "SELECT TABLE_ROWS FROM information_schema.TABLES \
                  WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{name}'"
-            ))
+            )))
         }
         SqlEngine::Postgres | SqlEngine::Mssql | SqlEngine::Oracle => {
             row_estimate_sql(engine, table)
@@ -381,7 +382,12 @@ pub fn default_batch_rows(engine: SqlEngine) -> usize {
 }
 
 /// The condition that `key`, a column of `base_query`, holds `day` or a later one: a text key is compared with the ISO text of the day, any other with the day, whatever date settings the session has.
-pub fn from_day(engine: SqlEngine, key: &str, base_query: &str, day: chrono::NaiveDate) -> String {
+pub(crate) fn from_day(
+    engine: SqlEngine,
+    key: &str,
+    base_query: &str,
+    day: chrono::NaiveDate,
+) -> String {
     let literal = day_literal(engine, key, base_query, day);
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Oracle => {
@@ -395,7 +401,7 @@ pub fn from_day(engine: SqlEngine, key: &str, base_query: &str, day: chrono::Nai
 }
 
 /// The condition that `key`, a column of `base_query`, holds a day before `day`, compared as [`from_day`] compares it.
-pub fn before_day(
+pub(crate) fn before_day(
     engine: SqlEngine,
     key: &str,
     base_query: &str,
@@ -411,7 +417,12 @@ pub fn before_day(
 }
 
 /// The condition that `key`, a column of `base_query`, lies in a window that opens with `day`: as [`from_day`], and on Oracle with an instant, which reads a text key as one.
-pub fn since_day(engine: SqlEngine, key: &str, base_query: &str, day: chrono::NaiveDate) -> String {
+pub(crate) fn since_day(
+    engine: SqlEngine,
+    key: &str,
+    base_query: &str,
+    day: chrono::NaiveDate,
+) -> String {
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => {
             from_day(engine, key, base_query, day)
@@ -433,22 +444,22 @@ fn day_literal(engine: SqlEngine, key: &str, base_query: &str, day: chrono::Naiv
 }
 
 /// Scan-free row estimate from catalog statistics for a validated `[schema.]table` ident, or `None` where the engine has no trustworthy one.
-pub fn row_estimate_sql(engine: SqlEngine, table_ident: &str) -> Option<String> {
+pub fn row_estimate_sql(engine: SqlEngine, table_ident: &str) -> Option<Statement> {
     match engine {
-        SqlEngine::Postgres => Some(format!(
+        SqlEngine::Postgres => Some(Statement::spelled(format!(
             "SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE oid = '{table_ident}'::regclass"
-        )),
+        ))),
         SqlEngine::Mysql => None,
-        SqlEngine::Mssql => Some(format!(
+        SqlEngine::Mssql => Some(Statement::spelled(format!(
             "SELECT SUM(p.rows) FROM sys.partitions p \
              WHERE p.object_id = OBJECT_ID('{table_ident}') AND p.index_id IN (0,1)"
-        )),
+        ))),
         SqlEngine::Oracle => {
             let (owner, table) =
                 crate::sql::oracle_catalog_preds(crate::sql::TableName::written(table_ident));
-            Some(format!(
+            Some(Statement::spelled(format!(
                 "SELECT num_rows FROM all_tables WHERE owner = {owner} AND table_name = {table}"
-            ))
+            )))
         }
     }
 }
@@ -548,6 +559,7 @@ fn mssql_text_literal(value: &str, base_query: &str, key_expr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use crate::engine::SourceType;
+    use crate::sql::Statement;
     use crate::sql::dialect::{
         SqlEngine, alias, before_year_one_suffix, bind_marker, bound_again, cap_floors,
         comma_joined, default_batch_rows, derived, escape_mysql_literal, escape_oracle_literal,
@@ -827,7 +839,7 @@ mod tests {
                 Some("SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = OBJECT_ID('s.t') AND p.index_id IN (0,1)"),
                 Some("SELECT num_rows FROM all_tables WHERE owner = 'S' AND table_name = 'T'"),
             ]
-            .map(|sql| sql.map(str::to_string))
+            .map(|sql| sql.map(Statement::in_test))
         );
     }
 
@@ -890,7 +902,7 @@ mod tests {
                 let shared = crate::sql::row_estimate_sql(engine, table);
                 assert_eq!(
                     sampler_estimate_sql(engine, table),
-                    shared.or_else(|| Some(mysql.clone())),
+                    shared.or_else(|| Some(Statement::in_test(mysql.clone()))),
                     "{engine:?} {table}"
                 );
             }

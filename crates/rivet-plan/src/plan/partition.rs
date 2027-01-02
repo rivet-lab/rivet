@@ -3,8 +3,8 @@
 use chrono::{Datelike, Months, NaiveDate};
 
 use crate::config::PartitionGranularity;
-use crate::sql::dialect::{SqlEngine, before_day, from_day};
-use crate::sql::strip_select_star_from;
+use crate::sql::dialect::SqlEngine;
+use crate::sql::{ChunkWindow, Statement, bucket_sql, chunk_sql};
 
 /// Hive's conventional partition label for rows whose partition key is NULL.
 pub const HIVE_NULL_PARTITION: &str = "__HIVE_DEFAULT_PARTITION__";
@@ -76,98 +76,31 @@ pub fn generate_ranges(
     }
 }
 
-/// Wrap `base_query` so it yields only rows in the half-open `[lo, hi)` date range of the partition column.
-pub(crate) fn build_range_query(
-    base_query: &str,
-    col: &str,
-    (lo, hi): (NaiveDate, NaiveDate),
-    engine: SqlEngine,
-) -> String {
-    let q = crate::sql::quote_ident(engine, col);
-    format!(
-        "SELECT * FROM ({base}) {d} WHERE {lo} AND {hi}",
-        base = base_query,
-        d = crate::sql::derived(engine, "_rivet_part"),
-        lo = from_day(engine, &q, base_query, lo),
-        hi = before_day(engine, &q, base_query, hi),
-    )
-}
-
 /// Restrict `base_query` to one partition child's bucket (range or NULL).
 pub(crate) fn apply_bucket(
-    base_query: &str,
+    base_query: &Statement,
     window: &crate::config::PartitionSynth,
     engine: SqlEngine,
-) -> String {
-    match window.range {
-        Some(bounds) => build_range_query(base_query, &window.column, bounds, engine),
-        None => build_null_query(base_query, &window.column, engine),
-    }
+) -> Statement {
+    bucket_sql(engine, base_query, &window.column, window.range)
 }
 
 /// The chunk window `start..=end` over `base_query`: a `BETWEEN` on the key, or a day range when the key counts days.
 pub fn build_chunk_query_sql(
-    base_query: &str,
+    base_query: &Statement,
     order_column: &str,
     start: i64,
     end: i64,
     chunk_by_days: bool,
-    engine: crate::sql::dialect::SqlEngine,
-) -> anyhow::Result<String> {
-    let quoted_col = crate::sql::quote_ident(engine, order_column);
-
-    if let Some(table_ident) = strip_select_star_from(base_query) {
-        if chunk_by_days {
-            let (start_date, end_date) = day_window(start, end)?;
-            return Ok(format!(
-                "SELECT * FROM {table} WHERE {s} AND {e}",
-                table = table_ident,
-                s = from_day(engine, &quoted_col, base_query, start_date),
-                e = before_day(engine, &quoted_col, base_query, end_date),
-            ));
-        }
-        return Ok(format!(
-            "SELECT * FROM {table} WHERE {col} BETWEEN {s} AND {e}",
-            table = table_ident,
-            col = quoted_col,
-            s = start,
-            e = end,
-        ));
-    }
-
-    if chunk_by_days {
-        let (start_date, end_date) = day_window(start, end)?;
-        return Ok(format!(
-            "SELECT * FROM ({base}) {d} WHERE {start} AND {end}",
-            base = base_query,
-            d = crate::sql::derived(engine, "_rivet"),
-            start = from_day(engine, &quoted_col, base_query, start_date),
-            end = before_day(engine, &quoted_col, base_query, end_date),
-        ));
-    }
-
-    Ok(format!(
-        "SELECT * FROM ({base}) {d} WHERE {col} BETWEEN {start} AND {end}",
-        base = base_query,
-        d = crate::sql::derived(engine, "_rivet"),
-        col = quoted_col,
-        start = start,
-        end = end,
-    ))
-}
-
-/// Wrap `base_query` for the NULL bucket — rows whose partition column is NULL, which a range predicate can never match.
-pub(crate) fn build_null_query(base_query: &str, col: &str, engine: SqlEngine) -> String {
-    let q = crate::sql::quote_ident(engine, col);
-    let d = crate::sql::derived(engine, "_rivet_part");
-    format!("SELECT * FROM ({base_query}) {d} WHERE {q} IS NULL")
-}
-
-/// `SELECT count(*) … WHERE {col} IS NULL` — non-zero ⇒ emit a NULL bucket.
-pub fn build_null_count_query(base_query: &str, col: &str, engine: SqlEngine) -> String {
-    let q = crate::sql::quote_ident(engine, col);
-    let d = crate::sql::derived(engine, "_rivet_nc");
-    format!("SELECT count(*) FROM ({base_query}) {d} WHERE {q} IS NULL")
+    engine: SqlEngine,
+) -> anyhow::Result<Statement> {
+    let window = if chunk_by_days {
+        let (from, until) = day_window(start, end)?;
+        ChunkWindow::Days(from, until)
+    } else {
+        ChunkWindow::Keys(start, end)
+    };
+    Ok(chunk_sql(engine, base_query, order_column, window))
 }
 
 /// The refusal of a window that begins at `from` and ends past the last date a query can name.
@@ -262,11 +195,16 @@ fn year_ranges(min_day: NaiveDate, max_day: NaiveDate) -> anyhow::Result<Vec<Par
 mod tests {
     use crate::config::PartitionGranularity;
     use crate::plan::partition::{
-        PartitionRange, build_chunk_query_sql, build_null_count_query, build_null_query,
-        build_range_query, generate_ranges, is_child_label, is_label_at,
+        PartitionRange, build_chunk_query_sql, generate_ranges, is_child_label, is_label_at,
     };
+    use crate::sql::Statement;
     use crate::sql::dialect::SqlEngine;
     use chrono::NaiveDate;
+
+    /// The query a test reads a window of.
+    fn asked(query: &str) -> Statement {
+        Statement::in_test(query)
+    }
 
     /// A window whose end is past the last date is refused, bare table and derived query alike; the last window before it is built.
     #[test]
@@ -274,7 +212,7 @@ mod tests {
         let last = (NaiveDate::MAX - NaiveDate::default()).num_days();
         for base in ["SELECT * FROM t", "SELECT a FROM t WHERE a > 0"] {
             let query = |start, end| {
-                build_chunk_query_sql(base, "d", start, end, true, SqlEngine::Postgres)
+                build_chunk_query_sql(&asked(base), "d", start, end, true, SqlEngine::Postgres)
             };
             assert!(query(last - 1, last - 1).is_ok());
             for (start, end) in [
@@ -309,14 +247,21 @@ mod tests {
     #[test]
     fn chunk_by_days_windows_use_exclusive_upper_bound() {
         use crate::sql::dialect::SqlEngine;
-        let q =
-            build_chunk_query_sql("SELECT * FROM t", "d", 0, 0, true, SqlEngine::Postgres).unwrap();
+        let q = build_chunk_query_sql(
+            &asked("SELECT * FROM t"),
+            "d",
+            0,
+            0,
+            true,
+            SqlEngine::Postgres,
+        )
+        .unwrap();
         assert!(
             q.contains(">= '1970-01-01'") && q.contains("< '1970-01-02'"),
             "single-day window must be [day, day+1): {q}"
         );
         let q = build_chunk_query_sql(
-            "SELECT a, d FROM t WHERE a > 0",
+            &asked("SELECT a, d FROM t WHERE a > 0"),
             "d",
             19000,
             19001,
@@ -333,7 +278,7 @@ mod tests {
     #[test]
     fn test_build_chunk_query_range_mode() {
         let q = build_chunk_query_sql(
-            "SELECT id FROM t",
+            &asked("SELECT id FROM t"),
             "id",
             1,
             100,
@@ -347,7 +292,7 @@ mod tests {
     #[test]
     fn chunk_query_fast_path_select_star_from_simple_table() {
         let q = build_chunk_query_sql(
-            "SELECT * FROM public.users",
+            &asked("SELECT * FROM public.users"),
             "id",
             1,
             100,
@@ -364,7 +309,7 @@ mod tests {
     #[test]
     fn chunk_query_fast_path_unqualified_table() {
         let q = build_chunk_query_sql(
-            "SELECT * FROM orders",
+            &asked("SELECT * FROM orders"),
             "id",
             1,
             10,
@@ -385,7 +330,7 @@ mod tests {
             "SELECT * FROM (SELECT * FROM users) sub",
         ] {
             let q = build_chunk_query_sql(
-                not_fast,
+                &asked(not_fast),
                 "id",
                 1,
                 10,
@@ -403,7 +348,7 @@ mod tests {
     #[test]
     fn chunk_query_fast_path_by_days() {
         let q = build_chunk_query_sql(
-            "SELECT * FROM public.events",
+            &asked("SELECT * FROM public.events"),
             "created_at",
             18000,
             18001,
@@ -424,7 +369,7 @@ mod tests {
     #[test]
     fn test_build_chunk_query_range_mode_mysql() {
         let q = build_chunk_query_sql(
-            "SELECT id FROM t",
+            &asked("SELECT id FROM t"),
             "id",
             1,
             100,
@@ -441,7 +386,7 @@ mod tests {
         let start = (chrono::NaiveDate::from_ymd_opt(2023, 1, 1).unwrap() - epoch).num_days();
         let end = (chrono::NaiveDate::from_ymd_opt(2023, 1, 7).unwrap() - epoch).num_days();
         let q = build_chunk_query_sql(
-            "SELECT * FROM orders",
+            &asked("SELECT * FROM orders"),
             "created_at",
             start,
             end,
@@ -459,7 +404,7 @@ mod tests {
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
         let day = (chrono::NaiveDate::from_ymd_opt(2024, 3, 15).unwrap() - epoch).num_days();
         let q = build_chunk_query_sql(
-            "SELECT * FROM t",
+            &asked("SELECT * FROM t"),
             "ts",
             day,
             day,
@@ -619,114 +564,5 @@ mod tests {
         for w in r.windows(2) {
             assert_eq!(w[0].hi, w[1].lo);
         }
-    }
-
-    fn one_day(day: &str) -> PartitionRange {
-        generate_ranges(d(day), d(day), PartitionGranularity::Day)
-            .unwrap()
-            .into_iter()
-            .next()
-            .unwrap()
-    }
-
-    #[test]
-    fn range_query_pg_is_half_open_and_quotes_ident() {
-        let q = build_range_query(
-            "SELECT * FROM events",
-            "created_at",
-            one_day("2023-01-03").bounds(),
-            SqlEngine::Postgres,
-        );
-        assert_eq!(
-            q,
-            "SELECT * FROM (SELECT * FROM events) AS _rivet_part \
-             WHERE \"created_at\" >= '2023-01-03' AND \"created_at\" < '2023-01-04'"
-        );
-    }
-
-    #[test]
-    fn range_query_mysql_backtick_quotes() {
-        let q = build_range_query(
-            "SELECT * FROM events",
-            "created_at",
-            one_day("2023-01-03").bounds(),
-            SqlEngine::Mysql,
-        );
-        assert!(q.contains("WHERE `created_at` >= '2023-01-03' AND `created_at` < '2023-01-04'"));
-    }
-
-    #[test]
-    fn null_query_filters_is_null() {
-        let q = build_null_query("SELECT * FROM events", "created_at", SqlEngine::Postgres);
-        assert_eq!(
-            q,
-            "SELECT * FROM (SELECT * FROM events) AS _rivet_part WHERE \"created_at\" IS NULL"
-        );
-    }
-
-    #[test]
-    fn null_count_query_filters_is_null() {
-        assert!(
-            build_null_count_query("SELECT * FROM events", "created_at", SqlEngine::Postgres)
-                .contains("WHERE \"created_at\" IS NULL")
-        );
-    }
-}
-
-#[cfg(test)]
-mod day_bound_tests {
-    use crate::plan::partition::build_range_query;
-    use crate::sql::dialect::{SqlEngine, before_day, from_day, since_day};
-    use chrono::NaiveDate;
-
-    fn day(s: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
-    }
-
-    /// A date range opens and closes with the day conditions of the dialect, over the query it wraps.
-    #[test]
-    fn a_range_is_the_two_day_conditions_of_the_dialect() {
-        let (base, lo, hi) = ("SELECT * FROM t", day("2024-03-05"), day("2024-04-01"));
-        for engine in SqlEngine::ALL {
-            let key = crate::sql::quote_ident(engine, "at");
-            let q = build_range_query(base, "at", (lo, hi), engine);
-            let bounds = format!(
-                "WHERE {} AND {}",
-                from_day(engine, &key, base, lo),
-                before_day(engine, &key, base, hi)
-            );
-            assert!(q.ends_with(&bounds), "{engine:?}: {q}");
-        }
-    }
-
-    /// SQL Server reads a day without separators, which no `DATEFORMAT` turns around, and its text key as ISO text; the others read ISO.
-    #[test]
-    fn a_day_is_spelled_for_the_engine_and_the_key() {
-        let d = day("2024-02-29");
-        for engine in [SqlEngine::Postgres, SqlEngine::Mysql, SqlEngine::Oracle] {
-            assert_eq!(from_day(engine, "k", "q", d), "k >= '2024-02-29'");
-            assert_eq!(before_day(engine, "k", "q", d), "k < '2024-02-29'");
-        }
-        let from = from_day(SqlEngine::Mssql, "k", "q", d);
-        let before = before_day(SqlEngine::Mssql, "k", "q", d);
-        assert!(
-            from.starts_with("k >= ' 20240229' AND k >= ISNULL(("),
-            "{from}"
-        );
-        assert!(
-            before.starts_with("k <= '20240229' AND k < ISNULL(("),
-            "{before}"
-        );
-        for bound in [from, before] {
-            assert!(bound.contains(", CAST('20240229' AS DATE))"), "{bound}");
-        }
-        assert_eq!(
-            since_day(SqlEngine::Oracle, "k", "q", d),
-            "k >= TIMESTAMP '2024-02-29 00:00:00'"
-        );
-        assert_eq!(
-            since_day(SqlEngine::Mysql, "k", "q", d),
-            "k >= '2024-02-29'"
-        );
     }
 }

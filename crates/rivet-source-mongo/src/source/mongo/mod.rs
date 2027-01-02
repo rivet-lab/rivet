@@ -1,7 +1,9 @@
 //! **Layer: Execution** — MongoDB source engine (document store).
 
+use crate::answer::Answer;
 use crate::error::codes;
 use crate::scalar::{to_i64, whole_i64};
+use crate::source::mongo::broken_text::{Reader, readable};
 use crate::source::mongo::errors::{MONGO, Mongo as _};
 use anyhow::OrCode as _;
 use std::sync::{Arc, Weak};
@@ -21,13 +23,14 @@ use crate::config::{MongoConfig, MongoReadConcern, SourceType, TlsConfig};
 use crate::error::{ConnectCause, Result, Said};
 use crate::secret::Secret;
 use crate::source::batch_controller::{AdaptiveBatchController, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, HoldsNull, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, CursorEdge, ExportRequest, KeySampler, Source};
 use crate::sql::TableName;
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 use crate::unreachable::cause_by_wire;
 
+mod broken_text;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
 mod doctor;
@@ -578,7 +581,7 @@ impl MongoSource {
     }
 
     /// The row count `sql` asks for, counted within `limit_s` seconds (0 = no limit); `None` for any other question.
-    fn counted_within(&self, sql: &str, limit_s: u64) -> Result<Option<String>> {
+    fn counted_within(&self, sql: &crate::sql::Statement, limit_s: u64) -> Result<Option<String>> {
         if !sql.to_ascii_lowercase().contains("count(") {
             return Ok(None);
         }
@@ -620,7 +623,7 @@ impl MongoSource {
             .session
             .client()
             .database(self.session.db())
-            .collection::<Document>(collection);
+            .collection::<RawDocumentBuf>(collection);
         self.session.block_on(async move {
             let mut cursor = coll
                 .aggregate([
@@ -631,9 +634,11 @@ impl MongoSource {
                 ])
                 .optional(server_limit(limit_s), |read, t| read.max_time(t))
                 .await
-                .within(limit_s)?;
+                .within(limit_s)?
+                .with_type::<RawDocumentBuf>();
             let mut ids = Vec::new();
-            while let Some(d) = cursor.try_next().await.within(limit_s)? {
+            while let Some(raw) = cursor.try_next().await.within(limit_s)? {
+                let d = broken_text::document(&raw, Reader::Collection(collection))?;
                 ids.extend(d.get("_id").cloned());
             }
             Ok(ids)
@@ -666,7 +671,7 @@ impl KeySampler for MongoSource {
             .session
             .client()
             .database(self.session.db())
-            .collection::<Document>(relation);
+            .collection::<RawDocumentBuf>(relation);
         let newest = coll
             .find_one(id_filter("$gt", after.as_ref(), None))
             .sort(doc! { "_id": -1 })
@@ -676,7 +681,10 @@ impl KeySampler for MongoSource {
             .session
             .block_on(async { newest.await })
             .within(limit_s)?;
+        let reading = Reader::Collection(relation);
+        let newest = newest.map(|raw| broken_text::document(&raw, reading));
         newest
+            .transpose()?
             .and_then(|d| d.get("_id").map(encode_id_cursor))
             .transpose()
     }
@@ -964,7 +972,7 @@ impl Catalog for MongoSource {
     /// The JSON-blob model has a fixed two-column schema; the flat `_id` is labelled by the BSON types the named collection holds.
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<TypeMapping>> {
         self.flat_mappings(
@@ -977,7 +985,7 @@ impl Catalog for MongoSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.type_mappings(query, column_overrides)
@@ -991,21 +999,28 @@ impl Catalog for MongoSource {
         column_grants::readable_columns_for_batch(&self.session, table.as_written()).map(Some)
     }
 
-    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
-        Ok(None)
+    fn column_nullable(
+        &mut self,
+        _query: &crate::sql::Statement,
+        _column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
+        Ok(nullability(None))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         let collection = collection_of(crate::sql::strip_select_star_from(query), query)?;
@@ -1093,7 +1108,7 @@ impl Source for MongoSource {
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.counted_within(sql, statement_timeout_s)
@@ -1229,9 +1244,14 @@ impl Source for MongoSource {
             };
             let mut max_id: Option<Bson> = None;
             while let Some(raw) = cursor.try_next().await.within(limit_s)? {
-                let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
-                let id = id.map(document_text::bson_of).transpose()?;
-                let json = text.render(&raw)?;
+                let read = || {
+                    let id = raw.get("_id").or_code(&codes::SOURCE_QUERY_FAILED)?;
+                    Ok((
+                        id.map(document_text::bson_of).transpose()?,
+                        text.render(&raw)?,
+                    ))
+                };
+                let (id, json) = readable(&raw, Reader::Collection(coll_name), read())?;
                 let id_text = id_to_string(id.as_ref());
                 if page_limit.is_some() {
                     max_id = id;
@@ -1256,7 +1276,7 @@ impl Source for MongoSource {
     }
 
     /// The only scalar rivet asks a `mode: full` source is the reconcile row count.
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
         self.counted_within(sql, 0)
     }
 
@@ -1344,6 +1364,20 @@ fn harm_from_server_status(status: &Document) -> Vec<(String, i64)> {
 }
 
 impl MongoSession {
+    /// Whether this login may run `serverStatus`, the command the harm metrics are read from; `None` when the server gave another answer.
+    pub(crate) fn may_read_server_status(&self) -> Option<bool> {
+        let db = self.client().database(self.db());
+        let asked = self.block_on(async { db.run_command(doc! { "serverStatus": 1 }).await });
+        match asked {
+            Ok(_) => Some(true),
+            Err(e) => not_allowed(&e).then_some(seeded!(
+                "mongo-doctor-silent-without-server-status",
+                true,
+                false
+            )),
+        }
+    }
+
     /// The connections the server can still take, from `serverStatus`; `None` when the account may not ask.
     pub(crate) fn available_connections(&self) -> Option<u32> {
         self.block_on(async {
@@ -2060,7 +2094,8 @@ mod collection_identity_tests {
         tuning: &SourceTuning,
     ) -> (Result<()>, usize) {
         let overrides = ColumnOverrides::default();
-        let mut request = ExportRequest::unwrapped("SELECT * FROM t", tuning, &overrides);
+        let whole = crate::sql::Statement::in_test("SELECT * FROM t");
+        let mut request = ExportRequest::unwrapped(&whole, tuning, &overrides);
         request.page_limit = page_limit;
         let mut sink = Rows::default();
         let outcome = source.export(&request, &mut sink);
@@ -2149,7 +2184,7 @@ mod collection_identity_tests {
         let mut mongo = source(&fake);
         assert_eq!(
             mongo
-                .query_scalar_within("SELECT count(*) FROM t", 1)
+                .query_scalar_within(&crate::sql::Statement::in_test("SELECT count(*) FROM t"), 1)
                 .unwrap(),
             Some("5".to_string())
         );
@@ -2443,7 +2478,7 @@ mod collection_identity_tests {
     fn a_read_past_its_limit_is_cut_by_the_server() {
         let fake = FakeMongo::serving(&FIRST, documents(3));
         fake.shelf.lock().unwrap().works_ms = 5_000;
-        let count = "SELECT COUNT(*) FROM t";
+        let count = &crate::sql::Statement::in_test("SELECT COUNT(*) FROM t");
         let within = |limit_s: u64| {
             let mut run = source(&fake);
             let tuning = SourceTuning {
@@ -2451,7 +2486,8 @@ mod collection_identity_tests {
                 ..SourceTuning::from_config(None)
             };
             let overrides = ColumnOverrides::default();
-            let request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides);
+            let base = crate::sql::Statement::in_test("SELECT * FROM t");
+            let request = ExportRequest::unwrapped(&base, &tuning, &overrides);
             [
                 run.export(&request, &mut Rows::default()).map(drop),
                 run.key_ceiling("t", None, limit_s).map(drop),
@@ -2489,7 +2525,8 @@ mod collection_identity_tests {
             cursor_column: None,
             last_run_at: None,
         };
-        let request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides)
+        let whole = crate::sql::Statement::in_test("SELECT * FROM t");
+        let request = ExportRequest::unwrapped(&whole, &tuning, &overrides)
             .with_cursor(Some(&from))
             .with_upper_bound(Some(&ceil))
             .with_page_limit(10);

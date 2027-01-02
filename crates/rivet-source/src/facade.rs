@@ -7,6 +7,7 @@ pub mod source {
     };
     pub use crate::config::url::url_tls;
     pub use crate::error::StatementDurationTimeout;
+    pub use crate::source::at_fault::first_at_fault;
     pub use crate::source::server_rows::ServerRows;
     pub use crate::source::{
         BatchSink, CursorEdge, Described, ExportRequest, Finer, Judge, KeySampler,
@@ -24,7 +25,8 @@ pub mod source {
     }
     pub mod catalog {
         pub use crate::source::catalog::{
-            CapturedFacts, CapturedTable, Catalog, ColumnAlter, ColumnMark, Filled, LastDescribed,
+            CapturedFacts, CapturedTable, Catalog, ColumnAlter, ColumnMark, Declared, Filled,
+            HoldsNull, LastDescribed, column_named, declared_nullability, nullability,
             primary_key_of, primary_key_or_empty,
         };
         #[cfg(any(test, feature = "testkit"))]
@@ -117,7 +119,7 @@ pub mod source {
             TableInfo, TableRequest, Unquoted, catalog_order, is_coarse_stamp_type,
             is_integer_type, is_timestamp_type, named_schema, oracle_without_driver,
             probe_keyset_refusals, quoted_schema_table, require_readable, retain_filtered,
-            scan_step, select_all, table_not_found,
+            scan_step, table_not_found,
         };
         pub mod density {
             pub use crate::source::init::density::{
@@ -129,7 +131,7 @@ pub mod source {
         pub use crate::source::schema_build::{SchemaBuild, refuse_an_override_without_builder};
     }
     pub mod interval_iso {
-        pub use crate::source::interval_iso::pg_interval_to_iso8601;
+        pub use crate::source::interval_iso::{day_interval_to_iso8601, pg_interval_to_iso8601};
     }
     pub mod key_landing {
         pub use crate::source::key_landing::KeyLanding;
@@ -157,10 +159,7 @@ pub mod source {
         };
     }
     pub mod query {
-        pub use crate::source::query::{
-            BuiltQuery, KeyOf, build_export_query, incremental_rows_query, inline_literal,
-            wrap_key_range,
-        };
+        pub use crate::source::query::{BuiltQuery, build_export_query, incremental_rows_query};
     }
     #[cfg(any(test, feature = "testkit"))]
     pub mod statement_truth {

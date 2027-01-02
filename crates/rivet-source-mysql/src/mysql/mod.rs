@@ -16,6 +16,7 @@ mod errors;
 mod init;
 mod interface;
 mod preflight;
+use crate::answer::Answer;
 use crate::error::codes;
 use crate::mysql::errors::{MYSQL, My as _};
 use crate::scalar::to_f64;
@@ -45,7 +46,7 @@ use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, Held};
-use crate::source::catalog::Catalog;
+use crate::source::catalog::{Catalog, HoldsNull, column_named, nullability};
 use crate::source::cdc::ReadableColumns;
 use crate::source::keyset_key::{UuidKey, uuid_keys};
 use crate::source::query::{BuiltQuery, build_export_query};
@@ -865,7 +866,13 @@ mod current_database_tests {
         for (offset, reads) in [("0", true), ("7200", false)] {
             let url = fake_server::answering("TIMESTAMPDIFF", Some(offset));
             let mut source = crate::mysql::MysqlSource::connect(&url).expect("connect");
-            assert_eq!(source.query_scalar("SELECT 1").is_ok(), reads, "{offset}");
+            assert_eq!(
+                source
+                    .query_scalar(&crate::sql::Statement::in_test("SELECT 1"))
+                    .is_ok(),
+                reads,
+                "{offset}"
+            );
         }
     }
 
@@ -1131,10 +1138,17 @@ fn mysql_run_export(
     Ok(total_rows)
 }
 
+/// Whether the description `columns` of a statement says its column `name` may hold NULL; `None` when it has none of that name.
+fn described_nullable(columns: &[mysql::Column], name: &str) -> Option<bool> {
+    let column = column_named(columns, |c| c.name_str(), name)?;
+    let not_null = mysql::consts::ColumnFlags::NOT_NULL_FLAG;
+    Some(!column.flags().contains(not_null))
+}
+
 impl Catalog for MysqlSource {
     fn type_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         let columns = self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?;
@@ -1145,7 +1159,7 @@ impl Catalog for MysqlSource {
 
     fn statement_mappings(
         &mut self,
-        query: &str,
+        query: &crate::sql::Statement,
         column_overrides: &ColumnOverrides,
     ) -> Result<Vec<crate::types::TypeMapping>> {
         self.within_limits(|conn, seconds| {
@@ -1156,13 +1170,19 @@ impl Catalog for MysqlSource {
     fn primary_key(&mut self, table: TableName<'_>) -> Result<Option<Vec<String>>> {
         let bare = table.as_written().replace('`', "");
         let (schema, name) = TableName::written(&bare).schema_and_name();
-        let sql = "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE(?, DATABASE()) \
-             AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
         let cols: Vec<String> = self.ask(|conn| {
             let limits = self.session.limits_within(0);
             let mut guard = MysqlSessionGuard::apply_for_catalog(conn, &self.session, limits)?;
-            guard.conn().exec(sql, (schema, name)).my()
+            let verbatim = guard.conn().no_backslash_escape();
+            let written = |name: Option<&str>| mysql::Value::from(name).as_sql(verbatim);
+            let sql = format!(
+                "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+                 WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = COALESCE({}, DATABASE()) \
+                 AND TABLE_NAME = {} ORDER BY ORDINAL_POSITION",
+                written(schema),
+                written(Some(name))
+            );
+            guard.conn().query(sql).my()
         })?;
         Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }
@@ -1174,28 +1194,32 @@ impl Catalog for MysqlSource {
             .map(|mut readable| readable.remove(table.as_written()))
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+    fn column_nullable(
+        &mut self,
+        query: &crate::sql::Statement,
+        column: &str,
+    ) -> Result<Answer<(), HoldsNull>> {
         let columns = match self.described.take(query) {
             Some(columns) => columns,
             None => self.within_limits(|conn, seconds| derived_columns(conn, query, seconds))?,
         };
-        Ok(columns.iter().find(|c| c.name_str() == column).map(|c| {
-            !c.flags()
-                .contains(mysql::consts::ColumnFlags::NOT_NULL_FLAG)
-        }))
+        Ok(nullability(described_nullable(&columns, column)))
     }
 
     fn finer_than_microsecond_columns(&mut self, _table: TableName<'_>) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+    fn finer_than_microsecond_in_query(
+        &mut self,
+        _query: &crate::sql::Statement,
+    ) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
     fn refuse_read(
         &mut self,
-        _query: &str,
+        _query: &crate::sql::Statement,
         _cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     ) -> Result<()> {
         Ok(())
@@ -1342,13 +1366,13 @@ impl crate::Source for MysqlSource {
         Ok(())
     }
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn query_scalar(&mut self, sql: &crate::sql::Statement) -> Result<Option<String>> {
         self.scalar_within(sql, 0)
     }
 
     fn query_scalar_within(
         &mut self,
-        sql: &str,
+        sql: &crate::sql::Statement,
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.scalar_within(sql, statement_timeout_s)
@@ -1432,9 +1456,10 @@ mod tests {
         };
         let tuning = crate::tuning::SourceTuning::from_config(None);
         let declared = [("k".to_string(), crate::types::RivetType::Uuid)].into();
+        let asked = crate::sql::Statement::in_test("q");
         let request = crate::source::ExportRequest {
             incremental: Some(&plan),
-            ..crate::source::ExportRequest::unwrapped("q", &tuning, &declared)
+            ..crate::source::ExportRequest::unwrapped(&asked, &tuning, &declared)
         };
         let no = |_: &str| Ok(Some("no".to_string()));
         let keys = crate::source::keyset_key::uuid_keys(
@@ -1459,6 +1484,22 @@ mod tests {
         assert_eq!(read(id).unwrap().num_rows(), 1);
         let err = read(&id.to_uppercase()).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+    }
+
+    /// A column is nullable when the description lacks its NOT NULL flag, and unknown when it lacks the column.
+    #[test]
+    fn a_described_column_is_nullable_without_the_not_null_flag() {
+        use mysql::consts::{ColumnFlags, ColumnType};
+        let column = |name: &str, flags| {
+            let made = mysql::Column::new(ColumnType::MYSQL_TYPE_LONG);
+            made.with_name(name.as_bytes()).with_flags(flags)
+        };
+        let columns = [
+            column("a", ColumnFlags::NOT_NULL_FLAG),
+            column("b", ColumnFlags::empty()),
+        ];
+        let said = ["a", "b", "c"].map(|name| crate::mysql::described_nullable(&columns, name));
+        assert_eq!(said, [Some(false), Some(true), None]);
     }
 
     /// A read takes the lock limit of the export and the statement limit it names itself.

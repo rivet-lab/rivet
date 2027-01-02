@@ -8,6 +8,8 @@ use crate::config::{
     SchemaDriftPolicy, SourceConfig, TimeColumnType,
 };
 pub use crate::source::cursor_plan::{IncrementalCursorPlan, SettlePlan};
+use crate::sql::dialect::SqlEngine;
+use crate::sql::{Since, Statement, time_window_sql};
 use crate::state::FoundTable;
 use crate::tuning::SourceTuning;
 
@@ -109,13 +111,13 @@ pub struct ResolvedRunPlan {
     /// The export's declared source table (`table:`), carried VERBATIM.
     pub source_table: Option<String>,
     /// Final query string (params substituted, query_file loaded).
-    pub base_query: String,
+    pub base_query: Statement,
     /// `base_query` before `${...}` substitution, when the two differ.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_template: Option<String>,
     /// `base_query` before a `--split` key window or a `partition_by` bucket wraps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub catalog_query: Option<String>,
+    pub catalog_query: Option<Statement>,
     /// The URI of `destination` before `{date}`-style substitution, when the two differ.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination_written: Option<String>,
@@ -228,11 +230,11 @@ impl ResolvedRunPlan {
     }
 
     /// The query whose columns this plan delivers, as it was before a `--split` or `partition_by` window hid its table from the source's catalog.
-    pub fn typed_query(&self) -> &str {
+    pub fn typed_query(&self) -> &Statement {
         seeded!(
             "windowed-query-typed-as-wrapped",
             &self.base_query,
-            self.catalog_query.as_deref().unwrap_or(&self.base_query)
+            self.catalog_query.as_ref().unwrap_or(&self.base_query)
         )
     }
 
@@ -265,7 +267,7 @@ impl ResolvedRunPlan {
             population: crate::state::population_of(
                 crate::sql::row_set(seeded!(
                     "param-value-read-as-a-filter-edit",
-                    self.base_query.as_str(),
+                    &*self.base_query,
                     self.query_template.as_deref().unwrap_or(&self.base_query)
                 )),
                 self.collection_incarnation
@@ -406,12 +408,12 @@ impl ExtractionStrategy {
     /// Resolve the concrete SQL query for non-chunked strategies.
     pub fn resolve_query(
         &self,
-        base_query: &str,
+        base_query: &Statement,
         source_type: crate::config::SourceType,
-    ) -> Option<String> {
+    ) -> Option<Statement> {
         match self {
             ExtractionStrategy::Snapshot | ExtractionStrategy::Incremental(_) => {
-                Some(base_query.to_string())
+                Some(base_query.clone())
             }
             ExtractionStrategy::TimeWindow {
                 column,
@@ -422,7 +424,7 @@ impl ExtractionStrategy {
                 column,
                 *column_type,
                 *days_window,
-                crate::sql::dialect::SqlEngine::try_from(source_type).ok()?,
+                SqlEngine::try_from(source_type).ok()?,
             )),
             ExtractionStrategy::Chunked(_) | ExtractionStrategy::Keyset(_) => None,
         }
@@ -431,13 +433,13 @@ impl ExtractionStrategy {
 
 /// Wrap `base_query` with a trailing time-range predicate for `TimeWindow` exports; a source with no SQL dialect is refused.
 pub fn build_time_window_query(
-    base_query: &str,
+    base_query: &Statement,
     time_column: &str,
     time_type: TimeColumnType,
     days_window: u32,
     source_type: crate::config::SourceType,
-) -> crate::error::Result<String> {
-    let engine = crate::sql::dialect::SqlEngine::try_from(source_type)?;
+) -> crate::error::Result<Statement> {
+    let engine = SqlEngine::try_from(source_type)?;
     Ok(time_window_query(
         base_query,
         time_column,
@@ -449,36 +451,25 @@ pub fn build_time_window_query(
 
 /// The time-window wrap of `base_query` in `engine`'s dialect.
 fn time_window_query(
-    base_query: &str,
+    base_query: &Statement,
     time_column: &str,
     time_type: TimeColumnType,
     days_window: u32,
-    source_type: crate::sql::dialect::SqlEngine,
-) -> String {
-    let quoted_col = crate::sql::quote_ident(source_type, time_column);
-
+    engine: SqlEngine,
+) -> Statement {
     let now = chrono::Utc::now();
     let window_start = chrono::Duration::try_days(i64::from(days_window))
         .and_then(|d| now.checked_sub_signed(d))
         .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
     let first_day = window_start.date_naive();
-
-    let condition = match time_type {
-        TimeColumnType::Timestamp => {
-            crate::sql::dialect::since_day(source_type, &quoted_col, base_query, first_day)
-        }
+    let since = match time_type {
+        TimeColumnType::Timestamp => Since::Day(first_day),
         TimeColumnType::Unix => {
             let midnight = first_day.and_time(chrono::NaiveTime::MIN).and_utc();
-            format!("{} >= {}", quoted_col, midnight.timestamp())
+            Since::UnixSeconds(midnight.timestamp())
         }
     };
-
-    format!(
-        "SELECT * FROM ({base}) {d} WHERE {cond}",
-        base = base_query,
-        d = crate::sql::derived(source_type, "_rivet"),
-        cond = condition,
-    )
+    time_window_sql(engine, base_query, time_column, since)
 }
 
 #[cfg(test)]
@@ -488,6 +479,7 @@ mod tests {
         ChunkedPlan, ExtractionStrategy, KeysetPlan, NulledCells, build_time_window_query,
     };
     use crate::source::cursor_plan::IncrementalCursorPlan;
+    use crate::sql::Since;
 
     #[test]
     fn nulled_cells_record_a_positive_count_and_ignore_a_zero_one() {
@@ -505,7 +497,12 @@ mod tests {
         assert!(!s.needs_cursor_state());
         assert!(!s.is_resumable());
         assert!(s.cursor_column().is_none());
-        let q = s.resolve_query("SELECT 1", SourceType::Postgres).unwrap();
+        let q = s
+            .resolve_query(
+                &crate::sql::Statement::in_test("SELECT 1"),
+                SourceType::Postgres,
+            )
+            .unwrap();
         assert_eq!(q, "SELECT 1");
     }
 
@@ -596,7 +593,10 @@ mod tests {
         assert_eq!(s.cursor_column(), Some("updated_at"));
         assert_eq!(s.cursor_extract_column(), Some("updated_at"));
         let q = s
-            .resolve_query("SELECT * FROM orders", SourceType::Postgres)
+            .resolve_query(
+                &crate::sql::Statement::in_test("SELECT * FROM orders"),
+                SourceType::Postgres,
+            )
             .unwrap();
         assert_eq!(q, "SELECT * FROM orders");
     }
@@ -615,7 +615,13 @@ mod tests {
         assert!(!s.needs_cursor_state());
         assert!(!s.is_resumable());
         assert!(s.cursor_column().is_none());
-        assert!(s.resolve_query("SELECT 1", SourceType::Postgres).is_none());
+        assert!(
+            s.resolve_query(
+                &crate::sql::Statement::in_test("SELECT 1"),
+                SourceType::Postgres
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -630,7 +636,13 @@ mod tests {
             max_attempts: 3,
         });
         assert!(s.is_resumable());
-        assert!(s.resolve_query("SELECT 1", SourceType::Postgres).is_none());
+        assert!(
+            s.resolve_query(
+                &crate::sql::Statement::in_test("SELECT 1"),
+                SourceType::Postgres
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -644,7 +656,10 @@ mod tests {
         assert!(!s.is_resumable());
         assert!(s.cursor_column().is_none());
         let q = s
-            .resolve_query("SELECT * FROM events", SourceType::Postgres)
+            .resolve_query(
+                &crate::sql::Statement::in_test("SELECT * FROM events"),
+                SourceType::Postgres,
+            )
             .unwrap();
         assert!(q.contains("_rivet WHERE"));
         assert!(q.contains("\"created_at\" >="));
@@ -653,7 +668,7 @@ mod tests {
     #[test]
     fn build_time_window_query_timestamp() {
         let q = build_time_window_query(
-            "SELECT * FROM events",
+            &crate::sql::Statement::in_test("SELECT * FROM events"),
             "created_at",
             TimeColumnType::Timestamp,
             7,
@@ -667,20 +682,19 @@ mod tests {
     /// The window starts at a day, compared with it as the dialect compares an open window.
     #[test]
     fn a_time_window_starts_at_the_day_the_dialect_compares() {
-        let base = "SELECT * FROM events";
+        let base = &crate::sql::Statement::in_test("SELECT * FROM events");
         for source in SourceType::ALL {
             let Ok(engine) = crate::sql::dialect::SqlEngine::try_from(source) else {
                 continue;
             };
-            let key = crate::sql::quote_ident(engine, "at");
             let opens = || {
                 let first = (chrono::Utc::now() - chrono::Duration::days(7)).date_naive();
-                crate::sql::dialect::since_day(engine, &key, base, first)
+                crate::sql::time_window_sql(engine, base, "at", Since::Day(first))
             };
             let before = opens();
             let days = TimeColumnType::Timestamp;
             let q = build_time_window_query(base, "at", days, 7, source).unwrap();
-            let held = [before, opens()].iter().any(|d| q.ends_with(d.as_str()));
+            let held = [before, opens()].contains(&q);
             assert!(held, "{q}");
         }
     }
@@ -688,7 +702,7 @@ mod tests {
     #[test]
     fn build_time_window_query_unix() {
         let q = build_time_window_query(
-            "SELECT * FROM events",
+            &crate::sql::Statement::in_test("SELECT * FROM events"),
             "ts",
             TimeColumnType::Unix,
             30,

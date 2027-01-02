@@ -495,6 +495,7 @@ fn pg_load_spec_round_trips() {
         nullable: false,
         warnings: Vec::new(),
         finer_than_microsecond: false,
+        in_read_key: false,
     };
     let pk = vec!["id".to_string()];
     s.load_specs()

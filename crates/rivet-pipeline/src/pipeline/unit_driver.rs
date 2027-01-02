@@ -319,7 +319,7 @@ pub(super) fn read_chunk(
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::wrapped(&query, &plan.base_query, &tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref());
+            .with_catalog_hint_query(plan.catalog_query.as_ref());
     let sink = read_into_sink(src, plan, &request, Feed::Chunk(ticks))?;
     Ok(ReadChunk { sink, chunk })
 }
@@ -477,7 +477,7 @@ pub(crate) fn read_page(
     let tuning = plan.tuning.without_pauses();
     let request =
         source::ExportRequest::unwrapped(&plan.base_query, &tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref())
+            .with_catalog_hint_query(plan.catalog_query.as_ref())
             .with_incremental(Some(spec.key_plan))
             .with_cursor(cursor_state.as_ref())
             .with_upper_bound(spec.upper)
@@ -993,7 +993,6 @@ mod tests {
 
     /// The phases, in table order, one three-row run of `plan` reaches through the dispatch and the job's cursor commit; the dispatch's error where it cannot run on the held source.
     fn traced(plan: &mut ResolvedRunPlan) -> std::result::Result<Vec<UnitPhase>, String> {
-        let engines = crate::pipeline::TEST_ENGINES;
         let out = tempfile::tempdir().map_err(|e| e.to_string())?;
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         let state = StateStore::open_in_memory().map_err(|e| e.to_string())?;
@@ -1006,7 +1005,7 @@ mod tests {
         let _ = reached::take();
         single::run_export(
             single::Reader {
-                engines,
+                assembly: crate::pipeline::TEST_ASSEMBLY,
                 src: &mut src,
                 types: TypesFrom::Question,
             },
