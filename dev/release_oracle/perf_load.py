@@ -14,8 +14,8 @@ from ..pytools.e2e import s3_make_bucket
 from ..pytools.engines import Engine
 from . import perf_matrix, perf_stream, perf_table
 from .core import Ledger, container_for_port, docker_exec, run
-from .perf import CH_AUTH, CH_URL, DELTA, REPS, ROWS, Sample, _best, _cells, _ch, _CountingProxy, _failed, _grade_all, _sql, _timed, binaries, measured_reps
-from .perf_reference import proxied
+from .perf import CH_AUTH, CH_URL, DELTA, REPS, ROWS, Sample, _best, _cells, _ch, _CountingProxy, _failed, _grade_all, _sql, _timed, _Turns, binaries, measured_reps
+from .perf_reference import proxied_as
 from .scenarios import MINIO_ACCESS_KEY, MINIO_SECRET_KEY
 
 BUCKET, STORE = "rivet-oracle", registry.stand_entries()["minio"]
@@ -65,7 +65,7 @@ class Target:
 
 def target() -> Target:
     """A new target."""
-    return Target(registry.mint("perf_load"), *proxied("", STORE["url"]), *proxied("", CH_URL))
+    return Target(registry.mint("perf_load"), *proxied_as(_Turns, STORE["url"]), *proxied_as(_Turns, CH_URL))
 
 
 @dataclass(frozen=True)

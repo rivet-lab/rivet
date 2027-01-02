@@ -7,7 +7,7 @@ use rivet::config::SourceType;
 use rivet::source::Source;
 use rivet_core::facade::sql::TableName;
 
-use crate::common::need::needs_source;
+use crate::common::need::{Pg18Batch, needs, needs_source};
 use crate::common::*;
 
 const NO_KEY_TO_PAGE: Refused<'_> = Refused::by_code("RIVET_PLAN_CHUNK_KEY_UNUSABLE", 1);
@@ -235,6 +235,7 @@ fn pg18_a_not_null_never_checked_makes_no_page_key() {
         let cell = "pg18_a_not_null_never_checked_makes_no_page_key: pg18-batch (:5518) is not up";
         return skip_needs(Need::Stand, cell);
     }
+    needs::<Pg18Batch>();
     let table = unique_name("nncheck");
     let mut client = postgres::Client::connect(POSTGRES_MODERN_URL, postgres::NoTls).unwrap();
     let mut run = |sql: &str| client.batch_execute(sql).expect(sql);

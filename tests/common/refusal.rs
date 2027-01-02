@@ -351,7 +351,7 @@ pub(crate) fn diff(
         });
     }
     match (&before.state, &after.state) {
-        (Ok(b), Ok(a)) => found.extend(state_changes(b, a)),
+        (Ok(b), Ok(a)) => found.extend(state_changes(b, a, &file_names(&after.trees))),
         (Err(why), _) | (_, Err(why)) => blind.push(format!("state not compared: {why}")),
     }
     if !after.unscoped.is_empty() {
@@ -512,10 +512,52 @@ pub(crate) fn without_other_runs(
     (kept, others)
 }
 
+/// The string field `k` of a state row.
+fn field(row: &str, k: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(row)
+        .ok()
+        .and_then(|v| v.get(k).and_then(|s| s.as_str()).map(str::to_string))
+}
+
+/// Whether a `file_log` row names a part of a run the next run may take back, as [`Tag::FailedRunPart`] says of the file: no stream wrote it, it is not among the files `kept`, `before` holds no success of its run and `after` no checkpoint a resume goes on from.
+fn logs_a_dead_runs_part(
+    table: &str,
+    row: &str,
+    before: &BTreeMap<String, BTreeSet<String>>,
+    after: &BTreeMap<String, BTreeSet<String>>,
+    kept: &BTreeSet<String>,
+) -> bool {
+    let Some(run) = field(row, "run_id").filter(|_| table == "file_log") else {
+        return false;
+    };
+    let holds = |state: &BTreeMap<String, BTreeSet<String>>, t: &str, fields: &[(&str, &str)]| {
+        state.get(t).into_iter().flatten().any(|r| {
+            fields
+                .iter()
+                .all(|(k, want)| field(r, k).as_deref() == Some(*want))
+        })
+    };
+    let of_run = ("run_id", run.as_str());
+    !field(row, "file_name").is_some_and(|f| kept.contains(&f))
+        && !holds(before, "export_metrics", &[of_run, ("status", "success")])
+        && !holds(before, "export_metrics", &[of_run, ("mode", "cdc")])
+        && !holds(after, "chunk_run", &[of_run, ("status", "in_progress")])
+        && !holds(after, "export_state", &[("resume_run_id", &run)])
+}
+
+/// The names of the files the readable `trees` hold.
+fn file_names(trees: &[Result<BTreeMap<PathBuf, Print>, String>]) -> BTreeSet<String> {
+    let files = trees.iter().flatten().flat_map(BTreeMap::keys);
+    files
+        .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+        .collect()
+}
+
 /// The kind of each state row added, changed or removed between two snapshots.
 fn state_changes(
     before: &BTreeMap<String, BTreeSet<String>>,
     after: &BTreeMap<String, BTreeSet<String>>,
+    kept: &BTreeSet<String>,
 ) -> Vec<Finding> {
     let none = BTreeSet::new();
     let mut out = Vec::new();
@@ -528,14 +570,13 @@ fn state_changes(
             before.get(t).unwrap_or(&none),
             after.get(t).unwrap_or(&none),
         );
-        let field = |row: &str, k: &str| -> Option<String> {
-            serde_json::from_str::<serde_json::Value>(row)
-                .ok()
-                .and_then(|v| v.get(k).and_then(|s| s.as_str()).map(str::to_string))
-        };
         let journal = role_of(t) == Role::Journal;
-        let gone: BTreeSet<Option<String>> = b
+        let removed: Vec<&String> = b
             .difference(a)
+            .filter(|row| !logs_a_dead_runs_part(t, row, before, after, kept))
+            .collect();
+        let gone: BTreeSet<Option<String>> = removed
+            .iter()
             .map(|row| field(row, "export_name"))
             .collect();
         let row_kind = match role_of(t) {
@@ -589,7 +630,7 @@ fn state_changes(
                 what: format!("{t} + {row}{was}"),
             });
         }
-        for row in b.difference(a).filter(|_| !journal) {
+        for row in removed.into_iter().filter(|_| !journal) {
             out.push(Finding {
                 kind: table_kind(row),
                 export: field(row, "export_name"),
@@ -1001,6 +1042,44 @@ mod tests {
         assert!(
             matches!(verdict, Verdict::Fail(l) if l[0].contains("export_state + ") && l[0].contains("99"))
         );
+    }
+
+    #[test]
+    fn only_the_log_of_a_dead_run_without_a_checkpoint_may_go() {
+        let rows = |of: &[(&str, &str)]| {
+            let mut all: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for (table, row) in of {
+                let row = format!(r#"{{"export_name":"e",{row}}}"#);
+                all.entry((*table).into()).or_default().insert(row);
+            }
+            all
+        };
+        let (old, new) = (
+            ("file_log", r#""run_id":"r1","file_name":"p1""#),
+            ("file_log", r#""run_id":"r2","file_name":"p2""#),
+        );
+        let kinds = |run: &str, checkpoint: &[(&str, &str)], kept: &[&str]| {
+            let record = format!(r#""run_id":"r1",{run}"#);
+            let record = ("export_metrics", record.as_str());
+            let before = rows(&[&[old, record], checkpoint].concat());
+            let after = rows(&[&[new, record], checkpoint].concat());
+            let kept = kept.iter().map(|f| f.to_string()).collect();
+            let found = state_changes(&before, &after, &kept);
+            found.into_iter().map(|f| f.kind).collect::<Vec<_>>()
+        };
+        let failed = r#""mode":"chunked","status":"failed""#;
+        let chunks = [("chunk_run", r#""run_id":"r1","status":"in_progress""#)];
+        let pages = [("export_state", r#""resume_run_id":"r1""#)];
+        assert_eq!(kinds(failed, &[], &["p2"]), [Leftover::FileLog]);
+        for (run, checkpoint, kept) in [
+            (r#""status":"success""#, &[][..], &[][..]),
+            (r#""mode":"cdc","status":"failed""#, &[], &[]),
+            (failed, &chunks, &[]),
+            (failed, &pages, &[]),
+            (failed, &[], &["p1"]),
+        ] {
+            assert_eq!(kinds(run, checkpoint, kept), [Leftover::ResumePoint; 2]);
+        }
     }
 
     #[test]
@@ -1442,7 +1521,7 @@ mod tests {
                 "export_state".to_string(),
                 BTreeSet::from([row.to_string()]),
             )]);
-            state_changes(&BTreeMap::new(), &after)[0].kind
+            state_changes(&BTreeMap::new(), &after, &BTreeSet::new())[0].kind
         };
         assert_eq!(
             kind(
@@ -1478,10 +1557,10 @@ mod tests {
         let migrated = rows(
             r#"{"export_name":"e","run_id":"e_20261017T014701.735_74675","source":null,"status":"success"}"#,
         );
-        assert_eq!(state_changes(&before, &migrated), vec![]);
+        assert_eq!(state_changes(&before, &migrated, &BTreeSet::new()), vec![]);
         let flipped =
             rows(r#"{"export_name":"e","run_id":"e_20261017T014701.735_74675","status":"failed"}"#);
-        let found = state_changes(&before, &flipped);
+        let found = state_changes(&before, &flipped, &BTreeSet::new());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, Leftover::FailureRecord);
         assert!(found[0].what.contains("(was: "), "{}", found[0].what);
@@ -1494,7 +1573,7 @@ mod tests {
         };
         let kind = |was: &str| {
             let now = rows(r#"{"export_name":"e","load_id":"l1","status":"failed"}"#);
-            state_changes(&rows(was), &now)[0].kind
+            state_changes(&rows(was), &now, &BTreeSet::new())[0].kind
         };
         assert_eq!(
             kind(r#"{"export_name":"e","load_id":"l1","status":"writing"}"#),

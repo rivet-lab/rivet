@@ -19,14 +19,19 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 /// Run `rivet` against a seeded Postgres table and return the path of the
 /// single Parquet file it produced.  Helper keeps each test focused on the
 /// *assertion*, not the setup mechanics.
-fn export_to_parquet(query: &str, out_dir: &std::path::Path) -> std::path::PathBuf {
+fn export_to_parquet(
+    query: &str,
+    columns: &[&str],
+    out_dir: &std::path::Path,
+) -> std::path::PathBuf {
     let export_name = unique_name("qa22");
-    let rig = Rig::pg_batch(&export_name)
+    let mut rig = Rig::pg_batch(&export_name)
         .query(query)
         .export_line("compression: zstd")
-        .export_line("columns:")
-        .export_line("  amount: \"decimal(12,2)\"")
         .dest_path(out_dir.to_path_buf());
+    for line in columns {
+        rig = rig.export_line(line);
+    }
 
     let out = rig.run_args(&["--export", &export_name]);
     assert!(
@@ -57,7 +62,11 @@ fn full_export_round_trips_row_count_and_column_order() {
         "SELECT id, name, amount, created_at FROM {} ORDER BY id",
         table.name()
     );
-    let parquet_path = export_to_parquet(&query, out_dir.path());
+    let parquet_path = export_to_parquet(
+        &query,
+        &["columns:", "  amount: \"decimal(12,2)\""],
+        out_dir.path(),
+    );
 
     let bytes = std::fs::read(&parquet_path).unwrap();
     let builder = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes)).unwrap();
@@ -111,7 +120,7 @@ fn full_export_preserves_string_and_null_distinction() {
 
     let out_dir = tempfile::tempdir().unwrap();
     let query = format!("SELECT id, label FROM {name} ORDER BY id");
-    let parquet_path = export_to_parquet(&query, out_dir.path());
+    let parquet_path = export_to_parquet(&query, &[], out_dir.path());
 
     let bytes = std::fs::read(&parquet_path).unwrap();
     let builder = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes)).unwrap();

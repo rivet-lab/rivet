@@ -468,7 +468,7 @@ fn mongo_cdc_resumes_from_an_event_of_a_collection_no_longer_captured() {
     m.create_empty_collection("audit");
     m.create_empty_collection("items");
     let mut rig = cdc(&db, "orders")
-        .tables(&["orders", "audit"])
+        .tables(&["orders", "audit", "items"])
         .cdc_line("max_events: 2");
     rig.run_ok();
 

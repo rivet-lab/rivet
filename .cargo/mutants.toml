@@ -422,8 +422,6 @@ exclude_re = [
     "replace BigQueryLoader::drift_of -> Result<Option<crate::load::ChangelogDrift>>",
     "replace <impl crate::load::ShapeControl for BigQueryLoader>::changelog_drift -> Result<Option<crate::load::ChangelogDrift>>",
     "replace <impl crate::load::ShapeControl for BigQueryLoader>::adoption_drift -> Result<Option<crate::load::ChangelogDrift>>",
-    # run_cdc_inner (the drain): live full_cdc_cycle_{mysql,mssql,mongo}; offline stub graded only by seam_bypass_guard (2026-11-04).
-    "replace run_cdc_inner -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
     # 2026-12-12: the Catalog type_mappings stub (Ok(vec![])) reads the live server; run by hand on the devbox stand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{mysql,mongo,oracle} and live_cursor_admission::nullable_cursor_is_refused_postgres; closes never.
     "^crates/rivet-source-pg/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
     "^crates/rivet-source-mysql/src/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
