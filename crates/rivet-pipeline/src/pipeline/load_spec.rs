@@ -312,7 +312,7 @@ fn feeds_no_kept_table(
     unit: KeptUnit,
 ) -> bool {
     let stubs = unset.iter().map(|n| (n.clone(), "unset".into())).collect();
-    crate::config::resolve_vars(written, Some(&stubs))
+    crate::config::resolve_document(written, Some(&stubs))
         .and_then(|text| Config::from_yaml(&text))
         .ok()
         .and_then(|config| {
@@ -368,7 +368,7 @@ pub(super) fn record_after_run(
     }
     let recorded = match &summary.open_mappings {
         Some(mappings) => record_from_run(
-            &config.source.state_key(),
+            config,
             export,
             state,
             mappings,
@@ -396,6 +396,24 @@ pub(super) fn record_after_run(
     }
 }
 
+/// The key a change stream tells the rows of `table` apart by: `load.pk` where the config writes one, else the source's; empty for a batch export.
+fn read_key(
+    config: &Config,
+    export: &ExportConfig,
+    table: Option<&str>,
+    primary_key: Option<&[String]>,
+) -> Vec<String> {
+    if crate::plan::load_settings::load_mode_of(config, export)
+        != crate::plan::load_settings::LoadMode::Cdc
+    {
+        return Vec::new();
+    }
+    crate::config::load::effective_load(config, export, table)
+        .and_then(|load| load.pk.declared())
+        .or_else(|| primary_key.map(<[String]>::to_vec))
+        .unwrap_or_default()
+}
+
 /// The export a load reads the columns of this run under: a split unit answers with its parent.
 fn recorded_as(export: &ExportConfig) -> String {
     seeded!(
@@ -407,7 +425,7 @@ fn recorded_as(export: &ExportConfig) -> String {
 
 /// The spec from what the run itself resolved — no second source connection.
 fn record_from_run(
-    config_source_key: &str,
+    config: &Config,
     export: &ExportConfig,
     state: &StateStore,
     mappings: &[crate::types::TypeMapping],
@@ -415,9 +433,11 @@ fn record_from_run(
     finer_than_microsecond: &[String],
     run_id: &str,
 ) -> Result<()> {
+    let key = read_key(config, export, None, primary_key);
     let columns: Vec<LoadSpecColumn> = mappings
         .iter()
         .map(|m| LoadSpecColumn::from_mapping(m).marked_finer(finer_than_microsecond))
+        .map(|c| c.marked_read_by(&key))
         .collect();
     seeded!(
         "load-spec-not-recorded-from-the-run",
@@ -425,7 +445,7 @@ fn record_from_run(
         state.load_specs().record_load_spec(
             &recorded_as(export),
             None,
-            config_source_key,
+            &config.source.state_key(),
             &columns,
             primary_key,
             run_id,
@@ -453,10 +473,17 @@ fn capture_and_record(
         &NothingKept,
     )?;
     for unit in units {
+        let key = read_key(
+            config,
+            export,
+            unit.table.as_deref(),
+            unit.primary_key.as_deref(),
+        );
         let columns: Vec<LoadSpecColumn> = unit
             .mappings
             .iter()
             .map(|m| LoadSpecColumn::from_mapping(m).marked_finer(&unit.finer_than_microsecond))
+            .map(|c| c.marked_read_by(&key))
             .collect();
         state.load_specs().record_load_spec(
             &recorded_as(export),
@@ -530,6 +557,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// A change stream records the key it was read by: `load.pk` where the config has one, else the source's; a batch run records none.
+    #[test]
+    fn a_stream_records_the_key_it_told_its_rows_apart_by() {
+        let recorded = |mode: &str, pk: &str| {
+            let yaml = yaml_of(
+                "postgres",
+                &format!("load: {{ target: bigquery, project: p, dataset: d{pk} }}\n"),
+                mode,
+                "",
+            );
+            let config = Config::from_yaml(&yaml).unwrap();
+            let state = StateStore::open_in_memory().unwrap();
+            let mut summary = RunSummary::stub_for_testing("run-1", "orders");
+            let column = |name| {
+                TypeMapping::from_source(
+                    &SourceColumn::simple(name, "bigint", false),
+                    RivetType::Int64,
+                )
+            };
+            summary.open_mappings = Some(vec![column("id"), column("code")]);
+            summary.open_primary_key = Some(vec!["id".to_string()]);
+            record_after_run(
+                crate::pipeline::TEST_ENGINES,
+                &config,
+                &config.exports[0],
+                &state,
+                Path::new("."),
+                None,
+                &summary,
+            );
+            let spec = state.load_specs().load_spec_of_run("orders", None, "run-1");
+            spec.unwrap().expect("the run recorded a spec").read_key()
+        };
+        let names = |key: &[&str]| Some(key.iter().map(ToString::to_string).collect::<Vec<_>>());
+        const CDC: &str = "mode: cdc\n    cdc: { slot: s, until_current: true }";
+        assert_eq!(recorded(CDC, ""), names(&["id"]));
+        assert_eq!(recorded(CDC, ", pk: auto"), names(&["id"]));
+        assert_eq!(recorded(CDC, ", pk: [ID, code]"), names(&["id", "code"]));
+        assert_eq!(recorded("mode: full", ", pk: [id]"), None);
+    }
+
     /// Every unit of a split export records its columns under the export the load names.
     #[test]
     fn a_split_unit_records_the_spec_of_its_parent() {
@@ -598,6 +666,7 @@ pub(crate) mod tests {
             nullable: false,
             warnings: Vec::new(),
             finer_than_microsecond: false,
+            in_read_key: false,
         }
     }
 

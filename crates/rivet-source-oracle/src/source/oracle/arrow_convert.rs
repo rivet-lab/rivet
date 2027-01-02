@@ -276,22 +276,17 @@ fn schema_from_mappings(mappings: Vec<TypeMapping>, overrides: &ColumnOverrides)
 }
 
 /// An Oracle interval cell as the ISO 8601 duration rivet writes for every engine.
-fn interval_iso(row: &Row, idx: usize, kind: OraKind, column: &str) -> Result<Option<String>> {
+fn interval_iso(row: &Row, idx: usize, kind: OraKind) -> Result<Option<String>> {
     Ok(match kind {
-        OraKind::IntervalDs => row
-            .get::<Option<OracleIntervalDS>>(idx)
-            .ora()?
-            .map(|v| {
-                interval_ds_iso(
-                    column,
-                    v.days(),
-                    v.hours(),
-                    v.minutes(),
-                    v.seconds(),
-                    v.nanoseconds(),
-                )
-            })
-            .transpose()?,
+        OraKind::IntervalDs => row.get::<Option<OracleIntervalDS>>(idx).ora()?.map(|v| {
+            interval_ds_iso(
+                v.days(),
+                v.hours(),
+                v.minutes(),
+                v.seconds(),
+                v.nanoseconds(),
+            )
+        }),
         OraKind::Number
         | OraKind::BinaryFloat
         | OraKind::BinaryDouble
@@ -316,31 +311,20 @@ fn interval_iso(row: &Row, idx: usize, kind: OraKind, column: &str) -> Result<Op
     })
 }
 
-/// ISO 8601 for a DAY TO SECOND interval's fields, or a coded refusal when a sub-microsecond digit would be dropped.
+/// ISO 8601 for a DAY TO SECOND interval's fields, to the nanosecond.
 pub(super) fn interval_ds_iso(
-    column: &str,
     days: i32,
     hours: i8,
     minutes: i8,
     seconds: i8,
     nanos: i32,
-) -> Result<String> {
-    if nanos % 1_000 != 0 && seeded!("oracle-interval-ns-truncated", false, true) {
-        crate::rivet_bail!(
-            crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-            "oracle: column `{column}` holds an INTERVAL DAY TO SECOND with a sub-microsecond \
-             fraction ({nanos} ns): rivet writes microseconds and refuses rather than dropping \
-             the last digits. Select `TO_CHAR({column}) AS {column}` in the query to export the \
-             exact text."
-        );
-    }
-    let us = i64::from(hours) * 3_600_000_000
-        + i64::from(minutes) * 60_000_000
-        + i64::from(seconds) * 1_000_000
-        + i64::from(nanos) / 1_000;
-    Ok(crate::source::interval_iso::pg_interval_to_iso8601(
-        0, days, us,
-    ))
+) -> String {
+    let nanos = seeded!("oracle-interval-ns-truncated", nanos / 1_000 * 1_000, nanos);
+    let seconds = i64::from(hours) * 3_600 + i64::from(minutes) * 60 + i64::from(seconds);
+    crate::source::interval_iso::day_interval_to_iso8601(
+        days,
+        seconds * 1_000_000_000 + i64::from(nanos),
+    )
 }
 
 /// ISO 8601 for a YEAR TO MONTH interval, straight from its fields (YEAR(9) overflows i32 months).
@@ -509,8 +493,13 @@ fn flagged_empty(row: &Row, flag: Option<usize>) -> Result<bool> {
     }
 }
 
-/// Whether `text` is what the client prints for Oracle's NUMBER infinity: `-` and 126 zeros, or `1` and 125 zeros.
-pub(super) fn is_number_infinity_text(text: &str) -> bool {
+/// Whether `n` is Oracle's NUMBER infinity: the client prints it as `text`, which reads back as another number.
+fn is_number_infinity(n: &OracleNumber, text: &str) -> bool {
+    is_number_infinity_text(text) && text.parse::<OracleNumber>().ok() != Some(*n)
+}
+
+/// Whether `text` is what the client prints for Oracle's NUMBER infinity: `-` and 126 zeros, or `1` and 125 zeros, as 1E125 too.
+fn is_number_infinity_text(text: &str) -> bool {
     let (negative, digits) = text.strip_prefix('-').map_or((false, text), |d| (true, d));
     let zeros = |s: &str| s.bytes().all(|b| b == b'0');
     digits.len() == 126
@@ -520,17 +509,16 @@ pub(super) fn is_number_infinity_text(text: &str) -> bool {
         }
 }
 
-/// An Oracle NUMBER as plain text, or a coded refusal when it is the text the client cannot tell from infinity.
+/// An Oracle NUMBER as plain text, or a coded refusal when it is infinity.
 fn number_text(n: &OracleNumber, column: &str) -> Result<String> {
     let text = n.to_string();
-    if is_number_infinity_text(&text)
+    if is_number_infinity(n, &text)
         && seeded!("oracle-number-infinity-delivered-finite", false, true)
     {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             "oracle: column `{column}` holds Oracle's NUMBER infinity (FLOAT arithmetic that \
-             overflows 9.99E125 stores it), or exactly 1E125, which the client reads as the \
-             same bytes. rivet refuses rather than writing a finite number for an infinite \
+             overflows 9.99E125 stores it). rivet refuses rather than writing a finite number for an infinite \
              value. Select `TO_CHAR({column}) AS {column}` in the query to export the \
              server's own text for every value (infinity prints as `~`)."
         );
@@ -785,8 +773,9 @@ mod tests {
     use crate::source::oracle::arrow_convert::{
         Stamp, append_raw_of_width, autodetect, bare_number_warning, checked_timestamp, date_days,
         deliver_number_text, interval_ds_iso, interval_ym_iso, is_bare_number, is_ltz,
-        is_number_infinity_text, sub_microsecond, timestamp_micros, timestamp_nanos,
-        timestamp_text, timestamp_within_range, upper_hex, with_oracle_warning,
+        is_number_infinity, is_number_infinity_text, number_text, sub_microsecond,
+        timestamp_micros, timestamp_nanos, timestamp_text, timestamp_within_range, upper_hex,
+        with_oracle_warning,
     };
     use crate::source::oracle::kind::OraKind;
     use crate::types::{RivetType, TextForm, TypeMapping};
@@ -1384,7 +1373,7 @@ mod tests {
 
     #[test]
     fn a_day_to_second_interval_renders_every_field() {
-        let iso = |d, h, m, s, n| interval_ds_iso("c", d, h, m, s, n).unwrap();
+        let iso = |d, h, m, s, n| interval_ds_iso(d, h, m, s, n);
         assert_eq!(iso(1, 2, 3, 4, 5_000), "P1DT2H3M4.000005S");
         assert_eq!(iso(0, 0, 0, 1, 0), "PT1S");
         assert_eq!(iso(0, 0, 1, 0, 0), "PT1M");
@@ -1392,21 +1381,23 @@ mod tests {
     }
 
     #[test]
-    fn a_sub_microsecond_interval_is_refused_with_its_column_and_remedy() {
-        for nanos in [1, 999, 1_001, 999_999_999] {
-            let e = interval_ds_iso("dur", 1, 2, 3, 4, nanos)
-                .unwrap_err()
-                .to_string();
-            assert!(e.contains("column `dur`"), "{e}");
-            assert!(e.contains("`TO_CHAR(dur) AS dur`"), "{e}");
-        }
-        for nanos in [0, 1_000, 999_000, 123_456_000] {
-            assert!(interval_ds_iso("dur", 0, 0, 0, 0, nanos).is_ok(), "{nanos}");
-        }
+    fn a_day_to_second_interval_keeps_every_nanosecond() {
+        assert_eq!(interval_ds_iso(1, 2, 3, 4, 5), "P1DT2H3M4.000000005S");
         assert_eq!(
-            interval_ds_iso("dur", 999_999_999, 23, 59, 59, 999_999_000).unwrap(),
-            "P999999999DT23H59M59.999999S"
+            interval_ds_iso(-999_999_999, -23, -59, -59, -999_999_999),
+            "P-999999999DT-23H-59M-59.999999999S"
         );
+    }
+
+    /// The client prints infinity and 1E125 alike, and only 1E125 is read back from that text.
+    #[test]
+    fn only_a_number_its_own_text_reads_back_as_is_not_infinity() {
+        let printed = format!("1{}", "0".repeat(125));
+        let exact: oracledb::OracleNumber = printed.parse().unwrap();
+        assert!(!is_number_infinity(&exact, &exact.to_string()));
+        let another: oracledb::OracleNumber = "2".parse().unwrap();
+        assert!(is_number_infinity(&another, &printed));
+        assert_eq!(number_text(&exact, "n").unwrap(), printed);
     }
 
     #[test]

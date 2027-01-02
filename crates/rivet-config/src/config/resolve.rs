@@ -4,31 +4,7 @@ pub fn resolve_vars(
     input: &str,
     params: Option<&std::collections::BTreeMap<String, String>>,
 ) -> crate::error::Result<String> {
-    substitute(input, |var_name| {
-        let value = if let Some(v) = params.and_then(|p| p.get(var_name)) {
-            v.clone()
-        } else {
-            match crate::host_env::operator_var(var_name) {
-                Ok(v) => v,
-                Err(_) => crate::config_bail!(
-                    crate::error::codes::CONFIG_SECRET_UNSET,
-                    "'${{{var_name}}}' in the config is unresolved — set it with \
-                     `--param {var_name}=<value>` (`-p`, which wins over the environment) or export \
-                     the environment variable '{var_name}'. (A missing value would silently become \
-                     an empty string, so rivet refuses.)"
-                ),
-            }
-        };
-
-        if value.contains('\0') {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
-                "value for '${{{var_name}}}' contains a NUL byte; refusing to substitute it \
-                 (check the parameter/environment source)"
-            );
-        }
-        Ok(value)
-    })
+    substitute(input, |var_name| value_of(var_name, params))
 }
 
 /// Note every variable this config takes a credential from: one a `*_env` key of `doc` names, and a `${name}` of `written` whose value rivet masks.
@@ -59,20 +35,37 @@ fn note_env_keys(node: &serde_yaml_ng::Value) {
     }
 }
 
-/// The `${name}` placeholders of `input` that the environment does not resolve, each once.
-pub fn unset_vars(input: &str) -> Vec<String> {
-    let mut unset = std::collections::BTreeSet::new();
-    replaced(input, |name| {
-        if resolve_env_vars(&format!("${{{name}}}")).is_err() {
-            unset.insert(name.to_string());
+/// The value of `${var_name}`: from `params` if it is there, else from the environment; refused when neither has it.
+pub(super) fn value_of(
+    var_name: &str,
+    params: Option<&std::collections::BTreeMap<String, String>>,
+) -> crate::error::Result<String> {
+    let value = if let Some(v) = params.and_then(|p| p.get(var_name)) {
+        v.clone()
+    } else {
+        match crate::host_env::operator_var(var_name) {
+            Ok(v) => v,
+            Err(_) => crate::config_bail!(
+                crate::error::codes::CONFIG_SECRET_UNSET,
+                "'${{{var_name}}}' in the config is unresolved — set it with \
+                 `--param {var_name}=<value>` (`-p`, which wins over the environment) or export \
+                 the environment variable '{var_name}'. (A missing value would silently become \
+                 an empty string, so rivet refuses.)"
+            ),
         }
-        String::new()
-    });
-    unset.into_iter().collect()
+    };
+    if value.contains('\0') {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+            "value for '${{{var_name}}}' contains a NUL byte; refusing to substitute it \
+             (check the parameter/environment source)"
+        );
+    }
+    Ok(value)
 }
 
-/// `input` with every `${name}` replaced by `value_of(name)`, the one scan of the placeholder grammar.
-fn substitute<E>(
+/// `input` with every `${name}` replaced by `value_of(name)`, the one scan of the placeholder grammar; a name ends on its own line.
+pub(super) fn substitute<E>(
     input: &str,
     mut value_of: impl FnMut(&str) -> std::result::Result<String, E>,
 ) -> std::result::Result<String, E> {
@@ -83,6 +76,11 @@ fn substitute<E>(
             break;
         };
         result.push_str(before);
+        if var_name.contains('\n') {
+            result.push_str("${");
+            rest = opened;
+            continue;
+        }
         if !var_name.is_empty() {
             result.push_str(&value_of(var_name)?);
         }
@@ -355,6 +353,14 @@ mod tests {
         assert_eq!(parts("${x}"), own(&["", ""]));
         assert_eq!(parts("where a = 1"), None);
         assert_eq!(parts("pre${}post ${UNCLOSED"), None);
+    }
+
+    /// A `${` left open on one line does not take the placeholder of the next one.
+    #[test]
+    fn a_placeholder_left_open_ends_with_its_line() {
+        let p = BTreeMap::from([("A".to_string(), "1".to_string())]);
+        let got = resolve_vars("# the ${ of a shell\nn: ${A}", Some(&p)).unwrap();
+        assert_eq!(got, "# the ${ of a shell\nn: 1");
     }
 
     #[test]

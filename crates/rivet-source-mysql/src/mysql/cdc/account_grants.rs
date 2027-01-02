@@ -635,7 +635,7 @@ mod tests {
     fn the_hidden_columns_are_the_logged_ones_the_account_may_not_read() {
         let mut readable = crate::source::cdc::ReadableColumns {
             columns: vec!["id".into(), "Name".into()],
-            select: String::new(),
+            select: crate::sql::Statement::in_test(String::new()),
             unreadable: Vec::new(),
         };
         let logged = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(watch.kept(&ours, ("db", "t"), &names), None);
         let readable = ReadableColumns {
             columns: vec!["id".into(), "name".into()],
-            select: String::new(),
+            select: crate::sql::Statement::in_test(String::new()),
             unreadable: Vec::new(),
         };
         watch.readable = Some([("db.t".to_string(), readable)].into());
@@ -679,7 +679,7 @@ mod tests {
         let of = |tables: &[(&str, &str)]| {
             let readable = |column: &str| ReadableColumns {
                 columns: vec![column.into()],
-                select: String::new(),
+                select: crate::sql::Statement::in_test(String::new()),
                 unreadable: Vec::new(),
             };
             tables

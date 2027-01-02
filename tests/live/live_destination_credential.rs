@@ -28,7 +28,7 @@ struct Stand {
 }
 
 impl Stand {
-    /// A loopback server that mints `tok-<who>` at `/<who>/token` and answers every other path as a failing BigQuery API.
+    /// A loopback server that mints `tok-<who>` at `/<who>/token` and answers every other path as a failing BigQuery API that repeats the login it was sent.
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the stand");
         let port = listener.local_addr().expect("the stand's address").port();
@@ -65,7 +65,14 @@ impl Stand {
     }
 }
 
-/// Answer one request: a token at `/<who>/token`, a 400 anywhere else; the path and `Authorization` are logged.
+/// The access key an S3 signature names, or the whole `Authorization` of another scheme.
+fn login(auth: &Option<String>) -> &str {
+    let auth = auth.as_deref().unwrap_or_default();
+    let key = auth.split_once("Credential=").map(|(_, c)| c);
+    key.and_then(|c| c.split('/').next()).unwrap_or(auth)
+}
+
+/// Answer one request: a token at `/<who>/token`, a 400 anywhere else but to a HEAD, which has no body to refuse in; the path and `Authorization` are logged.
 fn serve(mut conn: TcpStream, log: &Mutex<Vec<Seen>>) {
     let mut reader = BufReader::new(conn.try_clone().expect("clone the connection"));
     let mut line = String::new();
@@ -73,6 +80,7 @@ fn serve(mut conn: TcpStream, log: &Mutex<Vec<Seen>>) {
         return;
     }
     let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+    let head = line.starts_with("HEAD ");
     let (mut auth, mut len) = (None, 0usize);
     loop {
         let mut header = String::new();
@@ -102,8 +110,8 @@ fn serve(mut conn: TcpStream, log: &Mutex<Vec<Seen>>) {
             ),
         ),
         None => (
-            "400 Bad Request",
-            r#"{"error":{"code":400,"message":"stand"}}"#.to_string(),
+            if head { "200 OK" } else { "400 Bad Request" },
+            serde_json::json!({"error": {"code": 400, "message": format!("no login {}", login(&auth))}}).to_string(),
         ),
     };
     log.lock().unwrap().push(Seen { path, auth });
@@ -300,6 +308,46 @@ fn an_s3_profile_alone_signs_with_the_profile() {
         20,
         "every seeded row is in the bucket the profile signed"
     );
+}
+
+/// A store that repeats the access key in its refusal never gets it into what `load` prints. Fix cell of #2202.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_key_the_store_repeats_in_its_refusal_is_not_shown() {
+    let (_pg, minio) = needs::<(Postgres, Minio)>();
+    ensure_minio_bucket(S3_BUCKET);
+    let table = seed_pg_numeric_table(20);
+    let prefix = unique_name("dc_repeats");
+    let rig = Rig::pg_batch(table.name()).dest_s3(S3_BUCKET, &prefix, &minio.url());
+    let env = [
+        ("RIVET_TEST_MINIO_AK", MINIO_ACCESS_KEY),
+        ("RIVET_TEST_MINIO_SK", MINIO_SECRET_KEY),
+    ];
+    let run = rig.run_args_env(&[], &env);
+    assert!(run.status.success(), "{}", stderr_of(&run));
+    let stand = Stand::start();
+    let at = stand.base();
+    let into = format!(
+        "load: {{ target: clickhouse, url: \"{at}\", database: d, user: u, password_env: RIVET_TEST_MINIO_SK }}"
+    );
+    let out = rig
+        .dest_s3(S3_BUCKET, &prefix, &at)
+        .top_line(&into)
+        .load_args_env(&[], &env);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        stderr_of(&out)
+    );
+    let sent = stand.seen.lock().unwrap();
+    let signed = |s: &Seen| {
+        s.auth
+            .as_ref()
+            .is_some_and(|a| a.contains(MINIO_ACCESS_KEY))
+    };
+    assert!(sent.iter().any(signed), "the store got the key: {said}");
+    assert!(said.contains("no login "), "its refusal is shown: {said}");
+    assert!(!said.contains(MINIO_ACCESS_KEY), "the key is shown: {said}");
 }
 
 const AZURE_CONTAINER: &str = "rivet-qa-destination-credential-az";
