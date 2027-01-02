@@ -17,7 +17,7 @@ fn a_repair_that_re_exports_nothing_leaves_the_manifest_untouched() {
     let manifest = std::fs::read(prefix.join(MANIFEST_FILENAME)).unwrap();
     let actions = one_action(&plan, "x");
     let (report, every_chunk) =
-        execute_repair(crate::engines::ENGINES, &mut plan, &state, actions, "").unwrap();
+        execute_repair(crate::targets::ASSEMBLY, &mut plan, &state, actions, "").unwrap();
     every_chunk.unwrap();
     assert!(matches!(report.results[0].1, RepairOutcome::Skipped { .. }));
     assert_eq!(

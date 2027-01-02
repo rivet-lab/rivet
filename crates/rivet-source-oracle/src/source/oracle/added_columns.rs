@@ -109,8 +109,11 @@ fn stored_value(data_type: &str, text: &str, pad: Option<&str>) -> Option<RivetV
             let spaces = pad.map_or(Some(0), |p| p.parse().ok())?;
             format!("{text}{}", " ".repeat(spaces))
         }
+        ColKind::IntervalYm => stored_interval_ym(&decode_hex(text)?)?,
+        ColKind::IntervalDs => stored_interval_ds(&decode_hex(text)?)?,
         ColKind::Number
         | ColKind::Raw
+        | ColKind::Rowid
         | ColKind::StampText
         | ColKind::StampTzText
         | ColKind::RawText
@@ -130,6 +133,46 @@ fn stamp_text(raw: &[u8]) -> Option<String> {
     let day = chrono::NaiveDate::from_ymd_opt(year.try_into().ok()?, at(2, 0)?, at(3, 0)?)?;
     let stamp = day.and_hms_nano_opt(at(4, 1)?, at(5, 1)?, at(6, 1)?, nanos)?;
     Some(crate::types::iso_timestamp_nanos(stamp, false))
+}
+
+/// Oracle's four bytes of an interval's field, which count from -2^31.
+fn interval_field(raw: &[u8]) -> Option<i64> {
+    let stored = u32::from_be_bytes(raw.try_into().ok()?);
+    i64::from(stored).checked_sub(1 << 31)
+}
+
+/// `fields` without their sign, and the sign of the interval they make.
+fn unsigned_fields<const N: usize>(fields: [i64; N]) -> (char, [u64; N]) {
+    let negative = fields.iter().any(|f| f.is_negative());
+    (
+        if negative { '-' } else { '+' },
+        fields.map(i64::unsigned_abs),
+    )
+}
+
+/// Oracle's bytes of an INTERVAL YEAR TO MONTH as LogMiner prints it: the years and the months, 60 ahead.
+fn stored_interval_ym(raw: &[u8]) -> Option<String> {
+    let (years, months) = raw.split_at_checked(4)?;
+    let &[months] = months else { return None };
+    let fields = [interval_field(years)?, i64::from(months) - 60];
+    let (sign, [years, months]) = unsigned_fields(fields);
+    Some(format!("{sign}{years}-{months}"))
+}
+
+/// Oracle's bytes of an INTERVAL DAY TO SECOND as LogMiner prints it: the days, the clock 60 ahead and the nanoseconds.
+fn stored_interval_ds(raw: &[u8]) -> Option<String> {
+    let (days, rest) = raw.split_at_checked(4)?;
+    let (&[h, mi, s], nanos) = rest.split_first_chunk::<3>()?;
+    let clock = |b: u8| i64::from(b) - 60;
+    let fields = [
+        interval_field(days)?,
+        clock(h),
+        clock(mi),
+        clock(s),
+        interval_field(nanos)?,
+    ];
+    let (sign, [days, h, mi, s, nanos]) = unsigned_fields(fields);
+    Some(format!("{sign}{days} {h}:{mi}:{s}.{nanos:09}"))
 }
 
 /// A BINARY_DOUBLE as Oracle keeps it, its bits turned so that the bytes sort.
@@ -212,6 +255,27 @@ mod tests {
                 None,
                 Some(RivetValue::Float(-0.1)),
             ),
+            (
+                "INTERVAL YEAR(3) TO MONTH",
+                "7FFFFFF439",
+                None,
+                text("P-12Y-3M"),
+            ),
+            (
+                "INTERVAL DAY(9) TO SECOND(9)",
+                "80000007403F3E9DCD6500",
+                None,
+                text("P7DT4H3M2.500000S"),
+            ),
+            (
+                "INTERVAL DAY(3) TO SECOND(9)",
+                "7FFFFFFB38393A78A432EB",
+                None,
+                text("P-5DT-4H-3M-2.123456789S"),
+            ),
+            ("INTERVAL DAY(3) TO SECOND(9)", "7FFFFFFB38", None, None),
+            ("INTERVAL YEAR(3) TO MONTH", "7FFFFFF43939", None, None),
+            ("ROWID", "00011DEC010000970000", None, None),
             ("CLOB", "0078", None, None),
         ] {
             assert_eq!(

@@ -1,5 +1,8 @@
 //! **Layer: Execution** — the single home for committing one output part.
 
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, PoisonError};
+
 use crate::scalar::to_i64;
 
 use crate::destination::Destination;
@@ -8,6 +11,7 @@ use crate::journal::RunEvent;
 use crate::manifest::{ManifestInconsistency, part_id_after};
 use crate::pipeline::manifest_writer;
 use crate::pipeline::part_file::PartFile;
+use crate::pipeline::sink::CompletedPart;
 use crate::pipeline::summary::RunSummary;
 use crate::pipeline::unit_driver::ReachPhase as _;
 use crate::plan::ResolvedRunPlan;
@@ -330,7 +334,7 @@ pub(crate) fn write_part_file(
     landed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (fingerprint, md5) = part.checksums();
     if let Some(stored) = &outcome.content_md5 {
-        use crate::pipeline::manifest_reconcile::md5_digest_bytes;
+        use crate::manifest::presence::md5_digest_bytes;
         if let (Some(local), Some(remote)) = (md5_digest_bytes(&md5), md5_digest_bytes(stored))
             && local != remote
         {
@@ -350,39 +354,77 @@ pub(crate) fn write_part_file(
     })
 }
 
-/// Seam 1a — finalize the sink's writer and write EVERY part it produced.
+/// How the parts of one read go to the destination.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Uploads {
+    /// The format each part is read back in before it is written, under `validate`.
+    pub(crate) validate: Option<crate::config::FormatType>,
+    /// How many parts are written at once; one when unset.
+    pub(crate) at_once: Option<usize>,
+}
+
+impl Uploads {
+    /// What `plan` asks for.
+    pub(crate) fn of(plan: &ResolvedRunPlan) -> Self {
+        Self {
+            validate: plan.validate.then_some(plan.format),
+            at_once: plan.upload_parallelism,
+        }
+    }
+}
+
+/// Seam 1a — finalize the sink's writer and write EVERY part it produced, in part order; after a failure no further part is started, and the parts that landed are still handed back.
 pub(crate) fn write_sink_parts(
     dest: &dyn Destination,
     sink: &mut crate::pipeline::sink::ExportSink,
-    validate: Option<crate::config::FormatType>,
-    name_for: impl Fn(usize, usize) -> String,
+    uploads: Uploads,
+    name_for: impl Fn(usize, usize) -> String + Sync,
 ) -> (Vec<PartRecord>, Result<()>) {
     let parts = match sink.seal_parts() {
         Ok(p) => p,
         Err(e) => return (Vec::new(), Err(e)),
     };
     let count = parts.len();
-    let mut written = Vec::with_capacity(count);
-    for (idx, part) in parts.into_iter().enumerate() {
-        let one = || -> Result<PartRecord> {
-            crate::test_hook::maybe_error_at_index("sink_part_write", to_i64(idx))?;
-            if let Some(fmt) = validate {
-                crate::pipeline::validate::validate_output(part.tmp.path(), fmt, part.rows)?;
-            }
-            write_part_file(
-                dest,
-                &part.tmp,
-                to_i64(part.rows),
-                name_for(idx, count),
-                &sink.shared.parts_landed,
+    let landed = &sink.shared.parts_landed;
+    let one = |idx: usize, part: CompletedPart| -> Result<PartRecord> {
+        crate::test_hook::maybe_error_at_index("sink_part_write", to_i64(idx))?;
+        if let Some(fmt) = uploads.validate {
+            crate::pipeline::validate::validate_output(part.tmp.path(), fmt, part.rows)?;
+        }
+        let rows = to_i64(part.rows);
+        write_part_file(dest, &part.tmp, rows, name_for(idx, count), landed)
+    };
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let waiting: Vec<_> = parts.into_iter().map(|p| Mutex::new(Some(p))).collect();
+    let outcomes = crate::workers::run_workers(
+        &waiting,
+        uploads.at_once.unwrap_or(1).clamp(1, count.max(1)),
+        || Some(()),
+        |(), idx, part| {
+            let part = part.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let Some(part) = part.filter(|_| !failed.load(Ordering::Relaxed)) else {
+                return Ok(None);
+            };
+            let wrote = one(idx, part);
+            failed.fetch_or(wrote.is_err(), Ordering::Relaxed);
+            wrote.map(Some)
+        },
+        |_| {
+            failed.store(true, Ordering::Relaxed);
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                "a worker panicked while uploading a part",
             )
-        };
-        match one() {
-            Ok(rec) => written.push(rec),
-            Err(e) => return (written, Err(e)),
+        },
+    );
+    let (mut written, mut wrote) = (Vec::with_capacity(count), Ok(()));
+    for outcome in outcomes {
+        match outcome {
+            Ok(part) => written.extend(part),
+            Err(e) => wrote = wrote.and(Err(e)),
         }
     }
-    (written, Ok(()))
+    (written, wrote)
 }
 
 /// The mark of the run that wrote a chunk part: the first 8 hex digits of its name's nonce.

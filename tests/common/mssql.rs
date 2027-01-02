@@ -193,29 +193,45 @@ pub fn mssql_exec_once(sql: &str) -> Result<(), String> {
         .block_on(run_batch(1433, sql))
 }
 
-/// An open transaction on `mssql` (`:1433`) whose locks hold until it is dropped.
+/// An open transaction whose locks hold until it is committed or dropped.
 pub struct MssqlOpenTransaction {
+    committed: bool,
     rt: tokio::runtime::Runtime,
     client: Client<Compat<TcpStream>>,
 }
 
 impl MssqlOpenTransaction {
-    /// Run `sql` in a transaction and leave it open.
+    /// Run `sql` in a transaction on `mssql` (`:1433`) and leave it open.
     pub fn holding(sql: &str) -> Self {
+        Self::holding_on(1433, sql)
+    }
+
+    /// [`Self::holding`] on the instance at `port`.
+    pub fn holding_on(port: u16, sql: &str) -> Self {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("mssql: tokio runtime");
-        let client = rt.block_on(connect_at(1433));
-        let mut held = Self { rt, client };
+        let client = rt.block_on(connect_at(port));
+        let mut held = Self {
+            committed: false,
+            rt,
+            client,
+        };
         let open = held.count_after(&format!("BEGIN TRAN; {sql};"));
         assert_eq!(open, Ok(1), "the transaction is open");
         held
     }
 
+    /// Commit what the transaction did.
+    pub fn commit(mut self) {
+        assert_eq!(self.count_after("COMMIT;"), Ok(0), "the commit");
+        self.committed = true;
+    }
+
     /// How many transactions the session has open once `sql` has run; the server's reason when it no longer answers.
     fn count_after(&mut self, sql: &str) -> Result<i32, String> {
-        let Self { rt, client } = self;
+        let Self { rt, client, .. } = self;
         rt.block_on(async {
             let asked = client
                 .simple_query(format!("{sql} SELECT @@TRANCOUNT"))
@@ -230,6 +246,9 @@ impl MssqlOpenTransaction {
 impl Drop for MssqlOpenTransaction {
     /// A cell whose transaction did not last to its end graded nothing: say what ended it.
     fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
         let open = self.count_after("");
         if open == Ok(1) {
             return;

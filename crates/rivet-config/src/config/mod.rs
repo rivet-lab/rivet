@@ -7,11 +7,14 @@ pub(crate) mod cursor;
 pub(crate) mod destination;
 pub(crate) mod destination_credential;
 pub(crate) mod dial;
+mod document_vars;
 mod export;
+mod export_name;
 mod format;
 mod gcp_secret;
 mod lints;
 pub(crate) mod load;
+pub(crate) mod load_target;
 mod notifications;
 pub(crate) mod quantity;
 pub(crate) mod resolve;
@@ -28,10 +31,12 @@ pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;
 pub use destination_credential::DestinationCredential;
+pub use document_vars::{resolve_document, unset_vars};
 pub use export::*;
+pub use export_name::export_name_for;
 pub use format::*;
 pub use notifications::*;
-pub use resolve::{literal_parts, resolve_vars, unset_vars};
+pub use resolve::{literal_parts, resolve_vars};
 #[allow(unused_imports)]
 pub(crate) use resolve::{parse_file_size, resolve_env_vars};
 pub use rule::ConfigRule;
@@ -274,11 +279,15 @@ impl Config {
                 )
             }
         })?;
-        resolve::warn_unused_params(&contents, params);
-        let resolved = resolve_vars(&contents, params)?;
+        document_vars::warn_unused_params(&contents, params);
+        let resolved = resolve_document(&contents, params)
+            .map_err(|e| e.context(format!("config file '{}'", path)))?;
         let mut config =
             Self::from_yaml(&resolved).map_err(|e| e.context(format!("config file '{}'", path)))?;
         config.record_queries_as_written(&contents);
+        if let Ok(doc) = serde_yaml_ng::from_str(&resolved) {
+            resolve::note_credential_vars(&doc, &contents);
+        }
         if seeded!("relative-destination-path-follows-the-cwd", false, true) {
             destination::anchor_paths(&mut config.exports, path, std::env::current_dir().ok())?;
         }
@@ -306,24 +315,8 @@ impl Config {
             {
                 tls.ca_file = Some(anchor.file("source: tls.ca_file", &written)?);
             }
-            if let Some(load) = &mut self.load {
-                match &mut load.target {
-                    load::LoadTarget::Snowflake {
-                        private_key_path, ..
-                    } => {
-                        *private_key_path =
-                            anchor.file("load: private_key_path", private_key_path)?;
-                    }
-                    load::LoadTarget::Clickhouse {
-                        ca_file: Some(ca_file),
-                        ..
-                    } => {
-                        *ca_file = anchor.file("load: ca_file", ca_file)?;
-                    }
-                    load::LoadTarget::Bigquery { .. }
-                    | load::LoadTarget::Clickhouse { .. }
-                    | load::LoadTarget::Iceberg => {}
-                }
+            for (key, file) in self.load.iter_mut().flat_map(|l| l.target.files_mut()) {
+                *file = anchor.file(&format!("load: {key}"), file)?;
             }
         }
         for export in &mut self.exports {
@@ -420,13 +413,8 @@ impl Config {
 
     /// A ClickHouse `load.url` or a literal Slack `webhook_url` that is `http://` on a remote host is refused when the config is read.
     fn validate_outbound_urls_are_not_remote_plaintext(&self) -> crate::error::Result<()> {
-        if let Some(load::LoadTarget::Clickhouse {
-            url,
-            allow_plaintext,
-            ..
-        }) = self.load.as_ref().map(|l| &l.target)
-        {
-            url::require_https_clickhouse_url(url, *allow_plaintext)?;
+        if let Some(load) = &self.load {
+            load.target.refuse_remote_plaintext()?;
         }
         if let Some(url) = self
             .notifications
@@ -459,7 +447,7 @@ impl Config {
         let Some(load) = &self.load else {
             return Ok(());
         };
-        if load.target.compacts() {
+        if load.target.base_support().compacts() {
             return Ok(());
         }
         let base = |l: Option<LayoutChoice>| l == Some(LayoutChoice::BaseBuffer);
@@ -490,7 +478,8 @@ impl Config {
 
     /// Where a base is the default layout, a `mode.
     fn validate_a_default_base_has_a_baseline(&self) -> crate::error::Result<()> {
-        use crate::config::load::{BaseSupport, LayoutChoice};
+        use crate::config::load::LayoutChoice;
+        use crate::config::load_target::BaseSupport;
         let Some(load) = &self.load else {
             return Ok(());
         };
@@ -756,12 +745,12 @@ impl Config {
 
     /// Export and table names are safe path segments; a declared row-hash set fits one table.
     fn validate_export_names(export: &ExportConfig) -> crate::error::Result<()> {
-        if !is_filename_safe_name(&export.name) {
+        if !export_name::is_export_name(&export.name) {
             crate::config_bail!(
                 crate::error::codes::CONFIG_PATH_UNSAFE,
                 "export name '{}' is not filename-safe: it must not be absolute, contain \
-                 '/', '\\', '..', a NUL, be longer than 200 bytes, or start with '.' (the name is used in output paths \
-                 and state keys). Use a plain identifier like `orders` or `daily_events`.",
+                 '/', '\\', '..' or a control character, be longer than 200 bytes, start with '.', or start or end \
+                 with a space (the name is used in output paths and state keys). Use a plain identifier like `orders` or `daily_events`.",
                 export.name.escape_default(),
             );
         }
@@ -890,6 +879,7 @@ impl Config {
             Knob::tuning(&scope, t)?;
         }
         Knob::workers(&scope, export.parallel)?;
+        Knob::uploads(&export.name, export.upload_parallelism)?;
         Knob::megabytes(&scope, "chunk_size_memory_mb", export.chunk_size_memory_mb)?;
         let budget = export.destination.oneshot_budget_mb;
         Knob::megabytes(&scope, "destination.oneshot_budget_mb", budget)?;
@@ -1249,19 +1239,6 @@ fn warn_about_settings(config: &Config) {
     }
 }
 
-/// True when `host` names the local machine.
-fn is_loopback_host(host: &str) -> bool {
-    if host == "localhost" {
-        return true;
-    }
-    let h = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    h.parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
-}
-
 /// The longest export or table name: a part file name adds a timestamp and extension and stays under the 255-byte file name limit.
 const MAX_NAME_BYTES: usize = 200;
 
@@ -1283,7 +1260,7 @@ mod tests;
 mod audit_csv_compression {
     //! Finding #10: `format: csv` + a compression codec is a silent no-op (the file stays uncompressed but the manifest records the codec).
     use crate::config::capability::{Capability, EngineCapabilities as _};
-    use crate::config::{Config, load};
+    use crate::config::{Config, load_target};
 
     use crate::config::{CompressionType, FormatType, SourceType, compression_supported};
     fn yaml(format: &str, compression_line: &str) -> String {
@@ -1341,7 +1318,7 @@ mod audit_csv_compression {
         assert!(
             format!("{err:#}").contains(
                 &SourceType::Oracle
-                    .refusal(Capability::CdcLoad(load::LoadTargetKind::Snowflake))
+                    .refusal(Capability::CdcLoad(load_target::LoadTargetKind::Snowflake))
                     .expect("Oracle refuses a CDC load into Snowflake")
                     .why
             ),
@@ -1966,7 +1943,7 @@ exports:
 #[cfg(test)]
 mod sec_config_validation_regression {
     //! Regression edge-cases that pin the *compat boundaries* of the config-validation security fixes.
-    use crate::config::{Config, is_filename_safe_name, is_loopback_host, url};
+    use crate::config::{Config, is_filename_safe_name};
 
     /// A full, otherwise-valid config whose single export's `destination:` block is whatever the caller passes verbatim.
     fn yaml_with_destination(dest_block: &str) -> String {
@@ -1979,7 +1956,7 @@ mod sec_config_validation_regression {
 
     #[test]
     fn request_host_parses_forms() {
-        let host = |url: &str| url::request_host(url);
+        let host = |url: &str| crate::egress::request_host(url);
         assert_eq!(
             host("https://attacker.example.com").as_deref(),
             Some("attacker.example.com")
@@ -1999,6 +1976,7 @@ mod sec_config_validation_regression {
 
     #[test]
     fn loopback_host_classification() {
+        use crate::egress::is_loopback_host;
         for h in ["127.0.0.1", "127.0.0.53", "localhost", "::1"] {
             assert!(is_loopback_host(h), "{h} must be loopback");
         }

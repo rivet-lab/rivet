@@ -1,6 +1,6 @@
 //! The BigQuery **REST transport** — `jobs.insert` + poll, in process.
 
-use crate::load::{no_attempt_made, truncate};
+use crate::load::{JobLeft, no_attempt_made, truncate};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -26,6 +26,13 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long the poll loop waits for ONE job before giving up on it.
 const JOB_POLL_DEADLINE: Duration = Duration::from_hours(4);
+
+/// How long a load waits to see a job it cancelled end.
+#[cfg(not(test))]
+const CANCEL_GRACE: Duration = Duration::from_mins(2);
+/// None in the unit tests, where the stand answers at once.
+#[cfg(test)]
+const CANCEL_GRACE: Duration = Duration::ZERO;
 
 /// A blocking BigQuery JSON-API client scoped to one project.
 pub struct BigQueryApi {
@@ -159,13 +166,7 @@ impl BigQueryApi {
                         Dataset::Missing,
                         Dataset::Denied(api_error_detail(403, &body))
                     )),
-                    false => Err(crate::load::warehouse_http_error(
-                        403,
-                        format!(
-                            "BigQuery datasets.get failed: {}",
-                            api_error_detail(403, &body)
-                        ),
-                    )),
+                    false => Err(api_refusal(403, &body, "datasets.get")),
                 }
             }
             _ => Self::read_json(resp, "datasets.get").map(Dataset::Found),
@@ -413,18 +414,25 @@ impl BigQueryApi {
             })
     }
 
-    /// Poll `jobs.get` until the job reaches a terminal state, or `budget` is spent.
-    #[cfg(test)]
-    fn await_job(&self, job_ref: &JobRef, budget: Duration) -> Result<String> {
-        let job = self.await_terminal(job_ref, budget)?;
-        match job_outcome(&job) {
-            JobOutcome::Failed(detail) => Err(job_failed(&job_ref.job_id, &detail, &job)),
-            JobOutcome::Done | JobOutcome::Running => Ok(job_ref.job_id.clone()),
+    /// The job's resource once it is DONE or failed, polled within `budget`; a job that outlasts it is cancelled.
+    fn await_terminal(&self, job_ref: &JobRef, budget: Duration) -> Result<Value> {
+        if let Some(job) = self.poll(job_ref, budget)? {
+            return Ok(job);
         }
+        let left = match cancel_job(self, job_ref).and_then(|()| self.poll(job_ref, CANCEL_GRACE)) {
+            Ok(Some(job)) if was_cancelled(&job) => JobLeft::Cancelled,
+            Ok(Some(job)) => return Ok(job),
+            Ok(None) => JobLeft::MayStillRun(
+                "the cancellation was sent and has not taken effect yet".to_string(),
+            ),
+            Err(e) => JobLeft::MayStillRun(format!("the cancellation failed: {e:#}")),
+        };
+        let waited = budget.as_secs();
+        Err(crate::load::JobWaitTimeout::bigquery(&job_ref.job_id, waited, left).into())
     }
 
-    /// The job's resource once it is DONE or failed, polled within `budget`.
-    fn await_terminal(&self, job_ref: &JobRef, budget: Duration) -> Result<Value> {
+    /// Poll `jobs.get` until the job is DONE or failed; `None` when `budget` ends first.
+    fn poll(&self, job_ref: &JobRef, budget: Duration) -> Result<Option<Value>> {
         let url = self.job_url(job_ref);
         let started = std::time::Instant::now();
         let mut attempt = 0_u32;
@@ -432,14 +440,8 @@ impl BigQueryApi {
             wait_before(attempt);
             let job = self.get_json(&url, "jobs.get")?;
             match job_outcome(&job) {
-                JobOutcome::Done | JobOutcome::Failed(_) => return Ok(job),
-                JobOutcome::Running if started.elapsed() > budget => {
-                    return Err(crate::load::JobWaitTimeout::bigquery(
-                        &job_ref.job_id,
-                        budget.as_secs(),
-                    )
-                    .into());
-                }
+                JobOutcome::Done | JobOutcome::Failed(_) => return Ok(Some(job)),
+                JobOutcome::Running if started.elapsed() >= budget => return Ok(None),
                 JobOutcome::Running => attempt += 1,
             }
         }
@@ -522,13 +524,7 @@ impl BigQueryApi {
         let status = resp.status().as_u16();
         let body = resp.text().unwrap_or_default();
         if !(200..300).contains(&status) {
-            return Err(crate::load::warehouse_http_error(
-                status,
-                format!(
-                    "BigQuery {what} failed: {}",
-                    api_error_detail(status, &body)
-                ),
-            ));
+            return Err(api_refusal(status, &body, what));
         }
         serde_json::from_str(&body)
             .or_code(&codes::LOAD_WAREHOUSE_ANSWER_UNREADABLE)
@@ -649,10 +645,19 @@ fn denied(resp: reqwest::blocking::Response, what: &str) -> Result<RowPolicies> 
     let detail = api_error_detail(403, &body);
     match api_error_reasons(&body).iter().any(|r| r == "accessDenied") {
         true => Ok(RowPolicies::Denied(format!("{what}: {detail}"))),
-        false => Err(crate::load::warehouse_http_error(
-            403,
-            format!("BigQuery {what} failed: {detail}"),
-        )),
+        false => Err(api_refusal(403, &body, what)),
+    }
+}
+
+/// The error of a non-2xx answer to `what`, coded by its status, or as a busy service when BigQuery documents the reason in `body` as retryable: a rate limit comes as HTTP 403.
+fn api_refusal(status: u16, body: &str, what: &str) -> anyhow::Error {
+    let said = format!("BigQuery {what} failed: {}", api_error_detail(status, body));
+    let busy = api_error_reasons(body)
+        .iter()
+        .any(|r| TRANSIENT_JOB_REASONS.contains(&r.as_str()));
+    match busy {
+        true => crate::error::coded(codes::LOAD_WAREHOUSE_UNAVAILABLE, said),
+        false => crate::load::warehouse_http_error(status, said),
     }
 }
 
@@ -749,11 +754,33 @@ impl Auth {
 pub(crate) const GCLOUD_TOKEN_ARGV: [&str; 3] =
     ["auth", "application-default", "print-access-token"];
 
+/// How long `gcloud` may take to print a token.
+const GCLOUD_WAIT: Duration = Duration::from_mins(1);
+
 /// The ONE place rivet still shells out for BigQuery, and only for a token.
 fn mint_token_via_gcloud_cli() -> Result<Secret> {
-    let out = std::process::Command::new("gcloud")
+    mint_token_via("gcloud", GCLOUD_WAIT)
+}
+
+/// What `program` printed for [`GCLOUD_TOKEN_ARGV`] within `wait`, given no credential of rivet's and nothing to prompt on; past `wait` its whole process group is killed.
+fn token_output(program: &str, wait: Duration) -> Result<std::process::Output> {
+    use std::os::unix::process::CommandExt as _;
+    let mut command = std::process::Command::new(program);
+    command
         .args(GCLOUD_TOKEN_ARGV)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0);
+    for name in seeded!(
+        "gcloud-is-given-every-variable",
+        std::collections::BTreeSet::new(),
+        crate::host_env::withheld_from_a_child()
+    ) {
+        command.env_remove(name);
+    }
+    let child = command
+        .spawn()
         .or_code(&codes::LOAD_WAREHOUSE_AUTH_FAILED)
         .context(
             "no ADC credentials rivet can mint in process (authorized_user / service_account) \
@@ -761,6 +788,33 @@ fn mint_token_via_gcloud_cli() -> Result<Secret> {
              GOOGLE_APPLICATION_CREDENTIALS at a service-account key file, or set \
              RIVET_BQ_ACCESS_TOKEN",
         )?;
+    let group = rustix::process::Pid::from_child(&child);
+    let (tell, told) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || tell.send(child.wait_with_output()));
+    let wait = seeded!(
+        "gcloud-waited-for-without-limit",
+        Duration::from_secs(30),
+        wait
+    );
+    let Ok(answer) = told.recv_timeout(wait) else {
+        crate::error::best_effort(
+            "stopping gcloud",
+            rustix::process::kill_process_group(group, rustix::process::Signal::KILL),
+        );
+        crate::rivet_bail!(
+            codes::LOAD_WAREHOUSE_AUTH_FAILED,
+            "`gcloud auth application-default print-access-token` gave no token in {} s and was stopped.\n  Fix: run it by hand to see what it waits for, or give rivet a credential it reads itself: `gcloud auth application-default login`, GOOGLE_APPLICATION_CREDENTIALS, or RIVET_BQ_ACCESS_TOKEN.",
+            wait.as_secs()
+        );
+    };
+    answer
+        .or_code(&codes::LOAD_WAREHOUSE_AUTH_FAILED)
+        .context("reading what `gcloud` printed")
+}
+
+/// The token `program` prints for the application-default credentials.
+fn mint_token_via(program: &str, wait: Duration) -> Result<Secret> {
+    let out = token_output(program, wait)?;
     if !out.status.success() {
         crate::rivet_bail!(
             crate::error::codes::LOAD_WAREHOUSE_AUTH_FAILED,
@@ -948,6 +1002,29 @@ pub(crate) enum JobOutcome {
     Running,
     Done,
     Failed(String),
+}
+
+/// Ask BigQuery to cancel a job (`jobs.cancel`), which answers before the job has ended.
+fn cancel_job(api: &BigQueryApi, job_ref: &JobRef) -> Result<()> {
+    if seeded!("expired-warehouse-job-left-running", true, false) {
+        return Ok(());
+    }
+    let url = format!(
+        "{}/bigquery/v2/projects/{}/jobs/{}/cancel{}",
+        api.endpoint,
+        job_ref.project,
+        job_ref.job_id,
+        location_query(job_ref.location.as_deref())
+    );
+    let resp = api.retried("jobs.cancel", || api.http.post(&url).json(&json!({})))?;
+    BigQueryApi::read_json(resp, "jobs.cancel").map(|_| ())
+}
+
+/// Whether a job ended because it was cancelled (`errorResult.reason` `stopped`).
+fn was_cancelled(job: &Value) -> bool {
+    job.pointer("/status/errorResult/reason")
+        .and_then(Value::as_str)
+        == Some("stopped")
 }
 
 /// The success verdict, and the ONLY one: `status.errorResult`.
@@ -1203,6 +1280,8 @@ pub(crate) fn kind_of_resource(meta: Option<&Value>) -> Result<crate::load::Obje
 
 #[cfg(test)]
 mod tests {
+    use crate::bq_rest::mint_token_via;
+    use crate::error::codes;
     /// The API endpoint is Google's by default; a remote `http://` override that would carry the bearer token is refused by code, https and loopback are taken.
     #[test]
     fn a_remote_plaintext_api_endpoint_is_refused() {
@@ -1342,6 +1421,57 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("no rows[0].f"), "{err}");
+    }
+
+    /// An executable stand-in for `gcloud` that runs `script`, in a directory that lives as long as the test.
+    fn stand_in(script: &str) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gcloud");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let program = path.to_str().unwrap().to_string();
+        (dir, program)
+    }
+
+    /// A `gcloud` that never answers ends the load with a code and is stopped with what it started, and one that answers gives its token.
+    #[test]
+    fn a_silent_gcloud_is_stopped_with_its_children_at_the_limit() {
+        let (dir, program) = stand_in("sleep 600 &\necho $! > \"$(dirname \"$0\")/pid\"\nwait");
+        let started = std::time::Instant::now();
+        let refused = mint_token_via(&program, Duration::from_secs(1)).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "waited past the limit"
+        );
+        assert_eq!(
+            crate::error::code_of(&refused),
+            Some(codes::LOAD_WAREHOUSE_AUTH_FAILED)
+        );
+        assert!(
+            format!("{refused:#}").contains("gave no token in 1 s"),
+            "{refused:#}"
+        );
+        let sleeper = std::fs::read_to_string(dir.path().join("pid")).unwrap();
+        let state = format!("/proc/{}/stat", sleeper.trim());
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::read_to_string(&state).map_or(true, |s| s.contains(") Z "))
+        });
+        assert!(gone, "the process gcloud started is still running");
+
+        let (_dir, program) = stand_in("echo ya29.token-of-the-stand-in");
+        let token = mint_token_via(&program, Duration::from_secs(20)).unwrap();
+        assert_eq!(token.expose(), "ya29.token-of-the-stand-in");
+    }
+
+    /// `gcloud` is not given a variable the config names as a credential, and still has the PATH it runs on.
+    #[test]
+    fn gcloud_is_not_given_a_credential_of_rivets() {
+        crate::host_env::note_credential("CARGO_PKG_NAME");
+        let (_dir, program) = stand_in("echo \"${CARGO_PKG_NAME-withheld} ${PATH:+path}\"");
+        let printed = mint_token_via(&program, Duration::from_secs(20)).unwrap();
+        assert_eq!(printed.expose(), "withheld path");
     }
 
     /// The gcloud fallback must ask for the APPLICATION-DEFAULT token, not the logged-in user's.
@@ -1699,8 +1829,7 @@ mod tests {
 
         let budget = Duration::from_millis(300);
         let started = std::time::Instant::now();
-        let err = api
-            .await_job(&job_ref, budget)
+        let err = await_job(&api, &job_ref, budget)
             .expect_err("a job that never reports DONE must not return Ok");
         let waited = started.elapsed();
         assert!(
@@ -1824,9 +1953,72 @@ mod tests {
             job_id: "slow".into(),
             location: None,
         };
-        let done = stand.api().await_job(&job_ref, Duration::from_secs(3600));
+        let done = await_job(&stand.api(), &job_ref, Duration::from_secs(3600));
         assert_eq!(done.unwrap(), "slow");
         assert_eq!(stand.seen().len(), 2);
+    }
+
+    /// Wait for a job to end within `budget`, its failure read from its resource.
+    fn await_job(api: &BigQueryApi, job_ref: &JobRef, budget: Duration) -> Result<String> {
+        let job = api.await_terminal(job_ref, budget)?;
+        match job_outcome(&job) {
+            JobOutcome::Failed(detail) => Err(job_failed(&job_ref.job_id, &detail, &job)),
+            JobOutcome::Done | JobOutcome::Running => Ok(job_ref.job_id.clone()),
+        }
+    }
+
+    /// A job that outlasts its wait is cancelled in its own location, and the answer says what became of it.
+    #[test]
+    fn a_job_that_outlasts_its_wait_is_cancelled() {
+        use stand::{Stand, json};
+        let ends = |cancel: (u16, &'static str), after: &'static str| {
+            let stand = Stand::start(move |seen, earlier| match seen.method.as_str() {
+                "POST" => json(cancel.0, cancel.1),
+                _ if earlier == 0 => json(200, r#"{"status":{"state":"RUNNING"}}"#),
+                _ => json(200, after),
+            });
+            let job_ref = JobRef {
+                project: "other".into(),
+                job_id: "slow".into(),
+                location: Some("EU".into()),
+            };
+            let out = await_job(&stand.api(), &job_ref, Duration::ZERO);
+            let posted: Vec<String> = stand
+                .seen()
+                .iter()
+                .filter(|r| r.method == "POST")
+                .map(|r| format!("{}?{}", r.path, r.query))
+                .collect();
+            (out, posted)
+        };
+        let asked = ["/bigquery/v2/projects/other/jobs/slow/cancel?location=EU"];
+        let stopped = r#"{"status":{"state":"DONE","errorResult":{"reason":"stopped","message":"Job execution was cancelled"}}}"#;
+        let waited = |out: Result<String>| {
+            let e = out.expect_err("the wait ran out");
+            assert!(e.is::<crate::load::JobWaitTimeout>(), "{e:#}");
+            format!("{e:#}")
+        };
+
+        let (out, posted) = ends((200, "{}"), stopped);
+        assert_eq!(posted, asked);
+        let said = waited(out);
+        assert!(said.contains("so rivet cancelled it"), "{said}");
+
+        let (out, _) = ends((200, "{}"), r#"{"status":{"state":"DONE"}}"#);
+        assert_eq!(out.unwrap(), "slow", "it ended before the cancellation");
+
+        let invalid =
+            r#"{"status":{"state":"DONE","errorResult":{"reason":"invalid","message":"bad row"}}}"#;
+        let failed = ends((200, "{}"), invalid).0.unwrap_err();
+        assert!(!failed.is::<crate::load::JobWaitTimeout>(), "{failed:#}");
+        assert!(format!("{failed:#}").contains("bad row"), "{failed:#}");
+
+        let said = waited(ends((200, "{}"), r#"{"status":{"state":"RUNNING"}}"#).0);
+        assert!(said.contains("may still be RUNNING"), "{said}");
+        let refused = r#"{"error":{"message":"Access Denied: no bigquery.jobs.update"}}"#;
+        let said = waited(ends((403, refused), stopped).0);
+        assert!(said.contains("may still be RUNNING"), "{said}");
+        assert!(said.contains("no bigquery.jobs.update"), "{said}");
     }
 
     /// The four hours one job may be polled for.
@@ -1957,6 +2149,7 @@ mod tests {
                     refused("accessDenied")
                 }
                 "quota/rowAccessPolicies" => refused("quotaExceeded"),
+                "busy/rowAccessPolicies" => refused("rateLimitExceeded"),
                 _ => json(200, "{}"),
             }
         });
@@ -1986,6 +2179,13 @@ mod tests {
         for (table, why) in [("quota", "quotaExceeded"), ("bare", "without its name")] {
             let said = format!("{:#}", api.row_policies().read("d", table).unwrap_err());
             assert!(said.contains(why) || said.contains("HTTP 403"), "{said}");
+        }
+        for (table, want) in [
+            ("quota", (Some("RIVET_LOAD_WAREHOUSE_ACCESS_DENIED"), 1)),
+            ("busy", (Some("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"), 2)),
+        ] {
+            let e = api.row_policies().read("d", table).unwrap_err();
+            assert_eq!(code_and_exit(&e), want, "{table}: {e:#}");
         }
     }
 
@@ -2159,7 +2359,7 @@ mod tests {
             location: None,
         };
         assert_eq!(
-            code(api.await_job(&gone, Duration::from_secs(60)).unwrap_err()),
+            code(await_job(&api, &gone, Duration::from_secs(60)).unwrap_err()),
             Some("RIVET_LOAD_WAREHOUSE_OBJECT_NOT_FOUND")
         );
         let failed = api

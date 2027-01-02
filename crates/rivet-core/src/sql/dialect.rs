@@ -2,6 +2,7 @@
 
 use crate::engine::SourceType;
 use crate::sql::lexis::Lexis;
+use crate::sql::statement::Statement;
 
 /// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
 pub const PROBE_BATCH_SIZE: usize = 500;
@@ -114,6 +115,22 @@ impl SqlEngine {
         }
     }
 
+    /// A constant below the literal of `value` the server can plan a seek by, where the literal itself is no constant.
+    pub fn seek_floor(self, value: &str) -> Option<String> {
+        match self {
+            Self::Mssql => mssql_seek_floor(value),
+            Self::Postgres | Self::Mysql | Self::Oracle => None,
+        }
+    }
+
+    /// Whether a seek past `value` was wrong before it compared in the key's own type, so a run an older rivet read may miss or repeat rows at it.
+    pub fn was_sought_off_its_value(self, value: &str) -> bool {
+        match self {
+            Self::Mssql => instant_of(value).is_some(),
+            Self::Postgres | Self::Mysql | Self::Oracle => false,
+        }
+    }
+
     /// The comments and strings only this engine reads.
     pub(crate) fn lexis(self) -> Lexis {
         let shared = Lexis {
@@ -167,7 +184,7 @@ pub fn quote_for_source(source: SourceType, name: &str) -> String {
 }
 
 /// A derived table's alias as referenced (`_rivet.col`); Oracle needs it quoted, since an unquoted identifier may not start with `_`.
-pub fn alias(engine: SqlEngine, name: &str) -> String {
+pub(crate) fn alias(engine: SqlEngine, name: &str) -> String {
     match engine {
         SqlEngine::Oracle => format!("\"{name}\""),
         SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => name.to_string(),
@@ -175,7 +192,7 @@ pub fn alias(engine: SqlEngine, name: &str) -> String {
 }
 
 /// A derived table's alias as declared after `FROM (...)`: `AS name`, or the bare quoted name on Oracle, which rejects `AS` before a table alias.
-pub fn derived(engine: SqlEngine, name: &str) -> String {
+pub(crate) fn derived(engine: SqlEngine, name: &str) -> String {
     match engine {
         SqlEngine::Oracle => alias(engine, name),
         SqlEngine::Postgres | SqlEngine::Mysql | SqlEngine::Mssql => format!("AS {name}"),
@@ -183,7 +200,7 @@ pub fn derived(engine: SqlEngine, name: &str) -> String {
 }
 
 /// "The first `n` rows" clause after an `ORDER BY`, in the form the keyset sampler writes.
-pub fn first_rows(engine: SqlEngine, n: impl std::fmt::Display) -> String {
+pub(crate) fn first_rows(engine: SqlEngine, n: impl std::fmt::Display) -> String {
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql => format!("LIMIT {n}"),
         SqlEngine::Mssql | SqlEngine::Oracle => format!("OFFSET 0 ROWS FETCH NEXT {n} ROWS ONLY"),
@@ -191,7 +208,7 @@ pub fn first_rows(engine: SqlEngine, n: impl std::fmt::Display) -> String {
 }
 
 /// "The single row at offset `off`" clause after an `ORDER BY`.
-pub fn row_at(engine: SqlEngine, off: i64) -> String {
+pub(crate) fn row_at(engine: SqlEngine, off: i64) -> String {
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql => format!("LIMIT 1 OFFSET {off}"),
         SqlEngine::Mssql | SqlEngine::Oracle => format!("OFFSET {off} ROWS FETCH NEXT 1 ROWS ONLY"),
@@ -199,7 +216,7 @@ pub fn row_at(engine: SqlEngine, off: i64) -> String {
 }
 
 /// "The first `limit` rows" clause of a keyset page; Oracle spells it `FETCH FIRST` here and `OFFSET 0 ROWS FETCH NEXT` in [`first_rows`].
-pub fn page_limit(engine: SqlEngine, limit: usize) -> String {
+pub(crate) fn page_limit(engine: SqlEngine, limit: usize) -> String {
     match engine {
         SqlEngine::Postgres | SqlEngine::Mysql => format!("LIMIT {limit}"),
         SqlEngine::Mssql => format!("OFFSET 0 ROWS FETCH NEXT {limit} ROWS ONLY"),
@@ -208,7 +225,7 @@ pub fn page_limit(engine: SqlEngine, limit: usize) -> String {
 }
 
 /// The marker a cursor value is bound through, or `None` when the engine reads it as an inline literal.
-pub fn bind_marker(engine: SqlEngine) -> Option<&'static str> {
+pub(crate) fn bind_marker(engine: SqlEngine) -> Option<&'static str> {
     match engine {
         SqlEngine::Mysql => Some("?"),
         SqlEngine::Oracle => Some(":1"),
@@ -217,7 +234,7 @@ pub fn bind_marker(engine: SqlEngine) -> Option<&'static str> {
 }
 
 /// One text value that joins the numeric expressions `items` with commas.
-pub fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
+pub(crate) fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
     let cast = |open: &str, close: &str, plus: &str| {
         items
             .iter()
@@ -234,15 +251,15 @@ pub fn comma_joined(engine: SqlEngine, items: &[String]) -> String {
 }
 
 /// The scan-free row estimate the keyset sampler plans by; MySQL's is too rough for a density line, so only the sampler reads it.
-pub fn sampler_estimate_sql(engine: SqlEngine, table: &str) -> Option<String> {
+pub fn sampler_estimate_sql(engine: SqlEngine, table: &str) -> Option<Statement> {
     match engine {
         SqlEngine::Mysql => {
             let (schema, name) = crate::sql::TableName::written(table).schema_and_name();
             let schema = schema.map_or("DATABASE()".to_string(), |s| format!("'{s}'"));
-            Some(format!(
+            Some(Statement::spelled(format!(
                 "SELECT TABLE_ROWS FROM information_schema.TABLES \
                  WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = '{name}'"
-            ))
+            )))
         }
         SqlEngine::Postgres | SqlEngine::Mssql | SqlEngine::Oracle => {
             row_estimate_sql(engine, table)
@@ -329,18 +346,18 @@ fn temporal_form(engine: SqlEngine) -> TemporalForm {
 }
 
 /// The `strftime` form of a date `engine` parses unambiguously inside a plain quoted literal.
-pub fn date_format(engine: SqlEngine) -> &'static str {
+pub(crate) fn date_format(engine: SqlEngine) -> &'static str {
     temporal_form(engine).date_format
 }
 
 /// A date as a SQL literal `engine` parses regardless of session settings.
-pub fn date_literal(engine: SqlEngine, date: chrono::NaiveDate) -> String {
+pub(crate) fn date_literal(engine: SqlEngine, date: chrono::NaiveDate) -> String {
     let form = temporal_form(engine);
     format!("{}'{}'", form.date_keyword, date.format(form.date_format))
 }
 
 /// A timestamp as a SQL literal `engine` parses regardless of session settings.
-pub fn timestamp_literal(engine: SqlEngine, at: chrono::NaiveDateTime) -> String {
+pub(crate) fn timestamp_literal(engine: SqlEngine, at: chrono::NaiveDateTime) -> String {
     let form = temporal_form(engine);
     format!(
         "{}'{}'",
@@ -350,22 +367,22 @@ pub fn timestamp_literal(engine: SqlEngine, at: chrono::NaiveDateTime) -> String
 }
 
 /// Scan-free row estimate from catalog statistics for a validated `[schema.]table` ident, or `None` where the engine has no trustworthy one.
-pub fn row_estimate_sql(engine: SqlEngine, table_ident: &str) -> Option<String> {
+pub fn row_estimate_sql(engine: SqlEngine, table_ident: &str) -> Option<Statement> {
     match engine {
-        SqlEngine::Postgres => Some(format!(
+        SqlEngine::Postgres => Some(Statement::spelled(format!(
             "SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE oid = '{table_ident}'::regclass"
-        )),
+        ))),
         SqlEngine::Mysql => None,
-        SqlEngine::Mssql => Some(format!(
+        SqlEngine::Mssql => Some(Statement::spelled(format!(
             "SELECT SUM(p.rows) FROM sys.partitions p \
              WHERE p.object_id = OBJECT_ID('{table_ident}') AND p.index_id IN (0,1)"
-        )),
+        ))),
         SqlEngine::Oracle => {
             let (owner, table) =
                 crate::sql::oracle_catalog_preds(crate::sql::TableName::written(table_ident));
-            Some(format!(
+            Some(Statement::spelled(format!(
                 "SELECT num_rows FROM all_tables WHERE owner = {owner} AND table_name = {table}"
-            ))
+            )))
         }
     }
 }
@@ -401,21 +418,71 @@ fn escape_pg_literal(s: &str) -> String {
     format!("E{}", escape_mysql_literal(s))
 }
 
-/// A T-SQL literal: a timestamp (`T` or space form) is typed `DATETIME2(7)` in ISO `T` form (fraction rounded to 100 ns), so it parses the same under any `DATEFORMAT`.
-fn mssql_cursor_literal(value: &str, base_query: &str, key_expr: &str) -> String {
-    use chrono::DurationRound;
+/// `value` as an instant, a timestamp in the `T` or the space form.
+fn instant_of(value: &str) -> Option<chrono::NaiveDateTime> {
     let iso = value.replacen(' ', "T", 1);
-    let Ok(dt) = chrono::NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S%.f") else {
+    chrono::NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S%.f").ok()
+}
+
+/// `at` in ISO `T` form, its fraction rounded to `digits` and written with that many.
+fn iso_rounded(at: chrono::NaiveDateTime, digits: u16) -> String {
+    use chrono::SubsecRound as _;
+    let rounded = at.round_subsecs(digits);
+    let mut text = rounded.format("%Y-%m-%dT%H:%M:%S%.9f").to_string();
+    text.truncate(text.len() - usize::from(9 - digits));
+    text
+}
+
+/// `at` as a `DATETIME2(7)` constant in ISO `T` form, its fraction rounded to 100 ns, so it parses the same under any `DATEFORMAT`.
+fn mssql_instant(at: chrono::NaiveDateTime) -> String {
+    let text = iso_rounded(at, 7);
+    format!("CAST({} AS DATETIME2(7))", escape_mssql_literal(&text))
+}
+
+/// Whether `at` can be a printed form of a SQL Server `DATETIME`, whose tick of 1/300 s no decimal text holds, to the microsecond or to the millisecond.
+fn prints_a_datetime_tick(at: chrono::NaiveDateTime) -> bool {
+    use chrono::Timelike as _;
+    let nanos = i64::from(at.nanosecond());
+    let tick = (nanos * 3 + 5_000_000) / 10_000_000;
+    tick % 3 != 0 && (nanos - tick * 10_000_000 / 3).abs() < 334_000
+}
+
+/// A T-SQL literal: a timestamp is a `DATETIME2(7)`, or takes the key's own type when it may be the printed form of a `DATETIME`; any other value is text.
+fn mssql_cursor_literal(value: &str, base_query: &str, key_expr: &str) -> String {
+    let Some(at) = instant_of(value) else {
         return mssql_text_literal(value, base_query, key_expr);
     };
-    let fitted = dt
-        .duration_round(chrono::TimeDelta::nanoseconds(100))
-        .map_or(iso, |r| {
-            let mut s = r.format("%Y-%m-%dT%H:%M:%S%.9f").to_string();
-            s.truncate(s.len() - 2);
-            s
-        });
-    format!("CAST({} AS DATETIME2(7))", escape_mssql_literal(&fitted))
+    if seeded!(
+        "mssql-datetime-seek-off-its-tick",
+        true,
+        !prints_a_datetime_tick(at)
+    ) {
+        return mssql_instant(at);
+    }
+    let millisecond = "CAST('2000-01-01T00:00:00.0010000' AS DATETIME2(7))";
+    let kept = mssql_as_key(millisecond, base_query, key_expr);
+    let tick = iso_rounded(at, 3);
+    let text = format!(
+        "CASE WHEN TRY_CAST({kept} AS DATETIME2(7)) = {millisecond} THEN {} ELSE {} END",
+        escape_mssql_literal(value),
+        escape_mssql_literal(&tick),
+    );
+    mssql_as_key(&text, base_query, key_expr)
+}
+
+/// A constant just below the literal of `value` where that literal is no constant, so the server still estimates the seek.
+fn mssql_seek_floor(value: &str) -> Option<String> {
+    let at = instant_of(value).filter(|at| prints_a_datetime_tick(*at))?;
+    at.checked_sub_signed(chrono::TimeDelta::milliseconds(4))
+        .map(mssql_instant)
+}
+
+/// `literal` converted to the type of the key itself, read from a row set that holds no row.
+fn mssql_as_key(literal: &str, base_query: &str, key_expr: &str) -> String {
+    format!(
+        "ISNULL((SELECT TOP 1 {key_expr} FROM ({base_query}) {ty} WHERE 1 = 0), {literal})",
+        ty = derived(SqlEngine::Mssql, "_rivet_ty"),
+    )
 }
 
 /// A text key literal: plain `'…'` when ASCII, else `N'…'` read through `ISNULL` against the key itself so it takes the key's own type, code page and collation.
@@ -427,15 +494,13 @@ fn mssql_text_literal(value: &str, base_query: &str, key_expr: &str) -> String {
     if value.is_ascii() {
         return lit;
     }
-    format!(
-        "ISNULL((SELECT TOP 1 {key_expr} FROM ({base_query}) {ty} WHERE 1 = 0), {lit})",
-        ty = derived(SqlEngine::Mssql, "_rivet_ty"),
-    )
+    mssql_as_key(&lit, base_query, key_expr)
 }
 
 #[cfg(test)]
 mod tests {
     use crate::engine::SourceType;
+    use crate::sql::Statement;
     use crate::sql::dialect::uuid_byte_order;
     use crate::sql::dialect::{
         SqlEngine, alias, before_year_one_suffix, bind_marker, cap_floors, comma_joined,
@@ -615,12 +680,12 @@ mod tests {
     #[test]
     fn a_mssql_timestamp_cursor_is_typed_so_a_datetime_column_accepts_it() {
         assert_eq!(
-            mssql("2024-01-01T10:00:00.456667"),
-            "CAST('2024-01-01T10:00:00.4566670' AS DATETIME2(7))"
+            mssql("2024-01-01T10:00:00.455000"),
+            "CAST('2024-01-01T10:00:00.4550000' AS DATETIME2(7))"
         );
         assert_eq!(
-            mssql("2024-01-01T10:00:00.123456789"),
-            "CAST('2024-01-01T10:00:00.1234568' AS DATETIME2(7))",
+            mssql("2024-01-01T10:00:00.125456789"),
+            "CAST('2024-01-01T10:00:00.1254568' AS DATETIME2(7))",
             "a nanosecond fraction is rounded to the 100 ns DATETIME2 holds"
         );
         assert_eq!(
@@ -639,6 +704,63 @@ mod tests {
             "CAST('2024-05-10T10:00:00.0000000' AS DATETIME2(7))",
             "a space-form timestamp is sent in the DATEFORMAT-independent T form"
         );
+    }
+
+    /// Every printed form of a `DATETIME` tick is read through the key's own type above a constant floor, and an instant between two ticks stays a constant.
+    #[test]
+    fn a_mssql_datetime_tick_is_sought_through_the_keys_own_type() {
+        let of_key = |v: &str| {
+            format!(
+                "ISNULL((SELECT TOP 1 [k] FROM (SELECT * FROM t) AS _rivet_ty WHERE 1 = 0), {v})"
+            )
+        };
+        let ms = "CAST('2000-01-01T00:00:00.0010000' AS DATETIME2(7))";
+        assert_eq!(
+            mssql("2024-01-01 10:00:00.456667"),
+            of_key(&format!(
+                "CASE WHEN TRY_CAST({} AS DATETIME2(7)) = {ms} \
+                 THEN '2024-01-01 10:00:00.456667' ELSE '2024-01-01T10:00:00.457' END",
+                of_key(ms)
+            )),
+            "a key that keeps a millisecond reads the value itself, a DATETIME its tick"
+        );
+        let floor = |fraction: &str| {
+            SqlEngine::Mssql.seek_floor(&format!("2024-01-01T10:00:00.{fraction}"))
+        };
+        let below = |t: &str| Some(format!("CAST('2024-01-01T{t}' AS DATETIME2(7))"));
+        assert_eq!(floor("456667"), below("10:00:00.4526670"));
+        assert_eq!(floor("003333"), below("09:59:59.9993330"));
+        for tick in [
+            "457",
+            "456666667",
+            "4566667",
+            "453",
+            "453333",
+            "996667",
+            "997",
+            "002999334",
+        ] {
+            assert!(floor(tick).is_some(), "{tick}");
+        }
+        for between in [
+            "002999333",
+            "45",
+            "460000",
+            "455",
+            "458334",
+            "452",
+            "000001",
+            "998",
+            "999999",
+        ] {
+            assert_eq!(floor(between), None, "{between}");
+        }
+        for e in SqlEngine::ALL {
+            let floored = e.seek_floor("2024-01-01T10:00:00.456667").is_some();
+            assert_eq!(floored, e == SqlEngine::Mssql, "{e:?}");
+        }
+        assert_eq!(SqlEngine::Mssql.seek_floor("abc"), None);
+        assert!(mssql("9999-12-31T23:59:59.996667").contains("ELSE '9999-12-31T23:59:59.997' END"));
     }
 
     #[test]
@@ -664,7 +786,7 @@ mod tests {
                 Some("SELECT SUM(p.rows) FROM sys.partitions p WHERE p.object_id = OBJECT_ID('s.t') AND p.index_id IN (0,1)"),
                 Some("SELECT num_rows FROM all_tables WHERE owner = 'S' AND table_name = 'T'"),
             ]
-            .map(|sql| sql.map(str::to_string))
+            .map(|sql| sql.map(Statement::in_test))
         );
     }
 
@@ -727,7 +849,7 @@ mod tests {
                 let shared = crate::sql::row_estimate_sql(engine, table);
                 assert_eq!(
                     sampler_estimate_sql(engine, table),
-                    shared.or_else(|| Some(mysql.clone())),
+                    shared.or_else(|| Some(Statement::in_test(mysql.clone()))),
                     "{engine:?} {table}"
                 );
             }

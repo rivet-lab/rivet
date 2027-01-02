@@ -46,6 +46,11 @@ pub fn mysql_binlog_time(data: &[u8]) {
     let _ = crate::source::mysql::read_any_time(data);
 }
 
+/// A MySQL JSON document of a binlog row event and a partial update of it; any bytes are printed or refused, never a panic.
+pub fn mysql_binlog_json(data: &[u8]) {
+    drop(crate::source::mysql::read_any_json(data));
+}
+
 /// Oracle LogMiner value text (`MINE_VALUE`) read as every kind a stream captures; any UTF-8 text is read or refused, never a panic.
 #[cfg(feature = "oracle")]
 pub fn oracle_mine_value(data: &[u8]) {
@@ -87,10 +92,16 @@ pub fn sql_query_text(data: &[u8]) {
     drop(crate::sql::single_relation(query, false));
     drop(crate::sql::table_from_simple_query(query));
     drop(crate::sql::relations_read(query));
+    let yaml = serde_json::json!({"name": "f", "format": "csv", "destination": {"type": "stdout"}, "query": query});
+    let Ok(export) = serde_json::from_value::<crate::config::ExportConfig>(yaml) else {
+        return;
+    };
+    let asked = export.unresolved_query();
     for engine in crate::sql::dialect::SqlEngine::ALL {
-        drop(crate::sql::aggregate_sql(engine, "min", "id", query));
-        drop(crate::sql::null_key_probe_sql(engine, "id", query));
-        drop(crate::sql::select_over(engine, "COUNT(*)", query, "r"));
+        let min = crate::sql::KeyEnd::Min;
+        drop(crate::sql::aggregate_sql(engine, min, "id", &asked));
+        drop(crate::sql::null_key_probe_sql(engine, "id", &asked));
+        drop(crate::sql::reconcile_count_sql(engine, &asked));
         drop(crate::sql::bounded_count_sql(engine, query, 6));
     }
 }

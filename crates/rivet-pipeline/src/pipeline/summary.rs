@@ -14,7 +14,7 @@ use crate::scalar::{to_f64, to_i64, to_u64};
 fn plan_snapshot_from(plan: &ResolvedRunPlan) -> PlanSnapshot {
     PlanSnapshot {
         export_name: plan.export_name.clone(),
-        base_query: plan.base_query.clone(),
+        base_query: plan.base_query.to_string(),
         strategy: plan.strategy.mode_label().to_string(),
         format: plan.format.label().to_string(),
         compression: plan.compression.label().to_string(),

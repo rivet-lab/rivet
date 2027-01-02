@@ -45,7 +45,7 @@ pub enum RepairReportSource {
 }
 
 pub fn run_repair_command(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     config_path: &str,
     export_name: &str,
     params: Option<&BTreeMap<String, String>>,
@@ -53,6 +53,7 @@ pub fn run_repair_command(
     execute: bool,
     format: RepairOutputFormat,
 ) -> Result<()> {
+    let engines = assembly.engines;
     let config = Config::load_with_params(config_path, params)?;
     let config_dir = Path::new(config_path)
         .parent()
@@ -102,7 +103,7 @@ pub fn run_repair_command(
     }
 
     let (report, every_chunk) =
-        execute_repair(engines, &mut plan, &state, repair_plan, config_path)?;
+        execute_repair(assembly, &mut plan, &state, repair_plan, config_path)?;
     emit_report(&report, &format)?;
     if seeded!("repair-of-a-failed-chunk-exits-0", true, false) {
         return Ok(());
@@ -210,12 +211,13 @@ fn carry_chunk_index(
 
 /// Export the chunks of `repair_plan` again and record them: the report, and the first error of a chunk that failed while the others were repaired.
 pub fn execute_repair(
-    engines: crate::source::engine_interface::Engines,
+    assembly: crate::pipeline::Assembly,
     plan: &mut ResolvedRunPlan,
     state: &StateStore,
     repair_plan: RepairPlan,
     config_path: &str,
 ) -> Result<(RepairReport, Result<()>)> {
+    let engines = assembly.engines;
     let _run_lease = if seeded!("repair-rewrites-chunks-beside-a-live-run", false, true) {
         Some(chunked::claim_export_progress(
             state,
@@ -243,7 +245,7 @@ pub fn execute_repair(
     job::metrics::recorded(state, plan, REPAIR_MODE, |summary| {
         let repaired = export_chunks_again(
             (plan, state, &*dest),
-            (engines, &mut src),
+            (assembly, &mut src),
             &repair_plan.actions,
             summary,
             (&mut results, &mut every_chunk),
@@ -285,8 +287,8 @@ fn export_chunks_again(
         &StateStore,
         &dyn crate::destination::Destination,
     ),
-    (engines, src): (
-        crate::source::engine_interface::Engines,
+    (assembly, src): (
+        crate::pipeline::Assembly,
         &mut Box<dyn crate::source::Source>,
     ),
     actions: &[RepairAction],
@@ -305,7 +307,7 @@ fn export_chunks_again(
         let parts_before = summary.manifest_parts.len();
         let outcome = run_chunked_sequential(
             single::Reader {
-                engines,
+                assembly,
                 src,
                 types: open_columns::TypesFrom::Question,
             },
@@ -703,12 +705,13 @@ fn emit_plan(plan: &RepairPlan, format: &RepairOutputFormat) -> Result<()> {
         RepairOutputFormat::Pretty => print!("{}", plan_text(plan)),
         RepairOutputFormat::Json(None) => println!("{}", plan.to_json_pretty()?),
         RepairOutputFormat::Json(Some(path)) => {
-            std::fs::write(path, plan.to_json_pretty()?).map_err(|e| {
-                crate::error::coded(
-                    crate::error::codes::CLI_OUTPUT_UNWRITABLE,
-                    format!("cannot write repair plan '{}': {}", path, e),
-                )
-            })?;
+            crate::private_file::write(std::path::Path::new(path), plan.to_json_pretty()?)
+                .map_err(|e| {
+                    crate::error::coded(
+                        crate::error::codes::CLI_OUTPUT_UNWRITABLE,
+                        format!("cannot write repair plan '{}': {}", path, e),
+                    )
+                })?;
             println!("Repair plan written to: {}", path);
         }
     }
@@ -720,12 +723,13 @@ fn emit_report(report: &RepairReport, format: &RepairOutputFormat) -> Result<()>
         RepairOutputFormat::Pretty => print_report_pretty(report),
         RepairOutputFormat::Json(None) => println!("{}", report.to_json_pretty()?),
         RepairOutputFormat::Json(Some(path)) => {
-            std::fs::write(path, report.to_json_pretty()?).map_err(|e| {
-                crate::error::coded(
-                    crate::error::codes::CLI_OUTPUT_UNWRITABLE,
-                    format!("cannot write repair report '{}': {}", path, e),
-                )
-            })?;
+            crate::private_file::write(std::path::Path::new(path), report.to_json_pretty()?)
+                .map_err(|e| {
+                    crate::error::coded(
+                        crate::error::codes::CLI_OUTPUT_UNWRITABLE,
+                        format!("cannot write repair report '{}': {}", path, e),
+                    )
+                })?;
             println!("Repair report written to: {}", path);
         }
     }
@@ -1066,7 +1070,7 @@ mod tests {
         )
         .unwrap();
         let err = run_repair_command(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             path.to_str().unwrap(),
             "absent",
             None,
@@ -1104,7 +1108,7 @@ mod tests {
             .unwrap()
             .expect("the live run's lease");
         let err = execute_repair(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &mut plan,
             &repair,
             actions(),
@@ -1121,7 +1125,7 @@ mod tests {
         );
         drop(held);
         let after = execute_repair(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &mut plan,
             &repair,
             actions(),
@@ -1540,6 +1544,7 @@ mod tests {
         f.repair("r1", None).unwrap();
         let dest = crate::destination::create_destination(&dest_cfg(&f.exp())).unwrap();
         let rec = crate::pipeline::manifest_reconcile::reconcile_manifest_against_listing(
+            crate::pipeline::TEST_ASSEMBLY.warehouses,
             &f.manifest().unwrap(),
             &dest.list_prefix("").unwrap(),
             "",
@@ -1624,7 +1629,7 @@ mod tests {
             skipped: Vec::new(),
         };
         let err = execute_repair(
-            crate::pipeline::TEST_ENGINES,
+            crate::pipeline::TEST_ASSEMBLY,
             &mut plan,
             &state,
             actions,
@@ -1647,7 +1652,7 @@ mod tests {
             let before = listing(&prefix);
             let actions = one_action(&plan, "1");
             let err = execute_repair(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 &mut plan,
                 &state,
                 actions,
@@ -1718,7 +1723,7 @@ mod tests {
         };
         let repair = |report: String, execute: bool| {
             run_repair_command(
-                crate::pipeline::TEST_ENGINES,
+                crate::pipeline::TEST_ASSEMBLY,
                 cfg.to_str().unwrap(),
                 "orders",
                 None,

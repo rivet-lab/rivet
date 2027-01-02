@@ -211,6 +211,59 @@ pub fn pg_table_on(url: &str, table: &str, cols: &str) -> PgTable {
     PgTable::adopt_on(url, table.to_string())
 }
 
+/// A database of its own on the CDC server, dropped with its sessions: a slot made in it reads no other cell's transactions.
+pub struct CdcDb {
+    name: String,
+    url: String,
+}
+
+impl CdcDb {
+    /// Create the database, named after `label`.
+    pub fn new(label: &str) -> Self {
+        let name = unique_name(label).to_lowercase();
+        let mut admin = postgres::Client::connect(super::env::postgres_cdc_url(), postgres::NoTls)
+            .expect("connect cdc admin");
+        admin
+            .batch_execute(&format!("CREATE DATABASE {name}"))
+            .expect("create dedicated cdc db");
+        let base = super::env::postgres_cdc_url()
+            .rsplit_once('/')
+            .expect("cdc url has a /db path")
+            .0;
+        Self {
+            url: format!("{base}/{name}"),
+            name,
+        }
+    }
+    /// Its URL.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+    /// Its name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// A session in it.
+    pub fn connect(&self) -> postgres::Client {
+        postgres::Client::connect(&self.url, postgres::NoTls).expect("connect dedicated cdc db")
+    }
+}
+
+impl Drop for CdcDb {
+    fn drop(&mut self) {
+        if let Ok(mut admin) =
+            postgres::Client::connect(super::env::postgres_cdc_url(), postgres::NoTls)
+        {
+            let _ = admin.batch_execute(&format!(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                 WHERE datname = '{}' AND pid <> pg_backend_pid()",
+                self.name
+            ));
+            let _ = admin.batch_execute(&format!("DROP DATABASE IF EXISTS {}", self.name));
+        }
+    }
+}
+
 /// A login of its own on one PostgreSQL server, dropped with what it owns and was granted in the server's `rivet` database.
 pub struct PgRole {
     server: String,
@@ -347,12 +400,17 @@ pub fn publish_for_the_standby(slot: &str, table: &str) -> Slot {
     panic!("fixture: the standby never held publication {slot}");
 }
 
+/// The server's version as `server_version_num`.
+pub fn server_version(client: &mut postgres::Client) -> i32 {
+    client
+        .query_one("SELECT current_setting('server_version_num')::int4", &[])
+        .expect("ask the server's version")
+        .get(0)
+}
+
 /// Create `slot` as a first run of rivet does on this server: `pgoutput` with a publication over `tables` from PostgreSQL 14 on, `test_decoding` below it.
 pub fn anchor_slot(client: &mut postgres::Client, slot: &str, tables: &[&str]) {
-    let row = client
-        .query_one("SELECT current_setting('server_version_num')::int4", &[])
-        .expect("ask the server's version");
-    if row.get::<_, i32>(0) < 140_000 {
+    if server_version(client) < 140_000 {
         return text_slot(client, slot);
     }
     publish_tables(client, slot, tables);

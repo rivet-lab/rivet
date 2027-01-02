@@ -20,7 +20,7 @@ pub fn test_plan() -> ResolvedRunPlan {
         export_name: "orders".into(),
         partition_rollover: None,
         source_table: None,
-        base_query: "SELECT 1".into(),
+        base_query: crate::sql::Statement::in_test("SELECT 1"),
         query_template: None,
         catalog_query: None,
         destination_written: None,
@@ -30,6 +30,7 @@ pub fn test_plan() -> ResolvedRunPlan {
         compression: CompressionType::None,
         compression_level: None,
         max_file_size_bytes: None,
+        upload_parallelism: None,
         skip_empty: false,
         meta_columns: Default::default(),
         destination: DestinationConfig {

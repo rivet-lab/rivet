@@ -70,6 +70,16 @@ impl<'a> MetaConn<'a> {
         self.sessions.engines()
     }
 
+    /// The assembly the run received from the bin.
+    pub(crate) fn assembly(&self) -> crate::pipeline::Assembly {
+        self.sessions.assembly()
+    }
+
+    /// The warehouses of the run's assembly.
+    pub(crate) fn warehouses(&self) -> crate::load::target::Warehouses {
+        self.assembly().warehouses
+    }
+
     /// The `result` of an export; one that delivered leaves the connection to the next export of the run.
     pub(crate) fn handed_back(self, result: Result<()>) -> Result<()> {
         if let (Ok(()), Some(src)) = (&result, self.src) {
@@ -122,7 +132,7 @@ impl<'a> MetaConn<'a> {
 #[cfg(test)]
 pub(super) fn test_sessions() -> &'static RunSessions {
     Box::leak(Box::new(RunSessions::of_run(
-        crate::pipeline::TEST_ENGINES,
+        crate::pipeline::TEST_ASSEMBLY,
         2,
     )))
 }
