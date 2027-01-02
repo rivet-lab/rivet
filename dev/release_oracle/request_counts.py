@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 from ..pytools import registry
 from ..pytools.e2e import s3_make_bucket
 from . import perf_load, perf_matrix, perf_stream, perf_table, property_no_silent_null, property_no_silent_null_cdc
-from .core import ROOT, container_for_port, docker_exec, read_yaml, run
+from .core import ROOT, isolate_state_db, read_yaml, run
 from .live_owners import SOURCE_ENGINES
 from .perf import _CountingProxy, _MongoRequests
 from .perf_reference import proxied
@@ -135,30 +135,23 @@ class _Cut:
         self.sock.shutdown(how)
 
 
-def _state_sql(statement: str) -> None:
-    """Run `statement` on the stand's state server; a refusal raises."""
-    server = registry.stand_entries()["postgres-state"]
-    url = urlsplit(server["url"])
-    if not (p := docker_exec(container_for_port(server["host_port"]) or server["container"], "psql", "-qU", url.username or "", "-d", url.path[1:], "-c", statement)).ok:
-        raise RuntimeError(f"{statement}: {p.why}")
+def _state(template: str = "template1") -> str:
+    """The URL of a new database on the stand's state server, a copy of `template`, dropped when the command ends."""
+    if not (url := isolate_state_db(registry.stand_entries()["postgres-state"]["url"], registry.mint("counts"), template)):
+        raise RuntimeError("the stand's state server gave no database")
+    return url
 
 
 @functools.cache
 def _migrated(binary: Path) -> str:
     """The name of a state database `binary` has migrated, the template of every case's own."""
-    name = registry.mint("counts")
-    _state_sql(f"CREATE DATABASE {name}")
+    url = _state()
     with tempfile.TemporaryDirectory() as d:
-        (Path(d) / "c.yaml").write_text(json.dumps({"source": {"type": "postgres", "url": _state_url(name)}, "exports": [
+        (Path(d) / "c.yaml").write_text(json.dumps({"source": {"type": "postgres", "url": url}, "exports": [
             {"name": "e", "table": "t", "format": "parquet", "destination": {"type": "local", "path": "./out/"}}]}))
-        if not (p := run([str(binary), "state", "show", "-c", "c.yaml"], cwd=Path(d), env={"RIVET_STATE_URL": _state_url(name)})).ok:
+        if not (p := run([str(binary), "state", "show", "-c", "c.yaml"], cwd=Path(d), env={"RIVET_STATE_URL": url})).ok:
             raise RuntimeError(f"no state store: {p.why}")
-    return name
-
-
-def _state_url(database: str) -> str:
-    """The URL of `database` on the state server."""
-    return urlsplit(registry.stand_entries()["postgres-state"]["url"])._replace(path=f"/{database}").geturl()
+    return urlsplit(url).path[1:]
 
 
 def _filled(value: object, names: dict[str, str]) -> object:
@@ -188,10 +181,9 @@ def _source(engine: str, case: Case) -> Iterator[tuple[dict, str, list[str], obj
 def count(binary: Path, engine: str, case: Case) -> dict[str, list[int]] | None:
     """What each step of `case` sent, in the order of `WHAT`; None when the engine has no such mode, which the first command says before it connects."""
     with _source(engine, case) as (config, url, tables, change):
-        work, database, target = Path(tempfile.mkdtemp(prefix="rivet-oracle-counts-")), registry.mint("counts"), None
-        _state_sql(f"CREATE DATABASE {database} TEMPLATE {_migrated(binary)}")
+        work, target = Path(tempfile.mkdtemp(prefix="rivet-oracle-counts-")), None
         source, via = proxied(engine, url, CuttingProxy, exact=True)
-        state, state_via = proxied("postgres", _state_url(database))
+        state, state_via = proxied("postgres", _state(_migrated(binary)))
         try:
             if case.loads:
                 target = perf_load.target()
@@ -226,7 +218,6 @@ def count(binary: Path, engine: str, case: Case) -> dict[str, list[int]] | None:
             state.close()
             if target:
                 target.close()
-            _state_sql(f"DROP DATABASE {database} WITH (FORCE)")
             shutil.rmtree(work, ignore_errors=True)
 
 
@@ -311,7 +302,7 @@ def self_test() -> None:
     ask = [b"\0" * 12 + (2013).to_bytes(4, "little") + b"\0" * 10 + name + b"\0" for name in (b"hello", b"find", b"getMore")]
     wire, counter = b"".join((len(m) + 4).to_bytes(4, "little") + m[4:] + b"\0" * 4 for m in ask), _MongoRequests()
     assert sum(counter.client(wire[i:i + 7]) for i in range(0, len(wire), 7)) == 2, "two commands beside a `hello`, however the bytes arrive"
-    proxied("", "http://127.0.0.1:1")[0].close()
+    proxied("", perf_load.STORE["url"])[0].close()
     record = read_yaml(RECORD)
     assert tuple(record) == SOURCE_ENGINES, f"{RECORD.name} holds {tuple(record)}"
     counted_cases = {k.partition(": ")[0] for rows in record.values() for k in rows}
@@ -330,17 +321,11 @@ def main(argv: list[str]) -> int:
     engines = SOURCE_ENGINES if argv[0] == "all" else (argv[0],)
     binary, more = Path(argv[1]).resolve(), argv[2:]
     _stand()
-    for b in (binary, *map(Path, more[1:])):
-        _migrated(b.resolve())
-    try:
-        if more[:1] == ["--write"]:
-            write(binary, engines, Path(more[1]).resolve() if more[1:] else None)
-            return 0
-        with ThreadPoolExecutor() as pool:
-            return max(pool.map(functools.partial(check, binary), engines))
-    finally:
-        for b in {binary, *(Path(m).resolve() for m in more[1:])}:
-            _state_sql(f"DROP DATABASE IF EXISTS {_migrated(b)} WITH (FORCE)")
+    if more[:1] == ["--write"]:
+        write(binary, engines, Path(more[1]).resolve() if more[1:] else None)
+        return 0
+    with ThreadPoolExecutor() as pool:
+        return max(pool.map(functools.partial(check, binary), engines))
 
 
 if __name__ == "__main__":
