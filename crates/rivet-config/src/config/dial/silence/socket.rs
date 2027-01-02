@@ -9,8 +9,56 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-/// How often the sockets are looked at; data that came in and was read between two looks counts as silence, so it is short.
+/// How often the sockets are looked at.
 const LOOK: Duration = Duration::from_millis(100);
+
+/// What the system tells of a TCP connection.
+#[cfg(target_os = "linux")]
+type Told = libc::tcp_info;
+#[cfg(target_os = "macos")]
+type Told = libc::tcp_connection_info;
+
+/// The bytes `socket` has received since it was opened; a system that does not count them tells 0.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[expect(
+    unsafe_code,
+    reason = "no safe call asks the system for its counters of a connection"
+)]
+fn received(socket: &SockRef<'_>) -> u64 {
+    use std::os::fd::AsRawFd as _;
+    #[cfg(target_os = "linux")]
+    let asked = libc::TCP_INFO;
+    #[cfg(target_os = "macos")]
+    let asked = libc::TCP_CONNECTION_INFO;
+    let mut told = MaybeUninit::<Told>::zeroed();
+    let mut size = libc::socklen_t::try_from(size_of::<Told>()).unwrap_or(0);
+    // SAFETY: the call writes at most `size` bytes into `told`, whose size that is.
+    let failed = unsafe {
+        let to = told.as_mut_ptr().cast();
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            asked,
+            to,
+            &raw mut size,
+        )
+    };
+    if failed != 0 {
+        return 0;
+    }
+    // SAFETY: zeroed above, and every field is a plain number, for which zeros and what the system wrote are values.
+    let told = unsafe { told.assume_init() };
+    #[cfg(target_os = "linux")]
+    return told.tcpi_bytes_received;
+    #[cfg(target_os = "macos")]
+    return told.tcpi_rxbytes;
+}
+
+/// Nothing is asked of a system whose counters rivet does not know.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn received(_socket: &SockRef<'_>) -> u64 {
+    0
+}
 
 /// A driver's TCP connection, known by its descriptor and both its ends; the driver may close it at any time.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,6 +118,8 @@ struct Entry {
     quiet_since: Instant,
     patience: Duration,
     asked: Option<Receiver<bool>>,
+    /// The bytes the connection had received at the last look.
+    received: u64,
 }
 
 impl Entry {
@@ -80,15 +130,20 @@ impl Entry {
         self.asked = None;
     }
 
+    /// Whether data came in since the last look, also when the driver has read it by now.
+    fn was_sent_data(&mut self) -> bool {
+        let received = self.connection.look(received).unwrap_or(self.received);
+        received != std::mem::replace(&mut self.received, received)
+    }
+
     /// Look at the connection once; `false` once there is nothing left to watch.
     fn is_watched(&mut self) -> bool {
-        match self.connection.is_quiet() {
-            None => return false,
-            Some(false) => {
-                self.heard();
-                return true;
-            }
-            Some(true) => {}
+        let Some(quiet) = self.connection.is_quiet() else {
+            return false;
+        };
+        if self.was_sent_data() || !quiet {
+            self.heard();
+            return true;
         }
         let Some(asked) = &self.asked else {
             if self.quiet_since.elapsed() >= self.patience {
@@ -164,6 +219,7 @@ pub fn watch(fd: RawFd, server: Arc<Server>) {
         patience: server.patience.first,
         server,
         asked: None,
+        received: 0,
     };
     crate::error::best_effort("watching a connection", WATCH.send(entry));
 }

@@ -640,6 +640,31 @@ fn a_silent_server_is_given_up(kind: SourceType) {
     assert!(!run.status.success(), "{ran}");
 }
 
+/// A run that reads a page a second for longer than rivet trusts a silence opens one connection on a SQL source.
+fn a_busy_source_is_not_asked_aside(kind: SourceType) {
+    const PAGES: i64 = 40;
+    let LiveSource::Sql(engine) = LiveSource::of(kind) else {
+        return;
+    };
+    let (table, _guard) = engine.range_table("busy");
+    engine.insert(&table, 1..=PAGES * 10, 5, Some(7));
+    let lines = [
+        "chunk_by_key: id",
+        "chunk_size: 10",
+        "tuning: {batch_size: 10, throttle_ms: 1000, max_retries: 0}",
+    ];
+    let rig = engine.staged(engine.rig(&table), "chunked", &lines);
+    let (rig, forward) = rig.behind_a_forward();
+    let began = std::time::Instant::now();
+    rig.run_ok();
+    let took = began.elapsed().as_secs();
+    assert!(
+        took > 32,
+        "the run took {took} s, too short to be asked about"
+    );
+    assert_eq!(forward.accepted(), 1, "connections in {took} s");
+}
+
 /// A read whose server says nothing for longer than rivet waits before it asks delivers every row while the server still answers a login; once the server is gone the run ends retryable within two minutes, and a rerun delivers. Fix cell of #2135 (postgres, mysql, mssql, oracle).
 fn a_silent_read_ends_only_with_its_server(kind: SourceType) {
     const ROWS: i64 = 5000;
@@ -653,7 +678,10 @@ fn a_silent_read_ends_only_with_its_server(kind: SourceType) {
             &[],
             |_| slow.holds_an_answer(),
             |_| {
-                std::thread::sleep(std::time::Duration::from_secs(45));
+                let held = std::time::Instant::now();
+                a_busy_source_is_not_asked_aside(kind);
+                let left = std::time::Duration::from_secs(45).saturating_sub(held.elapsed());
+                std::thread::sleep(left);
                 slow.let_answers_through();
             },
         )
