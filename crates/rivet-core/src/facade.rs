@@ -208,12 +208,11 @@ pub mod sql {
         TableName, UNHELD_KEY, aggregate_sql, answering_sql, answers_of, bare_column_source,
         bounded_count_sql, bucket_sql, chunk_count_sql, chunk_sql, cursor_edge_sql, first_relation,
         first_row_sql, incremental_rows_sql, incremental_sql, key_window_sql, keyset_page_sql,
-        null_count_sql, null_key_probe_sql, null_row_probe_sql, oracle_catalog_name,
-        oracle_catalog_preds, outer_from_relation, quote_ident, reconcile_count_sql,
-        relations_read, row_count_sql, row_estimate_sql, row_set, rows_of_one_relation,
-        select_all_of, shared_text, single_relation, strip_select_star_from,
-        strip_simple_projection_from, table_from_simple_query, time_window_sql, tuple_page_sql,
-        value_counts_sql, without_values,
+        null_count_sql, null_key_probe_sql, oracle_catalog_name, oracle_catalog_preds,
+        outer_from_relation, quote_ident, reconcile_count_sql, relations_read, row_count_sql,
+        row_estimate_sql, row_set, rows_of_one_relation, select_all_of, shared_text,
+        single_relation, strip_select_star_from, strip_simple_projection_from,
+        table_from_simple_query, time_window_sql, tuple_page_sql, value_counts_sql, without_values,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub use crate::sql::{first_rows_clause, row_at_clause};

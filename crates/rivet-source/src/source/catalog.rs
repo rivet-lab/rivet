@@ -10,8 +10,6 @@ use crate::types::{ColumnOverrides, TypeMapping};
 pub enum HoldsNull {
     /// It is declared so that it can hold NULL.
     Declared,
-    /// A row of the query holds NULL in it now.
-    Now,
 }
 
 /// A column the source holds a value of in rows its log has no change for.

@@ -93,50 +93,6 @@ impl MadeQuery {
         made
     }
 
-    /// The query of each part that makes NULL, with no other such part, sent as it is and read from a view.
-    pub fn one_for_each_null() -> Vec<[Self; 2]> {
-        let plain = Self {
-            from: From::Alone,
-            cursor: Cursor::Own,
-            grouping: Grouping::Not,
-            ending: Ending::Not,
-            read: Read::AsIs,
-        };
-        [
-            Self {
-                from: From::Left,
-                cursor: Cursor::Joined,
-                ..plain
-            },
-            Self {
-                cursor: Cursor::Expression,
-                ..plain
-            },
-            Self {
-                cursor: Cursor::Subquery,
-                ..plain
-            },
-            Self {
-                grouping: Grouping::Rollup,
-                ..plain
-            },
-            Self {
-                ending: Ending::UnionOfNull,
-                ..plain
-            },
-        ]
-        .map(|q| {
-            [
-                q,
-                Self {
-                    read: Read::View,
-                    ..q
-                },
-            ]
-        })
-        .to_vec()
-    }
-
     /// The select over `t` before it is read in any other way.
     fn select(self, engine: SqlEngine, t: &str) -> String {
         let from = match self.from {

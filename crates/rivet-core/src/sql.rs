@@ -278,17 +278,11 @@ pub fn bounded_count_sql(engine: SqlEngine, table_ident: &str, cap: usize) -> St
 
 /// One row iff `col` of the base query holds a NULL, read unordered so the server stops at the first one.
 pub fn null_key_probe_sql(engine: SqlEngine, col: &str, base_query: &Statement) -> Statement {
-    null_row_probe_sql(engine, &[col], base_query)
-}
-
-/// One row iff a row of the base query holds NULL in every one of `cols`.
-pub fn null_row_probe_sql(engine: SqlEngine, cols: &[&str], base_query: &Statement) -> Statement {
     let from = match strip_simple_projection_from(base_query) {
         Some(table_ident) => table_ident.to_string(),
         None => format!("({base_query}) {}", derived(engine, "_rivet_nullprobe")),
     };
-    let null = |col: &&str| format!("{} IS NULL", quote_ident(engine, col));
-    let null = cols.iter().map(null).collect::<Vec<_>>().join(" AND ");
+    let null = format!("{} IS NULL", quote_ident(engine, col));
     Statement::spelled(engine.select_first(1, false, &format!("1 FROM {from} WHERE {null}")))
 }
 
@@ -1138,10 +1132,10 @@ mod tests {
     use crate::sql::{
         FoundRelation, KeyEnd, NamePart, Statement, TableName, aggregate_sql, answers_of,
         bare_column_source, bounded_count_sql, comment_len, count_expr, find_from_keyword,
-        first_relation, null_key_probe_sql, null_row_probe_sql, oracle_catalog_preds,
-        outer_from_relation, outer_keyword, relations_read, row_set, rows_of_one_relation,
-        select_over, single_relation, skip_blank, split_select_list, strip_prefix_ascii_ci,
-        strip_select_star_from, strip_simple_projection_from,
+        first_relation, null_key_probe_sql, oracle_catalog_preds, outer_from_relation,
+        outer_keyword, relations_read, row_set, rows_of_one_relation, select_over, single_relation,
+        skip_blank, split_select_list, strip_prefix_ascii_ci, strip_select_star_from,
+        strip_simple_projection_from,
     };
 
     /// The text a test asks a source with.
@@ -1417,10 +1411,6 @@ mod tests {
             ),
             "SELECT 1 FROM (SELECT id FROM orders WHERE x > 1) AS _rivet_nullprobe \
              WHERE \"id\" IS NULL LIMIT 1"
-        );
-        assert_eq!(
-            null_row_probe_sql(SqlEngine::Postgres, &["c", "d"], &asked("SELECT * FROM t")),
-            "SELECT 1 FROM t WHERE \"c\" IS NULL AND \"d\" IS NULL LIMIT 1"
         );
         // Never a COUNT — that full scan was the whole problem.
         assert!(
