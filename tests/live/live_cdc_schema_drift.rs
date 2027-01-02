@@ -1716,6 +1716,36 @@ fn stops_at_two_added_columns(
     stops_until_accepted_or_re_baselined(scn, exec, unlogged);
 }
 
+/// One table of a stream, changed so that no log tells of its earlier rows, is read again by an export of its own, as the refusal says, and the stream goes on without it.
+fn one_table_is_read_again_alone(
+    own: CdcScenario,
+    stream: impl FnOnce(&str) -> CdcScenario,
+    exec: &dyn Fn(&str),
+    add: &dyn Fn(&str, &str) -> String,
+) {
+    let mut own = own;
+    let mut stream = stream(own.rig.cdc_table());
+    for id in 1..=2 {
+        own.insert(id);
+        stream.insert(id);
+    }
+    stream.rig.run_ok();
+    exec(&add(&own.table, "d"));
+    own.insert(3);
+    stream.insert(3);
+    let said = stream
+        .rig
+        .refuses_twice_then(&["run"], &[], NOT_LOGGED, vec![]);
+    assert!(
+        said.contains("take it out of this export and give it an export of its own"),
+        "{said}"
+    );
+    let left = stream.rig.cdc_table().to_string();
+    stream.rig = stream.rig.tables(&[&left]);
+    stream.rig.run_ok();
+    own.rig.run_ok();
+}
+
 /// A default added while a run is open: that run goes on past it, and ClickHouse holds the value, its last space too, in the rows the run read before.
 fn an_open_run_takes_the_added_default(mut scn: CdcScenario, db: &Db, exec: &dyn Fn(&str)) {
     let add = format!(
@@ -2087,6 +2117,19 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                 a_default_reaches_the_earlier_rows(scn, &db, &exec, &add, &source);
                 let scn = slot(CdcScenario::pg_with("add_rows_pg", COLS, baselined));
                 stops_at_two_added_columns(scn, &exec, &per_row);
+                one_table_is_read_again_alone(
+                    slot(CdcScenario::pg_with("add_own_pg", COLS, baselined)),
+                    |own| {
+                        let both = |r: Rig, t: &str| baselined(r, t).tables(&[t, own]);
+                        slot(
+                            CdcScenario::pg_with("add_left_pg", COLS, both)
+                                .without_slot()
+                                .0,
+                        )
+                    },
+                    &exec,
+                    &per_row,
+                );
                 let scn = slot(CdcScenario::pg_with("hot_dflt_pg", COLS, open));
                 an_open_run_takes_the_added_default(scn, &db, &exec);
             };
@@ -2118,6 +2161,16 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                     )
                 };
                 stops_at_two_added_columns(scn, &|q| each_statement(q, &exec), &per_row);
+                one_table_is_read_again_alone(
+                    CdcScenario::mysql_with("add_own_my", COLS, baselined),
+                    |own| {
+                        CdcScenario::mysql_with("add_left_my", COLS, |r, t| {
+                            baselined(r, t).tables(&[t, own])
+                        })
+                    },
+                    &|q| each_statement(q, &exec),
+                    &per_row,
+                );
                 let mut without_process = None;
                 let mut scn = CdcScenario::mysql_with("drop_dflt_my", COLS, |r, t| {
                     let user = without_process.insert(GrantUser::whole_table(t));
@@ -2194,6 +2247,17 @@ fn an_added_column_the_server_fills_reaches_the_earlier_rows(kind: SourceType) {
                     )
                 };
                 stops_at_two_added_columns(scn, &|q| each_statement(q, &ora_exec), &per_row);
+                one_table_is_read_again_alone(
+                    CdcScenario::oracle_with("add_own_or", baselined),
+                    |own| {
+                        CdcScenario::oracle_with("add_left_or", |r, _| {
+                            let t = r.cdc_table().to_string();
+                            baselined(r, &t).tables(&[&t, own])
+                        })
+                    },
+                    &|q| each_statement(q, &ora_exec),
+                    &per_row,
+                );
             });
         }
         LiveSource::Mongo => {

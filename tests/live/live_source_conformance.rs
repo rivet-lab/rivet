@@ -1007,8 +1007,9 @@ fn names_what_the_server_fills(s: &mut Noted, engine: SqlEngine, table: &str) {
         assert_eq!(hidden, ["bare"], "a policy hides the rows");
         let slow = engine.view("conf_slow", "SELECT pg_sleep(9) IS NULL AS c");
         s.limit_statements(StatementLimits {
-            statement_timeout_s: 1,
+            statement_timeout_s: 9,
             lock_timeout_s: 1,
+            question_timeout_s: 1,
         })
         .unwrap();
         assert_eq!(in_rows(s, slow.name(), "c"), ["c"], "a read past its limit");

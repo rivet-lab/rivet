@@ -328,7 +328,8 @@ impl PostgresSource {
             return Ok(Vec::new());
         }
         let sql = held_in_rows_sql(table, columns);
-        let read = read_pinned_within(&mut self.client, self.limits, |client| {
+        let limits = self.limits.for_questions();
+        let read = read_pinned_within(&mut self.client, limits, |client| {
             client
                 .query_one(&sql, &[])?
                 .try_get::<_, Option<Vec<bool>>>(0)

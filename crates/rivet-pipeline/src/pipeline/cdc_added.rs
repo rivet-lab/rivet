@@ -271,8 +271,10 @@ impl Settled {
                  keep what they hold now while the source holds something else. Nothing past the \
                  last delivered change was acknowledged. If what those rows hold is right (the new \
                  values equal the old ones, or the old rows do not matter), run `rivet state accept \
-                 -c <config> --export {export}` and the stream goes on. Otherwise: {}",
+                 -c <config> --export {export}` and the stream goes on; a row changed in the source after \
+                 that arrives as it is now. Otherwise read the rows again. {} Or the whole stream: {}",
                 what.join("; "),
+                crate::source::cdc::checkpoint_identity::RECOVER_ONE_TABLE,
                 crate::source::cdc::checkpoint_identity::RECOVER
             ),
         )
@@ -291,8 +293,10 @@ impl Settled {
                  source holds a value. Nothing past the last delivered change was acknowledged. \
                  If NULL in those rows is right (the column was added empty and filled by UPDATE, or \
                  the old rows do not matter), run `rivet state accept -c <config> --export {export}` \
-                 and the stream goes on. Otherwise: {}",
+                 and the stream goes on; a row changed in the source after that arrives with its value. \
+                 Otherwise read the rows again. {} Or the whole stream: {}",
                 self.unknown.join(", "),
+                crate::source::cdc::checkpoint_identity::RECOVER_ONE_TABLE,
                 crate::source::cdc::checkpoint_identity::RECOVER
             ),
         )

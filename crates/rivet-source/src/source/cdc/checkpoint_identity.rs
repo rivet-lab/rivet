@@ -16,6 +16,13 @@ pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpo
      re-reads every table after, so nothing falls between the two. A separate `mode: full` \
      export does not re-baseline the stream.";
 
+/// The remedy that reads one table of a stream again and leaves the rest of the stream as it is.
+pub const RECOVER_ONE_TABLE: &str = "To read only this table again, take it out of this export \
+     and give it an export of its own, with a name, a destination, a checkpoint and (PostgreSQL) a \
+     slot or (MySQL) a `server_id` no other export has, and `cdc.initial: snapshot`; if a warehouse \
+     load consumes it, truncate its `<table>__changes` table before the next load. The other \
+     tables go on from where the stream is.";
+
 /// A refusal of `code` whose text is `why`.
 fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
     seeded!(
