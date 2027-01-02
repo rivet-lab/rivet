@@ -488,7 +488,7 @@ fn another_config_of_the_same_name_reads_no_drift(e: SqlEngine) {
     }
 }
 
-/// A `partition_by` export of an unchanged table reads no drift in any mode, on any command, and the decimal retyped at the source is refused. Fix cell of #2115.
+/// A `partition_by` export of an unchanged table reads no drift in any mode, on any command, and the decimal retyped at the source, by its precision alone as an earlier guess would hide it, is refused. Fix cell of #2115.
 fn a_partitioned_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
     let LiveSource::Sql(e) = LiveSource::of(kind) else {
         unreachable!("the capability seam refuses chunked mode on {kind:?}")
@@ -508,7 +508,7 @@ fn a_partitioned_export_of_an_unchanged_table_reads_no_drift(kind: SourceType) {
             .staged(e.rig(&table), mode, &lines)
             .dest_path(out.path().join("{partition}"));
         an_unchanged_decimal_is_no_drift(e, &rig, 3, &|| rig.cli(&["run"]));
-        e.retype(&table, "amount", &e.decimal(12, 4));
+        e.retype(&table, "amount", &e.decimal(12, 2));
         for command in ["check", "plan", "run"] {
             let refused = rig.cli(&[command]);
             assert_refused(&refused, Refused::by_code("RIVET_RUN_SCHEMA_DRIFT", 4));
