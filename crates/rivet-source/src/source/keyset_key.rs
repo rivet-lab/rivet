@@ -2,13 +2,14 @@
 
 use arrow::datatypes::{DataType, TimeUnit as ArrowUnit};
 
+use crate::answer::Answer;
 use crate::config::SourceType;
 use crate::config::capability::{EngineCapabilities as _, KeyForm, UnorderedKey};
 use crate::error::Result;
 use crate::source::ExportRequest;
 use crate::sql::dialect::{SqlEngine, uuid_text_in_any_case_sql};
 use crate::types::override_table::{Kind, kind_of};
-use crate::types::{Delivery, RivetType, TextForm, TimeUnit, TypeMapping};
+use crate::types::{Delivery, EngineTypes, OrderBreak, RivetType, TextForm, TimeUnit, TypeMapping};
 
 /// The fractional-second digits a microsecond timestamp keeps.
 pub const MICROSECOND_DIGITS: i32 = 6;
@@ -54,8 +55,7 @@ fn unordered_key(
     if seeded!("seek-key-order-unchecked", true, false) {
         return None;
     }
-    let named = mapping.source_native_type.as_str();
-    let native = named.split_once('(').map_or(named, |(base, _)| base).trim();
+    let native = native_base(&mapping.source_native_type);
     source.keyset_rules().unordered_keys.iter().find(|key| {
         key.natives.iter().any(|n| n.eq_ignore_ascii_case(native))
             && match key.form {
@@ -223,12 +223,34 @@ pub enum CursorRefusal {
     Unordered(&'static UnorderedKey),
     /// `columns:` declares it a type the server does not sort it by.
     Declared(Held),
+    /// The server does not compare it with the text the cursor holds.
+    Unread(OrderBreak),
     /// The cursor cannot hold a value of it.
     Unrendered(String),
 }
 
+/// Whether the server sorts the column of `mapping` by the relation it compares an incremental cursor by, read bare or through `COALESCE`; `stored` holds the columns under their own types.
+pub fn cursor_order(
+    source: SourceType,
+    types: &dyn EngineTypes,
+    mapping: &TypeMapping,
+    stored: &[TypeMapping],
+    coalesced: bool,
+) -> Answer<(), CursorRefusal> {
+    if let Some(refusal) = cursor_refusal(source, mapping, stored, coalesced) {
+        return Answer::refuted(refusal);
+    }
+    types.seek_order(mapping).map_cause(CursorRefusal::Unread)
+}
+
+/// The name of a native type without its length.
+fn native_base(native: &str) -> &str {
+    let base = native.split_once('(').map_or(native, |(base, _)| base);
+    base.trim()
+}
+
 /// The cause a column cannot be an incremental cursor, read bare or through `COALESCE`, or `None` when it can; `stored` holds the columns under their own types.
-pub fn cursor_refusal(
+fn cursor_refusal(
     source: SourceType,
     mapping: &TypeMapping,
     stored: &[TypeMapping],

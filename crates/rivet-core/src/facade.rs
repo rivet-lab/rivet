@@ -1,7 +1,7 @@
 //! The public surface of rivet-core: every item named outside the crate, by module path.
 
 pub mod answer {
-    pub use crate::answer::{Answer, Evidence, No, Proven, Why};
+    pub use crate::answer::{Answer, Evidence, Fact, No, Proven, Why};
 }
 pub mod seeded {
     #[cfg(feature = "seeded")]
@@ -269,15 +269,15 @@ pub mod test_stub {
 pub mod types {
     pub use crate::types::{
         ColumnOverrides, ColumnSigns, CursorState, Delivery, EngineTypes, FillValue,
-        KEY_OF_MANY_TYPES, META_TEXT_FORM, MICROS_PER_DAY, NANOSECOND_RANGE, RivetType,
+        KEY_OF_MANY_TYPES, META_TEXT_FORM, MICROS_PER_DAY, NANOSECOND_RANGE, OrderBreak, RivetType,
         SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeFidelity, TypeMapping, UnreadTypes,
         build_arrow_field, decimal_plain, derive_fidelity, hex_bytes, is_time_of_day,
         is_zoned_timestamp_label, iso_timestamp_nanos, iso8601_duration, key_type_native,
-        mysql_datetime_text, oracle_fields_text, oracle_timestamp_text, overrides_for_table,
-        overrides_for_unit, parse_column_overrides, parse_type_str, plan_columns,
-        refuse_cursor_case_miss, refuse_override_case_miss, refuse_override_of_no_column,
-        resolve_column, rivet_type_to_arrow, text_remedy, time_beyond_day,
-        timestamp_nanos_or_refuse, untold_key_column, uuid36, with_key_types,
+        listed_order, mysql_datetime_text, oracle_fields_text, oracle_timestamp_text,
+        overrides_for_table, overrides_for_unit, parse_column_overrides, parse_type_str,
+        plan_columns, refuse_cursor_case_miss, refuse_override_case_miss,
+        refuse_override_of_no_column, resolve_column, rivet_type_to_arrow, text_remedy,
+        time_beyond_day, timestamp_nanos_or_refuse, untold_key_column, uuid36, with_key_types,
     };
     #[cfg(any(test, feature = "testkit"))]
     pub mod characterization {

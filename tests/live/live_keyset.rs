@@ -763,6 +763,11 @@ fn keyset_parallel_reads_every_row_once_across_workers() {
 fn keyset_parallel_pg_uuid_key_fans_out_not_collapses() {
     let _pg = needs::<Postgres>();
     const N: usize = 4000;
+    const ENDS: [&str; 3] = [
+        "00000000-0000-0000-0000-000000000000",
+        "ffffffff-ffff-ffff-ffff-fffffffffffe",
+        "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    ];
     let table = unique_name("pg_par_uuid");
     struct PgDropTable(String);
     impl Drop for PgDropTable {
@@ -778,7 +783,9 @@ fn keyset_parallel_pg_uuid_key_fans_out_not_collapses() {
         "CREATE TABLE {table} (id UUID PRIMARY KEY, payload INT NOT NULL);
          INSERT INTO {table} (id, payload)
          SELECT ('00000000-0000-0000-0000-' || lpad(to_hex(g), 12, '0'))::uuid, g
-         FROM generate_series(1, {N}) g;"
+         FROM generate_series(1, {N}) g
+         UNION ALL SELECT unnest('{{{}}}'::uuid[]), 0;",
+        ENDS.join(",")
     ))
     .unwrap();
 
@@ -819,8 +826,9 @@ fn keyset_parallel_pg_uuid_key_fans_out_not_collapses() {
     let (count, keys) = read_uuid_set_fixed(&rig.out_dir(), "id");
     let expected: BTreeSet<String> = (1..=N)
         .map(|n| format!("00000000-0000-0000-0000-{n:012x}"))
+        .chain(ENDS.map(str::to_string))
         .collect();
-    assert_eq!(count, N, "row count must round-trip exactly");
+    assert_eq!(count, N + ENDS.len(), "row count must round-trip exactly");
     assert_eq!(keys, expected, "the uuid set must equal the source");
 }
 

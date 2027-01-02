@@ -68,6 +68,19 @@ pub fn ora_exec_on(url: &str, sql: &str) {
     ora(conn.commit(), "commit");
 }
 
+thread_local! {
+    /// The connection of this thread's [`try_ora_exec`], which runs hundreds of statements in one test.
+    static KEPT: oracledb::Connection = ora_conn();
+}
+
+/// Run one statement once and commit, on a connection the thread keeps; the server's own refusal on failure.
+pub fn try_ora_exec(sql: &str) -> Result<(), String> {
+    KEPT.with(|conn| {
+        conn.execute(sql, &[]).map_err(|e| e.to_string())?;
+        conn.commit().map_err(|e| e.to_string())
+    })
+}
+
 /// Insert one row into the columns `ID` and `L` of `table` from a session whose time zone is `zone`.
 pub fn ora_insert_from_zone(table: &str, zone: &str, id: i64, literal: &str) {
     ora_exec(&format!(

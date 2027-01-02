@@ -362,6 +362,7 @@ impl Rig {
             documents_were: self.documents_were.clone(),
             retyped: self.retyped.clone(),
             bin: self.bin.clone(),
+            answers_apart: self.answers_apart,
             open_files: self.open_files,
             under: self.under.clone(),
             memory_kib: self.memory_kib,

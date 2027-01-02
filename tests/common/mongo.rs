@@ -266,6 +266,31 @@ impl MongoTest {
         });
     }
 
+    /// Adds the document `id` with `n`, its place, as text; the server keeps none for an `_id` it does not take.
+    pub fn put(&self, name: &str, id: Bson, n: usize) {
+        let documents = [doc! { "_id": id, "n": n.to_string() }];
+        let command = doc! { "insert": name, "documents": &documents[..] };
+        self.run_command_on(&self.db, command)
+            .expect("mongo: an insert the server answers");
+    }
+
+    /// The text `field` of every document of `name`, in the order the server sorts `_id`.
+    pub fn sorted_by_id(&self, name: &str, field: &str) -> Vec<String> {
+        self.rt.block_on(async {
+            let coll = self.coll(name);
+            let sorted = coll.find(doc! {}).sort(doc! { "_id": 1 });
+            let docs: Vec<Document> = sorted
+                .await
+                .expect("mongo: find")
+                .try_collect()
+                .await
+                .expect("mongo: read");
+            docs.iter()
+                .map(|d| d.get_str(field).expect("a text field").to_string())
+                .collect()
+        })
+    }
+
     /// Fresh collection of `n` docs `{_id: 1..=n, v: "row<i>"}` (integer `_id`).
     pub fn seed_int_id(&self, name: &str, n: i64) {
         self.drop_collection(name);

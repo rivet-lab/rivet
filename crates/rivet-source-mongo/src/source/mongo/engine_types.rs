@@ -1,9 +1,10 @@
 //! What MongoDB knows about its own column types, as the override table asks it.
 
+use crate::answer::Answer;
 use crate::config::SourceType;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::Kind;
-use crate::types::{EngineTypes, RivetType, TypeMapping};
+use crate::types::{EngineTypes, OrderBreak, RivetType, TypeMapping, listed_order};
 
 use crate::source::mongo::MongoEngine;
 
@@ -14,6 +15,10 @@ impl EngineTypes for MongoEngine {
 
     fn common_kinds(&self) -> Vec<CommonKind> {
         Vec::new()
+    }
+
+    fn seek_order(&self, mapping: &TypeMapping) -> Answer<(), OrderBreak> {
+        listed_order(self, mapping)
     }
 
     fn declares_types(&self) -> bool {

@@ -1,11 +1,12 @@
 //! What SQL Server knows about its own column types, as the override table asks it.
 
+use crate::answer::Answer;
 use crate::config::SourceType;
 use crate::mssql::arrow_convert;
 use crate::mssql::cdc::LEGACY_LOB_REMEDY;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, is_opaque_text_native, kind_of};
-use crate::types::{EngineTypes, RivetType, TypeMapping};
+use crate::types::{EngineTypes, OrderBreak, RivetType, TypeMapping, listed_order};
 
 use crate::mssql::MssqlEngine;
 
@@ -18,6 +19,10 @@ impl EngineTypes for MssqlEngine {
 
     fn common_kinds(&self) -> Vec<CommonKind> {
         arrow_convert::common_kinds()
+    }
+
+    fn seek_order(&self, mapping: &TypeMapping) -> Answer<(), OrderBreak> {
+        listed_order(self, mapping)
     }
 
     fn declares_types(&self) -> bool {

@@ -1,10 +1,11 @@
 //! What MySQL knows about its own column types, as the override table asks it.
 
+use crate::answer::Answer;
 use crate::config::SourceType;
 use crate::mysql::arrow_convert;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::{Kind, is_bit_native};
-use crate::types::{EngineTypes, RivetType, TypeMapping};
+use crate::types::{EngineTypes, OrderBreak, RivetType, TypeMapping, listed_order};
 
 use crate::mysql::MysqlEngine;
 
@@ -15,6 +16,10 @@ impl EngineTypes for MysqlEngine {
 
     fn common_kinds(&self) -> Vec<CommonKind> {
         arrow_convert::common_kinds()
+    }
+
+    fn seek_order(&self, mapping: &TypeMapping) -> Answer<(), OrderBreak> {
+        listed_order(self, mapping)
     }
 
     fn declares_types(&self) -> bool {
@@ -321,6 +326,29 @@ mod tests {
         }
         assert!(MysqlEngine.unordered_text_cursor().is_none());
         assert_eq!(MysqlEngine.stopped_delete(&[]), None);
+    }
+
+    /// The order of a type the engine delivers is a fact, its length aside; a type of another server is not known.
+    #[test]
+    fn only_a_type_of_the_engine_has_a_known_order() {
+        use crate::answer::{Evidence, Fact, No, Why};
+        use crate::types::{SourceColumn, TypeMapping};
+        let told = |native: &str| {
+            let column = SourceColumn::simple("k", native, false);
+            let mapping = TypeMapping::from_source(&column, RivetType::String);
+            let told = MysqlEngine.seek_order(&mapping).settle(|no| no);
+            told.map(|proof| proof.evidence())
+        };
+        assert_eq!(
+            told("VARCHAR(40)"),
+            Ok(Evidence::Fact(Fact::SortsAsItCompares))
+        );
+        assert_eq!(
+            told("bigint unsigned"),
+            Ok(Evidence::Fact(Fact::SortsAsItCompares))
+        );
+        let other = No::NotKnown(Why::NotListed("inet6".to_string()));
+        assert_eq!(told("inet6"), Err(other));
     }
 
     /// The native types MySQL delivers, named as a mapping reports them.

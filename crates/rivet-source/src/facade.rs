@@ -139,7 +139,7 @@ pub mod source {
     pub mod keyset_key {
         pub use crate::source::keyset_key::{
             CursorRefusal, Held, KeyShape, MICROSECOND_DIGITS, UuidKey, Wider, column_refusal,
-            cursor_refusal, cursor_renders, day_split_refusal, keyset_key_refusal, uuid_keys,
+            cursor_order, cursor_renders, day_split_refusal, keyset_key_refusal, uuid_keys,
         };
         #[cfg(any(test, feature = "testkit"))]
         pub mod samples {

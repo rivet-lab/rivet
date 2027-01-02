@@ -448,6 +448,8 @@ mod sec_state_url_query_password;
 mod sec_terminal_inject;
 #[path = "live/sec_tls_defaults.rs"]
 mod sec_tls_defaults;
+#[path = "live/seek_ledger_walk.rs"]
+mod seek_ledger_walk;
 #[path = "live/seek_order_matrix.rs"]
 mod seek_order_matrix;
 #[path = "live/server_scene.rs"]

@@ -172,6 +172,12 @@ const MYSQL_UNORDERED_KEYS: &[UnorderedKey] = &[
         cursor_remedy: "read it as a number through `query:` (`CAST(<column> AS UNSIGNED) AS <name>`) and make that the `cursor_column:`",
     },
     UnorderedKey {
+        natives: &["geometry"],
+        form: KeyForm::Any,
+        cause: "is a spatial type, which the server does not compare with the cursor",
+        cursor_remedy: "name another column as the cursor",
+    },
+    UnorderedKey {
         natives: &["float"],
         form: KeyForm::DeclaredText,
         cause: "is a FLOAT declared text, whose printed digits are not the stored value",

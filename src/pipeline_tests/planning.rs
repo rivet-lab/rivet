@@ -231,9 +231,14 @@ fn cursor_verdict(
     config.exports[0].mode = crate::config::ExportMode::Incremental;
     config.exports[0].cursor_column = Some("k".into());
     config.exports[0].columns = [(column.to_string(), declared.to_string())].into();
+    let types = crate::engines::of(config.source.source_type).types();
+    let mut natives = types.native_types().into_iter();
+    let dated = natives
+        .find(|n| n.starts_with("date"))
+        .expect("a date type");
     let mapping = |name: &str| {
         crate::types::TypeMapping::from_source(
-            &crate::types::SourceColumn::simple(name, "native", true),
+            &crate::types::SourceColumn::simple(name, &dated, true),
             detected.clone(),
         )
     };
@@ -322,7 +327,7 @@ fn a_cursor_declared_text_over_a_postgres_date_is_refused_with_the_remedy() {
     );
     let text = format!("{err:#}");
     assert!(
-        text.contains("export 'e': cursor_column 'k' is declared text over a `native` column"),
+        text.contains("export 'e': cursor_column 'k' is declared text over a `date` column"),
         "{text}"
     );
     assert!(text.contains("Remove `k` from `columns:`"), "{text}");

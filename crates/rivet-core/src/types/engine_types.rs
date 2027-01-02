@@ -1,5 +1,6 @@
 //! What the override table asks of one source engine (ADR-0042): each engine answers in its own crate.
 
+use crate::answer::{Answer, Evidence, Fact, Why};
 use crate::engine::SourceType;
 use crate::types::kind::CommonKind;
 use crate::types::override_table::Kind;
@@ -15,6 +16,9 @@ pub trait EngineTypes: Sync {
 
     /// The names of the native types this engine delivers by default, as a mapping reports them; empty for an engine with no typed column.
     fn native_types(&self) -> Vec<String>;
+
+    /// Whether the server sorts a column read as `mapping` by the relation it compares the text of a cursor by; the cause of a no continues the column's name.
+    fn seek_order(&self, mapping: &TypeMapping) -> Answer<(), OrderBreak>;
 
     /// Whether the source declares a type for each column; where it does not, a source type is what the values of the moment tell.
     fn declares_types(&self) -> bool;
@@ -67,6 +71,41 @@ pub trait EngineTypes: Sync {
     fn stopped_delete(&self, columns: &[TypeMapping]) -> Option<String>;
 }
 
+/// Why the order of a column of some type is not the order of the values a run stores of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderBreak {
+    /// The server does not read the printed value back as a value of the type.
+    NotReadBack,
+}
+
+impl std::fmt::Display for OrderBreak {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotReadBack => {
+                "has a type whose printed value the server does not read back to compare with"
+            }
+        })
+    }
+}
+
+/// The order of a type `types` delivers, which the live walk over the type ledger holds against the comparison; any other type is not known.
+pub fn listed_order(types: &dyn EngineTypes, mapping: &TypeMapping) -> Answer<(), OrderBreak> {
+    let base = |native: &str| {
+        let base = native.split_once('(').map_or(native, |(base, _)| base);
+        base.trim().to_ascii_lowercase()
+    };
+    let native = base(&mapping.source_native_type);
+    let listed = types
+        .native_types()
+        .iter()
+        .any(|known| base(known) == native);
+    if listed || seeded!("cursor-type-not-listed-read-as-ordered", true, false) {
+        Answer::proven((), Evidence::Fact(Fact::SortsAsItCompares))
+    } else {
+        Answer::unknown(Why::NotListed(mapping.source_native_type.clone()))
+    }
+}
+
 /// The type facts of an engine whose reader this build or test does not hold: no pair is read.
 pub struct UnreadTypes(pub SourceType);
 
@@ -77,6 +116,10 @@ impl EngineTypes for UnreadTypes {
 
     fn common_kinds(&self) -> Vec<CommonKind> {
         Vec::new()
+    }
+
+    fn seek_order(&self, _mapping: &TypeMapping) -> Answer<(), OrderBreak> {
+        Answer::proven((), Evidence::Fact(Fact::SortsAsItCompares))
     }
 
     fn declares_types(&self) -> bool {
