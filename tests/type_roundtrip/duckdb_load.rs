@@ -308,7 +308,7 @@ fn duckdb_validates_mssql_type_matrix_parquet() {
         ("c_float", "DOUBLE"),
         ("c_date", "DATE"),
         ("c_time", "TIME"),
-        ("created_at", "TIMESTAMP_NS"),
+        ("created_at", "TIMESTAMP"),
         ("created_at_tz", "TIMESTAMP WITH TIME ZONE"),
         ("label", "VARCHAR"),
         ("c_varchar", "VARCHAR"),

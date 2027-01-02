@@ -49,6 +49,15 @@ impl EngineInterface for OracleEngine {
         Ok(Box::new(oracle::OracleSource::connect_with_tls(url, tls)?))
     }
 
+    fn server_stats(
+        &self,
+        source: SourceLink<'_>,
+    ) -> Result<Box<dyn crate::source::server_stats::ServerStats>> {
+        Ok(Box::new(
+            crate::source::oracle::server_stats::OracleStats::open(source)?,
+        ))
+    }
+
     fn columns_from_grants_boundary(&self) -> &'static str {
         column_grants::BOUNDARY
     }
@@ -153,15 +162,6 @@ impl EngineInterface for OracleEngine {
             .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
         ))
     }
-    fn refuse_unloadable_checkpoint_keys(
-        &self,
-        _checkpoint: Option<&str>,
-        _config_dir: &Path,
-        _collection: &str,
-    ) -> Result<()> {
-        Ok(())
-    }
-
     fn cdc_baseline_reads(
         &self,
         _source: SourceLink<'_>,

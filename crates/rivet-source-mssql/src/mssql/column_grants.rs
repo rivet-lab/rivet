@@ -158,17 +158,7 @@ pub(crate) fn captured_columns(src: &mut MssqlSource, instance: &str) -> Result<
             },
             tiberius::error::Error::code,
         ))
-        .map_err(|e| {
-            crate::error::coded_driver(
-                crate::error::codes::SOURCE_QUERY_FAILED,
-                &MSSQL,
-                &format!(
-                    "sqlserver cdc: reading cdc.captured_columns for capture instance \
-                     '{instance}' (the login needs SELECT on the cdc schema)"
-                ),
-                e,
-            )
-        })?;
+        .map_err(|e| crate::mssql::cdc::catalog_unread("cdc.captured_columns", instance, e))?;
     let mut capture: Option<Capture> = None;
     for row in &rows {
         let (Some(schema), Some(table), Some(name)) = (
@@ -399,7 +389,7 @@ mod tests {
     fn a_table_is_checked_against_its_own_grants_or_refused() {
         let own = ReadableColumns {
             columns: s(&["id", "name"]),
-            select: String::new(),
+            select: crate::sql::Statement::in_test(String::new()),
             unreadable: Vec::new(),
         };
         let read = HashMap::from([("dbo.t".to_string(), own)]);

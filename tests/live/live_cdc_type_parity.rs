@@ -2315,6 +2315,7 @@ fn a_snowflake_decimal_with_scale_past_37_is_refused_by_the_resolver() {
         rivet_type: &rivet_type,
         arrow_type: None,
         fidelity: derive_fidelity(&rivet_type),
+        declared_json: false,
     });
     assert!(
         spec.status == TargetStatus::Fail,

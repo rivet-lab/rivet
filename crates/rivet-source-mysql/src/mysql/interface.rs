@@ -50,6 +50,15 @@ impl EngineInterface for MysqlEngine {
         )?))
     }
 
+    fn server_stats(
+        &self,
+        source: SourceLink<'_>,
+    ) -> Result<Box<dyn crate::source::server_stats::ServerStats>> {
+        Ok(Box::new(crate::mysql::server_stats::MysqlStats::open(
+            source,
+        )?))
+    }
+
     fn columns_from_grants_boundary(&self) -> &'static str {
         column_grants::BOUNDARY
     }
@@ -148,15 +157,6 @@ impl EngineInterface for MysqlEngine {
             .map_err(|e| with_setup_hint(e, MYSQL_CDC_HINT))?,
         ))
     }
-    fn refuse_unloadable_checkpoint_keys(
-        &self,
-        _checkpoint: Option<&str>,
-        _config_dir: &Path,
-        _collection: &str,
-    ) -> Result<()> {
-        Ok(())
-    }
-
     fn cdc_baseline_reads(
         &self,
         source: SourceLink<'_>,

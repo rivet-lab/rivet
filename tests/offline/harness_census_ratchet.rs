@@ -47,7 +47,8 @@ const SIBLING_FAMILY_CEILING: u64 = 5; // ratchet-pin: harness-sibling-families 
 // 2769 -> 2757 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 2757 -> 1720 (2026-12-31): ADR-0043 H9, the MySQL, SQL Server and MongoDB copies of the resume, reconcile, crash recovery, network fault and type round-trip files are one body per scenario.
 // 1720 -> 1696 (2027-01-01): ADR-0043 H15, the old chain tests that repeated an operator journey are gone.
-const COPIED_LINE_CEILING: u64 = 1696; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 1696 -> 1686 (2027-01-01): the cells of an undeclared fine timestamp no longer repeat the nanosecond steps.
+const COPIED_LINE_CEILING: u64 = 1686; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
@@ -115,7 +116,9 @@ const HAND_CELL_CEILING: u64 = 0; // ratchet-pin: harness-hand-cells (review 202
 // 1268 -> 1192 (2026-12-31): 19 rows of the scenario registry (key types, composite keys, non-ASCII queries, planner, split and resume) call one body through generated cells.
 // 1192 -> 1184 (2026-12-31): 15 CDC rows of the scenario registry and the parallel keyset row call one body through generated cells.
 // 1184 -> 1183 (2027-01-01): dev/cdc-oracle asks a class per engine.
-const ENGINE_NAMED_FN_CEILING: u64 = 1183; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1179 -> 1178 (2027-01-01): the cells of an undeclared fine timestamp carry no engine in their names.
+// 1178 -> 1177 (2027-01-01): the MCP tools are asked by one body over the engines.
+const ENGINE_NAMED_FN_CEILING: u64 = 1177; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

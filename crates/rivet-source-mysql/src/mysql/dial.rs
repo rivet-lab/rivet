@@ -14,6 +14,7 @@ use mysql::{Conn, Opts, OptsBuilder, Pool, PooledConn};
 /// Build a MySQL connection pool honoring the configured TLS policy.
 pub fn connect_pool(url: &str, tls: Option<&TlsConfig>) -> Result<Pool> {
     crate::source::require_tls_or_loopback(url, tls)?;
+    crate::source::require_readable_ca(tls.filter(|t| t.checks_certificate()))?;
     let opts = with_tls(
         session_opts(OptsBuilder::from_opts(
             Opts::from_url(url).or_code(&codes::CONFIG_SOURCE_URL_INVALID)?,
@@ -30,6 +31,7 @@ pub fn connect_pool(url: &str, tls: Option<&TlsConfig>) -> Result<Pool> {
 /// Dial one MySQL `Conn` under the same TLS gate and host:port-naming error as [`connect_pool`].
 pub(crate) fn dial_conn(url: &str, tls: Option<&TlsConfig>) -> Result<Conn> {
     crate::source::require_tls_or_loopback(url, tls)?;
+    crate::source::require_readable_ca(tls.filter(|t| t.checks_certificate()))?;
     let opts = with_tls(
         session_opts(OptsBuilder::from_opts(
             Opts::from_url(url).or_code(&codes::CONFIG_SOURCE_URL_INVALID)?,

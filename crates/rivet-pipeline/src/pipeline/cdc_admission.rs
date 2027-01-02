@@ -5,9 +5,9 @@ use crate::error::Result;
 use crate::load::target::Warehouses;
 use crate::pipeline::cdc_job::{
     RunGrants, SnapshotTarget, at_the_anchor, baseline_is_marked, captures_changes_only,
-    cdc_tables, checkpoint_of, dir_of, refuse_lost_file_anchor, refuse_mixed_id_types,
-    refuse_unmet_prerequisites, rejoins_over_a_baseline, resolve_grants, snapshot_leg,
-    snapshot_plan, snapshot_targets, writes_before_the_drain,
+    cdc_tables, checkpoint_of, dir_of, recorded_key_types, refuse_lost_file_anchor,
+    refuse_mixed_id_types, refuse_unmet_prerequisites, rejoins_over_a_baseline, resolve_grants,
+    snapshot_leg, snapshot_plan, snapshot_targets, writes_before_the_drain,
 };
 use crate::pipeline::cdc_position::StatePosition;
 use crate::pipeline::cdc_tables::{CapturedNumbers, refuse_replaced_tables};
@@ -16,7 +16,8 @@ use crate::pipeline::planning;
 use crate::pipeline::prefix_gate;
 use crate::source::cdc::PriorRun;
 use crate::source::engine_interface::{
-    CdcAnchor, EngineInterface, Engines, KeptConnections, NothingKept, SlotPosition,
+    CdcAnchor, EngineInterface, Engines, KeptConnections, NoKeyTypes, NothingKept,
+    RecordedKeyTypes, SlotPosition,
 };
 use crate::state::{ProgressKey, StateStore};
 
@@ -98,13 +99,14 @@ impl<'a> AdmittedStream<'a> {
             ..
         } = stream;
         let mut admitted = Self::surveyed(stream, state)?;
-        let legs = admitted.legs(None)?;
+        let legs = admitted.legs(None, &NoKeyTypes)?;
         let baseline_first = writes_before_the_drain(&legs);
         if baseline_first && asker == (Asker::Run { validated: true }) {
             planning::refuse_unvalidatable_export(export)?;
         }
         if baseline_first {
-            refuse_mixed_id_types(engines, config, export, dir_of(config_path))?;
+            let owed = admitted.owed()?;
+            refuse_mixed_id_types(engines, config, export, dir_of(config_path), &owed)?;
         }
         admitted.opens_at_once = asker != Asker::Rehearsal && !baseline_first;
         if !admitted.opens_at_once {
@@ -182,7 +184,11 @@ impl<'a> AdmittedStream<'a> {
 
     /// What the run would go on to refuse when it reads its log, else its baseline legs; writes nothing.
     pub(super) fn rehearse(self, state: Option<&StateStore>) -> Result<Vec<ExportConfig>> {
-        let legs = self.legs(None)?;
+        let recorded = self.recorded_key_types(&self.keys_owed()?)?;
+        let key_types = self.at_its_anchor(state, |_, at| {
+            recorded.as_recorded_anew(at.source.url, at.source.tls)
+        })?;
+        let legs = self.legs(None, key_types.as_ref())?;
         self.at_its_anchor(state, |engine, at| engine.refuse_a_removed_cdc_table(at))?;
         if let Some(state) = state {
             crate::pipeline::cdc_added::refuse_ahead(self.stream, state, &self.pending)?;
@@ -239,8 +245,14 @@ impl<'a> AdmittedStream<'a> {
         if !captures_changes_only(export) {
             self.baselines.settle_the_recorded(state, export)?;
             let anew = self.starts_over(state)?;
+            let keys_owed = self.keys_owed()?;
             self.at_its_anchor(Some(state), |engine, at| {
-                engine.ensure_cdc_anchor(&CdcAnchor { anew, ..*at })
+                let keys_owed = &keys_owed;
+                engine.ensure_cdc_anchor(&CdcAnchor {
+                    keys_owed,
+                    anew,
+                    ..*at
+                })
             })
             .map_err(|e| self.first_refusal(Some(state), e))?;
             let (tables, _) = cdc_tables(export)?;
@@ -249,14 +261,15 @@ impl<'a> AdmittedStream<'a> {
                 .baselines()
                 .record_captured_tables(&capture, &export.destination.state_key())?;
             anchored_at = checkpoint_of(config_path, export)
-                .and_then(|(ckpt, _)| crate::source::cdc::Position::load(&ckpt).ok().flatten())
-                .map(|p| p.0.to_string());
+                .and_then(|(ckpt, _)| crate::source::cdc::Position::load(&ckpt).ok().flatten());
         }
         if let Some(captured) = &self.captured {
             captured.record_marks(export, state)?;
             captured.record(state)?;
         }
-        self.legs(anchored_at.as_deref())
+        let key_types = self.recorded_key_types(&[])?;
+        let anchored_at = anchored_at.map(|checkpoint| key_types.row_position(&checkpoint));
+        self.legs(anchored_at.as_deref(), key_types.as_ref())
     }
 
     /// Record which tables the stream read after a run that ended in `outcome`.
@@ -276,34 +289,82 @@ impl<'a> AdmittedStream<'a> {
         self.grants.clone()
     }
 
-    /// The baseline leg of each pending table, stamped with the position the stream is `anchored_at`.
-    fn legs(&self, anchored_at: Option<&str>) -> Result<Vec<ExportConfig>> {
+    /// The captured tables whose baseline is not taken yet.
+    fn owed(&self) -> Result<Vec<String>> {
+        let owed = self.pending.iter().map(|&i| self.target(i));
+        owed.map(|target| target.map(|t| t.label.clone())).collect()
+    }
+
+    /// The tables among the [`Self::owed`] whose change keys the engine guards.
+    fn keys_owed(&self) -> Result<Vec<String>> {
+        let Stream {
+            engines,
+            config,
+            export,
+            ..
+        } = self.stream;
+        let mut owed = self.owed()?;
+        let keyed = (engines.of)(config.source.source_type).cdc_keyed_tables(config, export);
+        owed.retain(|table| keyed.contains(table));
+        Ok(owed)
+    }
+
+    /// The key types this stream's checkpoint records, to be asked of the source for the `keyed` tables.
+    fn recorded_key_types(&self, keyed: &[String]) -> Result<Box<dyn RecordedKeyTypes>> {
+        let Stream {
+            engines,
+            config,
+            export,
+            config_path,
+            ..
+        } = self.stream;
+        recorded_key_types(engines, config, export, dir_of(config_path), keyed)
+    }
+
+    /// The target of the captured table at place `i`, which owes a baseline.
+    fn target(&self, i: usize) -> Result<&SnapshotTarget> {
+        self.baselines.targets.get(i).ok_or_else(|| {
+            crate::error::coded(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                format!("cdc: no target for captured table {i}, which owes a baseline"),
+            )
+        })
+    }
+
+    /// The baseline leg of each pending table, stamped with the position the stream is `anchored_at` and reading the type of each key where `key_types` has it.
+    fn legs(
+        &self,
+        anchored_at: Option<&str>,
+        key_types: &dyn RecordedKeyTypes,
+    ) -> Result<Vec<ExportConfig>> {
         let Stream { config, export, .. } = self.stream;
         let recipes = crate::config::resolve_backfill(export, &config.exports).map_err(|why| {
             crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why)
         })?;
         let grants = self.grants.as_ref();
-        let targets = &self.baselines.targets;
         self.pending
             .iter()
             .map(|&i| {
-                let target = targets.get(i).ok_or_else(|| {
-                    crate::error::coded(
-                        crate::error::codes::INTERNAL_RUN_INVARIANT,
-                        format!("cdc: no target for captured table {i}, which owes a baseline"),
-                    )
-                })?;
-                snapshot_leg(config, export, target, &recipes, grants, anchored_at)
+                let target = self.target(i)?;
+                snapshot_leg(
+                    config,
+                    export,
+                    target,
+                    &recipes,
+                    grants,
+                    key_types,
+                    anchored_at,
+                )
             })
             .collect()
     }
 
     /// Ask this stream's engine `what` of the anchor the stream reads from.
-    fn at_its_anchor(
+    fn at_its_anchor<T>(
         &self,
         state: Option<&StateStore>,
-        what: impl FnOnce(&dyn EngineInterface, &CdcAnchor<'_>) -> Result<()>,
-    ) -> Result<()> {
+        what: impl FnOnce(&dyn EngineInterface, &CdcAnchor<'_>) -> Result<T>,
+    ) -> Result<T> {
         let Stream {
             engines,
             config,
@@ -332,7 +393,7 @@ impl<'a> AdmittedStream<'a> {
             return Ok(false);
         }
         let source = config.source.state_key();
-        for leg in self.legs(None)? {
+        for leg in self.legs(None, &NoKeyTypes)? {
             let scope = crate::state::RunScope::new(&leg.name, &source);
             if state.chunk_runs().has_resumable_checkpoint(scope)? {
                 return Ok(false);
@@ -379,7 +440,7 @@ pub(super) fn refuse_overrides_outside<'t>(
 /// The baseline legs `stream` still has to take, asked of no source.
 #[cfg(any(test, feature = "testkit"))]
 pub fn pending_legs(stream: Stream<'_>, state: Option<&StateStore>) -> Result<Vec<ExportConfig>> {
-    AdmittedStream::surveyed(stream, state)?.legs(None)
+    AdmittedStream::surveyed(stream, state)?.legs(None, &NoKeyTypes)
 }
 
 /// Whether the baseline of `target` is taken, its missing marker written first as a run writes it.
@@ -554,6 +615,7 @@ mod tests {
     use crate::config::Config;
     use crate::pipeline::TEST_ENGINES as ENGINES;
     use crate::pipeline::cdc_admission::{AdmittedStream, Asker, Baselines, Stream};
+    use crate::pipeline::cdc_job::SnapshotTarget;
     use crate::pipeline::cdc_position::StatePosition;
     use crate::pipeline::connecting_engine::Connecting;
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
@@ -624,8 +686,8 @@ mod tests {
         }
     }
 
-    /// The recorded position the engine of a PostgreSQL stream with the lines `cdc` is handed, its baseline `taken` before or not.
-    fn position_handed_over(cdc: &str, taken: bool) -> Option<Position> {
+    /// The recorded positions the engine of a PostgreSQL stream with the lines `cdc` is handed, its baseline `taken` before or not.
+    fn position_handed_over(cdc: &str, taken: bool) -> Vec<Position> {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::from_yaml(&format!(
             "source:\n  type: postgres\n  url: \"postgres://u:p@localhost/app\"\nexports:\n  - name: o\n    \
@@ -651,14 +713,15 @@ mod tests {
             captured: None,
             opens_at_once: false,
         };
-        let mut handed = None;
+        let mut handed = Vec::new();
         admitted
             .at_its_anchor(Some(&state), |_, at| {
                 handed = at.position.expect("a slot keeps a position").confirmed()?;
                 Ok(())
             })
             .unwrap();
-        let refused = admitted.at_its_anchor(Some(&state), |_, _| Err(test_anyhow!("lost")));
+        let refused: Result<(), _> =
+            admitted.at_its_anchor(Some(&state), |_, _| Err(test_anyhow!("lost")));
         assert_eq!(refused.unwrap_err().to_string(), "lost");
         handed
     }
@@ -673,10 +736,65 @@ mod tests {
         ] {
             assert_eq!(
                 position_handed_over(cdc, taken),
-                want.map(Position::of_text),
+                Vec::from_iter(want.map(Position::of_text)),
                 "{cdc:?}, taken {taken}"
             );
         }
+    }
+
+    /// The engine is told the guarded tables whose baseline is owed, and a baseline reads the type of each key where the checkpoint records it.
+    #[test]
+    fn an_owed_baseline_is_anchored_with_its_key_types_and_reads_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::from_yaml(&format!(
+            "source:\n  type: mongo\n  url: \"mongodb://u:p@localhost/app\"\nexports:\n  - name: o\n    \
+             tables: [a, b]\n    mode: cdc\n    format: parquet\n    \
+             cdc: {{ checkpoint: ./cp.json, initial: snapshot }}\n    \
+             destination: {{ type: local, path: \"{}\" }}\n",
+            dir.path().join("out").display()
+        ))
+        .unwrap();
+        std::fs::write(dir.path().join("cp.json"), "{\"a\": 2}").unwrap();
+        let path = dir.path().join("rivet.yaml").display().to_string();
+        let stream = Stream::alone(
+            crate::pipeline::TEST_ASSEMBLY,
+            &config,
+            &config.exports[0],
+            &path,
+        );
+        let state = StateStore::open_in_memory().unwrap();
+        let target = |label: &str| SnapshotTarget {
+            label: label.to_string(),
+            read: label.to_string(),
+            dcfg: config.exports[0].destination.clone(),
+        };
+        let mut admitted = AdmittedStream {
+            stream,
+            baselines: Baselines {
+                targets: vec![target("a"), target("b")],
+                ..Baselines::default()
+            },
+            pending: vec![0, 1],
+            prior: PriorRun::default(),
+            grants: None,
+            captured: None,
+            opens_at_once: false,
+        };
+        let told = |admitted: &AdmittedStream<'_>| {
+            let err = admitted.begin(&state).expect_err("the test engine");
+            format!("{err:#}")
+        };
+        let both = told(&admitted);
+        assert!(both.contains("keys owed: [\"a\", \"b\"]"), "{both}");
+        let recorded = admitted.recorded_key_types(&[]).unwrap();
+        let legs = admitted.legs(None, recorded.as_ref()).unwrap();
+        let reads: Vec<_> = legs.iter().map(|leg| leg.table_select.as_deref()).collect();
+        let typed = "SELECT * FROM a WITH THE TYPE OF ITS KEY";
+        assert_eq!(reads, [Some(typed), None]);
+        admitted.pending.remove(0);
+        assert_eq!(admitted.owed().unwrap(), ["b"]);
+        let one = told(&admitted);
+        assert!(one.contains("keys owed: [\"b\"]"), "{one}");
     }
 
     /// Every table has one column `amount`, except `dark`, whose columns cannot be read.

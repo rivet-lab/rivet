@@ -10,6 +10,25 @@ use rivet::config::SourceType;
 
 const ROWS: i64 = 20_000;
 
+/// The state file a run makes is its own account's, whatever the umask lets others read. Fix cell of #2171.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn the_state_file_of_a_run_is_open_to_no_other_account() {
+    use std::os::unix::fs::PermissionsExt;
+    let source = seeded_full(SourceType::Postgres, 2);
+    let rig = &source.rig;
+    rig.run_ok();
+    let beside = rig.config_path().with_file_name("umask-probe");
+    std::fs::write(&beside, "").expect("a file of this process");
+    let mode = |p: &std::path::Path| {
+        let held = std::fs::metadata(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        held.permissions().mode() & 0o077
+    };
+    assert_ne!(mode(&beside), 0, "this umask hides every file");
+    let state = rig.config_path().with_file_name(".rivet_state.db");
+    assert_eq!(mode(&state), 0, "{} is open to others", state.display());
+}
+
 /// The state ledger lost after the first part of a keyset run: the run fails loudly and
 /// ships no success marker; with the ledger back, the next run delivers every row once.
 /// RED against state writes made best-effort (a swallowed Postgres error): that run reports

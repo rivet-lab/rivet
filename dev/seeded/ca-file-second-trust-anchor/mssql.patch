@@ -5,7 +5,7 @@ diff --git a/Cargo.toml b/Cargo.toml
  [patch.crates-io]
  mysql_common = { git = "https://github.com/rivet-lab/rust_mysql_common", rev = "8e24e41d2faa73eff8e2e48ad8595d777cf269ff" }
  mysql = { git = "https://github.com/rivet-lab/rust-mysql-simple", rev = "fa791fe955a645cf111257aa7eca07ceadea6efe" }
--tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "bc05293d3415c781ddec2a178e62c86f0f5ed722" }
+-tiberius = { git = "https://github.com/rivet-lab/tiberius", rev = "71de9823add2b25eee08f0665702c63a90d81b12" }
  opentls = { git = "https://github.com/rivet-lab/opentls", rev = "b7c9d874d51a37f5d0fc8757db3a59dcf374375a" }
  
  [[bench]]
@@ -16,7 +16,7 @@ diff --git a/Cargo.lock b/Cargo.lock
  [[package]]
  name = "tiberius"
  version = "0.13.0"
--source = "git+https://github.com/rivet-lab/tiberius?rev=bc05293d3415c781ddec2a178e62c86f0f5ed722#bc05293d3415c781ddec2a178e62c86f0f5ed722"
+-source = "git+https://github.com/rivet-lab/tiberius?rev=71de9823add2b25eee08f0665702c63a90d81b12#71de9823add2b25eee08f0665702c63a90d81b12"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
 +checksum = "e07324791de2bdaed058af4aa433a0b5ec5c0beac407a9797419c19805df2415"
  dependencies = [
@@ -26,7 +26,7 @@ diff --git a/Cargo.lock b/Cargo.lock
  [[package]]
  name = "tiberius-macros"
  version = "0.1.0"
--source = "git+https://github.com/rivet-lab/tiberius?rev=bc05293d3415c781ddec2a178e62c86f0f5ed722#bc05293d3415c781ddec2a178e62c86f0f5ed722"
+-source = "git+https://github.com/rivet-lab/tiberius?rev=71de9823add2b25eee08f0665702c63a90d81b12#71de9823add2b25eee08f0665702c63a90d81b12"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
 +checksum = "907fed5ea55695d902cc3359fffa4a35021dfa9b95ab4eb9c8376d42ffb9eec8"
  dependencies = [

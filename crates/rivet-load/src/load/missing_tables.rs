@@ -3,7 +3,7 @@
 use crate::error::Result;
 use crate::load::orchestrate::is_baseline_leg;
 use crate::load::plan::{LoadMode, LoadPlan};
-use crate::load::{ObjectKind, Ownership, TargetLoader, before_write, refused};
+use crate::load::{ObjectKind, TargetLoader, before_write, refused};
 use crate::manifest::ReadStart;
 use crate::state::{DeliveredRun, StateStore};
 
@@ -23,7 +23,7 @@ pub(crate) fn is_whole_pass(m: &crate::manifest::RunManifest) -> bool {
 }
 
 /// Whether `runs` deliver the whole table again: an incremental run from the start, or a baseline leg of a stream.
-fn delivers_the_whole_table(mode: LoadMode, runs: &[Keyed]) -> bool {
+pub(crate) fn delivers_the_whole_table(mode: LoadMode, runs: &[Keyed]) -> bool {
     match mode {
         LoadMode::Full => true,
         LoadMode::Incremental => runs.iter().any(|(_, m)| is_whole_pass(m)),
@@ -120,6 +120,24 @@ pub(crate) fn remedy(mode: LoadMode, export: &str) -> String {
              only the changes that run and the later ones read"
             .to_string(),
     }
+}
+
+/// How the whole table `fqtn` is delivered again from nothing, as a refusal names it.
+pub(crate) fn whole_table_again(fqtn: &str, plan: &LoadPlan) -> String {
+    let first = match plan.mode {
+        LoadMode::Full | LoadMode::Incremental => {
+            "set a new `destination.prefix` for this export, not one inside the old prefix, then"
+        }
+        LoadMode::Cdc => {
+            "give the export `cdc.initial: snapshot` if it has neither that nor `cdc.backfill:`, \
+             then"
+        }
+    };
+    format!(
+        "drop `{fqtn}__changes` and `{fqtn}` where they exist and deliver the whole table again: \
+         {first} {}",
+        remedy(plan.mode, &plan.export_name)
+    )
 }
 
 /// The refusal text: the missing name, what this load would have left out, and both ways on.
@@ -226,19 +244,23 @@ fn is_emptied(loader: &dyn TargetLoader, table: &str, changes: &str, held: Held)
             .all(|name| matches!(loader.row_count(name), Ok(0)))
 }
 
-/// Whether only the view `<table>` is gone, and the change log that earlier loads of `plan` left is there.
-pub(crate) fn only_the_view_is_gone(
-    plan: &LoadPlan,
-    ownership: &Ownership,
-    loader: &dyn TargetLoader,
-) -> Result<bool> {
-    if plan.layout.compacts() || *ownership != Ownership::Own {
-        return Ok(false);
+/// What is known of the tables of a load before it writes.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// What the operator is warned of.
+    pub note: Option<String>,
+    /// Whether only the view `<table>` is gone, and the change log of earlier loads is there.
+    pub view_is_gone: bool,
+}
+
+impl Found {
+    /// Nothing but a `note`, where there is one.
+    fn only(note: Option<String>) -> Self {
+        Self {
+            note,
+            view_is_gone: false,
+        }
     }
-    let changes = format!("{}__changes", plan.table);
-    let gone = before_write(loader.object_kind(&plan.table))? == ObjectKind::Absent
-        && before_write(loader.object_kind(&changes))? == ObjectKind::Table;
-    Ok(seeded!("dropped-view-reads-as-up-to-date", false, gone))
 }
 
 /// Refuse a load whose table is gone when `runs` carry only what changed since; an emptied table gets the note this returns.
@@ -247,9 +269,9 @@ pub fn refuse_missing_table(
     state: &StateStore,
     loader: &dyn TargetLoader,
     runs: &[Keyed],
-) -> Result<Option<String>> {
+) -> Result<Found> {
     if delivers_the_whole_table(plan.mode, runs) {
-        return Ok(None);
+        return Ok(Found::default());
     }
     let delivered = before_write(state.loads().delivered_runs(&plan.table, &plan.gcs_prefix))?;
     let earlier = not_read_again(delivered, runs);
@@ -259,7 +281,7 @@ pub fn refuse_missing_table(
         false => rows_before(plan.mode, runs, state)?,
     };
     if before == EarlierRows::NoneMissed {
-        return Ok(None);
+        return Ok(Found::default());
     }
     let changes = format!("{}__changes", plan.table);
     let held = Held {
@@ -268,15 +290,15 @@ pub fn refuse_missing_table(
     };
     if !on_record {
         if held.table != ObjectKind::Absent || held.changes != ObjectKind::Absent {
-            return Ok(None);
+            return Ok(Found::default());
         }
         if before == EarlierRows::NotKnown {
             let missing = loader.fqtn(&plan.table);
-            return Ok(Some(start_not_known_note(
+            return Ok(Found::only(Some(start_not_known_note(
                 &missing,
                 plan.mode,
                 &plan.export_name,
-            )));
+            ))));
         }
         return Err(refused(
             crate::error::codes::LOAD_TARGET_MISSING,
@@ -302,11 +324,19 @@ pub fn refuse_missing_table(
             ),
         ));
     }
+    let view_is_gone = seeded!(
+        "dropped-view-reads-as-up-to-date",
+        false,
+        !plan.layout.compacts()
+            && held.table == ObjectKind::Absent
+            && held.changes == ObjectKind::Table
+    );
     let emptied = !runs.is_empty() && is_emptied(loader, &plan.table, &changes, held);
-    Ok(
-        emptied
-            .then(|| emptied_table_note(&loader.fqtn(&plan.table), plan.mode, &plan.export_name)),
-    )
+    let fqtn = loader.fqtn(&plan.table);
+    Ok(Found {
+        note: emptied.then(|| emptied_table_note(&fqtn, plan.mode, &plan.export_name)),
+        view_is_gone,
+    })
 }
 
 #[cfg(test)]

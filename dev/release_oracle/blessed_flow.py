@@ -69,6 +69,8 @@ from pathlib import Path
 
 from . import blessed_path, cdc, gcp, readiness, scenarios
 from ..pytools import registry
+from ..pytools.engines import Engine
+from ..pytools.per_engine import PerEngine
 from .engines import SOURCES
 from .core import (
     Ledger, SkipCause,
@@ -92,6 +94,62 @@ def _bucket(store: str) -> str:
 #: The golden seed's tables, smallest first so a failure surfaces cheaply.
 TABLES = ("users", "orders")
 
+
+
+class Flow(PerEngine):
+    """What the cross-product knows of an engine: the schema `init --schema` takes, the probe table of its shared CDC fixture, and why a CDC cell of it cannot run."""
+
+    schema: str | None = None
+    schema_in_url = False
+    cdc_table = "orc_cdc_probe"
+
+    def cdc_gap(self, store: str) -> str | None:
+        """Why no CDC cell writes to `store`; None when one does."""
+        return None
+
+
+class PostgresFlow(Flow):
+    """PostgreSQL."""
+
+    engine = "postgres"
+    schema = "public"
+
+
+class MySqlFlow(Flow):
+    """MySQL: a schema is the database, which the URL names."""
+
+    engine = "mysql"
+    schema = "rivet"
+    schema_in_url = True
+
+
+class SqlServerFlow(Flow):
+    """SQL Server."""
+
+    engine = "mssql"
+    schema = "dbo"
+    cdc_table = "dbo.orc_cdc_probe"
+
+
+class OracleFlow(Flow):
+    """Oracle: the connecting user's schema."""
+
+    engine = "oracle"
+
+    def cdc_gap(self, store: str) -> str | None:
+        """No fixture at any store."""
+        return ("Oracle CDC is a bounded drain to files whose `load:` leg is refused at config load, and the "
+                "gate's CDC stand (cdc.CdcStand) has no Oracle fixture; the drain is graded by live_cdc_oracledb")
+
+
+class MongoFlow(Flow):
+    """MongoDB: no schema layer."""
+
+    engine = "mongo"
+
+    def cdc_gap(self, store: str) -> str | None:
+        """Local files only."""
+        return None if store == "local" else "mongo CDC to an object store is covered by the cdc_e2e cells; not duplicated here"
 
 
 @dataclass
@@ -118,11 +176,8 @@ class Cell:
         Stated per combination rather than filtered silently: a cross-product
         with invisible holes is the thing this module exists to replace.
         """
-        if self.pipeline == "cdc" and self.engine == "oracle":
-            return ("Oracle CDC is a bounded drain to files whose `load:` leg is refused at config load, and the "
-                    "gate's CDC stand (cdc._ENGINES) has no Oracle fixture; the drain is graded by live_cdc_oracledb")
-        if self.pipeline == "cdc" and self.engine == "mongo" and self.store != "local":
-            return "mongo CDC to an object store is covered by the cdc_e2e cells; not duplicated here"
+        if self.pipeline == "cdc" and (gap := Flow.of(self.engine).cdc_gap(self.store)):
+            return gap
         if self.lifecycle == "resume" and self.pipeline == "cdc":
             return "CDC resume is checkpoint-driven and has its own two-run tests per engine (roast_*_resume)"
         if self.store != "local" and self.state == "sqlite":
@@ -134,7 +189,7 @@ class Cell:
 
 def golden_table(engine: str) -> str:
     """The golden seed's table a batch cell exports, as the engine's catalog spells it (Oracle folds unquoted names to upper case)."""
-    return "USERS" if engine == "oracle" else "users"
+    return Engine.of(engine).stored("users")
 
 
 def cross_product(engines: list[str]) -> list[Cell]:
@@ -705,7 +760,7 @@ def run_cell(led: Ledger, cell: Cell, url: str, state_url: str, tag: str = "live
         #
         # It happens BEFORE init, not after: init discovers the source, and a
         # table that does not exist yet is a table init cannot scaffold.
-        spec = cdc._ENGINES.get(cell.engine)
+        spec = cdc.CdcStand.every().get(cell.engine)
         if spec is None:
             led.skipped(cell.engine, tag, "flow:chain", cell.store,
                         f"{cell.engine} {cell.label} — no cdc engine spec", cause=SkipCause.DESIGN)
@@ -736,13 +791,13 @@ def run_cell(led: Ledger, cell: Cell, url: str, state_url: str, tag: str = "live
         # product one.
         cdc_block = (blk.rstrip() if "checkpoint:" in blk
                      else blk.rstrip().rstrip("}").rstrip().rstrip(",") + f", checkpoint: {ck} }}")
-        cell.table = _CDC_TABLE.get(cell.engine, cell.table)
+        cell.table = Flow.of(cell.engine).cdc_table
 
     try:
         _run_chain(led, cell, url, state_url, work, cdc_block, tag)
     finally:
         if cell.pipeline == "cdc":
-            cdc._ENGINES[cell.engine].cleanup(url, work)
+            cdc.CdcStand.of(cell.engine).cleanup(url, work)
 
 
 def _run_chain(led: Ledger, cell: Cell, url: str, state_url: str, work: Path,
@@ -773,7 +828,7 @@ def _run_chain(led: Ledger, cell: Cell, url: str, state_url: str, work: Path,
 
     cdc._export_store_creds()  # MINIO_/AZURITE_ keys the dest blocks name by *_env
     env = dict(scenarios._store_env(url))
-    if cell.state == "postgres":
+    if cell.state != "sqlite":
         if not state_url:
             led.skipped(cell.engine, tag, "flow:chain", cell.store,
                         f"{cell.engine} {cell.label} — postgres backend needs --state-url", cause=SkipCause.ENV)
@@ -839,8 +894,7 @@ def _run_chain(led: Ledger, cell: Cell, url: str, state_url: str, work: Path,
         led.skipped(cell.engine, tag, "flow:chain", cell.store,
                     f"{cell.engine} {cell.label} — no destination block for {cell.store}", cause=SkipCause.ENV)
         return
-    tls = "\n  tls: {accept_invalid_certs: true}" if cell.engine == "mssql" else ""
-    src = f"source:\n  type: {cell.engine}\n  url_env: ORACLE_URL{tls}"
+    src = f"source:\n  type: {cell.engine}\n  url_env: ORACLE_URL{Engine.of(cell.engine).tls_yaml}"
     cfg = _config(cell, work, src, db, cdc_block)
 
     # ── doctor / check ───────────────────────────────────────────────────────
@@ -948,7 +1002,7 @@ def _run_chain(led: Ledger, cell: Cell, url: str, state_url: str, work: Path,
         # first-open path only; the idle-first-run variant is where MySQL once
         # lost a change outright.
         rivet("run", "-c", str(cfg), env=env, timeout=scenarios.NO_TIMEOUT)
-        cdc._ENGINES[cell.engine].changes(url)
+        cdc.CdcStand.of(cell.engine).changes(url)
         # `--summary-output` is resolved against the CWD, so a bare filename
         # writes into whatever directory the gate happens to run from — it left
         # a `summary.json` in the repo root. The placeholder is filled here,
@@ -1152,9 +1206,8 @@ def _load_leg(led: Ledger, cell: Cell, tag: str, work: Path, env: dict, url: str
     # this once per gridded version and `cell.engine` does not distinguish them.
     pfx = scenarios.Scope(cell.engine, tag).prefix("flowload", cell.pipeline, _cell_slug, tbl)
     lcfg = work / "load.yaml"
-    tls = "\n  tls: {accept_invalid_certs: true}" if cell.engine == "mssql" else ""
     lcfg.write_text(
-        f"source:\n  type: {cell.engine}\n  url_env: ORACLE_URL{tls}\n"
+        f"source:\n  type: {cell.engine}\n  url_env: ORACLE_URL{Engine.of(cell.engine).tls_yaml}\n"
         # The warehouse table is derived from `table:`, not from the export name.
         f"exports:\n  - name: {scenarios.cell_export(lcfg)}\n    table: {cell.table}\n"
         f"    mode: full\n    format: parquet\n"
@@ -1364,7 +1417,7 @@ def sc_blessed_flow(led: Ledger, engine: str, tag: str, url: str,
                         f"{cell.engine} {cell.label} — no RIVET_CDC_{engine.upper()}_URL "
                         "(the batch stand has no logical-decoding/CDC setup)", cause=SkipCause.ENV)
             continue
-        if cell.state == "postgres" and not state_url:
+        if cell.state != "sqlite" and not state_url:
             led.skipped(cell.engine, tag, "flow:chain", cell.store,
                         f"{cell.engine} {cell.label} — postgres ledger needs --state-url", cause=SkipCause.ENV)
             continue
@@ -1693,21 +1746,16 @@ def verify_flag_surface(led: Ledger) -> None:
                        f"flag surface · `{cmd}`: {len(real)} flags, all carried or excused")
 
 
-#: What `--schema` means per engine. MySQL has no schema layer, so the flag
-#: names the DATABASE; Mongo has neither and takes no `--schema` at all.
-INIT_SCHEMA = {e: schema or "rivet" for e, schema in registry.spelled("default_schema").items() if e not in ("oracle", "mongo")}
-
-
 def _qualified(cell: Cell) -> str:
     """The cell's table as `--table` wants it: schema-qualified where the engine
     has schemas, bare where it does not (MySQL puts the database in the URL)."""
-    schema = INIT_SCHEMA.get(cell.engine)
-    if not schema or cell.engine == "mysql" or "." in cell.table:
+    flow = Flow.of(cell.engine)
+    if not flow.schema or flow.schema_in_url or "." in cell.table:
         # Already qualified (the mssql CDC fixture is `dbo.orc_cdc_probe`) or the
         # engine has no schema layer. Prepending anyway produced
         # `dbo.dbo.orc_cdc_probe`, and init reported a table that does not exist.
         return cell.table
-    return f"{schema}.{cell.table}"
+    return f"{flow.schema}.{cell.table}"
 
 
 def _resolve_init(cell: Cell) -> list[str]:
@@ -1717,7 +1765,7 @@ def _resolve_init(cell: Cell) -> list[str]:
     without an engine; `public.users` vs `dbo.users` vs `users` is resolved here,
     at the one place that knows which engine is running.
     """
-    schema = INIT_SCHEMA.get(cell.engine)
+    schema = Flow.of(cell.engine).schema
     qualified = _qualified(cell)
     out: list[str] = []
     skip_next = False
@@ -1743,13 +1791,6 @@ def _resolve_init(cell: Cell) -> list[str]:
         else:
             out.append(a)
     return out
-
-
-#: What each engine's shared CDC fixture calls its probe table. Read from the
-#: setup helpers rather than re-declared: `cdc._cdc_postgres` creates
-#: `orc_cdc_probe`, and a second name here would route the export at a table
-#: the fixture never made.
-_CDC_TABLE = {**dict.fromkeys(registry.cdc_services(), "orc_cdc_probe"), "mssql": "dbo.orc_cdc_probe"}
 
 
 # ── proving the chain can go red ─────────────────────────────────────────────

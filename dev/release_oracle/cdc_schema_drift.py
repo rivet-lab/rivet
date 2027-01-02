@@ -9,11 +9,12 @@ CDC schema is a fixed document blob and cannot drift a column.
 from __future__ import annotations
 
 from ..pytools import registry
+from ..pytools.engines import Engine
 from .core import Ledger
 from .shared_state import run_rig_tests
 
 CELLS = {
-    **{f"{registry.short(e)}_cdc_retyped_column_refuses_under_fail_and_defers_not_drops": e for e in registry.cdc_services() if e != "mongo"},
+    **{f"{registry.short(e)}_cdc_retyped_column_refuses_under_fail_and_defers_not_drops": e for e in registry.cdc_services() if not Engine.of(e).documents},
     "a_failed_cdc_run_sends_the_failure_notification": "mysql",
     "a_cdc_export_names_the_batch_knobs_its_drain_ignores": "mysql",
     "mysql_cdc_run_persists_source_harm_and_server_context_even_when_it_fails": "mysql",

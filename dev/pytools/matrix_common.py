@@ -62,6 +62,7 @@ marked `DEVIATION:` at its site; the summary is:
 
 from __future__ import annotations
 
+import abc
 import json
 import os
 import re
@@ -75,6 +76,9 @@ try:  # `python3 -m dev.pytools.matrix_common`
 except ImportError:  # `python3 dev/pytools/matrix_common.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import shell  # type: ignore[no-redef]
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.per_engine import SomeEngines  # noqa: E402
 
 ROOT = shell.ROOT
 Fail = shell.Fail
@@ -515,16 +519,35 @@ def seed_mysql(container: str = MY_CONTAINER_DEFAULT) -> str:
     return n
 
 
+class PaAudit(SomeEngines):
+    """The `pa_audit` fixture of one engine: the alias its flag and env var carry, its container and its seed."""
+
+    alias: str
+    container: str
+
+    @abc.abstractmethod
+    def seed(self, container: str) -> str:
+        """Seed the fixture on `container`; the row count it reads back."""
+
+
+class PgAudit(PaAudit):
+    """PostgreSQL."""
+
+    engine, alias, container = "postgres", "pg", PG_CONTAINER_DEFAULT
+    seed = staticmethod(seed_pg)
+
+
+class MyAudit(PaAudit):
+    """MySQL."""
+
+    engine, alias, container = "mysql", "my", MY_CONTAINER_DEFAULT
+    seed = staticmethod(seed_mysql)
+
+
 def seed_pa_audit(
     engines: str = "postgres,mysql",
-    *,
-    pg_container: str | None = None,
-    my_container: str | None = None,
 ) -> None:
     """Seed `pa_audit` on the primary PG and/or MySQL container."""
-    pg = pg_container or os.environ.get("PG_CONTAINER") or PG_CONTAINER_DEFAULT
-    my = my_container or os.environ.get("MY_CONTAINER") or MY_CONTAINER_DEFAULT
-
     names = engines.split(",")
     # DEVIATION (5): `--engines=` produced an empty list. On bash 3.2 (macOS,
     # the primary dev shell) expanding it under `set -u` aborted with
@@ -533,14 +556,12 @@ def seed_pa_audit(
     if not any(n for n in names):
         raise Fail("No engines selected (--engines= is empty)", code=2)
 
-    for engine in names:
-        if engine in ("postgres", "pg"):
-            seed_pg(pg)
-        elif engine in ("mysql", "my"):
-            seed_mysql(my)
-        else:
+    for name in names:
+        arm = next((a for a in PaAudit.every().values() if name in (a.engine, a.alias)), None)
+        if arm is None:
             # The shell had this default arm; several of its siblings did not.
-            raise Fail(f"Unknown engine '{engine}'", code=2)
+            raise Fail(f"Unknown engine '{name}'", code=2)
+        arm.seed(os.environ.get(f"{arm.alias.upper()}_CONTAINER") or arm.container)
 
 
 def seed_pa_audit_main(argv: Sequence[str]) -> int:

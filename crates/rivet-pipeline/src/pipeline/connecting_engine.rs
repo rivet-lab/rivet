@@ -37,6 +37,13 @@ impl EngineInterface for Connecting {
         Ok(Box::new((self.0)()))
     }
 
+    fn server_stats(
+        &self,
+        source: SourceLink<'_>,
+    ) -> crate::error::Result<Box<dyn crate::source::server_stats::ServerStats>> {
+        NOTHING.server_stats(source)
+    }
+
     fn columns_from_grants_boundary(&self) -> &'static str {
         NOTHING.columns_from_grants_boundary()
     }
@@ -97,15 +104,6 @@ impl EngineInterface for Connecting {
         peek: PeekBound,
     ) -> crate::error::Result<Box<dyn ChangeStream>> {
         NOTHING.open_change_stream(source, cfg, peek)
-    }
-
-    fn refuse_unloadable_checkpoint_keys(
-        &self,
-        checkpoint: Option<&str>,
-        config_dir: &Path,
-        collection: &str,
-    ) -> crate::error::Result<()> {
-        NOTHING.refuse_unloadable_checkpoint_keys(checkpoint, config_dir, collection)
     }
 
     fn cdc_baseline_reads(
