@@ -423,6 +423,9 @@ pub trait EngineCapabilities {
     /// Whether an earlier release loaded this engine's times at another unit than this one delivers.
     fn changed_time_units(self) -> bool;
 
+    /// Whether an earlier release loaded the arrays of the native type `native` as text, where this one delivers a list.
+    fn once_loaded_as_text(self, native: &str) -> bool;
+
     /// What `until_current: false` means on this engine, said in the continuous-model warning.
     fn continuous_shape(self) -> String;
 
@@ -736,6 +739,13 @@ impl EngineCapabilities for SourceType {
             SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {
                 false
             }
+        }
+    }
+
+    fn once_loaded_as_text(self, native: &str) -> bool {
+        match self {
+            SourceType::Postgres => native == "_numeric",
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => false,
         }
     }
 
@@ -1141,6 +1151,11 @@ mod tests {
             [SourceType::Postgres]
         );
         assert_eq!(those(SourceType::changed_time_units), [SourceType::Mssql]);
+        assert_eq!(
+            those(|s| s.once_loaded_as_text("_numeric")),
+            [SourceType::Postgres]
+        );
+        assert!(!SourceType::Postgres.once_loaded_as_text("numeric"));
     }
 
     /// Only a document store reads a table name whole, ties progress to a collection's incarnation and has no SQL to recount with; where the login picks the schema, progress is tied to it.

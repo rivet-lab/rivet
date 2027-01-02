@@ -108,6 +108,7 @@ pub fn is_buildable(dt: &DataType) -> bool {
                 | DataType::Timestamp(TimeUnit::Microsecond, _)
                 | DataType::FixedSizeBinary(16)
                 | DataType::Binary
+                | DataType::Decimal128(_, _)
         );
     }
     matches!(
@@ -271,7 +272,8 @@ impl CellRefusal {
             (
                 crate::error::codes::SOURCE_CDC_CELL_UNSUPPORTED,
                 format!(
-                    "leave the column out of the capture, then: {}",
+                    "{}leave the column out of the capture, then: {}",
+                    text_of_a_list(column, dt),
                     crate::source::cdc::checkpoint_identity::RECOVER
                 ),
             )
@@ -287,6 +289,18 @@ impl CellRefusal {
             .to_string(),
         ))
     }
+}
+
+/// The way on for a column built as a list, whose refused value the server still prints as text; nothing for any other column.
+fn text_of_a_list(column: &str, dt: &DataType) -> String {
+    if !matches!(dt, DataType::List(_)) {
+        return String::new();
+    }
+    format!(
+        "Declare `{column}: text` under `columns:` and run again: the stream goes on from its \
+         position and delivers the server's text (a warehouse table that holds the column as a \
+         list is then built anew). Or "
+    )
 }
 
 /// The one flag rule: 0 is false, 1 is true, any other number is no flag.
@@ -839,6 +853,9 @@ fn list_elem(elem: &DataType, e: &RivetValue) -> Result<ListElem, String> {
         (DataType::Float32, V::Float(x)) => ListElem::F32(to_f32(*x)),
         (DataType::Float64, V::Float(x)) => ListElem::F64(*x),
         (DataType::Float64, V::Int(_)) => ListElem::F64(f64_value(e)?),
+        (DataType::Decimal128(_, s), other) => {
+            ListElem::Dec(decimal_to_i128(other, *s).ok_or_else(|| decimal_refusal(other))?)
+        }
         (DataType::Utf8, other) => ListElem::Str(text_value(other)?.into_bytes()),
         _ => return Err(NO_READING.into()),
     })
@@ -954,6 +971,10 @@ fn build_list_column(
             },
             b,
             x => b.append_value(x)
+        ),
+        DataType::Decimal128(p, s) => list_col!(
+            Decimal128Builder::new().with_data_type(DataType::Decimal128(*p, *s)),
+            ListElem::Dec(x) => x
         ),
         DataType::Boolean => list_col!(BooleanBuilder::new(), ListElem::Bool(x) => x),
         DataType::Int16 => list_col!(Int16Builder::new(), ListElem::I16(x) => x),
@@ -1704,6 +1725,7 @@ mod tests {
             )),
             list(DataType::FixedSizeBinary(16)),
             list(DataType::Binary),
+            list(DataType::Decimal128(10, 2)),
         ]);
         for dt in &buildable {
             assert!(is_buildable(dt), "is_buildable must accept {dt:?}");
@@ -1719,7 +1741,7 @@ mod tests {
             list(DataType::Timestamp(TimeUnit::Nanosecond, None)),
             list(DataType::FixedSizeBinary(8)),
             list(DataType::Time64(TimeUnit::Nanosecond)),
-            list(DataType::Decimal128(10, 2)),
+            list(DataType::Decimal256(60, 10)),
         ] {
             assert!(!is_buildable(&dt), "is_buildable must reject {dt:?}");
             assert_eq!(
@@ -1827,6 +1849,34 @@ mod tests {
             .downcast_ref::<TimestampMicrosecondArray>()
             .unwrap();
         assert_eq!(us.value(0), -1);
+    }
+
+    /// A list of decimals holds each element at the column's scale, and an element no such decimal holds is refused by value.
+    #[test]
+    fn a_list_of_decimals_is_built_at_its_scale_or_refused() {
+        use arrow::array::{Array, AsArray};
+        let item = arrow::datatypes::Field::new("item", DataType::Decimal128(10, 2), true);
+        let dt = DataType::List(Arc::new(item));
+        let of = |cells: &[&str]| {
+            let text = |c: &&str| RivetValue::Bytes(c.as_bytes().to_vec());
+            RivetValue::Array(cells.iter().map(text).collect())
+        };
+        let (two, none) = (of(&["1.5", "-99999999.99"]), of(&[]));
+        let gap = RivetValue::Array(vec![RivetValue::Null, RivetValue::Bytes(b"0".to_vec())]);
+        let cells = [Some(&two), Some(&none), None, Some(&gap)];
+        let built = build("c", &dt, &cells).unwrap();
+        let lists = built.as_list::<i32>();
+        assert_eq!(lists.value_offsets(), [0, 2, 2, 2, 4]);
+        assert!(lists.is_null(2) && !lists.is_null(1));
+        let items = lists
+            .values()
+            .as_primitive::<arrow::datatypes::Decimal128Type>();
+        let held: Vec<Option<i128>> = items.iter().collect();
+        assert_eq!(held, [Some(150), Some(-9_999_999_999), None, Some(0)]);
+        for unheld in ["NaN", "1.234"] {
+            let refused = build_column(&dt, &[Some(&of(&[unheld]))]).unwrap_err();
+            assert!(refused.reason.contains(unheld), "{}", refused.reason);
+        }
     }
 
     /// Date, time, timestamp, uuid and bytea list elements build to the stored values, with NULL elements, empty and NULL lists kept.
@@ -2064,6 +2114,20 @@ mod tests {
         let r = build_column(&DataType::Date32, &[Some(&V::Int(1))]).unwrap_err();
         let err = r.into_error("c", &DataType::Date32, false);
         crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        assert!(!err.to_string().contains("Declare `c: text`"), "{err}");
+        let list =
+            DataType::List(arrow::datatypes::Field::new("item", DataType::Int32, true).into());
+        let nested = V::Bytes(b"{{1},{2}}".to_vec());
+        let err = build_column(&list, &[Some(&nested)])
+            .unwrap_err()
+            .into_error("c", &list, false);
+        crate::error::assert_coded(&err, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        assert!(
+            err.to_string().contains(
+                "Declare `c: text` under `columns:` and run again: the stream goes on from its position"
+            ),
+            "{err}"
+        );
         for (dt, v) in [
             (DataType::Date32, V::DateTime(midnight_plus)),
             (DataType::FixedSizeBinary(16), V::Bytes(vec![1; 15])),

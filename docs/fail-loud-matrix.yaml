@@ -1169,7 +1169,7 @@ scenarios:
     mongo: { test: a_stream_load_into_another_database_mongo }
 
   - id: refusal_load_column_unit_changed
-    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round"
+    what: "RIVET_LOAD_COLUMN_UNIT_CHANGED: a time column recorded for the warehouse at microseconds is now delivered at nanoseconds, or the other way round, or a PostgreSQL array recorded as text is now a list"
     code: [RIVET_LOAD_COLUMN_UNIT_CHANGED]
     varies: none
     cell: { test: mssql_recorded_microseconds_refuse_a_nanosecond_run_bigquery }

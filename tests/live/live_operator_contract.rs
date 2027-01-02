@@ -6723,6 +6723,33 @@ fn a_cell_the_stream_cannot_carry_is_refused_by_code_postgres() {
     );
 }
 
+/// An array the stream cannot carry as a list (an array of arrays, a `NaN` in a `numeric(p,s)[]`) is refused by code on every run, and the column declared `text`, as printed, goes on from the stream's position.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_array_a_list_cannot_hold_is_refused_until_declared_text() {
+    let _postgres_cdc = needs::<PostgresCdc>();
+    for value in ["{{1,2},{3,4}}", "{NaN}"] {
+        let columns = "id BIGINT PRIMARY KEY, v BIGINT, a NUMERIC(10,2)[]";
+        let mut s = CdcScenario::pg("oc_list", columns);
+        let table = s.table.clone();
+        s.sql(&add_rows_sql(&table, &format!("VALUES (1, 1, '{value}')")));
+        let same = Refused::by_code("RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
+        s.rig.refuses_twice_and_walks_out(
+            &["run"],
+            &[],
+            same,
+            vec![
+                deletes_only_the_checkpoint(Then::Refuses(same)),
+                Remedy::new(
+                    "Declare `a: text` under `columns:` and run again",
+                    Then::DeliversTheSource,
+                    |r| r.rebuilt(|r| r.export_line("columns: { a: text }")),
+                ),
+            ],
+        );
+    }
+}
+
 /// Drops the domains a PostgreSQL cell created, under either name.
 struct PgDomains(Vec<String>);
 

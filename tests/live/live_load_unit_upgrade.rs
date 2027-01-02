@@ -1,6 +1,8 @@
-//! An upgrade that re-types a recorded time column is refused before anything is written: a SQL Server `time(7)` recorded at microseconds now delivers nanoseconds, a `datetime2(7)` / `datetimeoffset(7)` recorded at nanoseconds now delivers microseconds.
+//! An upgrade that re-types a recorded time column is refused before anything is written: a SQL Server `time(7)` recorded at microseconds now delivers nanoseconds, a `datetime2(7)` / `datetimeoffset(7)` recorded at nanoseconds now delivers microseconds, a PostgreSQL `numeric(p,s)[]` recorded as text now delivers a list.
 
-use crate::common::need::{ClickHouse, FakeGcs, InTurn, Mssql, MssqlCdc, needs};
+use crate::common::need::{
+    ClickHouse, FakeGcs, InTurn, Mssql, MssqlCdc, Postgres, PostgresCdc, needs,
+};
 use crate::common::*;
 
 const UNIT_CHANGED: Refused<'_> = Refused::by_code("RIVET_LOAD_COLUMN_UNIT_CHANGED", 5);
@@ -230,4 +232,124 @@ fn a_stream_of_recorded_nanoseconds_refuses_a_microsecond_run_before_it_writes()
         ],
         "the change that waited is loaded with every digit"
     );
+}
+
+const TEXT: &str = "columns: { a: text }";
+
+const UNDECLARED: &str = "# undeclared";
+
+const TEXT_SENTENCE: &str = "To keep the text, declare under the export's `columns:` `a: text`";
+
+const LIST_SENTENCE: &str = "drop the warehouse tables of the export and give it a new `name:` and a new `destination.prefix`";
+
+/// Column `a` of `table` in ClickHouse: its type, and its values as text in id order.
+fn array_rows(w: &Warehouse, table: &str) -> (String, Vec<String>) {
+    let column = clickhouse_run_sql_json(&format!(
+        "SELECT type FROM system.columns WHERE database = '{}' AND table = '{table}' AND name = 'a'",
+        w.database()
+    ));
+    let of = column[0]["type"].as_str().expect("column a").to_string();
+    let rows = w.texts(table, "id", "toString(a)").into_iter();
+    let rows = rows.map(|(id, v)| v.unwrap_or_else(|| panic!("row {id} holds a NULL")));
+    (of, rows.collect())
+}
+
+/// An export whose `numeric(10,2)[]` an earlier release loaded as text, undeclared again with a row waiting: `check` and two runs are refused with the warehouse unchanged, `a: text` loads the row into the same table as text, and the other way the message names delivers every row as a list, for the next run too. Column `b` has no declared precision and stays text.
+fn a_recorded_text_array_is_refused_before_it_writes(w: &Warehouse, rig: &mut Rig, table: &str) {
+    let before = w.fingerprint(rig, table);
+    rig.replace_export_line("columns:", UNDECLARED);
+    assert_refused(&rig.cli(&["check"]), UNIT_CHANGED);
+    for _ in 0..2 {
+        let refused = rig.run();
+        assert_refused(&refused, UNIT_CHANGED);
+        let text = String::from_utf8_lossy(&refused.stderr).to_string();
+        assert!(
+            text.contains(TEXT_SENTENCE) && text.contains(LIST_SENTENCE) && !text.contains("`b`"),
+            "the refusal names both ways out, and no column that is still text:\n{text}"
+        );
+    }
+    assert_eq!(
+        w.fingerprint(rig, table),
+        before,
+        "a refused run leaves the warehouse as it was"
+    );
+
+    rig.replace_export_line(UNDECLARED, TEXT);
+    rig.run_ok();
+    w.load(rig);
+    let (of, rows) = array_rows(w, table);
+    assert!(of.contains("String"), "the table keeps the text: {of}");
+    assert_eq!(rows, ["{1.50,NULL}", "{-3.25}"], "both runs in one table");
+
+    rig.replace_export_line("columns:", UNDECLARED);
+    assert_refused(&rig.run(), UNIT_CHANGED);
+    w.start_over(rig, table);
+    rig.rebuilt(|r| r.export_named(&unique_name("listed")));
+    rig.run_ok();
+    w.load(rig);
+    assert_eq!(
+        array_rows(w, table),
+        (
+            "Array(Nullable(Decimal(10, 2)))".to_string(),
+            vec!["[1.5,NULL]".to_string(), "[-3.25]".to_string()]
+        ),
+        "the new export delivers the whole table as a list"
+    );
+    rig.run_ok();
+}
+
+/// An incremental export whose array an earlier release recorded as text.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_recorded_text_array_refuses_a_list_run_before_it_writes() {
+    let (_postgres, _clickhouse, _gcs) = needs::<(Postgres, ClickHouse, FakeGcs)>();
+    let e = SqlEngine::Pg;
+    let Some(mut w) = Warehouse::of(WarehouseKind::ClickHouse, "arrtext") else {
+        return;
+    };
+    let (table, _guard) = e.create(
+        "arrtext",
+        "id INT NOT NULL PRIMARY KEY, v INT NOT NULL, a NUMERIC(10,2)[] NOT NULL, b NUMERIC[] NOT NULL",
+    );
+    w.adopt(&table);
+    e.exec(&add_rows_sql(
+        &table,
+        "VALUES (1, 1, '{1.50,NULL}', '{7.125}')",
+    ));
+    let mut rig = w.shape(
+        e.staged(e.rig(&table), "incremental", &["cursor_column: v", TEXT]),
+        "id",
+    );
+    rig.run_ok();
+    w.load(&rig);
+    e.exec(&add_rows_sql(&table, "VALUES (2, 2, '{-3.25}', '{7.125}')"));
+    a_recorded_text_array_is_refused_before_it_writes(&w, &mut rig, &table);
+}
+
+/// A change stream whose array an earlier release recorded as text.
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_stream_of_a_recorded_text_array_refuses_a_list_run_before_it_writes() {
+    let (_postgres, _clickhouse, _gcs) = needs::<(PostgresCdc, ClickHouse, FakeGcs)>();
+    let Some(mut w) = Warehouse::of(WarehouseKind::ClickHouse, "arrcdc") else {
+        return;
+    };
+    let mut scn = CdcScenario::pg_with(
+        "arrcdc",
+        "id INT NOT NULL PRIMARY KEY, a NUMERIC(10,2)[] NOT NULL, b NUMERIC[] NOT NULL",
+        |rig, _| {
+            w.shape(rig.cdc("initial: snapshot"), "id")
+                .export_line(TEXT)
+        },
+    );
+    let table = scn.table.clone();
+    w.adopt(&table);
+    scn.sql(&add_rows_sql(
+        &table,
+        "VALUES (1, '{1.50,NULL}', '{7.125}')",
+    ));
+    scn.rig.run_ok();
+    w.load(&scn.rig);
+    scn.sql(&add_rows_sql(&table, "VALUES (2, '{-3.25}', '{7.125}')"));
+    a_recorded_text_array_is_refused_before_it_writes(&w, &mut scn.rig, &table);
 }

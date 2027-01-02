@@ -331,6 +331,9 @@ fn is_delivered(t: &Type) -> bool {
     })
 }
 
+/// The widest decimal an array of `numeric` is delivered as a list of; a wider one is the server's text.
+const LISTED_DECIMAL_DIGITS: u8 = 38;
+
 /// The type of a `numeric` column whose precision and scale the wire does not carry.
 fn bare_numeric() -> RivetType {
     RivetType::Unsupported {
@@ -368,18 +371,33 @@ fn pg_type_to_rivet(t: &Type) -> RivetType {
     }
 }
 
-/// The type of column `name` read as wire type `t`; a `numeric` takes its catalog hint when it has one.
+/// The type a catalog hint gives column `name` of wire type `t`: a `numeric` is that decimal, and an array of `numeric` a list of it where every target holds it.
+fn hinted_numeric(
+    t: &Type,
+    name: &str,
+    numeric_hints: Option<&HashMap<String, (u8, i8)>>,
+) -> Option<RivetType> {
+    let (precision, scale) = *numeric_hints.and_then(|h| h.get(name))?;
+    let decimal = RivetType::Decimal { precision, scale };
+    if pg_common_kind(t) == Some(CommonKind::Dec) {
+        return Some(decimal);
+    }
+    let listed = *t == Type::NUMERIC_ARRAY
+        && precision <= LISTED_DECIMAL_DIGITS
+        && scale >= 0
+        && seeded!("pg-numeric-array-delivered-as-text", false, true);
+    listed.then(|| RivetType::List {
+        inner: Box::new(decimal),
+    })
+}
+
+/// The type of column `name` read as wire type `t`, its catalog hint before the type's own.
 fn pg_column_rivet_type(
     t: &Type,
     name: &str,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> RivetType {
-    if pg_common_kind(t) == Some(CommonKind::Dec)
-        && let Some(&(precision, scale)) = numeric_hints.and_then(|h| h.get(name))
-    {
-        return RivetType::Decimal { precision, scale };
-    }
-    pg_type_to_rivet(t)
+    hinted_numeric(t, name, numeric_hints).unwrap_or_else(|| pg_type_to_rivet(t))
 }
 
 /// Whether `r` has no Arrow mapping, alone or as the element of a list.
@@ -451,9 +469,12 @@ fn pg_text_projected(
     column_overrides: &ColumnOverrides,
     numeric_hints: Option<&HashMap<String, (u8, i8)>>,
 ) -> bool {
+    let hinted = hinted_numeric(t, name, numeric_hints).is_some();
     if pg_common_kind(t) == Some(CommonKind::Dec) {
-        return !column_overrides.contains_key(name)
-            && !numeric_hints.is_some_and(|h| h.contains_key(name));
+        return !column_overrides.contains_key(name) && !hinted;
+    }
+    if hinted {
+        return pg_text_declared(t, name, column_overrides);
     }
     pg_server_text(t) || pg_text_declared(t, name, column_overrides)
 }
@@ -841,6 +862,21 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             DataType::Int64 => l!(i64, E::I64),
             DataType::Float32 => l!(f32, E::F32),
             DataType::Float64 => l!(f64, E::F64),
+            DataType::Decimal128(_, scale) => r
+                .try_get::<_, Option<Vec<Option<PgNumericWire<'_>>>>>(col)
+                .ok()
+                .flatten()?
+                .into_iter()
+                .map(|element| {
+                    element.map_or(Some(E::Null), |wire| {
+                        numeric_wire_plain_at_display_scale(wire.0)
+                            .and_then(|v| {
+                                crate::types::decimal::decimal_str_to_scaled_i128(&v, *scale)
+                            })
+                            .map(E::Dec)
+                    })
+                })
+                .collect(),
             DataType::Utf8 => read_utf8_list(self.column_type(col)?, r, col)
                 .ok()
                 .flatten()
@@ -1215,6 +1251,76 @@ where
     Ok(Arc::new(lists.finish()))
 }
 
+/// Build a `List<Decimal128>` from an array of `numeric`, each element read off the row's own bytes.
+fn build_pg_decimal_list(
+    precision: u8,
+    scale: i8,
+    col_idx: usize,
+    rows: &[Row],
+) -> Result<Arc<dyn Array>> {
+    let item = Decimal128Builder::new().with_data_type(DataType::Decimal128(precision, scale));
+    let mut lists = ListBuilder::new(item);
+    for row in rows {
+        let cell = row
+            .try_get::<_, Option<Vec<Option<PgNumericWire<'_>>>>>(col_idx)
+            .map_err(|e| pg_array_decode_error(rows, col_idx, &e))?;
+        let present = cell.is_some();
+        for element in cell.into_iter().flatten() {
+            let value = match element {
+                Some(wire) => {
+                    let column = pg_column(row, col_idx)?.name();
+                    Some(scaled_numeric(&wire, column, precision, scale)?)
+                }
+                None => None,
+            };
+            lists.values().append_option(value);
+        }
+        lists.append(present);
+    }
+    Ok(Arc::new(lists.finish()))
+}
+
+/// The scaled integer of one finite `numeric` of `column`, or the refusal of a value no such decimal holds.
+fn scaled_numeric(
+    wire: &PgNumericWire<'_>,
+    column: &str,
+    precision: u8,
+    scale: i8,
+) -> Result<i128> {
+    if let Some(v) = numeric_wire_to_scaled_i128(wire.0, scale) {
+        return Ok(v);
+    }
+    let Some(plain) = numeric_wire_plain_at_display_scale(wire.0) else {
+        return Err(not_finite(column));
+    };
+    crate::types::decimal::decimal_str_to_scaled_i128(&plain, scale)
+        .ok_or_else(|| unheld_element(column, &plain, precision, scale))
+}
+
+/// The refusal of an array element of `column` that the decimal of its list cannot hold exactly.
+fn unheld_element(column: &str, value: &str, precision: u8, scale: i8) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
+            "column `{column}` holds an array with {value}, which decimal({precision},{scale}) \
+             cannot hold exactly — rivet refuses rather than rounding it or writing NULL. Declare \
+             `{column}: text` under `columns:` to deliver the server's text."
+        ),
+    )
+}
+
+/// The refusal of a `numeric` of `column` that is NaN or an infinity.
+fn not_finite(column: &str) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
+        format!(
+            "postgres: column `{column}` holds NaN or an infinity, which no decimal holds — \
+             rivet refuses rather than writing NULL. Declare `{column}: text` to deliver the \
+             server's text, or leave these rows out in the export's `query:`."
+        ),
+    )
+}
+
 /// The refusal of an array column whose elements have no list builder.
 fn undecodable_elements(rows: &[Row], col_idx: usize, other: &DataType) -> anyhow::Error {
     let col = rows
@@ -1290,6 +1396,7 @@ fn build_pg_list_array(
         DataType::Float32 => list_of!(f32, Float32Builder),
         DataType::Float64 => list_of!(f64, Float64Builder),
         DataType::Utf8 => build_pg_utf8_list(pg_type, col_idx, rows),
+        DataType::Decimal128(p, s) => build_pg_decimal_list(*p, *s, col_idx, rows),
         DataType::Date32 if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
             list_mapped!(
                 chrono::NaiveDate,
@@ -1343,15 +1450,7 @@ fn pg_numeric_optional_plain(row: &Row, col_idx: usize) -> Result<Option<String>
     match row.try_get::<_, Option<PgNumericWire<'_>>>(col_idx) {
         Ok(Some(wire)) => match numeric_wire_plain_at_display_scale(wire.0) {
             Some(plain) => Ok(non_empty_text(plain)),
-            None => Err(crate::error::coded(
-                crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
-                format!(
-                    "postgres: column `{col}` holds NaN or an infinity, which no decimal holds — \
-                     rivet refuses rather than writing NULL. Declare `{col}: text` to deliver the \
-                     server's text, or leave these rows out in the export's `query:`.",
-                    col = pg_column(row, col_idx)?.name()
-                ),
-            )),
+            None => Err(not_finite(pg_column(row, col_idx)?.name())),
         },
         Ok(None) => Ok(None),
         Err(_) => match row.try_get::<_, Option<PgDecimalFallback>>(col_idx) {
@@ -1691,7 +1790,7 @@ mod server_text_projection_tests {
         }
     }
 
-    /// A `numeric` the catalog or a `columns:` override types keeps its wire read; one nothing types, and a numeric array, is read as text.
+    /// A `numeric` the catalog or a `columns:` override types keeps its wire read; one nothing types is read as text, and an array of it follows the same hint.
     #[test]
     fn a_numeric_is_read_as_text_only_where_nothing_types_it() {
         let hints: HashMap<String, (u8, i8)> = [("hinted".to_string(), (10, 2))].into();
@@ -1700,7 +1799,14 @@ mod server_text_projection_tests {
         assert!(projected(&Type::NUMERIC, "bare"));
         assert!(!projected(&Type::NUMERIC, "hinted"));
         assert!(!projected(&Type::NUMERIC, "declared"));
-        assert!(projected(&Type::NUMERIC_ARRAY, "hinted"));
+        assert!(projected(&Type::NUMERIC_ARRAY, "bare"));
+        assert!(!projected(&Type::NUMERIC_ARRAY, "hinted"));
+        assert!(pg_text_projected(
+            &Type::NUMERIC_ARRAY,
+            "declared",
+            &overrides,
+            Some(&[("declared".to_string(), (10, 2))].into())
+        ));
         assert!(projected(&Type::INET, "declared"));
         assert!(!projected(&Type::INT4, "bare"));
         assert!(pg_text_projected(
@@ -2095,6 +2201,26 @@ mod type_map_tests {
         );
     }
 
+    /// A hinted array of `numeric` is a list of that decimal up to 38 digits and no negative scale; any other stays the server's text.
+    #[test]
+    fn a_numeric_hint_types_an_array_every_target_can_hold() {
+        let typed = |precision: u8, scale: i8| {
+            let hints = HashMap::from([("a".to_string(), (precision, scale))]);
+            pg_column_rivet_type(&Type::NUMERIC_ARRAY, "a", Some(&hints))
+        };
+        let text = pg_type_to_rivet(&Type::NUMERIC_ARRAY);
+        for (precision, scale) in [(10, 2), (38, 0), (38, 38)] {
+            let inner = Box::new(RivetType::Decimal { precision, scale });
+            assert_eq!(typed(precision, scale), RivetType::List { inner });
+        }
+        for (precision, scale) in [(39, 0), (60, 10), (4, -1)] {
+            assert_eq!(typed(precision, scale), text, "{precision},{scale}");
+        }
+        let hints = HashMap::from([("a".to_string(), (10, 2))]);
+        let other = pg_column_rivet_type(&Type::INT4_ARRAY, "a", Some(&hints));
+        assert_eq!(other, pg_type_to_rivet(&Type::INT4_ARRAY));
+    }
+
     /// The two timestamp arms differ ONLY in the timezone field, which is the whole point (roadmap §13.
     #[test]
     fn timestamptz_carries_utc_and_timestamp_does_not() {
@@ -2481,6 +2607,54 @@ mod numeric_cell_tests {
         }
     }
 
+    /// One one-dimensional `numeric[]` cell as the wire writes it.
+    fn array_cell(elements: &[Option<Vec<u8>>]) -> Option<Vec<u8>> {
+        let count = i32::try_from(elements.len()).unwrap();
+        let head = [1, 1, 1700, count, 1];
+        let mut sent: Vec<u8> = head.iter().flat_map(|n: &i32| n.to_be_bytes()).collect();
+        for element in elements {
+            let held = element.as_deref().unwrap_or_default();
+            let len = element
+                .as_ref()
+                .map_or(-1, |e| i32::try_from(e.len()).unwrap());
+            sent.extend(len.to_be_bytes());
+            sent.extend(held);
+        }
+        Some(sent)
+    }
+
+    /// The elements of a `numeric` array are read exactly at the column's scale, and one that no such decimal holds is refused naming the column.
+    #[test]
+    fn a_numeric_array_reads_as_its_exact_decimals_or_is_refused() {
+        use arrow::array::AsArray as _;
+        use arrow::datatypes::Decimal128Type;
+        let read = |cell| {
+            arrow_convert::build_pg_decimal_list(10, 2, 0, &rows_typed(1231, vec![cell, None]))
+        };
+        let held = [cell(0, 2, &[1, 2500]), None, cell(0x4000, 2, &[3])];
+        let lists = read(array_cell(&held)).unwrap();
+        let lists = lists.as_list::<i32>();
+        assert!(lists.is_valid(0) && lists.is_null(1));
+        let first = lists.value(0);
+        let first = first.as_primitive::<Decimal128Type>();
+        assert_eq!(
+            first.iter().collect::<Vec<_>>(),
+            [Some(125), None, Some(-300)]
+        );
+        for (sent, said) in [
+            (
+                cell(0, 3, &[1, 50]),
+                "column `c` holds an array with 1.005, which decimal(",
+            ),
+            (cell(0xC000, 0, &[]), "column `c` holds NaN or an infinity"),
+        ] {
+            let err = read(array_cell(&[sent])).unwrap_err();
+            crate::error::assert_coded(&err, "RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5);
+            assert!(err.to_string().contains(said), "{err}");
+            assert!(err.to_string().contains("Declare `c: text`"), "{err}");
+        }
+    }
+
     #[test]
     fn a_numeric_cell_no_decimal_holds_is_refused_naming_its_column() {
         for (sent, said) in [
@@ -2507,7 +2681,8 @@ mod numeric_cell_tests {
 mod borrowed_cell_tests {
     use crate::connect::postgres::wire_recorder::{Answer, Script, answering_server};
     use crate::source::postgres::arrow_convert::{AnyAsStr, PgCellSource};
-    use crate::source::value_checksum::CellSource as _;
+    use crate::source::value_checksum::{CellSource as _, ListElem};
+    use arrow::datatypes::DataType;
     use postgres::types::{FromSql as _, Kind, Type};
 
     /// The checksum side reads a uuid sent as 16 bytes, as text or as NULL.
@@ -2540,6 +2715,51 @@ mod borrowed_cell_tests {
             );
         }
         assert_eq!(side.fixed_binary(0, 2), None);
+    }
+
+    /// The checksum side reads every element of a `numeric(10,2)[]`, its NULL included.
+    #[test]
+    fn the_checksum_side_reads_a_list_of_decimals() {
+        let words = |words: &[i16]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_be_bytes()).collect()
+        };
+        let long = |n: i32| n.to_be_bytes().to_vec();
+        let value = |bytes: Vec<u8>| {
+            let length = i32::try_from(bytes.len()).unwrap();
+            [long(length), bytes].concat()
+        };
+        let array = [
+            [long(1), long(1), long(1700), long(3), long(1)].concat(),
+            value(words(&[2, 0, 0, 2, 1, 5000])),
+            long(-1),
+            value(words(&[2, 0, 0x4000, 2, 3, 2500])),
+        ]
+        .concat();
+        let (url, queries) = answering_server(Answer::Scripted(vec![Script {
+            statement: "SELECT m FROM t",
+            params: vec![],
+            columns: vec![Type::NUMERIC_ARRAY.oid()],
+            rows: vec![vec![Some(array)], vec![None]],
+        }]));
+        let mut client = crate::source::postgres::connect_client(&url, None).unwrap();
+        let rows = client.query("SELECT m FROM t", &[]).unwrap();
+        drop(client);
+        drop(queries);
+        let columns = [("m".to_string(), Type::NUMERIC_ARRAY)];
+        let side = PgCellSource {
+            columns: &columns,
+            rows: &rows,
+        };
+        let money = DataType::Decimal128(10, 2);
+        assert_eq!(
+            side.list(0, 0, &money),
+            Some(vec![
+                ListElem::Dec(150),
+                ListElem::Null,
+                ListElem::Dec(-325)
+            ])
+        );
+        assert_eq!(side.list(0, 1, &money), None);
     }
 
     /// An enum of the user's own is read as the text its bytes hold, and bytes that are no text are refused.

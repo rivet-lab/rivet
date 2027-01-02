@@ -1217,6 +1217,14 @@ defects:
     oracle: { na: "the seed edits the PostgreSQL list builder; an Oracle collection column is refused by type, not built as a list" }
     mongo: { na: "the seed edits the PostgreSQL list builder; a MongoDB array is a value inside the one document column, never a list column" }
 
+  - id: pg-numeric-array-delivered-as-text
+    what: "a PostgreSQL numeric(p,s)[] column whose precision the catalog tells is delivered as the server's text instead of a list of decimals"
+    postgres: { caught_by: ["postgres_cdc_delivers_values_as_batch_does", "lib:a_numeric_hint_types_an_array_every_target_can_hold"] }
+    mysql: { na: "the seed edits the PostgreSQL type of a numeric array; MySQL has no array column type" }
+    mssql: { na: "the seed edits the PostgreSQL type of a numeric array; SQL Server has no array column type" }
+    oracle: { na: "the seed edits the PostgreSQL type of a numeric array; an Oracle collection column is refused by type, not built as a list" }
+    mongo: { na: "the seed edits the PostgreSQL type of a numeric array; a MongoDB array is a value inside the one document column, never a list column" }
+
   - id: batch-runner-stores-state-before-the-cross-shape-refusal
     what: "a batch run onto a prefix that holds another shape's manifest stores its plan, anchor or cursor before the refusal, so a refused run leaves that resume point behind"
     postgres: { caught_by: ["a_batch_export_over_a_cdc_prefix_is_refused_before_a_plan_anchor_or_cursor_is_stored_postgres"] }

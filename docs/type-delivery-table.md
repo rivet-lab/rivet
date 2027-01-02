@@ -8,7 +8,7 @@ One row per delivering ledger row: the source native type, the Arrow type batch 
 
 | engine | delivering rows | matrix-only rows | rows with a defect | empty cells |
 | --- | --- | --- | --- | --- |
-| postgres | 109 | 0 | 0 | 0 |
+| postgres | 110 | 0 | 0 | 0 |
 | mysql | 89 | 0 | 0 | 0 |
 | mssql | 63 | 0 | 0 | 0 |
 | oracle | 74 | 0 | 0 | 0 |
@@ -109,7 +109,8 @@ No cell is empty.
 | postgres | `BIGINT[]` | `List(Int64)` | `exact` | `Array(Nullable(Int64))` | `ARRAY<STRUCT<item INT64>>` | `ARRAY` |
 | postgres | `BOOLEAN[]` | `List(Boolean)` | `exact` | `Array(Nullable(Bool))` | `ARRAY<STRUCT<item BOOL>>` | `ARRAY` |
 | postgres | `REAL[]` | `List(Float32)` | `exact` | `Array(Nullable(Float32))` | `ARRAY<STRUCT<item FLOAT64>>` | `ARRAY` |
-| postgres | `NUMERIC(10,2)[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `NUMERIC(10,2)[]` | `List(Decimal128(10, 2))` | `exact` | `Array(Nullable(Decimal(10, 2)))` | `ARRAY<STRUCT<item NUMERIC>>` | `ARRAY` |
+| postgres | `NUMERIC(60,10)[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `VARCHAR(10)[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
 | postgres | `CHAR(5)[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |
 | postgres | `JSON[]` | `List(Utf8)` | `exact` | `Array(Nullable(String))` | `ARRAY<STRUCT<item STRING>>` | `ARRAY` |

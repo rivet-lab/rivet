@@ -9043,6 +9043,23 @@ seeds:
       oracle:
         na: "the Oracle reader refuses an incremental cursor finer than a microsecond (RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND)"
 
+  - name: recorded-text-array-loaded-as-a-list
+    class: "a run after an upgrade delivers a PostgreSQL numeric(p,s)[] column as a list for a warehouse table an earlier release loaded as text, so the load fails after the parts are written, or one column holds two spellings of an array"
+    history: "2027-01-02: the guard came with the list of decimals; releases up to 0.35.0 recorded and loaded the array as text"
+    scope: source
+    engines:
+      postgres:
+        switch: recorded-text-array-loaded-as-a-list
+        cells: [a_recorded_text_array_refuses_a_list_run_before_it_writes, a_stream_of_a_recorded_text_array_refuses_a_list_run_before_it_writes, "lib:a_recorded_text_array_reaches_the_probe"]
+      mysql:
+        na: "MySQL has no array column type"
+      mssql:
+        na: "SQL Server has no array column type"
+      mongo:
+        na: "a MongoDB array is a value inside the one document column, never a column recorded as text"
+      oracle:
+        na: "an Oracle collection column is refused by type, never recorded as text"
+
   - name: recorded-nanoseconds-loaded-as-microseconds
     class: "a run after an upgrade delivers a SQL Server datetime2(7) or datetimeoffset(7) column at microseconds for a warehouse table an earlier release loaded at nanoseconds, so one column holds rows with and without the 100 ns digit, or the load fails after the parts are written"
     history: "2027-01-01: the microsecond default came with the guard; releases 0.34.0 and 0.35.0 recorded and loaded nanoseconds"
@@ -9288,6 +9305,25 @@ seeds:
         na: "the seed edits the PostgreSQL list builder; an Oracle collection column is refused by type, not built as a list"
       mongo:
         na: "the seed edits the PostgreSQL list builder; a MongoDB array is a value inside the one document column, never a list column"
+
+  - name: pg-numeric-array-delivered-as-text
+    class: "a PostgreSQL numeric(p,s)[] column whose precision the catalog tells is delivered as the server's text instead of a list of decimals"
+    history: "type comparison of 2027-01-01: rivet 0.35.0 delivered numeric(10,2)[] as text where other tools deliver a list"
+    scope: source
+    engines:
+      postgres:
+        switch: pg-numeric-array-delivered-as-text
+        cells:
+          - postgres_cdc_delivers_values_as_batch_does
+          - "lib:a_numeric_hint_types_an_array_every_target_can_hold"
+      mysql:
+        na: "the seed edits the PostgreSQL type of a numeric array; MySQL has no array column type"
+      mssql:
+        na: "the seed edits the PostgreSQL type of a numeric array; SQL Server has no array column type"
+      oracle:
+        na: "the seed edits the PostgreSQL type of a numeric array; an Oracle collection column is refused by type, not built as a list"
+      mongo:
+        na: "the seed edits the PostgreSQL type of a numeric array; a MongoDB array is a value inside the one document column, never a list column"
 
   - name: pg-array-element-wire-type-refused
     class: "a PostgreSQL json[], jsonb[], interval[], oid[] or enum[] column is refused by the batch export with the multi-dimensional message instead of being delivered as a list of its elements"

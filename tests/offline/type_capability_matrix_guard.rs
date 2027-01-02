@@ -769,9 +769,10 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "postgres MACADDR: text:server_text",
     "postgres MONEY: text:server_text",
     "postgres MONEY[]: text:server_text",
-    "postgres NUMERIC(10,2)[]: text:server_text",
+    "postgres NUMERIC(10,2)[]: bigquery=caveat clickhouse=caveat duckdb=exact iceberg=exact snowflake=declared",
     "postgres NUMERIC(1000,0): text:server_text",
     "postgres NUMERIC(38,38): bigquery=exact clickhouse=exact duckdb=exact iceberg=exact snowflake=refused",
+    "postgres NUMERIC(60,10)[]: text:server_text",
     "postgres NUMERIC(60,10): bigquery=refused clickhouse=exact duckdb=declared iceberg=refused snowflake=refused",
     "postgres NUMERIC(76,0): bigquery=refused clickhouse=exact duckdb=declared iceberg=refused snowflake=refused",
     "postgres NUMERIC: text:server_text",
@@ -1580,7 +1581,7 @@ fn every_list_wide_decimal_and_nanosecond_row_of_the_ledger_carries_its_csv_deci
         }
     }
     assert_eq!(
-        deciding, 28,
-        "twenty-five PostgreSQL rows, three MySQL wide decimals"
+        deciding, 29,
+        "twenty-six PostgreSQL rows, three MySQL wide decimals"
     );
 }
