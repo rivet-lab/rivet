@@ -2950,6 +2950,40 @@ seeds:
         cells:
           - plan_refuses_a_password_the_source_rejects_oracle
 
+  - name: dead-run-upload-left-open
+    class: "a run killed while it sends a part leaves an unfinished multipart upload, which no listing shows and the next run does not take back"
+    history: "2026-12-29 - found in the 0.35.0 checks: after a SIGKILL in the middle of a large part the rerun was right and the upload stayed in the bucket"
+    scope: destination
+    switch: dead-run-upload-left-open
+    engines:
+      local:
+        na: "a local file is written in one piece beside its name, no upload is begun"
+      s3:
+        cells: [a_killed_export_leaves_no_upload_postgres, a_killed_stream_leaves_no_upload_postgres]
+      gcs:
+        cells: [a_killed_export_leaves_no_upload_postgres]
+      azure:
+        na: "Azure drops uncommitted blocks by itself after a week, there is no upload to abort"
+      stdout:
+        na: "stdout is not a store, so no upload in pieces is begun there"
+
+  - name: failed-upload-left-open
+    class: "an upload that fails after its first piece is left unfinished in the bucket"
+    history: "2027-01-01 - found beside dead-run-upload-left-open: the writer was dropped without an abort, as docs/cloud-destinations.md said"
+    scope: destination
+    switch: failed-upload-left-open
+    engines:
+      local:
+        na: "a local file is written in one piece beside its name, no upload is begun"
+      s3:
+        cells: ["lib:a_failed_upload_is_aborted_and_a_whole_one_is_completed"]
+      gcs:
+        cells: ["lib:a_failed_upload_is_aborted_and_a_whole_one_is_completed", "lib:a_dropped_upload_is_aborted_and_never_completed"]
+      azure:
+        na: "Azure drops uncommitted blocks by itself after a week, there is no upload to abort"
+      stdout:
+        na: "stdout is not a store, so no upload in pieces is begun there"
+
   - name: missing-bucket-read-as-no-manifest
     class: a 404 on an object is read as "the object is absent" when the bucket or container itself does not exist
     history: "`rivet validate` on a bucket that does not exist reported `legacy_run` and exited 0 on S3, GCS and Azure (CLI sweep 5, 2026-10-07)"
@@ -15417,3 +15451,156 @@ seeds:
         cells: ["lib:pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl"]
       sqlite-state:
         na: "the copy is a file beside the state file and carries its name (crates/rivet-state/src/state/migrations.rs backup_path)"
+
+  - name: apply-force-skips-a-finished-export
+    class: "`rivet apply <config> --resume --force` skips an export whose prefix is complete, though its help says it runs"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: one part before and after the forced apply on five engines, exit 0"
+    scope: source
+    switch: apply-force-skips-a-finished-export
+    engines:
+      postgres:
+        cells: [resume_force_runs_over_a_complete_prefix_postgres]
+      mysql:
+        cells: [resume_force_runs_over_a_complete_prefix_mysql]
+      mssql:
+        cells: [resume_force_runs_over_a_complete_prefix_mssql]
+      oracle:
+        cells: [resume_force_runs_over_a_complete_prefix_oracle]
+      mongo:
+        cells: [resume_force_runs_over_a_complete_prefix_mongo]
+
+  - name: failed-unit-not-journaled
+    class: "a run that failed at a chunk, page or range leaves a journal that names no failed unit"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: `ChunkFailed` only from the sequential checkpoint runner, none from the other five read shapes"
+    scope: source
+    switch: failed-unit-not-journaled
+    engines:
+      postgres:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_postgres]
+      mysql:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mysql]
+      mssql:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mssql]
+      oracle:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_oracle]
+      mongo:
+        cells: [a_run_that_failed_after_a_part_withdraws_the_marker_mongo]
+
+  - name: failed-manifest-keeps-its-parts
+    class: "the parts of a run that failed stay beside the next delivery because the failed manifest names them, so a reader of every file sees their rows twice"
+    history: "2027-01-01 - asked by the owner on PR 2177: a failed run of any batch mode left its parts for good (PostgreSQL: 408 to 800 rows for 400)"
+    scope: source
+    switch: failed-manifest-keeps-its-parts
+    engines:
+      postgres:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_postgres, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      mysql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mysql, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      mssql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mssql, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      oracle:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_oracle, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+      mongo:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mongo, "lib:a_failed_manifest_publishes_nothing_so_its_runs_parts_are_removed"]
+
+  - name: window-run-keeps-the-parts-of-its-day
+    class: "a time_window run leaves the parts of a run of the same day that failed or died, although it reads the same window again, so a reader of every file sees the rows twice"
+    history: "2027-01-01 - asked on PR 2177: a failed and a killed time_window run, then a good one: 800 rows for 400 on PostgreSQL, MySQL, SQL Server and Oracle"
+    scope: source
+    switch: window-run-keeps-the-parts-of-its-day
+    engines:
+      postgres:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_postgres, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      mysql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mysql, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      mssql:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_mssql, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      oracle:
+        cells: [the_parts_of_a_failed_run_go_with_the_next_run_oracle, "lib:a_time_window_removes_the_parts_of_a_dead_run_of_the_same_day"]
+      mongo:
+        na: "a MongoDB source has no time_window mode"
+
+  - name: unit-read-refused-as-duplicate
+    class: "a run read in units that lost its source after a delivered file ends with RIVET_RUN_RETRY_WOULD_DUPLICATE (exit 3) in place of the lost connection (exit 2)"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: sequential chunked and keyset runs exit 3 where the parallel ones exit 2, five engines"
+    scope: source
+    switch: unit-read-refused-as-duplicate
+    engines:
+      postgres:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_postgres, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+      mysql:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_mysql, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+      mssql:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_mssql, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+      oracle:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_oracle, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+      mongo:
+        cells: [a_run_that_lost_its_source_after_a_file_keeps_the_cause_mongo, "lib:a_unit_that_failed_after_files_keeps_its_own_error"]
+
+  - name: dead-scratch-file-kept
+    class: "a temp file a killed run left in `TMPDIR` stays there for good"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: one file left after the kill and after the next run, five engines"
+    scope: source
+    switch: dead-scratch-file-kept
+    engines:
+      postgres:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_postgres]
+      mysql:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_mysql]
+      mssql:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_mssql]
+      oracle:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_oracle]
+      mongo:
+        cells: [the_temp_files_of_a_killed_run_go_with_the_next_run_mongo]
+
+  - name: stop-loses-the-cause-the-history-files
+    class: "a stop that restates a driver error drops the group of the failure, so `error_class` is empty or taken from the words of the message"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: a missing table named `deadlock_gone` was filed as `deadlock`, five engines"
+    scope: source
+    switch: stop-loses-the-cause-the-history-files
+    engines:
+      postgres:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+      mysql:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+      mssql:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+      oracle:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+      mongo:
+        cells: ["lib:a_stop_keeps_the_group_of_its_cause"]
+
+  - name: range-query-of-a-parallel-run-asked-once
+    class: "the min/max question of a parallel chunked run is asked once, outside the retries, so one cut connection ends the run"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: one cut at the question, `max_retries: 1`: exit 2 and 0 retries, now exit 0 and 1 retry"
+    scope: source
+    switch: range-query-of-a-parallel-run-asked-once
+    engines:
+      postgres:
+        cells: ["lib:a_range_question_cut_once_is_asked_again"]
+      mysql:
+        cells: ["lib:a_range_question_cut_once_is_asked_again"]
+      mssql:
+        cells: ["lib:a_range_question_cut_once_is_asked_again"]
+      oracle:
+        cells: ["lib:a_range_question_cut_once_is_asked_again"]
+      mongo:
+        na: "MongoDB pages by `_id` and asks no range question"
+
+  - name: continued-run-recorded-twice
+    class: "a run that continues a stopped one leaves two success rows in `run_status` for one exit 0: its own and the continued run's"
+    history: "2027-01-01 - #1093 on pre-0.36.0 7bfaec6f: no_debris_after_stop range/after_chunk_file/fault, `run_end:success_row_without_delivery` on the four SQL engines"
+    scope: source
+    switch: continued-run-recorded-twice
+    engines:
+      postgres:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_postgres]
+      mysql:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_mysql]
+      mssql:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_mssql]
+      oracle:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_oracle]
+      mongo:
+        cells: ["lib:a_continued_run_is_the_newest_run_of_its_export", no_debris_and_an_equal_rerun_after_every_stop_mongo]

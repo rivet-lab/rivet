@@ -25,7 +25,7 @@ CLASSES = (
     "rows:extra",
     "rows:duplicate",
     "rows:vs_clean",
-    "run_end:success_rows_exceed_clean_exits",
+    "run_end:success_row_without_delivery",
     "run_end:latest_row_not_success",
 )
 WAREHOUSE_CLASSES = ("debris:stage_table", "rows:missing", "rows:extra", "rows:duplicate")
@@ -99,7 +99,7 @@ RUNNING_SQL = "SELECT COUNT(*) FROM run_status WHERE status = 'running' AND expo
 LEASE_SQL = "SELECT COUNT(*) FROM state_lease WHERE lease_key = ?"
 
 
-SUCCESS_SQL = "SELECT COUNT(*) FROM run_status WHERE status = 'success' AND export_name = ?"
+UNDELIVERED_SQL = "SELECT COUNT(*) FROM run_status WHERE status = 'success' AND export_name = ? AND run_id NOT IN ({})"
 LATEST_RUN_SQL = "SELECT status FROM run_status WHERE export_name = ? ORDER BY started_at DESC, run_id DESC LIMIT 1"
 LATEST_METRIC_SQL = "SELECT status FROM export_metrics WHERE export_name = ? ORDER BY id DESC LIMIT 1"
 
@@ -111,16 +111,29 @@ def state_counts(spec: dict) -> tuple[int, int]:
     return running, leases
 
 
+def delivered_runs(out_dir: str) -> list[str]:
+    """The ids of the runs a successful manifest under `out_dir` names."""
+    runs = set()
+    for rel in walk(out_dir):
+        base = os.path.basename(rel)
+        if base.startswith("manifest") and base.endswith(".json"):
+            with open(os.path.join(out_dir, rel)) as f:
+                manifest = json.load(f)
+            if manifest["status"] == "success":
+                runs.add(manifest["run_id"])
+    return sorted(runs)
+
+
 def run_end_findings(spec: dict) -> list[dict]:
-    """Success rows beyond the invocations that exited 0, and a latest run_status or export_metrics row that is not `success` after a last exit 0."""
+    """Success rows of runs no successful manifest at the destination names (a run killed after its manifest delivered), and a latest run_status or export_metrics row that is not `success` after a last exit 0."""
     exits = spec.get("exits")
     if exits is None:
         return []
     out = []
-    clean_exits = sum(1 for e in exits if e == 0)
-    success = state_one(spec, SUCCESS_SQL, (spec["export"],)) or 0
-    if success > clean_exits:
-        out.append({"class": "run_end:success_rows_exceed_clean_exits", "detail": f"{success} success run_status row(s) for {clean_exits} invocation(s) that exited 0 of {exits}"})
+    delivered = delivered_runs(spec["out_dir"]) or [""]
+    success = state_one(spec, UNDELIVERED_SQL.format(", ".join("?" * len(delivered))), (spec["export"], *delivered)) or 0
+    if success:
+        out.append({"class": "run_end:success_row_without_delivery", "detail": f"{success} success run_status row(s) of runs with no successful manifest, exits {exits}"})
     if exits and exits[-1] == 0:
         for table, sql in (("run_status", LATEST_RUN_SQL), ("export_metrics", LATEST_METRIC_SQL)):
             latest = state_one(spec, sql, (spec["export"],))
@@ -136,17 +149,17 @@ def snapshot(spec: dict) -> dict:
 
 
 def glob_ids(out_dir: str, id_column: str) -> list:
-    """Every id the whole output directory holds, read by one DuckDB glob over all its Parquet files."""
-    if not any(n.endswith(".parquet") for n in walk(out_dir)):
+    """Every id the output directory holds, read by DuckDB over all its Parquet files but the ones a resume moved to `_quarantine/`."""
+    files = [os.path.join(out_dir, n) for n in sorted(walk(out_dir)) if n.endswith(".parquet") and "_quarantine" not in n.split("/")]
+    if not files:
         return []
     with closing(duckdb.connect()) as con:
-        pattern = os.path.join(out_dir, "**", "*.parquet")
-        rel = con.execute("SELECT * FROM read_parquet(?, union_by_name = true)", [pattern])
+        rel = con.execute("SELECT * FROM read_parquet(?, union_by_name = true)", [files])
         names = [d[0] for d in rel.description]
         col = next((n for n in names if n.lower() == id_column.lower()), None)
         if col is None:
             raise ShapeError(f"no column {id_column!r} in {names}")
-        return [_as_id(r[0]) for r in con.execute(f'SELECT "{col}" FROM read_parquet(?, union_by_name = true)', [pattern]).fetchall()]
+        return [_as_id(r[0]) for r in con.execute(f'SELECT "{col}" FROM read_parquet(?, union_by_name = true)', [files]).fetchall()]
 
 
 def _as_id(value):
@@ -195,6 +208,8 @@ def native_oracle(cell: dict) -> list[dict]:
         out.append({"class": "debris:lease_row", "detail": f"{after['leases']} lease row(s)"})
     out += run_end_findings(cell)
     ids = glob_ids(cell["out_dir"], cell["id_column"])
+    if cell.get("at_least_once"):
+        ids = sorted(set(ids))
     out += row_findings(ids, cell["expected_ids"], cell.get("allowed_ids"))
     clean = cell.get("clean_ids")
     if clean is not None and sorted(clean) != sorted(ids):
@@ -243,11 +258,14 @@ def _fixture(root: str, debris: bool) -> dict:
         open(os.path.join(out, "stray.bin"), "w").close()
         open(os.path.join(out, "_SUCCESS"), "w").close()
     else:
-        open(os.path.join(out, "manifest.json"), "w").close()
-        open(os.path.join(out, "manifest-r_1_20260101T000000.000_7.json"), "w").close()
+        for name in ("manifest.json", "manifest-r_0.json"):
+            with open(os.path.join(out, name), "w") as f:
+                json.dump({"run_id": "r_0", "status": "success"}, f)
         open(os.path.join(out, ".rivet_doctor_probe"), "w").close()
         os.makedirs(os.path.join(out, "_quarantine"))
         open(os.path.join(out, "_quarantine", "p.parquet.bad"), "w").close()
+        os.makedirs(os.path.join(out, "_quarantine", "r_1"))
+        _write_parquet(os.path.join(out, "_quarantine", "r_1", "b.parquet"), [1])
         open(os.path.join(out, "_SUCCESS"), "w").close()
     return {
         "out_dir": out,
@@ -352,6 +370,8 @@ def self_test() -> None:
         assert grade_with(native_oracle, clean)["verdict"] == PASS, grade_with(native_oracle, clean)
         got = grade_with(native_oracle, dirty)
         assert got["verdict"] == RED, got
+        again = grade_with(native_oracle, {**dirty, "at_least_once": True})
+        assert set(got["classes"]) - set(again["classes"]) == {"rows:duplicate"}, again
         missing = set(CLASSES) - set(got["classes"])
         assert not missing, f"the native oracle misses planted {missing}"
 
