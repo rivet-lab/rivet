@@ -383,7 +383,7 @@ fn assert_hierarchyid_key_refused(rows: usize, chunk_size: Option<usize>) {
     assert!(
         stderr.contains("RIVET_PLAN_CHUNK_KEY_UNUSABLE")
             && stderr.contains(
-                "Column 'h' is delivered as text, which does not sort as the stored value"
+                "Column 'h' is a CLR type such as HIERARCHYID, which the server does not compare with the bytes the cursor holds"
             ),
         "stderr: {stderr}"
     );
